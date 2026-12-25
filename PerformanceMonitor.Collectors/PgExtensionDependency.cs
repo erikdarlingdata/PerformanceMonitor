@@ -53,6 +53,12 @@ public readonly record struct PgExtensionDependency(
     /// (#3830). With no <c>pg_extension</c> row there, the remedy calls the create OPTIONAL, so leave null if it is needed.
     /// </summary>
     public string? AuroraNativeAlternative { get; init; }
+
+    /// <summary>
+    /// A setting the library defines when it is loaded at server start, else null (#13230). Declare it when the base object
+    /// answers no rows instead of an error without the library: a missing setting then stops the read.
+    /// </summary>
+    public string? LoadedSetting { get; init; }
 }
 
 /// <summary>

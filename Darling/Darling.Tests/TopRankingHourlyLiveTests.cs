@@ -107,6 +107,7 @@ public sealed class TopRankingHourlyLiveTests
             using var durationDoc = JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(hourlyDataSource, "get_top_queries_by_cpu", query + "&order_by=duration"));
             Assert.Equal("hourly", durationDoc.RootElement.GetProperty("tier_used").GetString());
             Assert.Equal("0xQDUR", durationDoc.RootElement.GetProperty("queries")[0].GetProperty("query_hash").GetString());
+            await WebTopCompareByQueryLiveTests.AssertKeyedAsync(scratch, "get_top_queries_by_cpu", query, "queries (hourly)");
         });
 
     [Fact]
@@ -160,6 +161,7 @@ public sealed class TopRankingHourlyLiveTests
             using var durationDoc = JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(hourlyDataSource, "get_top_procedures_by_cpu", query + "&order_by=duration"));
             Assert.Equal("hourly", durationDoc.RootElement.GetProperty("tier_used").GetString());
             Assert.Equal("dbo.usp_QDUR", durationDoc.RootElement.GetProperty("procedures")[0].GetProperty("full_name").GetString());
+            await WebTopCompareByQueryLiveTests.AssertKeyedAsync(scratch, "get_top_procedures_by_cpu", query, "procedures (hourly)");
         });
 
     /// <summary>

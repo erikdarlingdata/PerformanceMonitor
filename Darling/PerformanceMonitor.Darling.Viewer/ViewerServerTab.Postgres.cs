@@ -1439,7 +1439,7 @@ public partial class ViewerServerTab
         var waitSamplingEmptyShort = "No wait samples were taken for this server in this window.";
         var waitSamplingEmptyFull = serviceTier
                     ? "No wait samples for this server in this window. This server is on the service-sampled "
-                      + "tier (pg_wait_sampling is not installed), so the service polled pg_stat_activity once a "
+                      + "tier (pg_wait_sampling is not installed or not loaded at server start), so the service polled pg_stat_activity once a "
                       + "second for a 30-second window each cycle and found nothing worth counting, the healthy "
                       + "answer at that grain. " + PgWaitInstrument.ServiceSampledCaveat
                     : "No wait samples for this server in this window. The usual cause is that "
@@ -1529,7 +1529,8 @@ public partial class ViewerServerTab
                 "No predicate statistics were collected for this server in this window.",
                 "No predicate statistics for this server in this window. pg_qualstats is created PER "
                 + "DATABASE, so it may be installed in one database and not another - the Extensions "
-                + "panel says which. Note also that its sample_rate defaults to 1/max_connections, so a "
+                + "panel says which. It also needs its library in shared_preload_libraries and a restart, on a "
+                + "read replica too. Note also that its sample_rate defaults to 1/max_connections, so a "
                 + "lightly-used database can genuinely record nothing.", startUtc, endUtc, timer, setupInText: true)
             : new PanelNoteText(PgDisplay.PredicateStatsSummary(rows.Count, sampled) + " - these counts are a "
               + "SAMPLE, so a small number means the sampler fired rarely rather than the predicate "

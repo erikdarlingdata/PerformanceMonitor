@@ -494,20 +494,22 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
     }
 
     /// <summary>
-    /// Whether the <c>pg_wait_sampling</c> extension is created in the database this connection landed in (#3604). It picks
+    /// Whether <c>pg_wait_sampling</c> is created in the database this connection landed in and its library is loaded at server
+    /// start (#3604, #13230): <c>pg_settings</c> lists <c>profile_period</c> only then, and without it the profile raises. It picks
     /// <c>PgWaitSamplingCollector</c>'s arm on a stock target: the extension's own profile, else the service-side
     /// <c>pg_stat_activity</c> sampler. <c>pg_extension</c> is per database, and the collector reads the profile from exactly this
     /// one (<c>pg_available_extensions</c> would only say "installable").
     /// </summary>
     public const string PostgresWaitSamplingProbeQueryText =
-        @"SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_wait_sampling')";
+        @"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'pg_wait_sampling')
+   AND EXISTS (SELECT 1 FROM pg_catalog.pg_settings WHERE name = 'pg_wait_sampling.profile_period')";
 
     /// <summary>
     /// Runs <see cref="PostgresWaitSamplingProbeQueryText"/>. Fails closed to false on any error but cancellation, as
-    /// <see cref="ProbeAuroraAsync"/> does. False routes to the sampler arm, which reads only <c>pg_stat_activity</c>: a coarser wait
-    /// history, not none.
+    /// <see cref="ProbeAuroraAsync"/> does. False (not created, or created and not loaded) routes to the sampler arm, which reads only
+    /// <c>pg_stat_activity</c>: a coarser wait history, not none.
     /// </summary>
-    private static async Task<bool> ProbeWaitSamplingExtensionAsync(
+    internal static async Task<bool> ProbeWaitSamplingExtensionAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken, ILogger? logger = null)
     {
         try
@@ -518,7 +520,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug(ex, "pg_wait_sampling extension probe did not succeed; treating the extension as absent (#3604)");
+            logger?.LogDebug(ex, "pg_wait_sampling extension probe did not succeed; using the service sampler (#3604)");
             return false;
         }
     }
@@ -693,7 +695,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
         logger?.LogInformation(
             "Connected to PostgreSQL target '{Server}': major {Major} (server_version_num {Num}), {Role}, Aurora: {Aurora}, Azure: {Azure}, Cloud SQL: {CloudSql}, AlloyDB: {AlloyDb}, pg_wait_sampling: {WaitSampling}, pg_stat_statements: {StatementsExtension} — {VersionText}",
             config.DisplayName, majorVersion, versionNum, isInRecovery ? "reader (in recovery)" : "writer", isAurora, isAzurePostgres, isCloudSqlPostgres, isAlloyDb,
-            hasWaitSampling ? "present (extension_sampled tier)" : isAurora ? "n/a (engine_cumulative tier, service_sampled by statement)" : "absent (service_sampled tier)",
+            hasWaitSampling ? "present (extension_sampled tier)" : isAurora ? "n/a (engine_cumulative tier, service_sampled by statement)" : "absent or not loaded (service_sampled tier)",
             statementsExtension.ExtensionVersion is { } extversion
                 ? "extension " + extversion
                 : "no pg_extension row in this database",

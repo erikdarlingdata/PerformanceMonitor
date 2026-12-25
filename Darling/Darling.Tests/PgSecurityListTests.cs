@@ -119,6 +119,23 @@ public sealed class PgSecurityListTests
         }
     }
 
+    /// <summary>#13246: one 55 character name must not set the width of its column, and the cell's text, which Copy and the filters read, stays whole.</summary>
+    [Fact]
+    public void ALongSettingName_CanBreak_AndStaysWhole()
+    {
+        var r = RunPage();
+        var name = r.GetProperty("longName").GetString()!;
+        var cells = r.GetProperty("nameCells").EnumerateArray().ToArray();
+
+        Assert.Equal(2, cells.Length);
+        Assert.All(cells, cell =>
+        {
+            Assert.Equal(name, cell.GetProperty("text").GetString());
+            Assert.True(cell.GetProperty("wraps").GetBoolean());
+            Assert.All(cell.GetProperty("pieces").EnumerateArray(), piece => Assert.InRange(piece.GetString()!.Length, 1, 12));
+        });
+    }
+
     [Fact]
     public void TheWebPage_WritesTheSameWords()
     {

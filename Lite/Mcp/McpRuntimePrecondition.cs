@@ -52,7 +52,7 @@ internal static class McpRuntimePrecondition
         var message = CollectorRuntimePrecondition.CollectionOutcomeMessage(
             serverName, collectorName, status, errorMessage, observedUtc, isCloudSql);
 
-        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status));
+        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message));
     }
 
     /// <summary>

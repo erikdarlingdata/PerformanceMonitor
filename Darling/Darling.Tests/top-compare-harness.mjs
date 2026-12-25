@@ -133,16 +133,23 @@ async function lists(tc, q) {
   const only = q("0xOnly", "d", 20, 40, 5);
   const walk = (n, tag, acc = []) => { if (n.tag === tag) acc.push(n); n.children.forEach((c) => walk(c, tag, acc)); return acc; };
   const answer = globalThis.fetch;
-  const draw = async (kind, current, baseline) => {
+  const draw = async (kind, current, baseline, keyed = null) => {
     const reply = (side, url) => (typeof side === "function" ? side(String(url).includes("by_query=true")) : side);
-    globalThis.fetch = async (url) => ({ status: 200, ok: true, text: async () => JSON.stringify(reply(String(url).includes("as_of") ? baseline : current, url)) });
+    const urls = [];
+    globalThis.fetch = async (url) => {
+      urls.push(new URL(String(url), "http://page"));
+      const keys = urls.at(-1).searchParams.get("keys");
+      const answer = keyed && keys ? keyed(JSON.parse(keys), urls.at(-1).searchParams.get("as_of")) : reply(String(url).includes("as_of") ? baseline : current, url);
+      return answer ? { status: 200, ok: true, text: async () => JSON.stringify(answer) } : { status: 500, ok: false, text: async () => '{"error":"boom"}' };
+    };
     const body = new FakeNode("div");
     const panel = new FakeNode("div");
     panel.appendChild(body);
     tc.compareCard({ kind, params: { server: "a", hours: 24, top: 100 }, pick: "yesterday", server: "a", endMs: end, title: "t", shell: () => ({ panel, body }), viz: VIZ, plain: () => new FakeNode("div") });
     await turns(25);
     const rows = walk(body, "tr").map((tr) => tr.children.filter((c) => c.tag === "td").map((c) => c.textContent)).filter((c) => c.length > 0);
-    return { rows, note: body.children[0].textContent.replace(/^.*? to .*?\./, "").trim() };
+    const asked = urls.filter((u) => u.searchParams.has("keys")).map((u) => u.searchParams.get("as_of") + " " + u.searchParams.get("keys")).sort();
+    return { rows, requests: urls.length, asked, note: body.children[0].textContent.replace(/^.*? to .*?\./, "").trim() };
   };
   const end = Date.parse("2026-10-21T12:00:00Z");
   const whole = (rows) => ({ queries: rows, truncated: false, window_truncated: false });
@@ -171,6 +178,34 @@ async function lists(tc, q) {
     const earlier = (byQuery) => cut(byQuery ? [sum] : [half]);
     r.splitQueries = await draw("queries", now, earlier);
     r.splitStore = await draw("querystore", (byQuery) => store(now(byQuery)), (byQuery) => store(earlier(byQuery)));
+    /* #13236: two cut lists. Each window ran one query the other list shows (0xLate, 0xEarly), and one the other window never ran. */
+    const late = q("0xLate", "d", 10, 300, 10);
+    const early = q("0xEarly", null, 10, 200, 10);
+    const nowEnd = "2026-10-21T12:00:00.1234567Z";
+    const nowList = { ...cut([slower, late, only]), window_end: nowEnd };
+    const beforeList = cut([both, early, other]);
+    const below = (keys, asOf) => {
+      const held = asOf === nowEnd ? [q("0xEarly", null, 5, 100, 10)] : [q("0xLate", "d", 10, 100, 10)];
+      return whole(held.filter((h) => keys.some(([db, ...names]) => db === h.database_name && names.includes(h.query_hash))));
+    };
+    r.measured = await draw("queries", nowList, beforeList, below);
+    r.measuredProcedures = await draw("procedures", procs(nowList), procs(beforeList), (keys, asOf) => procs(below(keys, asOf)));
+    r.measuredStore = await draw("querystore", store(nowList), store(beforeList), (keys, asOf) => store(below(keys, asOf)));
+    const partStart = "2026-10-20T00:00:00.0000000Z";
+    const inPart = { window_truncated: true, effective_start: partStart };
+    /* What the second read of the earlier window says of its reach, that of this window being whole. */
+    const reaching = (more) => (keys, asOf) => (asOf === nowEnd ? below(keys, asOf) : { ...below(keys, asOf), ...more });
+    r.measuredInPart = await draw("queries", nowList, { ...beforeList, ...inPart }, reaching(inPart));
+    r.secondReachesLess = await draw("queries", nowList, beforeList, reaching(inPart));
+    r.secondReachesMore = await draw("queries", nowList, { ...beforeList, ...inPart }, reaching({}));
+    r.secondStartsLater = await draw("queries", nowList, { ...beforeList, ...inPart }, reaching({ ...inPart, effective_start: "2026-10-20T06:00:00.0000000Z" }));
+    r.secondCut = await draw("queries", nowList, beforeList, reaching({ truncated: true }));
+    r.stopped = await stopped(tc, nowList, beforeList, below);
+    r.measureFailed = await draw("queries", nowList, beforeList, () => null);
+    r.nothingCut = await draw("queries", { ...whole([slower, late, only]), window_end: nowEnd }, whole([both, early, other]), below);
+    const long = "n".repeat(120);
+    const many = Array.from({ length: 100 }, (_, i) => q(long + i, "d" + i, 1, 1, 1));
+    r.manyKeys = await draw("procedures", procs({ ...cut(many), window_end: nowEnd }), procs(cut([both])), () => procs(whole([])));
   } finally {
     globalThis.fetch = answer;
   }
@@ -178,6 +213,55 @@ async function lists(tc, q) {
   const order = tc.compareRows("queries", [only, slower, q("0xZero", "d", 0, 0, 0)], [both, q("0xZero", "d", 5, 1, 1), q("0xLeft", "d", 9, 9, 9)], { cut: 3 }, { cut: 3 });
   r.order = order.map((x) => x.query_text.slice(7) + ":" + x.status);
   return r;
+}
+
+/* #13236: a Compare grid whose second reads are out when its panel is aborted, or when the pick goes to Off. Each line is the page after they answer. */
+async function stopped(tc, nowList, beforeList, below) {
+  const load = (...rel) => import(pathToFileURL(path.join(scratch, ...rel)).href);
+  const { el, mount } = await load("util.js");
+  const { setPanelSignal } = await load("panels.js");
+  const { rankedCard } = await load("pages", "server-tabs", "shared.js");
+  const end = Date.parse("2026-10-21T12:00:00Z");
+  const cmp = { server: "a", ctx: { hours: 24, label: "last 24 hours", startMs: end - 86400000, endMs: end, rangeKey: "preset:24" } };
+  const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
+  const run = async (stop) => {
+    const held = [];
+    globalThis.fetch = async (url) => {
+      const asked = new URL(String(url), "http://page").searchParams;
+      if (asked.has("keys")) await new Promise((go) => held.push(go));
+      const reply = asked.has("keys") ? below(JSON.parse(asked.get("keys")), asked.get("as_of")) : asked.has("as_of") ? beforeList : nowList;
+      return { status: 200, ok: true, text: async () => JSON.stringify(reply) };
+    };
+    const live = new FakeNode("main");
+    live.isRoot = true;
+    const panel = new AbortController();
+    setPanelSignal(panel.signal);
+    tc.comparePick.value = "yesterday";
+    mount(live, [rankedCard("queries", (ranking, picker) => el("div", { class: "panel card" }, [picker, el("p", { text: "plain grid" })]), cmp)]);
+    await turns(25);
+    const out = held.length;
+    stop(panel, live);
+    await turns(5);
+    held.forEach((go) => go());
+    await turns(25);
+    panel.abort();
+    setPanelSignal();
+    const text = live.textContent;
+    return { out, compared: text.includes("0xLate"), plain: text.includes("plain grid") };
+  };
+  try {
+    return {
+      never: await run(() => {}),
+      aborted: await run((panel) => panel.abort()),
+      pickedOff: await run((panel, live) => {
+        const pick = all(live).find((n) => n.attrs["aria-label"] === "Compare");
+        pick.value = "off";
+        pick.fire("change");
+      }),
+    };
+  } finally {
+    tc.comparePick.value = "off";
+  }
 }
 
 /* Three grids on one page: `near` (a ranked card) and `store` (a tag card under a slicer) are read again on every refresh, `far` (a ranked card)
