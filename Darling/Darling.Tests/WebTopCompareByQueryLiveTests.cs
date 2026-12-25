@@ -1,0 +1,273 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Tests;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #13200: the web Compare grid asks its two reads for <c>by_query</c>, one row per database and query hash. A query's plans, outcomes,
+/// replicas and host objects are summed before the list is ranked and cut, so its figures do not depend on which of them made the cut.
+/// Called through the web read dispatch, as the page calls them.
+/// </summary>
+/* #1776 own-store: every test reaches DARLING_TEST_PG only to CREATE and DROP its own database through ScratchPostgres. */
+public sealed class WebTopCompareByQueryLiveTests
+{
+    private sealed record Row(string Database, string Hash, long Executions, double AvgDurationMs)
+    {
+        public double TotalMs => Executions * AvgDurationMs;
+    }
+
+    private sealed record Page(Row[] Rows, bool Truncated, string Json, ILookup<(string Database, string Hash), string?> Texts);
+
+    /// <summary>One web read through a fresh data source (coverage and availability are cached per source).</summary>
+    private static async Task<Page> ReadAsync(
+        ScratchPostgres scratch, string read, string server, int hours, DateTime end, int top, bool byQuery, params (string Name, string Value)[] more)
+    {
+        var query = new Dictionary<string, string?>
+        {
+            ["server_name"] = server,
+            ["hours_back"] = hours.ToString(CultureInfo.InvariantCulture),
+            ["top"] = top.ToString(CultureInfo.InvariantCulture),
+            ["as_of"] = end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+        };
+        if (byQuery)
+        {
+            query["by_query"] = "true";
+        }
+
+        foreach (var (name, value) in more)
+        {
+            query[name] = value;
+        }
+
+        var context = new DefaultHttpContext();
+        context.Request.QueryString = QueryString.Create(query);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var json = await DarlingWebEndpoints.BuildReadDispatch()[read](context, source, null!);
+        var root = JsonDocument.Parse(json).RootElement;
+        Assert.True(root.TryGetProperty("queries", out var rows), json);
+        var duration = read == "get_query_store_top" ? "avg_duration_ms" : "avg_elapsed_ms";
+        return new Page(
+            rows.EnumerateArray().Select(r => new Row(
+                r.GetProperty("database_name").GetString() ?? "", r.GetProperty("query_hash").GetString() ?? "", r.GetProperty("execution_count").GetInt64(),
+                r.GetProperty(duration).ValueKind == JsonValueKind.Number ? r.GetProperty(duration).GetDouble() : 0)).ToArray(),
+            root.GetProperty("truncated").GetBoolean(), rows.GetRawText(),
+            rows.EnumerateArray().ToLookup(
+                r => (r.GetProperty("database_name").GetString() ?? "", r.GetProperty("query_hash").GetString() ?? ""),
+                r => r.TryGetProperty("query_text", out var text) ? text.GetString() : null));
+    }
+
+    /// <summary>The whole plain list added up per query.</summary>
+    private static Row[] AddUp(Page plain) =>
+        plain.Rows.GroupBy(r => (r.Database, r.Hash)).Select(g =>
+        {
+            var executions = g.Sum(r => r.Executions);
+            return new Row(g.Key.Database, g.Key.Hash, executions, executions == 0 ? 0 : g.Sum(r => r.TotalMs) / executions);
+        }).ToArray();
+
+    /// <summary>The same queries in the same order. The averages may differ by the rounding of the rows <see cref="AddUp"/> adds.</summary>
+    private static void AssertSame(string label, IEnumerable<Row> expected, IEnumerable<Row> actual)
+    {
+        static string Text(Row r) => string.Create(CultureInfo.InvariantCulture, $"{r.Database}|{r.Hash}|{r.Executions}|{r.AvgDurationMs:F3}");
+        var (want, got) = (expected.ToArray(), actual.ToArray());
+        Assert.True(
+            want.Length == got.Length && want.Zip(got).All(p =>
+                p.First with { AvgDurationMs = 0 } == p.Second with { AvgDurationMs = 0 } && Math.Abs(p.First.AvgDurationMs - p.Second.AvgDurationMs) < 0.02),
+            $"{label}: expected {string.Join(", ", want.Select(Text))} but the list holds {string.Join(", ", got.Select(Text))}");
+    }
+
+    /// <summary>
+    /// 40 query ids in 15 pairs of database and hash, so a query has two or three plans with their own outcome and replica, one of them with no
+    /// averages at all. Every statement get_query_store_top can choose answers the top 4 queries with all their plans in them, and names a
+    /// query whose newest id has no stored text by the text of another id.
+    /// </summary>
+    [Fact]
+    public async Task QueryStore_CutsWholeQueries_WhicheverStatementAnswers()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #13200 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var bodySucceeded = false;
+        try
+        {
+            await QueryStoreTopDailyReadLiveTests.SeedAsync(connection, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_store_interval_wide SET query_hash = 'h' || (query_id % 5), module_name = CASE WHEN query_id % 10 < 4 THEN 'dbo.m2' END");
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.query_store_stats
+                    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
+                     last_execution_time, module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads,
+                     avg_logical_io_writes, avg_physical_io_reads, avg_rowcount, query_plan_hash, replica_role, runtime_stats_interval_id)
+                SELECT row_number() OVER (ORDER BY collection_time, query_id), collection_time, server_id, 'srv1', database_name, query_id, plan_id, execution_type_desc,
+                       first_execution_time, last_execution_time, module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads,
+                       avg_logical_io_writes, avg_physical_io_reads, avg_rowcount, query_plan_hash, replica_role, runtime_stats_interval_id
+                FROM collect.query_store_interval_wide
+                """);
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen)
+                SELECT server_id, database_name, query_id, 'SELECT ' || query_id, max(collection_time)
+                FROM collect.query_store_interval_wide AS w
+                WHERE database_name = 'db0'
+                OR    query_id < (SELECT max(o.query_id) FROM collect.query_store_interval_wide AS o WHERE o.database_name = w.database_name AND o.query_hash = w.query_hash)
+                GROUP BY server_id, database_name, query_id
+                """);
+
+            async Task CheckAsync(string statement, int hours, DateTime end, params (string Name, string Value)[] more)
+            {
+                string? answered;
+                Page grouped;
+                using (var scope = ReadScope.Open(null))
+                {
+                    grouped = await ReadAsync(scratch, "get_query_store_top", "srv1", hours, end, 4, byQuery: true, more);
+                    answered = scope.Scope.Source + ": " + scope.Scope.SourceReason;
+                }
+
+                Assert.Contains(statement, answered, StringComparison.Ordinal);
+                var plain = await ReadAsync(scratch, "get_query_store_top", "srv1", hours, end, 100, byQuery: false, more);
+                Assert.False(plain.Truncated);
+                var whole = AddUp(plain);
+                Assert.True(whole.Length > 4 && plain.Rows.Length > whole.Length, $"{statement}: {plain.Rows.Length} rows of {whole.Length} queries");
+                AssertSame(statement, whole.OrderByDescending(r => r.TotalMs).Take(4), grouped.Rows);
+                Assert.True(grouped.Truncated, statement);
+
+                /* The cut counts queries: a list as long as the number of queries is whole. */
+                var all = await ReadAsync(scratch, "get_query_store_top", "srv1", hours, end, whole.Length, byQuery: true, more);
+                Assert.Equal(whole.Length, all.Rows.Length);
+                Assert.False(all.Truncated, statement);
+                Assert.Contains(plain.Texts, g => g.Any(string.IsNullOrEmpty) && !g.All(string.IsNullOrEmpty));
+                Assert.All(plain.Texts.Where(g => !g.All(string.IsNullOrEmpty)), g => Assert.Contains(Assert.Single(all.Texts[g.Key]), g.Where(t => !string.IsNullOrEmpty(t))));
+            }
+
+            var end = QueryStoreTopDailyReadLiveTests.End;
+            await CheckAsync("whole window", 24, end);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_store_interval_wide_coverage SET server_id = 99");
+            await CheckAsync(ReadScope.SourceRaw + ": ", 24, end);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_store_interval_wide_coverage SET server_id = 1");
+
+            foreach (var spec in QueryStoreBackgroundIndexes.All)
+            {
+                await QueryStoreBackgroundIndexes.EnsureAsync(connection, spec, NullLogger.Instance, ct);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.query_store_interval_wide");
+            await CheckAsync("split arms", 24, end);
+
+            var daily = await QueryStoreTopDaily.RunTickAsync(source, QueryStoreTopDailyReadLiveTests.BuildNow, QueryStoreTopDailyReadLiveTests.RetentionDays, NullLogger.Instance, ct);
+            Assert.Equal(0, daily.Failed);
+            await CheckAsync("daily table, 2 days", 72, end);
+
+            for (var built = 1; built > 0;)
+            {
+                var tick = await ComposeStampLiveSupport.TickAtAsync(source, QueryStoreTopDailyReadLiveTests.BuildNow, ct);
+                Assert.Equal(0, tick.Failed);
+                built = tick.Built;
+            }
+
+            await CheckAsync(ReadScope.SourceHourlyEdges + ": ", 72, end);
+            await CheckAsync(ReadScope.SourceHourlySummary + ": ", 24, end);
+            await CheckAsync(ReadScope.SourceHourlySummary + ": ", 24, end.AddMinutes(17));
+            await CheckAsync(ReadScope.SourceHourlyEdges + ": ", 72, end, ("module_name", "dbo.m2"));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
+    /// <summary>
+    /// A query run by two procedures equally often in both halves of a day. The second is cheap in the first half, below the cut there. The
+    /// list has every execution of the query in both halves, from the hourly host rollup and from raw alike. A second query's newest text,
+    /// from one procedure, is not stored yet: the list shows the text the other procedure's rows have.
+    /// </summary>
+    [Fact]
+    public Task TopQueries_CountsEveryHostObject_WhenOneRanksBelowTheCutInOneWindow() =>
+        TopQueriesHostHourlyLiveTests.WithStoreAsync(async (scratch, connection, start, end, ct) =>
+        {
+            const string server = TopQueriesHostHourlyLiveTests.ServerName;
+            var half = end.AddHours(-12);
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"""
+                INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, host_object_name, query_text,
+                                                 delta_execution_count, delta_worker_time, delta_elapsed_time, last_execution_time, max_dop, sample_interval_seconds)
+                SELECT 916420000000 + row_number() OVER (ORDER BY p, t), t, {TopQueriesHostHourlyLiveTests.ServerId}, '{server}', 'dbS', 'TWO_HOSTS', 'dbo.Host' || p,
+                       'SELECT two_hosts', 10, CASE WHEN p = 2 AND t <= $3 THEN 10 ELSE 5000000 END, 5000000, t - interval '1 minute', 1, 600
+                FROM generate_series(1, 2) AS p
+                CROSS JOIN generate_series($1::timestamp, $2::timestamp, interval '10 minutes') AS t
+                """, start.AddHours(-2), end.AddHours(1), half);
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"""
+                INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, host_object_name, query_text_digest,
+                                                 delta_execution_count, delta_worker_time, delta_elapsed_time, last_execution_time, max_dop, sample_interval_seconds)
+                SELECT 916430000000 + row_number() OVER (ORDER BY p, t), t - (2 - p) * interval '1 minute', {TopQueriesHostHourlyLiveTests.ServerId}, '{server}', 'dbS', 'LATE_TEXT',
+                       'dbo.Host' || p, sha256(convert_to('SELECT late_text ' || p, 'UTF8')), 1, 10, 10, t - interval '2 minutes', 1, 600
+                FROM generate_series(1, 2) AS p
+                CROSS JOIN generate_series($1::timestamp, $2::timestamp, interval '10 minutes') AS t
+                """, start.AddHours(-2), end.AddHours(1));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) VALUES (sha256(convert_to('SELECT late_text 1', 'UTF8')), 'SELECT late_text 1', $1)", end);
+            await QueryStatsLedgerSeed.SeedAsync(connection, start.AddHours(-4), end.AddHours(3), ct);
+
+            async Task<List<string>> CheckAsync(string source)
+            {
+                var pages = new List<string>();
+                foreach (var windowEnd in new[] { half, end })
+                {
+                    var cut = await ReadAsync(scratch, "get_top_queries_by_cpu", server, 12, windowEnd, 2, byQuery: true);
+                    var row = Assert.Single(cut.Rows, r => r.Hash == "TWO_HOSTS");
+                    Assert.True(row.Executions == 2 * 72 * 10, $"{source}: {row.Executions} of 1440 executions in the 12 hours to {windowEnd:HH:mm}");
+                    Assert.True(cut.Truncated);
+
+                    /* Every query, ties and hash-less rows among them, against the whole plain list. */
+                    var plain = await ReadAsync(scratch, "get_top_queries_by_cpu", server, 12, windowEnd, 100, byQuery: false);
+                    var grouped = await ReadAsync(scratch, "get_top_queries_by_cpu", server, 12, windowEnd, 100, byQuery: true);
+                    Assert.False(plain.Truncated);
+                    AssertSame(source, AddUp(plain).OrderBy(r => r.Hash, StringComparer.Ordinal), grouped.Rows.OrderBy(r => r.Hash, StringComparer.Ordinal));
+                    Assert.Equal("SELECT late_text 1", Assert.Single(grouped.Texts[("dbS", "LATE_TEXT")]));
+                    pages.Add(grouped.Json);
+                }
+
+                return pages;
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats_host_hourly_built");
+            var raw = await CheckAsync("raw");
+
+            await using (var source = NpgsqlDataSource.Create(scratch.ConnectionString))
+            {
+                var tick = await QueryStatsHostHourly.RunTickAsync(source, end.AddHours(3), 30, NullLogger.Instance, ct);
+                Assert.Equal(0, tick.Failed);
+                Assert.Equal(0, tick.Deferred);
+                foreach (var windowEnd in new[] { half, end })
+                {
+                    var routed = await DarlingDataReader.GetTopQueriesByCpuRoutedAsync(
+                        source, TopQueriesHostHourlyLiveTests.ServerId, windowEnd.AddHours(-12), windowEnd, 2, DatabaseFilter.All, cancellationToken: ct);
+                    Assert.True(routed.ServedByHostHourly);
+                }
+            }
+
+            Assert.Equal(raw, await CheckAsync("host hourly"));
+        });
+}

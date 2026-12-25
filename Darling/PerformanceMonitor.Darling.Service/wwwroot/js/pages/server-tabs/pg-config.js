@@ -9,26 +9,30 @@
 import { configValueCell } from "./config-values.js";
 import { statusToSev } from "../../panels.js";
 import { changeNeedsWord } from "../../pg-grid-text.js";
-import { el, fmtBytes, sevClass } from "../../util.js";
+import { fmtBytes, sevClass } from "../../util.js";
 
+
+/* #13184: a long value (ssl_ciphers) is one line that opens on a click, under the narrower name-cell cap, and the short columns wrap, so all eight fit at 1440 px.
+   The query-cell floor keeps an opened value from shrinking to a few characters a line. */
+const valueCap = (key) => (r) => (String(r[key] ?? "").length > 60 ? "name-cell query-cell" : "name-cell");
 
 export const PG_SERVER_CONFIG_COLUMNS = [
   { key: "name", label: "Setting" },
-  { key: "setting", label: "Value" },
+  { key: "setting", label: "Value", clamp: true, clampMin: 20, cellClass: valueCap("setting") },
   { key: "unit", label: "Unit", small: true },
-  { key: "default_value", label: "Default", small: true },
-  { key: "source", label: "Source", small: true },
-  { key: "context", label: "Change needs", small: true, display: (r) => changeNeedsWord(r.context) ?? "—", sortValue: (r) => changeNeedsWord(r.context) },
-  { key: "pending_restart", label: "Pending restart", format: "bool", small: true },
-  { key: "category", label: "Category", small: true },
+  { key: "default_value", label: "Default", small: true, clamp: true, clampMin: 20, cellClass: valueCap("default_value") },
+  { key: "source", label: "Source", small: true, cellClass: () => "change-cell" },
+  { key: "context", label: "Change needs", small: true, wrapHead: true, cellClass: () => "change-cell", display: (r) => changeNeedsWord(r.context) ?? "—", sortValue: (r) => changeNeedsWord(r.context) },
+  { key: "pending_restart", label: "Pending restart", format: "bool", small: true, wrapHead: true },
+  { key: "category", label: "Category", small: true, wrap: true, cellClass: () => "flow-cell flow-narrow" },
 ];
 
 export const PG_CONFIG_CHANGE_COLUMNS = [
   { key: "changed_at", label: "Seen at", format: "time" },
   { key: "name", label: "Setting" },
   /* #7416 item 3: a value that only gained or lost whitespace shows it (log_line_prefix), so From and To never read the same. */
-  { key: "old_value", label: "From", display: (r) => configValueCell(r, "old_value", "new_value") },
-  { key: "new_value", label: "To", display: (r) => configValueCell(r, "new_value", "old_value") },
+  { key: "old_value", label: "From", clamp: true, clampMin: 20, cellClass: valueCap("old_value"), display: (r) => configValueCell(r, "old_value", "new_value") },
+  { key: "new_value", label: "To", clamp: true, clampMin: 20, cellClass: valueCap("new_value"), display: (r) => configValueCell(r, "new_value", "old_value") },
   { key: "unit", label: "Unit", small: true },
   { key: "source", label: "Source", small: true },
   /* #9500: a serverless target's platform resizes shared_buffers with capacity and no restart. The row stays, labelled. */
@@ -148,14 +152,14 @@ function securityItem(check, i) {
   return "line " + i.line + " " + i.type + " " + who + (i.address ? " from " + i.address : "");
 }
 
-/** Warning and review: the first 3 items and how many more; a check with no items says what it means. Else the stored reason, and nothing for ok. */
+/** Warning and review: what it means, the first 3 items and how many more, then the fix (#13184). Else the stored reason, and nothing for ok. */
 export function pgSecurityDetails(r) {
   if (r.state === "not_visible" || r.state === "not_applicable") return r.reason || "";
   if (r.state !== "warning" && r.state !== "review") return "";
   const shown = (r.items || []).slice(0, 3);
-  if (!shown.length) return r.what_it_means || "";
   const more = (r.item_count || 0) - shown.length;
-  return shown.map((i) => securityItem(r.check_name, i)).join(", ") + (more > 0 ? " and " + more + " more" : "");
+  const found = shown.map((i) => securityItem(r.check_name, i)).join(", ") + (more > 0 ? " and " + more + " more" : "");
+  return [r.what_it_means, shown.length ? "Found: " + found + "." : "", r.how_to_fix ? "To fix: " + r.how_to_fix : ""].filter(Boolean).join(" ");
 }
 
 export const PG_SECURITY_COLUMNS = [
@@ -163,7 +167,7 @@ export const PG_SECURITY_COLUMNS = [
   { key: "state", label: "State", cellClass: (r) => sevClass(pgSecuritySev(r)), display: pgSecurityState },
   { key: "database", label: "Database", small: true },
   { key: "item_count", label: "Found", align: "right", display: pgSecurityFound },
-  { key: "details", label: "Details", wrap: true, render: (r) => el("span", { title: r.how_to_fix || null, text: pgSecurityDetails(r) }), copyValue: pgSecurityDetails },
+  { key: "details", label: "Details", wrap: true, cellClass: () => "flow-cell", display: pgSecurityDetails, copyValue: pgSecurityDetails },
   { key: "captured_at", label: "Collected", format: "time", small: true },
 ];
 

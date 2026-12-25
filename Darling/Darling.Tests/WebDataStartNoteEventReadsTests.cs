@@ -203,6 +203,9 @@ public sealed class WebDataStartNoteEventReadsTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => WebDataStartNote.AddAsync(store, read, "sql01", 48, WindowEnd, empty, null, Cancelled));
         const string unavailable = "{\"status\":\"unavailable\",\"source_observed\":false}";
+        Assert.Equal(unavailable, await WebDataStartNote.AddAsync(store, read, "sql01", 48, null, unavailable, null, Cancelled));
+
+        /* #13185: the first event is not where the data starts, so a past range keeps the answer too and asks the store nothing. */
         Assert.Equal(unavailable, await WebDataStartNote.AddAsync(store, read, "sql01", 48, WindowEnd, unavailable, null, Cancelled));
     }
 

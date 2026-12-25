@@ -163,31 +163,32 @@ public sealed class WebTopCompareBehaviourTests
 
     /* A list can be cut and its window held in part: the line says both, as the figures of a row in both lists are then partial too. */
     [Fact]
-    public void TheLineAboveTheGrid_SaysBothThatAListIsCutAndThatItsWindowIsHeldInPart_AndWhatTheFiguresLeaveOut()
+    public void TheLineAboveTheGrid_SaysBothThatAListIsCutAndThatItsWindowIsHeldInPart()
     {
         var lists = Run().GetProperty("lists");
         string Note(string list) => lists.GetProperty(list).GetProperty("note").GetString()!;
         const string heldPart = "holds only part";
-        const string listedRows = "only the rows in the list";
 
         Assert.Equal("Not in top 1 before", DrawnRow("beforeCutAndPart", "0xOnly").Status);
         Assert.Contains("top 1", Note("beforeCutAndPart"));
         Assert.Contains(heldPart, Note("beforeCutAndPart"));
-        Assert.Contains(listedRows, Note("beforeCutAndPart"));
         Assert.Contains(heldPart, Note("beforePart"));
         Assert.DoesNotContain(heldPart, Note("beforeCut"));
 
-        // A Query Store query has a row per plan. A procedure has one row, so nothing of it is left out of its figures.
-        Assert.Contains(listedRows, Note("storeCut"));
-        Assert.DoesNotContain(listedRows, Note("proceduresCut"));
-        Assert.DoesNotContain(listedRows, Note("beforePart"));
-
-        // The hourly summary holds one row for each query too.
-        Assert.DoesNotContain(listedRows, Note("beforeCutHourly"));
-
         // True of both windows: said once, not once per window.
-        Assert.Equal(2, Note("bothCut").Split(listedRows).Length);
         Assert.Equal(2, Note("bothPart").Split(heldPart).Length);
+    }
+
+    /* #13200: the same executions in both windows, in two of the read's plain rows, one of them below the earlier list's cut. */
+    [Theory]
+    [InlineData("splitQueries")]
+    [InlineData("splitStore")]
+    public void AQueryWithARowBelowTheCutInOneWindow_ShowsNoChange(string list)
+    {
+        var row = DrawnRow(list, "0xSplit");
+
+        Assert.Equal("", row.Status);
+        Assert.Equal(new[] { "20", "20", "+0.0%" }, row.Figures[..3]);
     }
 
     [Fact]

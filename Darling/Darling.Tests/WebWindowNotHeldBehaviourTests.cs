@@ -67,7 +67,7 @@ public sealed class WebWindowNotHeldBehaviourTests
             .Append(answer.GetProperty("tile").GetString()!).Append(answer.GetProperty("blockingRow").GetString()!).ToArray();
 
     [Theory]
-    [InlineData("pastWindow", "The store holds no data for this window")]
+    [InlineData("pastWindow", "This panel's data starts at ")]
     [InlineData("nothingKept", "Nothing was read for this window.")]
     [InlineData("nothingWatched", "Nothing was read for this window.")]
     public void AWindowThatIsNotHeld_SaysSo_AndDrawsNoAllClear(string shape, string sentence)
@@ -81,6 +81,7 @@ public sealed class WebWindowNotHeldBehaviourTests
         foreach (var first in new[] { answer.GetProperty("horizon")[0], answer.GetProperty("sessions")[0], answer.GetProperty("tile"), answer.GetProperty("blockingRow") })
         {
             Assert.StartsWith(sentence, first.GetString()!, StringComparison.Ordinal);
+            Assert.DoesNotContain(" UTC", first.GetString()!, StringComparison.Ordinal);
         }
     }
 

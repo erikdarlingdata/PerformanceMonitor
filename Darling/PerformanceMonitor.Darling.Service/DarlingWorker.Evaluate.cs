@@ -2873,7 +2873,7 @@ public sealed partial class DarlingWorker
         await EvaluatePgStandingFamilyAsync(
             runtime, snapshot, PostgresAlertEvaluator.ReplicationLagMetric, PostgresAlertEvaluator.ReplicationLagClearedTitle,
             "PostgreSQL replication lag alert read",
-            standby => $"{snapshot.ServerName}: {standby} is no longer behind on both WAL bytes and replay age, and is in the newest samples again",
+            standby => $"{snapshot.ServerName}: {standby} is no longer behind on both WAL bytes and replay age, or is no longer connected",
             async () =>
             {
                 var collectorMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(

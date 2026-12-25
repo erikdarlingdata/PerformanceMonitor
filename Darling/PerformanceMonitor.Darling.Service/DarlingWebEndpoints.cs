@@ -758,7 +758,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                         {
                             var noted = result;
                             Func<Task<string>> addNote = async () => await WebDataStartNote.AddAsync(
-                                postgres, name, Server(context), askedHours > 0 ? askedHours : null, askedAsOf, noted, logger, context.RequestAborted);
+                                postgres, name, Server(context), askedHours > 0 ? askedHours : null, askedAsOf, noted, logger, context.RequestAborted, readScope.Scope.ServerAddedUtc);
                             result = allowedServerIds is null
                                 ? await addNote()
                                 : await DarlingServerResolver.ReadWebScopeAsync(allowedServerIds, allowedTagIds!,

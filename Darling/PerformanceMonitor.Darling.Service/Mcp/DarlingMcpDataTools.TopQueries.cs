@@ -79,11 +79,12 @@ public sealed partial class DarlingMcpDataTools
     /// <summary>
     /// #5245: <see cref="GetTopQueriesRanked(NpgsqlDataSource,string,int,int,string,bool,int,string,string,string,string,CancellationToken)"/>
     /// over a SET of databases. The page is the top N of the chosen databases, on the raw and the hourly tier alike.
+    /// <para>#13200: <paramref name="byQuery"/> (the web Compare grid) answers one row per database and query hash on both tiers.</para>
     /// </summary>
     internal static async Task<string> GetTopQueriesRanked(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, bool parallel_only, int min_dop,
         string group_by, string? as_of, string detail, string? order_by, CancellationToken cancellationToken, string? tag = null, ILogger? logger = null,
-        int queryTextLength = TopQueryTextFullLength, int? responseByteBudget = null)
+        int queryTextLength = TopQueryTextFullLength, int? responseByteBudget = null, bool byQuery = false)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -157,10 +158,10 @@ public sealed partial class DarlingMcpDataTools
             /* The ranking is read for top + 1 rows, listed databases first and the fill from the dropped ones after: the extra row is the
                observed signal that the window held more queries than top, and the first top rows are the same rows in the same order. */
             var routed = await DarlingDataReader.GetTopQueriesByCpuRoutedAsync(
-                postgres, resolved.ServerId, requestedStart, now, top + 1, rankedDatabases, rollUpByHostObject: rollUp, minMaxDop: minMaxDop, ranking: ranking, cancellationToken: cancellationToken, tags: tagFilter);
+                postgres, resolved.ServerId, requestedStart, now, top + 1, rankedDatabases, rollUpByHostObject: rollUp, minMaxDop: minMaxDop, ranking: ranking, cancellationToken: cancellationToken, tags: tagFilter, byQuery: byQuery);
             var fetched = await DroppedDatabaseRows.FillAsync(routed.Rows, top + 1, droppedDatabases,
                 async (leftOutFilter, fillTop) => (await DarlingDataReader.GetTopQueriesByCpuRoutedAsync(
-                    postgres, resolved.ServerId, requestedStart, now, fillTop, leftOutFilter, rollUpByHostObject: rollUp, minMaxDop: minMaxDop, ranking: ranking, cancellationToken: cancellationToken, tags: tagFilter)).Rows);
+                    postgres, resolved.ServerId, requestedStart, now, fillTop, leftOutFilter, rollUpByHostObject: rollUp, minMaxDop: minMaxDop, ranking: ranking, cancellationToken: cancellationToken, tags: tagFilter, byQuery: byQuery)).Rows);
             var moreThanTop = fetched.Count > top;
             var rows = moreThanTop ? fetched.Take(top).ToList() : fetched;
             var droppedWithoutRows = DroppedDatabaseMark.WithoutRows(droppedDatabases, rows.Select(r => (string?)r.DatabaseName));

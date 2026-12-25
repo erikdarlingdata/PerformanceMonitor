@@ -134,7 +134,8 @@ async function lists(tc, q) {
   const walk = (n, tag, acc = []) => { if (n.tag === tag) acc.push(n); n.children.forEach((c) => walk(c, tag, acc)); return acc; };
   const answer = globalThis.fetch;
   const draw = async (kind, current, baseline) => {
-    globalThis.fetch = async (url) => ({ status: 200, ok: true, text: async () => JSON.stringify(String(url).includes("as_of") ? baseline : current) });
+    const reply = (side, url) => (typeof side === "function" ? side(String(url).includes("by_query=true")) : side);
+    globalThis.fetch = async (url) => ({ status: 200, ok: true, text: async () => JSON.stringify(reply(String(url).includes("as_of") ? baseline : current, url)) });
     const body = new FakeNode("div");
     const panel = new FakeNode("div");
     panel.appendChild(body);
@@ -158,12 +159,18 @@ async function lists(tc, q) {
     r.beforeCutAndPart = await draw("queries", whole([only, slower]), { queries: [both], truncated: true, window_truncated: true });
     r.bothCut = await draw("queries", cut([slower]), cut([both]));
     r.bothPart = await draw("queries", part([only, slower]), part([both]));
-    r.beforeCutHourly = await draw("queries", whole([only, slower]), { ...cut([both]), tier_used: "hourly" });
     r.nowWhole = await draw("queries", whole([slower]), whole([only, both]));
     r.nowCut = await draw("queries", cut([slower]), whole([only, both]));
     r.nowPart = await draw("queries", part([slower]), whole([only, both]));
     r.proceduresCut = await draw("procedures", procs(whole([only, slower])), procs(cut([both])));
     r.storeCut = await draw("querystore", store(whole([only, slower])), store(cut([both])));
+    /* #13200: a store of one query with two rows of 10 executions, the second below the earlier list's cut unless the read asks for one row per query. */
+    const half = q("0xSplit", "d", 10, 100, 10);
+    const sum = q("0xSplit", "d", 20, 100, 10);
+    const now = (byQuery) => whole(byQuery ? [sum, other] : [half, half, other]);
+    const earlier = (byQuery) => cut(byQuery ? [sum] : [half]);
+    r.splitQueries = await draw("queries", now, earlier);
+    r.splitStore = await draw("querystore", (byQuery) => store(now(byQuery)), (byQuery) => store(earlier(byQuery)));
   } finally {
     globalThis.fetch = answer;
   }

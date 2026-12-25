@@ -870,4 +870,58 @@ public sealed class WebDataStartNoteTests
             Assert.Equal("Older data in this range was not read.More detail" + Note, Assert.Single(Strings(r, "notices")));
         }
     }
+
+    /// <summary>#13185: a past range that ends before the server was added says so for any read, listed here or not, and asks the store nothing.</summary>
+    [Theory]
+    [InlineData("get_blocking", "unavailable")]
+    [InlineData("get_pg_column_stats", "empty")]
+    [InlineData("get_a_read_nobody_listed", "empty")]
+    public async Task ARangeBeforeTheServerWasAdded_NamesTheDate_AndKeepsTheReadsText(string read, string status)
+    {
+        await using var postgres = NeverConnects();
+        var own = "{\"status\":\"" + status + "\",\"message\":\"The read's own text.\"}";
+
+        var answer = JsonNode.Parse(await WebDataStartNote.AddAsync(
+            postgres, read, "sql01", 24, WindowEnd, own, null, Cancelled, Utc(2026, 1, 4, 5)))!;
+
+        var line = answer["hints"]!["range_line"]!.GetValue<string>();
+        Assert.Contains("2026-01-04 05:00:00 UTC", line, StringComparison.Ordinal);
+        Assert.StartsWith(line, answer["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("The read's own text.", answer["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal("unavailable", answer["status"]!.GetValue<string>());
+    }
+
+    /// <summary>#13185: rows, a setup step, runs or samples in the range, an unknown date and a range that reaches the added date keep the read's own answer.</summary>
+    [Theory]
+    [InlineData("{\"server\":\"sql01\",\"rows\":[1]}", 4)]
+    [InlineData("{\"status\":\"precondition\",\"message\":\"x\"}", 4)]
+    [InlineData("{\"status\":\"unavailable\",\"message\":\"x\",\"hints\":{\"reason\":\"extension_missing\"}}", 4)]
+    [InlineData("{\"status\":\"empty\",\"message\":\"x\",\"hints\":{\"window_state\":\"all_clear\"}}", 4)]
+    [InlineData("{\"status\":\"empty\",\"message\":\"x\",\"hints\":{\"samples_in_window\":3}}", 4)]
+    [InlineData("{\"status\":\"unavailable\",\"message\":\"x\"}", null)]
+    [InlineData("{\"status\":\"unavailable\",\"message\":\"x\"}", 2)]
+    public async Task AnAnswerWithAnotherReason_IsNotPutDownToTheAddedDate(string own, int? addedDay)
+    {
+        await using var postgres = NeverConnects();
+        DateTime? added = addedDay is { } day ? Utc(2026, 1, day) : null;
+
+        Assert.Same(own, await WebDataStartNote.AddAsync(postgres, "get_a_read_nobody_listed", "sql01", 24, WindowEnd, own, null, Cancelled, added));
+    }
+
+    /// <summary>#13185: a past range of a listed read that names another reason keeps its answer, and the store is not asked where the data starts.</summary>
+    [Theory]
+    [InlineData("\"reason\":\"extension_missing\"")]
+    [InlineData("\"window_state\":\"every_run_failed\"")]
+    [InlineData("\"samples_in_window\":3")]
+    public async Task APastRangeWithAnotherReason_IsNotPutDownToTheDataStart(string hint)
+    {
+        await using var postgres = NeverConnects();
+        var own = "{\"status\":\"unavailable\",\"message\":\"x\",\"hints\":{" + hint + "}}";
+
+        Assert.Same(own, await WebDataStartNote.AddAsync(postgres, "get_memory_grants", "sql01", 1, WindowEnd, own, null, Cancelled));
+
+        /* Without the reason the same range asks the store. */
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WebDataStartNote.AddAsync(
+            postgres, "get_memory_grants", "sql01", 1, WindowEnd, "{\"status\":\"unavailable\",\"message\":\"x\"}", null, Cancelled));
+    }
 }
