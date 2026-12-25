@@ -46,36 +46,3 @@ public abstract class InstanceCloudCollectorBase<TRow>(string name, PostgresColl
     public sealed override void WritePayload(TRow row, ICollectorRowWriter writer, CollectorContext context) =>
         twin.WritePayload(row, writer, context);
 }
-
-/// <summary>Storage, I/O, memory and replica lag figures of the instance.</summary>
-public sealed class InstanceCloudMetricsCollector : InstanceCloudCollectorBase<PgInstanceMetricsCollector.Row>
-{
-    public static InstanceCloudMetricsCollector Instance { get; } = new();
-
-    private InstanceCloudMetricsCollector()
-        : base("instance_cloud_metrics", PgInstanceMetricsCollector.Instance)
-    {
-    }
-}
-
-/// <summary>Restarts, failovers, maintenance and changes of the instance, one row per event.</summary>
-public sealed class InstanceCloudEventsCollector : InstanceCloudCollectorBase<PgInstanceEventsCollector.Row>
-{
-    public static InstanceCloudEventsCollector Instance { get; } = new();
-
-    private InstanceCloudEventsCollector()
-        : base("instance_cloud_events", PgInstanceEventsCollector.Instance)
-    {
-    }
-}
-
-/// <summary>The instance, its replicas and their maintenance, a whole snapshot per collection time.</summary>
-public sealed class InstanceCloudStateCollector : InstanceCloudCollectorBase<PgInstanceClusterCollector.Row>
-{
-    public static InstanceCloudStateCollector Instance { get; } = new();
-
-    private InstanceCloudStateCollector()
-        : base("instance_cloud_state", PgInstanceClusterCollector.Instance)
-    {
-    }
-}
