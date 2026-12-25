@@ -144,7 +144,7 @@ export async function renderPgCompare(main, route) {
     answers.forEach(([def, earlier, later]) => {
       try {
         if (def.id === "queries") mixed = sharedQueryIds(sideOf(earlier).data?.queries, sideOf(later).data?.queries);
-        show(buildSection(def, sideOf(earlier), sideOf(later), mixed));
+        show(buildSection(def, sideOf(earlier, p.earlier), sideOf(later, p.later), mixed));
       } catch (e) {
         show({ id: def.id, title: def.title, headers: def.headers, notes: ["This section failed: " + ((e && e.message) || e)], rows: [] });
       }
