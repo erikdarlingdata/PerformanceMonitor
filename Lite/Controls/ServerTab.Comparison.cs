@@ -13,6 +13,7 @@ using System.Windows.Controls;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Helpers;
+using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Controls;
@@ -115,6 +116,33 @@ public partial class ServerTab : UserControl
         }
     }
 
+    /// <summary>
+    /// #13201: starts the read of where <paramref name="relation"/>'s data starts for the baseline, beside the comparison read and over the same
+    /// view (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>). Null when it fails or the baseline is too short to report.
+    /// </summary>
+    private Task<DateTime?> StartBaselineDataStart(QueryWindowRelation relation, (DateTime From, DateTime To) baseline) =>
+        ProbeWindowFloorOrNullAsync(
+            () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, baseline.From, baseline.To)),
+            $"[{_server.DisplayName}] {relation} baseline", baseline.From, baseline.To);
+
+    /// <summary>
+    /// #13201: a baseline held only in part gets its note on the banner and its held length on the rows
+    /// (<see cref="ComparisonBaselineNote.StampHeldPart"/>). The caller awaits the start only after the rows are bound, so a slow one holds
+    /// back neither the grid nor the banner.
+    /// </summary>
+    private void NoteHeldPart(
+        DateTime? start, System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, (DateTime From, DateTime To) current,
+        (DateTime From, DateTime To) baseline, DataGrid grid, TextBlock banner)
+    {
+        var zone = GetPickerZone();
+        if (ComparisonBaselineNote.StampHeldPart(items, current, baseline, start, (floor, from) => McpQueryTools.IsWindowTruncated(floor, from),
+                time => DisplayZone.Format(time, zone, BaselineTimeFormat)) is { } note)
+        {
+            banner.Text += note;
+            grid.Items.Refresh();
+        }
+    }
+
     private void SetQueryStatsComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
     {
         QueryStatsGrid.Visibility = active ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
@@ -140,9 +168,11 @@ public partial class ServerTab : UserControl
 
         SetQueryStatsComparisonMode(true, baselineRange);
 
-        var items = await Task.Run(() => _dataService.GetQueryStatsComparisonAsync(
+        var read = Task.Run(() => _dataService.GetQueryStatsComparisonAsync(
             _serverId, currentStart, currentEnd,
             baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
+        var dataStart = StartBaselineDataStart(QueryWindowRelation.QueryStats, baselineRange.Value);
+        var items = await read;
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
 
         /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */
@@ -160,6 +190,9 @@ public partial class ServerTab : UserControl
         if (sorted.Count > 0)
         {
             ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote, null, hasRows: true);
+            var start = await dataStart;
+            if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
+            NoteHeldPart(start, items, (currentStart, currentEnd), baselineRange.Value, QueryStatsComparisonGrid, QueryStatsComparisonBanner);
             return;
         }
 
@@ -194,9 +227,11 @@ public partial class ServerTab : UserControl
 
         SetProcStatsComparisonMode(true, baselineRange);
 
-        var items = await Task.Run(() => _dataService.GetProcedureStatsComparisonAsync(
+        var read = Task.Run(() => _dataService.GetProcedureStatsComparisonAsync(
             _serverId, currentStart, currentEnd,
             baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
+        var dataStart = StartBaselineDataStart(QueryWindowRelation.ProcedureStats, baselineRange.Value);
+        var items = await read;
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
 
         /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */
@@ -213,6 +248,9 @@ public partial class ServerTab : UserControl
         if (sorted.Count > 0)
         {
             ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote, null, hasRows: true);
+            var start = await dataStart;
+            if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
+            NoteHeldPart(start, items, (currentStart, currentEnd), baselineRange.Value, ProcStatsComparisonGrid, ProcStatsComparisonBanner);
             return;
         }
 
@@ -247,9 +285,11 @@ public partial class ServerTab : UserControl
 
         SetQueryStoreComparisonMode(true, baselineRange);
 
-        var items = await Task.Run(() => _dataService.GetQueryStoreComparisonAsync(
+        var read = Task.Run(() => _dataService.GetQueryStoreComparisonAsync(
             _serverId, currentStart, currentEnd,
             baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
+        var dataStart = StartBaselineDataStart(QueryWindowRelation.QueryStoreStats, baselineRange.Value);
+        var items = await read;
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
 
         /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */
@@ -266,6 +306,9 @@ public partial class ServerTab : UserControl
         if (sorted.Count > 0)
         {
             ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, null, hasRows: true);
+            var start = await dataStart;
+            if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
+            NoteHeldPart(start, items, (currentStart, currentEnd), baselineRange.Value, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
             return;
         }
 

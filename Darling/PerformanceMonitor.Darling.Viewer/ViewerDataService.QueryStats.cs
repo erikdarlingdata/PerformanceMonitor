@@ -1269,6 +1269,51 @@ public sealed partial class ViewerDataService
         return new ComparisonWindow(startUtc, endUtc, null, null);
     }
 
+    /// <summary>
+    /// #13201: starts the read of where <paramref name="serverId"/>'s data starts in what <paramref name="baseline"/> is read from: raw alone
+    /// (<paramref name="rawStart"/>, the grid's own probe), or the rollups its FROM clause names and raw for the partial hours. Hands the task to
+    /// <paramref name="baselineDataStart"/>, which awaits it. Starts nothing when that is null.
+    /// </summary>
+    private void StartBaselineStartRead(
+        Action<Task<DateTime?>>? baselineDataStart, ComparisonWindow baseline, string rawTable, int serverId,
+        Func<int, DateTime, DateTime, CancellationToken, Task<DateTime?>> rawStart, CancellationToken cancellationToken)
+    {
+        if (baselineDataStart is null)
+        {
+            return;
+        }
+
+        var ct = ViewerReadScope.Effective(cancellationToken);
+        HandOver(baselineDataStart, baseline.UsesRollup
+            ? DataWindowFloor.GetForServerAsync(_dataSource, BaselineStartSources(baseline.FromClause!, rawTable), serverId, baseline.Start, baseline.End,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ct)
+            : rawStart(serverId, baseline.Start, baseline.End, ct));
+    }
+
+    /* A comparison that fails leaves the start read with no awaiter, so its fault is observed here. */
+    private static void HandOver(Action<Task<DateTime?>> baselineDataStart, Task<DateTime?> read)
+    {
+        _ = ObserveAsync(read);
+        baselineDataStart(read);
+    }
+
+    /// <summary>#13201: raw and each rollup <paramref name="fromClause"/> (<see cref="ComparisonWindow.FromClause"/>) reads.</summary>
+    internal static IReadOnlyList<DataWindowFloor.Source> BaselineStartSources(string fromClause, string rawTable)
+    {
+        var sources = new List<DataWindowFloor.Source> { DataWindowFloor.Source.ForCollectorTable(rawTable) };
+        foreach (var view in s_collectRelation.Matches(fromClause).Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal))
+        {
+            if (DataWindowFloor.Source.TryForRollup(view, out var rollup))
+            {
+                sources.Add(rollup);
+            }
+        }
+
+        return sources;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex s_collectRelation = new(@"\bcollect\.(\w+)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     /// <summary>The key columns of the Top Queries comparison, in the order the statement returns them.</summary>
     private static readonly string[] QueryComparisonKeys = ["database_name", "query_hash"];
 
@@ -1396,7 +1441,8 @@ public sealed partial class ViewerDataService
     /// Top-Queries current-vs-baseline comparison rows (shared .Ui item; delta % + NEW/GONE badges).
     /// <para>#11952: each window reads the io hourly rollup for its whole hours when it can (<see cref="PlanQueryStatsComparisonWindowAsync"/>).
     /// When neither window can, the raw statement (<see cref="QueryStatsComparisonSql"/>) answers. <paramref name="sourceNote"/> receives what served
-    /// the read, for the slow-load line.</para>
+    /// the read, for the slow-load line. <paramref name="baselineDataStart"/> receives the read of where the baseline's source starts (#13201),
+    /// started beside the comparison's.</para>
     /// </summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStatsComparisonAsync(
         int serverId,
@@ -1404,12 +1450,14 @@ public sealed partial class ViewerDataService
         DateTime baselineStart, DateTime baselineEnd,
         IReadOnlyList<string>? databaseNames = null,
         Action<string>? sourceNote = null,
+        Action<Task<DateTime?>>? baselineDataStart = null,
         CancellationToken cancellationToken = default)
     {
         var current = await PlanQueryStatsComparisonWindowAsync(currentStart, currentEnd, cancellationToken);
         var baseline = await PlanQueryStatsComparisonWindowAsync(baselineStart, baselineEnd, cancellationToken);
         var routed = current.UsesRollup || baseline.UsesRollup;
         sourceNote?.Invoke($"current {current.Describe()}, baseline {baseline.Describe()}");
+        StartBaselineStartRead(baselineDataStart, baseline, "query_stats", serverId, GetQueryStatsWindowFloorAsync, cancellationToken);
 
         var items = new List<QueryStatsComparisonItem>();
         /* The text lookup matches on the stored key, so a NULL stays NULL here and is never read as an empty name. */

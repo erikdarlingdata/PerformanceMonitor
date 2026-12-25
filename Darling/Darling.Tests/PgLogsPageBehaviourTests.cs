@@ -148,6 +148,23 @@ public sealed class PgLogsPageBehaviourTests
     }
 
     [Fact]
+    public void ALockWaitRow_ShowsItsModeItsObjectAndItsTable()
+    {
+        var r = Run("lockWaits");
+        Assert.Equal(
+            new[]
+            {
+                "ShareLock | transaction | <img src=x> | 4",
+                "AccessExclusiveLock | relation | 16384 of database 5 | 3",
+                $"ShareLock | transaction | {PerformanceMonitor.Darling.Storage.DarlingPgLogSummaryReader.NotRecorded} | 2",
+                "ExclusiveLock | advisory lock | \u2014 | 1",
+            },
+            r.GetProperty("rows").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal(0, r.GetProperty("links").GetInt32());
+        Assert.Equal(0, r.GetProperty("elements").GetInt32());
+    }
+
+    [Fact]
     public void AFilteredEmptyAnswer_SaysTheRangeWasNotWatched_WhenItWasNot()
     {
         var r = Run("unwatched");

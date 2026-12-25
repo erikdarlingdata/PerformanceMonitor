@@ -93,6 +93,19 @@ const scenarios = {
     out.signIns = databases("failed_sign_ins");
     out.tempFiles = databases("temp_files");
   },
+  lockWaits() {
+    const none = { relation_name: "not recorded", relation_recorded: false, relation_oid: null, database_oid: null };
+    const rows = [
+      { ...none, relation_name: "<img src=x>", relation_recorded: true, lock_mode: "ShareLock", lock_object: "transaction", count: 4 },
+      { ...none, relation_oid: 16384, database_oid: 5, lock_mode: "AccessExclusiveLock", lock_object: "relation", count: 3 },
+      { ...none, lock_mode: "ShareLock", lock_object: "transaction", count: 2 },
+      { ...none, lock_mode: "ExclusiveLock", lock_object: "advisory lock", count: 1 },
+    ];
+    const list = card(parts.buildSummary({ kind: "data", data: { ...summary, lock_waits: rows } }, route, deps), "lock_waits");
+    out.rows = list.all((n) => n.tag === "tr").slice(1).map((tr) => tr.children.map((td) => td.textContent).join(" | "));
+    out.links = links(list).length;
+    out.elements = list.all((n) => n.tag === "img").length;
+  },
   scale() {
     const chart = (extra) => card(parts.buildSummary({ kind: "data", data: { ...summary, ...extra } }, route, deps), "chart");
     const part = (c, name) => c.all((x) => x.attrs["data-part"] === name)[0];
