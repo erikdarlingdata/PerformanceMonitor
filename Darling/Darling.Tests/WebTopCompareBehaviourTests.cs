@@ -161,6 +161,31 @@ public sealed class WebTopCompareBehaviourTests
             lists.GetProperty("order").EnumerateArray().Select(x => x.GetString()!).ToArray());
     }
 
+    /* A list can be cut and its window held in part: the line says both, as the figures of a row in both lists are then partial too. */
+    [Fact]
+    public void TheLineAboveTheGrid_SaysBothThatAListIsCutAndThatItsWindowIsHeldInPart_AndWhatTheFiguresLeaveOut()
+    {
+        var lists = Run().GetProperty("lists");
+        string Note(string list) => lists.GetProperty(list).GetProperty("note").GetString()!;
+        const string heldPart = "cover only that part";
+        const string listedRows = "only the rows in the list";
+
+        Assert.Equal("Not in top 1 before", DrawnRow("beforeCutAndPart", "0xOnly").Status);
+        Assert.Contains("top 1", Note("beforeCutAndPart"));
+        Assert.Contains(heldPart, Note("beforeCutAndPart"));
+        Assert.Contains(listedRows, Note("beforeCutAndPart"));
+        Assert.Contains(heldPart, Note("beforePart"));
+        Assert.DoesNotContain(heldPart, Note("beforeCut"));
+
+        // A Query Store query has a row per plan. A procedure has one row, so nothing of it is left out of its figures.
+        Assert.Contains(listedRows, Note("storeCut"));
+        Assert.DoesNotContain(listedRows, Note("proceduresCut"));
+        Assert.DoesNotContain(listedRows, Note("beforePart"));
+
+        // Both lists cut, the usual case on a busy server: said once, not once per window.
+        Assert.Equal(2, Note("bothCut").Split(listedRows).Length);
+    }
+
     [Fact]
     public void ManyRowsOfOneKey_BecomeOneRow_WithExecutionWeightedAverages()
     {

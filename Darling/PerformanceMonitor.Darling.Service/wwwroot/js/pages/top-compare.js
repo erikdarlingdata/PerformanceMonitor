@@ -21,8 +21,11 @@
  * rows one window has no figures for, GONE last.
  *
  * #13190: each read answers with its window's top rows only, so a row missing from a cut list may still have run. It shows "—" and
- * "Not in top 100 before" (or "now"), never 0 and NEW (or GONE). A list that was not cut gives a real 0. The Viewer and Lite
- * measure every ranked key over both whole windows in SQL, so a 0 there is always real. When the earlier window holds nothing, or either read fails, the page says so above the plain
+ * "Not in top 100 before" (or "now"), never 0 and NEW (or GONE). A row missing from a list that was not cut shows 0: the store
+ * holds no execution of it, as far as the reply can tell (`window_truncated` looks at the window's start only, not at a gap inside).
+ * The Viewer and Lite measure every ranked key over both windows in SQL, so a 0 there means the store holds no execution.
+ *
+ * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
  */
 import { el, mount, noticeStrip, readToolWithinKeptHistory, windowEndMs, localTime } from "../util.js";
@@ -56,11 +59,11 @@ export function comparisonAsOf(pick, endMs) {
   return new Date(endMs - compareShiftMs(pick)).toISOString();
 }
 
-/* What each grid is, for matching: its read, the rows' key, and the fields that carry the figures. */
+/* What each grid is, for matching: its read, the rows' key, and the fields that carry the figures. `split`: why one key can have several rows. */
 const KINDS = {
-  queries: { read: "get_top_queries_by_cpu", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
-  procedures: { read: "get_top_procedures_by_cpu", rowsKey: "procedures", keyOf: (r) => [r.database_name, r.full_name], nameOf: (r) => r.full_name, nameLabel: "Procedure", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
-  querystore: { read: "get_query_store_top", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", duration: "avg_duration_ms", cpu: "avg_cpu_ms" },
+  queries: { read: "get_top_queries_by_cpu", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", split: "one for each procedure that runs it", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
+  procedures: { read: "get_top_procedures_by_cpu", rowsKey: "procedures", keyOf: (r) => [r.database_name, r.full_name], nameOf: (r) => r.full_name, nameLabel: "Procedure", noun: "procedure", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
+  querystore: { read: "get_query_store_top", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", split: "such as one for each plan", duration: "avg_duration_ms", cpu: "avg_cpu_ms" },
 };
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -105,23 +108,34 @@ export function formatDelta(pct) {
 }
 
 /**
- * #13190: what a row missing from a window's answer means. `null`: the answer is the window's whole list, so the row did not run (0).
- * `{ cut: n }`: the list stops at its top n rows. `{ part: true }`: the store holds only part of the window.
+ * #13190: what a row missing from a window's answer means. `null`: the answer is the window's whole list, so the store holds no
+ * execution of it (0). `cut`: the list stops at its top `cut` rows, 0 when it does not. `part`: the store holds only part of the
+ * window. Both can be true.
  */
 export function missingFrom(data, rows) {
-  if (data && data.truncated === true) return { cut: rows.length };
-  if (data && data.window_truncated === true) return { part: true };
-  return null;
+  const cut = data && data.truncated === true ? rows.length : 0;
+  const part = !!data && data.window_truncated === true;
+  return cut || part ? { cut, part } : null;
 }
 
 const missingStatus = (missing, when) => (missing.cut ? "Not in top " + missing.cut + " " + when : "No full history " + when);
 
-/* The sentence for one window's list, "" when it is whole. */
-function listNote(missing, windowName) {
-  if (!missing) return "";
-  return missing.cut
-    ? " The list of " + windowName + " stops at its top " + missing.cut + " rows, and a row outside them shows — for it."
-    : " The store holds only part of " + windowName + ", and a row not seen in that part shows — for it.";
+/* The sentences for what the two lists leave out, "" when both are whole. */
+function listNote(kind, noNow, noBefore) {
+  const { noun, split } = KINDS[kind];
+  const sides = [["this window", noNow], ["the earlier window", noBefore]].filter(([, missing]) => missing);
+  const cuts = sides.filter(([, missing]) => missing.cut);
+  const parts = sides.filter(([, missing]) => missing.part);
+  const out = [];
+  if (cuts.length === 2 && noNow.cut === noBefore.cut) out.push("Each window's list stops at its top " + noNow.cut + " rows.");
+  else for (const [name, missing] of cuts) out.push("The list of " + name + " stops at its top " + missing.cut + " rows.");
+  if (cuts.length) out.push("A " + noun + " with no row in such a list shows — for that window.");
+  if (cuts.length && split) out.push("A query can have several rows, " + split + ", and its figures add up only the rows in the list.");
+  for (const [name] of parts) {
+    out.push("The store holds only part of " + name + ", and its figures and the changes worked out from them cover only that part.");
+  }
+  if (parts.some(([, missing]) => !missing.cut)) out.push("A " + noun + " not seen in the part held shows — for that window.");
+  return out.map((sentence) => " " + sentence).join("");
 }
 
 /* Red above `red`, green below -`green`, else nothing: the Viewer's brushes (duration and CPU 25 / 25, executions 100 / 50). */
@@ -136,7 +150,7 @@ function band(pct, red, green) {
  * The delta rows for a grid: the union of the two windows' keys, each with this window's figures, the earlier window's,
  * the deltas, and `status` NEW / GONE / "". Sorted NEW first, then duration delta descending (a row with no duration delta
  * last in its group), then the rows one window has no figures for, GONE last; equal rows keep the order the reads gave.
- * `currentMissing` and `baselineMissing` (missingFrom) say what a row absent from that window means: null is a real 0, anything else
+ * `currentMissing` and `baselineMissing` (missingFrom) say what a row absent from that window means: null is 0, anything else
  * leaves its figures and every delta null.
  */
 export function compareRows(kind, currentRows, baselineRows, currentMissing = null, baselineMissing = null) {
@@ -193,9 +207,10 @@ export function hasExecutions(kind, rows) {
 }
 
 /**
- * What to draw for the two answers. `{ mode: "delta", rows, note }` (`note`: what a missing row means, "" for two whole lists) when both reads answered with rows and the earlier window ran
- * something; otherwise `{ mode: "plain", notice }`: the plain grid under a sentence saying why there is no comparison. The
- * earlier window's answer being empty or an error is "no data for the comparison window", never every row NEW.
+ * What to draw for the two answers. `{ mode: "delta", rows, note }` (`note`: what the lists leave out, "" for two whole lists) when
+ * both reads answered with rows and the earlier window ran something. Otherwise `{ mode: "plain", notice }`: the plain grid under a
+ * sentence saying why there is no comparison. The earlier window's answer being empty or an error is "no data for the comparison
+ * window", never every row NEW.
  */
 export function planComparison(kind, currentRes, baselineRes) {
   const k = KINDS[kind];
@@ -212,7 +227,7 @@ export function planComparison(kind, currentRes, baselineRes) {
   const before = rowsOf(baselineRes);
   const noNow = missingFrom(currentRes.data, now);
   const noBefore = missingFrom(baselineRes.data, before);
-  return { mode: "delta", rows: compareRows(kind, now, before, noNow, noBefore), note: listNote(noNow, "this window") + listNote(noBefore, "the earlier window") };
+  return { mode: "delta", rows: compareRows(kind, now, before, noNow, noBefore), note: listNote(kind, noNow, noBefore) };
 }
 
 /* ─────────── the picker ─────────── */
