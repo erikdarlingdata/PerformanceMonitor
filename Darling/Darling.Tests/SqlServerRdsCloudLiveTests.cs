@@ -138,7 +138,8 @@ public sealed class SqlServerRdsCloudLiveTests
     {
         var aws = new FakeAws();
         var credentials = new AwsHostCredentials(_ => Task.CompletedTask) { RunLimit = sdkCancels ? TimeSpan.FromMinutes(10) : TimeSpan.Zero };
-        aws.Rds.Describe = token => sdkCancels ? throw new TaskCanceledException("the HTTP client's own limit") : Task.Delay(Timeout.Infinite, token);
+        aws.Rds.Describe = token => sdkCancels ? throw new TaskCanceledException("the HTTP client's own limit") : Task.Delay(TimeSpan.FromSeconds(20), token);
+        /* The 20 seconds only end a run that has no limit, so the test fails instead of hanging. */
         var state = new DarlingWorker.ServerLoopState { Config = new MonitoredServer { Name = ServerName, Host = Host } };
         var run = Runs(store, aws, credentials, state);
 

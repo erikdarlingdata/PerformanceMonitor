@@ -166,7 +166,7 @@ public sealed class AwsRoleEditTests
     public void AStoredRole_IsRefusedOnAMoveToAzure_AndTakenOnAnRdsEndpoint_WhateverTheOldHostWas()
     {
         var list = AwsRoleAllowlist.From([RoleA]);
-        var (moved, refusal) = Plan(SqlServerRow() with { AwsRoleArn = RoleA, IsAwsRds = true }, "{\"host\":\"example.database.windows.net\"}", list);
+        var (moved, refusal) = Plan(SqlServerRow() with { Auth = "windows", Username = null, AwsRoleArn = RoleA, IsAwsRds = true }, "{\"host\":\"example.database.windows.net\"}", list);
         Assert.Null(moved);
         Assert.Equal(AwsRoleSettings.RoleNeedsRdsMessage, refusal);
 
