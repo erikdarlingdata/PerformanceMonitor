@@ -25,7 +25,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebTileTruthsTests
 {
-    internal static JsonElement Run(string? protectionReplyFile = null)
+    private static readonly Lazy<JsonElement> Harness = new(() => RunHarness(null));
+
+    internal static JsonElement Run(string? protectionReplyFile = null) => protectionReplyFile is null ? Harness.Value : RunHarness(protectionReplyFile);
+
+    private static JsonElement RunHarness(string? protectionReplyFile)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-tile-truths-harness.mjs"));

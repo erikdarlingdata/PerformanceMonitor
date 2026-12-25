@@ -160,6 +160,16 @@ public sealed class QueryStoreHistoryBehaviourTests
             Assert.Equal(name + ": {\"landed\":true,\"loading\":0,\"closes\":true}", name + ": " + r.GetProperty(name).GetRawText()));
     }
 
+    /// <summary>#13126: the history panel holds one cell for each plan button it shows, however often it draws its table again.</summary>
+    [Fact]
+    public void RedrawingTheHistoryTable_ReleasesThePlanCellsItReplaces_AndKeepsAWaitingGridsOwn()
+    {
+        var steps = Run("replacedPlanCells").EnumerateObject().Select(p => p.Name + ": " + p.Value).ToArray();
+        Assert.Equal(
+            "opened: 1,1 / afterPicks: 1,1 / afterSnapshots: 1,1,1 / afterClose:  / withOneWaiting: 2,2 / waitingAfterPick: 2,2 / waitingTables: 1",
+            string.Join(" / ", steps));
+    }
+
     [Fact]
     public void WhenTheLastCellForAKeyIsGone_TheKeyLeavesTheRedrawMap()
     {

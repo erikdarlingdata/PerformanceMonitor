@@ -38,9 +38,8 @@ public sealed class LegacyQueryStoreHealSliceTests
     /// </summary>
     [Fact]
     public Task ASliceCursor_OfACorrectedDailyRebuiltSince_StartsItsDayAgainAtSliceZero()
-        => RunLiveAsync("heal slice cursor rebuilt", async (connection, ct) =>
+        => RunLiveAsync("heal slice cursor rebuilt", ServersBelowFloorStore, async (connection, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             var day10 = D0.AddDays(10);
             await DropCorrectedDayAsync(connection, day10, ct);
@@ -73,7 +72,6 @@ public sealed class LegacyQueryStoreHealSliceTests
     /// </summary>
     private static async Task HoldOwedDay15AtSliceOneAsync(NpgsqlConnection connection, int servers, CancellationToken ct)
     {
-        await SeedDeeperLegacyAsync(connection, ct);
         var day15 = D0.AddDays(15);
         await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
         for (var server = 1; server <= servers; server++)
@@ -108,7 +106,7 @@ public sealed class LegacyQueryStoreHealSliceTests
     /// </summary>
     [Fact]
     public Task AHealCut_ThatChangesADayWhoseSlicesAreUnderWay_StartsItAgainAtSliceZero()
-        => RunLiveAsync("heal cut over a held slice day", async (connection, ct) =>
+        => RunLiveAsync("heal cut over a held slice day", DeeperLegacyStore, async (connection, ct) =>
         {
             await HoldOwedDay15AtSliceOneAsync(connection, servers: 5, ct);
             var day15 = D0.AddDays(15);
@@ -133,7 +131,7 @@ public sealed class LegacyQueryStoreHealSliceTests
     /// </summary>
     [Fact]
     public Task AnOwedDayFinishedFromItsSliceCursor_IsNotRewrittenAgainInTheSamePass()
-        => RunLiveAsync("owed day finished from the cursor", async (connection, ct) =>
+        => RunLiveAsync("owed day finished from the cursor", DeeperLegacyStore, async (connection, ct) =>
         {
             await HoldOwedDay15AtSliceOneAsync(connection, servers: 1, ct);
             var day14 = D0.AddDays(14);
@@ -158,9 +156,8 @@ public sealed class LegacyQueryStoreHealSliceTests
     /// </summary>
     [Fact]
     public Task TheHealsSliceCursor_CarriesADayAcrossPasses_AndADaysSlicesAreOneBatch()
-        => RunLiveAsync("heal slice cursor", async (connection, ct) =>
+        => RunLiveAsync("heal slice cursor", ServersBelowFloorStore, async (connection, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             var day10 = D0.AddDays(10);
             var day11 = D0.AddDays(11);
@@ -191,9 +188,8 @@ public sealed class LegacyQueryStoreHealSliceTests
     /// </summary>
     [Fact]
     public Task AHealDayCutInSlices_IsFinished_AfterTheSliceCountStepsUpInsideIt()
-        => RunLiveAsync("heal slice step-down", async (connection, ct) =>
+        => RunLiveAsync("heal slice step-down", ServersBelowFloorStore, async (connection, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             var day = D0.AddDays(10);
             await DropCorrectedDayAsync(connection, day, ct);
@@ -237,9 +233,8 @@ public sealed class LegacyQueryStoreHealSliceTests
     /// </summary>
     [Fact]
     public Task AHealUnderABudgetTooShortForADay_Completes_AndItsErrorStops()
-        => RunLiveAsync("heal under a short budget", async (connection, ct) =>
+        => RunLiveAsync("heal under a short budget", ServersBelowFloorStore, async (connection, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays, (await MarkerAsync(connection, ct))!.BatchDays);
             var day = D0.AddDays(10);
@@ -303,9 +298,8 @@ public sealed class LegacyQueryStoreHealSliceTests
     /// </summary>
     [Fact]
     public Task ASliceCursorOutsideTheHealsRange_IsClearedWithTheHealStamp()
-        => RunLiveAsync("stale slice cursor", async (connection, ct) =>
+        => RunLiveAsync("stale slice cursor", ServersBelowFloorStore, async (connection, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             var marker = (await MarkerAsync(connection, ct))!;
             Assert.Equal(D0.AddDays(13), marker.Floor);
@@ -328,9 +322,8 @@ public sealed class LegacyQueryStoreHealSliceTests
     /// </summary>
     [Fact]
     public Task ABudgetThatRunsOutInTheHealCut_KeepsTheSliceCount_AndSaysNoBatchRolledBack()
-        => RunLiveAsync("budget out in the heal cut", async (connection, connectionString, ct) =>
+        => RunLiveAsync("budget out in the heal cut", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             await InsertRowAsync(connection, D0.AddDays(15).AddHours(2).AddMinutes(30), 30_015, ct);
             await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
             await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
@@ -401,9 +394,8 @@ public sealed class LegacyQueryStoreHealSliceTests
     /// </summary>
     [Fact]
     public Task ADaySlicedAcrossPasses_CountsOnceAgainstThePassesBatches()
-        => RunLiveAsync("sliced day across passes", async (connection, ct) =>
+        => RunLiveAsync("sliced day across passes", ServersBelowFloorStore, async (connection, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             var day9 = D0.AddDays(9);
             var day10 = D0.AddDays(10);

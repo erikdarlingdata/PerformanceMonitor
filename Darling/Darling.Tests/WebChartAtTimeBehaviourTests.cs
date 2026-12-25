@@ -33,7 +33,11 @@ public sealed class WebChartAtTimeBehaviourTests
     private const long ClickedMs = 1767225900000; // 2026-01-01 00:05:00 UTC, the middle of the harness chart
     private const long HalfMs = 30 * 60000;
 
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-chart-at-time-harness.mjs"));

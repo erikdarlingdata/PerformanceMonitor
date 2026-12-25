@@ -25,7 +25,11 @@ public sealed class WebPgPanelTextBehaviourTests
 {
     private static readonly Regex IssueNumber = new(@"#\d", RegexOptions.Compiled);
 
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-panel-text-harness.mjs"));
