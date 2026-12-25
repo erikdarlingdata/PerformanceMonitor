@@ -104,6 +104,8 @@ public static class McpDataDetailKeys
             // get_service_starts (#9415): why a migration rung failed, the database error's message, which can quote a connection detail or
             // a value from the statement that failed.
             "error_text",
+            // get_pg_log_summary: one log line of each error group.
+            "example_message",
             // Free text that can quote collected text: the generic "message" key (a tool's status sentence, which can
             // quote what the monitored server said) and the job-failure alert context label "Message" (the step's
             // output, normalized to the same entry).

@@ -162,6 +162,35 @@ public sealed class PgLogSummaryLiveTests
         }
     }
 
+    [Fact]
+    public Task AMaskedCaller_GetsNoClientAddressAndNoLogin_FromEitherLogTool() => WithServerAsync(async (connection, source, end, ct) =>
+    {
+        await InsertAsync(connection, end.AddMinutes(-30), "m1", "28P01", "shop", "mallory", null, ct);
+        await InsertAsync(connection, end.AddMinutes(-20), "m2", "28P01", "shop", null, null, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE pg_log_events SET client_address = '192.0.2.77', message = 'no entry for host 192.0.2.77, user mallory' WHERE server_id = $1::int AND raw_line_hash = 'm1'", ServerId);
+
+        string[] answers =
+        [
+            await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 1, as_of: end.ToString("o"), cancellationToken: ct),
+            await DarlingMcpPgLogEventTools.GetPgLogSummary(source, ServerName, 1, end.ToString("o"), cancellationToken: ct),
+        ];
+        Assert.All(answers, a =>
+        {
+            Assert.Contains("192.0.2.77", a, StringComparison.Ordinal);
+            var masked = McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(a);
+            Assert.DoesNotContain("192.0.2.77", masked, StringComparison.Ordinal);
+            Assert.DoesNotContain("mallory", masked, StringComparison.Ordinal);
+        });
+
+        /* A sign-in without a login or an address does not turn into a masked one. */
+        using var summary = JsonDocument.Parse(McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(answers[1]));
+        var rows = summary.RootElement.GetProperty("failed_sign_ins").EnumerateArray().ToList();
+        Assert.Equal(2, rows.Count);
+        Assert.Single(rows, r => r.TryGetProperty("client_address", out var a) && a.ValueKind == JsonValueKind.String);
+        Assert.Single(rows, r => r.TryGetProperty("user_name", out var u) && u.ValueKind == JsonValueKind.String);
+    });
+
     /// <summary>One user and database with an address, without one, and with one on the second copy only.</summary>
     [Fact]
     public Task ASignInRowWithoutAnAddress_FiltersTheLinesToItsOwnCount() => WithServerAsync(async (connection, source, end, ct) =>
@@ -349,8 +378,8 @@ public sealed class PgLogSummaryLiveTests
         using var doc = JsonDocument.Parse(json);
         var rows = doc.RootElement.GetProperty("failed_sign_ins").EnumerateArray().ToList();
         Assert.Equal(5, rows.Sum(r => r.GetProperty("count").GetInt64()));
-        Assert.Contains(rows, r => r.GetProperty("user").GetString() == "alice");
-        Assert.DoesNotContain(rows, r => r.GetProperty("user").GetString() == "frank");
+        Assert.Contains(rows, r => r.GetProperty("user_name").GetString() == "alice");
+        Assert.DoesNotContain(rows, r => r.GetProperty("user_name").GetString() == "frank");
     });
 
     [Theory]
