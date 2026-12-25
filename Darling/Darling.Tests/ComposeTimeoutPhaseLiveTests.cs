@@ -90,7 +90,9 @@ public sealed class ComposeTimeoutPhaseLiveTests
             await update.ExecuteNonQueryAsync(ct);
         }
 
-        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        /* The run's own probes of the locked table wait 9 s instead of their 30 s client deadline. The panel's client deadline is 6 s
+           (the 5 s setting plus 1 s of headroom), so it still fires before this server-side timeout. */
+        await using var store = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c statement_timeout=9000" }.ConnectionString);
         Assert.Equal(5, await McpCommandDeadlines.ResolveComposedQuerySecondsAsync(store, ct));
         await using var locker = new NpgsqlConnection(scratch.ConnectionString);
         await locker.OpenAsync(ct);
@@ -104,7 +106,7 @@ public sealed class ComposeTimeoutPhaseLiveTests
 
             var clock = Stopwatch.StartNew();
             var outcome = await DarlingWebEndpoints.RunComposedPanelAsync(
-                store, (JsonObject)JsonNode.Parse(PanelJson)!, ct, null, DarlingWebEndpoints.ComposeClientDeadlineHeadroomSeconds, remapClientTimeout: true);
+                store, (JsonObject)JsonNode.Parse(PanelJson)!, ct, null, 1, remapClientTimeout: true);
             clock.Stop();
 
             Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), $"The 5 s compose timeout plus headroom should bound the measure query; it took {clock.Elapsed.TotalSeconds:F1} s.");

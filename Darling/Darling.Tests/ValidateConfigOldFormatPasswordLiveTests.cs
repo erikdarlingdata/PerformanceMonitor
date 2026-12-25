@@ -49,11 +49,11 @@ public sealed class ValidateConfigOldFormatPasswordLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    /* The server is on this machine at a closed port, so the probe the verb runs on it fails at once. */
+    /* The server is a listener that refuses the login, so the probe the verb runs on it fails at once. */
     private static Task InsertServerAsync(NpgsqlDataSource owner, string stored, CancellationToken ct) => ExecAsync(
         owner,
         "INSERT INTO config_monitored_servers (server_id, name, host, port, auth, username, encrypted_password) " +
-        $"VALUES ({ServerId}, 'alpha', '127.0.0.1', 1, 'sql', 'monitor', @stored)",
+        $"VALUES ({ServerId}, 'alpha', '127.0.0.1', {FastFailingSqlServer.Host.Split(',')[1]}, 'sql', 'monitor', @stored)",
         ct,
         ("stored", NpgsqlDbType.Text, stored));
 

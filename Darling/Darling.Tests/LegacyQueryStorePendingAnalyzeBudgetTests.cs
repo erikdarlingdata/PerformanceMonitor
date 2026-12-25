@@ -79,8 +79,8 @@ public sealed class LegacyQueryStorePendingAnalyzeBudgetTests
         });
 
     /// <summary>
-    /// Skipping the last pending chunk leaves nothing pending. Another session holds the newest chunk of [Low, F), so on two passes the
-    /// finish budget cuts its ANALYZE: the first analyzes the chunks before it and records the cut, the second skips it with one Warning
+    /// Skipping the last pending chunk leaves nothing pending. Another session holds the newest chunk of [Low, F), so on two passes its
+    /// ANALYZE is cut (by the lock timeout, then by the finish budget): the first analyzes the chunks before it and records the cut, the second skips it with one Warning
     /// that says it was the last copied chunk, clears the pending edge and stamps the heal check on the short write timeout (the finish
     /// budget is spent by then). With the lock gone the next pass takes the done shortcut.
     /// </summary>
@@ -94,7 +94,7 @@ public sealed class LegacyQueryStorePendingAnalyzeBudgetTests
             await using (var holder = await HoldChunkAsync(connectionString, chunks[^1].Name, ct))
             {
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, skips, Reached, ct, finishBudget: ShortBudgetBelowTheLockTimeout));
+                    connection, skips, Reached, ct, finishBudget: TimeSpan.FromMinutes(10), lockTimeout: HeldChunkLockTimeout));
                 var once = (await MarkerAsync(connection, ct))!;
                 Assert.Equal(chunks[^1].Start, once.AnalyzeFrom);
                 Assert.Equal(chunks[^1].Start, once.AnalyzeCut);

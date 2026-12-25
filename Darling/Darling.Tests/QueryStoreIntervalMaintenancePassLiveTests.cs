@@ -127,7 +127,9 @@ public sealed class QueryStoreIntervalMaintenancePassLiveTests
         await using (var hold = await blocker.BeginTransactionAsync(ct))
         {
             await ExecAsync(blocker, $"LOCK TABLE {Wide.Parent} IN ACCESS SHARE MODE", ct);
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = 1;
             var blocked = await QueryStoreIntervalPartitions.RunMaintenancePassAsync(connection, Now, logger, ct);
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = null;
 
             Assert.Equal(0, blocked.Failed);                                   /* a lock timeout is RetryLater, not a failure */
             Assert.True(await ExistsAsync(connection, Wide.Legacy, ct));       /* the drop gave up */

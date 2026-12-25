@@ -173,7 +173,7 @@ public sealed class DeadlocksAzureLoopStateLiveTests
         var runtime = new ServerRuntime
         {
             Config = new MonitoredServer { Name = "t", Host = "h" },
-            ConnectionString = "Server=azure;Database=master",
+            ConnectionString = $"Server={FastFailingSqlServer.Host};Database=master",
             Target = new CollectorTargetInfo { IsAzureSqlDb = true, Engine = CollectorTargetEngine.SqlServer },
             StorageName = "h",
             ServerId = LiveServerId,

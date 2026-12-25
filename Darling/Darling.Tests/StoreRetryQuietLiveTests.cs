@@ -95,13 +95,12 @@ public sealed class StoreRetryQuietLiveTests
         var connectionString = new NpgsqlConnectionStringBuilder
         {
             Host = "127.0.0.1",
-            Port = FreeTcpPort(),
+            Port = FastFailingStore.Port,
             Database = "store_down",
             Username = "darling",
             Password = "unused",
         }.ConnectionString;
 
-        /* The fourth attempt is about fifteen seconds in, three retry delays after the first. */
         await RunLoopAsync(connectionString, logger, RetryLine, ct, stopAt: e => e.Level >= LogLevel.Warning && e.Message.Contains(RetryLine, StringComparison.Ordinal));
 
         var retries = logger.Entries.Where(e => e.Message.Contains(RetryLine, StringComparison.Ordinal)).ToList();
@@ -139,7 +138,10 @@ public sealed class StoreRetryQuietLiveTests
 
             var worker = new DarlingWorker(
                 logger, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), new MonitoredServerRegistryState(),
-                new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator());
+                new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator())
+            {
+                StoreRetryDelayForTests = TimeSpan.FromMilliseconds(100),
+            };
             var loop = typeof(DarlingWorker).GetMethod("RunCollectionLoopAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
