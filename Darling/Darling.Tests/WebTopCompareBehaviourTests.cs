@@ -177,6 +177,10 @@ public sealed class WebTopCompareBehaviourTests
 
         // True of both windows: said once, not once per window.
         Assert.Equal(2, Note("bothPart").Split(heldPart).Length);
+
+        // The line explains the dash only when a row has one.
+        Assert.Contains("—", Note("measuredInPart"));
+        Assert.DoesNotContain("—", Note("measured"));
     }
 
     /* #13236: a row below the other list's cut is measured there: its figures, or 0 when it did not run. Columns as above. */

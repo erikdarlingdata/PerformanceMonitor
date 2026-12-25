@@ -253,8 +253,10 @@ export function planComparison(kind, currentRes, baselineRes, more = {}) {
   const noBefore = missingFrom(baselineRes.data, before);
   const nowMeasured = more.now ? more.now.ids : null;
   const beforeMeasured = more.before ? more.before.ids : null;
-  const dashes = (!!noNow && noNow.cut > 0 && lackedKeys(kind, now, before, nowMeasured).length > 0) ||
-    (!!noBefore && noBefore.cut > 0 && lackedKeys(kind, before, now, beforeMeasured).length > 0);
+  /* In a window held in part, a key the second read has no row for is a dash too. */
+  const dashed = (rows, other, missing, answer) => !!missing && missing.cut > 0 &&
+    lackedKeys(kind, answer ? rows.concat(answer.rows) : rows, other, answer && !missing.part ? answer.ids : null).length > 0;
+  const dashes = dashed(now, before, noNow, more.now) || dashed(before, now, noBefore, more.before);
   return {
     mode: "delta",
     rows: compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured),
