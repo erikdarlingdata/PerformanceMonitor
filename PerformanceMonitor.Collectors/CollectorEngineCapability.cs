@@ -137,7 +137,7 @@ public static class CollectorEngineCapability
             ["pg_wait_stats"] = "the aurora_stat_system_waits() cumulative wait counters",
             ["pg_cpu_utilization"] = "the instance CPU that AWS Performance Insights reports for an Aurora or RDS instance, Azure Monitor for an Azure flexible server and Google Cloud Monitoring for a Cloud SQL or AlloyDB instance",
             ["pg_wait_insights"] = "AWS Performance Insights' load by statement and wait event (db.load.avg by db.sql_tokenized and db.wait_event)",
-            ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance, and the restarts and changes the Azure Activity Log holds for an Azure flexible server",
+            ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance, the restarts and changes the Azure Activity Log holds for an Azure flexible server, and those the operations list of a Cloud SQL or AlloyDB instance holds",
             ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance, and the instances and maintenance Google Cloud lists for a Cloud SQL or AlloyDB instance",
             ["instance_cloud_metrics"] = "the storage, I/O, memory and replica lag figures that Google Cloud Monitoring reports for a Cloud SQL instance",
             ["instance_cloud_events"] = "the restarts, failovers, maintenance and changes in Google Cloud's operations list for a Cloud SQL instance",
@@ -796,15 +796,6 @@ public static class CollectorEngineCapability
                        CoveredInsteadSuffix(collectorName);
             }
 
-            /* #13195: the same three readers on Cloud SQL and AlloyDB. */
-            if (MonitoredEngineKind.IsGooglePostgres(engineKind) && ManagedServerLogCollectors.Contains(collectorName))
-            {
-                return engine +
-                       "Google sends the server log to Cloud Logging and closes pg_read_file, so SQL cannot read the log, and no grant changes that. " +
-                       $"This server does not collect {CapturePathOf(collectorName)}, and never will. {PermanentGapEpilogue}" +
-                       CoveredInsteadSuffix(collectorName);
-            }
-
             /* Not the edition axis's wording any more (#6457): that one leads with what the engine lacks,
                which is true of a SQL Server edition and not of stock PostgreSQL, where the surface exists
                and only this collector's own gate says it is not read here. The closing epilogue is still
@@ -874,7 +865,7 @@ public static class CollectorEngineCapability
                PermanentGapEpilogue + $" (The collector for it is {collectorName}.)" + CoveredInsteadSuffix(collectorName);
     }
 
-    /// <summary>#12297, #13195: the collectors that read the server log, which Azure and Google do not expose to SQL. Each one's AppliesTo is false on those engine kinds.</summary>
+    /// <summary>#12297: the collectors that read the server log, which Azure does not expose to SQL. Each one's AppliesTo is false there.</summary>
     internal static readonly IReadOnlySet<string> ManagedServerLogCollectors = new HashSet<string>(StringComparer.Ordinal)
     {
         "pg_deadlocks",

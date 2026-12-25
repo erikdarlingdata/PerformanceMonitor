@@ -34,10 +34,10 @@ internal sealed partial class GoogleInstancesIngestor
     internal const string VersionAction = "maintenance-version";
 
     /* An instance also holds addresses, certificates and a service account, so only these fields are asked for. */
-    private const string CloudSqlFields = "nextPageToken,items(name,state,masterInstanceName,maintenanceVersion,availableMaintenanceVersions,"
+    private const string CloudSqlFields = "nextPageToken,warnings(code),items(name,state,masterInstanceName,maintenanceVersion,availableMaintenanceVersions,"
         + "scheduledMaintenance,settings(tier,availabilityType,dataDiskType))";
 
-    private const string AlloyDbFields = "nextPageToken,instances(name,state,instanceType,availabilityType,machineConfig,readPoolConfig)";
+    private const string AlloyDbFields = "nextPageToken,unreachable,instances(name,state,instanceType,availabilityType,machineConfig,readPoolConfig)";
 
     private readonly NpgsqlDataSource _postgres;
     private readonly HttpClient _http;
@@ -99,8 +99,21 @@ internal sealed partial class GoogleInstancesIngestor
         GoogleCloudClient client, string token, string url, string service, string role, CancellationToken cancellationToken)
     {
         var (pages, note) = await client.GetPagesAsync(token, url, service, role, cancellationToken);
-        return note is null ? pages : throw new InvalidOperationException(note);
+        if (note is not null)
+        {
+            throw new InvalidOperationException(note);
+        }
+
+        return pages.Any(page => Parsed(page, IsPartial))
+            ? throw new InvalidOperationException($"{service} left out a region that Google could not reach. Nothing was stored, and the next run retries.")
+            : pages;
     }
+
+    /// <summary>Google answers 200 without the instances of a region that it cannot reach. Cloud SQL says so in <c>warnings</c>, AlloyDB in <c>unreachable</c>.</summary>
+    private static bool IsPartial(JsonElement root) =>
+        (root.TryGetProperty("unreachable", out var places) && places.GetArrayLength() > 0)
+        || (root.TryGetProperty("warnings", out var warnings)
+            && warnings.EnumerateArray().Any(w => w.TryGetProperty("code", out var code) && code.GetString() == "REGION_UNREACHABLE"));
 
     private sealed record SqlInstance(
         string Name, string? Master, Row Member, DateTime? Start, DateTime? MovableUntil, string? Running, string? Newest);

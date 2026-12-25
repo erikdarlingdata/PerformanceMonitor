@@ -42,10 +42,11 @@ internal sealed class GoogleCloudTimeoutException : Exception
 /// </summary>
 internal sealed class GoogleCloudCredentials
 {
-    /// <summary>What the token may do: read metrics, the operations of Cloud SQL (Google has no narrower scope for them) and AlloyDB's.</summary>
+    /// <summary>What the token may do: read metrics, logs, the operations of Cloud SQL (Google has no narrower scope for them) and AlloyDB's.</summary>
     internal static readonly string[] Scopes =
     [
         "https://www.googleapis.com/auth/monitoring.read",
+        "https://www.googleapis.com/auth/logging.read",
         "https://www.googleapis.com/auth/sqlservice.admin",
         "https://www.googleapis.com/auth/alloydb.readonly",
     ];

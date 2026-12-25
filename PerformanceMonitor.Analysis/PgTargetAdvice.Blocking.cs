@@ -233,7 +233,7 @@ public static partial class PgTargetAdvice
                 Investigation = $"No lock_wait event in the window, and that is not a measured zero: {reason}. The sampled chain (PG_BLOCKING_CHAIN) is the only blocking evidence this pass has." + $" deadlock_timeout is {FormatDuration(deadlockTimeoutMs)}.",
                 Remediation = fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitReasonLogLockWaitsOffKey) > 0
                     ? "Set log_lock_waits = on (reloadable, no restart): one log line per lock wait past deadlock_timeout, which is cheap on any server not already blocking constantly and the only record of the waits the one-minute sample misses. Counter-objective: log volume on a server that IS blocking constantly, which is the server you want the lines from."
-                    : "Check that the pg_log_events collector is enabled and can reach the server log (the RDS log API or file access); get_pg_log_events shows what it has stored.",
+                    : "Check that the pg_log_events collector is enabled and can reach the server log (the cloud provider's log API or file access); get_pg_log_events shows what it has stored.",
             };
         }
 

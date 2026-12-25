@@ -143,6 +143,13 @@ internal static class DarlingPgRdsOnlyStatus
         }
     }
 
+    /// <summary>#13228: the <c>precondition</c> answer of a server-log read for a Google server with no resource name stored, else null.</summary>
+    internal static async Task<string?> GoogleLogStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
+        => await GoogleResourceNameMissingAsync(postgres, serverId, serverName, cancellationToken, "server log is not read from Google Cloud Logging") is { } missing
+            ? McpHelpers.Status("precondition", missing)
+            : null;
+
     /// <param name="collectorName">The collector whose last run decides.</param>
     /// <param name="sourceClause">What the collector reads and why a stock server lacks it, ending before the sentence that says the service's routing.</param>
     /// <param name="lacking">What this server therefore does not collect, completing "So this server does not collect ...".</param>

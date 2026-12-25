@@ -305,7 +305,8 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
 
         Assert.True(audit.Managed);
         Assert.Contains(provider, audit.HostingName, StringComparison.Ordinal);
-        Assert.All(audit.Facets, f => Assert.DoesNotContain("get_pg_log_events", f.Consumer, StringComparison.Ordinal));
+        Assert.All(audit.Facets, f => Assert.Equal(provider == "Google", f.Consumer.Contains("get_pg_log_events", StringComparison.Ordinal)));
+        Assert.All(audit.Facets, f => Assert.Equal(provider == "Google", f.Consumer.Contains("Google resource name", StringComparison.Ordinal)));
         Assert.Contains(where, remedy, StringComparison.Ordinal);
         Assert.DoesNotContain("parameter group", remedy, StringComparison.Ordinal);
         Assert.DoesNotContain("ALTER SYSTEM SET", remedy, StringComparison.Ordinal);

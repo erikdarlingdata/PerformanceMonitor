@@ -1872,6 +1872,10 @@ LIMIT 1";
     /// <summary>Test hook: the collector names the worker can dispatch (pinned against the catalog).</summary>
     internal static IReadOnlyCollection<string> DispatchedCollectorNames => s_dispatch.Keys.ToArray();
 
+    /// <summary>One collector's dispatch entry, so a test can check which route a target takes.</summary>
+    internal static Task<CollectorRunResult> DispatchForTests(string collectorName, DarlingCollectorRunner runner, ServerRuntime server, CancellationToken cancellationToken)
+        => s_dispatch[collectorName](runner, server, cancellationToken);
+
     /// <summary>
     /// Collector-name dispatch, the Darling twin of Lite's RunCollectorAsync switch, with Lite's forwarder tolerances: the XE
     /// readers treat a missing session as zero rows. trace_flags has none (#5633): a failed DBCC TRACESTATUS is a PERMISSIONS or
@@ -1955,6 +1959,8 @@ LIMIT 1";
         ["pg_deadlocks"] = (r, s, ct) =>
             s.Target.IsAurora || s.Target.IsAwsRds
                 ? r.IngestRdsDeadlocksAsync(s, ct)
+                : s.Target.IsGooglePostgres
+                ? r.IngestGoogleDeadlocksAsync(s, ct)
                 : r.RunAsync(PgDeadlocksCollector.Instance, s, ct),
         /* TWO TRANSPORTS, one table, the third time (#3601): the classified log-event pipeline reads the
            same server log by the same two roads as its two siblings above and below, and the classifier
@@ -1962,6 +1968,8 @@ LIMIT 1";
         ["pg_log_events"] = (r, s, ct) =>
             s.Target.IsAurora || s.Target.IsAwsRds
                 ? r.IngestRdsLogEventsAsync(s, ct)
+                : s.Target.IsGooglePostgres
+                ? r.IngestGoogleLogEventsAsync(s, ct)
                 : r.RunAsync(PgLogEventsCollector.Instance, s, ct),
         ["pg_xmin_horizon"] = (r, s, ct) => r.RunAsync(PgXminHorizonCollector.Instance, s, ct),
         ["pg_replication_slots"] = (r, s, ct) => r.RunAsync(PgReplicationSlotsCollector.Instance, s, ct),
@@ -1990,6 +1998,8 @@ LIMIT 1";
                 s,
                 () => s.Target.IsAurora || s.Target.IsAwsRds
                     ? r.IngestRdsPlansAsync(s, ct)
+                    : s.Target.IsGooglePostgres
+                    ? r.IngestGooglePlansAsync(s, ct)
                     : r.RunAsync(PgPlanCaptureCollector.Instance, s, ct),
                 ct),
         ["pg_column_stats"] = (r, s, ct) => r.RunAsync(PgColumnStatsCollector.Instance, s, ct),

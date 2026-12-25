@@ -289,6 +289,23 @@ public static class PgLogEntryAssembler
     }
 
     /// <summary>
+    /// What one line's prefix says, for a source that delivers a record's parts apart (#13228). Null when <see cref="Assemble(string?)"/>
+    /// would not read the line as a prefix line either.
+    /// </summary>
+    internal static PgLogLineHead? HeadOf(string line, string? logLinePrefix)
+    {
+        var match = s_prefixLine.Match(line);
+        var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
+        if (!match.Success || IsForgedLabel(match.Groups["label"].Value, match.Groups["text"].Value, applyCheck, separator))
+        {
+            return null;
+        }
+
+        var label = match.Groups["label"].Value;
+        return new PgLogLineHead(match.Groups["stamp"].Value, match.Groups["pid"].Value, label, match.Groups["text"].Index, s_primaryLabels.Contains(label));
+    }
+
+    /// <summary>
     /// The distinct <c>(stamp, zone)</c> pairs of every prefix line in the slab, in first-seen order, for the server
     /// check of a named local zone (#6866). Only pairs the server can be asked about are returned
     /// (<see cref="PgLogNamedZone.IsAskable"/>). A forged-label line contributes its pair too, which costs the check a row.
@@ -815,3 +832,6 @@ public static class PgLogEntryAssembler
         }
     }
 }
+
+/// <summary>The prefix facts of one log line: its text starts at <paramref name="TextIndex"/>, and <paramref name="StartsRecord"/> is false for a companion label.</summary>
+internal readonly record struct PgLogLineHead(string Stamp, string Pid, string Label, int TextIndex, bool StartsRecord);
