@@ -26,9 +26,6 @@ internal enum McpToolFieldPart
 
     /// <summary>The role after <c>owner=</c> in a prepared transaction's detail.</summary>
     Owner,
-
-    /// <summary>The whole value, a PostgreSQL log text that can quote a row's values without quotation marks.</summary>
-    RowValues,
 }
 
 /// <summary>One tool's field. With a <paramref name="Selector"/>, the rule holds only where the nearest enclosing object with
@@ -53,11 +50,11 @@ internal static class McpDataDetailToolFields
     {
         ["get_pg_log_events"] = new McpToolField[]
         {
-            new("detail", McpDataDetailClass.Statement, McpToolFieldPart.RowValues),
+            new("detail", McpDataDetailClass.Statement),
             new("context", McpDataDetailClass.Statement),
             new("sample", McpDataDetailClass.Statement),
         },
-        ["get_store_log"] = new McpToolField[] { new("sample_line", McpDataDetailClass.Statement, McpToolFieldPart.RowValues) },
+        ["get_store_log"] = new McpToolField[] { new("sample_line", McpDataDetailClass.Statement) },
         ["get_pg_connections"] = new McpToolField[]
         {
             new("name", McpDataDetailClass.Login, Selector: "group_by", SelectorValue: "user"),
@@ -89,14 +86,6 @@ internal static class McpDataDetailToolFields
     private static readonly Regex s_owner = new(
         @"(?<= owner=)(?!\(none\) database=).+(?= database=)", RegexOptions.Singleline | RegexOptions.CultureInvariant);
 
-    /* The tool can cut the text inside a value, so what follows the lead is kept only from PostgreSQL's own closing words. */
-    private static readonly Regex s_keyValues = new(
-        @"(?<lead>\bKey \(.*?\)=\()(?:.*(?=\) (?:already exists|is not present|is still referenced|conflicts with|is duplicated))|.*)",
-        RegexOptions.Singleline | RegexOptions.CultureInvariant);
-
-    private static readonly Regex s_failingRow = new(
-        @"(?<lead>\b(?:Failing row contains|failing row contains \(.*?\) =) \().*", RegexOptions.Singleline | RegexOptions.CultureInvariant);
-
     /// <summary>The fields of <paramref name="tool"/>, or null when it has none.</summary>
     internal static McpToolField[]? For(string? tool) => tool is not null && s_byTool.TryGetValue(tool, out var fields) ? fields : null;
 
@@ -105,7 +94,6 @@ internal static class McpDataDetailToolFields
     {
         McpToolFieldPart.WhenAddress => IsAddress(value) ? masked(field.Class, value) : value,
         McpToolFieldPart.Owner => s_owner.Replace(value, m => masked(field.Class, m.Value)),
-        McpToolFieldPart.RowValues => masked(field.Class, s_failingRow.Replace(s_keyValues.Replace(value, "${lead}?"), "${lead}?)")),
         _ => s_noName.Contains(value) ? value : masked(field.Class, value),
     };
 

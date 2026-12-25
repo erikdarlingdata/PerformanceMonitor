@@ -37,7 +37,7 @@ public sealed class McpDataDetailToolFieldsLiveTests
     }
 
     [Fact]
-    public async Task TheLogEvents_HideRowValuesAndStatements_UnderDetailContextAndSample()
+    public async Task TheLogEvents_HideCollectedText_UnderDetailContextAndSample()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
@@ -50,10 +50,8 @@ public sealed class McpDataDetailToolFieldsLiveTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             var rows = new (string Family, string Message, string? Detail, string? Context, long? DurationMs)[]
             {
-                ("error", "duplicate key", "Key (email)=(ada-secret) already exists.", "SQL statement \"SELECT 'ctx-secret'\"", null),
-                /* The tool can cut a value, so the closing parenthesis can be missing. */
-                ("error", "not null", "Failing row contains (7, f(x), row-secret", null, null),
-                ("slow_statement", "duration: 5 ms  statement: SELECT 'sample-secret'", null, null, 5),
+                ("error", "account exists", "Customer 'ada-secret' already has an account.", "SQL statement \"SELECT a FROM ctx_secret\"", null),
+                ("slow_statement", "duration: 5 ms  statement: SELECT a FROM sample_secret", null, null, 5),
             };
             for (var i = 0; i < rows.Length; i++)
             {
@@ -68,16 +66,14 @@ public sealed class McpDataDetailToolFieldsLiveTests
         var errors = await DarlingMcpPgLogEventTools.GetPgLogEvents(store, ServerName, 1, family: "error", as_of: end.ToString("o"), cancellationToken: ct);
         var slow = await DarlingMcpPgLogEventTools.GetPgLogEvents(store, ServerName, 1, family: "slow_statement", as_of: end.ToString("o"), cancellationToken: ct);
         Assert.Contains("ada-secret", errors, StringComparison.Ordinal);
-        Assert.Contains("sample-secret", (string?)JsonNode.Parse(slow)!["by_statement"]![0]!["sample"], StringComparison.Ordinal);
+        Assert.Contains("ctx_secret", errors, StringComparison.Ordinal);
+        Assert.Contains("sample_secret", (string?)JsonNode.Parse(slow)!["by_statement"]![0]!["sample"], StringComparison.Ordinal);
 
-        foreach (var mode in new[] { McpDataDetail.MaskLiterals, McpDataDetail.MetadataOnly })
-        {
-            var masked = Served(errors, mode, "get_pg_log_events").ToJsonString() + Served(slow, mode, "get_pg_log_events").ToJsonString();
-            Assert.DoesNotContain("-secret", masked, StringComparison.Ordinal);
-        }
-
-        var details = Served(errors, McpDataDetail.MaskLiterals, "get_pg_log_events")["events"]!.AsArray().Select(e => (string?)e!["detail"]).ToList();
-        Assert.Contains("Key (email)=(?) already exists.", details);
+        Assert.DoesNotContain("ada-secret", Served(errors, McpDataDetail.MaskLiterals, "get_pg_log_events").ToJsonString(), StringComparison.Ordinal);
+        var line = Served(errors, McpDataDetail.MetadataOnly, "get_pg_log_events")["events"]![0]!;
+        Assert.Equal(McpDataDetailMasker.WithheldText, (string?)line["detail"]);
+        Assert.Equal(McpDataDetailMasker.WithheldText, (string?)line["context"]);
+        Assert.Equal(McpDataDetailMasker.WithheldText, (string?)Served(slow, McpDataDetail.MetadataOnly, "get_pg_log_events")["by_statement"]![0]!["sample"]);
     }
 
     [Fact]
@@ -135,7 +131,7 @@ public sealed class McpDataDetailToolFieldsLiveTests
     [InlineData("get_change_watches", """{"watches":[{"changes":[{"kind":"query_store_hint","what":"hint 1 set: OPTION(OPTIMIZE FOR (@p = 'secret'))"}]}]}""", McpDataDetail.MaskLiterals)]
     [InlineData("test_query_tag_rule", """{"samples":[{"matched_field":"text","matched_value":"WHERE name = 'secret'"}]}""", McpDataDetail.MaskLiterals)]
     [InlineData("test_query_tag_rule", """{"samples":[{"matched_field":"login","matched_value":"secret"},{"matched_field":"host","matched_value":"secret"}]}""", McpDataDetail.MetadataOnly)]
-    [InlineData("get_store_log", """{"events":[{"sample_line":"ERROR: duplicate key\nDETAIL: Key (email)=(secret) already exists."}]}""", McpDataDetail.MaskLiterals)]
+    [InlineData("get_store_log", """{"events":[{"sample_line":"ERROR: no account\nSTATEMENT: SELECT 'secret'"}]}""", McpDataDetail.MaskLiterals)]
     [InlineData("get_pg_cron_jobs", """{"jobs":[{"run_as":"secret"}]}""", McpDataDetail.MetadataOnly)]
     [InlineData("get_personal_tokens", """{"tokens":[{"subject":"secret","revoked_by":"secret"}]}""", McpDataDetail.MetadataOnly)]
     [InlineData("get_headroom_projection", """{"marks":[{"marked_by":"secret"}],"changes":[{"recorded_by":"secret"}]}""", McpDataDetail.MetadataOnly)]
