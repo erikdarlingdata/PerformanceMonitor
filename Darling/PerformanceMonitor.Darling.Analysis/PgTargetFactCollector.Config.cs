@@ -227,7 +227,7 @@ AND   c.name IN (
                    all fifty measured clusters). audit_config already rendered the pair not_applicable through an
                    engine-side arm (#3867, rider 1 of Erik's ruling); this is the fact saying it too, so
                    get_analysis_facts and every other reader agree with the tool. The value is still emitted —
-                   it is what the parameter group holds, and the write partial reads it off max_wal_size's
+                   the write partial reads it off max_wal_size's
                    metadata. Engine off the registry fact emitted before this method, through
                    MonitoredEngineKind — never a column's presence (#2530). */
                 var registry = facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion);
