@@ -15,6 +15,7 @@ using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Tests;
 using Xunit;
 
 namespace Lite.Tests;
