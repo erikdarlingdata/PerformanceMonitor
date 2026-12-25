@@ -657,6 +657,28 @@ public sealed class PgTargetMemoryTests
         Assert.Equal(!offered, text.Contains("ignores a custom value", StringComparison.Ordinal));
     }
 
+    /// <summary>#13198: the overcommit card names a change that moves the graded figure, and the real cost of a smaller shared_buffers.
+    /// The fixture's max_connections is 500. A null peak is a sum graded at max_connections.</summary>
+    [Theory]
+    [InlineData(120.0, false, "max_connections alone does not change this figure unless it goes below the 120 sessions seen", "Fewer max_connections")]
+    [InlineData(null, false, "Fewer max_connections behind a pooler", "sessions seen")]
+    [InlineData(500.0, false, "Fewer max_connections behind a pooler", "sessions seen")]
+    [InlineData(120.0, true, "more reads from storage", "OS page cache")]
+    [InlineData(120.0, false, "OS page cache", "more reads from storage")]
+    public void TheOvercommitRemediation_NamesAChangeThatMovesTheFigure_AndItsRealCost(double? peak, bool aurora, string says, string doesNotSay)
+    {
+        var knob = new Fact { Source = PgTargetSources.ConfigSource, Key = PgTargetFactKeys.ConfigSharedBuffers, Value = 4096, ServerId = 1 };
+        if (aurora) knob.Metadata["not_applicable_on_aurora"] = 1;
+        var sum = Sum(1.5);
+        sum.Metadata[PgTargetScorer.MemoryOvercommitBasisKey] = peak is null ? 0 : 1;
+        if (peak is { } sessions) sum.Metadata[PgTargetScorer.MemoryPeakBackendsKey] = sessions;
+
+        var text = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMemoryOvercommit, new List<Fact> { sum, knob }.ToFactLookup())!.Remediation;
+
+        Assert.Contains(says, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(doesNotSay, text, StringComparison.Ordinal);
+    }
+
     /* ───────────────────────── live: the careful test ───────────────────────── */
 
     /// <summary>The careful test. A stock-stamped server with a day of <c>pg_database_stats</c>, a config snapshot, and NO
