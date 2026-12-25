@@ -375,7 +375,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The instance CPU gauge (#2719), read from AWS Performance Insights, so an empty grid means the ingestor has not run.
+    /// The instance CPU gauge, read from AWS Performance Insights (#2719) or Azure Monitor (#12299), so an empty grid means the ingestor has not run.
     /// </summary>
     private async Task LoadPgCpuUtilizationAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
@@ -398,8 +398,9 @@ public partial class ViewerServerTab
         UpdateTruncationBanner(PgCpuDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL CPU"), startUtc);
         var cpuMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_cpu_utilization", 5));
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgCpuNote, await WatchedPanelNoteAsync("pg_cpu_utilization", rows.Count,
-            $"This collector samples AWS Performance Insights {CollectorCadenceText.Every(cpuMinutes)}, so a server added "
-            + "recently may have nothing here yet.", startUtc, endUtc, timer));
+            $"This collector samples {(_server.IsAzurePostgres ? "Azure Monitor" : "AWS Performance Insights")} {CollectorCadenceText.Every(cpuMinutes)}, so a server added "
+            + "recently may have nothing here yet."
+            + (_server.IsAzurePostgres && !_server.HasAzureResourceId ? " It needs the server's Azure resource id, which is not set." : string.Empty), startUtc, endUtc, timer));
     }
 
     /// <summary>

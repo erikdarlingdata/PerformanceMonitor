@@ -46,8 +46,8 @@ internal sealed class AzureMonitorMetricsIngestor
         ("active_connections", "count"),
     ];
 
-    /// <summary>The metrics only some servers have: Burstable tier credits, and read replica lag. Azure answers 400 for a whole call that names
-    /// a metric the server lacks, so each group is a call of its own and a refusal costs only that group.</summary>
+    /// <summary>The metrics only some servers have: Burstable tier credits, and read replica lag. Each group is a call of its own,
+    /// so an HTTP 400 costs only that group.</summary>
     internal static readonly IReadOnlyList<(string Label, IReadOnlyList<(string Name, string Unit)> Metrics)> OptionalGroups =
     [
         ("CPU credit", [("cpu_credits_remaining", "count"), ("cpu_credits_consumed", "count")]),
