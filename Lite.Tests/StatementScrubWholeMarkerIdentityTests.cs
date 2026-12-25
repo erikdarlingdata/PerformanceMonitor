@@ -44,7 +44,7 @@ public sealed class StatementScrubWholeMarkerIdentityTests : IDisposable
         var path = Path.Combine(_tempDir, "test.duckdb");
         using (var initializer = new DuckDbInitializer(path))
         {
-            await initializer.InitializeAsync();
+            await initializer.InitializeFromTemplateAsync();
         }
 
         var connection = new DuckDBConnection($"Data Source={path}");

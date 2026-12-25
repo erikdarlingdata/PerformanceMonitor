@@ -67,7 +67,7 @@ public sealed class NothingCollectedTests
         try
         {
             using var duckDb = new DuckDbInitializer(Path.Combine(folder, "test.duckdb"));
-            await duckDb.InitializeAsync();
+            await duckDb.InitializeFromTemplateAsync();
             var data = new LocalDataService(duckDb);
             using var connection = duckDb.CreateConnection();
             await connection.OpenAsync(TestContext.Current.CancellationToken);

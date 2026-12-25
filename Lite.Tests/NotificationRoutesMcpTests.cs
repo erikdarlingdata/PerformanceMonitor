@@ -52,7 +52,7 @@ public sealed class NotificationRoutesMcpTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "NotificationRoutesMcpTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _initializer = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
-        _initializer.InitializeAsync().GetAwaiter().GetResult();
+        _initializer.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _data = new LocalDataService(_initializer);
 
         _servers =
