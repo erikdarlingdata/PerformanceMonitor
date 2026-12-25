@@ -119,6 +119,34 @@ if (scenario === "periods") {
   const notMeasured = [io("empty", partly), io("empty"), io("unavailable", partly), io("unavailable", clear)].map((s) => model.buildSection(def("io"), s, have.io));
   out.cut = notMeasured.map((s) => s.rows.length);
   out.cutNotes = notMeasured.map((s) => s.notes.length);
+} else if (scenario === "reasons") {
+  const show = (id, before, after) => {
+    const s = model.buildSection(def(id), before, after);
+    return { text: s.notes.map((n) => n.text || n).join("\n"), detail: s.notes.map((n) => n.detail || "").join("\n"), warns: s.notes.filter((n) => !n.quiet).length, labels: s.rows.map((r) => r[0]) };
+  };
+  const held = (data) => good({ window_truncated: false, ...data });
+  const reply = (message, window_state = "all_clear", status = "empty") => model.sideOf({ kind: "empty", status, message, hints: { window_truncated: window_state !== "all_clear", window_state } });
+  const long = " " + "x".repeat(200);
+  const writes = { checkpoints_timed: 12, checkpoints_requested: 3, checkpoint_write_time_ms: 50, buffers_written_checkpoint: 9, buffers_clean: 7, wal_bytes: 100 };
+  const aurora = { ...writes, wal_bytes: null, checkpoint_note: "CLOCK-NOTE", wal_availability: "not_collected: NO-WAL" };
+  out.aurora = show("writes", held(aurora), held(aurora));
+  out.stock = show("writes", held(writes), held(writes));
+  out.restarted = show("writes", held(writes), held({ ...writes, checkpoints_requested: null, postmaster_restarted: true }));
+  const counted = { databases: [{ xact_commit: 5, tup_returned: 4, tup_fetched: 3, tup_inserted: 2, tup_updated: 1, tup_deleted: 1 }] };
+  out.uncounted = show("activity", held({ databases: [{ xact_commit: 5, tup_returned: null }] }), held(counted));
+  out.counted = show("activity", held(counted), held(counted));
+  const hitsOnly = { combinations: [{ backend_type: "b", object_type: "o", context: "c", reads: 0, read_time_ms: 0, writes: 0, hits: 8 }] };
+  const idle = reply("No autovacuum worker ran in 60 readable samples of the window." + long);
+  const blind = reply("No autovacuum worker ran in 50 readable samples of the window. 10 of the 60 samples were unreadable." + long);
+  out.quiet = [show("io", held(hitsOnly), held(hitsOnly)), show("vacuum", idle, idle)];
+  out.careful = [
+    show("io", held(hitsOnly), good({ ...hitsOnly, window_truncated: true })),
+    show("io", held(hitsOnly), good(hitsOnly)),
+    show("vacuum", idle, reply("Watched in part." + long, "partly_watched")),
+    show("vacuum", idle, blind),
+    show("vacuum", blind, blind),
+    show("vacuum", reply("No sample." + long, "not_watched", "unavailable"), idle),
+  ];
 } else if (scenario === "endBox") {
   globalThis.fetch = async (path) => ({ ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => "{}" });
   const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);

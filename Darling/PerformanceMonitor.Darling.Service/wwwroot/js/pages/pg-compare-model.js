@@ -8,6 +8,7 @@
 
 /* #12810: the pure half of #/pg-compare, without page code so a test can run it. The page (pg-compare.js) makes the reads,
    and it and the Markdown show the same section objects, so both have the same rows in the same order.
+   A note is a string, or {text, detail, quiet} (a reason with the whole of it, `quiet` when it is no warning).
    A cell is a string, {v, from, change} (a later value and the earlier one) or {v, more} (cut text and the whole of it). */
 import { fmtBytes, fmtInt, fmtMs, fmtNum } from "../util.js";
 
@@ -77,16 +78,21 @@ function asEmpty(res) {
 export function sideOf(reply) {
   const res = asEmpty(reply);
   if (res && res.kind === "data" && res.data) {
-    return { ok: true, data: res.data, partial: res.data.window_truncated === true || !!res.keptHours };
+    const d = res.data;
+    /* A reply without window_truncated comes from a failed coverage probe, and a cut list may hide a row. */
+    return { ok: true, data: d, partial: d.window_truncated === true || !!res.keptHours, whole: d.window_truncated === false && !res.keptHours && d.truncated !== true };
   }
   const why = res && res.message ? String(res.message).replace(/\s+/g, " ").trim() : "no data";
-  return { ok: false, why, status: res && res.kind === "empty" ? res.status : "error", watched: watchedAndEmpty(res) };
+  const watched = watchedAndEmpty(res);
+  return { ok: false, why, status: res && res.kind === "empty" ? res.status : "error", watched, whole: watched && (res.hints || {}).window_state === "all_clear" };
 }
 
 /* True only when the reply itself says that the whole window was collected, so its "nothing found" is a measured zero. */
 function watchedAndEmpty(res) {
   if (!res || res.kind !== "empty" || res.status !== "empty" || res.notHeld || res.keptHours) return false;
   if (res.data && res.data.collected_through_note) return false;
+  /* get_pg_autovacuum_workers says only in its text that the login could not read some samples. */
+  if (/\bsamples were unreadable\b/.test(res.message || "")) return false;
   const hints = res.hints || {};
   return hints.window_truncated === false && (hints.window_state == null || hints.window_state === "all_clear");
 }
@@ -192,6 +198,32 @@ function activityTotals(d) {
   };
 }
 
+/* A sentence for what `test` finds: said once when it is true of both periods, else with the period's name. */
+function sideNote(e, l, test, text) {
+  const [before, after] = [test(e.data), test(l.data)];
+  if (before && after) return text;
+  return before || after ? (before ? "Earlier" : "Later") + " period: " + text : null;
+}
+
+/* Why an Activity row has a dash on one side. */
+const ROW_COUNTS = ["tup_returned", "tup_fetched", "tup_inserted", "tup_updated", "tup_deleted"];
+function activityGaps(e, l) {
+  const counted = (d) => ROW_COUNTS.some((f) => sumOf(d.databases, f) != null);
+  const noBlocks = (d) => sumOf(d.databases, "blks_hit") === 0 && sumOf(d.databases, "blks_read") === 0;
+  const out = [];
+  if (counted(e.data) !== counted(l.data)) {
+    const gap = counted(e.data) ? l : e;
+    out.push((gap === e ? "Earlier" : "Later") + " period: " + (gap.zeroed ? "the read gives no row counts." : "row counts were not collected."));
+  }
+  if (noBlocks(e.data) !== noBlocks(l.data)) out.push(sideNote(e, l, noBlocks, "No blocks were read, so there is no cache hit figure."));
+  return out;
+}
+
+const ioGaps = (e, l) => [
+  sideNote(e, l, (d) => d.io_timing_tracked === false, "Read time was not measured. It needs track_io_timing."),
+  sideNote(e, l, (d) => d.write_counters_tracked_anywhere === false, "Writes were not counted."),
+].filter(Boolean).map((text) => ({ text, quiet: true }));
+
 const WRITE_FIELDS = [
   ["Timed checkpoints", "checkpoints_timed"],
   ["Requested checkpoints", "checkpoints_requested"],
@@ -203,6 +235,46 @@ const WRITE_FIELDS = [
   ["WAL records", "wal_records"],
   ["WAL full page images", "wal_fpi"],
 ];
+
+const CHECKPOINT_FIELDS = new Set(["checkpoints_timed", "checkpoints_requested", "checkpoint_write_time_ms", "checkpoint_sync_time_ms", "buffers_written_checkpoint"]);
+
+/* Only an Aurora reply has a checkpoint_note: its checkpoint figures say nothing about the write load. */
+const auroraNote = (e, l) => l.data.checkpoint_note || e.data.checkpoint_note || null;
+const noWal = (d) => typeof d.wal_availability === "string" && d.wal_availability.startsWith("not_collected");
+const walReason = (e, l) => String((noWal(l.data) ? l : e).data.wal_availability).replace(/^not_collected:?\s*/, "");
+
+function writeRows(e, l) {
+  const fields = auroraNote(e, l) ? WRITE_FIELDS.filter(([, f]) => !CHECKPOINT_FIELDS.has(f)) : WRITE_FIELDS;
+  return measureRows(fields.map(([label, f, format]) => ({ label, from: num(e.data[f]), to: num(l.data[f]), format })));
+}
+
+/* Why figures of the section are left out or a dash. */
+function writeNotes(e, l) {
+  const aurora = auroraNote(e, l);
+  const walGone = noWal(e.data) || noWal(l.data);
+  const wal = walGone ? walReason(e, l) : null;
+  const reset = (d) => d.counter_reset === true && WRITE_FIELDS.some(([, f]) => num(d[f]) == null && !(noWal(d) && f.startsWith("wal_")));
+  const out = [];
+  if (aurora) {
+    out.push({
+      text: "On Aurora, checkpoints run on a fixed clock whatever the write load, so they are left out." + (walGone ? " WAL figures do not exist there." : ""),
+      detail: [aurora, wal].filter(Boolean).join(" "),
+      quiet: true,
+    });
+  } else {
+    if (walGone) out.push({ text: sideNote(e, l, noWal, "WAL figures are not collected on this server."), detail: wal, quiet: true });
+    out.push(sideNote(e, l, (d) => d.postmaster_restarted === true, "PostgreSQL restarted, so requested checkpoints and the checkpoint times and buffers have no figure."));
+  }
+  out.push(sideNote(e, l, reset, "Statistics were reset, so some figures are missing."));
+  return out;
+}
+
+/* A reply with rows does not prove that the period was watched to its end, so these say "recorded". A null is no zero, so each sentence needs its own counters measured in both periods. */
+function quietWrites(e, l) {
+  const zero = (...fields) => fields.every((f) => e.data[f] === 0 && l.data[f] === 0);
+  if (auroraNote(e, l)) return zero("buffers_clean") ? "No buffers written by the background writer were recorded in either period." : null;
+  return zero("checkpoints_timed", "checkpoints_requested") ? "No checkpoint was recorded in either period." : null;
+}
 
 /* The most runs get_pg_autovacuum_workers returns in longest_runs. */
 const LONGEST_RUNS = 5;
@@ -219,6 +291,11 @@ function runNotes(e, l) {
   return [["Earlier", e, l], ["Later", l, e]]
     .map(([name, side, other]) => (lacks(side, other) ? name + " period: only the " + LONGEST_RUNS + " longest runs are read, a dash is a run not among them." : null));
 }
+
+const unreadNotes = (e, l) => [["Earlier", e], ["Later", l]].map(([name, side]) => {
+  const w = side.data.window || {};
+  return w.unreadable_samples > 0 ? name + " period: " + fmtInt(w.unreadable_samples) + " of " + fmtInt(w.samples) + " samples could not be read, so workers can be missing." : null;
+});
 
 function vacuumTotals(d) {
   const w = d.window || {};
@@ -314,17 +391,19 @@ const duration = (id) => ({ id, format: fmtMs });
 const MEASURE_HEADERS = ["Measure", "Earlier", "Later", "Change"];
 
 /* The two-sided sections: the read each makes, and the table made from two good sides. `zero` is the reply that a watched
-   period with nothing in it stands for. A read whose empty reply measures nothing has none. */
+   period with nothing in it stands for. A read whose empty reply measures nothing has none. `quiet` is said when both periods were
+   watched and nothing happened: words that "in either period." or "." ends, or a function of the two sides that gives the sentence.
+   `none` stands for a long reason of a period without an answer. */
 export const SECTIONS = [
   {
-    id: "activity", title: "Activity", read: "get_pg_database_stats", limit: 1000,
+    id: "activity", title: "Activity", read: "get_pg_database_stats", limit: 1000, quiet: "No database activity",
     headers: MEASURE_HEADERS, textColumns: 1,
     zero: { databases: [{ xact_commit: 0, xact_rollback: 0, blks_hit: 0, blks_read: 0 }], total_temp_bytes: 0, total_deadlocks: 0 },
     rows: (e, l) => measureRows(pair(activityTotals(e.data), activityTotals(l.data))),
-    note: (e, l) => [...cutNotes(1000)(e, l), ...resetNotes(e, l)],
+    note: (e, l) => [...cutNotes(1000)(e, l), ...resetNotes(e, l), ...activityGaps(e, l)],
   },
   {
-    id: "queries", title: "Top queries", read: "get_pg_top_queries", limit: 100,
+    id: "queries", title: "Top queries", read: "get_pg_top_queries", limit: 100, quiet: "No statement was recorded",
     headers: ["Query", "Status", "Total time", "Calls", "Time per call"], textColumns: 2, note: cutNotes(100),
     rows: (e, l) => matched(e.data.queries, l.data.queries, e, l, {
       limit: 100, keyOf: (r) => [r.database_name, r.queryid], labelOf: queryLabel, sums: ["total_exec_time_ms", "calls"],
@@ -332,7 +411,7 @@ export const SECTIONS = [
     }),
   },
   {
-    id: "waits", title: "Waits", read: "get_pg_wait_stats", limit: 100,
+    id: "waits", title: "Waits", read: "get_pg_wait_stats", limit: 100, quiet: "No waits were recorded",
     headers: ["Wait", "Status", "Wait time", "Waits"], textColumns: 2, note: cutNotes(100),
     rows: (e, l) => matched(e.data.waits, l.data.waits, e, l, {
       limit: 100, keyOf: (r) => [r.wait_type, r.wait_event], labelOf: (r) => r.wait_type + ": " + r.wait_event,
@@ -340,27 +419,28 @@ export const SECTIONS = [
     }),
   },
   {
-    id: "io", title: "I/O", read: "get_pg_io_stats", limit: 100,
-    headers: ["Source", "Status", "Reads", "Read time", "Writes"], textColumns: 2, zero: { combinations: [] }, note: cutNotes(100),
+    id: "io", title: "I/O", read: "get_pg_io_stats", limit: 100, quiet: "No reads from storage were recorded", none: "I/O was not measured in full",
+    headers: ["Source", "Status", "Reads", "Read time", "Writes"], textColumns: 2, zero: { combinations: [] }, note: (e, l) => [...cutNotes(100)(e, l), ...ioGaps(e, l)],
     rows: (e, l) => matched(e.data.combinations, l.data.combinations, e, l, {
       limit: 100, keyOf: (r) => [r.backend_type, r.object_type, r.context], labelOf: (r) => [r.backend_type, r.object_type, r.context].join(", "),
       sums: ["reads", "read_time_ms", "writes"], columns: [count("reads"), duration("read_time_ms"), count("writes")],
     }),
   },
   {
-    id: "writes", title: "Checkpoints and WAL", read: "get_pg_write_stats",
+    id: "writes", title: "Checkpoints and WAL", read: "get_pg_write_stats", quiet: quietWrites,
     headers: MEASURE_HEADERS, textColumns: 1,
-    rows: (e, l) => measureRows(WRITE_FIELDS.map(([label, f, format]) => ({ label, from: num(e.data[f]), to: num(l.data[f]), format }))),
+    rows: writeRows, note: writeNotes,
   },
   {
-    id: "vacuum", title: "Autovacuum", read: "get_pg_autovacuum_workers",
+    id: "vacuum", title: "Autovacuum", read: "get_pg_autovacuum_workers", quiet: "No autovacuum worker ran", none: "The workers were not watched in full",
     headers: MEASURE_HEADERS, textColumns: 1,
     zero: { window: { peak_workers: 0, saturated_share: 0, longest_runs: [] } },
     rows: (e, l) => measureRows(pair(vacuumTotals(e.data), vacuumTotals(l.data), { earlier: runsMayBeCut(e) ? null : 0, later: runsMayBeCut(l) ? null : 0 })),
-    note: runNotes,
+    note: (e, l) => [...runNotes(e, l), ...unreadNotes(e, l)],
   },
   {
     id: "plans", title: "Changed plans", read: "get_pg_plans", limit: 100, none: "No plan was captured",
+    quiet: (e, l, mixed) => (!e.ok && !l.ok ? "No plan was captured in either period." : mixed && mixed.size ? null : "No changed plan was captured."),
     headers: ["Query", "Earlier plans", "Later plans"],
     rows: (e, l, mixed) => planChanges(e.data.plans, l.data.plans, mixed),
     note: (e, l, mixed) => [
@@ -378,7 +458,7 @@ const sampledMs = (rows) => (rows || []).map((r) => {
 });
 
 export const SAMPLED_WAITS = {
-  id: "waits", title: "Waits", read: "get_pg_wait_sampling", limit: 1000,
+  id: "waits", title: "Waits", read: "get_pg_wait_sampling", limit: 1000, quiet: "No sampled waits were recorded",
   headers: ["Wait", "Status", "Sampled wait time (estimate)"], textColumns: 2, zero: { waits: [] },
   rows: (e, l) => matched(sampledMs(e.data.waits), sampledMs(l.data.waits), e, l, {
     limit: 1000, keyOf: (r) => [r.event_type, r.wait_event], labelOf: (r) => r.event_type + ": " + r.wait_event,
@@ -390,7 +470,7 @@ export const SAMPLED_WAITS = {
 /* The most hours get_pg_server_config_changes takes. */
 const CONFIG_MAX_HOURS = 168;
 
-export const CONFIG_SECTION = { id: "config", title: "Configuration changes", read: "get_pg_server_config_changes", none: "This span was not watched in full", headers: ["Changed at", "Setting", "Old", "New"] };
+export const CONFIG_SECTION = { id: "config", title: "Configuration changes", read: "get_pg_server_config_changes", none: "This span was not watched in full", quiet: "No setting changed", headers: ["Changed at", "Setting", "Old", "New"] };
 
 /* One two-sided section as drawn and as printed. A side that answered no data or an error is named and nothing is compared,
    but a watched period with nothing in it is compared as zero when the other one has rows. */
@@ -398,25 +478,42 @@ export function buildSection(def, earlierSide, laterSide, mixed) {
   const notes = [];
   const orZero = (name, side, other) => {
     if (!side.watched || !other.ok || !def.zero) return side;
-    notes.push(name + " period: watched, with nothing recorded.");
-    return { ok: true, data: def.zero };
+    notes.push({ text: name + " period: watched, with nothing recorded.", quiet: true });
+    return { ok: true, data: def.zero, whole: side.whole, zeroed: true };
   };
   const earlier = orZero("Earlier", earlierSide, laterSide);
   const later = orZero("Later", laterSide, earlierSide);
-  if (sameReason(earlier, later)) {
+  const quiet = quietText(def, earlier, later, mixed);
+  if (!earlier.ok && !later.ok && quiet) {
+    notes.push({ text: quiet, detail: earlier.why === later.why ? later.why : "Earlier period: " + earlier.why + " Later period: " + later.why, quiet: true });
+  } else if (sameReason(earlier, later)) {
     notes.push({
-      text: earlier.status === "error" ? "Neither period could be read." : (def.none || "Nothing to compare") + " in either period.",
+      text: earlier.status === "error" ? "Neither period could be read." : shortReason(def, earlier) + " in either period.",
       detail: earlier.why === later.why ? later.why : "Earlier period: " + earlier.why + " Later period: " + later.why,
     });
   } else {
     for (const [name, side] of [["Earlier", earlier], ["Later", later]]) {
-      if (!side.ok) notes.push(whyNote(name + " period: ", def, side));
+      if (!side.ok && side.whole && typeof def.quiet === "string") notes.push({ text: name + " period: " + def.quiet + ".", detail: side.why, quiet: true });
+      else if (!side.ok) notes.push(whyNote(name + " period: ", def, side));
       else if (side.partial) notes.push(name + " period: partly collected.");
     }
   }
   const rows = earlier.ok && later.ok ? def.rows(earlier, later, mixed) : null;
   if (rows && def.note) notes.push(...[def.note(earlier, later, mixed)].flat().filter(Boolean));
-  return finish(def, notes, rows);
+  return finish(def, notes, rows, quiet);
+}
+
+/* The section's sentence for two periods that were both watched whole, or null. */
+function quietText(def, earlier, later, mixed) {
+  if (!earlier.whole || !later.whole || !def.quiet) return null;
+  if (typeof def.quiet === "string") return def.quiet + " in either period.";
+  return def.quiet(earlier, later, mixed);
+}
+
+/* The few words for a reason that is too long to show. */
+function shortReason(def, side) {
+  if (side.status === "not_collected") return "Not collected on this server";
+  return def.none || "Nothing to compare";
 }
 
 /* Both periods failed for one reason: their sentences differ only in figures and times. */
@@ -428,7 +525,7 @@ function sameReason(a, b) {
 /* A short reason is shown whole. A long one is a plain sentence with the whole of it behind "More detail". */
 function whyNote(prefix, def, side) {
   if (side.why.length <= 160) return prefix + side.why;
-  const text = side.status === "error" ? "The read failed." : (def.none || "Nothing to compare") + ".";
+  const text = side.status === "error" ? "The read failed." : shortReason(def, side) + ".";
   return { text: prefix + text, detail: side.why };
 }
 
@@ -468,11 +565,17 @@ export function buildConfigSection(parts, localTime) {
     c.old_value ?? dash,
     c.new_value ?? dash,
   ]);
-  return finish(CONFIG_SECTION, notes, missing.length && !rows.length ? null : rows);
+  const whole = parts.every(({ side }) => side.whole);
+  if (missing.length && !rows.length) {
+    /* Two reads: the one that was watched and found nothing is named beside the one without an answer. */
+    for (const { name, side } of parts) if (name && !side.ok && side.whole) notes.push({ text: name + ": " + CONFIG_SECTION.quiet + ".", quiet: true });
+  }
+  return finish(CONFIG_SECTION, notes, missing.length && !rows.length ? null : rows, whole ? CONFIG_SECTION.quiet + "." : null);
 }
 
-function finish(def, notes, rows) {
-  if (rows && rows.length === 0) notes.push("No rows.");
+/* `quiet` is the sentence for an empty list of two watched periods. Without it the list is only called empty. */
+function finish(def, notes, rows, quiet) {
+  if (rows && rows.length === 0) notes.push(quiet ? { text: quiet, quiet: true } : "No rows.");
   if (rows && rows.length > ROW_CAP) notes.push(ROW_CAP + " of " + rows.length + " rows.");
   let shown = rows ? rows.slice(0, ROW_CAP) : [];
   let headers = def.headers;
@@ -506,7 +609,7 @@ export function reportMarkdown(report) {
     out.push("", "## " + s.title, "");
     for (const n of s.notes) {
       if (typeof n === "string") out.push(md(n), "");
-      else out.push(md(n.text), "", md(n.detail), "");
+      else out.push(md(n.text), "", ...(n.detail ? [md(n.detail), ""] : []));
     }
     if (!s.rows.length) continue;
     out.push("| " + s.headers.map(md).join(" | ") + " |", "|" + s.headers.map(() => "---|").join(""));
