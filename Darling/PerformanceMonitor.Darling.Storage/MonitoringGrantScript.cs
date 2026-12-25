@@ -277,7 +277,7 @@ public static class MonitoringGrantScript
         : GrantPlatform.SqlServer;
 
     /// <summary>The host name alone: no <c>tcp:</c> prefix, no <c>,port</c>, no surrounding space.</summary>
-    private static string BareHost(string? host)
+    internal static string BareHost(string? host)
     {
         var text = (host ?? "").Trim();
         if (text.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
