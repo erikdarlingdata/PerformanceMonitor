@@ -446,9 +446,9 @@
                                     <DataGridTextColumn Header="{x:Static local:ViewerLabels.AvgSqlServerCpuPercent}" Binding="{Binding AvgCpuPct, StringFormat=N1}" Width="90" ElementStyle="{StaticResource NumericCell}"/>
                                     <DataGridTextColumn Header="{x:Static local:ViewerLabels.P95SqlServerCpuPercent}" Binding="{Binding P95CpuPct, StringFormat=N1}" Width="90" ElementStyle="{StaticResource NumericCell}"/>
                                     <DataGridTextColumn Header="{x:Static local:ViewerLabels.MaxSqlServerCpuPercent}" Binding="{Binding MaxCpuPct, StringFormat=N1}" Width="90" ElementStyle="{StaticResource NumericCell}"/>
-                                    <!-- The figure that decides a low-CPU day's verdict: at 60% or more the day reads UNDER PROVISIONED. -->
+                                    <!-- The figure that decides a low-CPU day's verdict: at 60% or more, with total server memory near its target, the day reads UNDER PROVISIONED. -->
                                     <DataGridTextColumn Binding="{Binding StolenMemoryPct, StringFormat=N1, TargetNullValue='--'}" Width="Auto" MinWidth="110" ElementStyle="{StaticResource NumericCell}">
-                                        <DataGridTextColumn.Header><TextBlock Text="Stolen Mem %" FontWeight="Bold" ToolTip="Stolen memory as a share of total server memory, averaged over the day. At 60% or more the day reads UNDER PROVISIONED even at low CPU."/></DataGridTextColumn.Header>
+                                        <DataGridTextColumn.Header><TextBlock Text="Stolen Mem %" FontWeight="Bold" ToolTip="Stolen memory as a share of total server memory, averaged over the day. At 60% or more, with total server memory at 90% or more of its target, the day reads UNDER PROVISIONED even at low CPU."/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Header="Mem Ratio" Binding="{Binding MemoryRatio, StringFormat=N2}" Width="Auto" MinWidth="90" ElementStyle="{StaticResource NumericCell}"/>
                                 </DataGrid.Columns>

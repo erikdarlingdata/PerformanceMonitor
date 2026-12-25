@@ -12,7 +12,7 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The FinOps provisioning verdict for one server, one predicate both apps call.
-/// <para>Never test total over target server memory: it converges at 1.0 on a warm instance, so every server would read
+/// <para>Never test total over target server memory on its own: it converges at 1.0 on a warm instance, so every server would read
 /// under-provisioned (#2246). The thresholds come from fleet distributions with no grant pressure in them, so only the tests
 /// show the memory term can fire.</para>
 /// <para>Pressure outranks idleness: <see cref="Evaluate"/> tests under-provisioning first, since a CPU-quiet server can still

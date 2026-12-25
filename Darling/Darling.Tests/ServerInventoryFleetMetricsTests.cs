@@ -53,7 +53,7 @@ public sealed class ServerInventoryFleetMetricsTests
 
     // ── A server with no CPU sample gets no verdict ──
 
-    /// <summary>One fleet-read row shaped like <c>ServerMetricsSql</c>'s SELECT list (ordinals 0-21), so the
+    /// <summary>One fleet-read row shaped like <c>ServerMetricsSql</c>'s SELECT list, so the
     /// verdict decision can be exercised without a store. Workers come back NULL, as they do for a server with
     /// no memory sample; the grant columns are COALESCEd to 0 by the SELECT.</summary>
     private static DbDataReader FleetRow(decimal? avgCpu, decimal? maxCpu, decimal? p95Cpu, int? engineEdition = null, string? edition = null,
