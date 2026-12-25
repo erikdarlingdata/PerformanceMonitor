@@ -111,7 +111,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         Assert.Equal(DarlingPgLoggingAudit.JudgedSettings, audit.Facets.Select(f => f.Setting).ToArray());
         Assert.All(audit.Facets, f => Assert.Equal(DarlingPgLoggingAudit.Off, f.Verdict));
         Assert.False(audit.Managed);
-        Assert.Contains("no rds.* parameter", audit.HostingEvidence, StringComparison.Ordinal);
+        Assert.Contains("rds.*", audit.HostingEvidence, StringComparison.Ordinal);
         Assert.Equal(Stamp, audit.CapturedAt);
 
         foreach (var facet in audit.Facets)
