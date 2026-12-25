@@ -91,8 +91,7 @@ public sealed class PgSecurityListTests
         Assert.Equal("", Row("superuser_logins", "ok", 2, items).Details);
     }
 
-    [Fact]
-    public void TheWebPage_WritesTheSameWords()
+    private static JsonElement RunPage()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "pg-security-list-harness.mjs"));
@@ -109,7 +108,6 @@ public sealed class PgSecurityListTests
             throw; // not reached: Assert.Skip throws
         }
 
-        JsonElement r;
         using (proc)
         {
             /* Both pipes are read at once: node waits when one is full, and a Windows pipe holds less than this harness prints. */
@@ -117,9 +115,14 @@ public sealed class PgSecurityListTests
             var output = proc.StandardOutput.ReadToEnd().Trim();
             Assert.True(proc.WaitForExit(30000), "the security list harness did not finish in 30 s");
             Assert.True(proc.ExitCode == 0, "the security list harness failed: " + error.GetAwaiter().GetResult());
-            r = JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
+            return JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
         }
+    }
 
+    [Fact]
+    public void TheWebPage_WritesTheSameWords()
+    {
+        var r = RunPage();
         var states = r.GetProperty("states").EnumerateArray().ToArray();
         Assert.Equal(new[] { "OK", "Review", "Warning", "Not visible", "Does not apply" }, states.Select(s => s.GetProperty("state").GetString()));
         Assert.Equal(new[] { "Healthy", "Warning", "Warning", "Unknown", "Unknown" }, states.Select(s => s.GetProperty("sev").GetString()));
