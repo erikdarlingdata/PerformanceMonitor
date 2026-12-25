@@ -42,7 +42,7 @@ public sealed class PerfCastSqlLimitsSummariesTests
         Assert.True(workers.Finding.Crossed);
         Assert.Equal(new PerfCastSubject("server", "worker threads"), workers.Summary.Subject);
         Assert.Equal(600d, workers.Summary.TodayUse);
-        Assert.Equal(new PerfCastLimit("worker threads", 512, "threads", "max_workers_count"), workers.Summary.Limit);
+        Assert.Equal(new PerfCastLimit("worker threads", 512, "threads", "the instance's max worker threads"), workers.Summary.Limit);
         Assert.Equal(PerfCastHeadroomState.ReachedAtToday, workers.Summary.Headroom.State);
         Assert.Equal(1d, workers.Summary.Headroom.ReachedAtMultiplier);
         Assert.Equal(SqlLimitsSummaries.QueriesUnit, workers.Summary.Headroom.GrowthUnit);

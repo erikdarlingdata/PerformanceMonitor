@@ -338,12 +338,12 @@ public sealed class DatabaseSizeStatsObjectiveRungTests
         var capped = Size("capped");
         Assert.True(capped.Crossed);
         Assert.Equal(500 * Gb, capped.Limit.Value);
-        Assert.Contains("MaxSizeInBytes", capped.Limit.Basis, StringComparison.Ordinal);
+        Assert.Contains("own max size", capped.Limit.Basis, StringComparison.Ordinal);
 
         var roomy = Size("roomy");
         Assert.False(roomy.Crossed);
         Assert.Equal(2 * Tb, roomy.Limit.Value);
-        Assert.Contains("MaxSizeInBytes", roomy.Limit.Basis, StringComparison.Ordinal);
+        Assert.Contains("own max size", roomy.Limit.Basis, StringComparison.Ordinal);
 
         /* A NULL pair is unknown: no finding, no pass, and the database stays in the assumption path. */
         Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "unknown");

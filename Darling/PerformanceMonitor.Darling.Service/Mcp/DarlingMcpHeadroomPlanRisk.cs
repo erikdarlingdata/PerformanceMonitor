@@ -150,6 +150,7 @@ internal static class DarlingMcpHeadroomPlanRisk
     {
         state,
         sentence,
+        next_call = (string?)null,
         range = Range,
         queries_checked = 0,
         plans_parsed = 0,
@@ -192,6 +193,8 @@ internal static class DarlingMcpHeadroomPlanRisk
     {
         state = result.State,
         sentence = result.Sentence,
+        // #13191: the sentence is printed to a reader, so the tool that lists the plans too large to read is named here.
+        next_call = result.PlansTooLarge > 0 ? "get_oversized_plan_backlog lists the plans too large to read." : null,
         range = Range,
         queries_checked = result.QueriesChecked,
         plans_parsed = result.PlansParsed,
