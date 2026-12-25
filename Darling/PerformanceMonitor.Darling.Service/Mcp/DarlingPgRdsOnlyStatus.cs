@@ -108,6 +108,41 @@ internal static class DarlingPgRdsOnlyStatus
         }
     }
 
+    /// <summary>
+    /// #13213: the twin of <see cref="AzureResourceIdMissingAsync"/> for a Cloud SQL or AlloyDB server with no Google resource name stored. Null for
+    /// every other target and with a stored name. A failed read makes no claim.
+    /// </summary>
+    internal static async Task<string?> GoogleResourceNameMissingAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken,
+        string lacking = "CPU, memory, storage, I/O and connection figures are not read from Google Cloud Monitoring")
+    {
+        try
+        {
+            var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken);
+            if (!MonitoredEngineKind.IsGooglePostgres(engineKind))
+            {
+                return null;
+            }
+
+            await using var command = postgres.CreateCommand(
+                "SELECT google_resource_name IS NOT NULL FROM config_monitored_servers WHERE server_id = $1");
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            if (await command.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                return null;
+            }
+
+            return $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)} with no Google resource name stored, so its {lacking}. "
+                + "Set the server's google_resource_name (edit_server, or the Google resource name field in the add-server dialog) and the collectors read them from the next run. "
+                + "Nothing else is missing: the engine does support this read.";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     /// <param name="collectorName">The collector whose last run decides.</param>
     /// <param name="sourceClause">What the collector reads and why a stock server lacks it, ending before the sentence that says the service's routing.</param>
     /// <param name="lacking">What this server therefore does not collect, completing "So this server does not collect ...".</param>

@@ -81,10 +81,11 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                 /* #12289: the collector's gate is Aurora or an RDS endpoint, and the store keeps no RDS fact for a PostgreSQL target, so a stock
                    server passes the engine check above. Its collector has no run on record, which is what says the gate shut it out. */
                 /* #12299: an Azure flexible server with no resource id has no Azure Monitor read to wait on: the setting is what is missing. */
-                var azureSetting = await DarlingPgRdsOnlyStatus.AzureResourceIdMissingAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
-                if (azureSetting is not null)
+                var missingSetting = await DarlingPgRdsOnlyStatus.AzureResourceIdMissingAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
+                    ?? await DarlingPgRdsOnlyStatus.GoogleResourceNameMissingAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
+                if (missingSetting is not null)
                 {
-                    return McpHelpers.Status("precondition", azureSetting);
+                    return McpHelpers.Status("precondition", missingSetting);
                 }
 
                 var stock = await DarlingPgRdsOnlyStatus.StatusAsync(
@@ -126,6 +127,10 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                      + "server's fixed compute size and is the saturation figure. memory_percent is the share of "
                      + "memory in use, the bucket's highest sample. Azure Monitor reports no memory in bytes and "
                      + "an Azure server has no ACU, so those columns are always null here."
+                     : MonitoredEngineKind.IsGooglePostgres(engineKind)
+                     ? "cpu_percent and memory_percent come from Google Cloud Monitoring. cpu_percent is a share of the "
+                     + "instance's vCPUs and is the saturation figure. memory_percent is the share of memory in use, the bucket's "
+                     + "highest sample, and is null on AlloyDB, for which Google gives none. The byte and ACU columns are always null here."
                      : "cpu_percent is os.cpuUtilization.total.avg from AWS Performance Insights - percent "
                      + "of the capacity CURRENTLY ALLOCATED, not of a fixed ceiling. On Aurora Serverless "
                      + "v2 the allocation is re-sized continuously, so a 1-vCPU instance reads 100% "

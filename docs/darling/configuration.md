@@ -93,6 +93,7 @@ The list can be empty. A new install starts with `"servers": []`, and you add th
 | `awsRoleArn` | *(none)* | PostgreSQL targets on Amazon RDS or Aurora only: the IAM role ARN (such as `arn:aws:iam::123456789012:role/darling-monitor`) Darling assumes for this server's AWS calls (the host check, CPU and host memory from Performance Insights, and the log reads behind plan capture, deadlocks and log events). With none, the process's own AWS credentials are used. The role must be allowed: a role named in `servers[]` is allowed by being here, and the web, MCP, desktop viewer and `--add-server` can set only roles listed in [`allowedAwsRoles`](#allowedawsroles-array-optional). See the [runbook](../postgres-first-target-runbook.md) for the trust policy |
 | `awsExternalId` | *(none)* | Optional, needs `awsRoleArn`: the external ID sent when the role is assumed, to match the trust policy's `sts:ExternalId` condition. 2 to 1224 characters. Never returned by the web or MCP and never written to a log |
 | `azureResourceId` | *(none)* | PostgreSQL targets on Azure Database for PostgreSQL flexible server or Azure HorizonDB only: the ARM resource id (`/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}`) Darling uses to find this server in Azure. The host must be exactly `{name}.postgres.database.azure.com`, so the server name in the id is the first label of the host. For HorizonDB the id is `/subscriptions/{id}/resourceGroups/{group}/providers/Microsoft.HorizonDb/clusters/{cluster}`, and the host starts with the cluster name and ends in `.horizondb.azure.com`. A private link or custom host, another cloud and a SQL Server target are refused. The id is allowed by being here: the web and MCP can set only an id whose subscription is listed in [`azureMonitor.allowedAzureSubscriptions`](#azuremonitor-object-optional). The desktop viewer cannot read that list, so it stores an id as typed, and the service reads Azure only for a listed subscription. See [azureMonitor](#azuremonitor-object-optional) for the sign-in and the role |
+| `googleResourceName` | *(none)* | PostgreSQL targets on Google Cloud SQL or AlloyDB only: the name Darling uses to find this server in Google Cloud. For Cloud SQL it is `projects/{project}/instances/{instance}`. For AlloyDB it is `projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance}`. A SQL Server target is refused. The project is allowed by being here. The web and MCP can set only a name whose project is listed in [`googleCloud.allowedProjects`](#googlecloud-object-optional). The desktop viewer cannot read that list, so it stores a name as typed, and the service reads Google only for a listed project |
 | `patroniUrls` | *(none)* | PostgreSQL targets run by Patroni only: 1 to 5 addresses of the Patroni REST API, separated by commas, such as `https://pg1:8008, https://pg2:8008`. No path, user name or password. Seeds a new row only, so an edit in the file does not change a server that is already registered |
 | `remediationUsername` | *(none)* | **Optional second credential, for operator-initiated remediation (#2138) and the Level 3 server actions an agent can run (#5632).** The credential above stays read-only forever and is never used for a write. Omit both remediation keys — the default — and a server you add has no remediation login. For a server that is already registered, leaving the keys out changes nothing: the store keeps the login it has. Both halves are required; one alone counts as unarmed and the service says so at connect. Always SQL auth when set, so there is no `remediationAuth` key: an integrated remediation identity would be the service account, which is the monitoring identity |
 | `remediationEncryptedPassword` | *(none)* | The remediation credential's secret: an `env:NAME` / `file:/path` reference, or a DPAPI blob from `--encrypt-password`. **Only a reference works everywhere.** A DPAPI blob still works for operator-initiated remediation (#2138), but the agent server actions (plan force, plan eviction and session kill) accept only an `env:` or `file:` reference and refuse a blob; `--validate-config` and the service log at start warn about a blob. There is deliberately **no plaintext variant** of this one — a wrong monitoring password fails a read, a wrong remediation password fails a write against a production server. Unlike the other per-server keys, **both remediation keys are re-read from darling.json on every start**: an entry with both keys sets or replaces that registered server's remediation login. Anything else leaves the login alone. An entry with neither key never clears a login that was set in the store, and **removing the keys does not disarm a server**. To stop agent actions on a server, turn off its action switches, or turn off agent changes service-wide; the switches cover agent actions only, not operator remediation from the Viewer. To remove a server's remediation login entirely, so neither agents nor operators can use it, first take both keys out of darling.json (an entry with both keys would set the login again on the next start), then run this as the store owner: `UPDATE config_monitored_servers SET remediation_username = NULL, remediation_encrypted_password = NULL, modified_at = now() AT TIME ZONE 'UTC' WHERE name = 'alpha-sql-01';`. An entry with only one key is logged and changes nothing. A server that is not in darling.json is never touched. The login is written only to the registered server that pairs with the entry by id (else by name, among rows no other entry claimed by id), and only when that server's host, port, engine and other connection settings are the entry's: otherwise it is skipped and the log names the server. A password that is none of an `env:`/`file:` reference, a sealed value or a DPAPI blob is not written (the log gives its shape, never the value). Services that share one store should declare the same logins, because each one copies its own darling.json when it starts. The log says when a login is set or changed |
@@ -234,6 +235,33 @@ For an Azure HorizonDB cluster, give the identity **Monitoring Reader** on the c
   "clientId": "00000000-0000-0000-0000-000000000001",
   "secret": "env:DARLING_AZURE_SECRET",
   "allowedAzureSubscriptions": [ "11111111-2222-3333-4444-555555555555" ]
+}
+```
+
+## googleCloud (object, optional)
+
+How the service signs in to Google Cloud for the servers that carry a `googleResourceName`, and which projects a name may use. It is in the file only and is read at start, so restart the service after you change it. With no block, the service uses Google's application default credentials and no project is listed.
+
+| Key | Default | Notes |
+|---|---|---|
+| `credentialFile` | *(none)* | The full path of a Google credential file: a service account key or a workload identity file. A key written into `darling.json` is refused. With no path, the service uses the file that `GOOGLE_APPLICATION_CREDENTIALS` names, then the service account of the Google virtual machine |
+| `allowedProjects` | `[]` | The project ids the web and MCP may use in a server's `googleResourceName`. A `servers[]` entry in this file that has a `googleResourceName` counts as listed. With an empty list, the web and MCP cannot set a name. Example: `[ "my-project" ]` |
+
+On a Google virtual machine, the default service account is used and you need no key. The access scopes of the machine must allow the reads. On any other machine, set `credentialFile`.
+
+Give the account these roles on the project:
+
+- `roles/monitoring.viewer`, for CPU, memory, storage, I/O and connections.
+- `roles/cloudsql.viewer` for Cloud SQL or `roles/alloydb.viewer` for AlloyDB, for the events.
+
+Turn on these APIs in the project: Cloud Monitoring, and Cloud SQL Admin or AlloyDB.
+
+Google bills reads of Cloud Monitoring by the number of time series returned, and gives a free amount each month. See [Google's prices](https://cloud.google.com/products/observability/pricing).
+
+```json
+"googleCloud": {
+  "credentialFile": "/etc/darling/google-credentials.json",
+  "allowedProjects": [ "my-project" ]
 }
 ```
 

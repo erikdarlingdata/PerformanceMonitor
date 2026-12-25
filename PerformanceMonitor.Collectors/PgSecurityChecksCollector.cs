@@ -72,7 +72,7 @@ WITH env AS (
     SELECT
         current_setting('server_version_num')::int / 10000 AS major,
         coalesce(pg_catalog.has_function_privilege(current_user, pg_catalog.to_regprocedure('pg_catalog.pg_hba_file_rules()'), 'EXECUTE'), false) AS hba_can,
-        EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname IN ('rdsadmin', 'azuresu', 'azure_pg_admin', 'cloudsqladmin')) AS managed
+        EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname IN ('rdsadmin', 'azuresu', 'azure_pg_admin', 'cloudsqladmin', 'alloydbadmin')) AS managed
 ),
 hba_doc AS (
     SELECT CASE WHEN e.hba_can AND e.major >= 10
@@ -134,7 +134,7 @@ hits (check_name, severity, item, sort_key) AS (
     SELECT 'superuser_logins', 1, jsonb_build_object('role', r.rolname), r.rolname::text
     FROM pg_catalog.pg_roles AS r
     WHERE r.rolsuper AND r.rolcanlogin AND r.oid <> 10
-    AND   r.rolname NOT IN ('rdsadmin', 'azuresu', 'azure_pg_admin', 'cloudsqladmin', 'cloudsqlagent', 'cloudsqlimportexport', 'cloudsqlreplica')
+    AND   r.rolname NOT IN ('rdsadmin', 'azuresu', 'azure_pg_admin', 'cloudsqladmin', 'cloudsqlagent', 'cloudsqlimportexport', 'cloudsqlreplica', 'alloydbadmin')
     UNION ALL
     SELECT 'server_access_logins', 1, jsonb_build_object('role', r.rolname, 'granted', g.rolname), r.rolname::text || ' ' || g.rolname::text
     FROM pg_catalog.pg_roles AS r

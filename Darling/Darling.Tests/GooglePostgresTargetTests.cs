@@ -89,7 +89,6 @@ public sealed class GooglePostgresTargetTests
     [InlineData("pg_plan_capture", false, "Cloud Logging")]
     [InlineData("pg_host_stats", false, "system_stats")]
     [InlineData("pg_kernel_stats", false, "pg_stat_kcache")]
-    [InlineData("pg_predicate_stats", true, null)]
     [InlineData("pg_wait_sampling", true, null)]
     public void Collectors_RunOnGoogleOnlyWhereTheyCan(string collector, bool runs, string? named)
     {
@@ -106,19 +105,36 @@ public sealed class GooglePostgresTargetTests
         }
     }
 
+    /// <summary>Only Cloud SQL has a database flag that loads pg_qualstats, so AlloyDB gets a permanent gap and no setup step.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PredicateStats_RunOnCloudSqlOnly(bool isAlloyDb)
+    {
+        var target = new CollectorTargetInfo
+        {
+            Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 17, PostgresVersionNum = 170005, IsCloudSqlPostgres = !isAlloyDb, IsAlloyDb = isAlloyDb,
+        };
+
+        Assert.Equal(!isAlloyDb, CollectorCatalog.AppliesTo(CollectorCatalog.Find("pg_predicate_stats")!, target));
+        var message = CollectorEngineCapability.NotCollectedMessage("g", 0, MonitoredEngineKind.For(target), "pg_predicate_stats", AwsRdsKind.None);
+        Assert.Equal(isAlloyDb, message is not null);
+        Assert.DoesNotContain("pg_available_extensions", message ?? string.Empty, StringComparison.Ordinal);
+    }
+
     /// <summary>An extension Google offers asks for the platform's own database flag, never for shared_preload_libraries.</summary>
     [Theory]
-    [InlineData(false, "cloudsql.enable_pg_qualstats")]
-    [InlineData(true, "alloydb.enable_pg_qualstats")]
-    public void MissingExtensionThatGoogleOffers_NamesTheDatabaseFlag(bool isAlloyDb, string flag)
+    [InlineData(false, "pg_predicate_stats", "pg_qualstats", "cloudsql.enable_pg_qualstats")]
+    [InlineData(true, "pg_cron_job_runs", "pg_cron", "alloydb.enable_pg_cron")]
+    public void MissingExtensionThatGoogleOffers_NamesTheDatabaseFlag(bool isAlloyDb, string collector, string extension, string flag)
     {
         var (status, text) = DarlingWorker.PostgresFaultOutcome(
-            new PostgresException("relation \"pg_qualstats\" does not exist", "ERROR", "ERROR", "42P01"),
-            "pg_predicate_stats", "appdb", isCloudSqlPostgres: !isAlloyDb, isAlloyDb: isAlloyDb);
+            new PostgresException($"relation \"{extension}\" does not exist", "ERROR", "ERROR", "42P01"),
+            collector, "appdb", isCloudSqlPostgres: !isAlloyDb, isAlloyDb: isAlloyDb);
 
         Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, status);
         Assert.Contains(flag, text, StringComparison.Ordinal);
-        Assert.Contains("CREATE EXTENSION pg_qualstats", text, StringComparison.Ordinal);
+        Assert.Contains($"CREATE EXTENSION {extension}", text, StringComparison.Ordinal);
         Assert.DoesNotContain("shared_preload_libraries", text, StringComparison.Ordinal);
     }
 

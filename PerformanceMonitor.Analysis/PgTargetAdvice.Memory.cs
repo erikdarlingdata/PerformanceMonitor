@@ -278,6 +278,30 @@ public static partial class PgTargetAdvice
                 };
             }
 
+            if (pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryReasonGoogleNoRowsKey) > 0)
+            {
+                return s_hostMemoryPressureStatic with
+                {
+                    Headline = "Host memory is unavailable for this window: Google Cloud Monitoring gave no rows",
+                    Investigation = "This Cloud SQL server has a Google resource name stored, so its memory is read from Google Cloud Monitoring (memory_percent) into " +
+                        "pg_cpu_utilization, and the window holds no row. No pressure reading is made: a missing reading is unknown, never no pressure. " +
+                        "The read may not have run yet, or Google returned no points (it answers a wrong instance name with none)." + sumClause,
+                    Remediation = "get_collection_health shows whether the pg_cpu_utilization collector ran for this server, and get_collection_log has the precondition text " +
+                        "if the role or the resource name is wrong.",
+                };
+            }
+
+            if (pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryReasonAlloyDbKey) > 0)
+            {
+                return s_hostMemoryPressureStatic with
+                {
+                    Headline = "Host memory has no percentage on AlloyDB: no pressure reading, no composition check",
+                    Investigation = "Google Cloud Monitoring gives no memory percentage for an AlloyDB instance, so there is no pressure reading. " +
+                        "That is unknown, never no pressure." + sumClause,
+                    Remediation = "Nothing is missing on this server. The Google Cloud console shows the instance's memory.",
+                };
+            }
+
             return s_hostMemoryPressureStatic with
             {
                 Headline = noSource

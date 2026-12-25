@@ -624,7 +624,7 @@ them; more than 30 `get_pg_*` tools in all, registered by the same service:
 | `get_pg_autovacuum_health` | tables ranked by how far past their **own** trigger threshold, each with `recent_runs` — what its automatic vacuums and analyzes cost, from the `log_autovacuum_min_duration` reports in `pg_log_events` (#3603; `log_autoanalyze_min_duration` supplies the analyze reports on PostgreSQL 19 and later) |
 | `get_pg_io_stats` | I/O by (backend type, object, context) — who, what, and why (PostgreSQL 16+) |
 | `get_pg_io_trend` | one (backend type, context) pair's rates and hit ratio over time |
-| `get_pg_cpu_utilization` | instance CPU from AWS Performance Insights (Aurora and RDS) or Azure Monitor (Azure) |
+| `get_pg_cpu_utilization` | instance CPU from AWS Performance Insights (Aurora and RDS), Azure Monitor (Azure) or Google Cloud Monitoring (Cloud SQL and AlloyDB) |
 | `get_pg_kernel_stats` | OS-level CPU and device I/O per query shape (`pg_stat_kcache`) — the burning-vs-waiting split beside `get_pg_top_queries` |
 | `get_pg_predicate_stats` | which columns queries filter on and how selectively (`pg_qualstats`) — the evidence behind an index idea |
 | `get_pg_blocking` | blocking chains that were SAMPLED, with the root attributed |

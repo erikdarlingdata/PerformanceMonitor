@@ -52,6 +52,12 @@ SELECT azure_resource_id
 FROM config_monitored_servers
 WHERE azure_resource_id IS NOT NULL";
 
+    /// <summary>The registry's Google resource names (#13213), for the name set. An older store adds nothing.</summary>
+    internal const string RegistryGoogleSql = @"
+SELECT google_resource_name
+FROM config_monitored_servers
+WHERE google_resource_name IS NOT NULL";
+
     /// <summary>The registry's Patroni addresses (#12875, store version 409), for the name set. An older store adds nothing.</summary>
     internal const string RegistryPatroniSql = @"
 SELECT patroni_urls
@@ -413,6 +419,7 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         string Registry = RegistryNamesSql,
         string RegistryAws = RegistryAwsSql,
         string RegistryAzure = RegistryAzureSql,
+        string RegistryGoogle = RegistryGoogleSql,
         string RegistryPatroni = RegistryPatroniSql,
         string RegistryReplica = RegistryReplicaSql,
         string RegistryXeSessionDatabases = RegistryXeSessionDatabasesSql,
@@ -471,6 +478,14 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         }, ct, missingColumnIsEmpty: true))
         {
             failedNameSource ??= "config_monitored_servers (azure resource id)";
+        }
+
+        if (!await TryReadAsync(postgres, sql.RegistryGoogle, reader =>
+        {
+            DiagnosticsBundle.SeedGoogleResourceName(aliaser, reader.IsDBNull(0) ? null : reader.GetString(0));
+        }, ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "config_monitored_servers (google resource name)";
         }
 
         if (!await TryReadAsync(postgres, sql.RegistryPatroni, reader =>
