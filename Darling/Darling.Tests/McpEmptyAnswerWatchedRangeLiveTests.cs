@@ -231,7 +231,6 @@ VALUES ($1, $2, $3, $4, 'AppDb', 1, 1, 'Regular', $2, $2, 10, 1000, 1000, 1, $2)
         if (state == "rollup_only")
         {
             /* The raw row goes once both rollups hold its hour, as the raw purge leaves it. */
-
             foreach (var view in new[]
                      {
                          PerformanceMonitor.Darling.Storage.TimescaleSupport.QueryStoreStatsIntervalHourlyView,

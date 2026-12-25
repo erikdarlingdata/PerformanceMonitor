@@ -184,7 +184,7 @@ public sealed class DailySummaryMaxRoutesLiveTests
         var store = new Store { Scratch = scratch, Connection = new NpgsqlConnection(scratch.ConnectionString), Ct = ct };
         try
         {
-            store.Sql = await SeedAsync(store.Connection, route, plants, hourlyHoles, rawTrimTo, ct);
+            store.Sql = await SeedAsync(scratch, store.Connection, route, plants, hourlyHoles, rawTrimTo, ct);
             return store;
         }
         catch
@@ -195,7 +195,7 @@ public sealed class DailySummaryMaxRoutesLiveTests
     }
 
     private static async Task<string> SeedAsync(
-        NpgsqlConnection connection, Route route, (DateTime At, string Hash)[] plants, DateTime[] hourlyHoles, DateTime? rawTrimTo, CancellationToken ct)
+        ScratchPostgres scratch, NpgsqlConnection connection, Route route, (DateTime At, string Hash)[] plants, DateTime[] hourlyHoles, DateTime? rawTrimTo, CancellationToken ct)
     {
         await connection.OpenAsync(ct);
 
