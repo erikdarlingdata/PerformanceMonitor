@@ -531,9 +531,13 @@ public partial class PlanViewerControl
             {
                 var mg = s.MemoryGrant;
                 AddPropertySection("Memory Grant Info");
-                AddPropertyRow("Granted", $"{mg.GrantedMemoryKB:N0} KB");
-                AddPropertyRow("Max Used", $"{mg.MaxUsedMemoryKB:N0} KB");
-                AddPropertyRow("Requested", $"{mg.RequestedMemoryKB:N0} KB");
+                // #13187: a 0 here on a plan that never ran is not a measurement.
+                if (mg.HasMaxUsedMemory || mg.GrantedMemoryKB != 0)
+                    AddPropertyRow("Granted", $"{mg.GrantedMemoryKB:N0} KB");
+                if (mg.HasMaxUsedMemory || mg.MaxUsedMemoryKB != 0)
+                    AddPropertyRow("Max Used", $"{mg.MaxUsedMemoryKB:N0} KB");
+                if (mg.HasMaxUsedMemory || mg.RequestedMemoryKB != 0)
+                    AddPropertyRow("Requested", $"{mg.RequestedMemoryKB:N0} KB");
                 AddPropertyRow("Desired", $"{mg.DesiredMemoryKB:N0} KB");
                 AddPropertyRow("Required", $"{mg.RequiredMemoryKB:N0} KB");
                 AddPropertyRow("Serial Required", $"{mg.SerialRequiredMemoryKB:N0} KB");

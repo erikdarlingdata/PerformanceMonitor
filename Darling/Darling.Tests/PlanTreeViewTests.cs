@@ -10,6 +10,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using PerformanceMonitor.PlanAnalysis;
 using Xunit;
 
@@ -18,8 +19,10 @@ namespace Darling.Tests;
 /// <summary>#12805: the JSON the web draws a SQL Server plan from.</summary>
 public sealed class PlanTreeViewTests
 {
-    private static JsonNode Build(string fixture) =>
-        PlanTreeView.Build(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans", fixture)))!;
+    private static string Xml(string fixture) =>
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans", fixture));
+
+    private static JsonNode Build(string fixture) => PlanTreeView.Build(Xml(fixture))!;
 
     [Fact]
     public void AnActualPlan_CarriesRowsAndOwnTime_AndMarksOneHottestOperator()
@@ -49,5 +52,34 @@ public sealed class PlanTreeViewTests
             Assert.Null(o["ownCpuMs"]);
             Assert.NotEmpty((string)o["label"]!);
         });
+    }
+
+    /// <summary>#13187: Query Store writes MaxUsedMemory="0" into a plan that never ran.</summary>
+    private static string EstimatedPlanWithAZeroGrant() =>
+        Regex.Replace(Xml("capped-key-lookup-cost.sqlplan"), "<QueryPlan [^>]*>",
+            "$0<MemoryGrantInfo SerialRequiredMemory=\"512\" SerialDesiredMemory=\"1024\" RequiredMemory=\"512\" DesiredMemory=\"1024\" RequestedMemory=\"0\" GrantWaitTime=\"0\" GrantedMemory=\"0\" MaxUsedMemory=\"0\" />");
+
+    [Fact]
+    public void AZeroMaxUsedMemory_IsAFigureOnlyWhenTheStatementRan()
+    {
+        var estimated = PlanTreeView.Build(EstimatedPlanWithAZeroGrant())!["statements"]![0]!["memoryGrant"]!;
+        Assert.Null(estimated["maxUsedKb"]);
+        Assert.Equal(1024, (long)estimated["desiredKb"]!);
+
+        var actual = Build("key_lookup_plan.sqlplan")["statements"]![0]!["memoryGrant"]!;
+        Assert.Equal(0, (long)actual["maxUsedKb"]!);
+    }
+
+    [Fact]
+    public void ThePlanTools_GiveNoRunTimeGrantFigures_ForAPlanThatNeverRan()
+    {
+        static JsonNode Grant(string xml) =>
+            JsonNode.Parse(McpPlanAnalysisFormatter.BuildAnalysisResult(xml, "s", "xml", null))!["statements"]![0]!["memory_grant"]!;
+
+        var estimated = Grant(EstimatedPlanWithAZeroGrant());
+        Assert.All(new[] { "max_used_kb", "granted_kb", "requested_kb", "grant_wait_ms" }, key => Assert.Null(estimated[key]));
+        Assert.Equal(1024, (long)estimated["desired_kb"]!);
+
+        Assert.Equal(0, (long)Grant(Xml("key_lookup_plan.sqlplan"))["max_used_kb"]!);
     }
 }
