@@ -422,7 +422,16 @@ ORDER BY m.metric_name, f.alert_time DESC";
         if (alerts.Count > 1)
             alerts = alerts.Take(1).Concat(alerts.Skip(1).Reverse()).ToList();
 
+        /* #13139: the findings and the clock are read on connections of their own, so this one is given back first. */
+        await connection.CloseAsync().ConfigureAwait(false);
         var findings = await FindingsAsync(request, cancellationToken).ConfigureAwait(false);
+
+        /* The server's own clock (its newest server_properties row), so a schedule kept in its local time keeps its streak across
+           a DST change; a server with no stored clock, or a fixed offset, is read in UTC. */
+        var clocks = await DarlingServerClocksReader.GetAsync(_postgres, request.ServerId, CommandTimeoutSeconds, cancellationToken).ConfigureAwait(false);
+        var zone = DarlingServerClocksReader.ClockFor(clocks, request.ServerId).AsTimeZone();
+
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
         /* #5918: a practice request's brief holds no answer, so it reads no earlier report (the replayed case's own report is one
            of them) and no prior link, and no note the replayed case's report proposed (NotesSql). */
@@ -554,11 +563,6 @@ ORDER BY m.metric_name, f.alert_time DESC";
             }
         }
 
-        /* The server's own clock (its newest server_properties row), so a schedule kept in its local time keeps its streak across
-           a DST change; a server with no stored clock, or a fixed offset, is read in UTC. */
-        var clocks = await DarlingServerClocksReader.GetAsync(_postgres, request.ServerId, CommandTimeoutSeconds, cancellationToken).ConfigureAwait(false);
-        var zone = DarlingServerClocksReader.ClockFor(clocks, request.ServerId).AsTimeZone();
-
         var recurrence = new List<InvestigationAlertRecurrence>();
         await using (var command = Command(connection, RecurrenceSql, requestId, request.ServerId))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
@@ -602,6 +606,8 @@ ORDER BY m.metric_name, f.alert_time DESC";
                     reader.IsDBNull(2) ? null : reader.GetString(2)));
             }
         }
+
+        await connection.CloseAsync().ConfigureAwait(false); // #13139: the reads below take their own connection
 
         /* #6334: the operator's known-pattern entries, loaded once for the brief and matched in memory for each linked metric at the
            first alert's time. `recurrence` has one row per linked metric (a metric with no history still comes back) and every row

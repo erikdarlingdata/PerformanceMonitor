@@ -42,7 +42,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
 
     private static string Iso(DateTime value) => value.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
 
-    private sealed record Store(NpgsqlConnection Connection, NpgsqlDataSource Source);
+    private sealed record Store(NpgsqlConnection Connection, NpgsqlDataSource Source, string ConnectionString);
 
     private static async Task WithStoreAsync(Func<Store, CancellationToken, Task> body)
     {
@@ -58,7 +58,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             await PgMigrations.MigrateAsync(connection, ct);
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
             await DarlingMcpTestData.RegisterServerAsync(connection, s_serverId, ServerName, ct);
-            await body(new Store(connection, source), ct);
+            await body(new Store(connection, source, scratch.ConnectionString), ct);
             bodySucceeded = true;
         }
         finally
@@ -978,6 +978,38 @@ public sealed class DarlingMcpSchemaToolsLiveTests
     /* #8798: column selectivity beside the definition, over rows the column_stats collector's own store writers produced. */
 
     private static readonly DateTime s_statsRead = DateTime.UtcNow.AddHours(-1);
+
+    /// <summary>#13139: the reads after the history read never wait for its connection. On a pool of one that wait would lose the schedule (the
+    /// collector then reads as a missing grant) and the column selectivity.</summary>
+    [Fact]
+    public async Task OnAPoolOfOneConnection_AMissSaysWhy_AndADefinitionKeepsItsSelectivity()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            await Baseline(s, ct, Table(10, "Orders", new[] { "Id" }));
+            await EnableSelectivityAsync(s, ct);
+            await ColumnStatsStore.ReplaceStatisticsAsync(
+                s.Connection, s_serverId, K(s_key), Db, new[] { StatEntry(10, 1, "Orders", "PK_Orders", new[] { "Id" }, new[] { 0.001 }) }, s_statsRead, ct);
+            await SeedRunAsync(s, ct, s_key, null);
+            await ColumnStatsStore.SaveStateAsync(s.Connection, new ColumnStatsStateRow(s_serverId, Db, K(s_key), null, s_statsRead.AddMinutes(1), s_statsRead.AddMinutes(1)), ct);
+            await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(s.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+            var one = s with { Source = source };
+
+            var definition = await Parse(Definition(one, ct, "dbo.Orders"));
+            Assert.Equal("current", definition.GetProperty("selectivity_status").GetString());
+
+            var listed = await Parse(Changes(one, ct, baseline: true));
+            Assert.Equal(1, listed.GetProperty("changes_returned").GetInt32());
+
+            await DarlingMcpTestData.ExecAsync(s.Connection, ct, "UPDATE config.config_collector_schedules SET enabled = false WHERE collector_name = 'schema_objects'");
+            await SchemaCaptureStateStore.SaveAsync(
+                s.Connection, new SchemaCaptureStateRow { ServerId = s_serverId, LastSeenInScopeAt = DateTime.UtcNow, SessionCreateTime = s_t0 }, ct);
+            await SchemaCaptureStateStore.ClearSessionAsync(s.Connection, s_serverId, DateTime.UtcNow, ct);
+
+            using var miss = JsonDocument.Parse(await Changes(one, ct));
+            Assert.Equal("not_collected", miss.RootElement.GetProperty("status").GetString());
+        });
+    }
 
     private static string K(SchemaHistoryKey key) => PerformanceMonitor.Darling.Service.DarlingSchemaCapture.KeyText(key);
 
