@@ -74,16 +74,17 @@ export function buildChart(d, route, deps) {
 
 /* A row's value links to its filter only when the log line carried it: the read has no filter for a missing value. */
 const linkCell = (route, changes, value, name, present) => (present ? filterLink(route, changes, value, name) : node(value));
-const inLine = (v) => v != null && v !== "not in the log line";
+const NOT_IN_LINE = "not in the log line";
+const inLine = (v) => v != null && v !== NOT_IN_LINE;
 /* A sign-in row counts one client, or the lines without one. */
-const clientOf = (r) => (inLine(r.client) ? r.client : NO_CLIENT);
+const clientOf = (r) => r.client_address ?? NO_CLIENT;
 
 function listSpecs(d, route) {
-  const named = (key, filter, label) => ({
+  const named = (key, filter, label, nameOf = (r) => r.name) => ({
     key,
     title: label + "s",
     columns: [
-      { label, cell: (r) => linkCell(route, { [filter]: r.name }, r.name, "Filter to " + filter + " " + r.name, r.in_log_line) },
+      { label, cell: (r) => linkCell(route, { [filter]: nameOf(r) }, nameOf(r), "Filter to " + filter + " " + nameOf(r), r.in_log_line) },
       { label: "Events", cell: (r) => node(fmtInt(r.count)) },
       { label: "Errors", error: (r) => r.errors > 0, cell: (r) => node(fmtInt(r.errors)) },
     ],
@@ -102,7 +103,7 @@ function listSpecs(d, route) {
       ],
     },
     named("applications", "application", "Application"),
-    named("users", "user", "User"),
+    named("users", "user", "User", (r) => r.user_name ?? NOT_IN_LINE),
     named("databases", "database", "Database"),
     {
       key: "failed_sign_ins",
@@ -112,10 +113,10 @@ function listSpecs(d, route) {
         {
           label: "User",
           cell: (r) =>
-            linkCell(route, { user: inLine(r.user) ? r.user : route.user, database: inLine(r.database) ? r.database : route.database, client: clientOf(r) }, r.user, "Filter to user " + r.user + " and this client", inLine(r.user)),
+            linkCell(route, { user: r.user_name ?? route.user, database: inLine(r.database) ? r.database : route.database, client: clientOf(r) }, r.user_name ?? NOT_IN_LINE, "Filter to user " + r.user_name + " and this client", r.user_name != null),
         },
         { label: "Database", cell: (r) => node(txt(r.database)) },
-        { label: "Client", cell: (r) => filterLink(route, { client: clientOf(r) }, r.client, inLine(r.client) ? "Filter to client " + r.client : "Filter to lines without a client") },
+        { label: "Client", cell: (r) => filterLink(route, { client: clientOf(r) }, r.client_address ?? NOT_IN_LINE, r.client_address != null ? "Filter to client " + r.client_address : "Filter to lines without a client") },
         { label: "Events", error: () => true, cell: (r) => node(fmtInt(r.count)) },
         { label: "Last", cell: (r) => node(when(r.last)) },
       ],
@@ -219,7 +220,7 @@ const EVENT_COLUMNS = [
   { label: "Database", cell: (r) => node(txt(r.database_name)) },
   { label: "User", cell: (r) => node(txt(r.user_name)) },
   { label: "Application", cell: (r) => node(txt(r.application_name)) },
-  { label: "Client", cell: (r) => node(txt(r.client)) },
+  { label: "Client", cell: (r) => node(txt(r.client_address)) },
   { label: "PID", cell: (r) => node(txt(r.pid)) },
   { label: "Detail", key: "detail", wrap: true, cell: (r) => node(txt(r.detail)) },
   { label: "Context", key: "context", wrap: true, cell: (r) => node(txt(r.context)) },

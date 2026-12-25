@@ -412,10 +412,10 @@ function setActiveNav(r) {
   updateViewActive(r);
 }
 
-/* The server the sidebar marks for a route. #12817: a server's log page and statement page keep that server marked. */
+/* The server the sidebar marks for a route. #12817: a page about one server keeps that server marked. */
 function sidebarServerName(r) {
   if (r.name === "server") return r.param;
-  return r.name === "pgLogs" || r.name === "pgQuery" ? r.server : null;
+  return r.name === "pgLogs" || r.name === "pgQuery" || r.name === "pgCompare" ? r.server : null;
 }
 
 function updateServerActive(r) {
