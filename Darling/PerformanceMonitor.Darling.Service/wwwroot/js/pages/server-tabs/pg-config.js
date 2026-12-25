@@ -16,7 +16,7 @@ import { el, fmtBytes, sevClass } from "../../util.js";
    The query-cell floor keeps an opened value from shrinking to a few characters a line. */
 const valueCap = (key) => (r) => (String(r[key] ?? "").length > 60 ? "name-cell query-cell" : "name-cell");
 
-/* #13246: a setting name offers a break after each dot and underscore, so a long one (apg_shared_plan_cache...) takes two lines and not the width of Category. */
+/* #13246: a setting name offers a break after each dot and underscore, so a long one (apg_shared_plan_cache...) wraps and Category stays in view. */
 const settingName = {
   key: "name",
   label: "Setting",
