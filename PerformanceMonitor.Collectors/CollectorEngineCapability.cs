@@ -310,6 +310,8 @@ public static class CollectorEngineCapability
                                         foreach (var patroniUrls in new string?[] { null, "set" })
                                         /* #12844: an operator sets the PgBouncer addresses, so they vary. */
                                         foreach (var pgBouncer in new string?[] { null, "set" })
+                                        /* #13213: a Google server reads Google Cloud Monitoring by its resource name, which an operator sets. */
+                                        foreach (var googleResourceName in isCloudSqlPostgres || isAlloyDb ? new string?[] { null, "set" } : new string?[] { null })
                                         yield return new CollectorTargetInfo
                                         {
                                             PatroniUrls = patroniUrls,
@@ -321,6 +323,7 @@ public static class CollectorEngineCapability
                                             IsAlloyDb = isAlloyDb,
                                             IsAwsRds = isAwsRds,
                                             AzureResourceId = azureResourceId,
+                                            GoogleResourceName = googleResourceName,
                                             PostgresMajorVersion = major,
                                             PostgresVersionNum = versionNum,
                                             IsInRecovery = isInRecovery,

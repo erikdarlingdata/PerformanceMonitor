@@ -64,7 +64,8 @@ public sealed class PgInstanceEventsCollector : PostgresCollectorDefinitionBase<
     /// <summary>Aurora and RDS PostgreSQL, and an Azure flexible server with a resource id. <c>IsAurora</c> is probed from the engine and <c>IsAwsRds</c> is derived from the endpoint host
     /// for a PostgreSQL target (<c>DarlingServerConnector</c>), so a stock PostgreSQL server is neither.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
-        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId));
+        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId))
+        || (target.IsGooglePostgres && !string.IsNullOrEmpty(target.GoogleResourceName));
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
