@@ -419,6 +419,28 @@ public sealed class DarlingCliCommandsTests
             d => Assert.False(CollectorCatalog.AppliesTo(d, target)));
     }
 
+    /// <summary>The settings a collector needs besides the engine reach the count, so a configured Azure server is not told its reads are skipped.</summary>
+    [Theory]
+    [InlineData("/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/az1", false)]
+    [InlineData(null, true)]
+    public void FormatProbeLine_AzureServer_SkipsTheAzureReadsOnlyWithNoResourceId(string? resourceId, bool skipped)
+    {
+        var probe = PostgresProbe() with
+        {
+            IsAurora = false,
+            IsAzurePostgres = true,
+            GateTarget = new CollectorTargetInfo
+            {
+                Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 17, PostgresVersionNum = 170007, IsAzurePostgres = true, AzureResourceId = resourceId,
+            },
+        };
+
+        var line = DarlingCliCommands.FormatProbeLine("az", probe);
+
+        Assert.All(new[] { "pg_cpu_utilization", "pg_instance_metrics", "pg_instance_events" },
+            name => Assert.Equal(skipped, line.Contains(name, StringComparison.Ordinal)));
+    }
+
     private static ConnectionProbeResult PostgresProbe() => new(
         Success: true, MajorVersion: 0, EngineEdition: 0, EngineEditionDescription: null,
         IsAzureSqlDb: false, IsAzureManagedInstance: false, IsAwsRds: false, HasMsdbAccess: true, Error: null,

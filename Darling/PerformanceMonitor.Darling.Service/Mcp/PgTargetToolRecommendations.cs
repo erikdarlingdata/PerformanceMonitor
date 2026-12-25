@@ -347,7 +347,7 @@ internal static class PgTargetToolRecommendations
         ],
         [PgTargetFactKeys.CpuPercent] =
         [
-            new("get_pg_cpu_utilization", "Instance CPU over the window (Aurora / Performance Insights)"),
+            new("get_pg_cpu_utilization", "Instance CPU over the window (Aurora, RDS and Azure)"),
             new("get_pg_top_queries", "The statements consuming the most execution time"),
         ],
         [PgTargetFactKeys.AnomalyTps] = DatabaseReads(),

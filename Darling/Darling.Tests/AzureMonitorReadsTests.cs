@@ -146,7 +146,19 @@ VALUES ($1, $2, $3, 'az-with-id', $2, $4, $5)", connection);
                 return doc.RootElement.TryGetProperty("status", out var s) ? s.GetString()! : "data";
             }
 
-            Assert.Equal("data", Status(await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, "az-with-id", cancellationToken: ct)));
+            var azureCpu = await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, "az-with-id", cancellationToken: ct);
+            Assert.Equal("data", Status(azureCpu));
+            using (var doc = JsonDocument.Parse(azureCpu))
+            {
+                /* The highest stored minute, every row counted as a memory sample, and no other cloud named as the source. */
+                var samples = doc.RootElement.GetProperty("samples").EnumerateArray().ToList();
+                Assert.Equal(96.0, samples.Max(s => s.GetProperty("memory_percent").GetDouble()));
+                Assert.Equal(memory.Length, samples.Sum(s => s.GetProperty("memory_samples_in_bucket").GetInt64()));
+                Assert.DoesNotContain("AWS", doc.RootElement.GetProperty("note").GetString()!, StringComparison.Ordinal);
+            }
+
+            var stored = await DarlingPgCpuUtilizationReader.GetHistoryAsync(postgres, WithIdServerId, windowEnd.AddHours(-1), windowEnd, ct);
+            Assert.Equal(memory.Reverse(), stored.Select(s => s.MemoryPercent ?? -1));
             var noId = await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, "az-no-id", cancellationToken: ct);
             Assert.Equal("precondition", Status(noId));
             Assert.Contains("azure_resource_id", noId);

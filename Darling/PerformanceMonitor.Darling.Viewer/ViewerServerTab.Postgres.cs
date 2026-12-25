@@ -394,7 +394,11 @@ public partial class ViewerServerTab
         var rows = rowsTask.Result;
         readFanOut.Release();
 
-        ClientStep(timer, "PostgreSQL CPU grid build", () => PgCpuGrid.ItemsSource = rows);
+        ClientStep(timer, "PostgreSQL CPU grid build", () =>
+        {
+            PgCpuMemoryColumn.Visibility = rows.Any(r => r.MemoryPercent is not null) ? Visibility.Visible : Visibility.Collapsed;
+            PgCpuGrid.ItemsSource = rows;
+        });
         UpdateTruncationBanner(PgCpuDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL CPU"), startUtc);
         var cpuMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_cpu_utilization", 5));
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgCpuNote, await WatchedPanelNoteAsync("pg_cpu_utilization", rows.Count,

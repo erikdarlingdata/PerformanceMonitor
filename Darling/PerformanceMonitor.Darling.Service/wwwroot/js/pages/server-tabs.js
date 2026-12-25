@@ -1292,6 +1292,7 @@ export const POSTGRES_TABS = [
           emptyText: "No CPU samples in this window. An Amazon Aurora or RDS server needs Performance Insights on. An Azure server needs its Azure resource id and the Monitoring Reader role.",
           /* Click-through 3: on a server that is not Aurora or RDS the read answers "not collected", and the panel is not drawn. */
           hideWhenNotCollected: true,
+          hideEmptySeries: true,
           atTime: false,
         }
       ),

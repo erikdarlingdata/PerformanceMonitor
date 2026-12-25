@@ -223,7 +223,7 @@ public static class DarlingPgCpuUtilizationReader
     internal const string HistorySql = """
         SELECT sample_time, cpu_percent, acu_utilization_percent, serverless_capacity_acu, max_configured_acu,
                memory_total_bytes, memory_free_bytes, memory_cached_bytes, memory_buffers_bytes, memory_active_bytes,
-               configured_memory_bytes
+               configured_memory_bytes, memory_percent
         FROM pg_cpu_utilization
         WHERE server_id = $1
         AND   collection_time > $2
@@ -251,13 +251,15 @@ public static class DarlingPgCpuUtilizationReader
     /// <param name="MaxConfiguredAcu">The configured ACU ceiling at this minute, or null.</param>
     /// <param name="Memory">V136 host memory on <see cref="GetHistoryAsync"/> and <see cref="GetSamplesSinceAsync"/> (#9501).
     /// Null means the read does not carry memory, unlike a record with null members. Not defaulted.</param>
+    /// <param name="MemoryPercent">Percent of memory in use, which Azure Monitor reports in place of bytes (#12299). Only <see cref="GetHistoryAsync"/> reads it.</param>
     public sealed record CpuSample(
         DateTime SampleTimeUtc,
         double CpuPercent,
         double? AcuUtilizationPercent,
         double? ServerlessCapacityAcu,
         double? MaxConfiguredAcu,
-        HostMemory? Memory);
+        HostMemory? Memory,
+        double? MemoryPercent = null);
 
     private static HostMemory ReadHostMemory(NpgsqlDataReader reader) => new(
         TotalBytes: reader.IsDBNull(5) ? null : reader.GetInt64(5),
@@ -291,7 +293,8 @@ public static class DarlingPgCpuUtilizationReader
                 reader.IsDBNull(2) ? null : reader.GetDouble(2),
                 reader.IsDBNull(3) ? null : reader.GetDouble(3),
                 reader.IsDBNull(4) ? null : reader.GetDouble(4),
-                ReadHostMemory(reader)));
+                ReadHostMemory(reader),
+                reader.IsDBNull(11) ? null : reader.GetDouble(11)));
         }
 
         return samples;
@@ -300,7 +303,8 @@ public static class DarlingPgCpuUtilizationReader
     /// <summary>One bucketed point (#4193, the TrendBuckets contract #3897). CPU and ACU are averaged with each bucket's peak kept
     /// beside it so a saturation minute survives a wide bucket, and the capacity trio stays averaged. The memory pressure pair
     /// (<see cref="Memory"/>'s <c>FreeBytes</c>/<c>ActiveBytes</c>) takes the bucket's worst sample (minimum free, maximum active) so
-    /// a brief spike is not smoothed away. The other four memory columns stay averaged.</summary>
+    /// a brief spike is not smoothed away. The other four memory columns stay averaged. <see cref="MemoryPercent"/>, Azure's figure, is the
+    /// bucket's highest sample.</summary>
     public sealed record CpuBucketPoint(
         DateTime BucketStartUtc,
         double CpuPercent,
@@ -312,7 +316,8 @@ public static class DarlingPgCpuUtilizationReader
         long Samples,
         long CapacitySamples,
         HostMemory? Memory,
-        long MemorySamples);
+        long MemorySamples,
+        double? MemoryPercent);
 
     /// <summary>date_bin buckets on <c>sample_time</c>, windowed on <c>collection_time</c> like <see cref="HistorySql"/>. The first
     /// bucket is clamped to the window's start (#11218), as in every bucketed trend read including
@@ -334,7 +339,8 @@ public static class DarlingPgCpuUtilizationReader
             AVG(memory_buffers_bytes)::double precision AS memory_buffers_bytes,
             MAX(memory_active_bytes) AS memory_active_bytes,
             AVG(configured_memory_bytes)::double precision AS configured_memory_bytes,
-            COUNT(memory_total_bytes) AS memory_samples
+            COUNT(*) FILTER (WHERE memory_total_bytes IS NOT NULL OR memory_percent IS NOT NULL) AS memory_samples,
+            MAX(memory_percent) AS memory_percent
         FROM pg_cpu_utilization
         WHERE server_id = $1
         AND   collection_time > $2
@@ -378,7 +384,8 @@ public static class DarlingPgCpuUtilizationReader
                     BuffersBytes: reader.IsDBNull(12) ? null : (long)Math.Round(reader.GetDouble(12)),
                     ActiveBytes: reader.IsDBNull(13) ? null : reader.GetInt64(13),
                     ConfiguredBytes: reader.IsDBNull(14) ? null : (long)Math.Round(reader.GetDouble(14))),
-                reader.GetInt64(15)));
+                reader.GetInt64(15),
+                reader.IsDBNull(16) ? null : reader.GetDouble(16)));
         }
 
         return points;

@@ -181,6 +181,15 @@ public sealed class PgCapacityForecastTests
         Assert.Equal(27 * Gb, small.Limit);
     }
 
+    /// <summary>The connection read stops at the last UTC midnight, so a server's first day has samples and no row.</summary>
+    [Fact]
+    public void Connections_WithNoFullDayYet_AreShortOfHistory()
+    {
+        var first = PgCapacityForecast.Build(Data(), AsOf).Connections;
+        Assert.Equal(PgCapacityReasons.TooLittleHistory, first.Reason);
+        Assert.NotNull(first.LimitAtUtc);
+    }
+
     [Fact]
     public void Azure_WithNoRowsOrNoSize_SaysWhy()
     {
