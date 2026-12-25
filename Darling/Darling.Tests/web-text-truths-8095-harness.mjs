@@ -82,8 +82,8 @@ const MI_SYSTEM_HEALTH =
   "srv-mi runs on Azure SQL Managed Instance (EngineEdition 8), which does not have the system_health ring buffer that this server can read, " +
   "so this server does not collect the system_health ring buffer, and never will." + EPILOGUE + " (The collector for it is system_health.)";
 const PG_JOB_HISTORY =
-  "pg-a runs PostgreSQL, and get_job_history reads only SQL Server signals. This engine does not collect them (CPU, memory, blocking, deadlocks, waits), " +
-  "so it has no figures for this server and never will: any zero or Healthy band would be a guess." + EPILOGUE;
+  "pg-a runs PostgreSQL, and this read covers only SQL Server signals. This engine does not collect them (CPU, memory, blocking, deadlocks, waits), " +
+  "so get_job_history has no figures for this server and never will: any zero or Healthy band would be a guess." + EPILOGUE;
 
 /* A fleet of four: one Critical server, two Healthy servers that carry an advisory tile, one plain Healthy server. The service's problem
    list holds the Critical one and counts the two advisory servers past it, the way BuildRollup does. */

@@ -93,7 +93,7 @@ public sealed class EngineGapFirstSentenceTests
     public void TheServiceAndPerfCastGaps_SayWhatIsMissing()
     {
         Assert.Contains("SQL Server or edition limits", Shown(DarlingSqlLimitsReader.PostgresReason("srv", "postgres")), StringComparison.Ordinal);
-        Assert.Contains("get_job_history", Shown(MessageOf(DarlingEngineCapability.PostgresTargetSqlServerReadStatus("srv", "postgres", "get_job_history"))), StringComparison.Ordinal);
+        Assert.Contains("SQL Server signals", Shown(MessageOf(DarlingEngineCapability.PostgresTargetSqlServerReadStatus("srv", "postgres", "get_job_history"))), StringComparison.Ordinal);
         Assert.Contains("tempdb", Shown(MessageOf(DarlingEngineCapability.TempDbFileIoNotCollectedStatus("srv", 5))), StringComparison.Ordinal);
     }
 
