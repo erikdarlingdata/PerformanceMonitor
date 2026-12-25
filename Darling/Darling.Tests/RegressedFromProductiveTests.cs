@@ -134,16 +134,15 @@ public sealed class RegressedFromProductiveTests
     }
 
     /// <summary>
-    /// Productivity INSIDE the streak is not productivity before it. The predicate turns on the ORDER of
-    /// the two instants, so this moves only that — same counts, same skip, same rows.
+    /// A refused run can store part of its rows (#13143), so rows inside the streak do not end the regression.
     /// </summary>
     [Fact]
-    public void ProductivityAfterTheStreakBegan_IsNotARegression()
+    public void ProductivityAfterTheStreakBegan_IsStillARegression()
     {
         var row = Regressed();
         row.LastProductiveTime = Now.AddSeconds(-30);
 
-        Assert.False(row.RegressedFromProductive);
+        Assert.True(row.RegressedFromProductive);
     }
 
     /// <summary>
@@ -159,11 +158,10 @@ public sealed class RegressedFromProductiveTests
         Assert.False(row.RegressedFromProductive);
     }
 
-    /// <summary>#13143: refused runs that store part of their rows still count as a regression, and the sentence does not date those rows before it.</summary>
+    /// <summary>#13143: the sentence does not date rows that refused runs stored before the refusals.</summary>
     [Fact]
-    public void ARefusedRunThatStoresRows_IsStillARegression()
+    public void TheFindingOfARefusedRunThatStoresRows_DoesNotDateThemBeforeTheRefusal()
     {
-        Assert.True(CollectorHealthClassifier.RegressedFromProductive(Now, Now.AddHours(-2), Now));
         var finding = CollectorHealthClassifier.FormatRegressedFromProductiveFinding(4321, Now.AddHours(-2), "PERMISSIONS", Now)!;
         Assert.Contains("PERMISSIONS", finding, StringComparison.Ordinal);
         Assert.DoesNotContain("4,321", finding, StringComparison.Ordinal);
