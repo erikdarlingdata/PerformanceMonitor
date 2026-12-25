@@ -8,6 +8,7 @@
 
 using System;
 using System.Net;
+using System.Threading;
 
 namespace PerformanceMonitor.Common;
 
@@ -119,13 +120,35 @@ public static partial class SensitiveStatements
     /// <param name="xml">The document or fragment.</param>
     /// <param name="maxOutputChars">Where the caller will cut the result, so work stops once nothing before it can change.</param>
     public static string? Xml(string? xml, int maxOutputChars = int.MaxValue) =>
-        string.IsNullOrEmpty(xml) ? xml : Xml(xml, new JudgeBudget(ReadBudget), maxOutputChars);
+        string.IsNullOrEmpty(xml) ? xml : Xml(xml, NewReadBudget(), maxOutputChars);
 
     /// <summary>
     /// Judges every string (and key) of a whole tool result (see <see cref="JsonCore"/>), returning the SAME instance
     /// when nothing is named. Never throws: an unreadable result comes back as <see cref="JsonRefusal"/>.
     /// </summary>
-    public static string Json(string output) => Json(output, new JudgeBudget(ReadBudget));
+    public static string Json(string output) => Json(output, NewReadBudget());
+
+    /* A test seam for the clock only: the time limit and the judge stay the product's. AsyncLocal, so a test's clock reaches
+       its own call chain and never a test running beside it (#13212). */
+    private static readonly AsyncLocal<Func<TimeSpan>?> s_readClock = new();
+
+    /// <summary>Test seam (#13212): every <see cref="Xml(string?, int)"/> and <see cref="Json(string)"/> call on this logical
+    /// flow measures its budget on <paramref name="clock"/> until the returned scope is disposed.</summary>
+    internal static IDisposable UseReadClock(Func<TimeSpan> clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        var previous = s_readClock.Value;
+        s_readClock.Value = clock;
+        return new ReadClockScope(previous);
+    }
+
+    /// <summary>A fresh budget for one outermost call, on the real clock unless a test set one.</summary>
+    internal static JudgeBudget NewReadBudget() => new(ReadBudget, clock: s_readClock.Value);
+
+    private sealed class ReadClockScope(Func<TimeSpan>? previous) : IDisposable
+    {
+        public void Dispose() => s_readClock.Value = previous;
+    }
 
     internal const int MemoXml = 0;
     internal const int MemoJson = 1;

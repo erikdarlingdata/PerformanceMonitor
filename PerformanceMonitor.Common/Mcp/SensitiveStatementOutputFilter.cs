@@ -73,7 +73,7 @@ public static class SensitiveStatementOutputFilter
     private static SensitiveStatements.JudgeBudget BudgetFrom(IServiceProvider? services) =>
         (services?.GetService(typeof(StatementSweepBudget)) as StatementSweepBudget)?.Create() ?? NewBudget();
 
-    private static SensitiveStatements.JudgeBudget NewBudget() => new(SensitiveStatements.ReadBudget);
+    private static SensitiveStatements.JudgeBudget NewBudget() => SensitiveStatements.NewReadBudget();
 
     /// <summary>The sweep of one resource read: the same instance when nothing in it is named.</summary>
     public static ReadResourceResult SweepResource(ReadResourceResult result, string? uri) => SweepResource(result, uri, NewBudget());
