@@ -810,9 +810,9 @@ LIMIT 1";
         }
     }
 
-    /* #12337 security review: no redirect is followed (the management endpoint never legitimately redirects a metrics read) and the answer is capped
+    /* #12337 security review: no redirect is followed (neither Azure nor Google legitimately redirects a metrics read) and the answer is capped
        at MaxResponseBytes. DarlingCloudIdentityProbe caps at 257 bytes, far under a metrics answer, so this cap is 4 MiB. */
-    private static readonly System.Net.Http.HttpClient AzureMonitorHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
+    private static readonly System.Net.Http.HttpClient CloudMetricsHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
     {
         Timeout = Targets.AzureMonitorClient.RequestTimeout,
         MaxResponseContentBufferSize = Targets.AzureMonitorClient.MaxResponseBytes,
@@ -822,7 +822,7 @@ LIMIT 1";
 
     internal Targets.AzureMonitorCpuIngestor PublishedAzureCpuIngestor()
         => LazyInitializer.EnsureInitialized(ref _azureCpu, () => new Targets.AzureMonitorCpuIngestor(
-            _postgres, AzureMonitorHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
 
     /// <summary>#12299: hands this runner the Azure Monitor ingestor <see cref="PublishedAzureCpuIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
     internal void UseAzureCpuIngestorForTests(Targets.AzureMonitorCpuIngestor ingestor) => Volatile.Write(ref _azureCpu, ingestor);
@@ -895,7 +895,7 @@ LIMIT 1";
 
     internal Targets.AzureActivityLogIngestor PublishedAzureEventsIngestor()
         => LazyInitializer.EnsureInitialized(ref _azureEvents, () => new Targets.AzureActivityLogIngestor(
-            _postgres, AzureMonitorHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
 
     /// <summary>Hands this runner the ingestor <see cref="PublishedAzureEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
     internal void UseAzureEventsIngestorForTests(Targets.AzureActivityLogIngestor ingestor) => Volatile.Write(ref _azureEvents, ingestor);
@@ -946,7 +946,7 @@ LIMIT 1";
 
     internal Targets.AzureMonitorMetricsIngestor PublishedAzureMetricsIngestor()
         => LazyInitializer.EnsureInitialized(ref _azureMetrics, () => new Targets.AzureMonitorMetricsIngestor(
-            _postgres, AzureMonitorHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
 
     /// <summary>Hands this runner the ingestor <see cref="PublishedAzureMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
     internal void UseAzureMetricsIngestorForTests(Targets.AzureMonitorMetricsIngestor ingestor) => Volatile.Write(ref _azureMetrics, ingestor);
