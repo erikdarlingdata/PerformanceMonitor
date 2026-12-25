@@ -61,6 +61,7 @@ internal sealed class BundleAliaser
     internal static readonly string[] KeptNames =
     {
         "master", "model", "msdb", "tempdb", "distribution", "rdsadmin", "postgres", "template0", "template1",
+        "cloudsqladmin", "alloydbadmin", "alloydbmetadata",
         "darling", "root", "localhost",
     };
 

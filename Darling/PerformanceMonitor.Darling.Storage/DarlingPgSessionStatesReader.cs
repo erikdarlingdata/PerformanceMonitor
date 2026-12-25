@@ -406,7 +406,7 @@ public static class DarlingPgSessionStatesReader
             AND   s.is_idle_in_transaction = false
             AND   coalesce(s.backend_type, 'client backend') = 'client backend'
             AND   coalesce(s.command_tag, '') NOT IN ('VACUUM', 'ANALYZE', 'REINDEX', 'CLUSTER')
-            AND   s.database_name IS DISTINCT FROM '{4}'
+            AND   (s.database_name IS NULL OR s.database_name NOT IN ({4}))
             {0}
         )
         SELECT
@@ -427,11 +427,6 @@ public static class DarlingPgSessionStatesReader
         ORDER BY s.query_duration_ms DESC, s.pid
         LIMIT $4
         """;
-
-    /// <summary>The managed-platform maintenance database (#8970): the platform's own sessions run there and the operator cannot see, tune or stop them.
-    /// The read leaves them out ahead of the cap, always, as the per-database collector fan-out does (#2995, which spells it from this constant). Not the
-    /// opt-out knob and not <c>excludedDatabases</c>, so none of the three counts includes them. <c>IS DISTINCT FROM</c> keeps a session with no database name.</summary>
-    public const string ManagedMaintenanceDatabase = "rdsadmin";
 
     /// <summary>The <c>program_name</c> twin the knob's prefix arm is built over — libpq's
     /// <c>application_name</c>, the same column the backups opt-out filters on. Qualified with the
@@ -497,7 +492,8 @@ public static class DarlingPgSessionStatesReader
             .Replace("{1}", programPrefixPredicate)
             .Replace("{2}", loginPredicate)
             .Replace("{3}", databasePredicate)
-            .Replace("{4}", ManagedMaintenanceDatabase);
+            /* #8970: the operator cannot see, tune or stop a managed platform's own sessions, so they are out ahead of the cap and in none of the three counts. */
+            .Replace("{4}", PerformanceMonitor.Common.VendorControlledPostgresDatabase.SqlLiterals);
     }
 
     /// <summary>

@@ -318,7 +318,7 @@ public sealed class DarlingComposeTests
                 $"pg measure '{measure.Key}' source '{measure.SourceTable}' must not apply to a SQL Server target.");
 
             /* #12551: a collector reading an extension no managed service offers applies to a self-hosted writer only. */
-            var writer = ManagedPostgresExtensions.HasNoSourceOnManaged(collector!) ? selfHostedWriter : auroraWriter;
+            var writer = ManagedPostgresExtensions.HasNoSourceOn(collector!, MonitoredEngineKind.AuroraPostgres, false) ? selfHostedWriter : auroraWriter;
             Assert.True(CollectorCatalog.AppliesTo(collector!, writer),
                 $"pg measure '{measure.Key}' source '{measure.SourceTable}' must apply to a modern Aurora writer, or a self-hosted one.");
         }

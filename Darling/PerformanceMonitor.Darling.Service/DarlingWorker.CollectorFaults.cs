@@ -91,9 +91,25 @@ public sealed partial class DarlingWorker
     private static IReadOnlyList<PgExtensionDependency> RequiredExtensionsOf(string collectorName) =>
         CollectorCatalog.Find(collectorName)?.RequiredPgExtensions ?? Array.Empty<PgExtensionDependency>();
 
-    /// <summary>The names in <see cref="ManagedPostgresExtensions.Unoffered"/> that <paramref name="collectorName"/> declares it reads, or an empty list.</summary>
-    private static List<string> ExtensionsNotOfferedOf(string collectorName) =>
-        ManagedPostgresExtensions.UnofferedBy(CollectorCatalog.Find(collectorName));
+    /// <summary>The names in <see cref="ManagedPostgresExtensions.UnofferedOn"/> that <paramref name="collectorName"/> declares it reads, or an empty list.</summary>
+    private static List<string> ExtensionsNotOfferedOf(string collectorName, string engineKind, bool isAwsRds) =>
+        ManagedPostgresExtensions.UnofferedBy(CollectorCatalog.Find(collectorName), engineKind, isAwsRds);
+
+    /// <summary>
+    /// #13195: the step Google needs before CREATE EXTENSION, or empty. These three load at server start through a database flag of their
+    /// own, because <c>shared_preload_libraries</c> cannot be set there. The other extensions need no flag.
+    /// </summary>
+    private static string GoogleFlagStep(string engineKind, IReadOnlyList<PgExtensionDependency> required)
+    {
+        var prefix = MonitoredEngineKind.IsAlloyDb(engineKind) ? "alloydb" : "cloudsql";
+        var flags = required
+            .Where(r => r.ExtensionName is "pg_wait_sampling" or "pg_qualstats" or "pg_cron")
+            .Select(r => $"{prefix}.enable_{r.ExtensionName}")
+            .ToList();
+        return flags.Count == 0
+            ? string.Empty
+            : $"first set the database flag {string.Join(" and ", flags)} to on in {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which restarts the server; then ";
+    }
 
     private static string ManagedExtensionNotOfferedExplanation(PostgresException ex, List<string> names, string engine) =>
         $"{ex.MessageText} (SQLSTATE {ex.SqlState}): this target runs {engine}, which does not offer the {string.Join(", ", names)} "
@@ -132,7 +148,8 @@ public sealed partial class DarlingWorker
     /// and the <c>shared_preload_libraries</c> restart when declared. Ends on the generic arm's retry promise.
     /// </summary>
     private static string ExtensionMissingExplanation(
-        PostgresException ex, IReadOnlyList<PgExtensionDependency> required, string? connectedDatabase, bool perDatabase = false)
+        PostgresException ex, IReadOnlyList<PgExtensionDependency> required, string? connectedDatabase, bool perDatabase = false,
+        string? googleEngineKind = null)
     {
         var names = string.Join(", ", required.Select(r => r.ExtensionName));
         var create = string.Join("; ", required.Select(r => $"CREATE EXTENSION {r.ExtensionName}"));
@@ -152,7 +169,7 @@ public sealed partial class DarlingWorker
                   + "to: an extension installed in a DIFFERENT database on the same cluster is invisible "
                   + "from here. ";
 
-        var preload = required.Any(r => r.InstallKind == PgExtensionInstallKind.SharedPreloadLibraries)
+        var preload = googleEngineKind is null && required.Any(r => r.InstallKind == PgExtensionInstallKind.SharedPreloadLibraries)
             ? $"The module also has to be in shared_preload_libraries first, which takes a server restart "
               + "(a parameter-group change plus a reboot on Aurora/RDS) and leaves it inert until then "
               + "whatever else is installed. "
@@ -160,6 +177,7 @@ public sealed partial class DarlingWorker
 
         return $"{ex.MessageText} (SQLSTATE {ex.SqlState}): the {names} {noun} this collector reads is "
             + "not installed on this target. This is NOT a missing grant, and no GRANT will change it: "
+            + (googleEngineKind is null ? string.Empty : GoogleFlagStep(googleEngineKind, required))
             + where
             + preload
             + "Recorded as a named non-fatal skip rather than an error so it does not fill the log every "
@@ -392,6 +410,8 @@ public sealed partial class DarlingWorker
     /// <param name="isAurora">#3830: decides what an ABSENT extension costs a collector with an Aurora alternative.</param>
     /// <param name="isAzurePostgres">#12298: a missing extension is one Azure lacks or needs <c>azure.extensions</c>.</param>
     /// <param name="isAwsRds">#12298: an RDS host, which like Aurora does not offer the same extensions.</param>
+    /// <param name="isCloudSqlPostgres">#13195: a missing extension is one Google lacks or needs a database flag first.</param>
+    /// <param name="isAlloyDb">#13195: the same, with AlloyDB's flag names.</param>
     internal static (string Status, string Explanation) PostgresFaultOutcome(
         PostgresException ex,
         string collectorName,
@@ -399,10 +419,13 @@ public sealed partial class DarlingWorker
         PgExtensionRowObservation extensionRow = default,
         bool isAurora = false,
         bool isAzurePostgres = false,
-        bool isAwsRds = false)
+        bool isAwsRds = false,
+        bool isCloudSqlPostgres = false,
+        bool isAlloyDb = false)
     {
         var fault = PostgresTargetProvider.Instance.Classify(
             ex, CollectorCatalog.YieldsOnLockTimeout(collectorName));
+        var engineKind = MonitoredEngineKind.For(CollectorTargetEngine.PostgreSql, isAurora, isAzurePostgres, isCloudSqlPostgres, isAlloyDb);
 
         return fault switch
         {
@@ -500,9 +523,8 @@ public sealed partial class DarlingWorker
             /* #12298: an extension the managed service does not offer has no setup step, so it is a permanent gap and not EXTENSION_MISSING
                (the status every health surface reads as an optional module left uninstalled). Matched on the collector's declared extension, never on
                the error text, because lc_messages is not always English. */
-            CollectorTargetFault.ObjectMissing when (isAzurePostgres || isAurora || isAwsRds)
-                && ExtensionsNotOfferedOf(collectorName) is { Count: > 0 } notOffered => (CollectorRuntimePrecondition.DegradedStatus,
-                    ManagedExtensionNotOfferedExplanation(ex, notOffered, isAzurePostgres ? "Azure Database for PostgreSQL" : isAurora ? "Aurora PostgreSQL" : "Amazon RDS for PostgreSQL")),
+            CollectorTargetFault.ObjectMissing when ExtensionsNotOfferedOf(collectorName, engineKind, isAwsRds) is { Count: > 0 } notOffered => (CollectorRuntimePrecondition.DegradedStatus,
+                    ManagedExtensionNotOfferedExplanation(ex, notOffered, engineKind == MonitoredEngineKind.Postgres ? "Amazon RDS for PostgreSQL" : MonitoredEngineKind.DescribeEngineKind(engineKind))),
 
             /* #12298: an extension Azure does offer but the server has not allow-listed: azure.extensions comes first, because CREATE EXTENSION is
                refused until the name is on it. */
@@ -512,7 +534,8 @@ public sealed partial class DarlingWorker
 
             CollectorTargetFault.ObjectMissing when RequiredExtensionsOf(collectorName) is { Count: > 0 } required =>
                 (CollectorRuntimePrecondition.ExtensionMissingStatus,
-                    ExtensionMissingExplanation(ex, required, connectedDatabase, RunsPerPostgresDatabase(collectorName))),
+                    ExtensionMissingExplanation(ex, required, connectedDatabase, RunsPerPostgresDatabase(collectorName),
+                        MonitoredEngineKind.IsGooglePostgres(engineKind) ? engineKind : null)),
 
             /* 42P01 / 42883: the relation or function is not there. Overwhelmingly an extension that was
                never created in the connected database rather than anything to do with privileges. */
