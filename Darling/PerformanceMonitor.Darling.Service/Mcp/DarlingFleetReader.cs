@@ -2784,7 +2784,7 @@ public sealed class FleetServerCard
     [JsonPropertyName("engine_description")]
     public string? EngineDescription =>
         string.IsNullOrWhiteSpace(EngineKind) ? null
-        : MonitoredEngineKind.IsKnown(EngineKind) ? MonitoredEngineKind.DescribeEngineKind(EngineKind)
+        : MonitoredEngineKind.IsKnown(EngineKind) ? MonitoredEngineKind.DescribeEngineKind(EngineKind, AzureResourceSettings.IsHorizonDbServerName(ServerName))
         : EngineKind.Trim();
 
     /// <summary>True when this server is PostgreSQL (Aurora or stock) — derived from

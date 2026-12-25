@@ -76,8 +76,11 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// whose Azure Monitor read has not landed from one with no resource id set.</summary>
     public bool HasAzureResourceId { get; set; }
 
-    /// <summary>True for an Azure Database for PostgreSQL flexible server (#12299).</summary>
+    /// <summary>True for an Azure Database for PostgreSQL flexible server (#12299) or an Azure HorizonDB cluster.</summary>
     public bool IsAzurePostgres => MonitoredEngineKind.IsAzurePostgres(EngineKind);
+
+    /// <summary>True for an Azure HorizonDB cluster, which only the host tells from a flexible server.</summary>
+    public bool IsHorizonDb => IsAzurePostgres && AzureResourceSettings.IsHorizonDbServerName(ServerName);
 
     /// <summary>Amazon RDS and Web or Express edition, from <c>servers.is_aws_rds</c> (V225, #6894) and
     /// <c>servers.is_aws_rds_web_or_express</c> (V226, #6893). NULL, a store older than V225 and a failed read are all
@@ -134,7 +137,7 @@ public sealed class DarlingServer : INotifyPropertyChanged
     public string? EngineDescription =>
         !MonitoredEngineKind.IsKnown(EngineKind)
             ? (string.IsNullOrWhiteSpace(EngineKind) ? null : EngineKind.Trim())
-            : MonitoredEngineKind.DescribeEngineKind(EngineKind);
+            : MonitoredEngineKind.DescribeEngineKind(EngineKind, IsHorizonDb);
 
     /// <summary><c>servers.postgres_major_version</c> (V100, #2653) — the probed PostgreSQL major, or null
     /// on a SQL Server target (where it is not a fact about the server) and on a PostgreSQL target that has
@@ -147,7 +150,7 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// major <c>12</c>, which the year table would call "SQL Server 2014", so editions 5 and 8 read by name.
     /// </summary>
     public string VersionLabel =>
-        MonitoredEngineVersion.DescribeEngineVersion(EngineKind, SqlMajorVersion, PostgresMajorVersion, EngineEdition);
+        MonitoredEngineVersion.DescribeEngineVersion(EngineKind, SqlMajorVersion, PostgresMajorVersion, EngineEdition, IsHorizonDb);
 
     /// <summary>
     /// <c>servers.created_date</c>: the first successful connect, or null (#3967). Tells a server whose history retention

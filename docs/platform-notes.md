@@ -57,3 +57,7 @@ Darling reads the logs and Performance Insights data of an RDS or Aurora target 
 Darling recognises an Azure Database for PostgreSQL target, and its advice on extensions uses steps that Azure supports.
 
 A flexible server can also report CPU and memory from Azure Monitor. Set `azureResourceId` on its server entry, and give the identity in the `azureMonitor` block of `darling.json` the **Monitoring Reader** role. Both are in the [configuration reference](darling/configuration.md#azuremonitor-object-optional).
+
+### Azure HorizonDB (Darling)
+
+Darling recognises a HorizonDB cluster by its host, which ends in `.horizondb.azure.com`. The default parameter group records no statements, and the Azure role goes on the resource group. See [Azure HorizonDB](darling/postgresql-targets.md#azure-horizondb).

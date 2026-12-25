@@ -23,8 +23,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Storage, IOPS, connection, credit and replication lag figures of an Azure Database for PostgreSQL flexible server, from Azure
-/// Monitor into <c>collect.pg_instance_metrics</c>. Each run stores the newest one-minute average of each metric under Azure's own name.
+/// Storage, IOPS, connection, credit and replication lag figures of an Azure Database for PostgreSQL flexible server, or the like of
+/// an Azure HorizonDB cluster and its read-write node, from Azure Monitor into <c>collect.pg_instance_metrics</c>. Each run stores the newest one-minute average of each metric under Azure's own name.
 /// </summary>
 internal sealed class AzureMonitorMetricsIngestor
 {
@@ -51,7 +51,32 @@ internal sealed class AzureMonitorMetricsIngestor
         ("physical_replication_delay_in_seconds", "seconds"),
     ];
 
-    private static readonly string MetricNames = string.Join(",", Metrics.Select(m => m.Name));
+    /// <summary>The HorizonDB metrics that Azure splits by node. A metric with no one-minute grain (MaximumConnections, DatabaseSize) fails
+    /// the whole request, so neither list has one.</summary>
+    internal static readonly IReadOnlyList<(string Name, string Unit)> HorizonDbNodeMetrics =
+    [
+        ("ActiveConnections", "count"),
+        ("PageReadIops", "count"),
+        ("PageReadThroughput", "bytes_per_second"),
+        ("BufferPoolCacheHitRatio", "percent"),
+        ("SsdCacheHitRatio", "percent"),
+    ];
+
+    /// <summary>The HorizonDB metrics of the whole cluster, which refuse a role filter.</summary>
+    internal static readonly IReadOnlyList<(string Name, string Unit)> HorizonDbClusterMetrics =
+    [
+        ("StorageUsed", "bytes"),
+        ("BackupStorageUsed", "bytes"),
+        ("WALWriteIops", "count"),
+        ("WALWriteThroughput", "bytes_per_second"),
+        ("CommitLatency", "microseconds"),
+        ("WriteLatency", "microseconds"),
+        ("MaxLogicalReplicationDelay", "bytes"),
+    ];
+
+    private static readonly IReadOnlyList<(string Name, string Unit)> KnownMetrics = [.. Metrics, .. HorizonDbNodeMetrics, .. HorizonDbClusterMetrics];
+
+    private static string NamesOf(IReadOnlyList<(string Name, string Unit)> metrics) => string.Join(",", metrics.Select(m => m.Name));
 
     private readonly NpgsqlDataSource _postgres;
     private readonly HttpClient _http;
@@ -83,7 +108,15 @@ internal sealed class AzureMonitorMetricsIngestor
         var from = now - ReadWindow;
         var client = new AzureMonitorClient(_http, _credential, AzureMonitorClient.RequestTimeout);
         var token = await client.GetTokenAsync(cancellationToken);
-        var rows = Parse(await client.GetMetricsAsync(token, id, MetricNames, from, now, cancellationToken), sourceId, now);
+        var horizonDb = AzureResourceSettings.IsHorizonDbId(id);
+        var rows = Parse(await client.GetMetricsAsync(
+            token, id, NamesOf(horizonDb ? HorizonDbClusterMetrics : Metrics), from, now, cancellationToken), sourceId, now);
+        if (horizonDb)
+        {
+            rows.AddRange(Parse(await client.GetMetricsAsync(
+                token, id, NamesOf(HorizonDbNodeMetrics), from, now, cancellationToken, AzureMonitorClient.HorizonDbPrimaryFilter), sourceId, now));
+        }
+
         var store = new RdsStorePhase(null);
         var stored = await store.TimeAsync(() => RdsInstanceMetricsIngestor.GetNewestStoredAsync(_postgres, serverId, cancellationToken));
         rows.RemoveAll(r => stored.TryGetValue((r.SourceId, r.MetricName), out var at) && r.MetricTime <= at);
@@ -146,7 +179,7 @@ internal sealed class AzureMonitorMetricsIngestor
         }
 
         var rows = new List<PgInstanceMetricsCollector.Row>(newest.Count);
-        foreach (var (name, unit) in Metrics)
+        foreach (var (name, unit) in KnownMetrics)
         {
             if (newest.TryGetValue(name, out var point))
             {
@@ -159,7 +192,7 @@ internal sealed class AzureMonitorMetricsIngestor
 
     private static string? UnitOf(string name)
     {
-        foreach (var metric in Metrics)
+        foreach (var metric in KnownMetrics)
         {
             if (metric.Name == name)
             {

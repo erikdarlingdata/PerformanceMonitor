@@ -31,6 +31,7 @@ public static class PgCapacityReasons
     public const string NoData = "no_data";
     public const string ReadFailed = "read_failed";
     public const string AuroraStorageGrows = "aurora_storage_grows";
+    public const string HorizonDbStorageGrows = "horizondb_storage_grows";
     public const string NoHostStatistics = "no_host_statistics";
     public const string LimitNotCollected = "limit_not_collected";
     public const string FreezeNotDue = "freeze_not_due";
@@ -237,6 +238,13 @@ public static class PgCapacityForecast
         if ((data.EngineError ?? data.Cloud.Error ?? data.Host.Error) is { } error)
         {
             return NoDisk(PgCapacityReasons.ReadFailed, $"The disk read failed: {error}");
+        }
+
+        /* Only a HorizonDB cluster reports StorageUsed, and Azure reports no limit for it. */
+        if (data.Cloud.Rows.Where(r => r.Metric == "StorageUsed").MaxBy(r => r.AtUtc) is { } clusterStorage)
+        {
+            return NoDisk(PgCapacityReasons.HorizonDbStorageGrows,
+                $"HorizonDB storage grows by itself, so there is no disk date. Used: {PgSettingValue.FormatBytes((long)clusterStorage.Value)}.");
         }
 
         var series = new List<(string Name, List<(DateTime At, double Value)> Samples, double Limit)>();

@@ -344,15 +344,20 @@ export const PG_INSTANCE_EVENT_COLUMNS = [
   { key: "message", label: "Message" },
 ];
 
-const isByteSignal = (row) => String(row.unit).toLowerCase() === "bytes";
+/* The units whose value carries its own unit in its text. */
+const SIGNAL_VALUE_TEXT = {
+  bytes: (v) => fmtBytes(v),
+  bytes_per_second: (v) => (v == null ? fmtBytes(v) : fmtBytes(v) + "/s"),
+  microseconds: (v) => fmtMs(v == null ? v : v / 1000),
+};
+const signalValueText = (row) => SIGNAL_VALUE_TEXT[String(row.unit).toLowerCase()];
 
 /* #12056: the newest CloudWatch datapoint of each metric the same read carries beside the events. Every row has its own time, because a
    metric the exporter had not reached yet is older than its neighbours and the grid must not pass it off as current. */
 export const PG_INSTANCE_SIGNAL_COLUMNS = [
   { key: "metric", label: "Metric" },
-  { key: "value", label: "Value", align: "right", display: (row) => (isByteSignal(row) ? fmtBytes(row.value) : fmtNum(row.value, 2)), sortValue: (row) => row.value },
-  /* A byte value carries its own unit in its text. */
-  { key: "unit", label: "Unit", small: true, display: (row) => (isByteSignal(row) ? "" : row.unit) },
+  { key: "value", label: "Value", align: "right", display: (row) => (signalValueText(row) ? signalValueText(row)(row.value) : fmtNum(row.value, 2)), sortValue: (row) => row.value },
+  { key: "unit", label: "Unit", small: true, display: (row) => (signalValueText(row) ? "" : row.unit) },
   { key: "metric_time", label: "Reading from", format: "time" },
   { key: "age_minutes", label: "Age (min)", format: "int", small: true },
   { key: "source_id", label: "Instance or cluster" },

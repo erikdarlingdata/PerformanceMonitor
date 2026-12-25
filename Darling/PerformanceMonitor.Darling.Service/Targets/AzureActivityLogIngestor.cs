@@ -23,13 +23,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Restarts and changes of an Azure Database for PostgreSQL flexible server, from the Azure Activity Log into
+/// Restarts and changes of an Azure Database for PostgreSQL flexible server or an Azure HorizonDB cluster, from the Azure Activity Log into
 /// <c>collect.pg_instance_events</c>. The log holds actions on the server, not a restart by the platform or a crash.
 /// </summary>
 internal sealed class AzureActivityLogIngestor
 {
     internal const string SourceType = "flexible-server";
 
+    internal const string HorizonDbSourceType = "horizondb-cluster";
+
+    private const string HorizonDbProviderPrefix = "Microsoft.HorizonDb/";
+    private const string ClusterPrefix = "clusters/";
     private const string ProviderPrefix = "Microsoft.DBforPostgreSQL/";
     private const string ServerPrefix = "flexibleServers/";
     private const string ConfigurationsSegment = "/configurations/";
@@ -76,7 +80,7 @@ internal sealed class AzureActivityLogIngestor
         var rows = new List<PgInstanceEventsCollector.Row>();
         foreach (var page in pages)
         {
-            rows.AddRange(Parse(page, sourceId));
+            rows.AddRange(Parse(page, sourceId, AzureResourceSettings.IsHorizonDbId(id)));
         }
 
         if (rows.Count > 0)
@@ -104,7 +108,7 @@ internal sealed class AzureActivityLogIngestor
 
     /// <summary>The finished administrative actions of one answer. An event without one of the asked fields has no row.
     /// A malformed answer throws without quoting it.</summary>
-    internal static List<PgInstanceEventsCollector.Row> Parse(string json, string sourceId)
+    internal static List<PgInstanceEventsCollector.Row> Parse(string json, string sourceId, bool isHorizonDb = false)
     {
         var rows = new List<PgInstanceEventsCollector.Row>();
         try
@@ -127,9 +131,10 @@ internal sealed class AzureActivityLogIngestor
                     continue;
                 }
 
-                var action = WithoutPrefix(operation, ProviderPrefix);
-                var (kind, message) = Describe(action, failed, resource);
-                rows.Add(new PgInstanceEventsCollector.Row(ToMicroseconds(at), SourceType, sourceId, kind, action, message));
+                var action = WithoutPrefix(operation, isHorizonDb ? HorizonDbProviderPrefix : ProviderPrefix);
+                var (kind, message) = isHorizonDb ? DescribeHorizonDb(action, failed) : Describe(action, failed, resource);
+                rows.Add(new PgInstanceEventsCollector.Row(
+                    ToMicroseconds(at), isHorizonDb ? HorizonDbSourceType : SourceType, sourceId, kind, action, message));
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
@@ -166,6 +171,28 @@ internal sealed class AzureActivityLogIngestor
 
         var recorded = "Azure recorded " + WithoutPrefix(action, ServerPrefix);
         return ("other", recorded + (failed ? ", which failed." : "."));
+    }
+
+    private static (string Kind, string Message) DescribeHorizonDb(string action, bool failed)
+    {
+        if (Same(action, "clusters/pools/restart/action"))
+        {
+            return failed ? ("other", "The restart failed.") : ("restart", "The cluster was restarted.");
+        }
+
+        if (Same(action, "clusters/pools/write"))
+        {
+            return ("other", failed
+                ? "Changing the cluster's compute, parameter group or another property failed."
+                : "The cluster's compute, parameter group or another property was changed.");
+        }
+
+        if (Same(action, "clusters/write"))
+        {
+            return ("other", failed ? "Creating or changing the cluster failed." : "The cluster was created or changed.");
+        }
+
+        return ("other", "Azure recorded " + WithoutPrefix(action, ClusterPrefix) + (failed ? ", which failed." : "."));
     }
 
     private static string? SettingOf(string resource)

@@ -29,6 +29,9 @@ public sealed class AzureResourceIdTests
     private const string Host = "orders-db.postgres.database.azure.com";
     private const string Id = "/subscriptions/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db";
 
+    private const string HorizonHost = "orders-hz.ab12.cd34.eastus.horizondb.azure.com";
+    private const string HorizonId = "/subscriptions/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.HorizonDb/clusters/orders-hz";
+
     private static readonly DateTime Stamp = new(2026, 10, 5, 12, 0, 0, 123, DateTimeKind.Unspecified);
 
     private static Edit.ServerEditRow PgRow(string? azure = null, string host = Host) => new(
@@ -52,6 +55,12 @@ public sealed class AzureResourceIdTests
     [InlineData(Id, true, "orders-db.privatelink.postgres.database.azure.com", AzureResourceSettings.HostNotAzureMessage)]
     [InlineData(Id, false, Host, AzureResourceSettings.NeedsPostgresMessage)]
     [InlineData("not an id", true, Host, AzureResourceSettings.InvalidResourceIdMessage)]
+    [InlineData(HorizonId, true, HorizonHost, null)]
+    [InlineData(HorizonId, true, Host, AzureResourceSettings.HostNotAzureMessage)]
+    [InlineData(Id, true, HorizonHost, AzureResourceSettings.HostNotAzureMessage)]
+    [InlineData(HorizonId, true, "orders-hz.horizondb.azure.com", AzureResourceSettings.HostNotAzureMessage)]
+    [InlineData(HorizonId, true, "other-hz.ab12.cd34.eastus.horizondb.azure.com", AzureResourceSettings.NameMustMatchHostMessage)]
+    [InlineData(HorizonId + "/pools/defaultpool", true, HorizonHost, AzureResourceSettings.InvalidResourceIdMessage)]
     public void TheSettingsTable_AcceptsAndRefuses(string id, bool postgres, string host, string? expected)
     {
         Assert.Equal(expected, AzureResourceSettings.Validate(id, postgres, host));

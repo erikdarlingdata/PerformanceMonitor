@@ -37,6 +37,9 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
     /// <summary>The time limit of one run's token request and reads together.</summary>
     internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
 
+    /// <summary>Selects the read-write node of a HorizonDB cluster in the metrics that Azure splits by pool, node and role.</summary>
+    internal const string HorizonDbPrimaryFilter = "Role eq 'ReadWrite'";
+
     /// <summary>The largest metrics answer read. 24 hours of two one-minute series is a few hundred kilobytes.</summary>
     internal const int MaxResponseBytes = 4 * 1024 * 1024;
 
@@ -79,17 +82,20 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
         return null;
     }
 
-    /// <summary>The body of one metrics answer: one-minute averages of <paramref name="metricNames"/> over the span. Every failure throws and quotes no body.</summary>
+    /// <summary>The body of one metrics answer: one-minute averages of <paramref name="metricNames"/> over the span, of the series that
+    /// <paramref name="filter"/> selects. Azure refuses a filter when one of the metrics lacks its dimension. Every failure throws and quotes no body.</summary>
     internal Task<string> GetMetricsAsync(
-        string token, string resourceId, string metricNames, DateTime from, DateTime until, CancellationToken cancellationToken)
+        string token, string resourceId, string metricNames, DateTime from, DateTime until, CancellationToken cancellationToken, string? filter = null)
     {
         var url = ManagementHost + resourceId + "/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnames=" + metricNames
-            + "&interval=PT1M&aggregation=Average&timespan=" + Iso(from) + "/" + Iso(until);
+            + "&interval=PT1M&aggregation=Average&timespan=" + Iso(from) + "/" + Iso(until)
+            + (filter is null ? "" : "&$filter=" + Uri.EscapeDataString(filter));
         return GetAsync(token, url, cancellationToken);
     }
 
     /// <summary>The activity log pages of one server over the span, and a note when more pages were left unread. The answer is asked
-    /// for named fields only, because the full event carries the caller's name, address and claims.</summary>
+    /// for named fields only, because the full event carries the caller's name, address and claims. The filter also returns the events of
+    /// the resource's children, such as a HorizonDB cluster's pools (#13196).</summary>
     internal async Task<(IReadOnlyList<string> Pages, string? Note)> GetActivityLogAsync(
         string token, string resourceId, DateTime from, DateTime until, CancellationToken cancellationToken)
     {

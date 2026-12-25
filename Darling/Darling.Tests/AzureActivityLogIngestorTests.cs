@@ -130,6 +130,32 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
     }
 
     [Fact]
+    public async Task AHorizonDbCluster_KeepsItsOwnAndItsPoolsEvents()
+    {
+        await WithStoreAsync(async (store, ct) =>
+        {
+            const string clusters = "Microsoft.HorizonDb/clusters/";
+            string ClusterEvent(string operation, string status, string time, string child)
+                => Event(clusters + operation, status, time, child).Replace(Fakes.ResourceId, Fakes.HorizonResourceId, StringComparison.Ordinal);
+            var handler = new Fakes.FakeHandler(_ => Answer(null,
+                ClusterEvent("pools/restart/action", "Accepted", "2026-12-25T07:00:01Z", "/pools/defaultpool"),
+                ClusterEvent("pools/restart/action", "Succeeded", "2026-12-25T07:00:02Z", "/pools/defaultpool"),
+                ClusterEvent("pools/write", "Succeeded", "2026-12-25T07:00:03Z", "/pools/defaultpool"),
+                ClusterEvent("write", "Succeeded", "2026-12-25T07:00:04Z", ""),
+                ClusterEvent("pools/restart/action", "Failed", "2026-12-25T07:00:05Z", "/pools/defaultpool")));
+
+            await Ingestor(store, handler, Now).IngestAsync(ServerId, ServerName, Fakes.HorizonHost, Fakes.HorizonResourceId, ct);
+
+            var stored = await StoredAsync(store, ct);
+            Assert.Equal(
+                [("restart", "clusters/pools/restart/action"), ("other", "clusters/pools/write"), ("other", "clusters/write"), ("other", "clusters/pools/restart/action")],
+                stored.Select(r => (r.Kind, r.Categories)));
+            Assert.All(stored, r => Assert.Equal("horizondb-cluster:orders-hz", r.Source));
+            Assert.Contains("resourceUri eq '" + Fakes.HorizonResourceId + "'", Uri.UnescapeDataString(Assert.Single(handler.Urls)), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task TheSameAnswerTwice_StoresASevenDecimalTimeOnce_AndTheReadStartsADayBeforeTheLastRunThatWorked()
     {
         await WithStoreAsync(async (store, ct) =>

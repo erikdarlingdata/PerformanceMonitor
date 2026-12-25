@@ -426,7 +426,8 @@ public sealed partial class DarlingWorker
 
             _logger.LogInformation("[{Server}] Connected ({Facts}, server_id {ServerId}){Recovery}",
                 server.Config.DisplayName,
-                DarlingServerConnector.DescribeConnectedFacts(runtime.Target, runtime.EngineEdition, runtime.EditionName),
+                DarlingServerConnector.DescribeConnectedFacts(runtime.Target, runtime.EngineEdition, runtime.EditionName,
+                    AzureResourceSettings.IsHorizonDbHost(server.Config.Host)),
                 serverId,
                 recoveryNote);
 
