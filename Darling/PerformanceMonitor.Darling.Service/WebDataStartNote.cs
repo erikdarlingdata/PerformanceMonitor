@@ -626,7 +626,7 @@ internal static class WebDataStartNote
     internal static async Task<string> AddAsync(
         NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
         ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc = null) =>
-        MarkEndsNow(asOf, await AddReasonAsync(postgres, tool, server, hoursBack, asOf, result, logger, cancellationToken, serverAddedUtc));
+        MarkEndsNow(asOf, await AddReasonAsync(postgres, tool, server, hoursBack, asOf, result, logger, serverAddedUtc, cancellationToken));
 
     /// <summary>The hint of a range nobody watched that ends now (#13245): the collector is not running, which the reader can look into.</summary>
     internal const string EndsNowHint = "range_ends_now";
@@ -647,7 +647,7 @@ internal static class WebDataStartNote
 
     private static async Task<string> AddReasonAsync(
         NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
-        ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc)
+        ILogger? logger, DateTime? serverAddedUtc, CancellationToken cancellationToken)
     {
         if (AddServerAddedLater(asOf, serverAddedUtc, result) is { } early)
         {
