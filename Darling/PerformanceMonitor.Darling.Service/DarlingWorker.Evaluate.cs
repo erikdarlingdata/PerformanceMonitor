@@ -687,18 +687,21 @@ public sealed partial class DarlingWorker
         RdsEndpoint.TryParse(new NpgsqlConnectionStringBuilder(connectionString).Host) is { Kind: not RdsEndpointKind.Instance };
 
     /// <summary>
-    /// True when High CPU reads <c>pg_host_stats</c>: a target that is not Aurora, RDS or Azure (#12100, #12274).
+    /// True when High CPU reads <c>pg_host_stats</c>: a target whose CPU no cloud API gives (#12100, #12274).
     /// </summary>
     internal static bool PgCpuUsesHostStats(CollectorTargetInfo target) =>
-        !target.IsAurora && !target.IsAwsRds && PgCpuSource(target) != FleetCpuSource.AzureMonitor;
+        !target.IsAurora && !target.IsAwsRds && PgCpuSource(target) is not (FleetCpuSource.AzureMonitor or FleetCpuSource.GoogleMonitoring);
 
     /// <summary>
     /// Which source a PostgreSQL target's <c>pg_cpu_utilization</c> rows come from (#12299): Azure Monitor for an Azure
-    /// flexible server with a stored resource id, Performance Insights otherwise.
+    /// flexible server with a stored resource id, Google Cloud Monitoring for a Google one with a stored resource name (#13213),
+    /// Performance Insights otherwise.
     /// </summary>
     internal static FleetCpuSource PgCpuSource(CollectorTargetInfo target) =>
         target.IsAzurePostgres && !string.IsNullOrWhiteSpace(target.AzureResourceId)
             ? FleetCpuSource.AzureMonitor
+            : target.IsGooglePostgres && !string.IsNullOrWhiteSpace(target.GoogleResourceName)
+            ? FleetCpuSource.GoogleMonitoring
             : FleetCpuSource.PerformanceInsights;
 
     /// <summary>
@@ -1057,6 +1060,8 @@ public sealed partial class DarlingWorker
                                 + $"  Sustained: {AlertEngine.CpuBreachSamples} consecutive samples"
                             : cpuSource == FleetCpuSource.AzureMonitor
                             ? AzureMonitorCpuAlertText.Detail(reading.CpuPercent, cpuBar, AlertEngine.CpuBreachSamples)
+                            : cpuSource == FleetCpuSource.GoogleMonitoring
+                            ? GoogleMonitorCpuAlertText.Detail(reading.CpuPercent, cpuBar, AlertEngine.CpuBreachSamples)
                             : lastCapacityPercent.HasValue
                             ? $"  Capacity: {lastCapacityPercent.Value:F0}% {FleetCpuProvenance.CapacityDenominator}\n"
                                 + allocation
@@ -1075,6 +1080,8 @@ public sealed partial class DarlingWorker
                             ? $"Host CPU at {reading.CpuPercent:F0}% (threshold: {cpuBar}%)"
                             : cpuSource == FleetCpuSource.AzureMonitor
                             ? AzureMonitorCpuAlertText.Short(reading.CpuPercent, cpuBar)
+                            : cpuSource == FleetCpuSource.GoogleMonitoring
+                            ? GoogleMonitorCpuAlertText.Short(reading.CpuPercent, cpuBar)
                             : lastCapacityPercent.HasValue
                             ? $"Capacity at {lastCapacityPercent.Value:F0}% {FleetCpuProvenance.CapacityDenominator} "
                                 + $"(threshold: {cpuBar}%)"
@@ -1098,6 +1105,8 @@ public sealed partial class DarlingWorker
                 await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, OpenEngineAlerts.CpuResolvedTitle,
                     cpuSource == FleetCpuSource.AzureMonitor && lastCounted is not null
                         ? AzureMonitorCpuAlertText.Resolved(snapshot.ServerName, lastCounted.CpuPercent)
+                        : cpuSource == FleetCpuSource.GoogleMonitoring && lastCounted is not null
+                        ? GoogleMonitorCpuAlertText.Resolved(snapshot.ServerName, lastCounted.CpuPercent)
                         : lastCapacityPercent.HasValue
                         ? $"{snapshot.ServerName}: capacity back to {lastCapacityPercent.Value:F0}% "
                             + FleetCpuProvenance.CapacityDenominator

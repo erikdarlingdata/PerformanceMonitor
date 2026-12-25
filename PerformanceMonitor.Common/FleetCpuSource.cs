@@ -67,6 +67,10 @@ public enum FleetCpuSource
     /// <c>EXTENSION_MISSING</c>, the named skip it records when Performance Insights is not enabled on the instance. It is a setting on the
     /// target, not a collection gap, so a consumer says to turn Performance Insights on and does not send anyone to collection health.</summary>
     PerformanceInsightsOff,
+
+    /// <summary>A Cloud SQL or AlloyDB instance's CPU from Google Cloud Monitoring (#13213), stored in <c>pg_cpu_utilization</c> one row per
+    /// minute. Like <see cref="AzureMonitor"/> it is a share of fixed compute with no capacity figure to band on.</summary>
+    GoogleMonitoring,
 }
 
 /// <summary>
@@ -89,6 +93,7 @@ public static class FleetCpuProvenance
     /// <param name="hostCpuPercent">A self-hosted target's host CPU from <c>pg_host_stats</c> (#12100), or null.</param>
     /// <param name="isAzurePostgres">Whether the store says the target is an Azure flexible server (#12299).</param>
     /// <param name="hasAzureResourceId">Whether an Azure resource id is stored. The Azure Monitor read needs one.</param>
+    /// <param name="isGooglePostgres">Whether the store says the target is a Cloud SQL or AlloyDB instance (#13213).</param>
     /// <param name="cpuCollectorBand">The <c>pg_cpu_utilization</c> collector band, or null where the engine does not run it
     /// (#12431). <c>EXTENSION_MISSING</c> with no reading means Performance Insights is off; any other band keeps
     /// <see cref="FleetCpuSource.NotCollected"/>.</param>
@@ -100,7 +105,8 @@ public static class FleetCpuProvenance
         double? hostCpuPercent = null,
         bool isAzurePostgres = false,
         bool hasAzureResourceId = false,
-        string? cpuCollectorBand = null)
+        string? cpuCollectorBand = null,
+        bool isGooglePostgres = false)
     {
         if (ringBufferCpuPercent.HasValue)
         {
@@ -125,7 +131,7 @@ public static class FleetCpuProvenance
 
         if (instanceCpuPercent.HasValue)
         {
-            return FleetCpuSource.PerformanceInsights;
+            return isPostgres && isGooglePostgres ? FleetCpuSource.GoogleMonitoring : FleetCpuSource.PerformanceInsights;
         }
 
         /* #12100: the self-hosted source, after the two that existed, so no target that had one of them changes arm. */
@@ -193,7 +199,7 @@ public static class FleetCpuProvenance
         double? instanceCpuPercent,
         FleetCpuSource source,
         bool isAurora) =>
-        (source == FleetCpuSource.PerformanceInsights || source == FleetCpuSource.AzureMonitor) && !isAurora && !acuUtilizationPercent.HasValue
+        source is FleetCpuSource.PerformanceInsights or FleetCpuSource.AzureMonitor or FleetCpuSource.GoogleMonitoring && !isAurora && !acuUtilizationPercent.HasValue
             ? instanceCpuPercent
             : acuUtilizationPercent;
 
