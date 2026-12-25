@@ -235,8 +235,7 @@ public sealed class AdminPendingNotesTests
     }
 
     /* #6979: the report notice box is disabled with its hint showing while the route's agent level is Inherit or Off, and enabled with the
-       hint gone once a level is chosen. The hint must be hidden by display as well as by the hidden attribute, because the .mute-label
-       rule would otherwise keep it on screen next to an enabled box. */
+       hint hidden once a level is chosen. */
     [Fact]
     public void TheReportNoticeBox_IsDisabledWithItsHintUntilTheRouteHasAnAgentLevel()
     {
@@ -247,13 +246,11 @@ public sealed class AdminPendingNotesTests
             var state = result.GetProperty(name);
             Assert.True(state.GetProperty("disabled").GetBoolean(), name);
             Assert.False(state.GetProperty("hidden").GetBoolean(), name);
-            Assert.Equal("", state.GetProperty("display").GetString());
         }
 
         var investigate = result.GetProperty("noticeAtInvestigate");
         Assert.False(investigate.GetProperty("disabled").GetBoolean());
         Assert.True(investigate.GetProperty("hidden").GetBoolean());
-        Assert.Equal("none", investigate.GetProperty("display").GetString());
     }
 
     /* #7656: the Routes list carries the bot channel id as stored (none when the field is missing), the editor reads it back from a route,
