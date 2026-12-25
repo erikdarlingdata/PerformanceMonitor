@@ -449,6 +449,7 @@ export function compareDrawn(kind, cmp, ranking, title, picker, signal, plain) {
     signal,
     shell: panelShell,
     viz: VIZ,
+    statement: codeDisclosure,
     params: kind === "querystore" ? withTagPick(base, "querystore") : rankedParams(base, ranking, kind),
     /* The plain grid is drawn after the two reads, so it takes this draw's signal again: a pick that redraws still aborts its read. */
     plain: () => {
