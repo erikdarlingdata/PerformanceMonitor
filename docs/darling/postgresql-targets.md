@@ -194,6 +194,7 @@ Darling does not collect:
 
 - The server log, which is in Cloud Logging. So there is no deadlock detail and no plan capture.
 - Host statistics. Google does not offer the `system_stats` extension.
+- Predicate statistics on AlloyDB. AlloyDB has no flag that loads the `pg_qualstats` extension. Cloud SQL has one: `cloudsql.enable_pg_qualstats`.
 
 Change a setting as a database flag on the instance, in the console, with gcloud or through the API. `ALTER SYSTEM` is refused. Some flags restart the instance.
 

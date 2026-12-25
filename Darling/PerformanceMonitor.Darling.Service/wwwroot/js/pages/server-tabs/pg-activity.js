@@ -340,7 +340,7 @@ export const PG_INSTANCE_EVENT_COLUMNS = [
   { key: "event_kind", label: "Kind", small: true },
   { key: "source_type", label: "Source", small: true },
   { key: "source_id", label: "Instance or cluster" },
-  { key: "categories", label: "AWS categories", small: true },
+  { key: "categories", label: "Categories", small: true },
   { key: "message", label: "Message" },
 ];
 
