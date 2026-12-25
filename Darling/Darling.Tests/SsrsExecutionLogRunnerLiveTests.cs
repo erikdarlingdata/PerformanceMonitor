@@ -162,12 +162,11 @@ public sealed class SsrsExecutionLogRunnerLiveTests
     }
 
     /// <summary>
-    /// #13142: the loop holds the pool's only connection and lends it to each catalog's watermark read. The store drops that connection
-    /// after the first catalog, so the second catalog's watermark read fails and it is not read. The third must be read from its own
-    /// newest end and stored, on a reopened connection.
+    /// #13142: the store drops the loop's only connection during the first catalog's read, so the second catalog's watermark read is the
+    /// first to notice. It must run once more: every later catalog is read from its own newest end and stored in the same pass.
     /// </summary>
     [Fact]
-    public async Task WithOneStoreConnection_AWatermarkReadThatBreaksIt_CostsOnlyThatCatalog()
+    public async Task WithOneStoreConnection_ADropDuringARead_CostsNoOtherCatalogItsWatermark()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the ssrs_execution_log runner test.");
         var ct = TestContext.Current.CancellationToken;
@@ -207,22 +206,13 @@ public sealed class SsrsExecutionLogRunnerLiveTests
         await runner.RunAsync(SsrsExecutionLogCollector.Instance, MakeServer(), ct);
 
         Assert.Equal(now.AddHours(-5), target.Watermarks[First][^1]);
-        Assert.Single(target.Watermarks[Second]);
-        Assert.Equal(now.AddMinutes(-10), target.Watermarks[Third][^1]);
-        Assert.Equal(4, await CountRowsAsync(source, ct));
-
-        /* The next pass reads the skipped catalog from where it was. */
-        target.OnRead = null;
-        target.FailOn.Clear();
-        target.Rows[First] = [];
-        target.Rows[Third] = [];
-        await runner.RunAsync(SsrsExecutionLogCollector.Instance, MakeServer(), ct);
         Assert.Equal(now.AddMinutes(-20), target.Watermarks[Second][^1]);
+        Assert.Equal(now.AddMinutes(-10), target.Watermarks[Third][^1]);
         Assert.Equal(5, await CountRowsAsync(source, ct));
     }
 
     /// <summary>Ends every other client session of the scratch database and waits until each is gone.</summary>
-    private static void DropStoreConnections(string connectionString)
+    internal static void DropStoreConnections(string connectionString)
     {
         using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
         connection.Open();

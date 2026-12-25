@@ -66,20 +66,9 @@ public sealed partial class DarlingManagedPostgres
             Database = DatabaseName,
             SearchPath = SearchPath,
             ApplicationName = applicationName,
-            /* #1559: bound the service's backend count. Every pooled Npgsql connection is a live
-               postgres.exe PROCESS on Windows, and each spawn must re-reserve the shared memory
-               region (the 487 surface) — a field box showed 43 backends during a 24-server sweep.
-               24 comfortably covers the 4-wide sweep + command/beacon/alert/analysis seams; Npgsql's
-               default idle pruning shrinks the pool between bursts.
-
-               A swept server holds ONE store connection for its whole body. The Query Store plan and text fetches (#2819) and the
-               per-database watermark, state, watched-module and oversized-plan calls (#13142) borrow that connection, so the sweep's
-               demand is its width: 16 at the ClampConcurrentSweeps limit, which leaves 8 for the seams. A call in a per-database loop
-               that leases a second connection doubles that to 32 and starves the pool. A stall probe and a full query-tag buffer's
-               flush still lease their own, briefly and rarely.
-
-               Lend the connection rather than raise this number: every pooled connection is a postgres.exe PROCESS, and more of
-               them brings back the "could not reserve shared memory region" retries. */
+            /* #1559: every pooled connection is a postgres.exe PROCESS on Windows, so 24 bounds them. A sweep needs one for each server, 16 at
+               most: the calls in a per-database loop borrow the loop's (#2819, #13142). Only a stall probe, a full query-tag buffer, the
+               background plan seed and a write re-attempt after a timeout lease one more. */
             MaxPoolSize = maxPoolSize,
         };
         return builder.ConnectionString;

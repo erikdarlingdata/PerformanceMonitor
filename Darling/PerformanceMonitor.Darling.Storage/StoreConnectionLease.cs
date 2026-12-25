@@ -15,20 +15,14 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store connection one read or write runs on (#13142): the caller's open one when it lends one, otherwise one leased from the
-/// pool and given back on dispose. A caller that already holds a connection lends it, so it never waits for a second one from the
-/// pool while it holds the first.
-///
-/// <para>A lent connection must be idle (no COPY, reader or transaction) and used by one task at a time. It is handed back open: a
-/// failed or cancelled command can break it, so it is reopened under its own session name before use and again on dispose.</para>
+/// The store connection one read or write runs on: the caller's own when it lends one, so it never waits for a second pool slot while it
+/// holds the first (#13142), otherwise one from the pool. A lent one must be idle and used by one task at a time, and is handed back open.
 /// </summary>
-public readonly struct StoreConnectionLease : IAsyncDisposable
+public sealed class StoreConnectionLease : IAsyncDisposable
 {
-    private const string ReopenFailedTemplate =
-        "The shared store connection broke and could not be reopened; the next statement on it tries again: {Message}";
-
     private readonly bool _lent;
     private readonly ILogger? _logger;
+    private bool _reopenFailed;
 
     private StoreConnectionLease(NpgsqlConnection connection, bool lent, ILogger? logger)
     {
@@ -41,8 +35,8 @@ public readonly struct StoreConnectionLease : IAsyncDisposable
     public NpgsqlConnection Connection { get; }
 
     /// <summary>
-    /// Takes <paramref name="lent"/>, or leases a connection named <paramref name="applicationName"/> (null keeps the pool's name).
-    /// Throws when neither can be opened, as a pool lease does.
+    /// Takes <paramref name="lent"/>, reopened when it is known to be broken, or leases a connection named
+    /// <paramref name="applicationName"/> (null keeps the pool's name). Throws the store's own fault when neither opens.
     /// </summary>
     public static async ValueTask<StoreConnectionLease> TakeAsync(
         NpgsqlDataSource source, string? applicationName, NpgsqlConnection? lent, ILogger? logger, CancellationToken cancellationToken)
@@ -57,12 +51,22 @@ public readonly struct StoreConnectionLease : IAsyncDisposable
             return new StoreConnectionLease(leased, lent: false, logger);
         }
 
-        if (!await TimescaleSupport.ReopenBrokenConnectionAsync(lent, logger, cancellationToken, ReopenFailedTemplate).ConfigureAwait(false))
-        {
-            throw new InvalidOperationException("The shared store connection is broken and could not be reopened.");
-        }
-
+        await TimescaleSupport.EnsureOpenAsync(lent, cancellationToken).ConfigureAwait(false);
         return new StoreConnectionLease(lent, lent: true, logger);
+    }
+
+    /// <summary>Reopens a lent connection that broke during the work. A failure throws, and dispose then does not wait for a second one.</summary>
+    public async ValueTask ReopenAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await TimescaleSupport.EnsureOpenAsync(Connection, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _reopenFailed = true;
+            throw;
+        }
     }
 
     /// <summary>Gives a leased connection back to the pool. A lent one stays with its caller, reopened if this use broke it.</summary>
@@ -74,7 +78,19 @@ public readonly struct StoreConnectionLease : IAsyncDisposable
             return;
         }
 
-        /* No token: a database's spent time budget is the likely cause, and the next database still needs the connection. */
-        await TimescaleSupport.ReopenBrokenConnectionAsync(Connection, _logger, CancellationToken.None, ReopenFailedTemplate).ConfigureAwait(false);
+        if (_reopenFailed)
+        {
+            return;
+        }
+
+        try
+        {
+            /* No token: a database's spent time budget is the likely cause, and the next database still needs the connection. */
+            await TimescaleSupport.EnsureOpenAsync(Connection, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "The shared store connection broke and could not be reopened; the next use tries again");
+        }
     }
 }

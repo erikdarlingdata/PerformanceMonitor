@@ -46,4 +46,27 @@ internal static class PostgresTransportFault
 
         return exception is NpgsqlException;
     }
+
+    /// <summary>
+    /// True when the fault says the connection itself is gone (#13142): a socket or stream failure, or the server ending the session
+    /// (57P01, 57P02, 57P05, class 08). False for a client deadline, which already waited, and for every other server answer.
+    /// </summary>
+    internal static bool IsConnectionGone(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is PostgresException answer)
+            {
+                return answer.SqlState is PostgresErrorCodes.AdminShutdown or PostgresErrorCodes.CrashShutdown or "57P05"
+                    || answer.SqlState.StartsWith("08", StringComparison.Ordinal);
+            }
+
+            if (current is TimeoutException)
+            {
+                return false;
+            }
+        }
+
+        return exception is NpgsqlException or IOException or SocketException;
+    }
 }

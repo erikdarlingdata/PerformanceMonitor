@@ -154,52 +154,85 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     {
         try
         {
-            /* #9359: read, merge and save in ONE transaction, reading the key FOR UPDATE. The backfill slice locks the same row
-               while it retires a dug range, so the two serialize: a plain read here saw the value from before the slice, and the
-               save that followed put the serviced range back for the backfill to walk (and copy) again. With no row yet there is
-               nothing to lock and nothing for a slice to have changed, so the upsert alone is right. */
-            var key = QueryStoreBackfillState.HoleKeyPrefix + databaseName;
-            await using var lease = await StoreConnectionLease.TakeAsync(_postgres, StoreSessionNames.CollectorState, lentConnection, _logger, cancellationToken);
-            var connection = lease.Connection;
-            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-
-            string? encoded;
-            using (var read = new NpgsqlCommand(
-                "SELECT state_value FROM collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3 FOR UPDATE", connection, transaction))
-            {
-                read.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-                read.Parameters.AddWithValue(serverId);
-                read.Parameters.AddWithValue(QueryStoreBackfillState.StateCollectorName);
-                read.Parameters.AddWithValue(key);
-                encoded = await read.ExecuteScalarAsync(cancellationToken) as string;
-            }
-
-            var added = QueryStoreBackfillState.AddHole(encoded, fromUtc, toUtc);
-
-            /* A hole the stored record already holds merges to the same text: the row is locked by the read above and nothing changed, so
-               nothing is written. Nothing reads this row's stamp, so no refresh is needed. */
-            if (!string.Equals(added, encoded, StringComparison.Ordinal))
-            {
-                using var save = new NpgsqlCommand(
-                    "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5) "
-                    + "ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at",
-                    connection, transaction);
-                save.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-                save.Parameters.AddWithValue(serverId);
-                save.Parameters.AddWithValue(QueryStoreBackfillState.StateCollectorName);
-                save.Parameters.AddWithValue(key);
-                save.Parameters.AddWithValue(added);
-                /* Naive UTC, Kind-Unspecified: updated_at is timestamp WITHOUT time zone (see SaveCollectorStateRowsAsync). */
-                save.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
-                await save.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            await transaction.CommitAsync(cancellationToken);
+            /* #13142: a repeat after a commit of unknown outcome merges the same range again, which changes nothing. Only a backfill slice
+               that retired part of it in between makes that part be walked again, which is better than losing the range. */
+            await OnStoreConnectionAsync(
+                lentConnection, connection => SaveQueryStoreBackfillHoleAsync(connection, serverId, databaseName, fromUtc, toUtc, cancellationToken), cancellationToken);
         }
         catch (Exception ex)
         {
             _logger?.LogDebug(ex, "Recording query_store backfill hole for [{Database}] failed; the live WARNING remains the disclosure", databaseName);
         }
+    }
+
+    /// <summary>The one transaction of <see cref="RecordQueryStoreBackfillHoleAsync"/>. Returns the range record as stored.</summary>
+    private static async Task<string> SaveQueryStoreBackfillHoleAsync(
+        NpgsqlConnection connection, int serverId, string databaseName, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
+    {
+        /* #9359: read, merge and save in ONE transaction, reading the key FOR UPDATE. The backfill slice locks the same row
+           while it retires a dug range, so the two serialize: a plain read here saw the value from before the slice, and the
+           save that followed put the serviced range back for the backfill to walk (and copy) again. With no row yet there is
+           nothing to lock and nothing for a slice to have changed, so the upsert alone is right. */
+        var key = QueryStoreBackfillState.HoleKeyPrefix + databaseName;
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        string? encoded;
+        using (var read = new NpgsqlCommand(
+            "SELECT state_value FROM collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3 FOR UPDATE", connection, transaction))
+        {
+            read.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+            read.Parameters.AddWithValue(serverId);
+            read.Parameters.AddWithValue(QueryStoreBackfillState.StateCollectorName);
+            read.Parameters.AddWithValue(key);
+            encoded = await read.ExecuteScalarAsync(cancellationToken) as string;
+        }
+
+        var added = QueryStoreBackfillState.AddHole(encoded, fromUtc, toUtc);
+
+        /* A hole the stored record already holds merges to the same text: the row is locked by the read above and nothing changed, so
+           nothing is written. Nothing reads this row's stamp, so no refresh is needed. */
+        if (!string.Equals(added, encoded, StringComparison.Ordinal))
+        {
+            using var save = new NpgsqlCommand(
+                "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5) "
+                + "ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at",
+                connection, transaction);
+            save.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+            save.Parameters.AddWithValue(serverId);
+            save.Parameters.AddWithValue(QueryStoreBackfillState.StateCollectorName);
+            save.Parameters.AddWithValue(key);
+            save.Parameters.AddWithValue(added);
+            /* Naive UTC, Kind-Unspecified: updated_at is timestamp WITHOUT time zone (see SaveCollectorStateRowsAsync). */
+            save.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
+            await save.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return added;
+    }
+
+    /// <summary>
+    /// Runs one store call on the lent connection, or on one from the pool. A lent connection can be dropped while a database's source
+    /// read runs, so a call that finds it gone reopens it and runs once more (#13142). No other fault is repeated.
+    /// </summary>
+    private async Task<T> OnStoreConnectionAsync<T>(
+        NpgsqlConnection? lentConnection, Func<NpgsqlConnection, Task<T>> call, CancellationToken cancellationToken)
+    {
+        await using var lease = await StoreConnectionLease.TakeAsync(_postgres, StoreSessionNames.CollectorState, lentConnection, _logger, cancellationToken);
+        try
+        {
+            return await call(lease.Connection);
+        }
+        catch (Exception ex) when (lentConnection is not null
+            && lentConnection.State != System.Data.ConnectionState.Open
+            && !cancellationToken.IsCancellationRequested
+            && PostgresTransportFault.IsConnectionGone(ex))
+        {
+            _logger?.LogDebug(ex, "The shared store connection was gone; reopening it and running the call once more");
+        }
+
+        await lease.ReopenAsync(cancellationToken);
+        return await call(lease.Connection);
     }
 
     /// <summary>Loads the clamp entries a previous process stored for the server (#9359), once per server, before the cycle's
@@ -630,20 +663,22 @@ RETURNING s.state_key";
         var failed = false;
         try
         {
-            await using var lease = await StoreConnectionLease.TakeAsync(_postgres, StoreSessionNames.CollectorState, lentConnection, _logger, cancellationToken);
-            var connection = lease.Connection;
-            var primary = await ReadDatabaseWatermarkAsync(
-                connection, serverId, tableName, columnName, databaseColumnName, databaseName, collectedSince, cancellationToken);
-            if (!string.Equals(tableName, AttentionLegacyTableWatermark.TargetTable, StringComparison.Ordinal))
+            var value = await OnStoreConnectionAsync(lentConnection, async connection =>
             {
-                return (primary, true);
-            }
+                var primary = await ReadDatabaseWatermarkAsync(
+                    connection, serverId, tableName, columnName, databaseColumnName, databaseName, collectedSince, cancellationToken);
+                if (!string.Equals(tableName, AttentionLegacyTableWatermark.TargetTable, StringComparison.Ordinal))
+                {
+                    return primary;
+                }
 
-            /* #8967: the per-database twin of the server-scoped read. While the swapped-out attention table exists, the new table holds only
-               what was written since the swap, so the greater of the two tables' MAX for this server and database is the watermark. */
-            var legacy = await AttentionLegacyTableWatermark.ReadAsync(
-                connection, serverId, columnName, CommandTimeoutSeconds, cancellationToken, databaseColumnName, databaseName);
-            return (primary is { } p && legacy is { } l ? (p >= l ? p : l) : primary ?? legacy, true);
+                /* #8967: the per-database twin of the server-scoped read. While the swapped-out attention table exists, the new table holds only
+                   what was written since the swap, so the greater of the two tables' MAX for this server and database is the watermark. */
+                var legacy = await AttentionLegacyTableWatermark.ReadAsync(
+                    connection, serverId, columnName, CommandTimeoutSeconds, cancellationToken, databaseColumnName, databaseName);
+                return primary is { } p && legacy is { } l ? (p >= l ? p : l) : primary ?? legacy;
+            }, cancellationToken);
+            return (value, true);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -756,31 +791,32 @@ RETURNING s.state_key";
     {
         try
         {
-            await using var lease = await StoreConnectionLease.TakeAsync(_postgres, StoreSessionNames.CollectorState, lentConnection, _logger, cancellationToken);
-            var connection = lease.Connection;
-            var rawSql = BuildServerWatermarkWithWitnessForDatabaseSql(tableName, columnName, databaseColumnName);
-            if (IsQueryStoreWatermarkShape(tableName, columnName, databaseColumnName))
+            var (value, witness) = await OnStoreConnectionAsync<(DateTime? Value, DateTime? Witness)>(lentConnection, async connection =>
             {
-                /* #5684: the stitched read (side table + coverage + verification), never above the raw read. */
-                var (stitchedValue, stitchedWitness) = await _queryStoreWatermarkReader.ReadAsync(
-                    connection, serverId, databaseName, collectedSince, rawSql, CommandTimeoutSeconds, cancellationToken);
-                return (stitchedValue, stitchedWitness, true);
-            }
+                var rawSql = BuildServerWatermarkWithWitnessForDatabaseSql(tableName, columnName, databaseColumnName);
+                if (IsQueryStoreWatermarkShape(tableName, columnName, databaseColumnName))
+                {
+                    /* #5684: the stitched read (side table + coverage + verification), never above the raw read. */
+                    return await _queryStoreWatermarkReader.ReadAsync(
+                        connection, serverId, databaseName, collectedSince, rawSql, CommandTimeoutSeconds, cancellationToken);
+                }
 
-            using var command = new NpgsqlCommand(rawSql, connection);
-            command.CommandTimeout = CommandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(databaseName);
-            /* Naive like every other timestamp bound in this store (#1969). */
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(collectedSince, DateTimeKind.Unspecified));
+                using var command = new NpgsqlCommand(rawSql, connection);
+                command.CommandTimeout = CommandTimeoutSeconds;
+                command.Parameters.AddWithValue(serverId);
+                command.Parameters.AddWithValue(databaseName);
+                /* Naive like every other timestamp bound in this store (#1969). */
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(collectedSince, DateTimeKind.Unspecified));
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (await reader.ReadAsync(cancellationToken) && reader.GetValue(0) is DateTime value)
-            {
-                return (value, reader.GetValue(1) as DateTime?, true);
-            }
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                if (await reader.ReadAsync(cancellationToken) && reader.GetValue(0) is DateTime newest)
+                {
+                    return (newest, reader.GetValue(1) as DateTime?);
+                }
 
-            return (null, null, true);
+                return (null, null);
+            }, cancellationToken);
+            return (value, witness, true);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
