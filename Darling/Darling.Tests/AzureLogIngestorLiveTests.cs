@@ -205,7 +205,7 @@ public sealed class AzureLogIngestorLiveTests : IDisposable
             var run = await RunAsync(Runner(store, server, budget), "pg_deadlocks", ct);
             Assert.Equal(1, run.Rows);
             Assert.Contains(" MB ", run.HostNote, StringComparison.Ordinal);
-            Assert.Equal(13, await ScalarAsync<int>(store, $"SELECT victim_pid FROM collect.pg_deadlocks WHERE server_id = {ServerId}", ct));
+            Assert.Contains("Process 13 waits", await ScalarAsync<string>(store, $"SELECT graph_text FROM collect.pg_deadlocks WHERE server_id = {ServerId}", ct), StringComparison.Ordinal);
 
             Assert.Equal(0, (await RunAsync(Runner(store, server, budget), "pg_deadlocks", ct)).Rows);
         });
