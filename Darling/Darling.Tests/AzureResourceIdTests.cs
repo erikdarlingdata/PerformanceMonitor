@@ -111,6 +111,7 @@ public sealed class AzureResourceIdTests
         var (plan, error) = Plan(PgRow(), json, AzureSubscriptionAllowlist.From([Sub]));
         Assert.Null(error);
         Assert.Contains("azure_resource_id", plan!.ChangedFields);
+        Assert.True(plan.Reconnects);
         Assert.False(plan.NeedsProbe);
         Assert.Equal(Id, plan.Sets.Single(s => s.Column == "azure_resource_id").Value);
         Assert.DoesNotContain("azure_resource_id", Edit.BuildEditFunctionParameters(51, Stamp, plan.Sets)
@@ -131,6 +132,7 @@ public sealed class AzureResourceIdTests
         var (kept, keptError) = Plan(PgRow(Id), "{\"monthly_cost_usd\":11}", AzureSubscriptionAllowlist.Empty);
         Assert.Null(keptError);
         Assert.DoesNotContain("azure_resource_id", kept!.ChangedFields);
+        Assert.False(kept.Reconnects);
 
         var (stranded, strandedError) = Plan(PgRow(Id), "{\"host\":\"elsewhere.postgres.database.azure.com\"}", AzureSubscriptionAllowlist.From([Sub]));
         Assert.Null(stranded);

@@ -523,6 +523,10 @@ public sealed class ServerEditCoreTests : IDisposable
         var (rename, _) = Plan(SqlRow(), "{\"display_name\":\"renamed\"}");
         Assert.False(rename!.NeedsProbe);
         Assert.True(rename.Reconnects, "the worker compares the display name, so a rename reconnects");
+
+        var (patroni, _) = Plan(SqlRow(engine: "postgres"), "{\"patroni_urls\":\"https://pg1:8008\"}");
+        Assert.False(patroni!.NeedsProbe);
+        Assert.True(patroni.Reconnects);
     }
 
     [Theory]

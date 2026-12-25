@@ -936,10 +936,6 @@ public sealed class ServerSummaryItem
     /// <summary>Whether a Google resource name is stored for this server (#13213): without one the Google Cloud Monitoring read cannot run.</summary>
     public bool HasGoogleResourceName { get; set; }
 
-    /// <summary>A Google server with no CPU reading and no resource name (#13213): there is nothing to wait on, so the CPU row says what to set.</summary>
-    private bool NeedsGoogleResourceName =>
-        IsGooglePostgres && !HasGoogleResourceName && !InstanceCpuPercent.HasValue && !HostCpuPercent.HasValue;
-
     /// <summary>
     /// Which collector produced this card's CPU number, and when there is none, which of the two reasons (#3267), through
     /// <see cref="FleetCpuProvenance.ClassifyCpuSource"/> so this card and the service's fleet card agree. Derived, so a card whose path sets no reading
@@ -948,7 +944,7 @@ public sealed class ServerSummaryItem
     public FleetCpuSource CpuSource =>
         FleetCpuProvenance.ClassifyCpuSource(
             CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null, IsAzurePostgres, HasAzureResourceId, CpuCollectorBand,
-            IsGooglePostgres);
+            IsGooglePostgres, HasGoogleResourceName);
 
     /// <summary>
     /// The words the card's CPU row says for the two Azure sources (#12299), for Google Cloud Monitoring (#13213) and for Performance Insights off (#12431), and null for every other
@@ -960,6 +956,7 @@ public sealed class ServerSummaryItem
         FleetCpuSource.AzureMonitor => "Azure Monitor",
         FleetCpuSource.GoogleMonitoring => "Google Cloud",
         FleetCpuSource.PreconditionAzureResourceId => "set the Azure resource id",
+        FleetCpuSource.PreconditionGoogleResourceName => "set the Google resource name",
         FleetCpuSource.PerformanceInsightsOff => "Performance Insights is off",
         _ => null,
     };
@@ -1111,7 +1108,6 @@ public sealed class ServerSummaryItem
         IsOffline ? StaleDetail
         : AcuUtilizationPercent.HasValue && MaxConfiguredAcu.HasValue
             ? $"ACU {AcuUtilizationPercent:F0}% of {MaxConfiguredAcu:0.#} configured"
-            : NeedsGoogleResourceName ? "set the Google resource name"
             : CpuSourceLabel(CpuSource) ?? (OtherProcessCpuPercent.HasValue ? $"Other: {OtherProcessCpuPercent:F0}%" : "");
 
     public string MemoryDisplay => MemoryMb.HasValue && !IsOffline ? $"{MemoryMb / 1024.0:F1} GB" : "--";

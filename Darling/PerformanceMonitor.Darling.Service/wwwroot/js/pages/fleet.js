@@ -1068,6 +1068,15 @@ export function metricBandsPending(engine, holdReason, usualExtra) {
   ]);
 }
 
+/** The line under a card's CPU figure, by the reply's cpu_source. The desktop card says the same words. */
+const CPU_SOURCE_WORDS = {
+  AzureMonitor: "Azure Monitor",
+  GoogleMonitoring: "Google Cloud",
+  PreconditionAzureResourceId: "set the Azure resource id",
+  PreconditionGoogleResourceName: "set the Google resource name",
+  PerformanceInsightsOff: "Performance Insights is off",
+};
+
 export function metricBands(c, store) {
   /* A tile this engine can never fill is left out: PostgreSQL has no memory-grant reading, Azure SQL Database (edition 5) no thread data. */
   const hasMemory = c.is_postgres !== true;
@@ -1104,7 +1113,7 @@ export function metricBands(c, store) {
       ? "host CPU not reported"
       : c.cpu_percent != null
       ? "SQL " + fmtPct(c.cpu_percent) + (c.other_process_cpu_percent != null ? ", other " + fmtPct(c.other_process_cpu_percent) : "")
-      : null;
+      : CPU_SOURCE_WORDS[c.cpu_source] || null;
 
   /* #7560: PostgreSQL has no memory-grant reading, so its Memory chip says "--" as CPU and Threads do when they have none. The reply
      sends has_memory_pressure null there, and the false it used to send printed "OK" beside a gray Unknown band. */

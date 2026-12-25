@@ -1699,7 +1699,7 @@ LIMIT 1";
             TrustServerCertificate = row.TrustServerCertificate, ReadOnlyIntent = row.ReadOnlyIntent,
             MultiSubnetFailover = row.MultiSubnetFailover, Engine = row.Engine, Port = row.Port,
             AwsRoleArn = row.AwsRoleArn, AwsExternalId = row.AwsExternalIdSet ? "stored" : null,
-            QueryStoreReplica = row.QueryStoreReplica, GoogleResourceName = row.GoogleResourceName,
+            QueryStoreReplica = row.QueryStoreReplica, AzureResourceId = row.AzureResourceId, GoogleResourceName = row.GoogleResourceName, PatroniUrls = row.PatroniUrls,
         };
         var after = new MonitoredServer
         {
@@ -1712,7 +1712,8 @@ LIMIT 1";
                reconnects under the new role. The stored ID cannot be read, so it differs by a marker: a typed one
                is "changed", a cleared one (or a cleared role) is none, and an untouched one stays "stored". */
             QueryStoreReplica = replica,
-            GoogleResourceName = newGoogle,
+            AzureResourceId = newAzure,
+            GoogleResourceName = newGoogle, PatroniUrls = newPatroni,
             AwsRoleArn = newRole,
             AwsExternalId = newRole is null ? null : c.HasAwsExternalId ? (c.AwsExternalId is null ? null : "changed") : (row.AwsExternalIdSet ? "stored" : null),
         };

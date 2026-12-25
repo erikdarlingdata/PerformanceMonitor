@@ -71,6 +71,10 @@ public enum FleetCpuSource
     /// <summary>A Cloud SQL or AlloyDB instance's CPU from Google Cloud Monitoring (#13213), stored in <c>pg_cpu_utilization</c> one row per
     /// minute. Like <see cref="AzureMonitor"/> it is a share of fixed compute with no capacity figure to band on.</summary>
     GoogleMonitoring,
+
+    /// <summary>A Cloud SQL or AlloyDB instance with NO Google resource name stored (#13213): the twin of
+    /// <see cref="PreconditionAzureResourceId"/>. The Google Cloud Monitoring read cannot run until the name is set.</summary>
+    PreconditionGoogleResourceName,
 }
 
 /// <summary>
@@ -94,6 +98,7 @@ public static class FleetCpuProvenance
     /// <param name="isAzurePostgres">Whether the store says the target is an Azure flexible server (#12299).</param>
     /// <param name="hasAzureResourceId">Whether an Azure resource id is stored. The Azure Monitor read needs one.</param>
     /// <param name="isGooglePostgres">Whether the store says the target is a Cloud SQL or AlloyDB instance (#13213).</param>
+    /// <param name="hasGoogleResourceName">Whether a Google resource name is stored. The Google Cloud Monitoring read needs one.</param>
     /// <param name="cpuCollectorBand">The <c>pg_cpu_utilization</c> collector band, or null where the engine does not run it
     /// (#12431). <c>EXTENSION_MISSING</c> with no reading means Performance Insights is off; any other band keeps
     /// <see cref="FleetCpuSource.NotCollected"/>.</param>
@@ -106,7 +111,8 @@ public static class FleetCpuProvenance
         bool isAzurePostgres = false,
         bool hasAzureResourceId = false,
         string? cpuCollectorBand = null,
-        bool isGooglePostgres = false)
+        bool isGooglePostgres = false,
+        bool hasGoogleResourceName = false)
     {
         if (ringBufferCpuPercent.HasValue)
         {
@@ -138,6 +144,11 @@ public static class FleetCpuProvenance
         if (hostCpuPercent.HasValue && isPostgres)
         {
             return FleetCpuSource.HostStats;
+        }
+
+        if (isPostgres && isGooglePostgres && !hasGoogleResourceName)
+        {
+            return FleetCpuSource.PreconditionGoogleResourceName;
         }
 
         /* #12431: no reading and the collector's own band says Performance Insights is off, a setting on the target and not a collection gap. */

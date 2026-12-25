@@ -47,7 +47,8 @@ public sealed class AzureMonitorReadsTests
     public void CpuSource_NamesGoogleCloudMonitoring_AndTheAlertReadsItsRows()
     {
         Assert.Equal(FleetCpuSource.GoogleMonitoring, FleetCpuProvenance.ClassifyCpuSource(null, 40.0, true, false, isGooglePostgres: true));
-        Assert.Equal(FleetCpuSource.NotCollected, FleetCpuProvenance.ClassifyCpuSource(null, null, true, false, cpuCollectorBand: "HEALTHY", isGooglePostgres: true));
+        Assert.Equal(FleetCpuSource.NotCollected, FleetCpuProvenance.ClassifyCpuSource(null, null, true, false, cpuCollectorBand: "HEALTHY", isGooglePostgres: true, hasGoogleResourceName: true));
+        Assert.Equal(FleetCpuSource.PreconditionGoogleResourceName, FleetCpuProvenance.ClassifyCpuSource(null, null, true, false, cpuCollectorBand: "HEALTHY", isGooglePostgres: true));
         Assert.Equal(40.0, FleetCpuProvenance.CapacityInputPercent(null, 40.0, FleetCpuSource.GoogleMonitoring, false));
 
         var named = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, IsAlloyDb = true, GoogleResourceName = GoogleCloudClientTests.AlloyDb };
