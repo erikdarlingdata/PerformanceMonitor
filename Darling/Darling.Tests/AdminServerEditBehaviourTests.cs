@@ -8,11 +8,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
@@ -37,63 +34,15 @@ public sealed class AdminServerEditBehaviourTests
 
     internal static JsonElement Run(string scenario, string? stdin = null)
     {
-        var psi = new ProcessStartInfo("node")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = stdin is not null,
-            StandardOutputEncoding = Encoding.UTF8,
-            UseShellExecute = false,
-        };
-        if (stdin is not null)
-        {
-            psi.StandardInputEncoding = new UTF8Encoding(false);
-        }
-
-        // The grid's time cells follow the machine's zone; the harness pins UTC itself and so does the process it runs in.
-        psi.Environment["TZ"] = "UTC";
-        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "admin-server-edit-harness.mjs"));
-        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
-        psi.ArgumentList.Add(scenario);
-
-        Process proc;
-        try
-        {
-            proc = Process.Start(psi)!;
-        }
-        catch (Win32Exception)
-        {
-            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return default;
-        }
-
-        using (proc)
-        {
-            if (stdin is not null)
-            {
-                proc.StandardInput.Write(stdin);
-                proc.StandardInput.Close();
-            }
-
-            var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            if (!proc.WaitForExit(30000))
-            {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the admin server edit harness did not finish in 30 s for scenario " + scenario);
-            }
-
-            Assert.True(proc.ExitCode == 0, "the admin server edit harness failed for scenario " + scenario + ": " + error.Result);
-            using var doc = JsonDocument.Parse(output);
-            return doc.RootElement.Clone();
-        }
+        using var doc = JsonDocument.Parse(NodeRunner.Run("admin-server-edit-harness.mjs", scenario, stdin));
+        return doc.RootElement.Clone();
     }
 
     // One call of an admin.js export; the result is JSON null when the export answers null.
     private static JsonElement Pure(string fn, params object?[] args) =>
         Run("pure", JsonSerializer.Serialize(new { fn, args })).GetProperty("result");
 
-    // A table of calls answered by one Node process.
+    // A table of calls answered by one run of the harness.
     private static JsonElement[] PureAll(params (string Fn, object?[] Args)[] calls) =>
         Run("pure", JsonSerializer.Serialize(new { calls = calls.Select(c => new { fn = c.Fn, args = c.Args }) }))
             .GetProperty("results").EnumerateArray().ToArray();

@@ -112,6 +112,7 @@ public sealed class PgLogsPageBehaviourTests
         Assert.Contains("2 of 34", Str(r, "text"));
         Assert.Equal(0, r.GetProperty("elements").GetInt32());
         Assert.False(r.GetProperty("users").GetBoolean());
+        Assert.Equal(new[] { "carol" }, r.GetProperty("userLinks").EnumerateArray().Select(e => e.GetString()).ToArray());
     }
 
     [Fact]

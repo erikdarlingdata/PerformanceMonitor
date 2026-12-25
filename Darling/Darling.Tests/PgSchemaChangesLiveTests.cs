@@ -189,7 +189,7 @@ VALUES (912809, 'appdb', 1, 17, $1, $1)", DarlingMcpTestData.Naive(baseline));
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_schema_changes SET object_kind = 'role', schema_name = ''");
         await ChangeAsync(connection, now.AddMinutes(-6), "appdb", "smith", "created", null, null, null, ct);
 
-        foreach (var (filter, expected) in new[] { ("app", "app2"), ("app2", "app2"), ("john.smith", "john.smith"), ("jane.smith", "jane.jones") })
+        foreach (var (filter, expected) in new[] { ("app", "app2"), ("app2", "app2"), ("john.smith", "john.smith"), ("jane.smith", "jane.jones"), ("smith", "smith") })
         {
             using var found = await AnswerAsync(dataSource, null, filter, 50, 0, ct);
             Assert.True(found.RootElement.TryGetProperty("changes", out var _), filter);

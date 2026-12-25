@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
@@ -23,36 +21,8 @@ public sealed class WebUnsavedEditsBehaviourTests
 {
     private static JsonElement Run(string kind, string scenario)
     {
-        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        psi.ArgumentList.Add(RepoFile.PathTo("Darling", "Darling.Tests", "web-unsaved-edits-harness.mjs"));
-        psi.ArgumentList.Add(RepoFile.PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
-        psi.ArgumentList.Add(kind);
-        psi.ArgumentList.Add(scenario);
-        Process proc;
-        try
-        {
-            proc = Process.Start(psi)!;
-        }
-        catch (Win32Exception)
-        {
-            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return default;
-        }
-
-        using (proc)
-        {
-            var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            if (!proc.WaitForExit(60000))
-            {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the unsaved edits harness did not finish in 60 s");
-            }
-
-            Assert.True(proc.ExitCode == 0, "the unsaved edits harness failed: " + error.Result);
-            using var doc = JsonDocument.Parse(output.Split('\n').First(l => l.StartsWith('{')));
-            return doc.RootElement.Clone();
-        }
+        using var doc = JsonDocument.Parse(NodeRunner.Run("web-unsaved-edits-harness.mjs", kind + ":" + scenario));
+        return doc.RootElement.Clone();
     }
 
     private static void AssertSeen(JsonElement seen, bool asked, string hash, string? typed)

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
 
 const [jsDir, scenarioArg] = process.argv.slice(-2);
 const [scenario, scenarioParam] = scenarioArg.split(":");
@@ -99,13 +100,17 @@ globalThis.fetch = async (url, init = {}) => {
 /* `raw`, when a responder gives it, is the response text as it is (a sign-in page, an empty body) instead of JSON. */
 const reply = (status, body, raw) => ({ status, ok: status >= 200 && status < 300, text: async () => (raw !== undefined ? raw : JSON.stringify(body)) });
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "manage-tags-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "manage-tags-"));
 const out = {};
 try {
   /* Copy the whole js tree (js/, js/pages/ and every subdirectory) rather than a hand-kept list (#5279): a page module that
      another PR adds then needs no edit here. Only imported files load, so the rest are inert. */
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
   const page = await import(pathToFileURL(path.join(scratch, "pages", "manage-tags.js")).href);
   const main = new FakeNode("main");
   const mountPage = async () => { await page.renderManageTags(main); await settle(); };
@@ -447,6 +452,6 @@ try {
   };
   Object.assign(out, await scenarios[scenario]());
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 console.log(JSON.stringify(out));

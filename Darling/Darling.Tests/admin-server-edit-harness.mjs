@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
 
 const [jsDir, scenarioArg] = process.argv.slice(-2);
 const [scenario, scenarioParam] = scenarioArg.split(":");
@@ -306,13 +307,17 @@ const readStdin = async () => {
   return s;
 };
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "admin-server-edit-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "admin-server-edit-"));
 let output = {};
 try {
   /* The whole js tree (js/, js/pages/ and every subdirectory) rather than a hand-kept list (#5279); any stand-in written
      below goes AFTER the copy so it still replaces the real file. */
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
   const page = await import(pathToFileURL(path.join(scratch, "pages", "admin.js")).href);
   const util = await import(pathToFileURL(path.join(scratch, "util.js")).href);
   const actionsPage = await import(pathToFileURL(path.join(scratch, "pages", "admin-server-actions.js")).href);
@@ -2104,7 +2109,7 @@ try {
   if (!(scenario in scenarios)) throw new Error("unknown scenario " + scenario);
   output = await scenarios[scenario](scenarioParam);
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 const nonFinite = (k, v) => (typeof v === "number" && !Number.isFinite(v) ? { $number: String(v) } : v);
 process.stdout.write(JSON.stringify(output, nonFinite) + "\n", () => process.exit(0));
