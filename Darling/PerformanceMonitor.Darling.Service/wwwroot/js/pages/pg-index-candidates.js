@@ -161,8 +161,8 @@ function missReason(s) {
   if (!said || s.state === "empty") return null;
   if (NO_SAMPLES_REASON.test(said)) return "Nothing was collected for it in this window. Check the Collectors panel.";
   /* An engine gap's sentence, which plainText reduces to one general line, holds the reason: the extension, or else the text before the mark. */
-  const extension = /does not offer the (.+?) extension/.exec(said);
-  if (s.state === "not_collected" && extension) return "This engine does not offer the " + extension[1] + " extension, and no setup step adds it.";
+  const extension = /(does not offer|cannot load) the (.+?) extension/.exec(said);
+  if (s.state === "not_collected" && extension) return "This engine " + extension[1] + " the " + extension[2] + " extension, and no setup step adds it.";
   const gap = said.indexOf(ENGINE_GATE_MARK);
   return plainText(gap > 0 ? said.slice(0, gap).trimEnd() : said).split(", so this is not an all-clear").join("");
 }

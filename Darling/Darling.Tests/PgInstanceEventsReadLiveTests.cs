@@ -318,6 +318,7 @@ public sealed class PgInstanceEventsReadLiveTests
             var old = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
             Assert.Equal("not_collected", old.GetProperty("status").GetString());
             Assert.Contains("in the last two days", old.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains("pg_instance_events", PerformanceMonitor.Common.ShortText.FirstSentence(old.GetProperty("message").GetString()!), StringComparison.Ordinal);
 
             /* A run a few minutes old is inside the floor: an RDS target with nothing stored answers empty. */
             await InsertRunAtAsync(connection, ct, DateTime.UtcNow.AddMinutes(-5));

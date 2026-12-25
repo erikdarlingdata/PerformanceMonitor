@@ -449,7 +449,7 @@ LIMIT 1";
     /// read, a permanent engine gap and not a collection outage.
     /// </summary>
     public static string PostgresReason(string serverName, string? engineKind) =>
-        $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. The SQL Server and edition limits read SQL Server signals " +
+        $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which has no SQL Server or edition limits. Those limits read SQL Server signals " +
         "(server properties, worker threads, database file sizes, identity columns) that this engine does not collect, so PerfCast states " +
         "no SQL Server limit for this server and never will. This is a permanent engine capability gap, not a collection outage.";
 

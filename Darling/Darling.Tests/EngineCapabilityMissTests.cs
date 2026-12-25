@@ -675,7 +675,7 @@ public sealed class EngineCapabilityMissLivePostgresTests
             var stockFlags = await DarlingMcpConfigTools.GetTraceFlags(postgres, BoxServerName);
             Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(stockFlags));
             Assert.Contains("trace_flags", stockFlags, StringComparison.Ordinal);
-            Assert.Contains("runs PostgreSQL.", stockFlags, StringComparison.Ordinal);
+            Assert.Contains("runs PostgreSQL,", stockFlags, StringComparison.Ordinal);
             Assert.DoesNotContain("Aurora", stockFlags, StringComparison.Ordinal);
 
             /* ── And the server nobody has probed keeps every one of its old misses — for the health-parser

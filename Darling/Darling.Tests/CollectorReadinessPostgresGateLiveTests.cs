@@ -70,7 +70,7 @@ public sealed class CollectorReadinessPostgresGateLiveTests
             Assert.Equal(oldWriter.Union(WriterOnly).Where(n => n != StandbyOnly).OrderBy(n => n), Gated(old, true).OrderBy(n => n));
         }
 
-        Assert.Contains("runs PostgreSQL 12.", CollectorEngineCapability.PostgresGapMessage("srv", MonitoredEngineKind.Postgres, PgIoStatsCollector.Instance, 12, false), StringComparison.Ordinal);
+        Assert.Contains("runs PostgreSQL 12,", CollectorEngineCapability.PostgresGapMessage("srv", MonitoredEngineKind.Postgres, PgIoStatsCollector.Instance, 12, false), StringComparison.Ordinal);
 
         /* A major the sweep does not name is still a known role: a replica on 18 skips the writer-only ones, and a writer on 18 skips nothing. */
         Assert.Equal(reader.OrderBy(n => n), Gated(18, true).OrderBy(n => n));
