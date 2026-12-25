@@ -1234,7 +1234,7 @@ public sealed class PerfCastSqlLimitsEngineTests
             var ownPair = SqlLimitsEngine.Evaluate(Request(older with { SameDatabaseGuidOnBothReads = sameDatabase }, files: ownPairFiles));
             var ownSize = Assert.Single(ownPair.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
             Assert.Equal(1 * Tb, ownSize.Limit.Value);
-            Assert.Contains("of its MaxSizeInBytes of 1,048,576 MB", ownSize.Sentence, StringComparison.Ordinal);
+            Assert.Contains("of its own max size of 1,048,576 MB", ownSize.Sentence, StringComparison.Ordinal);
             Assert.DoesNotContain("scaled", ownSize.Sentence, StringComparison.Ordinal);
             var ownScaleUp = Assert.Single(ownPair.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
             Assert.Contains("not the vCores of the service objective GP_Gen5_40 the database had when it was read.", ownScaleUp, StringComparison.Ordinal);
@@ -1407,7 +1407,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.Equal(87.5, id.Used);
         Assert.Equal(runsOut, id.ReachedAtUtc);
         Assert.False(id.Crossed);
-        Assert.Equal("The identity column sales.dbo.orders.order_id is 87.5% used, projected to run out on 2027-03-01 (from get_identity_capacity).", id.Sentence);
+        Assert.Equal("The identity column sales.dbo.orders.order_id is 87.5% used, projected to run out on 2027-03-01.", id.Sentence);
     }
 
     [Fact]
@@ -1420,7 +1420,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         var bySubject = result.Findings.Where(f => f.Kind == SqlLimitKind.IdentityColumn).ToDictionary(f => f.Subject);
 
         Assert.False(bySubject["sales.dbo.orders.order_id"].Crossed);
-        Assert.Equal("The identity column sales.dbo.orders.order_id is 99.99% used (from get_identity_capacity).", bySubject["sales.dbo.orders.order_id"].Sentence);
+        Assert.Equal("The identity column sales.dbo.orders.order_id is 99.99% used.", bySubject["sales.dbo.orders.order_id"].Sentence);
         Assert.True(bySubject["sales.dbo.lines.line_id"].Crossed);
     }
 
@@ -2213,7 +2213,7 @@ public sealed class PerfCastSqlLimitsEngineTests
     private static SqlLimitsResult AzureOwn(params DatabaseFileSize[] files) =>
         SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8", "app"), files: files));
 
-    /// <summary>#10597: a database over its own max size but under its objective's row names MaxSizeInBytes, and the reverse names the objective.</summary>
+    /// <summary>#10597: a database over its own max size but under its objective's row names its own max size, and the reverse names the objective.</summary>
     [Fact]
     public void AnAzureDatabaseIsCheckedAgainstTheLowerOfItsMaxSizeAndItsObjective_NamingTheBindingOne()
     {
@@ -2226,7 +2226,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         var capped = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "capped");
         Assert.True(capped.Crossed);
         Assert.Equal(500 * Gb, capped.Limit.Value);
-        Assert.Contains("MaxSizeInBytes", capped.Limit.Basis, StringComparison.Ordinal);
+        Assert.Contains("own max size", capped.Limit.Basis, StringComparison.Ordinal);
         var small = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "small");
         Assert.True(small.Crossed);
         Assert.Equal(1 * Tb, small.Limit.Value);

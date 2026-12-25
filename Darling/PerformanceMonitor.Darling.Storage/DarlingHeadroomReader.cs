@@ -47,7 +47,7 @@ public sealed record HeadroomCpuRead(
     {
         var assumptions = new List<PerfCastAssumption>();
         if (CpuCountSource == "vcore_count")
-            assumptions.Add(new("cpu_count_source", "On an Azure SQL Database the CPU count is the vcore_count its service objective gives it, not the schedulers it can see."));
+            assumptions.Add(new("cpu_count_source", "On an Azure SQL Database the CPU count is the vCore count its service objective gives it, not the schedulers it can see."));
         else if (CpuCountSource is null && ServerHardwareScope.HardwareIsTheHosts(EngineEdition))
             assumptions.Add(new("cpu_count_source", "The service objective names no vCores (a DTU-model objective or an elastic pool), so no CPU count applies."));
         if (LoadCollectionsWithoutInterval > 0)

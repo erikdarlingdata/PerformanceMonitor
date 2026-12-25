@@ -1192,9 +1192,11 @@ public partial class ViewerServerTab
             var cleared = kept != _pgLogFilter;
             _pgLogFilter = kept;
 
+            /* Every lock wait row carries the same choice, so the row picked before is found by its name. */
+            var picked = (PgLogSummaryGrid.SelectedItem as PgLogSummaryRow)?.Name;
             _pgLogSelecting = true;
             PgLogSummaryGrid.ItemsSource = rows;
-            PgLogSummaryGrid.SelectedItem = kept is null ? null : rows.First(r => r.Filter == kept);
+            PgLogSummaryGrid.SelectedItem = kept is null ? null : rows.Where(r => r.Filter == kept).OrderByDescending(r => r.Name == picked).First();
             _pgLogSelecting = false;
 
             PgLogSummaryNote.Text = from == startUtc ? string.Empty : "Newest 7 days of the range.";

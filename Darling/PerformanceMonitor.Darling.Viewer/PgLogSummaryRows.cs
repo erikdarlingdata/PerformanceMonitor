@@ -95,8 +95,8 @@ internal static class PgLogSummaryRows
                 DarlingPgLogSummaryReader.SignInsNotCountableNote, null, null, null, null));
         }
 
-        Add(rows, "Lock wait", summary.LockWaits, l => new PgLogSummaryRow("Lock wait", l.Relation ?? DarlingPgLogSummaryReader.NotRecorded, l.Relation, l.Count,
-            null, null, l.Relation is null ? null : new PgLogFilterChoice(Family: "lock_wait")));
+        Add(rows, "Lock wait", summary.LockWaits, l => new PgLogSummaryRow("Lock wait", l.Describe(), l.Mode is null ? l.Relation : l.Describe(), l.Count,
+            null, null, l.Mode is null && l.Relation is null ? null : new PgLogFilterChoice(Family: "lock_wait")));
         Add(rows, "Temp files", summary.TempFiles, t =>
         {
             var name = $"Statement in {t.Database ?? DarlingPgLogSummaryReader.NotRecorded}, {PgDisplay.Bytes(t.Bytes)}";

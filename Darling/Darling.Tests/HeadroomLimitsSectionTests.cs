@@ -47,6 +47,36 @@ public sealed class HeadroomLimitsSectionTests
     private static List<JsonElement> Findings(JsonElement section, string kind) =>
         section.GetProperty("findings").EnumerateArray().Where(f => f.GetProperty("kind").GetString() == kind).ToList();
 
+    /// <summary>#13191: the page prints each basis and sentence and, with no finding listed, findings_note, so none holds a tool, column or
+    /// argument name. next_call names what an MCP client can use, and is null when nothing needs a further call.</summary>
+    [Fact]
+    public void TheLimitsTextsHoldNoCodeName_AndNextCallNamesTheTools()
+    {
+        var identity = new IdentityCapacityLink("db1", "dbo", "orders", "id", 100, AtLimit: true, AsOf.AddDays(-1), null);
+        var one = new DatabaseFileSize("db1", "half", false, 50, 100);
+        var many = Enumerable.Range(1, 20).Select(i => new DatabaseFileSize("db1", "half" + i, false, 50, 100)).ToList();
+
+        var whole = Section(DarlingMcpHeadroomLimits.Build(Facts([one], [identity]), CpuRequest, Projection(), null));
+        var cut = Section(DarlingMcpHeadroomLimits.Build(Facts(many, [identity]), CpuRequest, Projection(), null));
+        var plain = Section(DarlingMcpHeadroomLimits.Build(Facts([one]), CpuRequest, Projection(), null));
+
+        foreach (var section in new[] { whole, cut, plain })
+        {
+            var texts = section.GetProperty("findings").EnumerateArray()
+                .SelectMany(f => new[] { f.GetProperty("sentence").GetString(), f.GetProperty("limit").GetProperty("basis").GetString() })
+                .Concat(section.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("sentence").GetString()))
+                .Append(section.GetProperty("findings_note").GetString());
+            Assert.All(texts, t => Assert.DoesNotMatch("[a-z]_[a-z]", t ?? string.Empty));
+        }
+
+        Assert.Single(Findings(whole, "identity_column"));
+        Assert.Single(Findings(whole, "worker_threads"));
+        Assert.Contains("get_identity_capacity", whole.GetProperty("next_call").GetString(), StringComparison.Ordinal);
+        Assert.All(new[] { "database_name", "get_database_sizes", "get_identity_capacity" },
+            name => Assert.Contains(name, cut.GetProperty("next_call").GetString(), StringComparison.Ordinal));
+        Assert.Equal(JsonValueKind.Null, plain.GetProperty("next_call").ValueKind);
+    }
+
     [Fact]
     public void ManyCrossedFilesAreCountedAndAFixedNumberListedCrossedFirst()
     {
@@ -149,7 +179,7 @@ public sealed class HeadroomLimitsSectionTests
     public void ADatabaseLeftOutAsDroppedGetsItsSentence_EvenWhenEveryFileRowWasLeftOut()
     {
         /* #10651: database_name names Gone, whose rows the reader left out as a dropped database's. */
-        var expected = $"No file size collection of Gone is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.";
+        var expected = $"No file size collection of Gone is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before the end of the window falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.";
         string NotInFiles(JsonElement section) =>
             section.GetProperty("assumptions").EnumerateArray()
                 .Single(a => a.GetProperty("key").GetString() == "database_not_in_files").GetProperty("sentence").GetString()!;
@@ -180,7 +210,7 @@ public sealed class HeadroomLimitsSectionTests
         var all = Section(DarlingMcpHeadroomLimits.Build(Facts([]) with { FilesLeftOutAsDropped = true }, CpuRequest, Projection(), null));
         Assert.DoesNotContain("files_not_collected", Keys(all));
         Assert.Equal(
-            $"Every database file size collection read in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of is of a database the newest database states snapshot no longer lists, with none newer than that snapshot, so no file or database size is checked.",
+            $"Every database file size collection read in the {SqlLimitsEngine.FileSizeDaysBack} days before the end of the window is of a database the newest database states snapshot no longer lists, with none newer than that snapshot, so no file or database size is checked.",
             all.GetProperty("assumptions").EnumerateArray()
                 .Single(a => a.GetProperty("key").GetString() == "files_only_dropped_databases").GetProperty("sentence").GetString());
         Assert.Empty(Findings(all, "file_size"));

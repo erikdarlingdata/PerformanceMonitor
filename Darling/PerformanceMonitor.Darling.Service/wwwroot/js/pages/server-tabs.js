@@ -56,7 +56,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { pgSecurityNotReadShort, PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
@@ -72,7 +72,7 @@ import { perfmonPanel, SESSION_STATS, sessionStatsTrendPanel, APPLICATION_COLUMN
 import { slicedPanel, DEADLOCKS_EMPTY_TEXT, COUNT_SERIES, BLOCKING_REPORT_SERIES, BLOCKING_BY_SOURCE, LOCK_WAIT_SERIES, WAITING_TASK_SERIES, BLOCKED_SESSION_SERIES, BLOCKING_SEVERITY_SERIES, DEADLOCK_SEVERITY_SERIES, BLOCKING_GROUPS, BLOCKING_COLUMNS, DEADLOCK_COLUMNS, deadlockGraphsPanel, BPR_COLUMNS, OBJECT_LOCK_COLUMNS } from "./server-tabs/sql-blocking.js";
 import { withPgLogsLink } from "./pg-logs-link.js";
 import { SERVER_CHANGE_COLUMNS, DB_CHANGE_COLUMNS, TRACE_FLAG_CHANGE_COLUMNS } from "./server-tabs/sql-changes.js";
-import { SERVER_CONFIG_COLUMNS, DB_CONFIG_COLUMNS, scopedConfigPanel, QS_HEALTH_COLUMNS, TRACE_FLAG_COLUMNS, AUDIT_COLUMNS, identityCapacityPanels, AGENT_ALERT_SPECS, DATABASE_PROTECTION_SPECS } from "./server-tabs/sql-config.js";
+import { SERVER_CONFIG_COLUMNS, settingsCopySubtitle, DB_CONFIG_COLUMNS, scopedConfigPanel, QS_HEALTH_COLUMNS, TRACE_FLAG_COLUMNS, AUDIT_COLUMNS, identityCapacityPanels, AGENT_ALERT_SPECS, DATABASE_PROTECTION_SPECS } from "./server-tabs/sql-config.js";
 import { SCHEDULER_STATS, CPU_SERIES } from "./server-tabs/sql-cpu.js";
 import { HEALTH_CPU_SERIES, HEALTH_ENTRY_COLUMNS, SEVERE_ERROR_COLUMNS, SCHEDULER_ISSUE_COLUMNS, IO_ISSUE_COLUMNS, CPU_TASK_COLUMNS, MEMORY_CONDITION_COLUMNS, MEMORY_CONDITION_GROUPS, MEMORY_BROKER_COLUMNS, SIGNIFICANT_WAIT_COLUMNS, MEMORY_OOM_COLUMNS, MEMORY_OOM_GROUPS, DEFAULT_TRACE_COLUMNS, defaultTraceByEventNote } from "./server-tabs/sql-events.js";
 import { pickCollector, collectionLogPanel } from "./server-tabs/sql-health.js";
@@ -898,15 +898,8 @@ export const SERVER_TABS = [
         SNAPSHOT,
         "The audit found nothing to flag."
       ),
-      tablePanelPlain(
-        "Server Configuration",
-        "get_server_config",
-        { server },
-        "settings",
-        SERVER_CONFIG_COLUMNS,
-        SNAPSHOT,
-        "No sp_configure snapshot yet."
-      ),
+      tablePanel("Server Configuration", "get_server_config", { server }, "settings", SERVER_CONFIG_COLUMNS, SNAPSHOT, "No sp_configure snapshot yet.",
+        2, null, null, null, null, null, null, false, null, false, { emptyLine: true, subtitleFrom: settingsCopySubtitle }),
       tablePanelPlain(
         "Database Configuration",
         "get_database_config",
@@ -1059,6 +1052,7 @@ export const SERVER_TABS = [
           unit: "%",
           /* #7416 item 1: on SQL Server on Linux the read leaves System CPU out and says why here. */
           noteKey: "system_cpu_note",
+          noteShort: "System CPU is not shown for this server: SQL Server on Linux does not report it reliably. SQL CPU is unaffected.",
           /* #7593: the note says System CPU is not shown, so the legend does not list it either. */
           dropWhenNote: ["system_cpu_utilization"],
           emptyText: "No system_health entries in this window.",
@@ -1073,6 +1067,7 @@ export const SERVER_TABS = [
           rowsKey: "entries",
           columns: HEALTH_ENTRY_COLUMNS,
           noteKey: "system_cpu_note",
+          noteShort: "System CPU is not shown for this server: SQL Server on Linux does not report it reliably. SQL CPU is unaffected.",
           dropWhenNote: ["system_cpu_utilization"],
           emptyText: "No system_health entries in this window.",
         },
@@ -1639,7 +1634,7 @@ export const POSTGRES_TABS = [
         "snapshots",
         PG_DISK_USAGE_COLUMNS,
         "every 5 minutes",
-        "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora. The MCP read explains each part, including the grant a missing figure needs."
+        "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora."
       ),
       ...fanout("get_pg_capacity_forecast", { server, as_of: activeRangeEnd(server) }, [
         {
@@ -1670,7 +1665,9 @@ export const POSTGRES_TABS = [
         "sequences",
         PG_SEQUENCE_CAPACITY_COLUMNS,
         "fullest first, collected daily",
-        "No sequence is at or above 10 percent used in this window. Captures are daily, so a window under a day can be empty. A sequence the monitoring login cannot read is listed under not_readable in the MCP read."
+        "No sequence is at or above 10 percent used in this window. Captures are daily, so a window under a day can be empty.",
+        2, null, null, null, null, null, null, false, null, false,
+        { noRowsFrom: pgSequencesNotReadableText }
       ),
       tablePanel(
         "pg_cron Jobs",
@@ -1679,7 +1676,7 @@ export const POSTGRES_TABS = [
         "jobs",
         PG_CRON_JOB_COLUMNS,
         "failing jobs first, every 5 minutes",
-        "No pg_cron job or finished run in this window. pg_cron not being installed, or the monitoring login lacking GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, is explained by the MCP read."
+        "No pg_cron job or finished run in this window."
       ),
       /* #2661 deadlocks, on Activity beside blocking because they are the same subject at its limit: a
          blocking chain that resolved, and one the server had to break by cancelling somebody. Below
@@ -1755,6 +1752,8 @@ export const POSTGRES_TABS = [
           emptyText: "No cluster snapshot to show in this window.",
           ownCollector: true,
           noteKey: "cluster_note",
+          noteShort: pgClusterMembersNoteShort,
+          noteQuiet: "short",
           statusKey: "cluster_status",
           hideWhenNotCollected: true,
         },
@@ -1767,6 +1766,8 @@ export const POSTGRES_TABS = [
           emptyText: "No pending maintenance to show in this window.",
           ownCollector: true,
           noteKey: "pending_note",
+          noteShort: pgPendingMaintenanceNoteShort,
+          noteQuiet: "short",
           statusKey: "cluster_status",
           hideWhenNotCollected: true,
         },
@@ -1930,7 +1931,7 @@ export const POSTGRES_TABS = [
         "relations",
         PG_WRAPAROUND_TABLE_COLUMNS,
         "20 oldest tables, newest hourly sample",
-        "No table list in this window. The collector runs once an hour, so a window shorter than that can be empty, and a temporary or TOAST relation is named in the MCP read."
+        "No table list in this window. The collector runs once an hour, so a window shorter than that can be empty."
       ),
       /* #12219: the workers sit with the Freeze Floor tables and the Viewer's Vacuum tab, not on the Overview. */
       tablePanel(
@@ -1940,7 +1941,10 @@ export const POSTGRES_TABS = [
         "active",
         PG_AUTOVACUUM_WORKER_COLUMNS,
         "newest one-minute sample. A second index pass means autovacuum_work_mem is too small",
-        "No autovacuum worker is running in the newest sample. The collector runs every minute on a primary server, and the MCP read says whether the window held any run."
+        "No autovacuum worker ran in this window.",
+        2, null, null, null, null, null, null, false, null, false,
+        /* #13186: an answer with data and no active worker is one whose window held a run, so the sentence above is not true of it. */
+        { noRowsFrom: () => "No autovacuum worker is running in the newest sample. One ran earlier in this window." }
       ),
       /* #12756 */
       tablePanel(

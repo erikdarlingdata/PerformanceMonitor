@@ -1534,10 +1534,10 @@ try {
       await fire(byAttr(main, "data-action", "edit-route")[0], "click");
       await settle(30);
       const reportNoticeShown = field("reportNotice").value;
-      /* The hint under the notice box shows while the route has no agent level of its own and is gone (hidden and display none, because the
-         author .mute-label rule outranks [hidden]) once a level is chosen. The level goes back before Save so the write is unchanged. */
+      /* The hint under the notice box shows while the route has no agent level of its own and is hidden once a level is chosen.
+         The level goes back before Save so the write is unchanged. */
       const hintNode = all(main, (n) => n.tag === "span" && (n.textContent || "").startsWith(" Applies once the Agent level"))[0];
-      const hintState = () => ({ hidden: hintNode.hidden, display: hintNode.style.display || "", disabled: field("reportNotice").disabled });
+      const hintState = () => ({ hidden: hintNode.hidden, disabled: field("reportNotice").disabled });
       const noticeAtInherit = hintState();
       await typeInto(field("level"), "1");
       const noticeAtInvestigate = hintState();

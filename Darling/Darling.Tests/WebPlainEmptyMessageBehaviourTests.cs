@@ -243,6 +243,47 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     }
 
     [Fact]
+    public void AClusterNoteOverRows_IsAQuietSentenceWithoutFieldNames_AndARefusalStaysYellow()
+    {
+        var r = Run();
+        foreach (var (name, field) in new[] { ("clusterNote", "cluster_members"), ("pendingNote", "pending_maintenance") })
+        {
+            var note = r.GetProperty(name);
+            Assert.Contains("newest snapshot", note.GetProperty("stripText").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
+            Assert.DoesNotContain(field, note.GetProperty("stripText").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
+            Assert.StartsWith("strip source", note.GetProperty("strip").GetString(), StringComparison.Ordinal);
+        }
+
+        var refused = r.GetProperty("pendingRefused");
+        Assert.StartsWith("strip notice", refused.GetProperty("strip").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Grant the action.", refused.GetProperty("stripText").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("pending_maintenance", refused.GetProperty("stripText").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AutovacuumWorkers_SayNoneRan_OnlyForAWatchedReadableWindow()
+    {
+        const string NoneRan = "No autovacuum worker ran in this window.";
+        var r = Run();
+        string Line(string name) => r.GetProperty(name).GetProperty("text").GetString()!.Split("More detail")[0];
+
+        Assert.Equal(NoneRan, Line("workersWatched"));
+        foreach (var name in new[] { "workersUnreadable", "workersCut", "workersUnwatched", "workersEarlier" })
+        {
+            Assert.DoesNotContain(NoneRan, Line(name), StringComparison.Ordinal);
+        }
+
+        Assert.Contains("300 readable samples", Line("workersUnreadable"), StringComparison.Ordinal);
+        Assert.Contains("ran earlier", Line("workersEarlier"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnEmptySequenceGrid_CountsTheSequencesTheLoginCannotRead()
+    {
+        Assert.Contains("cannot read 2 sequences", Run().GetProperty("sequencesNotReadable").GetProperty("text").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AnEmptyWinsPanel_NeitherSaysTheMessage_NorTakesThePointer()
     {
         var r = Run();

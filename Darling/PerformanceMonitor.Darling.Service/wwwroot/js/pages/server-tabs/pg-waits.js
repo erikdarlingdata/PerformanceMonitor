@@ -39,7 +39,7 @@ export function pgWaitTrendSpecs(ctx) {
       },
       rowsKey: "points",
       xKey: "collection_time",
-      series: [{ key: "estimated_wait_ms_per_second", label: "Est. wait ms/sec" }],
+      series: [{ key: "estimated_wait_ms_per_second", label: "Wait ms/sec" }],
       format: "num2",
       unit: "ms/sec",
       span: 2,

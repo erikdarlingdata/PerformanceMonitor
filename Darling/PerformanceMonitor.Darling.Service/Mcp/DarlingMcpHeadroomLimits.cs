@@ -195,12 +195,18 @@ internal static class DarlingMcpHeadroomLimits
             string? findingsNote = cuts.Count == 0
                 ? null
                 : string.Create(Inv,
-                    $"{listed.Count:N0} of {total:N0} findings {(listed.Count == 1 ? "is" : "are")} listed: at most {FilesListed} files, {DatabasesListed} databases and {IdentityColumnsListed} identity columns, crossed first, then nearest their limit{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass their share of the reply, at most {DarlingMcpHeadroomTools.SectionsBytes:N0} bytes and less beside long cpu, maintenance and ceilings sections" : "")}. Not listed: {string.Join(", ", cuts)}. database_name narrows them to one database, get_database_sizes lists every file and get_identity_capacity every identity column.");
+                    $"{listed.Count:N0} of {total:N0} findings {(listed.Count == 1 ? "is" : "are")} listed: at most {FilesListed} files, {DatabasesListed} databases and {IdentityColumnsListed} identity columns, crossed first, then nearest their limit{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass their share of the reply, at most {DarlingMcpHeadroomTools.SectionsBytes:N0} bytes and less beside long cpu, maintenance and ceilings sections" : "")}. Not listed: {string.Join(", ", cuts)}.");
+            // #13191: findings_note and the findings are printed to a reader, so the tools and arguments an MCP client can use are named here.
+            string? nextCall = cuts.Count > 0
+                ? "database_name narrows the findings to one database, get_database_sizes lists every file and get_identity_capacity every identity column."
+                : listed.Any(s => s.Finding.Kind == SqlLimitKind.IdentityColumn)
+                    ? "get_identity_capacity gives the identity columns' growth and projection."
+                    : null;
 
-            return Render(listed, findingsNote);
+            return Render(listed, findingsNote, nextCall);
         }
 
-        object Render(List<SqlLimitSummary> listed, string? findingsNote) => new
+        object Render(List<SqlLimitSummary> listed, string? findingsNote, string? nextCall) => new
         {
             edition = row is null ? null : new
             {
@@ -211,6 +217,7 @@ internal static class DarlingMcpHeadroomLimits
             findings_total = total,
             findings_crossed = summaries.Count(s => s.Finding.Crossed),
             findings_note = findingsNote,
+            next_call = nextCall,
             findings = listed.Select(s => new
             {
                 kind = Snake(s.Finding.Kind.ToString()),

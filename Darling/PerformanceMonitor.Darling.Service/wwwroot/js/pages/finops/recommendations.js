@@ -35,10 +35,13 @@ function noticeText(n) {
 /* #12842: an Aurora or RDS PostgreSQL answer carries what each cost check saw. The words match the desktop viewer's. */
 const CHECK_LABELS = { io: "I/O", serverless: "Serverless capacity", readers: "Idle readers", instance_class: "Instance size" };
 
+/* #13186: when a check has a line of its own, "No cost findings." is not drawn, so each ok check says that it ran. */
 export function checkLines(checks) {
+  const says = (c) => c.status === "info" || c.status === "unavailable" || c.status === "precondition";
+  const label = (c) => (CHECK_LABELS[c.check] ?? c.check) + ": ";
   return checks
-    .filter((c) => c.status === "info" || c.status === "unavailable" || c.status === "precondition")
-    .map((c) => noticeStrip((CHECK_LABELS[c.check] ?? c.check) + ": " + c.message));
+    .filter((c) => says(c) || (c.status === "ok" && checks.some(says)))
+    .map((c) => (says(c) ? noticeStrip(label(c) + c.message) : captionStrip(label(c) + (c.message ?? "no saving found."))));
 }
 
 /** The table of an answer with checks: the rows, else "No cost findings." when every check is ok, else nothing (the lines say why). */
