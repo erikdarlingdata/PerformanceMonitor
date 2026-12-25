@@ -100,6 +100,10 @@ public sealed class DarlingMcpPgBouncerToolsLiveTests
         var json = await PerformanceMonitor.Darling.Service.DarlingWebEndpoints.BuildReadDispatch()["get_pg_bouncer"](context, postgres, null!);
 
         Assert.Equal(new[] { "one", "two" }, Each(JsonDocument.Parse(json).RootElement, "pools", "database"));
+        Assert.Equal(new[] { "app", "app" }, Each(JsonDocument.Parse(json).RootElement, "pools", "user_name"));
+
+        var masked = PerformanceMonitor.Common.McpDataDetailMasker.ForAnswer(PerformanceMonitor.Common.McpDataDetail.MetadataOnly).Answer(json);
+        Assert.DoesNotContain("app", Each(JsonDocument.Parse(masked).RootElement, "pools", "user_name"));
     });
 
     [Fact]

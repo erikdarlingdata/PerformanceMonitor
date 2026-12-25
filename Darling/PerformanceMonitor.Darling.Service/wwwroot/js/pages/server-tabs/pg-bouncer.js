@@ -14,7 +14,7 @@ const waitingLong = (r) => (r.clients_waiting > 0 && r.max_wait_ms >= 10000 ? "s
 
 export const PG_BOUNCER_POOL_COLUMNS = [
   { key: "database", label: "Database" },
-  { key: "user", label: "User" },
+  { key: "user_name", label: "User" },
   { key: "pool_mode", label: "Mode", display: (r) => [r.pool_mode, r.paused ? "paused" : null].filter(Boolean).join(", ") || DASH },
   { key: "clients_active", label: "Active", format: "int" },
   { key: "clients_waiting", label: "Waiting", format: "int", cellClass: waitingLong },
@@ -38,7 +38,7 @@ export const PG_BOUNCER_TRAFFIC_COLUMNS = [
 export const PG_BOUNCER_CLIENT_COLUMNS = [
   { key: "state", label: "State", display: (r) => (r.is_other ? "All other groups" : r.state || DASH) },
   { key: "database", label: "Database" },
-  { key: "user", label: "User" },
+  { key: "user_name", label: "User" },
   { key: "application", label: "Application" },
   { key: "client_addr", label: "Address" },
   { key: "clients", label: "Clients", format: "int" },

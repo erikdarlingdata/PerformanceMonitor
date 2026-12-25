@@ -128,7 +128,7 @@ public sealed class DarlingMcpPgBouncerTools
                 {
                     address = p.Address,
                     database = p.Database,
-                    user = p.Username,
+                    user_name = p.Username,
                     pool_mode = p.PoolMode,
                     clients_active = p.ClientsActive,
                     clients_waiting = p.ClientsWaiting,
@@ -166,7 +166,7 @@ public sealed class DarlingMcpPgBouncerTools
                     address = c.Address,
                     state = c.State,
                     database = c.Database,
-                    user = c.Username,
+                    user_name = c.Username,
                     application = c.Application,
                     client_addr = c.ClientAddr,
                     clients = c.Clients,
