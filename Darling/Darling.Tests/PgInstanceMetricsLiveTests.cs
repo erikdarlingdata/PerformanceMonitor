@@ -49,7 +49,7 @@ public sealed class PgInstanceMetricsLiveTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static DarlingWorker NewWorker(NpgsqlDataSource postgres) => new(
+    internal static DarlingWorker NewWorker(NpgsqlDataSource postgres) => new(
         NullLogger<DarlingWorker>.Instance,
         NullLoggerFactory.Instance,
         new McpRuntimeState(),

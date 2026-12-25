@@ -18,6 +18,7 @@ using System.Threading.Tasks;
 using Azure.Core;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
@@ -73,7 +74,11 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
         }
     }
 
-    internal static bool IsOptionalCall(string url) => url.Contains("cpu_credits_remaining", StringComparison.Ordinal);
+    private static bool IsCreditCall(string url) => url.Contains("cpu_credits_remaining", StringComparison.Ordinal);
+
+    private static bool IsLagCall(string url) => url.Contains("physical_replication_delay_in_seconds", StringComparison.Ordinal);
+
+    internal static bool IsOptionalCall(string url) => IsCreditCall(url) || IsLagCall(url);
 
     internal static HttpResponseMessage Json(params string[] metrics)
         => new(HttpStatusCode.OK) { Content = new StringContent("{\"value\":[" + string.Join(",", metrics) + "]}") };
@@ -120,7 +125,7 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
     }
 
     [Fact]
-    public async Task TheRead_AsksInTwoCalls_AndStoresOneRowPerMetric()
+    public async Task TheRead_AsksInThreeCallsOnOneToken_AndStoresOneRowPerMetric()
     {
         await WithStoreAsync(async (store, ct) =>
         {
@@ -128,11 +133,13 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
                 ? Json(Metric("cpu_credits_remaining", (At(3), "55")))
                 : Json(Metric("storage_free", (At(2), "1000"), (At(3), "900")), Metric("storage_percent", (At(3), "40.5"))));
 
-            var outcome = await Ingestor(store, handler, new FakeCredential(), Now).IngestAsync(912393, "orders-db", Host, ResourceId, ct);
+            var credential = new FakeCredential();
+            var outcome = await Ingestor(store, handler, credential, Now).IngestAsync(912393, "orders-db", Host, ResourceId, ct);
 
+            Assert.Equal(1, credential.Requests);
             Assert.Equal(3, outcome.Rows);
             Assert.Null(outcome.ReadGapNote);
-            Assert.Equal(2, handler.Urls.Count);
+            Assert.Equal(3, handler.Urls.Count);
             Assert.All(handler.Urls, u => Assert.Contains("interval=PT1M&aggregation=Average&timespan=2026-12-20T09:50:30Z/2026-12-20T10:05:30Z", u, StringComparison.Ordinal));
             foreach (var name in new[] { "storage_free", "storage_used", "txlogs_storage_used", "storage_percent", "disk_iops_consumed_percentage",
                 "disk_bandwidth_consumed_percentage", "iops", "read_iops", "write_iops", "disk_queue_depth", "active_connections" })
@@ -140,10 +147,12 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
                 Assert.Contains(name, handler.Urls[0].Split('=', ',', '&'));
             }
 
-            foreach (var name in new[] { "cpu_credits_remaining", "cpu_credits_consumed", "physical_replication_delay_in_seconds" })
+            foreach (var name in new[] { "cpu_credits_remaining", "cpu_credits_consumed" })
             {
                 Assert.Contains(name, handler.Urls[1].Split('=', ',', '&'));
             }
+
+            Assert.Contains("physical_replication_delay_in_seconds", handler.Urls[2].Split('=', ',', '&'));
 
             Assert.Equal(
                 [("orders-db", "cpu_credits_remaining", 55.0, "count"), ("orders-db", "storage_free", 900.0, "bytes"), ("orders-db", "storage_percent", 40.5, "percent")],
@@ -182,20 +191,30 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
     }
 
     [Fact]
-    public async Task ABadRequest_OnTheSecondCallAlone_KeepsTheFirstCallsRows()
+    public async Task ABadRequest_OnAnOptionalCall_CostsOnlyItsOwnMetrics_AndTheNoteNamesThem()
     {
         await WithStoreAsync(async (store, ct) =>
         {
-            var handler = new FakeHandler(url => IsOptionalCall(url)
-                ? new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(TokenText) }
-                : Json(Metric("storage_free", (At(3), "900"))));
+            foreach (var (serverId, creditsRefused, lagRefused, stored) in new[]
+            {
+                (912393, true, false, new[] { "physical_replication_delay_in_seconds", "storage_free" }),
+                (912395, false, true, new[] { "cpu_credits_remaining", "storage_free" }),
+                (912396, true, true, new[] { "storage_free" }),
+            })
+            {
+                var handler = new FakeHandler(url => (IsCreditCall(url) && creditsRefused) || (IsLagCall(url) && lagRefused)
+                    ? new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(TokenText) }
+                    : Json(Metric("storage_free", (At(3), "900")), Metric("cpu_credits_remaining", (At(3), "55")),
+                        Metric("physical_replication_delay_in_seconds", (At(3), "4"))));
 
-            var outcome = await Ingestor(store, handler, new FakeCredential(), Now).IngestAsync(912393, "orders-db", Host, ResourceId, ct);
+                var outcome = await Ingestor(store, handler, new FakeCredential(), Now).IngestAsync(serverId, "orders-db", Host, ResourceId, ct);
 
-            Assert.Equal(1, outcome.Rows);
-            Assert.NotNull(outcome.ReadGapNote);
-            Assert.DoesNotContain(TokenText, outcome.ReadGapNote, StringComparison.Ordinal);
-            Assert.Equal("storage_free", Assert.Single(await StoredAsync(store, 912393, ct)).Metric);
+                Assert.Equal(stored, (await StoredAsync(store, serverId, ct)).Select(r => r.Metric));
+                Assert.NotNull(outcome.ReadGapNote);
+                Assert.Equal(creditsRefused, outcome.ReadGapNote.Contains("credit", StringComparison.OrdinalIgnoreCase));
+                Assert.Equal(lagRefused, outcome.ReadGapNote.Contains("replication lag", StringComparison.OrdinalIgnoreCase));
+                Assert.DoesNotContain(TokenText, outcome.ReadGapNote, StringComparison.Ordinal);
+            }
         });
     }
 
@@ -297,6 +316,79 @@ public sealed class AzureMonitorMetricsStoreLiveTests : IDisposable
         Assert.Equal("storage_free", signal.GetProperty("metric").GetString());
         Assert.Equal(5000.0, signal.GetProperty("value").GetDouble());
         Assert.Contains("Azure Monitor", served.GetProperty("signals_note").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheWorkersRun_StoresTheSignals_AndA403StoresTheSameStatusAsTheCpuCollector()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the Azure Monitor metrics store test.");
+        var ct = TestContext.Current.CancellationToken;
+        AzureMonitorMetricsIngestorTests.Allow();
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, "azure-postgres", 16, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = DateTime.UtcNow;
+        var minute = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc).AddMinutes(-2);
+        var refuse = false;
+        var handler = new AzureMonitorMetricsIngestorTests.FakeHandler(url => refuse
+            ? new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = new StringContent("answer-body-marker") }
+            : AzureMonitorMetricsIngestorTests.IsOptionalCall(url)
+                ? AzureMonitorMetricsIngestorTests.Json()
+                : AzureMonitorMetricsIngestorTests.Json(AzureMonitorMetricsIngestorTests.Metric("storage_free", (minute, "5000"))));
+        using var http = new HttpClient(handler);
+
+        var runner = new DarlingCollectorRunner(
+            store, new CollectorDeltaCalculator(),
+            databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
+        var credential = new AzureMonitorMetricsIngestorTests.FakeCredential();
+        runner.UseAzureMetricsIngestorForTests(new AzureMonitorMetricsIngestor(store, http, () => credential));
+        runner.UseAzureCpuIngestorForTests(new AzureMonitorCpuIngestor(store, http, () => credential));
+
+        var config = new MonitoredServer { Name = ServerName, Host = AzureMonitorMetricsIngestorTests.Host, AzureResourceId = AzureMonitorMetricsIngestorTests.ResourceId };
+        var runtime = new ServerRuntime
+        {
+            Config = config,
+            ConnectionString = $"Host={AzureMonitorMetricsIngestorTests.Host};Port=1;Username=none;Password=none;Database=none;Timeout=3",
+            Target = new CollectorTargetInfo
+            {
+                Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 16, IsAzurePostgres = true, AzureResourceId = AzureMonitorMetricsIngestorTests.ResourceId,
+            },
+            StorageName = ServerName,
+            ServerId = ServerId,
+        };
+        var worker = PgInstanceMetricsLiveTests.NewWorker(store);
+        worker.DispatchOverrideForTests = (name, r, token) => name == "pg_instance_metrics" ? runner.IngestPgInstanceMetricsAsync(r, token) : runner.IngestPgCpuAsync(r, token);
+
+        async Task<(string Status, string Message)> RunAsync(string collector)
+        {
+            var server = new DarlingWorker.ServerLoopState { Config = config, Runtime = runtime };
+            await worker.RunOnLoadAsync(server, runner, collector, ServerId, StoreConfigProvider.ResolveSchedule(collector, ServerId, worker.ScheduleOverridesForTest), ct);
+            await using var command = store.CreateCommand(
+                "SELECT status, coalesce(error_message, '') FROM collect.collection_log WHERE server_id = $1 AND collector_name = $2 ORDER BY collection_time DESC LIMIT 1");
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(collector);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct), $"{collector} wrote no collection_log row");
+            return (reader.GetString(0), reader.GetString(1));
+        }
+
+        Assert.Equal("SUCCESS", (await RunAsync("pg_instance_metrics")).Status);
+        Assert.Equal("storage_free", Assert.Single(await AzureMonitorMetricsIngestorTests.StoredAsync(store, ServerId, ct)).Metric);
+
+        refuse = true;
+        var metrics = await RunAsync("pg_instance_metrics");
+        var cpu = await RunAsync("pg_cpu_utilization");
+        Assert.Equal("PERMISSIONS", metrics.Status);
+        Assert.Equal(cpu, metrics);
+        Assert.Contains("Monitoring Reader", metrics.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("CPU", metrics.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("answer-body-marker", metrics.Message, StringComparison.Ordinal);
+        Assert.Single(await AzureMonitorMetricsIngestorTests.StoredAsync(store, ServerId, ct));
     }
 
     [Fact]

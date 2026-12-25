@@ -2076,6 +2076,11 @@ internal static class PgDisplay
         public string MetricName { get; init; } = "";
         public double Value { get; init; }
         public string Unit { get; init; } = "";
+        private bool IsBytes => string.Equals(Unit, "bytes", StringComparison.OrdinalIgnoreCase);
+        /// <summary><see cref="Value"/> as the grid draws it: a readable size for bytes, two decimals for the rest. The column sorts by the number.</summary>
+        public string ValueText => IsBytes ? Bytes((long)Value) : Value.ToString("N2", CultureInfo.CurrentCulture);
+        /// <summary>Blank for bytes, whose <see cref="ValueText"/> carries its own unit.</summary>
+        public string UnitText => IsBytes ? "" : Unit;
         public string MetricTime { get; init; } = "";
         /// <summary>The UTC instant <see cref="MetricTime"/> is formatted from. The column sorts by it, not by that text.</summary>
         public DateTime MetricTimeUtc { get; init; }

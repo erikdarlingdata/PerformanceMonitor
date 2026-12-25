@@ -30,10 +30,6 @@ internal sealed class AzureMonitorMetricsIngestor
     /// <summary>How far back each read looks. Azure can publish some of these metrics minutes late.</summary>
     internal static readonly TimeSpan ReadWindow = TimeSpan.FromMinutes(15);
 
-    /// <summary>The run's note when Azure Monitor answers 400 for the metrics that only some servers have.</summary>
-    internal const string OptionalMetricsRefusedNote =
-        "Azure Monitor does not offer the CPU credit and replication lag metrics for this server";
-
     /// <summary>The metrics every flexible server has, and their units.</summary>
     internal static readonly IReadOnlyList<(string Name, string Unit)> CommonMetrics =
     [
@@ -50,12 +46,12 @@ internal sealed class AzureMonitorMetricsIngestor
         ("active_connections", "count"),
     ];
 
-    /// <summary>Burstable tier credits and read replica lag. Asked in a call of their own, so a refusal of them costs no common metric.</summary>
-    internal static readonly IReadOnlyList<(string Name, string Unit)> OptionalMetrics =
+    /// <summary>The metrics only some servers have: Burstable tier credits, and read replica lag. Azure answers 400 for a whole call that names
+    /// a metric the server lacks, so each group is a call of its own and a refusal costs only that group.</summary>
+    internal static readonly IReadOnlyList<(string Label, IReadOnlyList<(string Name, string Unit)> Metrics)> OptionalGroups =
     [
-        ("cpu_credits_remaining", "count"),
-        ("cpu_credits_consumed", "count"),
-        ("physical_replication_delay_in_seconds", "seconds"),
+        ("CPU credit", [("cpu_credits_remaining", "count"), ("cpu_credits_consumed", "count")]),
+        ("replication lag", [("physical_replication_delay_in_seconds", "seconds")]),
     ];
 
     private readonly NpgsqlDataSource _postgres;
@@ -101,13 +97,20 @@ internal sealed class AzureMonitorMetricsIngestor
         }
 
         var rows = Parse((await ReadAsync(CommonMetrics, nullOnBadRequest: false))!, CommonMetrics, sourceId, now);
-        var optional = await ReadAsync(OptionalMetrics, nullOnBadRequest: true);
-        if (optional is not null)
+        var refused = new List<string>();
+        foreach (var (label, metrics) in OptionalGroups)
         {
-            rows.AddRange(Parse(optional, OptionalMetrics, sourceId, now));
+            if (await ReadAsync(metrics, nullOnBadRequest: true) is { } answer)
+            {
+                rows.AddRange(Parse(answer, metrics, sourceId, now));
+            }
+            else
+            {
+                refused.Add(label);
+            }
         }
 
-        var note = optional is null ? OptionalMetricsRefusedNote : null;
+        var note = refused.Count == 0 ? null : $"Azure Monitor does not offer the {string.Join(" and ", refused)} metrics for this server";
         var store = new RdsStorePhase(null);
         var stored = await store.TimeAsync(() => RdsInstanceMetricsIngestor.GetNewestStoredAsync(_postgres, serverId, cancellationToken));
         rows.RemoveAll(r => stored.TryGetValue((r.SourceId, r.MetricName), out var at) && r.MetricTime <= at);

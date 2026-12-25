@@ -5401,8 +5401,8 @@
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Instance or Cluster" Binding="{Binding SourceId}" Width="200"/>
                                     <DataGridTextColumn Header="Metric" Binding="{Binding MetricName}" Width="*" MinWidth="200"/>
-                                    <DataGridTextColumn Header="Value" Binding="{Binding Value, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
-                                    <DataGridTextColumn Header="Unit" Binding="{Binding Unit}" Width="110"/>
+                                    <DataGridTextColumn Header="Value" Binding="{Binding ValueText}" SortMemberPath="Value" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                                    <DataGridTextColumn Header="Unit" Binding="{Binding UnitText}" Width="110"/>
                                     <DataGridTextColumn Header="Reading From" Binding="{Binding MetricTime}" SortMemberPath="MetricTimeUtc" Width="150"/>
                                     <DataGridTextColumn Header="Age (min)" Binding="{Binding AgeMinutes}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                                 </DataGrid.Columns>

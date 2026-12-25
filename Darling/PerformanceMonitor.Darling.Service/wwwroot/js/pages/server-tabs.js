@@ -1727,6 +1727,7 @@ export const POSTGRES_TABS = [
           columns: PG_INSTANCE_EVENT_COLUMNS,
           emptyText: "No control-plane event to show in this window.",
           noteKey: "events_note",
+          statusKey: "events_status",
         },
         {
           title: "Instance Signals",
@@ -1751,6 +1752,7 @@ export const POSTGRES_TABS = [
           emptyText: "No cluster snapshot to show in this window.",
           ownCollector: true,
           noteKey: "cluster_note",
+          statusKey: "events_status",
           hideWhenNotCollected: true,
         },
         {
@@ -1762,6 +1764,7 @@ export const POSTGRES_TABS = [
           emptyText: "No pending maintenance to show in this window.",
           ownCollector: true,
           noteKey: "pending_note",
+          statusKey: "events_status",
           hideWhenNotCollected: true,
         },
       ]),
