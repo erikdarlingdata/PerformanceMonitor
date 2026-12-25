@@ -483,6 +483,34 @@ END;
 $fn$;
 REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzureResourceIdSignature}) FROM PUBLIC;";
 
+    /// <summary>The argument list of <c>config.set_monitored_server_google_resource_name</c> (#13213).</summary>
+    internal const string SetGoogleResourceNameSignature = "integer, text";
+
+    /// <summary>
+    /// <c>config.set_monitored_server_google_resource_name</c> (#13213): sets or clears one server's Google resource name, with the shape and
+    /// answers of the Azure resource id function. The rules are <c>GoogleResourceSettings</c>'s, applied before the call.
+    /// </summary>
+    internal static string BuildSetGoogleResourceNameFunctionSql(string config) => $@"
+CREATE OR REPLACE FUNCTION {config}.set_monitored_server_google_resource_name(
+   p_server_id integer,
+   p_google_resource_name text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   UPDATE {config}.config_monitored_servers AS s
+      SET google_resource_name = NULLIF(btrim(p_google_resource_name), '')
+    WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION {config}.set_monitored_server_google_resource_name({SetGoogleResourceNameSignature}) FROM PUBLIC;";
+
     /// <summary>The argument list of <c>config.set_monitored_server_patroni_urls</c> (#12875).</summary>
     internal const string SetPatroniUrlsSignature = "integer, text";
 
@@ -512,13 +540,14 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.set_monitored_server_patroni_urls({SetPatroniUrlsSignature}) FROM PUBLIC;";
 
     /// <summary>
-    /// All three <c>config.edit_monitored_server</c> overloads (#5240, #5452, #6254), the 18-argument function first, plus the Azure resource id
-    /// function and the Patroni addresses function. A self-managed store replaces these on every start (<see cref="EnsureServerPasswordRulesAsync"/>) because
+    /// All three <c>config.edit_monitored_server</c> overloads (#5240, #5452, #6254), the 18-argument function first, plus the Azure resource id,
+    /// Google resource name and Patroni addresses functions. A self-managed store replaces these on every start (<see cref="EnsureServerPasswordRulesAsync"/>) because
     /// <c>CREATE OR REPLACE</c> keeps the script's grants. The same text is in <c>tools/provision-roles.sql</c>.
     /// </summary>
     internal static string BuildEditMonitoredServerFunctionsSql(string config) =>
         BuildEditMonitoredServerFunctionSql(config) + BuildEditMonitoredServerSeventeenWrapperSql(config) + BuildEditMonitoredServerLegacyWrapperSql(config)
         + BuildSetAzureResourceIdFunctionSql(config)
+        + BuildSetGoogleResourceNameFunctionSql(config)
         + BuildSetPatroniUrlsFunctionSql(config);
 
     /// <summary>
@@ -539,6 +568,7 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_patroni_urls({SetPatroniUrl
                 ("edit_monitored_server", EditMonitoredServerSeventeenSignature, BuildEditMonitoredServerSeventeenWrapperSql),
                 ("edit_monitored_server", EditMonitoredServerLegacySignature, BuildEditMonitoredServerLegacyWrapperSql),
                 ("set_monitored_server_azure_resource_id", SetAzureResourceIdSignature, BuildSetAzureResourceIdFunctionSql),
+                ("set_monitored_server_google_resource_name", SetGoogleResourceNameSignature, BuildSetGoogleResourceNameFunctionSql),
                 ("set_monitored_server_patroni_urls", SetPatroniUrlsSignature, BuildSetPatroniUrlsFunctionSql),
             })
             {
@@ -576,7 +606,7 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_patroni_urls({SetPatroniUrl
                 }
             }
 
-            return present is 0 or 5;
+            return present is 0 or 6;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

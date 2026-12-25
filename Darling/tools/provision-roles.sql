@@ -897,6 +897,13 @@ $v390a$;
    END IF;
    IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
               WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'google_resource_name' AND NOT attisdropped) THEN
+      EXECUTE $v413a$
+GRANT SELECT (google_resource_name) ON config.config_monitored_servers TO viewer;
+$v413a$;
+   END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
                 AND attname = 'patroni_urls' AND NOT attisdropped) THEN
       EXECUTE $v409a$
 GRANT SELECT (patroni_urls) ON config.config_monitored_servers TO viewer;
@@ -1103,6 +1110,13 @@ $v390a$;
    END IF;
    IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
               WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'google_resource_name' AND NOT attisdropped) THEN
+      EXECUTE $v413a$
+GRANT SELECT (google_resource_name) ON config.config_monitored_servers TO web;
+$v413a$;
+   END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
                 AND attname = 'patroni_urls' AND NOT attisdropped) THEN
       EXECUTE $v409a$
 GRANT SELECT (patroni_urls) ON config.config_monitored_servers TO web;
@@ -1294,6 +1308,13 @@ BEGIN
       EXECUTE $v390a$
 GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO mcp;
 $v390a$;
+   END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'google_resource_name' AND NOT attisdropped) THEN
+      EXECUTE $v413a$
+GRANT SELECT (google_resource_name) ON config.config_monitored_servers TO mcp;
+$v413a$;
    END IF;
    IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
               WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
@@ -1876,6 +1897,28 @@ $fn$;
 REVOKE ALL ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) FROM viewer;
 GRANT EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) TO web, mcp;
+-- #13213: a server's Google resource name is written the same way: the column decides which project the service reads.
+CREATE OR REPLACE FUNCTION config.set_monitored_server_google_resource_name(
+   p_server_id integer,
+   p_google_resource_name text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   UPDATE config.config_monitored_servers AS s
+      SET google_resource_name = NULLIF(btrim(p_google_resource_name), '')
+    WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION config.set_monitored_server_google_resource_name(integer, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION config.set_monitored_server_google_resource_name(integer, text) FROM viewer;
+GRANT EXECUTE ON FUNCTION config.set_monitored_server_google_resource_name(integer, text) TO web, mcp;
 -- #12875: a server's Patroni addresses are written the same way: the column decides which hosts the service calls.
 CREATE OR REPLACE FUNCTION config.set_monitored_server_patroni_urls(
    p_server_id integer,
@@ -4461,6 +4504,7 @@ BEGIN
    'config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric, text, text)',
    'config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric)',
    'config.set_monitored_server_azure_resource_id(integer, text)',
+   'config.set_monitored_server_google_resource_name(integer, text)',
    'config.set_monitored_server_patroni_urls(integer, text)',
    'config.insert_known_pattern(integer, text, time, text, integer, text, text, timestamp)',
    'config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text)',

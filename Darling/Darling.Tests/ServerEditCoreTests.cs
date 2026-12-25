@@ -435,7 +435,7 @@ public sealed class ServerEditCoreTests : IDisposable
         };
 
         Assert.Empty(Edit.EditColumnOfField.Values.Intersect(forbidden));
-        Assert.Equal(19, Edit.EditColumnOfField.Count); // #12875: the Patroni addresses are the 19th.
+        Assert.Equal(20, Edit.EditColumnOfField.Count); // #13213: the Google resource name is the 20th.
     }
 
     [Fact]
@@ -457,7 +457,7 @@ public sealed class ServerEditCoreTests : IDisposable
         Assert.Equal(DBNull.Value, parameters[4].Value);
         Assert.DoesNotContain("encrypted_password", Edit.EditFunctionSql, StringComparison.Ordinal);
         Assert.Equal(
-            Edit.EditColumnOfField.Values.Except(["capture_plans", "alert_delivery_mode_override", Edit.AzureResourceColumn, Edit.PatroniUrlsColumn]).Order(StringComparer.Ordinal).ToArray(),
+            Edit.EditColumnOfField.Values.Except(["capture_plans", "alert_delivery_mode_override", Edit.AzureResourceColumn, Edit.PatroniUrlsColumn, Edit.GoogleResourceColumn]).Order(StringComparer.Ordinal).ToArray(),
             Edit.EditFunctionColumns.Select(c => c.Column).Order(StringComparer.Ordinal).ToArray());
     }
 
