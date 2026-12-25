@@ -38,8 +38,6 @@ public sealed class PgSecurityListTests
         Assert.Equal(new long?[] { 0, 0, 0, null, null }, rows.Select(r => r.Found));
         Assert.Equal("", rows[0].Details);
         Assert.Equal("why", rows[3].Details);
-        Assert.Null(rows[3].Fix);
-        Assert.NotNull(rows[2].Fix);
     }
 
     [Fact]
@@ -67,16 +65,30 @@ public sealed class PgSecurityListTests
     {
         var roles = """[{"role":"a"},{"role":"b"},{"role":"c"},{"role":"d"}]""";
 
-        Assert.Equal("a, b, c and 57 more", Row("superuser_logins", "review", 60, roles).Details);
-        Assert.Equal(
+        Assert.Contains("a, b, c and 57 more", Row("superuser_logins", "review", 60, roles).Details, StringComparison.Ordinal);
+        Assert.Contains(
             "line 91 host all from 10.0.0.0/8",
-            Row("hba_no_password", "warning", 1, """[{"line":91,"type":"host","database":["all"],"user":["all"],"address":"10.0.0.0/8"}]""").Details);
-        Assert.Equal(
+            Row("hba_no_password", "warning", 1, """[{"line":91,"type":"host","database":["all"],"user":["all"],"address":"10.0.0.0/8"}]""").Details, StringComparison.Ordinal);
+        Assert.Contains(
             "app_user from 10.0.0.4 (3)",
-            Row("unencrypted_sessions", "warning", 1, """[{"user":"app_user","client_address":"10.0.0.4","sessions":3}]""").Details);
-        Assert.Equal(
+            Row("unencrypted_sessions", "warning", 1, """[{"user":"app_user","client_address":"10.0.0.4","sessions":3}]""").Details, StringComparison.Ordinal);
+        Assert.Contains(
             "r has pg_read_server_files",
-            Row("server_access_logins", "review", 1, """[{"role":"r","granted":"pg_read_server_files"}]""").Details);
+            Row("server_access_logins", "review", 1, """[{"role":"r","granted":"pg_read_server_files"}]""").Details, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""[{"role":"role_a"},{"role":"role_b"}]""", true)]
+    [InlineData("[]", false)]
+    [InlineData("not json", false)]
+    public void AFinding_HoldsTheMeaning_TheItems_AndTheFix(string items, bool named)
+    {
+        var details = Row("superuser_logins", "warning", 2, items).Details;
+
+        Assert.StartsWith(PgSecurityCheckText.WhatItMeans("superuser_logins"), details, StringComparison.Ordinal);
+        Assert.EndsWith(PgSecurityCheckText.HowToFix("superuser_logins")!, details, StringComparison.Ordinal);
+        Assert.Equal(named, details.Contains("role_a, role_b", StringComparison.Ordinal));
+        Assert.Equal("", Row("superuser_logins", "ok", 2, items).Details);
     }
 
     [Fact]
@@ -111,8 +123,21 @@ public sealed class PgSecurityListTests
         Assert.Equal(new[] { "OK", "Review", "Warning", "Not visible", "Does not apply" }, states.Select(s => s.GetProperty("state").GetString()));
         Assert.Equal(new[] { "Healthy", "Warning", "Warning", "Unknown", "Unknown" }, states.Select(s => s.GetProperty("sev").GetString()));
         Assert.Equal(new[] { "0", "0", "0", "", "" }, states.Select(s => s.GetProperty("found").GetString()));
-        Assert.Equal("a, b, c and 57 more", r.GetProperty("more").GetString());
-        Assert.Equal("line 91 host all from 10.0.0.0/8", r.GetProperty("rule").GetString());
+        Assert.Contains("a, b, c and 57 more", r.GetProperty("more").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("line 91 host all from 10.0.0.0/8", r.GetProperty("rule").GetString()!, StringComparison.Ordinal);
+        var longText = r.GetProperty("long").GetString();
+        Assert.All(r.GetProperty("longCells").EnumerateArray(), cell =>
+        {
+            Assert.True(cell.GetProperty("clamped").GetBoolean());
+            Assert.True(cell.GetProperty("opens").GetBoolean());
+            Assert.StartsWith(longText!, cell.GetProperty("copied").GetString(), StringComparison.Ordinal);
+        });
+        foreach (var part in new[] { "text", "copied" })
+        {
+            Assert.Matches("^It means this\\..*a, b.*Do that\\.$", r.GetProperty("warningCell").GetProperty(part).GetString());
+            Assert.Equal("", r.GetProperty("okCell").GetProperty(part).GetString());
+        }
+
         Assert.Equal("Grant EXECUTE.", r.GetProperty("hidden").GetString());
         Assert.Equal("", r.GetProperty("ok").GetString());
         Assert.Equal("Unknown", r.GetProperty("oldSev").GetString());

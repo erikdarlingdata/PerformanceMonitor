@@ -5024,7 +5024,9 @@
                         <DataGridTextColumn Header="Details" Binding="{Binding Details}" Width="*" MinWidth="320">
                             <DataGridTextColumn.ElementStyle>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource FreeTextCell}">
-                                    <Setter Property="ToolTip" Value="{Binding Fix}"/>
+                                    <!-- The fix is the last sentence, so the cell wraps and is never cut (#13184). -->
+                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                    <Setter Property="MaxHeight" Value="Infinity"/>
                                 </Style>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>

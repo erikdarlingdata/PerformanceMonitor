@@ -11,16 +11,16 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 class FakeNode {
-  constructor() { this.children = []; this.text = ""; this.className = ""; this.style = {}; this.dataset = {}; }
+  constructor(tag) { this.tag = tag; this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false }; this.children = []; this.text = ""; this.className = ""; this.style = {}; this.dataset = {}; }
   get textContent() { return this.text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this.text = String(v); this.children = []; }
-  setAttribute() {}
+  setAttribute(k, v) { (this.attrs ||= {})[k] = String(v); if (k === "class") this.className = String(v); }
   appendChild(c) { this.children.push(c); return c; }
   addEventListener() {}
 }
 const textNode = (t) => Object.assign(new FakeNode(), { text: String(t) });
 globalThis.Node = FakeNode;
-globalThis.document = { createElement: () => new FakeNode(), createElementNS: () => new FakeNode(), createTextNode: textNode };
+globalThis.document = { createElement: (t) => new FakeNode(t), createElementNS: () => new FakeNode(), createTextNode: textNode };
 globalThis.location = { hash: "" };
 
 const jsDir = process.argv[2];
@@ -30,6 +30,18 @@ const panels = await import(pathToFileURL(path.join(jsDir, "panels.js")).href);
 const state = (s) => ({ check: "hba_md5", state: mod.pgSecurityState({ state: s }), sev: mod.pgSecuritySev({ state: s }), found: mod.pgSecurityFound({ state: s, item_count: 0 }) });
 const empty = (reason) => panels.panelEmptyStrip({ emptyText: "x", notYetLine: "not yet line", lastRunFailedLine: "failed line" },
   { kind: "empty", status: "unavailable", message: "The run ended with ERROR: boom-42", hints: reason ? { reason } : null }).textContent;
+/* #13184: the shipped column lists through the shipped table; the first body row's cell of one column. */
+const cellOf = (columns, row, key) => {
+  const all = (n, tag) => [...(n.tag === tag ? [n] : []), ...n.children.flatMap((c) => all(c, tag))];
+  const grid = panels.VIZ.table({ rows: [row] }, { rowsKey: "rows", title: "t", tools: false, columns });
+  const at = columns.findIndex((c) => c.key === key);
+  const td = all(all(grid, "tbody")[0], "td")[at];
+  return { text: td.textContent, copied: columns[at].copyValue ? columns[at].copyValue(row) : td.textContent, clamped: td.className.split(" ").includes("clamp"), opens: td.children.some((c) => (c.attrs || {}).role === "button") };
+};
+const long = "CIPHER-A:".repeat(70).slice(0, 600);
+const setting = { name: "ssl_ciphers", setting: long, default_value: long };
+const changed = { name: "ssl_ciphers", old_value: long, new_value: long + "B" };
+const finding = (state) => ({ check_name: "superuser_logins", state, item_count: 2, items: [{ role: "a" }, { role: "b" }], what_it_means: "It means this.", how_to_fix: state === "ok" ? null : "Do that." });
 const roles = ["a", "b", "c", "d"].map((role) => ({ role }));
 
 console.log(JSON.stringify({
@@ -45,5 +57,9 @@ console.log(JSON.stringify({
   noReason: empty(null),
   notRead: mod.pgSecurityNotReadShort({ databases_not_read: ["a", "b", "c", "d", "e"] }),
   allRead: mod.pgSecurityNotReadShort({ databases_not_read: [] }),
+  long,
+  longCells: [cellOf(mod.PG_SERVER_CONFIG_COLUMNS, setting, "setting"), cellOf(mod.PG_SERVER_CONFIG_COLUMNS, setting, "default_value"), cellOf(mod.PG_CONFIG_CHANGE_COLUMNS, changed, "old_value"), cellOf(mod.PG_CONFIG_CHANGE_COLUMNS, changed, "new_value")],
+  warningCell: cellOf(mod.PG_SECURITY_COLUMNS, finding("warning"), "details"),
+  okCell: cellOf(mod.PG_SECURITY_COLUMNS, finding("ok"), "details"),
   ok: mod.pgSecurityDetails({ check_name: "hba_md5", state: "ok", items: [] }),
 }));

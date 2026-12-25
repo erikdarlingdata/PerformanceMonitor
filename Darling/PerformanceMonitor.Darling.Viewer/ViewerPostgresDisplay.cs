@@ -2610,7 +2610,6 @@ internal static class PgDisplay
         /// <summary>Null (an empty cell) when the check could not be read or does not apply.</summary>
         public long? Found { get; init; }
         public string Details { get; init; } = "";
-        public string? Fix { get; init; }
         public HealthSeverity Severity { get; init; }
         public string Collected { get; init; } = "";
         public DateTime CollectedUtc { get; init; }
@@ -2635,7 +2634,6 @@ internal static class PgDisplay
             Database = row.DatabaseName ?? "",
             Found = read ? row.ItemCount : null,
             Details = SecurityDetails(row),
-            Fix = row.State is "warning" or "review" ? PgSecurityCheckText.HowToFix(row.CheckName) : null,
             Severity = row.State switch
             {
                 "warning" or "review" => HealthSeverity.Warning,
@@ -2662,7 +2660,7 @@ internal static class PgDisplay
         _ => checkName,
     };
 
-    /// <summary>Warning and review: the first 3 items and how many more; a check with no items says what it means. Else the stored reason, and nothing for ok.</summary>
+    /// <summary>Warning and review: what it means, the first 3 items and how many more, then the fix (#13184). Else the stored reason, and nothing for ok.</summary>
     internal static string SecurityDetails(DarlingPgSecurityChecksReader.PgSecurityCheckRow row)
     {
         if (row.State is "not_visible" or "not_applicable") return row.Reason ?? "";
@@ -2681,14 +2679,20 @@ internal static class PgDisplay
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException)
             {
-                return "";
+                /* Items that cannot be read leave the meaning and the fix. */
+                shown.Clear();
             }
         }
 
-        if (shown.Count == 0) return PgSecurityCheckText.WhatItMeans(row.CheckName);
-
         var more = (row.ItemCount ?? 0) - shown.Count;
-        return string.Join(", ", shown) + (more > 0 ? " and " + more.ToString(CultureInfo.InvariantCulture) + " more" : "");
+        var found = string.Join(", ", shown) + (more > 0 ? " and " + more.ToString(CultureInfo.InvariantCulture) + " more" : "");
+        var fix = PgSecurityCheckText.HowToFix(row.CheckName);
+        return string.Join(" ", new[]
+        {
+            PgSecurityCheckText.WhatItMeans(row.CheckName),
+            shown.Count == 0 ? "" : "Found: " + found + ".",
+            string.IsNullOrEmpty(fix) ? "" : "To fix: " + fix,
+        }.Where(part => part.Length > 0));
     }
 
     private static string SecurityItem(string checkName, JsonElement item)
