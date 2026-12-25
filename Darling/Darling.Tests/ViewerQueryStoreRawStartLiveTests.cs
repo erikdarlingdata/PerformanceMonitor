@@ -46,6 +46,32 @@ public sealed class ViewerQueryStoreRawStartLiveTests
         Assert.Equal((rawStart, rawStart), await StartsAsync(S));
     }
 
+    /// <summary>#13201: the comparison hands over where the baseline's own source starts: the table's coverage, or raw's first row for a server added within
+    /// raw's retention, where <c>rawStartsAt</c> asks nothing.</summary>
+    [Fact]
+    public async Task Comparison_HandsOverWhereTheBaselinesOwnSourceStarts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await DropDaySFromRawAsync(rig, ct);
+        async Task<DateTime?> StartOfAsync(DateTime start, DateTime end)
+        {
+            Task<DateTime?>? read = null;
+            await viewer.GetQueryStoreComparisonAsync(ServerId, S.AddDays(5), S.AddDays(5).AddHours(6), start, end, NoRows, null, ct, started => read = started);
+            Assert.NotNull(read);
+            return await read;
+        }
+
+        await SetCoverageSinceAsync(rig, S.AddHours(10), ct);
+        Assert.Equal(S.AddHours(10), await StartOfAsync(S, S.AddHours(30)));
+
+        await WriteAsync(rig, 4, S.AddDays(4).AddHours(2), ct);
+        await ExecAsync(rig, "DELETE FROM collect.query_store_stats WHERE collection_time < @at", S.AddDays(4), ct);
+        await ExecAsync(rig, BrokenRead, null, ct);
+        Assert.Equal(S.AddDays(4).AddHours(2).AddMinutes(10), await StartOfAsync(S.AddDays(3), S.AddDays(4).AddHours(6)));
+    }
+
     /// <summary>#13136: the comparison names raw's start with the one connection it holds, so a full pool does not take the note away.</summary>
     [Fact]
     public async Task Comparison_NamesRawsStart_WithAPoolOfOneConnection()
