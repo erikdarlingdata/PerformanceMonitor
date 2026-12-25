@@ -187,10 +187,12 @@ VALUES (1, $2, $3, 'pg_instance_cluster', $1, 12, $4, 0, $5)", at, ServerId, Ser
             },
             note =>
             {
-                var text = note("PgInstanceClusterNote").Text;
+                var (text, hover) = note("PgInstanceClusterNote");
                 Assert.Contains("1 member", text, StringComparison.Ordinal);
                 Assert.Equal(status == "SUCCESS", text.Contains("0 queued maintenance actions", StringComparison.Ordinal));
-                Assert.Equal(status != "SUCCESS", text.Contains("rds:DescribePendingMaintenanceActions", StringComparison.Ordinal));
+                Assert.Equal(status != "SUCCESS", text.Contains("the queued maintenance was not read", StringComparison.Ordinal));
+                /* The line shows one sentence, so the missing permission is in the hover. */
+                Assert.Equal(status != "SUCCESS", hover.Contains("rds:DescribePendingMaintenanceActions", StringComparison.Ordinal));
             });
     }
 

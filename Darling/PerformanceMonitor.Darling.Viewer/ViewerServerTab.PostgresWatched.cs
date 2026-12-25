@@ -37,7 +37,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>Why an empty maintenance list is no count of none: the cluster collector's newest run was refused, or that run could not be read.
-    /// Null when the run read the list (#13135).</summary>
+    /// Null when the run read the list.
+    /// A long note shows only its first sentence, so the answer is a clause that ends it. The reason after it is in the hover (#13135).</summary>
     private async Task<string?> PgMaintenanceNotReadAsync(ViewerLoadTimer? timer)
     {
         try
@@ -45,13 +46,13 @@ public partial class ViewerServerTab
             var (status, error, at) = await Timed(timer, "pg_instance_cluster last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_instance_cluster"));
             ViewerReadScope.Current.ThrowIfCancellationRequested();
             return CollectorOutcomeNote(_server.DisplayName, "pg_instance_cluster", status, error, at) is { } refused
-                ? "The queued maintenance is NOT read: " + refused
+                ? "the queued maintenance was not read. " + refused
                 : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ViewerLogger.Warn("Instance Cluster", $"pg_instance_cluster last run read failed: {ex.Message}");
-            return "Whether the queued maintenance was read is not known, because the collector's last run could not be read.";
+            return "it is not known whether the queued maintenance was read. The collector's last run could not be read.";
         }
     }
 

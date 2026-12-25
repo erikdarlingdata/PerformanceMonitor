@@ -1028,7 +1028,7 @@ public partial class ViewerServerTab
                 : $"  The latest snapshot, collected at {PgDisplay.Timestamp(cluster!.CollectionTimeUtc)}: "
                   + (notRead is null
                       ? $"{CountText.Plural(cluster.Members.Count, "member")} and {CountText.Plural(cluster.Maintenance.Count, "queued maintenance action")}."
-                      : $"{CountText.Plural(cluster.Members.Count, "member")}. {notRead}"));
+                      : $"{CountText.Plural(cluster.Members.Count, "member")}, and {notRead}"));
     }
 
     /// <summary>
