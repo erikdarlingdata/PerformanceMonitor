@@ -349,9 +349,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         Assert.Contains("This is an engine limit.", both.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("query ids in the log.", both.Text.Split("Aurora before")[0], StringComparison.Ordinal);
 
-        var log = new HashSet<string>(StringComparer.Ordinal) { "log_capture" };
-        var google = ViewerServerTab.PlanCaptureReadinessNote(new (string, bool)[] { ("log_capture", false) }, log, isGoogle: true);
-        Assert.Contains("Google", google.Text, StringComparison.Ordinal);
+        var google = ViewerServerTab.PlanCaptureReadinessNote(new (string, bool)[] { ("log_capture", false) }, isGoogle: true);
+        Assert.Contains("Google", google.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("Azure", google.Text + google.Detail, StringComparison.Ordinal);
 
         var vanilla = ViewerServerTab.PlanCaptureReadinessNote(facets);
