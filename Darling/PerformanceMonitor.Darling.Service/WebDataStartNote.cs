@@ -886,7 +886,7 @@ internal static class WebDataStartNote
 
     /// <summary>
     /// Reads that get no partial-window note here and still say where their data starts when a past range ends before it (#13185). For each,
-    /// one raw table that fills on its collector's normal runs decides whether the range is empty. A read that a rollup or an event table can answer stays out.
+    /// one raw table that holds a row from the first normal run on decides whether the range is empty. A read that a rollup or an event table can answer stays out.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> NotStartedTableByRead = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -894,7 +894,6 @@ internal static class WebDataStartNote
         ["get_lock_wait_trend"] = "wait_stats",
         ["get_memory_trend"] = "memory_stats",
         ["get_perfmon_trend"] = "perfmon_stats",
-        ["get_pg_column_stats"] = "pg_column_stats",
         ["get_pg_plan_capture_readiness"] = "pg_plan_capture_readiness",
         ["get_tempdb_trend"] = "tempdb_stats",
         ["get_wait_trend"] = "wait_stats",
@@ -904,10 +903,10 @@ internal static class WebDataStartNote
     /// The <see cref="TableByRead"/> tables that hold a row from the first normal run on, so their oldest row is where the data starts (#13185).
     /// In any other table the oldest row can be the first deadlock or the first long query, long after collection began.
     /// </summary>
-    internal static readonly IReadOnlySet<string> TablesFilledFromTheFirstRun =new HashSet<string>(StringComparer.Ordinal)
+    internal static readonly IReadOnlySet<string> TablesFilledFromTheFirstRun = new HashSet<string>(StringComparer.Ordinal)
     {
         "database_config", "latch_stats", "memory_grant_stats", "pg_cpu_utilization", "pg_database_stats", "pg_host_stats", "pg_io_stats",
-        "pg_kernel_stats", "pg_server_config", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "pg_wraparound_stats", "pg_write_stats",
+        "pg_kernel_stats", "pg_server_config", "pg_statement_stats", "pg_wait_stats", "pg_wraparound_stats", "pg_write_stats",
         "server_config", "spinlock_stats", "wait_stats",
     };
 
@@ -925,7 +924,9 @@ internal static class WebDataStartNote
         sources.Count == 1
         && asOf is not null && TryParseUtc(asOf, out var end) && end < DateTime.UtcNow.AddMinutes(-5)
         && (NotStartedTableByRead.ContainsKey(tool)
-            || (TextOf(payload, "status") == "unavailable" && TableByRead.TryGetValue(tool, out var table) && TablesFilledFromTheFirstRun.Contains(table)))
+            || (TextOf(payload, "status") == "unavailable"
+                && (EngineCounterTableByRead.TryGetValue(tool, out var table) || TableByRead.TryGetValue(tool, out table))
+                && TablesFilledFromTheFirstRun.Contains(table)))
         && !NamesAnotherReason(payload["hints"] as JsonObject);
 
     /// <summary>What a data-start read needs: the registered server, the window's end and the tables that serve this server.</summary>
@@ -965,6 +966,12 @@ internal static class WebDataStartNote
             }
 
             var source = probe.Sources[0];
+            /* The wait sampler stores nothing until something waits, so only the engine's counters give a wait trend its start. */
+            if (!runsCount && EngineCounterTableByRead.TryGetValue(tool, out var counters) && source.Relation != counters)
+            {
+                return (result, null);
+            }
+
             var windowStart = probe.WindowEnd.AddHours(-hours);
             var first = runsCount
                 ? await DataWindowFloor.GetAsync(

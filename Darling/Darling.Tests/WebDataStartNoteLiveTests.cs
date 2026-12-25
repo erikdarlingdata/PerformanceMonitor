@@ -487,7 +487,6 @@ public sealed class WebDataStartNoteLiveTests
     [Theory]
     [InlineData("get_memory_grants", "memory_grant_stats", "memory_grant_stats", "unavailable")]
     [InlineData("get_pg_database_stats", "pg_database_stats", "pg_database_stats", "unavailable")]
-    [InlineData("get_pg_column_stats", "pg_column_stats", "pg_column_stats", "empty")]
     [InlineData("get_memory_trend", "memory_stats", "memory_stats", "unavailable")]
     [InlineData("get_memory_trend", "memory_stats", "memory_stats", "empty")]
     [InlineData("get_file_io_trend", "file_io_stats", "file_io_stats", "unavailable")]
@@ -540,7 +539,7 @@ public sealed class WebDataStartNoteLiveTests
     /// <summary>#13185: a collector that only failed since the range, with nothing stored, has no data start to name.</summary>
     [Theory]
     [InlineData("get_memory_grants", "memory_grant_stats", "memory_grant_stats", "unavailable")]
-    [InlineData("get_pg_column_stats", "pg_column_stats", "pg_column_stats", "empty")]
+    [InlineData("get_memory_trend", "memory_stats", "memory_stats", "empty")]
     [InlineData("get_pg_disk_usage", "pg_disk_usage", "pg_disk_usage", "unavailable")]
     [InlineData("get_pg_blocking", "pg_blocking_edges", "pg_blocking", "empty")]
     public async Task OnlyFailedRunsAfterTheRange_NameNoDataStart_AgainstDevPostgres(string read, string table, string collector, string status)
@@ -572,6 +571,9 @@ public sealed class WebDataStartNoteLiveTests
     [InlineData("get_pg_log_events", "pg_log_events")]
     [InlineData("get_pg_lock_stats", "pg_lock_stats")]
     [InlineData("get_pg_plans", "pg_plan_capture")]
+    [InlineData("get_pg_wait_sampling", "pg_wait_sampling")]
+    [InlineData("get_pg_wait_trend", "pg_wait_sampling")]
+    [InlineData("get_pg_column_stats", "pg_column_stats")]
     public async Task ARangeInAnOutage_BeforeTheFirstEvent_KeepsTheReadsOwnAnswer_AgainstDevPostgres(string read, string table)
     {
         var ct = TestContext.Current.CancellationToken;
