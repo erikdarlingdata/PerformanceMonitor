@@ -77,6 +77,25 @@ public sealed class GatedCollectorRowsTests
 
     private static string? Message(string name) => name is "zz_gated" or "aa_gated" or "bb_logged_and_gated" or "sql_only" ? "gap: " + name : null;
 
+    [Theory]
+    [InlineData("orders-sql.database.windows.net", false, "/subscriptions/x", null, null)]
+    [InlineData("tcp:orders-mi.ab12cd.database.windows.net,1433", false, null, null, "Azure resource id")]
+    [InlineData("sql.example.test", true, null, "projects/p/instances/i", null)]
+    [InlineData("sql.example.test", true, null, null, "Google resource name")]
+    [InlineData("sql.example.test", false, null, null, "Azure SQL")]
+    public void TheCloudCollectorsOfASqlServer_RunWithTheSettingOfItsCloud_AndOtherwiseNameWhatIsMissing(
+        string host, bool isCloudSql, string? azureId, string? googleName, string? missing)
+    {
+        var addresses = new CollectorAddresses(null, null, googleName, isCloudSql, azureId, host);
+        foreach (var name in new[] { "instance_cloud_metrics", "instance_cloud_events", "instance_cloud_state" })
+        {
+            Assert.Equal(missing is not null, CollectorAddresses.Missing(MonitoredEngineKind.SqlServer, addresses).Contains(name));
+            var message = CollectorAddresses.MissingMessage("orders", MonitoredEngineKind.SqlServer, name, addresses);
+            Assert.Equal(missing is not null, message?.Contains(missing!, StringComparison.Ordinal) == true);
+            Assert.Equal(missing == "Azure SQL", CollectorAddresses.NotOnCloudMessage("orders", MonitoredEngineKind.SqlServer, name, addresses) is not null);
+        }
+    }
+
     [Fact]
     public void AGatedCollectorAppears_ACollectedOneDoesNot_AndAGatedOneThatLoggedIsNotDuplicated()
     {

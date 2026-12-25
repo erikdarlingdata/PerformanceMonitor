@@ -15,13 +15,13 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
-/// <summary>#13241: the Cloud Instance sub-tab of Configuration Changes, what the Google Cloud APIs say about a Cloud SQL for SQL Server instance.</summary>
+/// <summary>#13241: the Cloud Instance sub-tab of Configuration Changes, what the provider's APIs say about a SQL Server on Google Cloud SQL or Azure SQL (#13243).</summary>
 public partial class ViewerServerTab
 {
     /// <summary>Each of the three parts reads and fails on its own, so one refused read leaves the others with their rows.</summary>
     private async Task LoadCloudInstanceAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
-        if (!_server.IsCloudSql)
+        if (!_server.IsCloudSql && !_server.IsAzureSql)
         {
             if (CloudInstanceTab.IsSelected && CloudInstanceTab.Parent is TabControl tabs)
             {
@@ -58,10 +58,12 @@ public partial class ViewerServerTab
 
         ShowNote(CloudEventsNote, page.Rows.Count > 0
             ? new PanelNoteText($"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.",
-                "When is the time Google stamped on the event.")
-            : GoogleResourceNameNote(_server, 0, events: true) ?? await CloudEmptyNoteAsync("instance_cloud_events",
+                $"When is the time {(_server.IsAzureSql ? "Azure" : "Google")} stamped on the event.")
+            : AzureEventsIdNote(_server, 0) ?? GoogleResourceNameNote(_server, 0, events: true) ?? await CloudEmptyNoteAsync("instance_cloud_events",
                 "No restart, failover or change was stored in this window.",
-                "The Google Cloud operations list held none, or the collector has not read the window yet. It needs roles/cloudsql.viewer on the project.",
+                _server.IsAzureSql
+                    ? "The Azure Activity Log held none, or the collector has not read the window yet. It needs the Monitoring Reader role on the server or instance."
+                    : "The Google Cloud operations list held none, or the collector has not read the window yet. It needs roles/cloudsql.viewer on the project.",
                 startUtc, endUtc));
     }
 
@@ -75,9 +77,11 @@ public partial class ViewerServerTab
         ShowNote(CloudSignalsNote, rows.Count > 0
             ? new PanelNoteText($"{CountText.Plural(rows.Count, "signal")}, the newest reading of each metric in the window.",
                 "Every row carries its own time and age. A metric that stopped publishing keeps its last reading.")
-            : GoogleResourceNameNote(_server, 0, events: false) ?? await CloudEmptyNoteAsync("instance_cloud_metrics",
-                "No Google Cloud Monitoring signal was stored in this window.",
-                "The collector reads Google Cloud Monitoring and needs roles/monitoring.viewer on the project.",
+            : AzureResourceIdNote(_server, 0) ?? GoogleResourceNameNote(_server, 0, events: false) ?? await CloudEmptyNoteAsync("instance_cloud_metrics",
+                $"No {(_server.IsAzureSql ? "Azure Monitor" : "Google Cloud Monitoring")} signal was stored in this window.",
+                _server.IsAzureSql
+                    ? "The collector reads Azure Monitor and needs the Monitoring Reader role on the server or instance."
+                    : "The collector reads Google Cloud Monitoring and needs roles/monitoring.viewer on the project.",
                 startUtc, endUtc));
     }
 
@@ -90,10 +94,21 @@ public partial class ViewerServerTab
 
         if (snapshot is null || rows.Count == 0)
         {
-            ShowNote(CloudStateNote, GoogleInstancesNameNote(_server, 0) ?? await CloudEmptyNoteAsync("instance_cloud_state",
+            ShowNote(CloudStateNote, AzureInstancesIdNote(_server, 0) ?? GoogleInstancesNameNote(_server, 0) ?? await CloudEmptyNoteAsync("instance_cloud_state",
                 "No instance snapshot was stored in this window.",
-                "The collector reads the instances and their maintenance from Google Cloud and needs roles/cloudsql.viewer on the project.",
+                _server.IsAzureSql
+                    ? "The collector reads the databases of the server, or the managed instance, from Azure and needs the Monitoring Reader role on it."
+                    : "The collector reads the instances and their maintenance from Google Cloud and needs roles/cloudsql.viewer on the project.",
                 startUtc, endUtc));
+            return;
+        }
+
+        /* Azure gives no maintenance list, so the note names only the members. */
+        if (_server.IsAzureSql)
+        {
+            ShowNote(CloudStateNote, new PanelNoteText(
+                $"Collected at {PgDisplay.Timestamp(snapshot.CollectionTimeUtc)}: {CountText.Plural(snapshot.Members.Count, "database or instance", "databases or instances")}.",
+                "Darling reads no maintenance list from Azure."));
             return;
         }
 

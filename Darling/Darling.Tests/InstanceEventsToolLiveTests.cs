@@ -56,6 +56,29 @@ public sealed class InstanceEventsToolLiveTests
         Assert.All(["events_note", "signals_note", "cluster_note", "pending_note"], note => Assert.Contains("edit_server", Text(answer, note), StringComparison.Ordinal));
     });
 
+    [Fact]
+    public Task AnAzureSqlServer_GivesItsRows_WithAnId_AndIsAPreconditionWithoutOne() => WithStoreAsync(isCloudSql: false, null, async (connection, store, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE config.config_monitored_servers SET host = 'orders-sql.database.windows.net' WHERE server_id = $1", ServerId);
+        var without = await ReadAsync(store, ct);
+        Assert.Equal("precondition", Text(without, "events_status"));
+        Assert.All(["events_note", "signals_note", "cluster_note", "pending_note"], note => Assert.Contains("Azure resource id", Text(without, note), StringComparison.Ordinal));
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE config.config_monitored_servers SET azure_resource_id = $2 WHERE server_id = $1", ServerId,
+            "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.Sql/servers/orders-sql");
+        await SeedAsync(connection, "instance_cloud_events", "instance_cloud_metrics", "instance_cloud_state", "orders", ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.instance_cloud_state WHERE row_kind = 'maintenance'");
+
+        var answer = await ReadAsync(store, ct);
+        Assert.Equal("orders", Text(Assert.Single(answer.GetProperty("events").EnumerateArray()), "source_id"));
+        Assert.Equal("orders", Text(Assert.Single(answer.GetProperty("instance_signals").EnumerateArray()), "source_id"));
+        Assert.Equal("orders", Text(Assert.Single(answer.GetProperty("cluster_members").EnumerateArray()), "member_id"));
+        Assert.Null(Text(answer, "pending_maintenance_read_at"));
+        Assert.DoesNotContain("Google", answer.GetRawText(), StringComparison.Ordinal);
+    });
+
     private static string? Text(JsonElement element, string property) => element.GetProperty(property).GetString();
 
     private static async Task<JsonElement> ReadAsync(NpgsqlDataSource store, CancellationToken ct)
