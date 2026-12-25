@@ -65,13 +65,13 @@ INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server
 VALUES ($1, $2, $3, $4, 'appdb', 1, 1, 0, 1, 1, 0, 0, 0, NULL)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName);
 
-        /// <summary>One stored sample of the standby replica1 on the primary.</summary>
-        public async Task StandbyAsync(DateTime at, long bytesBehind, double lagMs) =>
+        /// <summary>One stored sample of a standby on the primary, replica1 when no name is given.</summary>
+        public async Task StandbyAsync(DateTime at, long bytesBehind, double lagMs, string name = "replica1", string address = "10.0.0.2") =>
             await DarlingMcpTestData.ExecAsync(Connection, Ct, @"
 INSERT INTO pg_replication_stats (collection_id, collection_time, server_id, server_name, application_name, client_addr, state, sync_state, sync_priority,
                                   sent_bytes_behind, write_bytes_behind, flush_bytes_behind, replay_bytes_behind, write_lag_ms, flush_lag_ms, replay_lag_ms, backend_start)
-VALUES ($1, $2, $3, $4, 'replica1', '10.0.0.2', 'streaming', 'async', 0, $5, $5, $5, $5, $6, $6, $6, $2)",
-                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, bytesBehind, lagMs);
+VALUES ($1, $2, $3, $4, $7, $8, 'streaming', 'async', 0, $5, $5, $5, $5, $6, $6, $6, $2)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, bytesBehind, lagMs, name, address);
 
         /// <summary>One collection: the collector's clock and the standby's sample at the same instant, then one sweep.</summary>
         public async Task ObserveAsync(DateTime at, long bytesBehind, double lagMs)
@@ -311,6 +311,47 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
             }
 
             Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+        });
+    }
+
+    /// <summary>
+    /// An AlloyDB read pool update starts a node with a new name and then removes the old one, and a replica can return under its
+    /// name with another address (#13234). A pool of two that gets one node back is short of one, and another instance's new node replaces nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(new[] { "c-pool-b5c974b0-v7v4" }, new[] { "c-pool-5f7e3a97-7bcp" }, 0)]
+    [InlineData(new[] { "replica1" }, new[] { "replica1" }, 0)]
+    [InlineData(new[] { "c-pool-b5c974b0-v7v4", "c-pool-b5c974b0-x2k9" }, new[] { "c-pool-5f7e3a97-7bcp", "c-pool-5f7e3a97-m4qd" }, 0)]
+    [InlineData(new[] { "c-pool-b5c974b0-v7v4", "c-pool-b5c974b0-x2k9" }, new[] { "c-pool-5f7e3a97-7bcp" }, 2)]
+    [InlineData(new[] { "c-pool-b5c974b0-v7v4" }, new[] { "c-other-5f7e3a97-7bcp" }, 1)]
+    public async Task Lag_AGoneStandby_IsMissedOnlyWithoutAReplacementOfItsInstance(string[] old, string[] replacements, int alerts)
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            foreach (var minute in new[] { -60, -13, -12 })
+            {
+                for (var i = 0; i < old.Length; i++)
+                {
+                    await h.StandbyAsync(now.AddMinutes(minute), 0, 1_000, old[i], $"10.0.0.{10 + i}");
+                }
+            }
+
+            for (var minute = -14; minute <= -5; minute++)
+            {
+                for (var i = 0; i < replacements.Length; i++)
+                {
+                    await h.StandbyAsync(now.AddMinutes(minute), 0, 1_000, replacements[i], $"10.0.0.{20 + i}");
+                }
+            }
+
+            for (var minute = -9; minute <= -5; minute++)
+            {
+                await h.ClockAsync(now.AddMinutes(minute));
+                await h.Sweep();
+            }
+
+            Assert.Equal(alerts, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
         });
     }
 
