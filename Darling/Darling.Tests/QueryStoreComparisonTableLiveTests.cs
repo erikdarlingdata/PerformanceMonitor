@@ -78,13 +78,10 @@ public sealed class QueryStoreComparisonTableLiveTests
         var ct = TestContext.Current.CancellationToken;
         using var loadedLegDeadline = LoadedLegDeadline();
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var scratch = await SeededStore.CloneAsync(baseCs!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
         await ExecAsync(connection, "SET search_path = collect, config, public", ct);
-        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        await SeedAsync(postgres, ct);
         if (trustedIntervalLength)
         {
             /* One 60-minute capture per database every twelve hours across the seed: the trust test then gives a 60-minute span and the
@@ -164,13 +161,10 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
         var ct = TestContext.Current.CancellationToken;
         using var loadedLegDeadline = LoadedLegDeadline();
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var scratch = await SeededStore.CloneAsync(baseCs!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
         await ExecAsync(connection, "SET search_path = collect, config, public", ct);
-        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        await SeedAsync(postgres, ct);
         await ExecAsync(connection, @"
 INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
 SELECT 114930 + row_number() OVER (), c, @server_id, 'srv', d, 60
@@ -384,13 +378,20 @@ GROUP BY database_name, query_hash", connection);
         return string.Join("; ", parts);
     }
 
+    /// <summary>The store that <see cref="SeedAsync"/> fills, built once and cloned per test. The hourly read's tests build on it too.</summary>
+    internal static readonly PreparedStore SeededStore = new(parent: null, async (_, connectionString, ct) =>
+    {
+        await using var postgres = NpgsqlDataSource.Create(connectionString);
+        await SeedAsync(postgres, ct);
+    });
+
     /// <summary>
     /// Hourly intervals from <see cref="SeedFrom"/> to <see cref="SeedThrough"/>, each with three snapshots of growing counts and averages
     /// (collected 10 and 35 minutes into the interval and 5 minutes into the next hour), two databases, and 70 statements per database.
     /// Statement 18 exists only in the 24 hours before <see cref="End"/> and statement 19 only in the 24 hours before that and in the day a week
     /// earlier, so each pick has statements in one period only.
     /// </summary>
-    internal static async Task SeedAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    private static async Task SeedAsync(NpgsqlDataSource postgres, CancellationToken ct)
     {
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
         var context = new CollectorContext { ServerId = ServerId, ServerName = "srv", CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };
