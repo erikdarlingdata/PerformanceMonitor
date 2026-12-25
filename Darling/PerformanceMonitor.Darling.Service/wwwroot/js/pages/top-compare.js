@@ -110,12 +110,12 @@ export function formatDelta(pct) {
 /**
  * #13190: what a row missing from a window's answer means. `null`: the answer is the window's whole list, so the store holds no
  * execution of it (0). `cut`: the list stops at its top `cut` rows, 0 when it does not. `part`: the store holds only part of the
- * window. Both can be true.
+ * window. Both can be true. `perKey`: the rows come from the hourly summary, which holds one row for each query.
  */
 export function missingFrom(data, rows) {
   const cut = data && data.truncated === true ? rows.length : 0;
   const part = !!data && data.window_truncated === true;
-  return cut || part ? { cut, part } : null;
+  return cut || part ? { cut, part, perKey: data.tier_used === "hourly" } : null;
 }
 
 const missingStatus = (missing, when) => (missing.cut ? "Not in top " + missing.cut + " " + when : "No full history " + when);
@@ -130,11 +130,11 @@ function listNote(kind, noNow, noBefore) {
   if (cuts.length === 2 && noNow.cut === noBefore.cut) out.push("Each window's list stops at its top " + noNow.cut + " rows.");
   else for (const [name, missing] of cuts) out.push("The list of " + name + " stops at its top " + missing.cut + " rows.");
   if (cuts.length) out.push("A " + noun + " with no row in such a list shows — for that window.");
-  if (cuts.length && split) out.push("A query can have several rows, " + split + ", and its figures add up only the rows in the list.");
-  for (const [name] of parts) {
-    out.push("The store holds only part of " + name + ", and its figures and the changes worked out from them cover only that part.");
+  if (split && cuts.some(([, missing]) => !missing.perKey)) out.push("A query can have several rows, " + split + ", and its figures add up only the rows in the list.");
+  if (parts.length) {
+    out.push("The store holds only part of " + (parts.length === 2 ? "each window" : parts[0][0]) +
+      ", so its figures cover less time and the changes do not compare equal windows.");
   }
-  if (parts.some(([, missing]) => !missing.cut)) out.push("A " + noun + " not seen in the part held shows — for that window.");
   return out.map((sentence) => " " + sentence).join("");
 }
 

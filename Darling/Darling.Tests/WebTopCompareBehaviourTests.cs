@@ -167,7 +167,7 @@ public sealed class WebTopCompareBehaviourTests
     {
         var lists = Run().GetProperty("lists");
         string Note(string list) => lists.GetProperty(list).GetProperty("note").GetString()!;
-        const string heldPart = "cover only that part";
+        const string heldPart = "holds only part";
         const string listedRows = "only the rows in the list";
 
         Assert.Equal("Not in top 1 before", DrawnRow("beforeCutAndPart", "0xOnly").Status);
@@ -182,8 +182,12 @@ public sealed class WebTopCompareBehaviourTests
         Assert.DoesNotContain(listedRows, Note("proceduresCut"));
         Assert.DoesNotContain(listedRows, Note("beforePart"));
 
-        // Both lists cut, the usual case on a busy server: said once, not once per window.
+        // The hourly summary holds one row for each query too.
+        Assert.DoesNotContain(listedRows, Note("beforeCutHourly"));
+
+        // True of both windows: said once, not once per window.
         Assert.Equal(2, Note("bothCut").Split(listedRows).Length);
+        Assert.Equal(2, Note("bothPart").Split(heldPart).Length);
     }
 
     [Fact]

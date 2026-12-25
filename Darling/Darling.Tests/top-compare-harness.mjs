@@ -157,6 +157,8 @@ async function lists(tc, q) {
     r.beforePart = await draw("queries", whole([only, slower]), part([both]));
     r.beforeCutAndPart = await draw("queries", whole([only, slower]), { queries: [both], truncated: true, window_truncated: true });
     r.bothCut = await draw("queries", cut([slower]), cut([both]));
+    r.bothPart = await draw("queries", part([only, slower]), part([both]));
+    r.beforeCutHourly = await draw("queries", whole([only, slower]), { ...cut([both]), tier_used: "hourly" });
     r.nowWhole = await draw("queries", whole([slower]), whole([only, both]));
     r.nowCut = await draw("queries", cut([slower]), whole([only, both]));
     r.nowPart = await draw("queries", part([slower]), whole([only, both]));
