@@ -847,7 +847,7 @@ public static class CollectorEngineCapability
             : null;
 
     /// <summary>The collectors that read the server log.</summary>
-    private static readonly IReadOnlySet<string> ManagedServerLogCollectors = new HashSet<string>(StringComparer.Ordinal)
+    private static readonly HashSet<string> ManagedServerLogCollectors = new HashSet<string>(StringComparer.Ordinal)
     {
         "pg_deadlocks",
         "pg_plan_capture",
