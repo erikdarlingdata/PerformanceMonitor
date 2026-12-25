@@ -102,6 +102,7 @@ public sealed class PgInstanceEventsReadLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
             var aurora = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
             Assert.Contains("did not run in this range", aurora.GetProperty("events_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal("unavailable", aurora.GetProperty("events_status").GetString());
         });
     }
 
@@ -192,6 +193,13 @@ public sealed class PgInstanceEventsReadLiveTests
             Assert.False(answer.TryGetProperty("status", out _));
             Assert.Equal("FreeLocalStorage", Assert.Single(answer.GetProperty("instance_signals").EnumerateArray()).GetProperty("metric").GetString());
             Assert.Contains("rds:DescribeEvents", answer.GetProperty("events_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(CollectorRuntimePrecondition.StatusWord, answer.GetProperty("events_status").GetString());
+
+            /* With the refused run gone and no other, the signals are served and nobody watched the events (#13135). */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
+            var unwatched = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal("unavailable", unwatched.GetProperty("events_status").GetString());
+            Assert.Contains("did not run in this range", unwatched.GetProperty("events_note").GetString(), StringComparison.Ordinal);
         });
     }
 
@@ -228,6 +236,7 @@ public sealed class PgInstanceEventsReadLiveTests
             var answer = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, as_of: asOf, cancellationToken: ct));
 
             Assert.Equal(["failover"], Kinds(answer));
+            Assert.Equal(JsonValueKind.Null, answer.GetProperty("events_status").ValueKind);
             foreach (var key in new[] { "signals_note", "cluster_note", "pending_note" })
             {
                 var note = answer.GetProperty(key).GetString()!;
@@ -255,6 +264,7 @@ public sealed class PgInstanceEventsReadLiveTests
             Assert.All(new[] { "signals_note", "cluster_note", "pending_note" }, key =>
                 Assert.Contains("did not run in this range", answer.TryGetProperty(key, out var note) ? note.GetString() : answer.ToString(), StringComparison.Ordinal));
             Assert.Empty(Kinds(answer));
+            Assert.Equal(JsonValueKind.Null, answer.GetProperty("events_status").ValueKind);
 
             await InsertWatchedDayAsync(connection, ct, "pg_instance_metrics", "pg_instance_cluster");
             var watched = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));

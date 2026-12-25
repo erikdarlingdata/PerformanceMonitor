@@ -1015,7 +1015,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL instance cluster grid build", () => PgInstanceClusterGrid.ItemsSource = clusterRows);
 
         /* #13135: the members are stored even when AWS refuses the maintenance call, so an empty list then is not a count of none. */
-        var refused = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgRefusedNoteAsync("pg_instance_cluster", timer) : null;
+        var notRead = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(timer) : null;
 
         ShowNote(PgInstanceClusterNote, await WatchedPanelNotePartsAsync("pg_instance_cluster", clusterRows.Count,
             "No cluster snapshot was stored in this window.",
@@ -1026,9 +1026,9 @@ public partial class ViewerServerTab
             clusterRows.Count == 0
                 ? string.Empty
                 : $"  The latest snapshot, collected at {PgDisplay.Timestamp(cluster!.CollectionTimeUtc)}: "
-                  + (refused is null
+                  + (notRead is null
                       ? $"{CountText.Plural(cluster.Members.Count, "member")} and {CountText.Plural(cluster.Maintenance.Count, "queued maintenance action")}."
-                      : $"{CountText.Plural(cluster.Members.Count, "member")}. The queued maintenance is NOT read: {refused}"));
+                      : $"{CountText.Plural(cluster.Members.Count, "member")}. {notRead}"));
     }
 
     /// <summary>

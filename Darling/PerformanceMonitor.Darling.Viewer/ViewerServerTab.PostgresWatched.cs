@@ -36,12 +36,23 @@ public partial class ViewerServerTab
         return verdict;
     }
 
-    /// <summary>The reason the collector's newest run recorded for a named skip, such as a refused grant, or null for any other run (#13135).</summary>
-    private async Task<string?> PgRefusedNoteAsync(string collectorName, ViewerLoadTimer? timer)
+    /// <summary>Why an empty maintenance list is no count of none: the cluster collector's newest run was refused, or that run could not be read.
+    /// Null when the run read the list (#13135).</summary>
+    private async Task<string?> PgMaintenanceNotReadAsync(ViewerLoadTimer? timer)
     {
-        var (status, error, at) = await Timed(timer, $"{collectorName} last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, collectorName));
-        ViewerReadScope.Current.ThrowIfCancellationRequested();
-        return CollectorOutcomeNote(_server.DisplayName, collectorName, status, error, at);
+        try
+        {
+            var (status, error, at) = await Timed(timer, "pg_instance_cluster last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_instance_cluster"));
+            ViewerReadScope.Current.ThrowIfCancellationRequested();
+            return CollectorOutcomeNote(_server.DisplayName, "pg_instance_cluster", status, error, at) is { } refused
+                ? "The queued maintenance is NOT read: " + refused
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Instance Cluster", $"pg_instance_cluster last run read failed: {ex.Message}");
+            return "Whether the queued maintenance was read is not known, because the collector's last run could not be read.";
+        }
     }
 
     /// <summary>#12948: a healthy note's short and full text, both replaced by the judge's sentence when the range was not watched to its end.</summary>

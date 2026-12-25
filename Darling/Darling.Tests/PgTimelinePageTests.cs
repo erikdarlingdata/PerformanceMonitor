@@ -90,6 +90,9 @@ public sealed class PgTimelinePageTests
         Assert.Equal("None in this window.", r.GetProperty("deadlocks").GetProperty("note").GetString());
         Assert.Equal("configuration changes could not be read: boom", r.GetProperty("config").GetProperty("note").GetString());
         Assert.Equal("The collector for instance events did not run in this window.", r.GetProperty("events").GetProperty("note").GetString());
+        /* #13135: an answer with the signals beside an empty event list says why the list is empty. */
+        Assert.Equal("The collector did not run in this range.", r.GetProperty("eventsUnwatched").GetString());
+        Assert.Equal("None reported in this window.", r.GetProperty("eventsQuiet").GetString());
     }
 
     [Fact]
