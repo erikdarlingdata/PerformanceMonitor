@@ -196,10 +196,10 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
 
     /* not_collected, unavailable, invalid and an error keep their own message on every listed read, and so does a word that is
        not the read's own "nothing found" one: the answer comes back as the same instance without a probe. An unavailable answer of
-       a NotStartedReads read is the exception: it asks the store where its data starts (#12836). So is an empty answer that does not say
-       why it is empty: it asks for the collector's runs (#13245). */
+       a NotStartedReads read is the exception: it asks the store where its data starts (#12836). So is an answer that does not say
+       why it is empty: it asks for the collector's runs (#13245). The two reads whose "empty" means that they looked keep that word. */
     private static bool AsksForRuns(string read, string status) =>
-        status is "empty" or "unavailable" && (read is "get_pg_sequence_capacity" or "get_pg_top_functions" or "get_pg_write_stats");
+        read == "get_pg_write_stats" ? status is "empty" or "unavailable" : status == "unavailable" && read is "get_pg_sequence_capacity" or "get_pg_top_functions";
 
     [Fact]
     public async Task EveryOtherStatus_KeepsItsOwnMessage_AndGetsNoNote_OnEveryListedRead()

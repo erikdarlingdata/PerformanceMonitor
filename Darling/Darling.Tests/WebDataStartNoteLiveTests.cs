@@ -636,37 +636,69 @@ public sealed class WebDataStartNoteLiveTests
         const string read = "get_pg_sequence_capacity";
         const string collector = "pg_sequence_capacity";
         var replies = new JsonObject();
-        async Task Case(string state, int id, double hoursAgo, long? rows, string status = "SUCCESS", int? everyMinutes = null)
+        async Task Case(string state, int id, double hoursAgo, long? rows, string status = "SUCCESS", int? everyMinutes = null, bool on = true, string askedRead = read, string ofCollector = collector)
         {
             var name = "web-empty-schedule-" + state;
             await store.AgeServerAsync(id, name, store.End.AddDays(-30), store.End.AddDays(-1), ct, register: true);
             await store.SetPostgresAsync(id, ct);
-            await store.LogRunAsync(id, name, collector, store.End.AddHours(-hoursAgo), status, rows, ct);
+            await store.LogRunAsync(id, name, ofCollector, store.End.AddHours(-hoursAgo), status, rows, ct);
             if (everyMinutes is { } minutes)
             {
                 await using var schedule = store.DataSource.CreateCommand(
-                    "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes) VALUES ($1, $2, $3)");
+                    "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, enabled) VALUES ($1, $2, $3, $4)");
                 schedule.Parameters.AddWithValue(id);
                 schedule.Parameters.AddWithValue(collector);
                 schedule.Parameters.AddWithValue(minutes);
+                schedule.Parameters.AddWithValue(on);
                 await schedule.ExecuteNonQueryAsync(ct);
             }
 
-            replies[state] = await store.AskWebAsync(read, name, 1, null, ct);
+            replies[state] = await store.AskWebAsync(askedRead, name, 1, null, ct);
         }
 
         await Case("daily", -496731, 5, 4);
         await Case("six-hourly", -496732, 5, 4, everyMinutes: 360);
         await Case("stopped", -496733, 40, 4);
         await Case("no-sequence", -496734, 0.5, 0);
+        await Case("off", -496735, 5, 4, everyMinutes: 1440, on: false);
+        await Case("stopped-sampler", -496737, 40, 4, askedRead: "get_pg_wait_sampling", ofCollector: "pg_wait_sampling");
         await Case("failed", -496736, 0.5, null, "ERROR");
         var shown = DrawEmptyPanels(replies);
 
         Assert.Equal("Collected once a day, and no run falls in this range.", shown["daily"]);
         Assert.Equal("Collected every 6 hours, and no run falls in this range.", shown["six-hourly"]);
-        Assert.Contains("did not run in this range", shown["stopped"], StringComparison.Ordinal);
+        /* The range ends now, so a collector that does not run is one to look into. */
+        Assert.All(new[] { "stopped", "off", "stopped-sampler" }, state => Assert.EndsWith(
+            " collector did not run in this range, so nothing was watched. Check the Collectors panel.", shown[state], StringComparison.Ordinal));
         Assert.Contains("ran in this range and stored no rows", shown["no-sequence"], StringComparison.Ordinal);
         Assert.Contains("Collectors panel", shown["failed"], StringComparison.Ordinal);
+    }
+
+    /// <summary>#13245: the run log is shorter than the sequence history. Sequences that were read and are all far from full keep that answer when
+    /// no run of the range is logged any more.</summary>
+    [Fact]
+    public async Task SequencesFarFromFull_KeepTheirAnswer_WhenTheRunsOfTheRangeAreGone_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496738;
+        const string name = "web-empty-sequences-far-from-full";
+        await store.SeedTableAsync("pg_sequence_capacity", id, name, store.End.AddDays(-80), store.End.AddDays(-70), ct, lastRow: store.End.AddDays(-69));
+        await store.SetPostgresAsync(id, ct);
+        await using (var values = store.DataSource.CreateCommand(@"
+UPDATE collect.pg_sequence_capacity
+SET database_name = 'WebDb', schema_name = 'public', sequence_name = 's', data_type = 'bigint',
+    last_value = 1, min_value = 1, max_value = 1000, increment_by = 1, cycle = false, readable = true
+WHERE server_id = $1"))
+        {
+            values.Parameters.AddWithValue(id);
+            await values.ExecuteNonQueryAsync(ct);
+        }
+
+        var reply = await store.AskWebAsync("get_pg_sequence_capacity", name, 24, store.End.AddDays(-69), ct);
+
+        Assert.Equal("empty", reply["status"]!.GetValue<string>());
+        Assert.Contains("none is at or above 10 percent used", DrawEmptyPanels(new JsonObject { ["read"] = reply })["read"], StringComparison.Ordinal);
     }
 
     /// <summary>The visible line of the panel that the page's scripts draw for each reply (web-empty-reason-harness.mjs).</summary>

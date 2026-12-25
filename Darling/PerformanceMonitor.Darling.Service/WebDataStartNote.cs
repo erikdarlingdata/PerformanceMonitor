@@ -625,7 +625,29 @@ internal static class WebDataStartNote
     /// </summary>
     internal static async Task<string> AddAsync(
         NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
-        ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc = null)
+        ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc = null) =>
+        MarkEndsNow(asOf, await AddReasonAsync(postgres, tool, server, hoursBack, asOf, result, logger, cancellationToken, serverAddedUtc));
+
+    /// <summary>The hint of a range nobody watched that ends now (#13245): the collector is not running, which the reader can look into.</summary>
+    internal const string EndsNowHint = "range_ends_now";
+
+    private static string MarkEndsNow(string? asOf, string answer)
+    {
+        if (!answer.Contains("\"not_watched\"", StringComparison.Ordinal)
+            || (asOf is not null && !(TryParseUtc(asOf, out var end) && end >= DateTime.UtcNow.AddMinutes(-5)))
+            || ParseNothingFound(answer) is not { } payload
+            || payload["hints"] is not JsonObject hints || TextOf(hints, "window_state") != "not_watched")
+        {
+            return answer;
+        }
+
+        hints[EndsNowHint] = true;
+        return payload.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    private static async Task<string> AddReasonAsync(
+        NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
+        ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc)
     {
         if (AddServerAddedLater(asOf, serverAddedUtc, result) is { } early)
         {
@@ -709,7 +731,8 @@ internal static class WebDataStartNote
 
     /// <summary>
     /// Reads whose answer does not say why its range is empty, each with its collector, whose runs give the reason (#13245). The first row of
-    /// three of them can come long after the first run, and two run hourly or daily. The write counters answer <c>empty</c> when nobody watched.
+    /// three of them can come long after the first run, and two run hourly or daily. The write counters answer <c>empty</c> when nobody watched. From the other three that word means that rows were
+    /// read, or that a clean run fell in the range, so it stays.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> CollectorOfUnexplainedRead = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -730,6 +753,7 @@ internal static class WebDataStartNote
         if (!CollectorOfUnexplainedRead.TryGetValue(tool, out var collector)
             || string.IsNullOrWhiteSpace(server) || hoursBack is not int hours || hours < 1
             || ParseNothingFound(result) is not { } payload
+            || (TextOf(payload, "status") == "empty" && tool != "get_pg_write_stats")
             || payload.ContainsKey("collected_through")
             || payload["hints"] is JsonObject own && (NamesAnotherReason(own) || own.ContainsKey("server_offline"))
             || DarlingReadWindow.ValidateUncapped(hours, asOf, out var end) is not null)
@@ -759,7 +783,7 @@ internal static class WebDataStartNote
                 return Explained(payload, DataStartsAt(first), "not_held", dataStart: first);
             }
 
-            if (range.LiesBetweenRuns)
+            if (range.LiesBetweenRuns && await CollectorWatchReader.IsSwitchedOnAsync(postgres, resolved.ServerId, collector, cancellationToken))
             {
                 return Explained(payload, $"Collected {HowOften(range.IntervalMinutes)}, and no run falls in this range.", "not_watched");
             }
