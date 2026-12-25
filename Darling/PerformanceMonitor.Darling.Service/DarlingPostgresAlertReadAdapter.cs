@@ -896,7 +896,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// <summary>
     /// #12274: each standby stored in the lookback ($2), aged against the latest <c>pg_replication_stats</c> SUCCESS in
     /// <c>collection_log</c> inside the freshness floor ($3, #12287). <c>missing</c> means the last row is older than twice the
-    /// cadence ($4 minutes, at least 2) before that run.
+    /// cadence ($4 minutes, at least 2) before that run. A standby that is gone after less than 15 minutes is left out (#13226).
     /// The clock is the collector's log, not its table (the only standby leaving would leave nothing newer) nor another collector's
     /// (#12303), or a stopped collector reads every standby as missing.
     /// <c>$1</c> is the server id. One clock-only row when no standby is stored clears a standing alert. A NULL clock is no sample.
@@ -920,6 +920,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         agg AS (
             SELECT application_name, client_addr,
                    max(collection_time) AS last_seen,
+                   min(collection_time) AS first_seen,
                    max(replay_bytes_behind) FILTER (WHERE rn = 1) AS bytes,
                    max(replay_lag_ms) FILTER (WHERE rn = 1) AS lag_ms
             FROM ranked
@@ -934,7 +935,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             coalesce(a.last_seen < c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes'), FALSE) AS missing
         FROM clock AS c
         LEFT JOIN agg AS a
-          ON  TRUE
+          ON  a.last_seen >= c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes')
+          OR  a.last_seen - a.first_seen >= INTERVAL '15 minutes'
         ORDER BY a.application_name, a.client_addr
         """;
 
