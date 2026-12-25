@@ -128,7 +128,7 @@ public partial class ServerTab : UserControl
     /// <summary>
     /// #13201: a baseline held only in part gets its note on the banner and its held length on the rows
     /// (<see cref="ComparisonBaselineNote.StampHeldPart"/>). The caller awaits the start only after the rows are bound, so a slow one holds
-    /// back neither the grid nor today's banner.
+    /// back neither the grid nor the banner.
     /// </summary>
     private void NoteHeldPart(
         DateTime? start, System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, (DateTime From, DateTime To) current,
