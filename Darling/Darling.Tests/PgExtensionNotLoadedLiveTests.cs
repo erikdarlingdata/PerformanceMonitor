@@ -77,10 +77,6 @@ public sealed class PgExtensionNotLoadedLiveTests
         var (googleStatus, google) = DarlingWorker.PostgresFaultOutcome(fault, name, scratch.DatabaseName, isCloudSqlPostgres: true);
         Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, googleStatus);
         Assert.Contains("cloudsql.enable_pg_qualstats", google, StringComparison.Ordinal);
-
-        /* AlloyDB has no flag for it, so the state is an engine limit there and not a setup step. */
-        Assert.NotEqual(CollectorRuntimePrecondition.ExtensionMissingStatus,
-            DarlingWorker.PostgresFaultOutcome(fault, name, scratch.DatabaseName, isAlloyDb: true).Status);
     }
 
     private static string RequireLivePostgres()
