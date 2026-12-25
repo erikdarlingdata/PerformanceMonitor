@@ -34,8 +34,8 @@ public sealed class ObjectUsageEquivalenceLiveTests
 {
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string to run the live #9349 equivalence proof.";
 
-    /// <summary>The first 40 reach every step and feature well above the floors asserted below (#13088). 199 is the history with no rows.</summary>
-    private static readonly int[] HistoryNumbers = [.. Enumerable.Range(0, 40), 199];
+    /// <summary>The first 43 reach every step well above the floor asserted below, and each fallback tag three times (#13088). 199 is the history with no rows.</summary>
+    private static readonly int[] HistoryNumbers = [.. Enumerable.Range(0, 43), 199];
 
     private const int ServerId = -934920;
     private const string ServerName = "equiv-sql1";
