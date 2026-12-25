@@ -1656,7 +1656,6 @@ public class CrossAppGuardCiGateTests
 
         try
         {
-            var tempWatch = Stopwatch.StartNew();
             using var process = Process.Start(startInfo);
             if (process is null)
             {
@@ -1691,10 +1690,7 @@ public class CrossAppGuardCiGateTests
                 return (-1, string.Empty, $"dotnet did not exit within {timeout}, so no output was collected");
             }
 
-            var tempExit = tempWatch.ElapsedMilliseconds;
-            var tempAnswer = (process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
-            Console.WriteLine($"KEEP: msbuild exit {tempExit} ms, streams {tempWatch.ElapsedMilliseconds} ms: {Path.GetFileName(startInfo.ArgumentList[1])}");
-            return tempAnswer;
+            return (process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
         }
         catch (System.ComponentModel.Win32Exception error)
         {
