@@ -69,6 +69,11 @@ const scenarios = {
     const row = links(card(page, "errors"))[0];
     out.rowSqlstate = link.pgLogsRoute(row.attrs.href).sqlstate;
   },
+  signIns() {
+    const row = { user_name: "bob", database: "shop", client_address: null, count: 2 };
+    const page = parts.buildSummary({ kind: "data", data: { ...summary, failed_sign_ins: [row] } }, route, deps);
+    out.reads = links(card(page, "failed_sign_ins")).map((a) => link.pgLogsReadParams(link.pgLogsRoute(a.attrs.href)).client || "");
+  },
   lists() {
     const page = draw();
     const apps = card(page, "applications");

@@ -2192,12 +2192,12 @@ public sealed class PgLogEventsPipelineTests
             new[]
             {
                 "occurred_at", "family", "severity", "sqlstate", "database_name", "user_name", "application_name", "pid", "message", "detail", "context", "statement_fingerprint", "raw_line_hash",
-                "relation_name", "bytes", "duration_ms", "pages_removed", "pages_remaining", "tuples_removed", "tuples_remaining", "buffer_hits", "buffer_misses", "buffer_dirtied", "wal_records", "wal_bytes", "is_analyze",
+                "relation_name", "bytes", "duration_ms", "pages_removed", "pages_remaining", "tuples_removed", "tuples_remaining", "buffer_hits", "buffer_misses", "buffer_dirtied", "wal_records", "wal_bytes", "is_analyze", "client_address",
             },
             definition.PayloadColumns.Select(c => c.Name));
         Assert.All(definition.PayloadColumns.Skip(14).Take(11), c => Assert.Equal(CollectorColumnType.BigInt, c.Type));
         Assert.Equal(CollectorColumnType.Varchar, definition.PayloadColumns[13].Type);
-        Assert.Equal(CollectorColumnType.Boolean, definition.PayloadColumns[^1].Type);
+        Assert.Equal(CollectorColumnType.Boolean, definition.PayloadColumns[^2].Type);
 
         var context = TestContext();
 
@@ -2224,20 +2224,20 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(rows[0].RawLineHash, writer.Values[12]);
         /* A connection row writes every V130 column null; the spill writes its bytes at the `bytes` position
            and null everywhere else; the autovacuum writes its figures and a false is_analyze. */
-        Assert.All(writer.Values.Skip(13), v => Assert.Null(v));
+        Assert.All(writer.Values.Skip(13).Take(13), v => Assert.Null(v));
 
         var spillWriter = new RecordingWriter();
         definition.WritePayload(rows.Single(r => r.Family == PgLogFamilies.TempFile), spillWriter, context);
         Assert.Equal(4294967296L, spillWriter.Values[14]);
         Assert.Null(spillWriter.Values[13]);
-        Assert.Null(spillWriter.Values[^1]);
+        Assert.Null(spillWriter.Values[^2]);
 
         var vacuumWriter = new RecordingWriter();
         definition.WritePayload(rows.Single(r => r.Family == PgLogFamilies.Autovacuum), vacuumWriter, context);
         Assert.Equal("public.orders", vacuumWriter.Values[13]);
         Assert.Equal(12345L, vacuumWriter.Values[17]);
         Assert.Equal(4567L, vacuumWriter.Values[18]);
-        Assert.Equal(false, vacuumWriter.Values[^1]);
+        Assert.Equal(false, vacuumWriter.Values[^2]);
     }
 
     /// <summary>
@@ -2731,7 +2731,7 @@ public sealed class PgLogEventsRungTests
         var afterHash = sql[sql.IndexOf("raw_line_hash text,", StringComparison.Ordinal)..];
         Assert.Contains("relation_name text,", afterHash, StringComparison.Ordinal);
         Assert.Contains("wal_bytes bigint,", afterHash, StringComparison.Ordinal);
-        Assert.Contains("is_analyze boolean\n);", afterHash.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Contains("is_analyze boolean,\n    client_address text\n);", afterHash.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
         Assert.Equal(TimescaleSupport.HypertableTables.Count + 1, TimescaleSupport.HypertableCount);

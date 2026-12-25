@@ -96,6 +96,14 @@ public sealed class PgLogsPageBehaviourTests
     }
 
     [Fact]
+    public void ASignInRowWithoutAClient_FiltersToTheLinesWithoutOne()
+    {
+        var reads = Run("signIns").GetProperty("reads").EnumerateArray().Select(e => e.GetString()).ToArray();
+        Assert.NotEmpty(reads);
+        Assert.All(reads, r => Assert.Equal(PerformanceMonitor.Darling.Storage.PgLogFilters.NoClient, r));
+    }
+
+    [Fact]
     public void Lists_LeaveOutTheEmptyOne_SayTheCut_LinkOnlyLoggedValues_AndKeepLogTextAsText()
     {
         var r = Run("lists");

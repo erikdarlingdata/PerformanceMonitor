@@ -39,7 +39,8 @@ public static class DarlingPgLogEventReader
         string? Detail,
         string? Context,
         int TimesSeen,
-        PgLogEventMetricsRow Metrics);
+        PgLogEventMetricsRow Metrics,
+        string? ClientAddress = null);
 
     /// <summary>
     /// The V130 columns (#3602, #3603), as the collector wrote them: null on a family that has none, and on a row stored under V129. The tool
@@ -106,7 +107,7 @@ public static class DarlingPgLogEventReader
     /// database, user, application and SQLSTATE, or NULL for all (#12817).
     /// </summary>
     public static readonly string EventsSql = $$"""
-        WITH first_sightings AS MATERIALIZED (
+        WITH sightings AS (
             /* Keys only (#10110): the dedupe, the sightings count and the newest-first order run over the hash and the two times, never over the
                message, detail and context text, so a wide window is held as narrow rows. The first sighting of an entry is its earliest collection. */
             SELECT DISTINCT ON (e.raw_line_hash)
@@ -115,7 +116,8 @@ public static class DarlingPgLogEventReader
                 e.occurred_at,
                 /* Sightings of the SAME entry, never a count of events -- see the class remarks. Evaluated
                    before DISTINCT ON, so it counts every sighting the distinct then collapses. */
-                COUNT(*) OVER (PARTITION BY e.raw_line_hash)::int AS times_seen
+                COUNT(*) OVER (PARTITION BY e.raw_line_hash)::int AS times_seen,
+                (e.client_address IS NULL) AS no_client
             FROM pg_log_events AS e
             WHERE e.server_id = $1
             AND   e.occurred_at > $2
@@ -128,7 +130,15 @@ public static class DarlingPgLogEventReader
             AND   ($8::text IS NULL OR e.user_name = $8)
             AND   ($9::text IS NULL OR e.application_name = $9)
             AND   ($10::text IS NULL OR e.sqlstate = $10)
-            ORDER BY e.raw_line_hash, e.collection_time
+            AND   ($11::text IS NULL OR $11 = '{{PgLogFilters.NoClient}}' OR e.client_address = $11)
+            /* #12817: of two copies of one event, the one that has a client address wins. */
+            ORDER BY e.raw_line_hash, (e.client_address IS NULL), e.collection_time
+        ),
+        /* "No address" is decided after the dedupe: an event with one copy that has an address has one. */
+        first_sightings AS MATERIALIZED (
+            SELECT s.raw_line_hash, s.collection_time, s.occurred_at, s.times_seen
+            FROM sightings AS s
+            WHERE $11 IS DISTINCT FROM '{{PgLogFilters.NoClient}}' OR s.no_client
         ),
         page AS (
             SELECT f.raw_line_hash, f.collection_time, f.occurred_at, f.times_seen
@@ -165,14 +175,15 @@ public static class DarlingPgLogEventReader
                 e.buffer_dirtied,
                 e.wal_records,
                 e.wal_bytes,
-                e.is_analyze
+                e.is_analyze,
+                e.client_address
             FROM page AS p
             JOIN pg_log_events AS e
               ON  e.server_id = $1
               AND e.raw_line_hash = p.raw_line_hash
               AND e.collection_time = p.collection_time
               AND e.collection_time >= $2
-            ORDER BY e.raw_line_hash
+            ORDER BY e.raw_line_hash, (e.client_address IS NULL)
         )
         SELECT
             d.occurred_at,
@@ -205,7 +216,8 @@ public static class DarlingPgLogEventReader
             d.buffer_dirtied,
             d.wal_records,
             d.wal_bytes,
-            d.is_analyze
+            d.is_analyze,
+            d.client_address
         FROM distinct_events AS d
         ORDER BY d.occurred_at DESC
         LIMIT $6
@@ -393,6 +405,7 @@ public static class DarlingPgLogEventReader
         PgLogFilters.Add(command, filters.User);
         PgLogFilters.Add(command, filters.Application);
         PgLogFilters.Add(command, filters.SqlState);
+        PgLogFilters.Add(command, filters.Client);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
@@ -434,7 +447,8 @@ public static class DarlingPgLogEventReader
                     BufferDirtied: reader.IsDBNull(22) ? null : reader.GetInt64(22),
                     WalRecords: reader.IsDBNull(23) ? null : reader.GetInt64(23),
                     WalBytes: reader.IsDBNull(24) ? null : reader.GetInt64(24),
-                    IsAnalyze: reader.IsDBNull(25) ? null : reader.GetBoolean(25))));
+                    IsAnalyze: reader.IsDBNull(25) ? null : reader.GetBoolean(25)),
+                ClientAddress: reader.IsDBNull(26) ? null : reader.GetString(26)));
 
             windowTotal = reader.GetInt32(12);
         }

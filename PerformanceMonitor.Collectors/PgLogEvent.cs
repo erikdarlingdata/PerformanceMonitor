@@ -46,7 +46,8 @@ public readonly record struct PgLogEvent(
     string? Context,
     string? StatementFingerprint,
     string RawLineHash,
-    PgLogEventMetrics Metrics)
+    PgLogEventMetrics Metrics,
+    string? ClientAddress = null)
 {
     /// <summary><see cref="PgLogEntry.RankOf"/> over <see cref="Severity"/>: seriousness order, not <c>log_min_messages</c>'.</summary>
     public int SeverityRank => PgLogEntry.RankOf(Severity);
@@ -97,7 +98,8 @@ public readonly record struct PgLogEvent(
             /* Stamped by the classifier under the store's key (#4004); see the summary. */
             StatementFingerprint: null,
             RawLineHash: string.Empty,
-            Metrics: metrics);
+            Metrics: metrics,
+            ClientAddress: entry.ClientAddress ?? PgLogClientAddress.FromMessage(entry.Message));
     }
 }
 

@@ -109,6 +109,8 @@ public static partial class PgTargetScorer
 
     /// <summary>Metadata key: the most 28P01 events inside any one minute of the window.</summary>
     public const string LogAuthMaxPerMinuteKey = "max_per_minute";
+    public const string LogAuthWithAddressKey = "events_with_client_address";
+    public const string LogAuthAddressesKey = "client_addresses_stored";
 
     /// <summary>Metadata keys of the #12187 exhaustion facts that carry a setting's current value from the config snapshot (kB for memory and the temp file limit, -1 = unlimited for the limit).</summary>
     public const string LogSettingTempFileLimitKbKey = "set_temp_file_limit_kb";

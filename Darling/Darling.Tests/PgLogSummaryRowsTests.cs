@@ -41,7 +41,7 @@ public sealed class PgLogSummaryRowsTests
         applications: List(new Reader.Named("api", 9, 0)),
         users: List(new Reader.Named("app_user", 8, 3)),
         databases: List(new Reader.Named("shop", 6, 2)),
-        signIns: List(new Reader.SignIn("bob", "shop", 4, s_at, s_at)),
+        signIns: List(new Reader.SignIn("bob", "shop", null, 4, s_at, s_at)),
         locks: List(new Reader.LockWait("orders", 5)),
         temps: List(new Reader.TempFile("shop", 2, 2048, s_at))));
 
@@ -85,7 +85,7 @@ public sealed class PgLogSummaryRowsTests
             new PgLogFilterChoice?[]
             {
                 new(SqlState: "23505"), new(Application: "api"), new(User: "app_user"), new(Database: "shop"),
-                new(User: "bob", Database: "shop"), new(Family: "lock_wait"), new(Family: "temp_file"),
+                new(User: "bob", Database: "shop", Client: PgLogFilters.NoClient), new(Family: "lock_wait"), new(Family: "temp_file"),
             },
             Everything().Select(r => r.Filter));
         Assert.Equal(new PgLogFilters("shop", "bob", null, null), new PgLogFilterChoice(User: "bob", Database: "shop").Filters);
@@ -99,7 +99,7 @@ public sealed class PgLogSummaryRowsTests
             applications: List(new Reader.Named(null, 1, 0)),
             users: List(new Reader.Named(null, 1, 0)),
             databases: List(new Reader.Named(null, 1, 0)),
-            signIns: List(new Reader.SignIn(null, null, 1, s_at, s_at)),
+            signIns: List(new Reader.SignIn(null, null, null, 1, s_at, s_at)),
             locks: List(new Reader.LockWait(null, 1)),
             temps: List(new Reader.TempFile(null, 1, 1, s_at))));
 

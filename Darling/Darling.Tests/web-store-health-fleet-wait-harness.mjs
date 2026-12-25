@@ -95,6 +95,7 @@ const context = vm.createContext({
   paintStoreServerLists: () => {},
   paintServerList: () => {},
   currentRoute: () => ({ name: "storeHealth", param: null }),
+  sidebarServerName: () => null,
   isSessionExpired: () => false,
   fetch: (u, init) => globalThis.fetch(u, init).then(() => ({ json: async () => ({ status: "ok" }) })),
 });

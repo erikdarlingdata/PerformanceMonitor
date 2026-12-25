@@ -60,7 +60,8 @@ public readonly record struct PgLogEntry(
     bool DetailComplete = false,
     string? Location = null,
     string? QueryIdText = null,
-    string? ApplicationName = null)
+    string? ApplicationName = null,
+    string? ClientAddress = null)
 {
     /// <summary>
     /// Severity labels ranked by SERIOUSNESS, the order "at least WARNING" means. Deliberately NOT

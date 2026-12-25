@@ -29,9 +29,9 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 public sealed class RdsLogEventIngestor
 {
     /// <summary>
-    /// The <c>log_line_prefix</c> every RDS and Aurora PostgreSQL instance runs under. RDS documents it as NOT modifiable
-    /// (#4501), so <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> returns "no check" for it: its client fields sit before
-    /// the pid, and there is no forgery surface on this transport.
+    /// The <c>log_line_prefix</c> an RDS or Aurora PostgreSQL instance starts with, used when the target's own is not known. From
+    /// PostgreSQL 16 on the owner can choose another one (#12817). <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> returns
+    /// "no check" for this one (#4501): its client fields sit before the pid.
     /// </summary>
     internal const string DefaultLogLinePrefix = "%t:%r:%u@%d:[%p]:";
 
@@ -85,6 +85,7 @@ public sealed class RdsLogEventIngestor
     /// <param name="logErrorVerbosity">#12075: the server-wide <c>log_error_verbosity</c>, read by the caller through
     /// <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/>. The stderr route reads a message's SQLSTATE front by it.
     /// Unknown (the default) keeps the reader's own rule.</param>
+    /// <param name="logLinePrefix">#12817: the target's <c>log_line_prefix</c>. Null (not known) is <see cref="DefaultLogLinePrefix"/>.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
@@ -95,6 +96,7 @@ public sealed class RdsLogEventIngestor
         AwsRoleKey? role = null,
         PgLogZoneCheck? zoneCheck = null,
         PgLogErrorVerbosity logErrorVerbosity = PgLogErrorVerbosity.Unknown,
+        string? logLinePrefix = null,
         CancellationToken cancellationToken = default)
     {
         /* #4708: what the last process saved for this server is loaded once, before its first read, so a
@@ -114,7 +116,7 @@ public sealed class RdsLogEventIngestor
 
         var outcome = await _logs.RunPassesAsync(
             nameof(RdsLogEventIngestor), serverId, host,
-            () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity, loginConnectionString, role, zoneCheck, store, slowAllowance, cancellationToken));
+            () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity, logLinePrefix ?? DefaultLogLinePrefix, loginConnectionString, role, zoneCheck, store, slowAllowance, cancellationToken));
 
         /* #9523: the store time of the whole cycle (the restore above, each pass's COPY and position save) goes out
            with the outcome, so the runner books it as storage time and the AWS calls and the parse as the fetch. */
@@ -133,6 +135,7 @@ public sealed class RdsLogEventIngestor
         bool logTimezoneIsUtc,
         bool pgLogUsesCsvlog,
         PgLogErrorVerbosity logErrorVerbosity,
+        string logLinePrefix,
         string? loginConnectionString,
         AwsRoleKey? role,
         PgLogZoneCheck? zoneCheck,
@@ -213,7 +216,7 @@ public sealed class RdsLogEventIngestor
         }
 
         var (written, foreignZoneLines, portionDiscards, nextCarry, nextEntry, errorVerbosityReread, slowDropped) = await StoreAsync(
-            serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity,
+            serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity, logLinePrefix,
             carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, MonitoringLoginOf(loginConnectionString), store, slowAllowance, cancellationToken);
 
         /* THE MARKER MOVES HERE AND NOWHERE ELSE (#3008), and the csvlog carry moves alongside it for the
@@ -270,6 +273,7 @@ public sealed class RdsLogEventIngestor
         bool logTimezoneIsUtc,
         bool pgLogUsesCsvlog,
         PgLogErrorVerbosity logErrorVerbosity,
+        string logLinePrefix,
         RdsCsvlogCarry.CsvCarry carry,
         bool additionalDataPending,
         string heldEntry,
@@ -338,17 +342,14 @@ public sealed class RdsLogEventIngestor
             /* Outside IngestAsync's tolerant catch, which covers the AWS FETCH: a zone refusal is a statement
                about the target's configuration and has to reach the runner uncommitted (#3008). #4046 part 1b:
                logTimezoneIsUtc skips and counts a foreign-zone line instead of throwing, the same trade the
-               self-hosted route already makes. #4501 round 2: this transport's prefix is not "not yet
-               collected" the way a self-hosted target's can be — RDS and Aurora fix log_line_prefix at
-               DefaultLogLinePrefix, unwritable by any parameter group setting, so passing it (rather than
-               falling back to no separator check) keeps a K1-shaped statement line
-               (`statement: SELECT 'ERROR:  x'`) that the no-separator fallback would otherwise refuse. */
+               self-hosted route already makes. An unknown prefix arrives here as DefaultLogLinePrefix, not as null:
+               with null a statement line such as `statement: SELECT 'ERROR:  x'` would be refused (#4501). */
             var zones = await PgLogNamedZone.ResolveBodyAsync(
                 text, logTimezoneIsUtc, zoneCheck?.Setting, zoneCheck?.Resolver, cancellationToken);
 
             /* #12078: a read whose entries are in the other format than logErrorVerbosity names is reported, so the
                runner asks the target for the setting again; the setting still decides how these entries are read. */
-            var entries = PgLogEntryAssembler.Assemble(text, logTimezoneIsUtc, DefaultLogLinePrefix, zones, logErrorVerbosity, out foreignZoneLines);
+            var entries = PgLogEntryAssembler.Assemble(text, logTimezoneIsUtc, logLinePrefix, zones, logErrorVerbosity, out foreignZoneLines);
             errorVerbosityReread = PgLogEntryAssembler.SawTheOtherFormat(entries, logErrorVerbosity);
             events = _classifier.Classify(entries, monitoringLogin);
         }
