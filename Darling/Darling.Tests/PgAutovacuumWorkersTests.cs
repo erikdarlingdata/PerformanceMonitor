@@ -374,7 +374,9 @@ WHERE false");
         Assert.Equal("off", off.GetProperty("autovacuum_newest_sample").GetString());
 
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_autovacuum_workers SET autovacuum_on = NULL WHERE server_id = $1", 912_134);
-        Assert.Equal(JsonValueKind.Null, (await ReadAsync("avw-idle")).GetProperty("autovacuum_newest_sample").ValueKind);
+        var unrecorded = await ReadAsync("avw-idle");
+        Assert.Equal(JsonValueKind.Null, unrecorded.GetProperty("autovacuum_newest_sample").ValueKind);
+        Assert.DoesNotContain("Autovacuum is on", unrecorded.GetProperty("message").GetString()!, StringComparison.Ordinal);
     }
 
     [Fact]

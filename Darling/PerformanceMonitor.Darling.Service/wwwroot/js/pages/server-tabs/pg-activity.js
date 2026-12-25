@@ -397,8 +397,15 @@ export function pgClusterMembersNoteShort(data) {
 /* #13208: an empty list is quiet only with the time of a snapshot whose run read it. Otherwise the note says why the list is empty. */
 export function pgPendingMaintenanceNoteShort(data) {
   if (!data || !Array.isArray(data.pending_maintenance)) return null;
-  if (data.pending_maintenance.length > 0) return "Work the provider has queued, as of the newest snapshot.";
-  return data.pending_maintenance_read_at ? "Nothing is queued, as of the newest snapshot at " + data.pending_maintenance_read_at + "." : null;
+  const at = data.pending_maintenance_read_at ? " at " + data.pending_maintenance_read_at : "";
+  if (data.pending_maintenance.length > 0) return "Work the provider has queued, as of the newest snapshot" + at + ".";
+  return at ? "Nothing is queued, as of the newest snapshot" + at + "." : null;
+}
+
+/* #13208: an answer with data and no active worker, so a worker ran in the window before the newest sample. */
+export function pgAutovacuumRanEarlierText(data) {
+  const off = data && data.workers && data.workers.autovacuum === "off";
+  return "No autovacuum worker is running in the newest sample. One ran earlier in this window." + (off ? " Autovacuum is off in the newest sample." : "");
 }
 
 /* #13208: names the setting when no worker ran. The setting can have changed inside the window, so the sentence says which sample it is from. */

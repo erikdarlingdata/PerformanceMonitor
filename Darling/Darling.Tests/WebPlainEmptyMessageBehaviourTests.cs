@@ -292,8 +292,9 @@ public sealed class WebPlainEmptyMessageBehaviourTests
 
         Assert.Contains(Off, Line("workersOff"), StringComparison.Ordinal);
         Assert.Contains("More detail", r.GetProperty("workersOff").GetProperty("text").GetString()!, StringComparison.Ordinal);
+        Assert.Contains(Off, Line("workersEarlierOff"), StringComparison.Ordinal);
         Assert.Equal(Line("workersWatched"), Line("workersOn"));
-        foreach (var name in new[] { "workersOn", "workersOffUnreadable", "workersOffCut" })
+        foreach (var name in new[] { "workersOn", "workersOffUnreadable", "workersOffCut", "workersEarlier" })
         {
             Assert.DoesNotContain(Off, Line(name), StringComparison.Ordinal);
         }

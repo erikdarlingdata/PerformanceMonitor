@@ -287,7 +287,9 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   out.workersUnreadable = await workers({ status: "empty", message: idle(true), hints: { window_state: "all_clear" } });
   out.workersCut = await workers({ status: "empty", message: idle(false), hints: { window_state: "partly_watched", truncation_note: "Only 09:00 to 10:00 was watched, and nothing was found in it." } });
   out.workersUnwatched = await workers({ status: "unavailable", message: "No autovacuum worker sample in the 6-hour window ending 2026-12-20T10:00:00Z. The pg_autovacuum_workers collector runs every minute, so a server it has not reached yet has none.", hints: null });
-  out.workersEarlier = await workers({ active: [], window: { samples: 360, longest_runs: [{ relation: "public.orders" }] } });
+  const ranEarlier = { active: [], window: { samples: 360, longest_runs: [{ relation: "public.orders" }] } };
+  out.workersEarlier = await workers(ranEarlier);
+  out.workersEarlierOff = await workers({ ...ranEarlier, workers: { autovacuum: "off" } });
 
   const sequences = (n) => pgPanel("activity", "get_pg_sequence_capacity", { sequences: [], summary: { not_readable: n }, not_readable: [] }, "Sequence Capacity");
   out.sequencesNotReadable = await sequences(2);

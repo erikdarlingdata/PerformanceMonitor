@@ -134,9 +134,12 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
                     idle.QuietUnlessCut(
                         factual: $"No autovacuum worker ran in {readable} readable samples of the {hours_back}-hour window ending {Format(windowEnd)}",
                         coveredClaim: ".") + " " +
-                    (first.AutovacuumOn == false
-                        ? "The autovacuum setting is off, so no worker starts on its own."
-                        : $"Autovacuum is on with up to {first.MaxWorkers} workers, so it was idle at every readable sample (a run shorter than a minute can fall between two samples).") +
+                    (first.AutovacuumOn switch
+                    {
+                        false => "The autovacuum setting is off, so no worker starts on its own.",
+                        true => $"Autovacuum is on with up to {first.MaxWorkers} workers, so it was idle at every readable sample (a run shorter than a minute can fall between two samples).",
+                        null => "The autovacuum setting was not recorded in the newest sample.",
+                    }) +
                     unreadableNote,
                     idle.AsHints()), idle), first.AutovacuumOn));
             }
