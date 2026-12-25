@@ -9,8 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -25,7 +23,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #8549: a slow server-tab load must say which read was slow. Overview, Queries, Daily Summary, Collection Health, File I/O, Perfmon and
 /// Latches &amp; Spinlocks logged "no store phase timed" and counted the whole load as client work, because none of their reads was booked on
-/// the load's clock. The store here is a port nothing listens on, so every read fails at once; a failed read is still booked as a phase, so
+/// the load's clock. The store here is one that is down, so every read fails at once; a failed read is still booked as a phase, so
 /// the load's clock holds one named phase per read the tab started, which is what the SlowLoad line prints.
 /// </summary>
 [Collection("viewer-time-statics")]
@@ -517,8 +515,6 @@ public sealed class ViewerSlowLoadPhasesTests
     /// <summary>A store whose every connection fails at once, for a load that only has to name its reads.</summary>
     private static readonly string FailingStore = FastFailingStore.Endpoint + ";Database=darling;Username=darling;Timeout=5";
 
-    private static string ClosedStore(int port) => $"Host=127.0.0.1;Port={port};Database=darling;Username=darling;Timeout=5";
-
     /// <summary>Runs <paramref name="body"/> on the STA thread with the Viewer's theme resources in the application, as the tabs' cell styles need them.</summary>
     private static void RunThemed(Func<Task> body) => StaTestThread.Run(async () =>
     {
@@ -552,13 +548,12 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void AgentAlerts_ARefresh_BooksItsServerListRead_AndWritesASlowLoadLine()
     {
-        var port = FreePort();
         string? line = null;
         List<string> booked = new();
         RunThemed(async () =>
         {
             var tab = new AgentAlertsTab();
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(FailingStore));
             var window = new Window { Content = tab, Width = 1200, Height = 800 };
             StaTestThread.ShowOffScreen(window);
             try
@@ -583,13 +578,12 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void AlertHistory_ALoad_BooksItsRead_AndWritesASlowLoadLine()
     {
-        var port = FreePort();
         string? line = null;
         List<string> booked = new();
         RunThemed(async () =>
         {
             var tab = new AlertsHistoryTab();
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(FailingStore));
             var window = new Window { Content = tab, Width = 1200, Height = 800 };
             StaTestThread.ShowOffScreen(window);
             try
@@ -687,12 +681,11 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void AlertHistory_AFirstOpen_CountsTheWaitAndTheLayout_AndWritesOneLine()
     {
-        var port = FreePort();
         var lines = new List<string>();
         RunThemed(async () =>
         {
             var tab = new AlertsHistoryTab { FirstOpenSlowThresholdMs = 0, SlowLoadSink = lines.Add };
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(FailingStore));
             var window = new Window { Content = tab, Width = 1200, Height = 800 };
             StaTestThread.ShowOffScreen(window);
             try
@@ -831,13 +824,12 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void JobHistory_ALoad_BooksTheGridRead_AndEachChoicesRead_OnItsOwn()
     {
-        var port = FreePort();
         string? line = null;
         List<string> booked = new();
         RunThemed(async () =>
         {
             var tab = new JobHistoryTab();
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(FailingStore));
             var window = new Window { Content = tab, Width = 1200, Height = 800 };
             StaTestThread.ShowOffScreen(window);
             try
@@ -867,12 +859,11 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void JobHistory_AFirstOpen_CountsTheWait_AndWritesOneLine()
     {
-        var port = FreePort();
         var lines = new List<string>();
         RunThemed(async () =>
         {
             var tab = new JobHistoryTab { FirstOpenSlowThresholdMs = 0, SlowLoadSink = lines.Add };
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(FailingStore));
             var window = new Window { Content = tab, Width = 1200, Height = 800 };
             StaTestThread.ShowOffScreen(window);
             try
@@ -1047,15 +1038,6 @@ public sealed class ViewerSlowLoadPhasesTests
         });
 
         Assert.Equal(1, called);
-    }
-
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
     }
 
     /// <summary>#9887: the Queries sub-tabs the slow-load line names, with the sub-tab's index, the read the line books for its rows and how many rows its held read answers.</summary>
