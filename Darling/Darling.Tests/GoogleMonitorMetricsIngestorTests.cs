@@ -82,6 +82,29 @@ public sealed class GoogleMonitorMetricsIngestorTests : IDisposable
     });
 
     [Fact]
+    public Task ASqlServer_StoresItsSignals_InItsOwnTable_Once() => GoogleMonitorCpuIngestorTests.WithStoreAsync(async (store, ct) =>
+    {
+        var handler = Answers(new Dictionary<string, string>
+        {
+            ["disk/utilization"] = Series([(At(3), "0.3")]),
+            ["memory/utilization"] = Series([(At(3), "0.25")]),
+            ["disk/read_bytes_count"] = Series([(At(3), "2048")]),
+            ["disk/write_bytes_count"] = Series([(At(3), "4096")]),
+            ["postgresql/num_backends"] = Series([(At(3), "\"2\"")]),
+        });
+        var ingestor = new GoogleMonitorMetricsIngestor(store, new HttpClient(handler), new FakeToken().Get) { UtcNow = () => Now };
+
+        Assert.Equal(4, (await ingestor.IngestAsync(ServerId, "orders", CloudSql, false, ct, InstanceCloudMetricsCollector.Instance)).Rows);
+        Assert.Equal(0, (await ingestor.IngestAsync(ServerId, "orders", CloudSql, false, ct, InstanceCloudMetricsCollector.Instance)).Rows);
+
+        Assert.Equal(
+            [("memory_percent", 25d), ("read_throughput", 2048d), ("storage_percent", 30d), ("write_throughput", 4096d)],
+            (await AzureMonitorMetricsIngestorTests.StoredAsync(store, ServerId, ct, "instance_cloud_metrics")).Select(r => (r.Metric, Math.Round(r.Value, 6))));
+        Assert.Empty(await StoredAsync(store, ct));
+        Assert.Equal(2, handler.Urls.Count(u => u.Contains("_bytes_count", StringComparison.Ordinal) && u.Contains("ALIGN_RATE", StringComparison.Ordinal)) / 2);
+    });
+
+    [Fact]
     public Task AnAlloyDbInstance_StoresItsSignals_AndItsClusterStorage() => GoogleMonitorCpuIngestorTests.WithStoreAsync(async (store, ct) =>
     {
         var handler = Answers(new Dictionary<string, string>

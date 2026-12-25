@@ -125,6 +125,32 @@ public sealed class GoogleInstancesIngestorTests : IDisposable
         => new(store, new HttpClient(handler), () => Task.FromResult<ITokenAccess>(new Fakes.FakeToken()));
 
     [Fact]
+    public Task ASqlServersDispatch_StoresTheInstancesInItsOwnTable() => GoogleMonitorCpuIngestorTests.WithStoreAsync(async (store, ct) =>
+    {
+        var runner = new DarlingCollectorRunner(
+            store, new CollectorDeltaCalculator(),
+            databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
+        runner.UseGoogleInstancesIngestorForTests(Ingestor(store, new Fakes.FakeHandler(_ => Fakes.Json(Items(Sql("orders-db"))))));
+
+        var run = await runner.IngestInstanceCloudStateAsync(new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = ServerName, Host = ServerName, GoogleResourceName = Fakes.CloudSql },
+            ConnectionString = "Server=g-instances",
+            Target = new CollectorTargetInfo { IsCloudSql = true, GoogleResourceName = Fakes.CloudSql },
+            StorageName = ServerName,
+            ServerId = ServerId,
+        }, ct);
+
+        Assert.Equal(1, run.Rows);
+        await using var command = store.CreateCommand(
+            "SELECT (SELECT string_agg(item_id || ' ' || state, ',') FROM collect.instance_cloud_state), (SELECT COUNT(*) FROM collect.pg_instance_cluster)");
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        Assert.Equal("orders-db RUNNABLE", reader.GetString(0));
+        Assert.Equal(0L, reader.GetInt64(1));
+    });
+
+    [Fact]
     public async Task TheTool_ShowsTheInstancesOfATwoPageList_ThatTheDispatchStored()
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");

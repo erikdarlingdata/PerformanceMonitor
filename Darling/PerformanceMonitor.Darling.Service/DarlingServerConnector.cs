@@ -575,6 +575,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                 IsAwsRds = isAwsRds,
                 IsAwsRdsWebOrExpress = isAwsRdsWebOrExpress,
                 IsCloudSql = isCloudSql,
+                GoogleResourceName = GoogleResourceSettings.Normalize(config.GoogleResourceName),
                 SqlMajorVersion = majorVersion,
                 /* Already probed above via HAS_DBACCESS(N'msdb'); wiring it into the gate is the fix —
                    before this it rode only on ServerRuntime and never reached the collectors' AppliesTo,

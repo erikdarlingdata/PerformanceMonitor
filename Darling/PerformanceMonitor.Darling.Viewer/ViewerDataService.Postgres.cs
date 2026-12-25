@@ -772,7 +772,7 @@ LIMIT 1";
         try
         {
             await using var command = _dataSource.CreateCommand(
-                "SELECT s.is_in_recovery, m.patroni_urls, m.pgbouncer_addresses FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
+                "SELECT s.is_in_recovery, m.patroni_urls, m.pgbouncer_addresses, m.google_resource_name, s.is_cloud_sql FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));

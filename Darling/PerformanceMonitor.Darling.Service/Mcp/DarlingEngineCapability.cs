@@ -81,11 +81,12 @@ WHERE server_id = $1";
         int sqlMajorVersion;
         int postgresMajorVersion;
         bool? postgresIsInRecovery;
+        CollectorAddresses? addresses;
         try
         {
             /* #12033: the stored PostgreSQL major and role ride the same read, so a read replica's writer-only collectors answer not_collected
                here as they do in collection health. A NULL role (never probed) makes no claim. */
-            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, _) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, addresses) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -95,7 +96,8 @@ WHERE server_id = $1";
         /* #8913: an Aurora server's stored extension census says whether it offers the optional extension this collector reads. Asked only
            for the two collectors that can use the answer, on an Aurora target, so no other read pays for it. */
         var notOffered = await NotOfferedExtensionsAsync(postgres, serverId, engineKind, collectorName, cancellationToken);
-        return (true, NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery));
+        return (true, NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery)
+            ?? CollectorAddresses.NotOnCloudMessage(serverName, engineKind, collectorName, addresses));
     }
 
     /// <summary>
@@ -415,8 +417,9 @@ ORDER BY server_name";
             string? envelope;
             try
             {
-                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, _) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
-                envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery);
+                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, addresses) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+                envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery)
+                    ?? CollectorAddresses.NotOnCloudMessage(serverName, engineKind, collectorName, addresses);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

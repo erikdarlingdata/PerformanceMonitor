@@ -26,7 +26,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// The instances, roles and maintenance of a Cloud SQL or AlloyDB server, from Google's instance lists into
-/// <c>collect.pg_instance_cluster</c> (#13239). Each run stores a whole snapshot.
+/// <c>collect.pg_instance_cluster</c> (#13239), or <c>collect.instance_cloud_state</c> for a SQL Server. Each run stores a whole snapshot.
 /// </summary>
 internal sealed partial class GoogleInstancesIngestor
 {
@@ -56,8 +56,10 @@ internal sealed partial class GoogleInstancesIngestor
     }
 
     public async Task<RdsIngestOutcome> IngestAsync(
-        int serverId, string storageName, string? resourceName, bool isAlloyDb, CancellationToken cancellationToken)
+        int serverId, string storageName, string? resourceName, bool isAlloyDb, CancellationToken cancellationToken,
+        CollectorDefinitionBase<PgInstanceClusterCollector.Row>? into = null)
     {
+        into ??= PgInstanceClusterCollector.Instance;
         if (GoogleCloudClient.Recheck(resourceName, isAlloyDb) is { } refusal)
         {
             throw new GoogleCloudPreconditionException(refusal);
@@ -88,7 +90,7 @@ internal sealed partial class GoogleInstancesIngestor
 
         var store = new RdsStorePhase(null);
         var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-            PgInstanceClusterCollector.Instance, _postgres, _logger, serverId, storageName, rows, "cluster row(s)", "the Google Cloud instance list", cancellationToken));
+            into, _postgres, _logger, serverId, storageName, rows, "cluster row(s)", "the Google Cloud instance list", cancellationToken));
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 

@@ -43,7 +43,7 @@ public static class PgInstanceEventsTable
     /// <summary>The three tables and their indexes, the rung's text.</summary>
     public static readonly string MigrationSql = EventsSql + "\n\n" + MetricsSql + "\n\n" + ClusterSql;
 
-    private static string InCollect(ICollectorSchemaInfo collector) =>
+    internal static string InCollect(ICollectorSchemaInfo collector) =>
         (PgSchemaGenerator.CreateTable(collector) + "\n\n" + PgSchemaGenerator.CreateIndex(collector))
             .Replace($"CREATE TABLE IF NOT EXISTS {collector.TargetTable} (", $"CREATE TABLE IF NOT EXISTS collect.{collector.TargetTable} (", System.StringComparison.Ordinal)
             .Replace($"ON {collector.TargetTable}(", $"ON collect.{collector.TargetTable}(", System.StringComparison.Ordinal);

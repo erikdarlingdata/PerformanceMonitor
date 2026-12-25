@@ -89,11 +89,11 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
         Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
     }
 
-    private static async Task<List<(string Source, string Kind, string Categories, string Message)>> StoredAsync(NpgsqlDataSource store, CancellationToken ct)
+    private static async Task<List<(string Source, string Kind, string Categories, string Message)>> StoredAsync(NpgsqlDataSource store, CancellationToken ct, string table = "pg_instance_events")
     {
         var rows = new List<(string, string, string, string)>();
         await using var command = store.CreateCommand(
-            "SELECT source_type || ':' || source_id, event_kind, categories, message FROM collect.pg_instance_events WHERE server_id = $1 ORDER BY event_time");
+            $"SELECT source_type || ':' || source_id, event_kind, categories, message FROM collect.{table} WHERE server_id = $1 ORDER BY event_time");
         command.Parameters.AddWithValue(ServerId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -143,6 +143,82 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
             /* Google sends the caller's email address when it is asked for. */
             Assert.DoesNotContain("user", handler.Urls[0], StringComparison.OrdinalIgnoreCase);
         });
+    }
+
+    [Fact]
+    public async Task ASqlServer_StoresItsOperationsInItsOwnTable_FromItsOwnLastRun()
+    {
+        await WithStoreAsync(MonitoredEngineKind.SqlServer, async (store, ct) =>
+        {
+            async Task LogAsync(string collector)
+            {
+                await using var command = store.CreateCommand(
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+                      VALUES ($1, $2, 'g-events', $3, $4, 'SUCCESS')");
+                command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+                command.Parameters.AddWithValue(ServerId);
+                command.Parameters.AddWithValue(collector);
+                command.Parameters.AddWithValue(DarlingMcpTestData.Naive(Now));
+                await command.ExecuteNonQueryAsync(ct);
+            }
+
+            var answers = new List<string> { Sql("RESTART", "2026-12-25T15:44:00Z"), Sql("CREATE", "2026-12-25T15:43:00Z") };
+            var ingestor = Ingestor(store, new Fakes.FakeHandler(_ => SqlAnswer([.. answers])));
+            Task<RdsIngestOutcome> Run() => ingestor.IngestAsync(ServerId, ServerName, Fakes.CloudSql, false, ct, InstanceCloudEventsCollector.Instance);
+
+            /* The PostgreSQL collector's run does not move the start. */
+            await LogAsync("pg_instance_events");
+            Assert.Equal(2, (await Run()).Rows);
+            Assert.Equal(0, (await Run()).Rows);
+            Assert.Equal([("other", "CREATE"), ("restart", "RESTART")], (await StoredAsync(store, ct, "instance_cloud_events")).Select(r => (r.Kind, r.Categories)));
+            Assert.Empty(await StoredAsync(store, ct));
+
+            /* Its own run does: an operation from long before it is not read again. */
+            await LogAsync("instance_cloud_events");
+            answers.Add(Sql("FAILOVER", "2026-12-25T15:42:30Z"));
+            Assert.Equal(0, (await Run()).Rows);
+        });
+    }
+
+    /// <summary>#13241: the three collectors wait for nothing on a server that cannot run them: not on Cloud SQL, or without its resource name.</summary>
+    [Fact]
+    public async Task ASqlServer_IsDueForTheCloudCollectors_OnlyOnCloudSqlWithAName()
+    {
+        string[] cloud = ["instance_cloud_metrics", "instance_cloud_events", "instance_cloud_state"];
+        await WithStoreAsync(MonitoredEngineKind.SqlServer, async (store, ct) =>
+        {
+            async Task<IEnumerable<string>> GatedAsync() =>
+                (await FleetEngineGatedCollectors.ReadAsync(store, 30, ct)).TryGetValue(ServerId, out var names) ? names.Intersect(cloud) : [];
+
+            Task<string?> NotCollectedAsync() => DarlingEngineCapability.NotCollectedStatusAsync(store, ServerId, ServerName, cloud[0], ct);
+
+            await using (var command = store.CreateCommand("UPDATE collect.servers SET is_cloud_sql = FALSE"))
+            {
+                await command.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(3, (await GatedAsync()).Count());
+            Assert.Contains("not_collected", await NotCollectedAsync(), StringComparison.Ordinal);
+
+            await using (var command = store.CreateCommand("UPDATE collect.servers SET is_cloud_sql = TRUE"))
+            {
+                await command.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(3, (await GatedAsync()).Count());
+            Assert.Null(await NotCollectedAsync());
+
+            await SetNameAsync(store, Fakes.CloudSql, ct);
+            Assert.Empty(await GatedAsync());
+        });
+
+        foreach (var name in cloud)
+        {
+            var collector = CollectorCatalog.Find(name)!;
+            Assert.True(CollectorCatalog.AppliesTo(collector, new CollectorTargetInfo { IsCloudSql = true, GoogleResourceName = Fakes.CloudSql }));
+            Assert.False(CollectorCatalog.AppliesTo(collector, new CollectorTargetInfo { IsCloudSql = true }));
+            Assert.False(CollectorCatalog.AppliesTo(collector, new CollectorTargetInfo { GoogleResourceName = Fakes.CloudSql }));
+        }
     }
 
     [Fact]
