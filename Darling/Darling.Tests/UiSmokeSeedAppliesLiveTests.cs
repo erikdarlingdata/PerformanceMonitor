@@ -162,7 +162,9 @@ VALUES (101, 'ui-sql', '127.0.0.1,1', 'integrated', TRUE, now() AT TIME ZONE 'UT
         Assert.Equal(36 * 3, await CountAsync("collect.pg_io_stats", pg));
         Assert.Equal(1, await CountAsync("collect.pg_blocking_edges", pg));
         Assert.Equal(1, await CountAsync("collect.pg_deadlocks", pg));
-        Assert.Equal(3, await CountAsync("collect.pg_log_events", pg));
+        Assert.Equal(3 + 41, await CountAsync("collect.pg_log_events", pg));
+        Assert.Equal(8, await CountAsync("collect.pg_schema_changes", pg));
+        Assert.Equal(11, await CountAsync("collect.pg_security_checks", pg));
         Assert.Equal(4, await CountAsync("collect.servers", "engine_kind IN ('sqlserver', 'postgres')"));
 
         /* #7590: the service writes every failed connect onto the registry row. The seed's trigger keeps the three columns as seeded, so the

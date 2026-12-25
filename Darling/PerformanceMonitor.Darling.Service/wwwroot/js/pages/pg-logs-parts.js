@@ -10,9 +10,9 @@
    through `deps`, so it draws without the chart module. Log text reaches the page as text only. */
 
 import { el, mount, errorStrip, emptyStrip, replyStrip, claimBlockedBy, claimStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, parseUtc } from "../util.js";
-import { PG_LOG_FILTERS, pgLogsHref, pgLogsReadParams } from "./pg-logs-link.js";
+import { PG_LOG_FILTERS, NO_CLIENT, pgLogsHref, pgLogsReadParams } from "./pg-logs-link.js";
 
-const CHIP_LABELS = { family: "Family", sqlstate: "SQLSTATE", application: "Application", user: "User", database: "Database" };
+const CHIP_LABELS = { family: "Family", sqlstate: "SQLSTATE", application: "Application", user: "User", database: "Database", client: "Client" };
 const EVENT_LIMIT = 200;
 
 const txt = (v) => (v == null || v === "" ? "—" : String(v));
@@ -29,7 +29,7 @@ export function buildChips(route) {
   const chip = (label, changes) =>
     chips.push(el("a", { class: "chip on", href: pgLogsHref({ ...route, ...changes }), "aria-label": "Remove filter " + label, title: "Remove this filter" }, [label + " ×"]));
   if (route.from || route.to) chip("Time " + when(route.from) + " to " + when(route.to), { from: null, to: null });
-  for (const k of PG_LOG_FILTERS) if (route[k]) chip(CHIP_LABELS[k] + ": " + route[k], { [k]: null });
+  for (const k of PG_LOG_FILTERS) if (route[k]) chip(CHIP_LABELS[k] + ": " + (k === "client" && route[k] === NO_CLIENT ? "not in the log line" : route[k]), { [k]: null });
   return chips.length ? el("div", { class: "chip-row", "data-part": "chips" }, chips) : null;
 }
 
@@ -74,44 +74,50 @@ export function buildChart(d, route, deps) {
 
 /* A row's value links to its filter only when the log line carried it: the read has no filter for a missing value. */
 const linkCell = (route, changes, value, name, present) => (present ? filterLink(route, changes, value, name) : node(value));
-const inLine = (v) => v != null && v !== "not in the log line";
+const NOT_IN_LINE = "not in the log line";
+const inLine = (v) => v != null && v !== NOT_IN_LINE;
+/* A sign-in row counts one client, or the lines without one. */
+const clientOf = (r) => r.client_address ?? NO_CLIENT;
 
 function listSpecs(d, route) {
-  const named = (key, filter, label) => ({
+  const named = (key, filter, label, nameOf = (r) => r.name) => ({
     key,
     title: label + "s",
     columns: [
-      { label, cell: (r) => linkCell(route, { [filter]: r.name }, r.name, "Filter to " + filter + " " + r.name, r.in_log_line) },
+      { label, cell: (r) => linkCell(route, { [filter]: nameOf(r) }, nameOf(r), "Filter to " + filter + " " + nameOf(r), r.in_log_line) },
       { label: "Events", cell: (r) => node(fmtInt(r.count)) },
-      { label: "Errors", error: true, cell: (r) => node(fmtInt(r.errors)) },
+      { label: "Errors", error: (r) => r.errors > 0, cell: (r) => node(fmtInt(r.errors)) },
     ],
   });
   return [
     {
       key: "errors",
       title: "Errors",
+      wide: true,
       columns: [
-        { label: "SQLSTATE", error: true, cell: (r) => linkCell(route, { sqlstate: r.sqlstate }, r.sqlstate, "Filter to SQLSTATE " + r.sqlstate, r.in_log_line) },
-        { label: "Example", cell: (r) => node(txt(r.example_message)) },
+        { label: "SQLSTATE", error: () => true, cell: (r) => linkCell(route, { sqlstate: r.sqlstate }, r.sqlstate, "Filter to SQLSTATE " + r.sqlstate, r.in_log_line) },
+        { label: "Example", wrap: true, cell: (r) => node(txt(r.example_message)) },
         { label: "Events", cell: (r) => node(fmtInt(r.count)) },
         { label: "Databases", cell: (r) => node(fmtInt(r.databases)) },
         { label: "Last", cell: (r) => node(when(r.last)) },
       ],
     },
     named("applications", "application", "Application"),
-    named("users", "user", "User"),
+    named("users", "user", "User", (r) => r.user_name ?? NOT_IN_LINE),
     named("databases", "database", "Database"),
     {
       key: "failed_sign_ins",
       title: "Failed Sign-Ins",
+      wide: true,
       columns: [
         {
           label: "User",
           cell: (r) =>
-            linkCell(route, { user: inLine(r.user) ? r.user : route.user, database: inLine(r.database) ? r.database : route.database }, r.user, "Filter to user " + r.user, inLine(r.user)),
+            linkCell(route, { user: r.user_name ?? route.user, database: inLine(r.database) ? r.database : route.database, client: clientOf(r) }, r.user_name ?? NOT_IN_LINE, "Filter to user " + r.user_name + " and this client", r.user_name != null),
         },
         { label: "Database", cell: (r) => node(txt(r.database)) },
-        { label: "Events", error: true, cell: (r) => node(fmtInt(r.count)) },
+        { label: "Client", cell: (r) => filterLink(route, { client: clientOf(r) }, r.client_address ?? NOT_IN_LINE, r.client_address != null ? "Filter to client " + r.client_address : "Filter to lines without a client") },
+        { label: "Events", error: () => true, cell: (r) => node(fmtInt(r.count)) },
         { label: "Last", cell: (r) => node(when(r.last)) },
       ],
     },
@@ -125,9 +131,9 @@ function listSpecs(d, route) {
     },
     {
       key: "temp_files",
-      title: "Temp Files",
+      title: "Temp Files by Statement",
       columns: [
-        { label: "Statement", cell: (r) => node(r.statement) },
+        { label: "#", cell: (r) => node(r.statement) },
         { label: "Database", cell: (r) => linkCell(route, { database: r.database }, r.database, "Filter to database " + r.database, inLine(r.database)) },
         { label: "Files", cell: (r) => node(fmtInt(r.count)) },
         { label: "Size", cell: (r) => node(r.bytes == null ? "—" : fmtBytes(r.bytes)) },
@@ -140,7 +146,11 @@ function table(columns, rows) {
   return el("div", { class: "table-wrap" }, [
     el("table", { class: "data" }, [
       el("thead", {}, [el("tr", {}, columns.map((c) => el("th", { text: c.label })))]),
-      el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => el("td", { class: c.error ? "error-text" : null, style: c.error ? "color:var(--error, #e5534b)" : null }, [c.cell(row)]))))),
+      el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => {
+        /* A count of zero errors is not drawn in the error color. */
+        const isError = c.error ? c.error(row) : false;
+        return el("td", { class: c.wrap ? "wrap" : isError ? "error-text" : null, style: isError ? "color:var(--error, #e5534b)" : null }, [c.cell(row)]);
+      })))),
     ]),
   ]);
 }
@@ -156,7 +166,7 @@ export function buildLists(d, route) {
     .map((s) => {
       const rows = d[s.key];
       const extra = Number(cut[s.key]) || 0;
-      return el("section", { class: "card", "data-part": s.key }, [
+      return el("section", { class: "card", "data-part": s.key, style: s.wide ? "grid-column:1/-1" : null }, [
         el("h3", { class: "section-title", text: s.title }),
         extra > 0 ? el("div", { class: "muted", text: rows.length + " of " + (rows.length + extra) }) : null,
         table(s.columns, rows),
@@ -191,7 +201,7 @@ function statusStrip(res, route) {
 export function buildSummary(res, route, deps) {
   if (res.kind !== "data" || !res.data) return statusStrip(res, route);
   const d = res.data;
-  return el("div", {}, [
+  return el("div", { style: "display:grid;grid-template-columns:minmax(0,1fr);gap:0.75rem;margin-bottom:0.75rem" }, [
     windowFloorStrip(d, { viz: "table" }),
     lastReadStrip(d),
     d.failed_sign_ins_note ? noticeStrip(d.failed_sign_ins_note) : null,
@@ -206,13 +216,14 @@ const EVENT_COLUMNS = [
   { label: "Family", cell: (r) => node(txt(r.family)) },
   { label: "Severity", cell: (r) => node(txt(r.severity)) },
   { label: "SQLSTATE", cell: (r) => node(txt(r.sqlstate)) },
+  { label: "Message", wrap: true, cell: (r) => node(txt(r.message)) },
   { label: "Database", cell: (r) => node(txt(r.database_name)) },
   { label: "User", cell: (r) => node(txt(r.user_name)) },
   { label: "Application", cell: (r) => node(txt(r.application_name)) },
+  { label: "Client", cell: (r) => node(txt(r.client_address)) },
   { label: "PID", cell: (r) => node(txt(r.pid)) },
-  { label: "Message", cell: (r) => node(txt(r.message)) },
-  { label: "Detail", cell: (r) => node(txt(r.detail)) },
-  { label: "Context", cell: (r) => node(txt(r.context)) },
+  { label: "Detail", key: "detail", wrap: true, cell: (r) => node(txt(r.detail)) },
+  { label: "Context", key: "context", wrap: true, cell: (r) => node(txt(r.context)) },
 ];
 
 export function buildEvents(res, route) {
@@ -225,7 +236,8 @@ export function buildEvents(res, route) {
     total > rows.length ? el("div", { class: "muted", title: "Newest first", text: fmtInt(rows.length) + " of " + fmtInt(total) }) : null,
     windowFloorStrip(d, { viz: "table" }),
     lastReadStrip(d),
-    table(EVENT_COLUMNS, rows),
+    /* Detail and Context show only when a line has one. */
+    table(EVENT_COLUMNS.filter((c) => !c.key || rows.some((r) => r[c.key])), rows),
   ]);
 }
 

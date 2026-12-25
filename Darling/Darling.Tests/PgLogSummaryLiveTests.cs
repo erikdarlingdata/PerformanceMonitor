@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Copyright (c) 2026 Erik Darling, Darling Data LLC
  *
  * This file is part of the SQL Server Performance Monitor.
@@ -14,7 +14,9 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -100,6 +102,122 @@ public sealed class PgLogSummaryLiveTests
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
         }
     }
+
+    [Fact]
+    public async Task TheClientAddress_GroupsFailedSignIns_AndWinsOverACopyWithoutIt()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var end = LiveClock.AnchoredEnd();
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await SeedAsync(connection, end, ct);
+        try
+        {
+            /* s3 is read again after the upgrade, this time with its address. */
+            await InsertAsync(connection, end.AddMinutes(-30), "s3", "28P01", "app", null, null, ct, reread: 120);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE pg_log_events SET client_address = '10.0.0.5' WHERE server_id = $1::int AND raw_line_hash = 's3' AND collection_time = $2::timestamp",
+                ServerId, DarlingMcpTestData.Naive(end.AddMinutes(-30).AddSeconds(120)));
+
+            await using var source = NpgsqlDataSource.Create(cs);
+            var summary = await DarlingPgLogSummaryReader.GetSummaryAsync(source, ServerId, end.AddHours(-1), end, null, default, 10, ct);
+            Assert.Equal("10.0.0.5", summary.FailedSignIns.Rows.Single(r => r.User is null).Client);
+
+            var all = await DarlingPgLogEventReader.GetEventsAsync(source, ServerId, end.AddHours(-1), end, null, 0, 20, ct);
+            Assert.Single(all.Rows, r => r.ClientAddress == "10.0.0.5");
+        }
+        finally
+        {
+            await DeleteRowsAsync(connection, ct);
+        }
+    }
+
+    [Fact]
+    public async Task TheClientFilter_NarrowsBothReads()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var end = LiveClock.AnchoredEnd();
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await SeedAsync(connection, end, ct);
+        try
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE pg_log_events SET client_address = '10.0.0.5' WHERE server_id = $1::int AND raw_line_hash = 's3'", ServerId);
+
+            await using var source = NpgsqlDataSource.Create(cs);
+            var filters = PgLogFilters.From(null, null, null, null, "10.0.0.5");
+            var summary = await DarlingPgLogSummaryReader.GetSummaryAsync(source, ServerId, end.AddHours(-1), end, null, filters, 10, ct);
+            var page = await DarlingPgLogEventReader.GetEventsAsync(source, ServerId, end.AddHours(-1), end, null, 0, 10, filters, ct);
+            Assert.Equal(1, summary.Families.Sum(f => f.Count));
+            Assert.Equal("10.0.0.5", Assert.Single(page.Rows).ClientAddress);
+        }
+        finally
+        {
+            await DeleteRowsAsync(connection, ct);
+        }
+    }
+
+    [Fact]
+    public Task AMaskedCaller_GetsNoClientAddressAndNoLogin_FromEitherLogTool() => WithServerAsync(async (connection, source, end, ct) =>
+    {
+        await InsertAsync(connection, end.AddMinutes(-30), "m1", "28P01", "shop", "mallory", null, ct);
+        await InsertAsync(connection, end.AddMinutes(-20), "m2", "28P01", "shop", null, null, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE pg_log_events SET client_address = '192.0.2.77', message = 'no entry for host 192.0.2.77, user mallory' WHERE server_id = $1::int AND raw_line_hash = 'm1'", ServerId);
+
+        string[] answers =
+        [
+            await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 1, as_of: end.ToString("o"), cancellationToken: ct),
+            await DarlingMcpPgLogEventTools.GetPgLogSummary(source, ServerName, 1, end.ToString("o"), cancellationToken: ct),
+        ];
+        Assert.All(answers, a =>
+        {
+            Assert.Contains("192.0.2.77", a, StringComparison.Ordinal);
+            var masked = McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(a);
+            Assert.DoesNotContain("192.0.2.77", masked, StringComparison.Ordinal);
+            Assert.DoesNotContain("mallory", masked, StringComparison.Ordinal);
+        });
+
+        /* A sign-in without a login or an address does not turn into a masked one. */
+        using var summary = JsonDocument.Parse(McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(answers[1]));
+        var rows = summary.RootElement.GetProperty("failed_sign_ins").EnumerateArray().ToList();
+        Assert.Equal(2, rows.Count);
+        Assert.Single(rows, r => r.TryGetProperty("client_address", out var a) && a.ValueKind == JsonValueKind.String);
+        Assert.Single(rows, r => r.TryGetProperty("user_name", out var u) && u.ValueKind == JsonValueKind.String);
+    });
+
+    /// <summary>One user and database with an address, without one, and with one on the second copy only.</summary>
+    [Fact]
+    public Task ASignInRowWithoutAnAddress_FiltersTheLinesToItsOwnCount() => WithServerAsync(async (connection, source, end, ct) =>
+    {
+        await InsertAsync(connection, end.AddMinutes(-30), "n1", "28P01", "shop", "bob", null, ct);
+        await InsertAsync(connection, end.AddMinutes(-29), "n2", "28P01", "shop", "bob", null, ct);
+        await InsertAsync(connection, end.AddMinutes(-28), "a1", "28P01", "shop", "bob", null, ct);
+        await InsertAsync(connection, end.AddMinutes(-27), "a2", "28P01", "shop", "bob", null, ct);
+        await InsertAsync(connection, end.AddMinutes(-27), "a2", "28P01", "shop", "bob", null, ct, reread: 60);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE pg_log_events SET client_address = '192.0.2.5' WHERE server_id = $1::int AND (raw_line_hash = 'a1' OR (raw_line_hash = 'a2' AND collection_time > occurred_at))",
+            ServerId);
+
+        var summary = await DarlingPgLogSummaryReader.GetSummaryAsync(source, ServerId, end.AddHours(-1), end, null, default, 10, ct);
+        Assert.Equal(2, summary.FailedSignIns.Total);
+        foreach (var row in summary.FailedSignIns.Rows)
+        {
+            var page = await DarlingPgLogEventReader.GetEventsAsync(source, ServerId, end.AddHours(-1), end, null, 0, 20,
+                new PgLogFilters(row.Database, row.User, Client: row.Client ?? PgLogFilters.NoClient), ct);
+            Assert.Equal(2, row.Count);
+            Assert.Equal(2, page.Rows.Count);
+        }
+
+        var filtered = await DarlingPgLogSummaryReader.GetSummaryAsync(
+            source, ServerId, end.AddHours(-1), end, null, new PgLogFilters(Client: PgLogFilters.NoClient), 10, ct);
+        Assert.Equal(2, filtered.Families.Sum(f => f.Count));
+    });
 
     [Fact]
     public async Task TheFilters_CutTheCountsAndTheLinesAlike()
@@ -192,6 +310,55 @@ public sealed class PgLogSummaryLiveTests
             "INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting) VALUES ($1, $2, $3, $4, 'lc_messages', $5)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, locale);
 
+    /// <summary>The runner's managed route over a portion written under <paramref name="written"/>.</summary>
+    [Theory]
+    [InlineData("%m [%p] %q%u@%d %a %h ", "%m [%p] %q%u@%d %a %h ", "192.0.2.7", "api")]
+    [InlineData(null, "%t:%r:%u@%d:[%p]:", "192.0.2.7", null)]
+    public Task TheManagedRoute_ReadsTheClientByTheStoredPrefix(string? stored, string written, string client, string? application) =>
+        WithServerAsync(async (connection, source, end, ct) =>
+    {
+        if (stored is not null)
+        {
+            foreach (var (minutes, prefix) in new[] { (-120, "%t:%r:%u@%d:[%p]:"), (-60, stored) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting) VALUES ($1, $2, $3, $4, 'log_line_prefix', $5)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddMinutes(minutes)), ServerId, ServerName, prefix);
+            }
+        }
+
+        var line = written.Replace("%m", "2026-09-24 01:54:01.008 UTC").Replace("%t", "2026-09-24 01:54:01 UTC").Replace("%p", "83").Replace("%q", "")
+            .Replace("%u", "bob").Replace("%d", "shop").Replace("%a", "api").Replace("%h", "192.0.2.7").Replace("%r", "192.0.2.7(51000)")
+            + "FATAL:  password authentication failed for user \"bob\"\n";
+        var rds = new RdsCsvlogDiscardSupport.ScriptedRds((line, false, "A-1")) { Files = RdsCsvlogDiscardSupport.Listing() };
+        var kept = new System.Collections.Generic.List<PgLogEvent>();
+        var runner = new DarlingCollectorRunner(source, new CollectorDeltaCalculator(), logHashKey: TestLogHashKeys.Fixed)
+        {
+            TargetLogSettingsForTests = (TimezoneIsUtc: true, UsesCsvlog: false),
+        };
+        runner.UseRdsLogEventIngestorForTests(new RdsLogEventIngestor(source, TestLogHashKeys.Fixed, new RdsLogSource(_ => rds))
+        {
+            RowWriter = (rows, _) =>
+            {
+                kept.AddRange(rows);
+                return Task.FromResult(rows.Count);
+            },
+        });
+
+        await runner.IngestRdsLogEventsAsync(new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = ServerName, Host = RdsCsvlogDiscardSupport.Host },
+            ConnectionString = "Host=" + RdsCsvlogDiscardSupport.Host + ";Port=1;Username=none;Password=none;Database=none;Timeout=1",
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
+            StorageName = ServerName,
+            ServerId = ServerId,
+        }, ct);
+
+        var e = Assert.Single(kept);
+        Assert.Equal(client, e.ClientAddress);
+        Assert.Equal(application, e.ApplicationName);
+    });
+
     [Fact]
     public Task FailedSignIns_AreCountedFromLinesWithoutAnErrorCode() => WithServerAsync(async (connection, source, end, ct) =>
     {
@@ -211,8 +378,8 @@ public sealed class PgLogSummaryLiveTests
         using var doc = JsonDocument.Parse(json);
         var rows = doc.RootElement.GetProperty("failed_sign_ins").EnumerateArray().ToList();
         Assert.Equal(5, rows.Sum(r => r.GetProperty("count").GetInt64()));
-        Assert.Contains(rows, r => r.GetProperty("user").GetString() == "alice");
-        Assert.DoesNotContain(rows, r => r.GetProperty("user").GetString() == "frank");
+        Assert.Contains(rows, r => r.GetProperty("user_name").GetString() == "alice");
+        Assert.DoesNotContain(rows, r => r.GetProperty("user_name").GetString() == "frank");
     });
 
     [Theory]

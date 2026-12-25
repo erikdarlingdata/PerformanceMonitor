@@ -1070,7 +1070,8 @@ CREATE TABLE IF NOT EXISTS collect.pg_log_events (
     buffer_dirtied bigint,
     wal_records bigint,
     wal_bytes bigint,
-    is_analyze boolean
+    is_analyze boolean,
+    client_address text
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_log_events_time
