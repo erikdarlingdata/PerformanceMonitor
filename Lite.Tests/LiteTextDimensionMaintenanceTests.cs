@@ -59,7 +59,7 @@ public sealed class LiteTextDimensionMaintenanceTests : IDisposable
     {
         var initializer = new DuckDbInitializer(path ?? _dbPath);
         _initializers.Add(initializer);
-        await initializer.InitializeAsync();
+        await initializer.InitializeFromTemplateAsync();
         return initializer;
     }
 

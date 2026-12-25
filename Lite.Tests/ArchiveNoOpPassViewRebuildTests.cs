@@ -46,7 +46,7 @@ public sealed class ArchiveNoOpPassViewRebuildTests : IDisposable
     private async Task<ArchiveService> OpenAsync()
     {
         _duckDb = new DuckDbInitializer(_dbPath);
-        await _duckDb.InitializeAsync();
+        await _duckDb.InitializeFromTemplateAsync();
         return new ArchiveService(_duckDb, _archiveDir) { TimestampForTests = "20260901_0000" };
     }
 

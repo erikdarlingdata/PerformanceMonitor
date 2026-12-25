@@ -16,6 +16,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
 using Xunit;
 
 namespace Lite.Tests;
@@ -243,7 +244,7 @@ public sealed class CollectorGateSurfacePinTests
             serverManager.GetConnectionStatus(server.Id).SqlMajorVersion = 16;
 
             var duckDb = new DuckDbInitializer(Path.Combine(dir, "arms.duckdb"));
-            await duckDb.InitializeAsync();
+            await duckDb.InitializeFromTemplateAsync();
             var schedules = new ScheduleManager(dir);
             var service = new RemoteCollectorService(duckDb, serverManager, schedules);
             var names = schedules.GetDefaultSchedule().Select(s => s.Name).ToList();

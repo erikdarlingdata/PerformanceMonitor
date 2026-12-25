@@ -52,7 +52,7 @@ public sealed class NotificationRouteRealCredentialTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "NotificationRouteRealCredentialTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _initializer = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
-        _initializer.InitializeAsync().GetAwaiter().GetResult();
+        _initializer.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = new DuckDbNotificationRouteStore(
             _initializer,
             () => new[] { 7101, 7102 },

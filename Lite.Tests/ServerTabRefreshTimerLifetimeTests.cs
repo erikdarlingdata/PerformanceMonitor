@@ -122,7 +122,7 @@ public sealed class ServerTabRefreshTimerLifetimeTests
         try
         {
             using var duckDb = new DuckDbInitializer(Path.Combine(dir, "test.duckdb"));
-            duckDb.InitializeAsync().GetAwaiter().GetResult();
+            duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
             return StaTestThread.Run(() => PageLayoutProbe.WithTheme("DarkTheme", () =>
             {
                 var autoRefreshWasOn = App.AutoRefreshEnabled;
