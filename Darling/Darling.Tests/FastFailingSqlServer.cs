@@ -17,8 +17,8 @@ using System.Threading;
 namespace Darling.Tests;
 
 /// <summary>
-/// A SQL Server that refuses every login with error 18456, for a test that only needs the connection to a monitored server to fail.
-/// SqlClient retries a refused or dropped connection until its connect timeout, and never retries this error (#13088).
+/// A SQL Server that refuses every login with error 17142 (the service is paused), for a test that only needs the connection to a monitored server to fail.
+/// SqlClient retries a refused or dropped connection until its connect timeout, but not an error the server answers with (#13088). 18456 is not used: the tools report it as a failed sign-in.
 /// The connection must not require encryption: the server answers that it has none.
 /// </summary>
 internal static class FastFailingSqlServer
@@ -61,7 +61,7 @@ internal static class FastFailingSqlServer
                 /* The prelogin answer: VERSION, and ENCRYPTION = not supported. */
                 Send(stream, [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xFF, 16, 0, 0, 0, 0, 0, 2]);
                 ReadMessage(stream);
-                Send(stream, LoginFailed());
+                Send(stream, Paused());
                 /* The client closes first, so the answer is not lost to a reset. */
                 stream.ReadByte();
             }
@@ -72,12 +72,12 @@ internal static class FastFailingSqlServer
         }
     }
 
-    /// <summary>An ERROR token (number 18456, state 1, class 14) and a DONE token with the error bit.</summary>
-    private static byte[] LoginFailed()
+    /// <summary>An ERROR token (number 17142, state 1, class 14) and a DONE token with the error bit.</summary>
+    private static byte[] Paused()
     {
-        const string Message = "Login failed.";
+        const string Message = "SQL Server service has been paused.";
         var error = new List<byte>();
-        error.AddRange(BitConverter.GetBytes(18456));
+        error.AddRange(BitConverter.GetBytes(17142));
         error.AddRange([1, 14, (byte)Message.Length, 0]);
         error.AddRange(Encoding.Unicode.GetBytes(Message));
         error.AddRange([0, 0]); /* no server name, no procedure name */

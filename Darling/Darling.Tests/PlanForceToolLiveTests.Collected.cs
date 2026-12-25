@@ -134,7 +134,7 @@ VALUES ($1, $2, 7, 'srv-7', $3, $4, $5, 'Regular', $2, 'mod', COALESCE($6, md5($
     /// <summary>
     /// The store holds the pair for two spellings of the database that differ by case alone: two databases on a server whose collation is case-sensitive. A third
     /// spelling names neither and is refused, with both named, so the caller can copy one; the exact spelling passes the check and the call goes on to the server
-    /// (a closed port here, so it ends there).
+    /// (it refuses the login here, so the call ends there).
     /// </summary>
     [Fact]
     public async Task AForceOfAPairTheStoreHoldsForTwoSpellingsOfTheDatabase_IsRefusedUnlessTheSpellingIsExact()
