@@ -59,7 +59,7 @@ public sealed partial class DarlingMcpServerAdminTools
     [
         "display_name", "host", "port", "database", "read_only_intent", "auth", "username", "password",
         "encrypt_mode", "trust_server_certificate", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd", "aws_role_arn", "aws_external_id",
-        "azure_resource_id", "patroni_urls", "expected_modified_at",
+        "azure_resource_id", "patroni_urls", "google_resource_name", "expected_modified_at",
     ];
 
     /// <summary>The two per-server settings only the MCP surface may set (#9635): the web route's role cannot write them.</summary>
@@ -98,6 +98,7 @@ public sealed partial class DarlingMcpServerAdminTools
         ["aws_external_id"] = "aws_external_id",
         ["azure_resource_id"] = "azure_resource_id",
         ["patroni_urls"] = "patroni_urls",
+        ["google_resource_name"] = "google_resource_name",
         ["capture_plans"] = "capture_plans",
         ["alert_delivery_mode_override"] = "alert_delivery_mode_override",
     };
@@ -182,6 +183,22 @@ public sealed partial class DarlingMcpServerAdminTools
         return allowlist.Count == 0
             ? AzureResourceSettings.NoSubscriptionListMessage
             : allowlist.IsAllowed(newId) ? null : AzureResourceSettings.SubscriptionNotAllowedMessage;
+    }
+
+    /// <summary>
+    /// The text that refuses a Google resource name this surface may not set, or null when it may: no list, or a project not on it
+    /// (#13213). Only a name being SET or CHANGED is checked; clearing and an unchanged name never are.
+    /// </summary>
+    internal static string? GoogleResourceListRefusal(string? newName, string? storedName, GoogleProjectAllowlist allowlist)
+    {
+        if (newName is null || string.Equals(newName, storedName, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return allowlist.Count == 0
+            ? GoogleResourceSettings.NoProjectListMessage
+            : allowlist.IsAllowed(newName) ? null : GoogleResourceSettings.ProjectNotAllowedMessage;
     }
 
     /// <summary>
@@ -627,6 +644,8 @@ LIMIT 1";
                 return Outcome(EditStatus.Invalid, AzureResourceSettings.InvalidResourceIdMessage);
             case ServerEditWriteKind.PatroniUrlsRefused:
                 return Outcome(EditStatus.Invalid, PatroniUrlsSetting.InvalidMessage);
+            case ServerEditWriteKind.GoogleResourceRefused:
+                return Outcome(EditStatus.Invalid, GoogleResourceSettings.InvalidResourceNameMessage);
             case ServerEditWriteKind.Conflict:
                 /* Same shape as the pre-probe conflict: the current non-secret values, so the caller can retry. */
                 if (await store.ReadRowAsync(serverId, cancellationToken) is { } currentRow)
@@ -698,6 +717,7 @@ LIMIT 1";
                 case "aws_role_arn": previous[field] = row.AwsRoleArn; break;
                 case "azure_resource_id": previous[field] = row.AzureResourceId; break;
                 case "patroni_urls": previous[field] = row.PatroniUrls; break;
+                case "google_resource_name": previous[field] = row.GoogleResourceName; break;
             }
         }
 
@@ -852,6 +872,7 @@ LIMIT 1";
         aws_external_id_set = row.AwsExternalIdSet,
         azure_resource_id = row.AzureResourceId,
         patroni_urls = row.PatroniUrls,
+        google_resource_name = row.GoogleResourceName,
         modified_at = ModifiedAtToken(row.ModifiedAt),
     };
 
@@ -942,6 +963,9 @@ LIMIT 1";
         /// <summary>True when the request names the Patroni addresses (#12875): null in <see cref="PatroniUrls"/> then means "remove them". Left out, they are kept.</summary>
         public bool HasPatroniUrls { get; set; }
         public string? PatroniUrls { get; set; }
+        /// <summary>True when the request names the Google resource name (#13213): null in <see cref="GoogleResourceName"/> then means "remove it". Left out, it is kept.</summary>
+        public bool HasGoogleResourceName { get; set; }
+        public string? GoogleResourceName { get; set; }
         public string? ExpectedModifiedAt { get; set; }
     }
 
@@ -1240,6 +1264,26 @@ LIMIT 1";
                     }
 
                     break;
+                case "google_resource_name":
+                    if (node is not null && !TryEditString(node, out _))
+                    {
+                        return (null, "google_resource_name must be text, or null to remove it.");
+                    }
+
+                    /* #13213: absent or blank keeps the stored name; only an explicit null removes it, as the Azure id does. */
+                    var googleText = node is null ? null : GoogleResourceSettings.Normalize(TryGetString(body, "google_resource_name"));
+                    if (node is null || googleText is not null)
+                    {
+                        if (GoogleResourceSettings.Validate(googleText, isPostgres: true) is { } googleShapeError)
+                        {
+                            return (null, googleShapeError);
+                        }
+
+                        changes.HasGoogleResourceName = true;
+                        changes.GoogleResourceName = googleText;
+                    }
+
+                    break;
                 case "patroni_urls":
                     if (node is not null && !TryEditString(node, out _))
                     {
@@ -1394,10 +1438,12 @@ LIMIT 1";
     /// or service-principal row's connection changes or the row switches into one of those modes, and is never reused across modes. A switch out
     /// clears the stored secret.
     /// </summary>
-    internal static (ServerEditPlan? Plan, string? Error) PlanEdit(ServerEditRow row, ServerEditChanges c, PasswordKeyStatus key, AwsRoleAllowlist? allowlist = null, AzureSubscriptionAllowlist? azureSubscriptions = null)
+    internal static (ServerEditPlan? Plan, string? Error) PlanEdit(ServerEditRow row, ServerEditChanges c, PasswordKeyStatus key, AwsRoleAllowlist? allowlist = null, AzureSubscriptionAllowlist? azureSubscriptions = null,
+        GoogleProjectAllowlist? googleProjects = null)
     {
         allowlist ??= AwsRoleAllowlist.Current;
         azureSubscriptions ??= AzureSubscriptionAllowlist.Current;
+        googleProjects ??= GoogleProjectAllowlist.Current;
         var host = c.Host ?? row.Host;
         var port = c.Port ?? row.Port;
         var database = c.HasDatabase ? c.Database : row.Database;
@@ -1486,6 +1532,28 @@ LIMIT 1";
         if (AzureResourceListRefusal(newAzure, row.AzureResourceId, azureSubscriptions) is { } azureListRefusal)
         {
             return (null, azureListRefusal);
+        }
+
+        /* #13213: the Google resource name. Absent keeps the stored name, an explicit null removes it. One set or changed must name a listed
+           project, and be of the service that answered. That is known only while the row keeps its address. */
+        var newGoogle = c.HasGoogleResourceName ? c.GoogleResourceName : row.GoogleResourceName;
+        if (GoogleResourceSettings.Validate(newGoogle, isPostgres) is { } googleRefusal)
+        {
+            return (null, googleRefusal);
+        }
+
+        if (GoogleResourceListRefusal(newGoogle, row.GoogleResourceName, googleProjects) is { } googleListRefusal)
+        {
+            return (null, googleListRefusal);
+        }
+
+        if (!string.Equals(newGoogle, row.GoogleResourceName, StringComparison.Ordinal)
+            && string.Equals(host, row.Host, StringComparison.OrdinalIgnoreCase) && port == row.Port
+            && PerformanceMonitor.Collectors.MonitoredEngineKind.IsGooglePostgres(row.EngineKind)
+            && GoogleResourceSettings.Parse(newGoogle) is { } googleName
+            && GoogleResourceSettings.ValidateEngineKind(googleName, PerformanceMonitor.Collectors.MonitoredEngineKind.IsAlloyDb(row.EngineKind)) is { } googleKindRefusal)
+        {
+            return (null, googleKindRefusal);
         }
 
         var newPatroni = c.HasPatroniUrls ? c.PatroniUrls : row.PatroniUrls;
@@ -1577,6 +1645,7 @@ LIMIT 1";
         Set("azure_resource_id", NpgsqlDbType.Text, newAzure, !string.Equals(newAzure, row.AzureResourceId, StringComparison.Ordinal));
 
         Set("patroni_urls", NpgsqlDbType.Text, newPatroni, !string.Equals(newPatroni, row.PatroniUrls, StringComparison.Ordinal));
+        Set("google_resource_name", NpgsqlDbType.Text, newGoogle, !string.Equals(newGoogle, row.GoogleResourceName, StringComparison.Ordinal));
 
         /* The external ID rides with a role that stays: a typed one replaces the stored one (it cannot be compared, so it
            always counts as a change), null clears it, and a cleared role takes it along inside the store's function. */
@@ -1630,7 +1699,7 @@ LIMIT 1";
             TrustServerCertificate = row.TrustServerCertificate, ReadOnlyIntent = row.ReadOnlyIntent,
             MultiSubnetFailover = row.MultiSubnetFailover, Engine = row.Engine, Port = row.Port,
             AwsRoleArn = row.AwsRoleArn, AwsExternalId = row.AwsExternalIdSet ? "stored" : null,
-            QueryStoreReplica = row.QueryStoreReplica,
+            QueryStoreReplica = row.QueryStoreReplica, GoogleResourceName = row.GoogleResourceName,
         };
         var after = new MonitoredServer
         {
@@ -1643,6 +1712,7 @@ LIMIT 1";
                reconnects under the new role. The stored ID cannot be read, so it differs by a marker: a typed one
                is "changed", a cleared one (or a cleared role) is none, and an untouched one stays "stored". */
             QueryStoreReplica = replica,
+            GoogleResourceName = newGoogle,
             AwsRoleArn = newRole,
             AwsExternalId = newRole is null ? null : c.HasAwsExternalId ? (c.AwsExternalId is null ? null : "changed") : (row.AwsExternalIdSet ? "stored" : null),
         };
@@ -1660,6 +1730,7 @@ LIMIT 1";
         HasAlertDeliveryModeOverride = c.HasAlertDeliveryModeOverride, AlertDeliveryModeOverride = c.AlertDeliveryModeOverride,
         HasAwsRole = c.HasAwsRole, AwsRoleArn = c.AwsRoleArn, HasAwsExternalId = c.HasAwsExternalId, AwsExternalId = c.AwsExternalId, HasAzureResourceId = c.HasAzureResourceId, AzureResourceId = c.AzureResourceId,
         HasPatroniUrls = c.HasPatroniUrls, PatroniUrls = c.PatroniUrls,
+        HasGoogleResourceName = c.HasGoogleResourceName, GoogleResourceName = c.GoogleResourceName,
         HasQueryStoreReplica = c.HasQueryStoreReplica, QueryStoreReplica = c.QueryStoreReplica,
     };
 
@@ -1671,12 +1742,13 @@ LIMIT 1";
         string? Username, string EncryptMode, bool TrustServerCertificate, bool MultiSubnetFailover, decimal MonthlyCostUsd,
         DateTime ModifiedAt, string? AwsRoleArn = null, bool AwsExternalIdSet = false, string? QueryStoreReplica = null,
         bool? CapturePlans = null, string? AlertDeliveryModeOverride = null, string? AzureResourceId = null,
-        bool IsEnabled = true, IReadOnlyList<string>? ExcludedDatabases = null, string? PatroniUrls = null);
+        bool IsEnabled = true, IReadOnlyList<string>? ExcludedDatabases = null, string? PatroniUrls = null,
+        string? GoogleResourceName = null, string? EngineKind = null);
 
     /// <summary><c>Occupied</c>: another definition holds the address the edit moves to. <c>ActualOccupied</c>: another
     /// definition holds the storage key the probe's connected database gives (#5240), the refusal
     /// <see cref="ActualIdentityCollision"/> gives before the write. Neither commits.</summary>
-    internal enum ServerEditWriteKind { Written, NotFound, Conflict, Occupied, PasswordNeeded, ActualOccupied, ReferenceRefused, RemediationKept, ExternalIdNeeded, ExternalIdNeedsRole, InvalidValue, TargetHeld, AzureResourceRefused, PatroniUrlsRefused }
+    internal enum ServerEditWriteKind { Written, NotFound, Conflict, Occupied, PasswordNeeded, ActualOccupied, ReferenceRefused, RemediationKept, ExternalIdNeeded, ExternalIdNeedsRole, InvalidValue, TargetHeld, AzureResourceRefused, PatroniUrlsRefused, GoogleResourceRefused }
 
     internal sealed record ServerEditWrite(ServerEditWriteKind Kind, DateTime ModifiedAt, string? Detail = null);
 
@@ -1711,7 +1783,8 @@ LIMIT 1";
     internal const string ReadEditRowSql = @"
 SELECT server_id, name, host, port, database, read_only_intent, engine, auth, username, encrypt_mode,
        trust_server_certificate, multi_subnet_failover, monthly_cost_usd, modified_at, aws_role_arn, aws_external_id_set,
-       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id, is_enabled, excluded_databases, patroni_urls
+       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id, is_enabled, excluded_databases, patroni_urls,
+       google_resource_name, (SELECT s.engine_kind FROM servers AS s WHERE s.server_id = config_monitored_servers.server_id)
 FROM config_monitored_servers WHERE server_id = $1";
 
     internal const string OtherServersSql =
@@ -1757,7 +1830,7 @@ FROM config_monitored_servers WHERE server_id = $1";
         {
             new NpgsqlParameter<int> { TypedValue = serverId }, // $1
             new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = expectedModifiedAt }, // $2
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = sets.Select(s => s.Column).Where(c => !IsSettingColumn(c) && c != AzureResourceColumn && c != PatroniUrlsColumn).ToArray() }, // $3
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = sets.Select(s => s.Column).Where(c => !IsSettingColumn(c) && c != AzureResourceColumn && c != PatroniUrlsColumn && c != GoogleResourceColumn).ToArray() }, // $3
         };
         foreach (var (column, dbType) in EditFunctionColumns)
         {
@@ -1783,6 +1856,12 @@ FROM config_monitored_servers WHERE server_id = $1";
 
     /// <summary><c>$1</c> is the id, <c>$2</c> the new value (null clears it). The answer is <c>saved</c> or a refusal.</summary>
     internal const string SetPatroniUrlsSql = "SELECT config.set_monitored_server_patroni_urls($1, $2)";
+
+    /// <summary>The Google resource name column (#13213), written like <see cref="AzureResourceColumn"/> by its own function.</summary>
+    internal const string GoogleResourceColumn = "google_resource_name";
+
+    /// <summary><c>$1</c> is the id, <c>$2</c> the new value (null clears it). The answer is <c>saved</c> or <c>invalid_value</c>.</summary>
+    internal const string SetGoogleResourceNameSql = "SELECT config.set_monitored_server_google_resource_name($1, $2)";
 
     /// <summary>The two columns the edit writes by UPDATE instead of through the function (#9635): the function knows neither.</summary>
     private static bool IsSettingColumn(string column) =>
@@ -1824,7 +1903,8 @@ FROM config_monitored_servers WHERE server_id = $1";
                 reader.IsDBNull(17) ? null : reader.GetBoolean(17), reader.IsDBNull(18) ? null : reader.GetString(18),
                 reader.IsDBNull(19) ? null : reader.GetString(19),
                 reader.IsDBNull(20) || reader.GetBoolean(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<string[]>(21),
-                reader.IsDBNull(22) ? null : reader.GetString(22));
+                reader.IsDBNull(22) ? null : reader.GetString(22), reader.IsDBNull(23) ? null : reader.GetString(23),
+                reader.IsDBNull(24) ? null : reader.GetString(24));
         }
 
         public async Task<List<string>> LoadOtherStorageKeysAsync(int serverId, CancellationToken cancellationToken)
@@ -1954,6 +2034,11 @@ FROM config_monitored_servers WHERE server_id = $1";
             if (!await WriteOwnColumnAsync(connection, transaction, serverId, sets, PatroniUrlsColumn, SetPatroniUrlsSql, cancellationToken))
             {
                 return new ServerEditWrite(ServerEditWriteKind.PatroniUrlsRefused, expectedModifiedAt);
+            }
+
+            if (!await WriteOwnColumnAsync(connection, transaction, serverId, sets, GoogleResourceColumn, SetGoogleResourceNameSql, cancellationToken))
+            {
+                return new ServerEditWrite(ServerEditWriteKind.GoogleResourceRefused, expectedModifiedAt);
             }
 
             if (sets.Any(set => IsSettingColumn(set.Column)))
