@@ -1445,5 +1445,7 @@ END $$;";
         new Migration(PgPatroniUrlsColumn.Version, "pg-patroni-urls", PgPatroniUrlsColumn.MigrationSql),
         /* V410 (#12844): the three PgBouncer tables, new tables, so a rollback reads nothing differently. */
         new Migration(PgBouncerTables.Version, "pg-pgbouncer", PgBouncerTables.MigrationSql),
+        /* V411 (#13192): collect.servers.is_cloud_sql, one nullable column with no default and no backfill, a catalog change only. */
+        new Migration(CloudSqlServerColumn.Version, "servers-is-cloud-sql", CloudSqlServerColumn.MigrationSql),
     };
 }

@@ -17,5 +17,5 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class StorageVersion
 {
-    public const int SchemaVersion = PgBouncerTables.Version;
+    public const int SchemaVersion = CloudSqlServerColumn.Version;
 }
