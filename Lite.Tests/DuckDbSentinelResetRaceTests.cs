@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -176,19 +177,21 @@ public class DuckDbSentinelResetRaceTests : IDisposable
         var blocker = File.Open(_dbPath, FileMode.Open, FileAccess.Read, FileShare.None);
         try
         {
-            using var initializer = new DuckDbInitializer(_dbPath);
+            /* The file is let go on the first "locked" retry message, on the initializer's own thread. A timer for it
+               can run late on a busy machine, past the last attempt (#13137). */
+            var lockedMessages = 0;
+            using var initializer = new DuckDbInitializer(_dbPath, new LockedMessageLogger(() =>
+            {
+                lockedMessages++;
+                blocker.Dispose();
+            }));
 
             /* Task.Run: no SynchronizationContext, exactly the shape the Thread.Sleep-not-Task.Delay
                comment on OpenDatabaseAsync is about. */
             var initTask = Task.Run(() => initializer.InitializeAsync());
 
-            /* Past the retry loop's 1s Thread.Sleep, so at least one retry attempt runs while the file is
-               still locked and a later one finds it free — proving the loop, not just a lucky first
-               attempt. */
-            await Task.Delay(TimeSpan.FromMilliseconds(1200));
-            blocker.Dispose();
-
             await initTask;
+            Assert.Equal(1, lockedMessages);
 
             /* Proves the write lock InitializeAsync took on the thread-pool thread was released by the
                SAME thread that entered it, not leaked on a stranded thread identity (#2463) — a leaked
@@ -202,6 +205,21 @@ public class DuckDbSentinelResetRaceTests : IDisposable
         finally
         {
             blocker.Dispose();
+        }
+    }
+
+    private sealed class LockedMessageLogger(Action onLocked) : ILogger<DuckDbInitializer>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception).StartsWith("DuckDB database is locked", StringComparison.Ordinal))
+            {
+                onLocked();
+            }
         }
     }
 }
