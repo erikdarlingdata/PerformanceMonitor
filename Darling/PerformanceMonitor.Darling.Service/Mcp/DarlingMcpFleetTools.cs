@@ -59,6 +59,7 @@ public sealed class DarlingMcpFleetTools
         "(a source that applies here produced no current reading, check get_collection_health), or " +
         "HostStats (a self-hosted PostgreSQL target's host CPU busy percent from the system_stats extension, memory_mb is its host memory), " +
         "AzureMonitor (an Azure flexible server's or HorizonDB cluster's cpu_percent from Azure Monitor, read by the stored Azure resource id), " +
+        "GoogleMonitoring (a Cloud SQL or AlloyDB instance's CPU from Google Cloud Monitoring, read by the stored Google resource name), " +
         "PreconditionAzureResourceId (an Azure flexible server or HorizonDB cluster with no Azure resource id stored: set azure_resource_id on the server, nothing else is missing), " +
         "PerformanceInsightsOff (an Aurora or RDS PostgreSQL target whose Performance Insights is off, so its pg_cpu_utilization collector reads EXTENSION_MISSING: " +
         "turn Performance Insights on, it is a setting on the target and not a collection gap), or " +
