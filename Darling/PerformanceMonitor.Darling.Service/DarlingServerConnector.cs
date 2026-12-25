@@ -719,6 +719,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                 IsAlloyDb = isAlloyDb,
                 /* V390 (#12299): the stored resource id, which turns the Azure Monitor read on for this server. */
                 AzureResourceId = AzureResourceSettings.Normalize(config.AzureResourceId),
+                GoogleResourceName = GoogleResourceSettings.Normalize(config.GoogleResourceName),
                 PgBouncerAddresses = Targets.PgBouncerSettings.Normalize(config.PgBouncer),
                 PatroniUrls = PatroniUrlsSetting.Normalize(config.PatroniUrls),
                 /* #2633: derived from the ENDPOINT, because nothing else here can see it. IsAwsRds is

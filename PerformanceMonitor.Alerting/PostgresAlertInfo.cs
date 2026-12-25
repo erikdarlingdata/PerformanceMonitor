@@ -340,7 +340,7 @@ public sealed record PostgresIdleInTransactionRead(
 /// <param name="Seconds">Replay age in seconds, or null.</param>
 /// <param name="Source"><see cref="PostgresReplicationLagSources"/>: <c>primary</c>, <c>standby</c>, <c>cloudwatch</c>, <c>aurora</c> or
 /// <c>aurora-cluster</c>.</param>
-/// <param name="Missing">Seen in the lookback but absent from the newest samples.</param>
+/// <param name="Missing">Seen in the lookback for 15 minutes or more, but absent from the newest samples.</param>
 /// <param name="ApplyDelaySeconds"><c>recovery_min_apply_delay</c>, added to the age bar.</param>
 public sealed record PostgresReplicationLagStandby(
     string Standby,
@@ -417,8 +417,8 @@ public sealed record PostgresPgBouncerRead(
 }
 
 /// <summary>One volume of the storage alert. Total and percent are null when no honest percent exists: RDS
-/// autoscaling or no allocated size, Aurora local storage, and an Azure server with no matching used reading (#12274).</summary>
-/// <param name="Volume">Mount point, <c>RDS storage</c>, <c>Aurora local storage</c> or <c>Azure storage</c>.</param>
+/// autoscaling or no allocated size, Aurora local storage, and an Azure or Cloud SQL server with no matching used reading (#12274).</summary>
+/// <param name="Volume">Mount point, <c>RDS storage</c>, <c>Aurora local storage</c>, <c>Azure storage</c> or <c>Cloud SQL storage</c>.</param>
 /// <param name="FreeBytes">Free bytes at the newest sample.</param>
 /// <param name="TotalBytes">Volume size, or null when not fixed.</param>
 /// <param name="FreePercent">Percent free of <paramref name="TotalBytes"/>, or null with it.</param>
@@ -439,6 +439,9 @@ public static class PostgresStorageSources
 
     /// <summary>An Azure Database for PostgreSQL server's <c>storage_free</c>.</summary>
     public const string Azure = "azure";
+
+    /// <summary>A Cloud SQL instance's <c>storage_free</c> (#13213).</summary>
+    public const string CloudSql = "cloudsql";
 }
 
 /// <summary>#12274: the storage read. It answers <see cref="PostgresReadStatus.Ok"/> only when at least one volume was read inside the freshness window, so its volumes are never empty.</summary>

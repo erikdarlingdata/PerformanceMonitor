@@ -76,6 +76,12 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// whose Azure Monitor read has not landed from one with no resource id set.</summary>
     public bool HasAzureResourceId { get; set; }
 
+    /// <summary>True when a Google resource name is stored for this server (#13213). Filled by <c>AttachGoogleResourceNameAsync</c>.</summary>
+    public bool HasGoogleResourceName { get; set; }
+
+    /// <summary>True for a Cloud SQL or AlloyDB PostgreSQL server.</summary>
+    public bool IsGooglePostgres => MonitoredEngineKind.IsGooglePostgres(EngineKind);
+
     /// <summary>True for an Azure Database for PostgreSQL flexible server (#12299) or an Azure HorizonDB cluster.</summary>
     public bool IsAzurePostgres => MonitoredEngineKind.IsAzurePostgres(EngineKind);
 

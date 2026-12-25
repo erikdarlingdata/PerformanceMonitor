@@ -53,7 +53,8 @@ public sealed class PgInstanceMetricsCollector : PostgresCollectorDefinitionBase
 
     /// <summary>Aurora and RDS PostgreSQL, and an Azure flexible server with a resource id: the same gate as <see cref="PgCpuUtilizationCollector"/>.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
-        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId));
+        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId))
+        || (target.IsGooglePostgres && !string.IsNullOrEmpty(target.GoogleResourceName));
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 

@@ -106,7 +106,7 @@ public interface IPostgresAlertReadAdapter
     /// <summary>
     /// #12274: free space of each volume the server has a source for. Self-hosted: the data directory's volume and other real mounts from
     /// the newest <c>pg_host_stats</c> row (<c>system_stats</c>). RDS: <c>FreeStorageSpace</c> and stored allocated
-    /// size. Aurora: <c>FreeLocalStorage</c>. Azure: <c>storage_free</c> and <c>storage_used</c>.
+    /// size. Aurora: <c>FreeLocalStorage</c>. Azure and Cloud SQL: <c>storage_free</c> and <c>storage_used</c>.
     /// <see cref="PostgresReadStatus.Precondition"/> when a self-hosted server lacks <c>system_stats</c> (or its grant),
     /// <see cref="PostgresReadStatus.NoSample"/> when the source is set up and stored nothing fresh.
     /// </summary>

@@ -71,7 +71,8 @@ SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.s
            AND   m.client_app_pattern IS NULL
        ) AS is_silenced,
        {ConnectDownSinceSql.Healed} AS connect_down_since, s.last_connect_error,
-       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.azure_resource_id IS NOT NULL) AS has_azure_resource_id
+       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.azure_resource_id IS NOT NULL) AS has_azure_resource_id,
+       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.google_resource_name IS NOT NULL) AS has_google_resource_name
 FROM servers s
 WHERE s.is_enabled
 ORDER BY s.server_name";
@@ -1036,7 +1037,8 @@ AND   c.column_name IS NOT NULL";
         var totalCpu = FleetCpuProvenance.TotalNonIdleCpuPercent(cpuPercent, otherCpu, instanceCpuPercent ?? (isPostgres ? pgCpu.HostCpuPercent : null));
         var cpuSource = FleetCpuProvenance.ClassifyCpuSource(
             cpuPercent, instanceCpuPercent, isPostgres, isAurora, isPostgres ? pgCpu.HostCpuPercent : null,
-            MonitoredEngineKind.IsAzurePostgres(server.EngineKind), server.HasAzureResourceId, collectors.CpuBand);
+            MonitoredEngineKind.IsAzurePostgres(server.EngineKind), server.HasAzureResourceId, collectors.CpuBand,
+            MonitoredEngineKind.IsGooglePostgres(server.EngineKind), server.HasGoogleResourceName);
         var cpuForAlert = totalCpu ?? cpuPercent;
         /* #12274: a plain RDS target has a Performance Insights reading and no ACU figure, and bands on the reading itself. */
         var bandCapacityPercent = FleetCpuProvenance.CapacityInputPercent(pgCpu.AcuUtilizationPercent, cpuForAlert, cpuSource, isAurora || pgCpu.HasCapacityHistory);
@@ -1651,7 +1653,8 @@ AND   c.column_name IS NOT NULL";
                 !reader.IsDBNull(5) && reader.GetBoolean(5),
                 reader.IsDBNull(6) ? null : DateTime.SpecifyKind(reader.GetDateTime(6), DateTimeKind.Unspecified),
                 reader.IsDBNull(7) ? null : reader.GetString(7),
-                !reader.IsDBNull(8) && reader.GetBoolean(8)));
+                !reader.IsDBNull(8) && reader.GetBoolean(8),
+                !reader.IsDBNull(9) && reader.GetBoolean(9)));
         }
 
         return rows;
@@ -2565,7 +2568,7 @@ FROM (
     /* ─────────────────────────── raw-read carriers (internal) ─────────────────────────── */
 
     internal readonly record struct FleetServerRow(int ServerId, string DisplayName, string ServerName, int? EngineEdition, string? EngineKind, bool IsSilenced,
-        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false);
+        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false, bool HasGoogleResourceName = false);
     internal readonly record struct CpuRow(double? SqlCpu, double? OtherCpu);
 
     /// <summary>A PostgreSQL target's newest CPU row (#3281), one struct so capacity cannot be dropped from CPU.</summary>

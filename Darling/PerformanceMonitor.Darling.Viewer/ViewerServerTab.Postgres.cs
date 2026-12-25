@@ -403,9 +403,10 @@ public partial class ViewerServerTab
         UpdateTruncationBanner(PgCpuDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL CPU"), startUtc);
         var cpuMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_cpu_utilization", 5));
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgCpuNote, await WatchedPanelNoteAsync("pg_cpu_utilization", rows.Count,
-            $"This collector samples {(_server.IsAzurePostgres ? "Azure Monitor" : "AWS Performance Insights")} {CollectorCadenceText.Every(cpuMinutes)}, so a server added "
+            $"This collector samples {(_server.IsAzurePostgres ? "Azure Monitor" : _server.IsGooglePostgres ? "Google Cloud Monitoring" : "AWS Performance Insights")} {CollectorCadenceText.Every(cpuMinutes)}, so a server added "
             + "recently may have nothing here yet."
-            + (_server.IsAzurePostgres && !_server.HasAzureResourceId ? " It needs the server's Azure resource id, which is not set." : string.Empty), startUtc, endUtc, timer));
+            + (_server.IsAzurePostgres && !_server.HasAzureResourceId ? " It needs the server's Azure resource id, which is not set."
+                : _server.IsGooglePostgres && !_server.HasGoogleResourceName ? " It needs the server's Google resource name, which is not set." : string.Empty), startUtc, endUtc, timer));
     }
 
     /// <summary>
@@ -974,6 +975,18 @@ public partial class ViewerServerTab
                 $"This is an {AzureServiceNoun(server)} with no Azure resource id stored, so its storage, I/O and connection "
                 + "figures are not read from Azure Monitor. Set the Azure resource id on the server's settings and the collector reads them from the next run.");
 
+    /// <summary>The empty Instance Signals or Instance Events note of a Google server with no resource name stored (#13213), whose collector
+    /// never runs. Null for any other server.</summary>
+    internal static PanelNoteText? GoogleResourceNameNote(DarlingServer server, int rowCount, bool events) =>
+        rowCount > 0 || !server.IsGooglePostgres || server.HasGoogleResourceName
+            ? null
+            : new PanelNoteText(
+                $"No {(events ? "events" : "signals")}: this server's Google resource name is not set.",
+                (events
+                    ? "Its restarts, failovers and changes are not read from the Google Cloud operations list. "
+                    : "Its storage, I/O and connection figures are not read from Google Cloud Monitoring. ")
+                + "Set the Google resource name on the server's settings and the collector reads them from the next run.");
+
     /// <summary>The empty Instance Events note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
     internal static PanelNoteText? AzureEventsIdNote(DarlingServer server, int rowCount) =>
         rowCount > 0 || !server.IsAzurePostgres || server.HasAzureResourceId
@@ -984,7 +997,7 @@ public partial class ViewerServerTab
                 + "from the Azure Activity Log. Set the Azure resource id on the server's settings and the collector reads them from the next run.");
 
     /// <summary>
-    /// AWS control-plane events for an Aurora or RDS instance, or the Azure Activity Log of an Azure server, and the newest CloudWatch metrics (#12056). The collectors
+    /// AWS control-plane events for an Aurora or RDS instance, the Azure Activity Log of an Azure server or the operations list of a Google one, and the newest CloudWatch metrics (#12056). The collectors
     /// have separate gates, and the metrics show low local storage even when there are no events.
     /// </summary>
     private async Task LoadPgInstanceEventsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
@@ -1004,12 +1017,15 @@ public partial class ViewerServerTab
                 _server.IsAzurePostgres
                     ? "No control-plane event was stored in this window. The Azure Activity Log recorded none, or the collector has not read the window yet. "
                       + "It holds actions on the server, not a restart by the platform or a crash. It needs the Monitoring Reader role."
+                    : _server.IsGooglePostgres
+                    ? "No control-plane event was stored in this window. The Google Cloud operations list held none, or the collector has not read the window yet. "
+                      + "It needs roles/cloudsql.viewer for Cloud SQL or roles/alloydb.viewer for AlloyDB."
                     : "No control-plane event was stored in this window. AWS recorded none, which is the healthy answer, or the collector has not "
                 + "read the window yet. A role without rds:DescribeEvents shows as a refused read on the Overview tab, not as an empty list.");
-            ShowNote(PgInstanceEventsNote, AzureEventsIdNote(_server, page.Rows.Count) ?? PanelNoteParts("pg_instance_events", page.Rows.Count, eventsShort, eventsFull),
+            ShowNote(PgInstanceEventsNote, AzureEventsIdNote(_server, page.Rows.Count) ?? GoogleResourceNameNote(_server, page.Rows.Count, events: true) ?? PanelNoteParts("pg_instance_events", page.Rows.Count, eventsShort, eventsFull),
                 page.Rows.Count == 0
                     ? string.Empty
-                    : $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time {(_server.IsAzurePostgres ? "Azure" : "AWS")} stamped on the event.");
+                    : $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time {(_server.IsAzurePostgres ? "Azure" : _server.IsGooglePostgres ? "Google" : "AWS")} stamped on the event.");
         }
 
         if (PgCollectorIsGatedOff("pg_instance_metrics"))
@@ -1023,11 +1039,14 @@ public partial class ViewerServerTab
             var signalRows = PgDisplay.InstanceSignalRows(signals, endUtc);
             ClientStep(timer, "PostgreSQL instance signals grid build", () => PgInstanceSignalsGrid.ItemsSource = signalRows);
 
-            ShowNote(PgInstanceSignalsNote, AzureResourceIdNote(_server, signalRows.Count) ?? await WatchedPanelNotePartsAsync("pg_instance_metrics", signalRows.Count,
-                $"No {(_server.IsAzurePostgres ? "Azure Monitor" : "CloudWatch")} signal was stored in this window.",
+            ShowNote(PgInstanceSignalsNote, AzureResourceIdNote(_server, signalRows.Count) ?? GoogleResourceNameNote(_server, signalRows.Count, events: false) ?? await WatchedPanelNotePartsAsync("pg_instance_metrics", signalRows.Count,
+                $"No {(_server.IsAzurePostgres ? "Azure Monitor" : _server.IsGooglePostgres ? "Google Cloud Monitoring" : "CloudWatch")} signal was stored in this window.",
                 _server.IsAzurePostgres
                     ? "No Azure Monitor signal was stored in this window. The collector reads Azure Monitor every 5 minutes. It needs the server's Azure "
                       + "resource id and the Monitoring Reader role. The Overview tab shows the collector's last run."
+                    : _server.IsGooglePostgres
+                    ? "No Google Cloud Monitoring signal was stored in this window. The collector reads it every 5 minutes and needs roles/monitoring.viewer "
+                      + "on the project. The Overview tab shows the collector's last run."
                     : "No CloudWatch signal was stored in this window. The collector reads CloudWatch every 5 minutes and needs cloudwatch:GetMetricData, "
                       + "so a window shorter than that, or a role without the grant, reads the same way. The Overview tab shows the collector's last run.",
                 startUtc, endUtc, timer, setupInText: true),
@@ -2511,13 +2530,22 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL pg_cron jobs grid build", () => PgCronJobsGrid.ItemsSource = rows);
 
         var failing = rows.Count(r => r.Failures > 0);
+        var counts = $"{CountText.Plural(rows.Count, "job")}, {failing} with a failed run in this window, failing jobs first. ";
+
+        if (await Timed(timer, "PostgreSQL pg_cron hidden jobs read", _dataService.GetPgCronJobsHiddenAsync(_server.ServerId, startUtc, endUtc)))
+        {
+            ShowNote(PgCronJobsNote, new PanelNoteText(
+                (rows.Count == 0 ? string.Empty : counts) + "Jobs of other logins may be hidden.", PgCronJobRunsCollector.JobsHiddenNote));
+            return;
+        }
 
         ShowNote(PgCronJobsNote, rows.Count == 0
             ? await WatchedPanelNotePartsAsync("pg_cron_job_runs", 0,
                 "No pg_cron job or finished run was collected for this server in this window.",
                 "No pg_cron job or finished run was collected for this server in this window. pg_cron may not be installed, or the monitoring login may lack "
-                + "GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, which pg_monitor does not cover. The collector runs every five minutes.", startUtc, endUtc, timer, setupInText: true)
-            : new PanelNoteText($"{CountText.Plural(rows.Count, "job")}, {failing} with a failed run in this window, failing jobs first. "
+                + "GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, which pg_monitor does not cover. "
+                + "It also needs a policy on each table to see the jobs of other logins: " + PgCronJobRunsCollector.PolicyStatements + " The collector runs every five minutes.", startUtc, endUtc, timer, setupInText: true)
+            : new PanelNoteText(counts
               + "Only finished runs are stored, so a job that hangs shows no failure until it ends.", null));
     }
 

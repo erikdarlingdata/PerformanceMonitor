@@ -67,7 +67,7 @@ internal sealed class AzureMonitorCpuIngestor
         var id = AzureResourceSettings.Normalize(resourceId)!;
         var now = UtcNow();
         var store = new RdsStorePhase(null);
-        var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
+        var watermark = await store.TimeAsync(() => GetWatermarkAsync(_postgres, serverId, cancellationToken));
         var from = watermark ?? now - FirstReadWindow;
         if (from < now - MaxReadWindow)
         {
@@ -173,9 +173,10 @@ internal sealed class AzureMonitorCpuIngestor
         return rows;
     }
 
-    private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)
+    /// <summary>The newest stored minute of a server, where its next read starts.</summary>
+    internal static async Task<DateTime?> GetWatermarkAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
-        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand("SELECT MAX(sample_time) FROM collect.pg_cpu_utilization WHERE server_id = $1", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);

@@ -102,7 +102,7 @@ out.signalValue = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, signals, "Value");
 out.signalUnit = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, signals, "Unit");
 out.signalSortedAsc = sortedSizes(pg.PG_INSTANCE_SIGNAL_COLUMNS, undefined, "instance_signals", signals, "Value");
 
-const rates = [{ value: 12582912, unit: "bytes_per_second" }, { value: 2048, unit: "bytes_per_second" }, { value: 850, unit: "microseconds" }, { value: 12000, unit: "microseconds" }];
+const rates = [{ value: 12582912, unit: "bytes_per_second" }, { value: 2048, unit: "bytes_per_second" }, { value: 850, unit: "microseconds" }, { value: 12000, unit: "microseconds" }, { value: 350, unit: "milliseconds" }];
 out.signalRateValue = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, rates, "Value");
 out.signalRateUnit = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, rates, "Unit");
 

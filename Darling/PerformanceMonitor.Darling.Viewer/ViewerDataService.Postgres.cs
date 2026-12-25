@@ -855,6 +855,10 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgCronJobReader.ReadJobsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
 
+    /// <summary>#13217: whether the newest pg_cron run in the window recorded that jobs of other logins may be hidden.</summary>
+    public Task<bool> GetPgCronJobsHiddenAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgCronJobReader.ReadJobsHiddenAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+
     /// <summary>The findings of the newest stored <c>pg_index_gaps</c> capture in the window (#12137): duplicate and overlapping indexes with their scan counts, and foreign keys with no supporting index. The same read <c>get_pg_index_gaps</c> serves.</summary>
     public Task<List<DarlingPgIndexGapsReader.PgIndexGapRow>> GetPgIndexGapsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>

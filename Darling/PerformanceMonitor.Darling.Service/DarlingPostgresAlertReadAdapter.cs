@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
@@ -896,7 +897,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// <summary>
     /// #12274: each standby stored in the lookback ($2), aged against the latest <c>pg_replication_stats</c> SUCCESS in
     /// <c>collection_log</c> inside the freshness floor ($3, #12287). <c>missing</c> means the last row is older than twice the
-    /// cadence ($4 minutes, at least 2) before that run.
+    /// cadence ($4 minutes, at least 2) before that run. A standby that is gone after less than 15 minutes is left out (#13226).
     /// The clock is the collector's log, not its table (the only standby leaving would leave nothing newer) nor another collector's
     /// (#12303), or a stopped collector reads every standby as missing.
     /// <c>$1</c> is the server id. One clock-only row when no standby is stored clears a standing alert. A NULL clock is no sample.
@@ -920,6 +921,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         agg AS (
             SELECT application_name, client_addr,
                    max(collection_time) AS last_seen,
+                   min(collection_time) AS first_seen,
                    max(replay_bytes_behind) FILTER (WHERE rn = 1) AS bytes,
                    max(replay_lag_ms) FILTER (WHERE rn = 1) AS lag_ms
             FROM ranked
@@ -934,7 +936,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             coalesce(a.last_seen < c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes'), FALSE) AS missing
         FROM clock AS c
         LEFT JOIN agg AS a
-          ON  TRUE
+          ON  a.last_seen >= c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes')
+          OR  a.last_seen - a.first_seen >= INTERVAL '15 minutes'
         ORDER BY a.application_name, a.client_addr
         """;
 
@@ -1283,7 +1286,11 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(_postgres, serverId, now - StorageSignalLookback, now, cancellationToken);
         if (signals.Any(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage" or "storage_free"))
         {
-            return GradeCloudStorage(signals, floor);
+            /* Azure and Cloud SQL store the same metric names, so the engine kind tells them apart. */
+            var isGoogle = signals.Any(s => s.MetricName == "storage_free")
+                && MonitoredEngineKind.IsGooglePostgres(await DarlingSqlLimitsReader.ReadEngineKindAsync(
+                    _postgres, serverId, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken));
+            return GradeCloudStorage(signals, floor, isGoogle);
         }
 
         DateTime? newest = null;
@@ -1340,15 +1347,15 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             : new PostgresStorageRead(PostgresReadStatus.Ok, collectedUtc, volumes);
     }
 
-    /// <summary>How far apart an Azure server's free and used readings may be and still add up to its storage size.</summary>
+    /// <summary>How far apart an Azure or Cloud SQL server's free and used readings may be and still add up to its storage size.</summary>
     internal static readonly TimeSpan AzureStoragePairing = TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// #12274: the managed volumes of a target from its newest instance signals. A <c>FreeStorageSpace</c> older than <paramref name="floorUtc"/> is no sample. The allocated size makes a percent only when it is
     /// stored, is not under the free figure, and no <c>MaxAllocatedStorage</c> is stored (storage autoscaling on: the size is a ceiling that grows, so only the GB floor is honest).
     /// </summary>
-    /// <remarks>Azure: <c>storage_free</c>, with a percent only when a <c>storage_used</c> of the same source is within <see cref="AzureStoragePairing"/> of it.</remarks>
-    internal static PostgresStorageRead GradeCloudStorage(IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow> signals, DateTime floorUtc)
+    /// <remarks>Azure, and Cloud SQL when <paramref name="isGoogle"/>: <c>storage_free</c>, with a percent only when a <c>storage_used</c> of the same source is within <see cref="AzureStoragePairing"/> of it.</remarks>
+    internal static PostgresStorageRead GradeCloudStorage(IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow> signals, DateTime floorUtc, bool isGoogle = false)
     {
         var volumes = new List<PostgresStorageVolume>();
         DateTime? newest = null;
@@ -1368,7 +1375,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                         && (s.MetricTimeUtc - signal.MetricTimeUtc).Duration() <= AzureStoragePairing && s.Value + signal.Value > 0)
                     .Select(s => (long?)(s.Value + signal.Value)).FirstOrDefault();
                 volumes.Add(new PostgresStorageVolume(
-                    $"Azure storage ({signal.SourceId})", free, size, size is { } whole ? (double)free / whole * 100 : null, PostgresStorageSources.Azure));
+                    $"{(isGoogle ? "Cloud SQL" : "Azure")} storage ({signal.SourceId})", free, size, size is { } whole ? (double)free / whole * 100 : null,
+                    isGoogle ? PostgresStorageSources.CloudSql : PostgresStorageSources.Azure));
                 continue;
             }
 

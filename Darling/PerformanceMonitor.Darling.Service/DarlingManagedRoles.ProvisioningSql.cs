@@ -660,6 +660,9 @@ GRANT EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerLeg
 --     on the column, for the reason the AWS role does not: it decides which cloud resource the service reads with its own credential.
 {BuildSetAzureResourceIdFunctionSql(config)}
 GRANT EXECUTE ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzureResourceIdSignature}) TO {web}, {mcp};
+-- #13213: a server's Google resource name is written the same way: the column decides which project the service reads.
+{BuildSetGoogleResourceNameFunctionSql(config)}
+GRANT EXECUTE ON FUNCTION {config}.set_monitored_server_google_resource_name({SetGoogleResourceNameSignature}) TO {web}, {mcp};
 -- #12875: a server's Patroni addresses are written the same way: the column decides which hosts the service calls.
 {BuildSetPatroniUrlsFunctionSql(config)}
 GRANT EXECUTE ON FUNCTION {config}.set_monitored_server_patroni_urls({SetPatroniUrlsSignature}) TO {web}, {mcp};
@@ -1065,6 +1068,7 @@ REVOKE EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerSi
 REVOKE EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerSeventeenSignature}) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerLegacySignature}) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzureResourceIdSignature}) FROM {viewer};
+REVOKE EXECUTE ON FUNCTION {config}.set_monitored_server_google_resource_name({SetGoogleResourceNameSignature}) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.set_monitored_server_patroni_urls({SetPatroniUrlsSignature}) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.request_snapshot_now(integer, text, text) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.request_active_queries_live(integer, text) FROM {viewer};

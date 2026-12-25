@@ -99,6 +99,33 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal(0, precondition.GetProperty("hasDetails").GetInt32());
     }
 
+    /// <summary>#13185: a range before the server was added says so, and the Collectors sentence stays for a range that should hold data.</summary>
+    [Theory]
+    [InlineData("rangeLine")]
+    [InlineData("rangeLineWins")]
+    public void ALongAnswerForARangeOutsideTheData_ShowsTheRangesSentence_AndKeepsTheReadsText(string name)
+    {
+        var strip = Run().GetProperty(name);
+        var shown = strip.GetProperty("text").GetString()!.Split("More detail")[0];
+        Assert.StartsWith("This server was added on ", shown, StringComparison.Ordinal);
+        Assert.DoesNotContain("Collectors", shown, StringComparison.Ordinal);
+        Assert.Contains("No Waiting Tasks collector run has ever been recorded", strip.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13185: rows that were collected and are gone never send the reader to the Collectors panel.</summary>
+    [Theory]
+    [InlineData("notHeldNote", "no longer stored", "No Waiting Tasks collector run has ever been recorded")]
+    [InlineData("notHeldLongNote", "holds no data", "No Waiting Tasks collector run has ever been recorded")]
+    [InlineData("notHeldNoNote", "not stored for this range", "cannot rank by reads")]
+    public void ALongAnswerForPurgedRows_SaysTheyAreGone_AndKeepsTheReadsText(string name, string says, string kept)
+    {
+        var strip = Run().GetProperty(name);
+        var shown = strip.GetProperty("text").GetString()!.Split("More detail")[0];
+        Assert.Contains(says, shown, StringComparison.Ordinal);
+        Assert.DoesNotContain("Collectors", shown, StringComparison.Ordinal);
+        Assert.Contains(kept, strip.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AnAnswerThatLostEventsOrWasCut_NeverBecomesTheCleanSentence()
     {

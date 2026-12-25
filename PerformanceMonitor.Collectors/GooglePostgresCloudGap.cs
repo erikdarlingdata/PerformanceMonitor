@@ -8,7 +8,7 @@
 
 namespace PerformanceMonitor.Collectors;
 
-/// <summary>The not-collected sentence for the collectors that read a cloud provider's own service, on Google Cloud SQL and AlloyDB (#13195).</summary>
+/// <summary>The not-collected sentence for the collectors of a cloud provider's own service that have no Google source, on Google Cloud SQL and AlloyDB (#13195).</summary>
 public static class GooglePostgresCloudGap
 {
     /// <summary>Where Google keeps what <paramref name="collectorName"/> reads elsewhere, or null for another engine kind or collector.</summary>
@@ -21,9 +21,6 @@ public static class GooglePostgresCloudGap
 
         var where = collectorName switch
         {
-            "pg_cpu_utilization" => "Its CPU and memory figures are in Google Cloud Monitoring",
-            "pg_instance_metrics" => "Its storage, I/O and connection figures are in Google Cloud Monitoring",
-            "pg_instance_events" => "Its restarts, failovers and changes are in the Google Cloud operations list",
             "pg_instance_cluster" => "Its instances and maintenance are in the Google Cloud console",
             "pg_wait_insights" => "Its statement load and waits are in Google Cloud Query Insights",
             _ => null,

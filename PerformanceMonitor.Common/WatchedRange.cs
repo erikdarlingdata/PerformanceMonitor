@@ -206,6 +206,9 @@ public sealed record WatchedRange(
     private bool CaughtUp(DateTime fromUtc, DateTime nextUtc) =>
         CatchesUp && LostRuns == 0 && (MaxCatchup is not { } limit || nextUtc - fromUtc <= limit);
 
+    /// <summary>The sentence for a range that ends before the server was added, on every surface (#13185).</summary>
+    public static string AddedAfterRange(string added) => $"This server was added on {added}, after this range, so nothing was watched.";
+
     /// <summary>A range that ends in the future is judged up to now.</summary>
     public static DateTime ClipEnd(DateTime endUtc, DateTime nowUtc) => endUtc <= nowUtc ? endUtc : nowUtc;
 
@@ -236,7 +239,7 @@ public sealed record WatchedRange(
         /* A good run in the range proves it was watched, whatever the registration says (a server removed and added again). */
         if (OkRuns == 0 && ServerAddedUtc is { } added && EndUtc <= added)
         {
-            return new(WatchKind.NotWatched, $"This server was added on {time(added)}, after this range, so nothing was watched.");
+            return new(WatchKind.NotWatched, AddedAfterRange(time(added)));
         }
 
         if (OkRuns == 0 && LogFromUtc is { } logFrom && EndUtc <= logFrom)

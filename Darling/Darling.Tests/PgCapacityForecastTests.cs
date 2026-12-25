@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
@@ -190,16 +191,32 @@ public sealed class PgCapacityForecastTests
         Assert.NotNull(first.LimitAtUtc);
     }
 
-    [Theory]
-    [InlineData(MonitoredEngineKind.CloudSqlPostgres)]
-    [InlineData(MonitoredEngineKind.AlloyDbPostgres)]
-    public void Google_IsNotToldToCreateSystemStats(string kind)
+    [Fact]
+    public void CloudSql_NamesTheMissingResourceName_ThenDatesTheWholeDisk()
     {
-        var disk = PgCapacityForecast.Build(Data(engine: kind), AsOf).Disk;
-        Assert.Equal(PgCapacityReasons.NoData, disk.Reason);
-        Assert.Contains("Google Cloud", disk.Sentence, StringComparison.Ordinal);
-        Assert.DoesNotContain("system_stats", disk.Sentence, StringComparison.Ordinal);
+        var none = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.CloudSqlPostgres), AsOf).Disk;
+        Assert.Equal(PgCapacityReasons.NoData, none.Reason);
+        Assert.Contains("Google resource name", none.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("system_stats", none.Sentence, StringComparison.Ordinal);
+
+        /* Used is 100 GB and grows 1 GB a day to 129 on a disk of 150. */
+        var cloud = Enumerable.Range(0, 30).SelectMany(i => new[]
+        {
+            new R.CloudDay("orders-db", "storage_used", (100 + i) * Gb, AsOf.AddDays(-(29 - i))),
+            new R.CloudDay("orders-db", "storage_free", (50 - i) * Gb, AsOf.AddDays(-(29 - i))),
+        }).ToList();
+        var disk = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.CloudSqlPostgres, cloud: cloud), AsOf).Disk;
+        var volume = disk.Volumes.Single();
+        Assert.StartsWith(PgTargetAdvice.GoogleStorageName, volume.Name, StringComparison.Ordinal);
+        Assert.Equal(150 * Gb, volume.Limit!.Value, 0);
+        Assert.Equal(AsOf.AddDays(21).Date, volume.DateUtc);
+        Assert.Contains("automatic storage increase", disk.Sentence, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AlloyDb_NeverGetsADiskDate()
+        => Assert.Equal(PgCapacityReasons.AlloyDbStorageGrows,
+            PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AlloyDbPostgres), AsOf).Disk.Reason);
 
     [Fact]
     public void Azure_WithNoRowsOrNoSize_SaysWhy()

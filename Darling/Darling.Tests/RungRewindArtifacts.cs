@@ -1367,6 +1367,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V412 (#13196): the wider azure_resource_id CHECK, no probe sentinel. The rewind drops it, so a re-run of V412 adds it again.
         new(412, null,
             "ALTER TABLE IF EXISTS config.config_monitored_servers DROP CONSTRAINT IF EXISTS config_monitored_servers_azure_resource_id_check;"),
+        // V413 (#13213): the Google resource name of a server entry, no probe sentinel. The rewind drops it, and its CHECK with it.
+        new(413, null,
+            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS google_resource_name;"),
     ];
 
     /// <summary>

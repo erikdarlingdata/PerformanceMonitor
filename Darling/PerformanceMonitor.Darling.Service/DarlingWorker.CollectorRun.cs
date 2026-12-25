@@ -117,11 +117,11 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// Whether a fault reaching <see cref="RunOneAsync"/>'s general catch counts as a timeout for the backoff (#8891): a SQL Server
-    /// command timeout (number -2) on a connection that stays, or an Azure Monitor read that ran out of time, which holds a sweep slot
+    /// command timeout (number -2) on a connection that stays, or an Azure Monitor or Google Cloud read that ran out of time, which holds a sweep slot
     /// the other servers need. A timeout that dropped the connection is not this collector's statement.
     /// </summary>
     internal static bool IsBackoffTimeout(Exception ex, bool dropped) =>
-        ex is AzureMonitorTimeoutException || (!dropped && ex is SqlException { Number: -2 });
+        ex is AzureMonitorTimeoutException or GoogleCloudTimeoutException || (!dropped && ex is SqlException { Number: -2 });
 
     /// <summary>
     /// #6186: feeds one run's status to the repeat-failure backoff. A PERMISSIONS run with the same answer as the last, or a
@@ -481,6 +481,8 @@ public sealed partial class DarlingWorker
                issue beside it, on the same HostNote channel, following the ForgedCapture pattern above. */
             result = DarlingCollectorRunner.WithRaiseShapedDeadlocksSkippedNote(result);
 
+            result = DarlingCollectorRunner.WithCronJobsHiddenNote(result);
+
             /* #4046: the once-a-day nudge for a self-hosted target still on the text route, BEFORE it ever
                hits the 22021 byte — gated to pg_log_events alone so a target with all three log-tail
                collectors scheduled gets one note a day, not whichever of the three wins the 24-hour gate.
@@ -747,6 +749,17 @@ public sealed partial class DarlingWorker
                status every health surface bands as a setup step with the stored sentence as the remedy, written on every sweep. The
                message names the failed check and never a secret or a token. */
             _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: the Azure Monitor read is not set up",
+                server.Config.DisplayName, collectorName);
+
+            await LogRunAsync(
+                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0, ex.Message,
+                fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
+            return 0;
+        }
+        catch (GoogleCloudPreconditionException ex)
+        {
+            /* #13213: the same for a Google Cloud read. The message names the failed check and never a token or the credential file's content. */
+            _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: the Google Cloud read is not set up",
                 server.Config.DisplayName, collectorName);
 
             await LogRunAsync(

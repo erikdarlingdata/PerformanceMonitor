@@ -142,6 +142,7 @@ const CLAMP_MIN_CHARS = 60;
  * screen reader read all of it) and the stylesheet clips it with an ellipsis (`.clamp-text`); a click, or Enter/Space,
  * opens the rest in place (`.open`) and closes it again. Long collector notes, errors and job messages made rows
  * hundreds of pixels tall. Copy and CSV export read the row data, not this node, so they still give the full text.
+ * `minChars` is the length a value opens from, for a column narrower than the usual cap (#13184).
  * `expandable: false` is for a cell whose row already opens the whole text elsewhere (the Job History detail pane).
  * The toggle stops its event so a clickable row (Collectors) is not also activated.
  */
@@ -153,7 +154,7 @@ export function clampText(text, opts = {}) {
   const node = opts.path
     ? el("span", { class: "clamp-text path-text", dir: "rtl", title: full || null }, [el("bdi", { text: full })])
     : el("span", { class: "clamp-text", title: full || null, text: full });
-  const long = full.length > CLAMP_MIN_CHARS || /[\r\n]/.test(full);
+  const long = full.length > (opts.minChars ?? CLAMP_MIN_CHARS) || /[\r\n]/.test(full);
   if (opts.expandable === false || !long) return node;
   return makeClampToggle(node);
 }
@@ -280,7 +281,7 @@ export function plainEmptyStrip(res, line) {
   const short = line === undefined ? shortEmptyLine(res) || longEmptyLine(res) : line;
   if (!short) return emptyStrip(res.message);
   const nodes = [localizeIsoText(short)];
-  if (typeof res.message === "string" && res.message && res.message !== short) {
+  if (typeof res.message === "string" && res.message && localizeIsoText(res.message) !== nodes[0]) {
     nodes.push(disclosure("More detail", localizeIsoText(res.message), { title: "What the read said, in full" }));
   }
   return el("div", { class: "strip empty plain-empty" }, nodes);
@@ -1144,6 +1145,8 @@ export function emptyMessageText(body) {
      `collected_through_note` is that sentence alone. The page prints it alone, because the red strip above already says the server is offline and why. */
   if (typeof body.collected_through_note === "string" && body.collected_through_note) return plainText(body.collected_through_note);
   const said = String(body.message);
+  /* #13185: a sentence that dates the range is in the browser's zone wherever the page prints it. */
+  if (body.hints && body.hints.range_line) return localizeIsoText(plainText(said));
   const at = body.hints && typeof body.hints.effective_start === "string" ? body.hints.effective_start : null;
   if (!(at && parseUtc(at))) return plainText(said);
   return plainText(said.replace(/\beffective_start \(see hints\)/g, localTime(at)));

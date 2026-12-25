@@ -207,6 +207,11 @@ try {
   const quietCard = fleet.metricBands({ server_name: "srv-q", display_name: "srv-q", is_online: true, has_memory_pressure: false, available_threads: null }, null);
   /* #8778: an idle replica holding more workers than the ceiling (pooled workers, system tasks) with nothing waiting for one. */
   const threadsChip = (card) => findAll(fleet.metricBands(card, null), (n) => hasClass(n, "metric-chip")).map((x) => x.textContent).find((t) => t.startsWith("Threads")) ?? "no chip";
+  const cpuChip = (extra) => findAll(fleet.metricBands({ server_name: "pg", display_name: "pg", is_online: true, is_postgres: true, cpu_severity: "Unknown", ...extra }, null), (n) => hasClass(n, "metric-chip")).map((x) => x.textContent).find((t) => /CPU/.test(t)) ?? "no chip";
+  const cpuSources = {
+    noGoogleName: cpuChip({ cpu_source: "PreconditionGoogleResourceName" }), noAzureId: cpuChip({ cpu_source: "PreconditionAzureResourceId" }),
+    google: cpuChip({ cpu_source: "GoogleMonitoring", total_cpu_percent: 40, cpu_severity: "Healthy" }), gap: cpuChip({ cpu_source: "NotCollected" }),
+  };
   const workersPastCeiling = threadsChip({ server_name: "ag", display_name: "ag", is_online: true, has_memory_pressure: false, total_threads: 1472, current_workers: 1782, available_threads: 0, threads_waiting_for_cpu: 0, requests_waiting_for_threads: 0, threads_severity: "Healthy" });
   /* #8778: a Warning band from runnable tasks names them, the same as the Viewer's Threads value. */
   const runnableWarning = threadsChip({ server_name: "rq", display_name: "rq", is_online: true, has_memory_pressure: false, total_threads: 512, current_workers: 100, threads_waiting_for_cpu: 25, requests_waiting_for_threads: 0, threads_severity: "Warning" });
@@ -916,7 +921,7 @@ try {
     noteHeight,
     noteStore,
     headHeight,
-    alertSetup, quietChips, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
+    alertSetup, quietChips, cpuSources, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
     deadlockRates,
     protectionChip: chipText("Protection"),
     identityChip: chipText("Identity capacity"),

@@ -62,6 +62,7 @@ public partial class AddServerDialog : Window
         InitializeComponent();
         AwsRoleNote.Text = AwsRoleSaveNote;
         AzureResourceIdNote.Text = AzureResourceIdSaveNote;
+        GoogleResourceNameNote.Text = GoogleResourceNameSaveNote;
         _dataService = dataService;
         _serverStore = serverStore;
         _profileStore = profileStore;
@@ -110,6 +111,7 @@ public partial class AddServerDialog : Window
 
             /* #12299: the stored Azure resource id. A blank box on save clears it. */
             AzureResourceIdBox.Text = existing.AzureResourceId ?? "";
+            GoogleResourceNameBox.Text = existing.GoogleResourceName ?? "";
             PatroniUrlsBox.Text = existing.PatroniUrls ?? "";
         }
         SqlServerEngineRadio.IsEnabled = false;
@@ -618,6 +620,18 @@ public partial class AddServerDialog : Window
         return error is null ? (resourceId, null) : (null, error);
     }
 
+    /// <summary>What the dialog says about the Google resource name, beside its box (#13213). The longer text is the box's tooltip.</summary>
+    internal const string GoogleResourceNameSaveNote = "Used only if its project is listed in googleCloud.allowedProjects in darling.json.";
+
+    /// <summary>The Google resource name box as the value to store, or a sentence for the status line (#13213): blank is "not set".
+    /// The project list lives in darling.json, which this seat cannot read, so the service holds that check.</summary>
+    internal static (string? ResourceName, string? Error) ResolveGoogleResourceName(string? text, bool isPostgres)
+    {
+        var resourceName = GoogleResourceSettings.Normalize(text);
+        var error = GoogleResourceSettings.Validate(resourceName, isPostgres);
+        return error is null ? (resourceName, null) : (null, error);
+    }
+
     /// <summary>The Patroni addresses box as the value to store, or a sentence for the status line (#12875): blank is "not set".</summary>
     internal static (string? Urls, string? Error) ResolvePatroniUrls(string? text, bool isPostgres)
     {
@@ -762,6 +776,20 @@ public partial class AddServerDialog : Window
             azureResourceId = resourceId;
         }
 
+        /* #13213: PostgreSQL only; a SQL Server row keeps whatever it already holds. */
+        var googleResourceName = _existing?.GoogleResourceName;
+        if (isPostgres)
+        {
+            var (resourceName, googleError) = ResolveGoogleResourceName(GoogleResourceNameBox.Text, isPostgres);
+            if (googleError is not null)
+            {
+                error = googleError;
+                return null;
+            }
+
+            googleResourceName = resourceName;
+        }
+
         /* #12875: PostgreSQL only; a SQL Server row keeps whatever it already holds. */
         var patroniUrls = _existing?.PatroniUrls;
         if (isPostgres)
@@ -821,6 +849,7 @@ public partial class AddServerDialog : Window
             AwsExternalId = awsExternalId,
             AwsExternalIdSent = awsExternalIdSent,
             AzureResourceId = azureResourceId,
+            GoogleResourceName = googleResourceName,
             PatroniUrls = patroniUrls,
             Auth = auth,
             Username = username,

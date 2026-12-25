@@ -596,9 +596,19 @@ export function emptyCaveat(res, noteShown) {
  */
 export function longEmptyLine(res, emptyText, noteShown) {
   const message = res && typeof res.message === "string" ? res.message : "";
+  /* #13185: the service says in one sentence that the range lies before the server was added, or before this panel's data. */
+  const line = res && res.hints ? res.hints.range_line : null;
+  if (typeof line === "string" && line) return plainText(line);
   if (message.length <= LONG_EMPTY || (res.data && typeof res.data.collected_through === "string")) return null;
   const first = firstSentence(message);
   if (res.status === "unavailable") {
+    /* #13185: rows that are gone were collected, so the Collectors sentence would be false. The note says why, and a text too long for a panel is an MCP client's.
+       An answer without a note is a ranking or filter the hourly rollup cannot give, so the store does hold data for the range. */
+    if (res.hints && res.hints.window_state === "not_held") {
+      const note = typeof res.hints.truncation_note === "string" ? plainText(firstSentence(res.hints.truncation_note)) : "";
+      if (note) return note.length > LONG_EMPTY ? "The store holds no data for this window." : note;
+      return first.length > LONG_EMPTY ? "The detailed rows this panel needs are not stored for this range." : first;
+    }
     /* Some `unavailable` answers did read something (one snapshot of a counter, or a purged day), so their own sentence stands. */
     return /ran successfully|have been purged/.test(message) ? first : "No data was collected for this range. Check the Collectors panel.";
   }
@@ -668,6 +678,7 @@ export function shortEmptyLine(res, extensionLine) {
     return names.join(" and ") + (many ? " are" : " is") + " not installed on this server, so this panel has nothing to show. Install " +
       (many ? "them" : "the extension") + (h.restart_required === true ? " (it needs shared_preload_libraries and a restart)" : "") + " to fill this panel.";
   }
+  if (h.reason === "pg_cron_jobs_hidden") return "Jobs of other logins may be hidden.";
   if (h.reason === "source_unreadable") {
     return "The monitoring login could not read the source for this panel on this server. It needs a grant, or this server does not have that feature.";
   }
