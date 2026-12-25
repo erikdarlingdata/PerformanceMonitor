@@ -2113,7 +2113,7 @@ internal static class PgDisplay
         public string Detail { get; init; } = "";
     }
 
-    /// <summary>The members first, then the maintenance actions, each in the reader's order. A time that AWS did not give prints as blank.</summary>
+    /// <summary>The members first, then the maintenance actions, each in the reader's order. A value that the provider did not give prints as blank.</summary>
     internal static List<InstanceClusterRow> InstanceClusterRows(DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -2123,8 +2123,12 @@ internal static class PgDisplay
             Kind = "Member",
             Name = m.MemberId,
             Status = m.Role,
-            Detail = (m.ParameterGroupStatus is { Length: > 0 } status ? "Parameter group: " + status + ". " : "")
-                + (m.ObservedUtc is { } observed ? "Asked AWS at " + Timestamp(observed) + "." : ""),
+            Detail = (m.State is { Length: > 0 } state ? "State: " + state + ". " : "")
+                + (m.InstanceClass is { Length: > 0 } size ? "Size: " + size + ". " : "")
+                + (m.Availability is { Length: > 0 } availability ? "Availability: " + availability + ". " : "")
+                + (m.StorageType is { Length: > 0 } storage ? "Storage: " + storage + ". " : "")
+                + (m.ParameterGroupStatus is { Length: > 0 } status ? "Parameter group: " + status + ". " : "")
+                + (m.ObservedUtc is { } observed ? "Read at " + Timestamp(observed) + "." : ""),
         }).ToList();
 
         rows.AddRange(snapshot.Maintenance.Select(a => new InstanceClusterRow

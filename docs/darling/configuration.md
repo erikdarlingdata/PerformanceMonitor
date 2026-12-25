@@ -252,7 +252,7 @@ On a Google virtual machine, the default service account is used and you need no
 Give the account these roles on the project:
 
 - `roles/monitoring.viewer`, for CPU, memory, storage, I/O and connections.
-- `roles/cloudsql.viewer` for Cloud SQL or `roles/alloydb.viewer` for AlloyDB, for the events.
+- `roles/cloudsql.viewer` for Cloud SQL or `roles/alloydb.viewer` for AlloyDB, for the events, instances and maintenance.
 
 Turn on these APIs in the project: Cloud Monitoring, and Cloud SQL Admin or AlloyDB.
 

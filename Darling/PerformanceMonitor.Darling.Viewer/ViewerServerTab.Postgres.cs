@@ -987,6 +987,15 @@ public partial class ViewerServerTab
                     : "Its storage, I/O and connection figures are not read from Google Cloud Monitoring. ")
                 + "Set the Google resource name on the server's settings and the collector reads them from the next run.");
 
+    /// <summary>The empty Instance Cluster note of a Google server with no resource name stored. Null for any other server.</summary>
+    internal static PanelNoteText? GoogleInstancesNameNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !server.IsGooglePostgres || server.HasGoogleResourceName
+            ? null
+            : new PanelNoteText(
+                "No instances: this server's Google resource name is not set.",
+                "Its instances and maintenance are not read from Google Cloud. "
+                + "Set the Google resource name on the server's settings and the collector reads them from the next run.");
+
     /// <summary>The empty Instance Events note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
     internal static PanelNoteText? AzureEventsIdNote(DarlingServer server, int rowCount) =>
         rowCount > 0 || !server.IsAzurePostgres || server.HasAzureResourceId
@@ -1070,9 +1079,12 @@ public partial class ViewerServerTab
         /* #13135: the members are stored even when AWS refuses the maintenance call, so an empty list then is not a count of none. */
         var notRead = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(cluster.CollectionTimeUtc, timer) : null;
 
-        ShowNote(PgInstanceClusterNote, await WatchedPanelNotePartsAsync("pg_instance_cluster", clusterRows.Count,
+        ShowNote(PgInstanceClusterNote, GoogleInstancesNameNote(_server, clusterRows.Count) ?? await WatchedPanelNotePartsAsync("pg_instance_cluster", clusterRows.Count,
             "No cluster snapshot was stored in this window.",
-            "No cluster snapshot was stored in this window. The collector reads the cluster members and the queued maintenance from AWS and needs "
+            _server.IsGooglePostgres
+                ? "No cluster snapshot was stored in this window. The collector reads Google Cloud every 15 minutes. It needs roles/cloudsql.viewer "
+                  + "for Cloud SQL or roles/alloydb.viewer for AlloyDB. The Overview tab shows the collector's last run."
+                : "No cluster snapshot was stored in this window. The collector reads the cluster members and the queued maintenance from AWS and needs "
             + "rds:DescribeDBClusters and rds:DescribePendingMaintenanceActions, so a window shorter than its schedule, or a role without those "
             + "grants, reads the same way. The Overview tab shows the collector's last run.",
             startUtc, endUtc, timer, setupInText: true),

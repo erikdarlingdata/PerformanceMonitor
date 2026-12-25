@@ -1451,5 +1451,7 @@ END $$;";
         new Migration(HorizonDbResourceIdCheck.Version, "horizondb-resource-id", HorizonDbResourceIdCheck.MigrationSql),
         /* V413 (#13213): config.config_monitored_servers.google_resource_name, one nullable text column with no default and no backfill, plus a guarded shape CHECK. An older build never names the column, so a rollback reads nothing differently. */
         new Migration(PgGoogleResourceName.Version, "pg-google-resource-name", PgGoogleResourceName.MigrationSql),
+        /* V414 (#13239): collect.pg_instance_cluster gains two nullable columns with no default and no backfill, a catalog change only. */
+        new Migration(PgInstanceClusterState.Version, "pg-instance-cluster-state", PgInstanceClusterState.MigrationSql),
     };
 }

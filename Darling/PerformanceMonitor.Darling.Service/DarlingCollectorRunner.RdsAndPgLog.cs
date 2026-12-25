@@ -1065,18 +1065,36 @@ LIMIT 1";
     /// <summary>#12056: hands this runner the cluster ingestor <see cref="PublishedRdsClusterIngestor"/> returns, so a test can run the worker's dispatch over a fake RDS client.</summary>
     internal void UseRdsClusterIngestorForTests(RdsInstanceClusterIngestor ingestor) => Volatile.Write(ref _rdsCluster, ingestor);
 
+    private Targets.GoogleInstancesIngestor? _googleInstances;
+
+    internal Targets.GoogleInstancesIngestor PublishedGoogleInstancesIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleInstances, () => new Targets.GoogleInstancesIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleInstancesIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleInstancesIngestorForTests(Targets.GoogleInstancesIngestor ingestor) => Volatile.Write(ref _googleInstances, ingestor);
+
     /// <summary>
-    /// The cluster shape and pending maintenance of an Aurora or RDS target (#12056). The only route, and the collector's own
+    /// The cluster shape and pending maintenance of an Aurora or RDS target (#12056), or of a Google one from its instance list (#13239). The only routes, and the collector's own
     /// gate (<see cref="PgInstanceClusterCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceClusterAsync(
         ServerRuntime server, CancellationToken cancellationToken)
     {
+        var started = Stopwatch.GetTimestamp();
+
+        if (server.Target.IsGooglePostgres)
+        {
+            var google = await PublishedGoogleInstancesIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken);
+            var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+
+            return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements, null);
+        }
+
         var ingestor = PublishedRdsClusterIngestor();
 
         var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
-
-        var started = Stopwatch.GetTimestamp();
 
         var outcome = await ingestor.IngestAsync(
             server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
