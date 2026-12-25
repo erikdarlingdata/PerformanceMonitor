@@ -793,8 +793,9 @@ LIMIT 1";
             var usesCsvlog = await PgLogFormatCapability.IsCsvlogEnabledAsync(
                 connection, ReadBinaryFileCacheKey(server), cancellationToken);
 
-            /* #12078: a csvlog route reads no stderr text, so nothing reads the verbosity there. */
-            var errorVerbosity = readErrorVerbosity && !usesCsvlog
+            /* #12078: a csvlog route reads no stderr text, so nothing reads the verbosity there. Azure writes its one text format also when
+               log_destination is csvlog (#13238). */
+            var errorVerbosity = readErrorVerbosity && (!usesCsvlog || server.Target.IsAzurePostgres)
                 ? await PgLogFormatCapability.ErrorVerbosityAsync(connection, ReadBinaryFileCacheKey(server), cancellationToken)
                 : PgLogErrorVerbosity.Unknown;
 
