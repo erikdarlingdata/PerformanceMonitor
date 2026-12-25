@@ -259,7 +259,7 @@ public sealed class AzureLogIngestorLiveTests : IDisposable
     public void TheThreeCollectors_NeedTheIdOfAFlexibleServer(string? resourceId, string host, bool gated, bool horizon)
     {
         var target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, IsAzurePostgres = true, AzureResourceId = resourceId };
-        var addresses = new CollectorAddresses(null, null, resourceId, host);
+        var addresses = new CollectorAddresses(null, null, AzureResourceId: resourceId, Host: host);
         var missing = CollectorAddresses.Missing(MonitoredEngineKind.AzurePostgres, addresses).ToHashSet();
         foreach (var name in new[] { "pg_deadlocks", "pg_log_events", "pg_plan_capture" })
         {
