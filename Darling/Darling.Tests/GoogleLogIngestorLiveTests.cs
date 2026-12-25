@@ -167,13 +167,17 @@ public sealed class GoogleLogIngestorLiveTests : IDisposable
     }
 
     [Fact]
-    public async Task ALogWithNoLineOfTheInstance_SaysSo()
+    public async Task AReadThatGetsNoLine_HasAnotherNoteThanAReadWithNothingNew()
     {
         await WithStoreAsync(async (store, ct) =>
         {
-            var run = await RunAsync(Runner(store, new Fakes.FakeHandler(_ => Fakes.Json("{}"))), "pg_deadlocks", ct);
-            Assert.Equal(0, run.Rows);
-            Assert.Contains("no log line", run.HostNote, StringComparison.Ordinal);
+            var silent = await RunAsync(Runner(store, new Fakes.FakeHandler(_ => Fakes.Json("{}"))), "pg_deadlocks", ct, OtherName);
+            var quiet = await RunAsync(Runner(store, new Fakes.FakeHandler(_ => Fakes.Json("{\"entries\":[" + Entry(1, "LOG:  checkpoint starting: time") + "]}"))), "pg_deadlocks", ct);
+            Assert.Equal(0, silent.Rows);
+            Assert.Equal(0, quiet.Rows);
+            Assert.NotNull(quiet.HostNote);
+            Assert.NotNull(silent.HostNote);
+            Assert.NotEqual(quiet.HostNote, silent.HostNote);
         });
     }
 

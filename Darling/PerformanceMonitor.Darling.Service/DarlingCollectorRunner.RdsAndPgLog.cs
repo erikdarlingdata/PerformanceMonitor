@@ -988,9 +988,9 @@ LIMIT 1";
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, readinessMs + ingest.StoreMs);
         var measurements = MeasurementsFor(server, ingest.ForeignZoneLines, forgedCaptures: ingest.ForgedCaptures, raiseShapedSkipped: ingest.RaiseShapedSkipped,
             slowStatementsDropped: ingest.SlowStatementsDropped, unreadablePlans: ingest.UnreadablePlans);
-        var note = !outcome.SawAnyLine ? "Google Cloud Logging holds no log line of this instance"
-            : ingest.Rows == 0 ? nothingNewNote
-            : null;
+        var note = ingest.Rows > 0 ? null
+            : outcome.SawAnyLine ? nothingNewNote
+            : nothingNewNote + " (Google sent no line for this read)";
         return new CollectorRunResult(ingest.Rows, sqlMs, storageMs, measurements,
             ingest.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
     }
