@@ -17,7 +17,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/* #1776 own-store: every fact mints its own scratch database through ScratchPostgres, so none is [Collection("live-postgres")]. */
+/* #1776 own-store: every live fact runs on its own clone of a prepared store, so none is [Collection("live-postgres")]. */
 
 /// <summary>
 /// #10007: an aggregate whose compression order changed (V279, V294, V324) keeps every chunk compressed before the change in the old order,
@@ -41,44 +41,18 @@ public sealed class AggregateRecompressDrainLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(connection, ct);
-            Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-
-            /* Both plan cache dailies are put back to what a store from before V324 has: compressed in the bucket order. */
-            foreach (var view in new[] { View, UntouchedView })
+            /* The other plan cache daily is left as a store from before V324 has it: compressed in the bucket order, with no applied row. */
+            var relations = new Dictionary<string, string>
             {
-                await ExecAsync(connection, AlterSql(view, "bucket DESC"), ct);
-            }
-
-            var relations = new Dictionary<string, string>();
-            foreach (var view in new[] { View, UntouchedView })
-            {
-                var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, view, ct);
-                Assert.NotNull(materialization);
-                var relation = $"\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"";
-                relations[view] = relation;
-                var seed = await SeedSqlAsync(connection, materialization.Value.Schema, materialization.Value.Name, relation, ct);
-
-                /* Three daily buckets in each of two seeds, a month apart, so the rollup holds more than one chunk. */
-                await ExecSeedAsync(connection, seed, LiveClock.Now().Date.AddDays(-20), ct);
-                await ExecSeedAsync(connection, seed, LiveClock.Now().Date.AddDays(-50), ct);
-                await CompressAllAsync(connection, relation, ct);
-            }
-
-            /* V324's move: the plan cache daily gets the hash order and an applied row. The other daily keeps the old order and has no row. */
-            await ExecAsync(connection, AlterSql(View, PlanCacheDailyCompressionOrder.OrderBy), ct);
-            await ExecAsync(connection,
-                $"INSERT INTO collect.aggregate_compression_order_history (changed_at, view_name, compress_orderby, outcome) VALUES (now() AT TIME ZONE 'UTC', '{View}', '{PlanCacheDailyCompressionOrder.OrderBy}', 'applied')", ct);
+                [View] = await RelationAsync(connection, View, ct),
+                [UntouchedView] = await SeedBucketOrderAsync(connection, UntouchedView, ct),
+            };
 
             var chunksBefore = await ChunkSettingsAsync(connection, View, ct);
             Assert.True(chunksBefore.Count >= 2, "the seed has to fill more than one chunk");
@@ -155,17 +129,12 @@ public sealed class AggregateRecompressDrainLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var all = await ChunksEndingAfterAsync(connection, View, 3650, ct);
             Assert.True(all.Count >= 2, "the seed has to fill more than one chunk");
             Assert.Equal(1L, await ScalarAsync(connection,
@@ -226,17 +195,12 @@ public sealed class AggregateRecompressDrainLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var before = await ChunkSettingsAsync(connection, View, ct);
             var held = (await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates[0].Chunk;
             var heapBefore = await ScalarAsync(connection, $"SELECT pg_total_relation_size('{held}'::regclass)", ct);
@@ -286,17 +250,12 @@ public sealed class AggregateRecompressDrainLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var before = await ChunkSettingsAsync(connection, View, ct);
             var held = (await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates[0].Chunk;
             await using var reader = new NpgsqlConnection(scratch.ConnectionString);
@@ -336,17 +295,12 @@ public sealed class AggregateRecompressDrainLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var before = await ChunkSettingsAsync(connection, View, ct);
             var held = (await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates[0].Chunk;
             var rowsBefore = await ScalarAsync(connection, $"SELECT count(*) FROM {held}", ct);
@@ -410,17 +364,12 @@ public sealed class AggregateRecompressDrainLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var before = await ChunkSettingsAsync(connection, View, ct);
             var held = (await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates[0].Chunk;
             var rowsBefore = await ScalarAsync(connection, $"SELECT count(*) FROM {held}", ct);
@@ -479,17 +428,12 @@ public sealed class AggregateRecompressDrainLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var before = await ChunkSettingsAsync(connection, View, ct);
             var held = (await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates[0].Chunk;
             var rowsBefore = await ScalarAsync(connection, $"SELECT count(*) FROM {held}", ct);
@@ -548,17 +492,12 @@ public sealed class AggregateRecompressDrainLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var before = await ChunkSettingsAsync(connection, View, ct);
             var logger = new CapturingTestLogger();
             var drain = NewDrain(scratch.ConnectionString, logger);
@@ -605,17 +544,12 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var left = await LeaveChunksUncompressedAsync(connection, scratch.ConnectionString, 2, ct);
             var logger = new CapturingTestLogger();
             var closed = true;
@@ -669,17 +603,12 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var left = await LeaveChunksUncompressedAsync(connection, scratch.ConnectionString, 3, ct);
             var policyCompressed = left[0];
             var dropped = left[1];
@@ -718,17 +647,12 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var before = await ChunkSettingsAsync(connection, View, ct);
             Assert.True(before.Count > TimescaleSupport.PerfmonRegroupFailureLimit, "the run has to reach past the failure limit");
             await using var holder = new NpgsqlConnection(scratch.ConnectionString);
@@ -767,17 +691,12 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var left = await LeaveChunksUncompressedAsync(connection, scratch.ConnectionString, 3, ct);
             var logger = new CapturingTestLogger();
             var minPause = TimeSpan.FromSeconds(7);
@@ -822,17 +741,12 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             var left = await LeaveChunksUncompressedAsync(connection, scratch.ConnectionString, 2, ct);
             var logger = new CapturingTestLogger();
             var minPause = TimeSpan.FromSeconds(7);
@@ -881,17 +795,12 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await OldOrderStore.CloneAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
-            {
-                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
-            }
-
             /* Two chunks left by the drain; the one the sweep tries first (the newest) is the one held, so the other follows its failure. */
             var left = await LeaveChunksUncompressedAsync(connection, scratch.ConnectionString, 2, ct);
             var held = left[0];
@@ -1042,32 +951,37 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
             logger, TimescaleSupport.PerfmonRegroupReachDays, TimeSpan.Zero, (_, _) => Task.CompletedTask,
             statementTimeoutSecondsFor, null, null, lockTimeoutOverride);
 
-    /// <summary>Builds the plan cache daily in the old order with two seeds (20 and 50 days back), then moves it to the hash order with an applied row, as V324
-    /// does. Null when TimescaleDB is not there. Returns the materialization relation.</summary>
-    private static async Task<string?> PrepareOldOrderAsync(NpgsqlConnection connection, string connectionString, CancellationToken ct)
+    /// <summary>The plan cache daily compressed in the old order, then moved to the hash order with an applied row, as V324 does. Built once and cloned per test.</summary>
+    private static readonly PreparedStore OldOrderStore = new(PreparedStore.Aggregates, async (connection, _, ct) =>
     {
-        await PgMigrations.MigrateAsync(connection, ct);
-        if (!await LiveTimescaleProbe.TryEnableAsync(connectionString, ct))
-        {
-            return null;
-        }
-
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-        await ExecAsync(connection, AlterSql(View, "bucket DESC"), ct);
-        var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, View, ct);
-        Assert.NotNull(materialization);
-        var relation = $"\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"";
-        var seed = await SeedSqlAsync(connection, materialization.Value.Schema, materialization.Value.Name, relation, ct);
-        await ExecSeedAsync(connection, seed, LiveClock.Now().Date.AddDays(-20), ct);
-        await ExecSeedAsync(connection, seed, LiveClock.Now().Date.AddDays(-50), ct);
-        await CompressAllAsync(connection, relation, ct);
+        await SeedBucketOrderAsync(connection, View, ct);
         await ExecAsync(connection, AlterSql(View, PlanCacheDailyCompressionOrder.OrderBy), ct);
         await ExecAsync(connection,
             $"INSERT INTO collect.aggregate_compression_order_history (changed_at, view_name, compress_orderby, outcome) VALUES (now() AT TIME ZONE 'UTC', '{View}', '{PlanCacheDailyCompressionOrder.OrderBy}', 'applied')", ct);
+    });
+
+    /// <summary>Puts a view in the bucket order and fills it with compressed chunks: three daily buckets in each of two seeds, 20 and 50 days back, so it
+    /// holds more than one chunk. Returns the materialization relation.</summary>
+    private static async Task<string> SeedBucketOrderAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    {
+        await ExecAsync(connection, AlterSql(view, "bucket DESC"), ct);
+        var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, view, ct);
+        Assert.NotNull(materialization);
+        var relation = await RelationAsync(connection, view, ct);
+        var seed = await SeedSqlAsync(connection, materialization.Value.Schema, materialization.Value.Name, relation, ct);
+        var today = LiveClock.Now().Date;
+        await ExecSeedAsync(connection, seed, today.AddDays(-20), ct);
+        await ExecSeedAsync(connection, seed, today.AddDays(-50), ct);
+        await CompressAllAsync(connection, relation, ct);
         return relation;
+    }
+
+    private static async Task<string> RelationAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    {
+        var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, view, ct);
+        Assert.NotNull(materialization);
+        return $"\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"";
     }
 
     /* The compressed chunks of a view whose range_end is inside the last <days> days, less retentionDays when given (the clamp, computed here from the catalog's own clock). */
