@@ -914,6 +914,8 @@ public static class CollectorEngineCapability
         var engine = isRds && !MonitoredEngineKind.IsAurora(engineKind) ? PostgresRdsDescription : MonitoredEngineKind.DescribeEngineKind(engineKind);
         var why = MonitoredEngineKind.IsAzurePostgres(engineKind)
             ? "it is not in azure.extensions and CREATE EXTENSION answers that it is not available"
+            : MonitoredEngineKind.IsAlloyDb(engineKind) && definition.RequiredPgExtensions.Any(r => r.ExtensionName == "pg_qualstats")
+            ? "it must load at server start, and AlloyDB has no database flag that loads it"
             : "the extension is not in pg_available_extensions";
         return $"{serverName} runs {engine}. It does not offer the {string.Join(", ", ManagedPostgresExtensions.UnofferedBy(definition, engineKind, isRds))} extension " +
                $"({why}), so this server does not collect {CapturePathOf(definition.Name)}, and never will. " +

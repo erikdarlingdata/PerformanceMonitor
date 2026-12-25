@@ -21,11 +21,20 @@ public static class ManagedPostgresExtensions
 {
     private static readonly IReadOnlySet<string> s_none = new HashSet<string>(StringComparer.Ordinal);
 
-    /// <summary>The extensions Google Cloud SQL and AlloyDB do not offer (#13195). Both offer pg_qualstats and pg_wait_sampling.</summary>
-    private static readonly IReadOnlySet<string> s_unofferedOnGoogle = new HashSet<string>(StringComparer.Ordinal)
+    /// <summary>The extensions Google Cloud SQL does not offer (#13195). It offers pg_qualstats and pg_wait_sampling.</summary>
+    private static readonly IReadOnlySet<string> s_unofferedOnCloudSql = new HashSet<string>(StringComparer.Ordinal)
     {
         "system_stats",
         "pg_stat_kcache",
+    };
+
+    /// <summary>
+    /// The same for AlloyDB, plus pg_qualstats: CREATE EXTENSION works, but no database flag loads the module at server start,
+    /// and without that it sees its own session only (#13213).
+    /// </summary>
+    private static readonly IReadOnlySet<string> s_unofferedOnAlloyDb = new HashSet<string>(s_unofferedOnCloudSql, StringComparer.Ordinal)
+    {
+        "pg_qualstats",
     };
 
     /// <summary>
@@ -45,7 +54,8 @@ public static class ManagedPostgresExtensions
     /// <c>postgres</c> kind, so <paramref name="isAwsRds"/> says it.
     /// </summary>
     public static IReadOnlySet<string> UnofferedOn(string? engineKind, bool isAwsRds) =>
-        MonitoredEngineKind.IsGooglePostgres(engineKind) ? s_unofferedOnGoogle
+        MonitoredEngineKind.IsAlloyDb(engineKind) ? s_unofferedOnAlloyDb
+        : MonitoredEngineKind.IsCloudSqlPostgres(engineKind) ? s_unofferedOnCloudSql
         : MonitoredEngineKind.IsAzurePostgres(engineKind) || MonitoredEngineKind.IsAurora(engineKind)
             || (isAwsRds && MonitoredEngineKind.IsPostgres(engineKind)) ? s_unofferedOnAzureAndAws
         : s_none;
