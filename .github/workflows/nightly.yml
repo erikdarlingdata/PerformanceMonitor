@@ -108,12 +108,8 @@ jobs:
     outputs:
       has_changes: ${{ steps.check.outputs.has_changes }}
       stamp: ${{ steps.stamp.outputs.stamp }}
+    # No checkout: every other job waits for this one, and the whole history takes over 3 minutes to fetch.
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
-          fetch-depth: 0
-
       # The nightly prerelease stamp, derived ONCE for the whole run and consumed by every job
       # that names an artifact (#3390). Two properties matter and a per-job `date` has neither.
       #
@@ -165,8 +161,10 @@ jobs:
           FROM_SCHEDULE: ${{ inputs.from_schedule }}
           MAP_ONLY: ${{ inputs.map_only }}
         run: |
-          RECENT=$(git log --since="24 hours ago" --oneline | head -1)
-          if [ -z "$RECENT" ]; then
+          # A lookup that fails builds as if there were a new commit.
+          SINCE=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          RECENT=$(gh api "repos/${GITHUB_REPOSITORY}/commits?sha=${GITHUB_SHA}&since=${SINCE}&per_page=1" --jq 'length' || echo unknown)
+          if [ "$RECENT" = "0" ]; then
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
             echo "No new commits — skipping nightly build"
             exit 0
