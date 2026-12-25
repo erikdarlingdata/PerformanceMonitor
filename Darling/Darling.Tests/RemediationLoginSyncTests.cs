@@ -63,6 +63,13 @@ public sealed class RemediationLoginSyncTests(SharedScratchStore store) : IClass
         return entry;
     }
 
+    /// <summary>The entry on a host that refuses at once: validation connects to each server, and a name that does not resolve costs the whole timeout.</summary>
+    private static object AtOnce(object entry)
+    {
+        ((Dictionary<string, object>)entry)["host"] = "127.0.0.1," + FastFailingStore.Port;
+        return entry;
+    }
+
     private static async Task<(string? User, string? Secret)> SlotAsync(NpgsqlDataSource owner, string name, CancellationToken ct)
     {
         await using var command = owner.CreateCommand(
@@ -553,18 +560,14 @@ public sealed class RemediationLoginSyncTests(SharedScratchStore store) : IClass
         try
         {
             var configPath = Path.Combine(root.FullName, "darling.json");
-            var closedPort = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-            closedPort.Start();
-            var port = ((System.Net.IPEndPoint)closedPort.LocalEndpoint).Port;
-            closedPort.Stop();
             await File.WriteAllTextAsync(configPath, JsonSerializer.Serialize(new
             {
-                postgres = new { connectionString = $"Host=127.0.0.1;Port={port};Username=darling;Database=darlingtest;Timeout=2" },
+                postgres = new { connectionString = $"{FastFailingStore.Endpoint};Username=darling;Database=darlingtest;Timeout=2" },
                 servers = new object[]
                 {
-                    Entry("alpha-sql-01", "alpha_fix", blob),
-                    Entry("bravo-sql-01", "bravo_fix", FirstReference),
-                    Entry("charlie-sql-01", "charlie_fix"),
+                    AtOnce(Entry("alpha-sql-01", "alpha_fix", blob)),
+                    AtOnce(Entry("bravo-sql-01", "bravo_fix", FirstReference)),
+                    AtOnce(Entry("charlie-sql-01", "charlie_fix")),
                 },
             }), TestContext.Current.CancellationToken);
 
