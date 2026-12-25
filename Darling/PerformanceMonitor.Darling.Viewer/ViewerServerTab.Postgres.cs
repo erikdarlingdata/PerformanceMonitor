@@ -170,11 +170,12 @@ public partial class ViewerServerTab
     /// Rows left out because they are not in the collector's newest capture (#7878, #7910). <see cref="NothingNow"/> is
     /// shown when no current row is left, and <see cref="AtLeast"/> marks a count read from a full page.
     /// </summary>
-    internal readonly record struct ClearedRows(int Count, string Noun, string NothingNow, bool AtLeast = false)
+    internal readonly record struct ClearedRows(int Count, string Noun, string NothingNow, bool AtLeast = false, string? Dropped = null)
     {
-        /// <summary>The count, as the note says it.</summary>
-        internal string Sentence =>
-            $"{(AtLeast ? "At least " : string.Empty)}{Count} {Noun}{(Count == 1 ? string.Empty : "s")} from earlier in this window "
+        /// <summary>The names in <see cref="Dropped"/> when the caller has them, else the count, as the note says it.</summary>
+        internal string Sentence => Dropped is not null
+            ? $"{Dropped} {CountText.WasOrWere(Count)} present earlier in this window and {(Count == 1 ? "has" : "have")} been dropped since."
+            : $"{(AtLeast ? "At least " : string.Empty)}{Count} {Noun}{(Count == 1 ? string.Empty : "s")} from earlier in this window "
             + $"{(Count == 1 && !AtLeast ? "is" : "are")} not in the newest capture, so {(Count == 1 && !AtLeast ? "it is" : "they are")} not listed here.";
 
         internal static ClearedRows Xmin(int count) => new(count, "xmin holder", "Nothing holds the xmin horizon back in the newest capture.");
@@ -185,6 +186,9 @@ public partial class ViewerServerTab
         internal static ClearedRows Wraparound(int count) => new(count, "database", "No per-database freeze headroom was collected in the newest capture.");
 
         internal static ClearedRows Slot(int count) => new(count, "replication slot", "The newest capture has no replication slots.");
+
+        /// <summary>The dropped slots by name, as get_pg_replication_slots names them (#13259).</summary>
+        internal static ClearedRows Slot(IReadOnlyList<string> dropped) => Slot(dropped.Count) with { Dropped = CountText.Names(dropped) };
     }
 
     /// <summary>Shows a note on a panel's TextBlock: the short line, and the full explanation as its tooltip (cleared when there is none).</summary>
@@ -2209,7 +2213,7 @@ public partial class ViewerServerTab
             "This server has no replication slots, so nothing is retaining WAL or pinning an xmin on their "
             + "account. Zero rows is the healthy answer here, not a missing read.");
         var note = PanelNoteParts("pg_replication_slots", current.Count, slotShort, slotFull,
-            ClearedRows.Slot(rows.Count - current.Count));
+            ClearedRows.Slot(rows.Where(r => !r.IsCurrent).Select(r => r.SlotName).OrderBy(n => n, StringComparer.Ordinal).ToList()));
         /* #12755: says so when no slot is logical, so the dashes read as nothing to decode. */
         var noLogical = current.Count > 0 && current.All(r => r.SlotType != "logical") ? DarlingPgSlotReader.NoLogicalSlotNote : "";
         ShowNote(PgReplicationNote, note, noLogical.Length > 0 ? " " + noLogical : "");

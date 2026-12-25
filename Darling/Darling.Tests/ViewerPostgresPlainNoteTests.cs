@@ -141,6 +141,12 @@ public sealed class ViewerPostgresPlainNoteTests
         Assert.StartsWith("At least 2 tables from earlier in this window are not in the newest capture",
             ViewerServerTab.ClearedRows.Autovacuum(2, atLeast: true).Sentence, StringComparison.Ordinal);
 
+        /* #13259: a dropped slot is named, up to three and then a count. */
+        var named = ViewerServerTab.ClearedRows.Slot(["s1", "s2", "s3", "s4", "s5"]).Sentence;
+        Assert.Contains("s3", named, StringComparison.Ordinal);
+        Assert.DoesNotContain("s4", named, StringComparison.Ordinal);
+        Assert.Contains("2 more", named, StringComparison.Ordinal);
+
         var cleared = ViewerServerTab.ClearedRows.Slot(2);
         Assert.Equal("gap", ViewerServerTab.EmptyNoteParts("gap", offline: false, rowCount: 0, Short, Full, cleared).Text);
         Assert.Equal(ViewerServerTab.OfflineEmptyText, ViewerServerTab.EmptyNoteParts(null, offline: true, rowCount: 0, Short, Full, cleared).Text);

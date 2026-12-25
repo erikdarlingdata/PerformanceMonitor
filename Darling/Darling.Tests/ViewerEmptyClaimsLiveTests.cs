@@ -17,6 +17,7 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -235,6 +236,68 @@ public sealed class ViewerEmptyClaimsLiveTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
             await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>#13253: a comparison baseline with no rows says why, and only one that was watched and is held lets a row be NEW.</summary>
+    [Fact]
+    public async Task AnEmptyBaseline_SaysWhy_AndLetsARowBeNewOnlyWhenWatchedAndHeld()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Viewer empty-baseline cases.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var now = DateTime.UtcNow;
+        var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
+        var start = end.AddHours(-24);
+        await SeedAsync(connection, end, ct);
+        /* 9304's runs stored rows that are gone. */
+        await using (var purged = new NpgsqlCommand($"""
+            INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+            SELECT 9304, 's9304', 's9304', TRUE, 16, created_date, created_date FROM collect.servers WHERE server_id = {Watched};
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            SELECT 900000 + log_id, 9304, 's9304', collector_name, collection_time, 10, 'SUCCESS', 5
+            FROM collect.collection_log WHERE server_id = {Watched};
+            """, connection))
+        {
+            await purged.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        const string nothingCollected = "no data was collected";
+        foreach (var (collector, readStart) in new (string, Func<int, DateTime, DateTime, CancellationToken, Task<DateTime?>>)[]
+        {
+            ("query_stats", viewer.GetQueryStatsWindowFloorAsync),
+            ("procedure_stats", viewer.GetProcedureStatsWindowFloorAsync),
+            ("query_store", viewer.GetQueryStoreWindowFloorAsync),
+        })
+        {
+            async Task CheckAsync(int id, int daysBack, Task<DateTime?>? dataStart, string says, bool collectedNothing, bool isNew)
+            {
+                var baseline = (From: start.AddDays(-daysBack), To: end.AddDays(-daysBack));
+                var (verdict, from) = await viewer.JudgeEmptyBaselineAsync(
+                    id, collector, baseline.From, baseline.To, dataStart ?? readStart(id, baseline.From, baseline.To, ct), ct);
+                var heldFrom = ComparisonBaselineNote.HeldFrom(true, baseline, from, RawWindowFloor.IsTruncated) is { } held ? $"{held:s}" : null;
+                var text = ComparisonBaselineNote.EmptyBaseline(verdict, heldFrom);
+                Assert.Contains(says, text, StringComparison.Ordinal);
+                Assert.Equal((collectedNothing, isNew), (text.Contains(nothingCollected, StringComparison.Ordinal), ComparisonBaselineNote.NewStands(verdict, heldFrom)));
+            }
+
+            await CheckAsync(9304, 0, null, "no longer stored", collectedNothing: false, isNew: false);
+            await CheckAsync(Watched, 0, null, "was watched", collectedNothing: false, isNew: true);
+            await CheckAsync(Stopped, 0, null, "Only ", collectedNothing: false, isNew: false);
+            await CheckAsync(Failed, 0, null, "no run succeeded", collectedNothing: true, isNew: false);
+            await CheckAsync(Watched, 10, null, "did not run", collectedNothing: true, isNew: false);
+            await CheckAsync(Watched, 31, null, "was added on", collectedNothing: true, isNew: false);
+
+            /* A longer kept source holds the baseline, or its last part, for other databases. */
+            await CheckAsync(9304, 0, Task.FromResult<DateTime?>(start), "was watched", collectedNothing: false, isNew: true);
+            await CheckAsync(9304, 0, Task.FromResult<DateTime?>(start.AddHours(16)), $"{start.AddHours(16):s}", collectedNothing: false, isNew: false);
+            await CheckAsync(9304, 0, Task.FromException<DateTime?>(new InvalidOperationException("planted")), "could not be read", collectedNothing: false, isNew: false);
         }
     }
 

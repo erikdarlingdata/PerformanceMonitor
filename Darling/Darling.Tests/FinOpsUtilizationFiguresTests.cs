@@ -178,7 +178,7 @@ public sealed class FinOpsUtilizationFiguresTests
     [Fact]
     public void Explanation_ForHighStolenMemory_SaysMemoryIsUnderPressure()
     {
-        var dto = Dto("UNDER_PROVISIONED", p95: 5m, total: 1000, bp: 275, phys: 1000);
+        var dto = Dto("UNDER_PROVISIONED", p95: 5m, total: 1000, bp: 275, phys: 1000) with { TargetMemoryMb = 1000 };
         var text = FinOpsUtilizationFigures.Explanation(dto, CultureInfo.InvariantCulture);
         Assert.StartsWith("Memory is under pressure: stolen memory is 73%", text);
         Assert.DoesNotContain("may have more resources", text);
@@ -188,10 +188,12 @@ public sealed class FinOpsUtilizationFiguresTests
     [Fact]
     public void TheMcpStolenMemoryNote_IsTheViewersTooltipTextAboveAmber_AndAbsentBelow()
     {
-        Assert.Equal(ProvisioningVerdict.StolenMemoryNote(72.5, System.Globalization.CultureInfo.InvariantCulture), PerformanceMonitor.Darling.Service.Mcp.DarlingMcpFinOpsTools.StolenMemoryNoteOrNull(72.5));
-        Assert.Contains("outside the buffer pool", PerformanceMonitor.Darling.Service.Mcp.DarlingMcpFinOpsTools.StolenMemoryNoteOrNull(72.5));
-        Assert.Null(PerformanceMonitor.Darling.Service.Mcp.DarlingMcpFinOpsTools.StolenMemoryNoteOrNull(20));
-        Assert.Equal("", ProvisioningVerdict.StolenMemoryNote(20, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(ProvisioningVerdict.StolenMemoryNote(new StolenMemory(1000, 1000, 275), 3, System.Globalization.CultureInfo.InvariantCulture), PerformanceMonitor.Darling.Service.Mcp.DarlingMcpFinOpsTools.StolenMemoryNoteOrNull(new StolenMemory(1000, 1000, 275), 3));
+        Assert.Contains("outside the buffer pool", PerformanceMonitor.Darling.Service.Mcp.DarlingMcpFinOpsTools.StolenMemoryNoteOrNull(new StolenMemory(1000, 1000, 275), 3));
+        Assert.Null(PerformanceMonitor.Darling.Service.Mcp.DarlingMcpFinOpsTools.StolenMemoryNoteOrNull(new StolenMemory(1000, 1000, 800), 3));
+        /* #13260: the same share on a server far below its target is not flagged. */
+        Assert.Null(PerformanceMonitor.Darling.Service.Mcp.DarlingMcpFinOpsTools.StolenMemoryNoteOrNull(new StolenMemory(1000, 8000, 275), 3));
+        Assert.Equal("", ProvisioningVerdict.StolenMemoryNote(new StolenMemory(1000, 1000, 800), 3, System.Globalization.CultureInfo.InvariantCulture));
     }
 
     [Fact]

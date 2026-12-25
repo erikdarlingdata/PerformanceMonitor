@@ -48,7 +48,12 @@ public sealed class FinOpsVerdictSamplesTests
         using var stolen = (DbDataReader)AzureSqlDatabaseMasterPinsTests.FleetRow(0, "Enterprise Edition", totalMemoryMb: 1000, bufferPoolMb: 275);
         using var spare = (DbDataReader)AzureSqlDatabaseMasterPinsTests.FleetRow(0, "Enterprise Edition", totalMemoryMb: 1000, bufferPoolMb: 800);
 
+        using var nearTarget = (DbDataReader)AzureSqlDatabaseMasterPinsTests.FleetRow(0, "Enterprise Edition", totalMemoryMb: 1000, bufferPoolMb: 275, targetMemoryMb: 1100);
+        using var farBelowTarget = (DbDataReader)AzureSqlDatabaseMasterPinsTests.FleetRow(0, "Enterprise Edition", totalMemoryMb: 1000, bufferPoolMb: 275, targetMemoryMb: 8000);
+
         Assert.Equal(ProvisioningVerdict.UnderProvisioned, LocalDataService.FleetProvisioningStatusFor(stolen));
+        Assert.Equal(ProvisioningVerdict.UnderProvisioned, LocalDataService.FleetProvisioningStatusFor(nearTarget));
+        Assert.Equal(ProvisioningVerdict.OverProvisioned, LocalDataService.FleetProvisioningStatusFor(farBelowTarget));
         Assert.Equal(ProvisioningVerdict.OverProvisioned, LocalDataService.FleetProvisioningStatusFor(spare));
     }
 

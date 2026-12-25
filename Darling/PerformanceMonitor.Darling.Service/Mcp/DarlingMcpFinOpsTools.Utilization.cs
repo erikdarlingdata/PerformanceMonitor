@@ -26,7 +26,7 @@ public sealed partial class DarlingMcpFinOpsTools
         "utilization: fixed 24h verdict, health score, cost, 7-day trend.";
 
     internal const string UtilizationViewGuide =
-        "utilization reads a fixed 24-hour window and a fixed 7-day trend; hours_back other than 24 and limit other than 10 are refused. verdict is RIGHT_SIZED, OVER_PROVISIONED, UNDER_PROVISIONED, NOT_ENOUGH_DATA (fewer than 12 CPU samples in the window) or NOT_APPLICABLE, and null when the window holds no CPU sample. Stolen memory at or above 60% is UNDER_PROVISIONED (memory pressure), never OVER_PROVISIONED, and stolen_memory_note says why a high stolen_memory_pct is flagged. health_score is 0-100: CPU 40%, memory 30%, storage 30% (health_score is null when there is no CPU sample, with health_score_note saying so; cpu.avg_cpu_pct, p95_cpu_pct and max_cpu_pct are null then too, never 0); health_band is good at 80 and above, fair at 60 and above, else poor. stolen_memory_pct is (total server memory - buffer pool) / total server memory; buffer_pool_pct is buffer pool / physical memory. free_space_pct is the latest database-size snapshot's free share, 100 when none exists. monthly_cost_usd comes from the server's registered monthly cost and annual_cost_usd is 12 times it; both are null when no cost is set or it is 0 or less. In every view, percentages are rounded to 0.1, ratios (memory_ratio) to 3 places and megabyte figures to 2 places (a nonzero value under 0.01 MB keeps two significant digits), unless a view's own guide gives another precision; no figure carries trailing zeros, so a zero is 0. provisioning_trend holds at most trend_days rows, one per UTC calendar day that has a CPU sample: the six whole days before today, then today so far. part_day is true on today's row only: its UTC day has not ended, so its figures and verdict cover only the hours collected so far. A server with no memory sample answers status empty (or not_collected when its engine cannot supply one) instead of this payload. On engine edition 5 memory_basis is memory_limit and cpu_count is the vCore count (null when the service objective names none). Text numbers use the invariant culture. Times are UTC.";
+        "utilization reads a fixed 24-hour window and a fixed 7-day trend; hours_back other than 24 and limit other than 10 are refused. verdict is RIGHT_SIZED, OVER_PROVISIONED, UNDER_PROVISIONED, NOT_ENOUGH_DATA (fewer than 12 CPU samples in the window) or NOT_APPLICABLE, and null when the window holds no CPU sample. Stolen memory at or above 60% is UNDER_PROVISIONED (memory pressure), never OVER_PROVISIONED, but only when total server memory is at least 90% of target (or target is unknown), and stolen_memory_note says why a high stolen_memory_pct is flagged. health_score is 0-100: CPU 40%, memory 30%, storage 30% (health_score is null when there is no CPU sample, with health_score_note saying so; cpu.avg_cpu_pct, p95_cpu_pct and max_cpu_pct are null then too, never 0); health_band is good at 80 and above, fair at 60 and above, else poor. stolen_memory_pct is (total server memory - buffer pool) / total server memory; buffer_pool_pct is buffer pool / physical memory. free_space_pct is the latest database-size snapshot's free share, 100 when none exists. monthly_cost_usd comes from the server's registered monthly cost and annual_cost_usd is 12 times it; both are null when no cost is set or it is 0 or less. In every view, percentages are rounded to 0.1, ratios (memory_ratio) to 3 places and megabyte figures to 2 places (a nonzero value under 0.01 MB keeps two significant digits), unless a view's own guide gives another precision; no figure carries trailing zeros, so a zero is 0. provisioning_trend holds at most trend_days rows, one per UTC calendar day that has a CPU sample: the six whole days before today, then today so far. part_day is true on today's row only: its UTC day has not ended, so its figures and verdict cover only the hours collected so far. A server with no memory sample answers status empty (or not_collected when its engine cannot supply one) instead of this payload. On engine edition 5 memory_basis is memory_limit and cpu_count is the vCore count (null when the service objective names none). Text numbers use the invariant culture. Times are UTC.";
 
     /// <summary>The calendar days the utilization trend lists, today included; the payload's <c>trend_days</c> and the most rows
     /// <c>provisioning_trend</c> holds (<see cref="ProvisioningTrendWindow"/>).</summary>
@@ -113,8 +113,8 @@ public sealed partial class DarlingMcpFinOpsTools
                 memory_ratio = FinOpsWireFigures.Ratio(dto.MemoryRatio),
                 buffer_pool_pct = FinOpsWireFigures.Pct(FinOpsUtilizationFigures.BufferPoolPct(dto.BufferPoolMb, dto.PhysicalMemoryMb)),
                 stolen_memory_pct = FinOpsWireFigures.Pct(FinOpsUtilizationFigures.StolenMemoryPct(dto.TotalMemoryMb, dto.BufferPoolMb)),
-                /* The Viewer's tooltip text for an amber or red figure (#6139); null while the figure is below amber. */
-                stolen_memory_note = StolenMemoryNoteOrNull(FinOpsUtilizationFigures.StolenMemoryPct(dto.TotalMemoryMb, dto.BufferPoolMb)),
+                /* The Viewer's tooltip text for an amber or red figure (#6139); null while the figure is not memory pressure. */
+                stolen_memory_note = StolenMemoryNoteOrNull(FinOpsUtilizationFigures.StolenMemoryOf(dto), dto.EngineEdition),
                 /* #7906: null, with grant_reason saying why, when no memory grant sample was collected in the window (the collector off,
                    gated by the engine edition or not yet run); never the 0 waiters and 0% utilization an idle server reads. */
                 max_grant_waiters = dto.MaxGrantWaiters,
@@ -141,10 +141,10 @@ public sealed partial class DarlingMcpFinOpsTools
         }, McpHelpers.JsonOptions);
     }
 
-    /// <summary>The Stolen Mem % note (<see cref="ProvisioningVerdict.StolenMemoryNote"/>), or null while the figure is below amber, so the field is absent rather than empty.</summary>
-    internal static string? StolenMemoryNoteOrNull(double stolenPercent)
+    /// <summary>The Stolen Mem % note (<see cref="ProvisioningVerdict.StolenMemoryNote"/>), or null while the figure is not memory pressure, so the field is absent rather than empty.</summary>
+    internal static string? StolenMemoryNoteOrNull(StolenMemory stolen, int? engineEdition)
     {
-        var note = ProvisioningVerdict.StolenMemoryNote(stolenPercent, System.Globalization.CultureInfo.InvariantCulture);
+        var note = ProvisioningVerdict.StolenMemoryNote(stolen, engineEdition, System.Globalization.CultureInfo.InvariantCulture);
         return note.Length == 0 ? null : note;
     }
 }

@@ -1057,7 +1057,7 @@ public sealed class ViewerPostgresTabsTests
             ["PgSlotRow.FirstRetainedWalBytes"] = "RetainedWalTrend — the window's start, as a signed delta",
             ["PgSlotRow.FirstSeenAt"] = "RetainedWalTrend — the delta's other end; the window is the toolbar's",
             ["PgSlotRow.IsActive"] = "ActiveText, and the inactive row highlight",
-            ["PgSlotRow.IsCurrent"] = "not shown: the Viewer reads with includeCleared true, lists only the IsCurrent rows, and the panel note counts the rest as cleared (ClearedRows)",
+            ["PgSlotRow.IsCurrent"] = "not shown: the Viewer reads with includeCleared true, lists only the IsCurrent rows, and the panel note names the rest as dropped (ClearedRows)",
             ["PgSlotRow.LatestCaptureAt"] = "not shown: it is the newest run's time for every row, which the toolbar's window already says",
             ["PgSlotRow.RetainedWalBytes"] = "RetainedWal — the same number, formatted",
             ["PgSlotRow.SafeWalSizeBytes"] = "SafeWalSize — the same number, formatted",

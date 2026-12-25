@@ -417,10 +417,10 @@
                             <DataGridTextColumn Header="Max SQL Server CPU %" Binding="{Binding MaxCpuPct, StringFormat='{}{0:N1}'}" Width="100">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <!-- The figure that decides a low-CPU day's verdict: at 60% or more the day reads UNDER PROVISIONED. -->
+                            <!-- The figure that decides a low-CPU day's verdict: at 60% or more, with total server memory near its target, the day reads UNDER PROVISIONED. -->
                             <DataGridTextColumn Binding="{Binding StolenMemoryPct, StringFormat='{}{0:N1}', TargetNullValue='--'}" Width="Auto" MinWidth="110">
                                 <DataGridTextColumn.Header>
-                                    <TextBlock Text="Stolen Mem %" FontWeight="Bold" ToolTip="Stolen memory as a share of total server memory, averaged over the day. At 60% or more the day reads UNDER PROVISIONED even at low CPU."/>
+                                    <TextBlock Text="Stolen Mem %" FontWeight="Bold" ToolTip="Stolen memory as a share of total server memory, averaged over the day. At 60% or more, with total server memory at 90% or more of its target, the day reads UNDER PROVISIONED even at low CPU."/>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>

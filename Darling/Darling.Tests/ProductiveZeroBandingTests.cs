@@ -764,18 +764,19 @@ public sealed class ProductiveZeroBandingTests
     }
 
     /// <summary>
-    /// The set, by name: the seven the #4620 ruling named plus query_stats (#6453), and not memory_grant_stats.
+    /// The set, by name: the seven the #4620 ruling named plus query_stats (#6453) and ssrs_execution_log (#13259), and not memory_grant_stats.
     /// It must also stay disjoint from the event, on-load and interval sets, because the predicate checks
     /// those first: a member that was also an event collector could never reach this arm. Both suites pin
     /// the names against the catalog in SwallowedItemFailureTests.
     /// </summary>
     [Fact]
-    public void TheActivitySourcedSet_NamesTheEightActivityReads_AndNothingElse()
+    public void TheActivitySourcedSet_NamesTheActivityReads_AndNothingElse()
     {
         var expected = new[]
         {
             "waiting_tasks", "query_snapshots", "running_jobs", "job_history",
             "procedure_stats", "pg_lock_stats", "pg_session_states", "query_stats",
+            "ssrs_execution_log",
         };
 
         Assert.Equal(

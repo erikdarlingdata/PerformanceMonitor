@@ -197,8 +197,55 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
                     .Select(r => (r.Key, r.Exec, r.Duration, r.Cpu, r.Reads, r.BaselineExec, r.BaselineDuration, r.BaselineCpu, r.BaselineReads)));
         });
 
-    private sealed record Row(string Database, string Schema, string Object, string Text, long Exec, double Duration, double Cpu, double Reads,
-        long BaselineExec, double BaselineDuration, double BaselineCpu, double BaselineReads)
+    /// <summary>#13253: raw is purged, the io hourly rollup starts inside the window and after the baseline, and the interval hourly rows reach back over
+    /// both. The comparison reads those, with blank reads.</summary>
+    [Fact]
+    public Task Comparison_ThatStartsBeforeTheReadsRollup_ReadsTheOlderHourlyRows() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var older = Hour.AddDays(-6);
+            var current = (Start: older.AddMinutes(17), End: older.AddHours(8).AddMinutes(33));
+            var baseline = (Start: older.AddDays(-1).AddMinutes(17), End: older.AddDays(-1).AddHours(8).AddMinutes(33));
+            await using (var seed = new NpgsqlCommand($"""
+                INSERT INTO collect.procedure_stats
+                    (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type, sql_handle,
+                     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_physical_reads, sample_interval_seconds)
+                SELECT {ServerId}::bigint * 1000000 + row_number() OVER (ORDER BY t, k), t, {ServerId}, '{ServerName}', 'DbA', 'dbo', 'usp_' || k, 'P', '0xS' || k,
+                       1 + k + extract(minute FROM t)::int % 3, 1000 * (1 + k), 900 * (k + 1), 100, k + 1, 300
+                FROM generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t, generate_series(0, 2) AS k
+                """, connection))
+            {
+                seed.Parameters.AddWithValue(NpgsqlDbType.Timestamp, older.AddDays(-1).AddHours(-1));
+                seed.Parameters.AddWithValue(NpgsqlDbType.Timestamp, older.AddHours(10));
+                Assert.True(await seed.ExecuteNonQueryAsync(ct) > 500);
+            }
+
+            foreach (var (view, from) in new[] { (TimescaleSupport.ProcedureStatsIntervalHourlyView, Hour.AddDays(-8)), (TimescaleSupport.ProcedureStatsIoHourlyView, older.AddHours(4)) })
+            {
+                await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+                refresh.Parameters.AddWithValue(NpgsqlDbType.Timestamp, from);
+                refresh.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour);
+                await refresh.ExecuteNonQueryAsync(ct);
+            }
+
+            /* The hour a window starts in is read whole and the minutes past the last whole hour are gone with raw. */
+            var wholeHours = await RawAsync(connection, (older.AddSeconds(-1), older.AddHours(8).AddSeconds(-1)),
+                (older.AddDays(-1).AddSeconds(-1), older.AddDays(-1).AddHours(8).AddSeconds(-1)), ct);
+            Assert.Equal(3, wholeHours.Count(r => r.Exec > 0 && r.BaselineExec > 0));
+            await using (var purge = new NpgsqlCommand("DELETE FROM collect.procedure_stats", connection))
+            {
+                Assert.True(await purge.ExecuteNonQueryAsync(ct) > 500);
+            }
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var read = Rows(await viewer.GetProcedureStatsComparisonAsync(ServerId, current.Start, current.End, baseline.Start, baseline.End, cancellationToken: ct));
+            Assert.Equal(wholeHours.Select(r => (r.Key, r.Exec, r.Duration, r.Cpu, r.BaselineExec, r.BaselineDuration, r.BaselineCpu)),
+                read.Select(r => (r.Key, r.Exec, r.Duration, r.Cpu, r.BaselineExec, r.BaselineDuration, r.BaselineCpu)));
+            Assert.All(read, r => Assert.Equal((null, null), (r.Reads, r.BaselineReads)));
+        });
+
+    private sealed record Row(string Database, string Schema, string Object, string Text, long Exec, double Duration, double Cpu, double? Reads,
+        long BaselineExec, double BaselineDuration, double BaselineCpu, double? BaselineReads)
     {
         public string Key => $"{Database}|{Schema}|{Object}";
     }
