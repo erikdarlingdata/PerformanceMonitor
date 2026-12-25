@@ -1828,14 +1828,16 @@ public sealed partial class ViewerDataService
         => GetQueryStoreComparisonAsync(serverId, currentStart, currentEnd, baselineStart, baselineEnd, databaseNames, rawStartsAt: null, cancellationToken);
 
     /// <summary>Query-Store current-vs-baseline comparison rows (shared .Ui item; delta % + NEW/GONE badges).
-    /// <paramref name="rawStartsAt"/> gets raw's start when raw answers windows it holds only part of (#13010).</summary>
+    /// <paramref name="rawStartsAt"/> gets raw's start when raw answers windows it holds only part of (#13010). <paramref name="baselineDataStart"/>
+    /// gets where the data of the source that answers the baseline starts (#13201).</summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStoreComparisonAsync(
         int serverId,
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
         IReadOnlyList<string>? databaseNames,
         Action<DateTime>? rawStartsAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<Task<DateTime?>>? baselineDataStart = null)
     {
         /* #13136: the table read below needs the version while this method holds its connection, and the lookup leases one of its own. */
         _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
@@ -1847,17 +1849,28 @@ public sealed partial class ViewerDataService
         /* #11493: the interval table first, for each window the gate lets it serve. Null is "read raw": the gate said no for both windows, or
            the table read failed. */
         var fromTable = await TryGetQueryStoreComparisonFromTableAsync(
-            connection, serverId, currentStart, currentEnd, baselineStart, baselineEnd, databaseNames, keyTestReady, cancellationToken);
+            connection, serverId, currentStart, currentEnd, baselineStart, baselineEnd, databaseNames, keyTestReady, cancellationToken, baselineDataStart);
         if (fromTable is not null)
         {
             return fromTable;
         }
 
-        if (rawStartsAt is not null
+        var firstStart = currentStart < baselineStart ? currentStart : baselineStart;
+        DateTime? rawStart = null;
+        if ((rawStartsAt is not null || baselineDataStart is not null)
             && await QueryStoreRawStartInsideAsync(
-                serverId, currentStart < baselineStart ? currentStart : baselineStart, currentEnd > baselineEnd ? currentEnd : baselineEnd, cancellationToken, connection) is { } rawStart)
+                serverId, firstStart, currentEnd > baselineEnd ? currentEnd : baselineEnd, cancellationToken, connection) is { } insideStart)
         {
-            rawStartsAt(rawStart);
+            rawStart = insideStart;
+            rawStartsAt?.Invoke(insideStart);
+        }
+
+        /* #13201: the probe above asks nothing for a start within raw's retention, where a server added later still holds only a part. */
+        if (baselineDataStart is not null)
+        {
+            HandOver(baselineDataStart, QueryStoreIntervalWide.StartIsOlderThanRaw(firstStart)
+                ? Task.FromResult(rawStart)
+                : GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, ViewerReadScope.Effective(cancellationToken)));
         }
 
         var comparisonSql = keyTestReady
@@ -1879,7 +1892,8 @@ public sealed partial class ViewerDataService
     internal async Task<List<QueryStatsComparisonItem>?> TryGetQueryStoreComparisonFromTableAsync(
         Npgsql.NpgsqlConnection connection, int serverId,
         DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd,
-        IReadOnlyList<string>? databaseNames, bool keyTestReady, CancellationToken cancellationToken)
+        IReadOnlyList<string>? databaseNames, bool keyTestReady, CancellationToken cancellationToken,
+        Action<Task<DateTime?>>? baselineDataStart = null)
     {
         LastComparisonTableReadFailure = null;
         try
@@ -1920,6 +1934,15 @@ public sealed partial class ViewerDataService
                 LastComparisonTableReadFailure = $"read raw: current window: {current.Why}; baseline window: {baseline.Why}";
                 ViewerLogger.Debug("QueryStore", $"Query Store comparison: reading raw history (current window: {current.Why}; baseline window: {baseline.Why}) (#11493)");
                 return null;
+            }
+
+            /* #13201: the table's own read start is where its history of the server starts. A baseline raw answers beside it is asked on a
+               second connection, which nothing here waits for. */
+            if (baselineDataStart is not null)
+            {
+                HandOver(baselineDataStart, baseline.Wide
+                    ? Task.FromResult<DateTime?>(baseline.ReadStart)
+                    : GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, ViewerReadScope.Effective(cancellationToken)));
             }
 
             /* #11493: on a store with the V361 rollup, each wide window reads its whole valid hours from collect.query_store_comparison_hourly
