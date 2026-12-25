@@ -41,6 +41,6 @@ public static class VendorControlledPostgresDatabase
     /// <summary>The names, in the services' own lower case: Amazon RDS and Aurora, Google Cloud SQL, then Google AlloyDB's two.</summary>
     public static IReadOnlyList<string> Names { get; } = ["rdsadmin", "cloudsqladmin", "alloydbadmin", "alloydbmetadata"];
 
-    /// <summary><see cref="Names"/> as SQL string literals, to splice inside <c>NOT IN (...)</c>.</summary>
+    /// <summary><see cref="Names"/> as SQL string literals, to splice inside a list.</summary>
     public static string SqlLiterals { get; } = string.Join(", ", Names.Select(n => "'" + n + "'"));
 }

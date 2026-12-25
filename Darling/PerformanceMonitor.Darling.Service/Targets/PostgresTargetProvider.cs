@@ -335,7 +335,7 @@ SELECT datname
 FROM pg_database
 WHERE datallowconn
 AND   NOT datistemplate
-AND   datname NOT IN ({PerformanceMonitor.Common.VendorControlledPostgresDatabase.SqlLiterals})
+AND   datname <> ALL (ARRAY[{PerformanceMonitor.Common.VendorControlledPostgresDatabase.SqlLiterals}])
 {scopeClause}
 {exclusionClause}
 ORDER BY datname",
