@@ -38,6 +38,20 @@ const cellOf = (columns, row, key) => {
   const td = all(all(grid, "tbody")[0], "td")[at];
   return { text: td.textContent, copied: columns[at].copyValue ? columns[at].copyValue(row) : td.textContent, clamped: td.className.split(" ").includes("clamp"), opens: td.children.some((c) => (c.attrs || {}).role === "button") };
 };
+/* #13246: the text of a Setting cell between the places where the browser may break the line. */
+const nameCell = (columns, row) => {
+  const all = (n, tag) => [...(n.tag === tag ? [n] : []), ...n.children.flatMap((c) => all(c, tag))];
+  const td = all(all(panels.VIZ.table({ rows: [row] }, { rowsKey: "rows", title: "t", tools: false, columns }), "tbody")[0], "td")[columns.findIndex((c) => c.key === "name")];
+  const pieces = [""];
+  const walk = (n) => {
+    if (n.tag === "wbr") pieces.push("");
+    pieces[pieces.length - 1] += n.text;
+    n.children.forEach(walk);
+  };
+  walk(td);
+  return { text: td.textContent, pieces, wraps: td.className.split(" ").includes("wrap") };
+};
+const longName = "sample_shared_plan_store.idle_generic_plan_drop_timeout";
 const long = "CIPHER-A:".repeat(70).slice(0, 600);
 const setting = { name: "ssl_ciphers", setting: long, default_value: long };
 const changed = { name: "ssl_ciphers", old_value: long, new_value: long + "B" };
@@ -61,6 +75,8 @@ console.log(JSON.stringify({
   notRead: mod.pgSecurityNotReadShort({ databases_not_read: ["a", "b", "c", "d", "e"] }),
   allRead: mod.pgSecurityNotReadShort({ databases_not_read: [] }),
   long,
+  longName,
+  nameCells: [nameCell(mod.PG_SERVER_CONFIG_COLUMNS, { name: longName }), nameCell(mod.PG_CONFIG_CHANGE_COLUMNS, { name: longName })],
   longCells: [cellOf(mod.PG_SERVER_CONFIG_COLUMNS, setting, "setting"), cellOf(mod.PG_SERVER_CONFIG_COLUMNS, setting, "default_value"), cellOf(mod.PG_CONFIG_CHANGE_COLUMNS, changed, "old_value"), cellOf(mod.PG_CONFIG_CHANGE_COLUMNS, changed, "new_value")],
   middleCells: [cellOf(mod.PG_SERVER_CONFIG_COLUMNS, middleRow, "setting"), cellOf(mod.PG_SERVER_CONFIG_COLUMNS, middleRow, "default_value"), cellOf(mod.PG_CONFIG_CHANGE_COLUMNS, middleRow, "old_value"), cellOf(mod.PG_CONFIG_CHANGE_COLUMNS, middleRow, "new_value")],
   warningCell: cellOf(mod.PG_SECURITY_COLUMNS, finding("warning"), "details"),

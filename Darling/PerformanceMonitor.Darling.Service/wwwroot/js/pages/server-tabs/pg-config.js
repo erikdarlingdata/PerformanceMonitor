@@ -9,15 +9,24 @@
 import { configValueCell } from "./config-values.js";
 import { statusToSev } from "../../panels.js";
 import { changeNeedsWord } from "../../pg-grid-text.js";
-import { fmtBytes, sevClass } from "../../util.js";
+import { el, fmtBytes, sevClass } from "../../util.js";
 
 
 /* #13184: a long value (ssl_ciphers) is one line that opens on a click, under the narrower name-cell cap, and the short columns wrap, so all eight fit at 1440 px.
    The query-cell floor keeps an opened value from shrinking to a few characters a line. */
 const valueCap = (key) => (r) => (String(r[key] ?? "").length > 60 ? "name-cell query-cell" : "name-cell");
 
+/* #13246: a setting name offers a break after each dot and underscore, so a long one (apg_shared_plan_cache...) takes two lines and not the width of Category. */
+const settingName = {
+  key: "name",
+  label: "Setting",
+  wrap: true,
+  cellClass: () => "flow-cell flow-narrow",
+  render: (r) => el("span", {}, String(r.name ?? "").split(/(?<=[._])/).flatMap((part, i) => (i ? [el("wbr"), part] : [part]))),
+};
+
 export const PG_SERVER_CONFIG_COLUMNS = [
-  { key: "name", label: "Setting" },
+  settingName,
   { key: "setting", label: "Value", clamp: true, clampMin: 20, cellClass: valueCap("setting") },
   { key: "unit", label: "Unit", small: true },
   { key: "default_value", label: "Default", small: true, clamp: true, clampMin: 20, cellClass: valueCap("default_value") },
@@ -29,7 +38,7 @@ export const PG_SERVER_CONFIG_COLUMNS = [
 
 export const PG_CONFIG_CHANGE_COLUMNS = [
   { key: "changed_at", label: "Seen at", format: "time" },
-  { key: "name", label: "Setting" },
+  settingName,
   /* #7416 item 3: a value that only gained or lost whitespace shows it (log_line_prefix), so From and To never read the same. */
   { key: "old_value", label: "From", clamp: true, clampMin: 20, cellClass: valueCap("old_value"), display: (r) => configValueCell(r, "old_value", "new_value") },
   { key: "new_value", label: "To", clamp: true, clampMin: 20, cellClass: valueCap("new_value"), display: (r) => configValueCell(r, "new_value", "old_value") },
