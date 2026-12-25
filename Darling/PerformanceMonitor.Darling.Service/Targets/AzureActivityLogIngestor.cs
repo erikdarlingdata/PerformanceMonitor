@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// Restarts and changes of an Azure Database for PostgreSQL flexible server or an Azure HorizonDB cluster, from the Azure Activity Log into
-/// <c>collect.pg_instance_events</c>. The log holds actions on the server, not a restart by the platform or a crash.
+/// <c>collect.pg_instance_events</c>, or of an Azure SQL server or managed instance into <c>collect.instance_cloud_events</c>. The log holds actions on the server, not a restart by the platform or a crash.
 /// </summary>
 internal sealed class AzureActivityLogIngestor
 {
@@ -56,9 +56,12 @@ internal sealed class AzureActivityLogIngestor
     }
 
     public async Task<RdsIngestOutcome> IngestAsync(
-        int serverId, string storageName, string host, string? resourceId, CancellationToken cancellationToken)
+        int serverId, string storageName, string host, string? resourceId, CancellationToken cancellationToken,
+        CollectorDefinitionBase<PgInstanceEventsCollector.Row>? into = null, string? database = null)
     {
-        if (AzureMonitorClient.Recheck(resourceId, host) is { } refusal)
+        into ??= PgInstanceEventsCollector.Instance;
+        var isPostgres = into == PgInstanceEventsCollector.Instance;
+        if (AzureMonitorClient.Recheck(resourceId, host, isPostgres) is { } refusal)
         {
             throw new AzureMonitorPreconditionException(refusal);
         }
@@ -71,28 +74,26 @@ internal sealed class AzureActivityLogIngestor
         var store = new RdsStorePhase(null);
         var now = UtcNow();
         /* The newest stored event would grow the window to two weeks on a quiet server, and the log is full of entries that are not kept. */
-        var lastRun = await store.TimeAsync(() => GetLastSuccessAsync(_postgres, PgInstanceEventsCollector.Instance, serverId, cancellationToken));
+        var lastRun = await store.TimeAsync(() => GetLastSuccessAsync(_postgres, into, serverId, cancellationToken));
         var start = RdsEventsReader.StartFor(lastRun, now);
         /* The request carries whole seconds, so the stored keys are read from the same second. */
         var from = new DateTime(start.Ticks - start.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
 
         var (pages, note) = await client.GetActivityLogAsync(token, id, from, now, cancellationToken);
-        var rows = new List<PgInstanceEventsCollector.Row>();
-        foreach (var page in pages)
-        {
-            rows.AddRange(Parse(page, sourceId, AzureResourceSettings.IsHorizonDbId(id)));
-        }
+        var rows = isPostgres
+            ? pages.SelectMany(page => Parse(page, sourceId, AzureResourceSettings.IsHorizonDbId(id))).ToList()
+            : AzureSqlEvents.RowsOf(pages.SelectMany(FinishedActionsOf).ToList(), id, sourceId, AzureSqlInstancesIngestor.OnlyDatabaseOf(id, database));
 
         if (rows.Count > 0)
         {
-            var stored = await store.TimeAsync(() => RdsInstanceEventsIngestor.GetStoredKeysAsync(_postgres, PgInstanceEventsCollector.Instance, serverId, from, cancellationToken));
+            var stored = await store.TimeAsync(() => RdsInstanceEventsIngestor.GetStoredKeysAsync(_postgres, into, serverId, from, cancellationToken));
             rows.RemoveAll(r => !stored.Add((r.EventTime, r.SourceId, r.Message)));
         }
 
         var written = rows.Count == 0
             ? 0
             : await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-                PgInstanceEventsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "the Azure Activity Log", cancellationToken));
+                into, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "the Azure Activity Log", cancellationToken));
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
     }
 
@@ -108,11 +109,22 @@ internal sealed class AzureActivityLogIngestor
         return await command.ExecuteScalarAsync(cancellationToken) is DateTime last ? DateTime.SpecifyKind(last, DateTimeKind.Utc) : null;
     }
 
-    /// <summary>The finished administrative actions of one answer. An event without one of the asked fields has no row.
-    /// A malformed answer throws without quoting it.</summary>
     internal static List<PgInstanceEventsCollector.Row> Parse(string json, string sourceId, bool isHorizonDb = false)
+        => FinishedActionsOf(json).ConvertAll(finished =>
+        {
+            var action = WithoutPrefix(finished.Operation, isHorizonDb ? HorizonDbProviderPrefix : ProviderPrefix);
+            var (kind, message) = isHorizonDb ? DescribeHorizonDb(action, finished.Failed) : Describe(action, finished.Failed, finished.Resource);
+            return new PgInstanceEventsCollector.Row(
+                finished.At, isHorizonDb ? HorizonDbSourceType : SourceType, sourceId, kind, action, message);
+        });
+
+    internal sealed record FinishedAction(DateTime At, string Operation, bool Failed, string Resource);
+
+    /// <summary>The finished administrative actions of one answer. An event without one of the asked fields is left out.
+    /// A malformed answer throws without quoting it.</summary>
+    internal static List<FinishedAction> FinishedActionsOf(string json)
     {
-        var rows = new List<PgInstanceEventsCollector.Row>();
+        var actions = new List<FinishedAction>();
         try
         {
             using var document = JsonDocument.Parse(json);
@@ -133,10 +145,7 @@ internal sealed class AzureActivityLogIngestor
                     continue;
                 }
 
-                var action = WithoutPrefix(operation, isHorizonDb ? HorizonDbProviderPrefix : ProviderPrefix);
-                var (kind, message) = isHorizonDb ? DescribeHorizonDb(action, failed) : Describe(action, failed, resource);
-                rows.Add(new PgInstanceEventsCollector.Row(
-                    ToMicroseconds(at), isHorizonDb ? HorizonDbSourceType : SourceType, sourceId, kind, action, message));
+                actions.Add(new FinishedAction(ToMicroseconds(at), operation, failed, resource));
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
@@ -145,7 +154,7 @@ internal sealed class AzureActivityLogIngestor
             throw new InvalidOperationException("Azure sent an answer that is not an activity log list. The next run retries.");
         }
 
-        return rows;
+        return actions;
     }
 
     /// <summary>Azure sends seven decimals and PostgreSQL keeps six, so an uncut time never equals its stored row.</summary>

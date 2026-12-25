@@ -215,6 +215,54 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
     }
 
     [Fact]
+    public async Task AnAzureSqlServer_StoresADoubledEventOnce_AndNoEventOfASystemDatabase()
+    {
+        await WithStoreAsync(async (store, ct) =>
+        {
+            const string Sql = "Microsoft.Sql/servers/";
+            static string SqlEvent(string operation, string status, string time, string child = "")
+                => Event(Sql + operation, status, time, child).Replace(Fakes.ResourceId, Fakes.SqlServerId, StringComparison.Ordinal);
+
+            var handler = new Fakes.FakeHandler(_ => Answer(null,
+                SqlEvent("databases/write", "Succeeded", "2026-12-25T07:00:01Z", "/databases/orders"),
+                SqlEvent("databases/write", "Succeeded", "2026-12-25T07:00:02Z"),
+                SqlEvent("databases/write", "Failed", "2026-12-25T07:10:01Z", "/databases/master"),
+                SqlEvent("databases/write", "Failed", "2026-12-25T07:10:02Z"),
+                SqlEvent("databases/failover/action", "Succeeded", "2026-12-25T07:20:00Z", "/databases/billing"),
+                SqlEvent("failoverGroups/failover/action", "Failed", "2026-12-25T07:30:00Z", "/failoverGroups/fg"),
+                SqlEvent("firewallRules/write", "Succeeded", "2026-12-25T07:40:00Z", "/firewallRules/office")));
+
+            async Task<List<(string Source, string Kind, string Operation)>> RunSqlAsync(int serverId, string? database)
+            {
+                await Ingestor(store, handler, Now).IngestAsync(
+                    serverId, ServerName, Fakes.SqlHost, Fakes.SqlServerId, ct, InstanceCloudEventsCollector.Instance, database);
+                var rows = new List<(string, string, string)>();
+                await using var command = store.CreateCommand(
+                    "SELECT source_type || ':' || source_id, event_kind, categories FROM collect.instance_cloud_events WHERE server_id = $1 ORDER BY event_time");
+                command.Parameters.AddWithValue(serverId);
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    rows.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+                }
+
+                return rows;
+            }
+
+            (string, string, string)[] expected =
+            [
+                ("azure-sql-server:orders", "other", "servers/databases/write"),
+                ("azure-sql-server:billing", "failover", "servers/databases/failover/action"),
+                ("azure-sql-server:orders-sql", "other", "servers/failoverGroups/failover/action"),
+                ("azure-sql-server:orders-sql", "other", "servers/firewallRules/write"),
+            ];
+            Assert.Equal(expected, await RunSqlAsync(ServerId, null));
+            Assert.Equal(expected, await RunSqlAsync(ServerId, null));
+            Assert.Equal(expected.Where(e => !e.Item1.EndsWith("billing", StringComparison.Ordinal)), await RunSqlAsync(ServerId + 1, "orders"));
+        });
+    }
+
+    [Fact]
     public async Task ARefusedRead_IsAPrecondition_AndNeverCarriesTheBody()
     {
         await WithStoreAsync(async (store, ct) =>

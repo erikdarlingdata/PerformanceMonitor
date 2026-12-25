@@ -139,9 +139,9 @@ public static class CollectorEngineCapability
             ["pg_wait_insights"] = "AWS Performance Insights' load by statement and wait event (db.load.avg by db.sql_tokenized and db.wait_event)",
             ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance, the restarts and changes the Azure Activity Log holds for an Azure flexible server, and those the operations list of a Cloud SQL or AlloyDB instance holds",
             ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance, and the instances and maintenance Google Cloud lists for a Cloud SQL or AlloyDB instance",
-            ["instance_cloud_metrics"] = "the storage, I/O, memory and replica lag figures that Google Cloud Monitoring reports for a Cloud SQL instance",
-            ["instance_cloud_events"] = "the restarts, failovers, maintenance and changes in Google Cloud's operations list for a Cloud SQL instance",
-            ["instance_cloud_state"] = "the instances, replicas and maintenance Google Cloud lists for a Cloud SQL instance",
+            ["instance_cloud_metrics"] = "the storage, I/O, memory and replica lag figures that Google Cloud Monitoring reports for a Cloud SQL instance and Azure Monitor for an Azure SQL server or managed instance",
+            ["instance_cloud_events"] = "the restarts, failovers, maintenance and changes in Google Cloud's operations list for a Cloud SQL instance and in the Azure Activity Log for an Azure SQL server or managed instance",
+            ["instance_cloud_state"] = "the instances, replicas and maintenance Google Cloud lists for a Cloud SQL instance, and the databases or managed instance Azure lists for an Azure SQL target",
             ["pg_patroni_cluster"] = "the cluster and member state Patroni's REST API reports for a self-hosted server",
             ["pg_patroni_history"] = "the timeline history Patroni's REST API reports for a self-hosted server",
             ["pg_pgbouncer_pools"] = "the pools PgBouncer's admin console reports",
@@ -240,10 +240,12 @@ public static class CollectorEngineCapability
                     /* #13241: no edition names Cloud SQL and an operator sets the resource name, so both vary. CollectorAddresses holds the stored facts. */
                     foreach (var isCloudSql in new[] { false, true })
                     foreach (var googleResourceName in new string?[] { null, "set" })
+                    foreach (var azureResourceId in engineEdition is AzureSqlDatabaseEngineEdition or AzureManagedInstanceEngineEdition ? new string?[] { null, "set" } : [null])
                     {
                         yield return new CollectorTargetInfo
                         {
                             Engine = CollectorTargetEngine.SqlServer,
+                            AzureResourceId = azureResourceId,
                             IsAzureSqlDb = engineEdition == AzureSqlDatabaseEngineEdition,
                             IsAzureManagedInstance = engineEdition == AzureManagedInstanceEngineEdition,
                             IsAwsRds = isAwsRds,
@@ -352,6 +354,8 @@ public static class CollectorEngineCapability
                     foreach (var hasMsdbAccess in new[] { true, false })
                     {
                         yield return CloudSqlTarget(major, hasMsdbAccess);
+                        yield return AzureSqlTarget(major, hasMsdbAccess, isManagedInstance: false);
+                        yield return AzureSqlTarget(major, hasMsdbAccess, isManagedInstance: true);
 
                         foreach (var isAwsRds in new[] { false, true })
                         {
@@ -388,6 +392,17 @@ public static class CollectorEngineCapability
         Engine = CollectorTargetEngine.SqlServer,
         IsCloudSql = true,
         GoogleResourceName = "set",
+        HasMsdbAccess = hasMsdbAccess,
+        SqlMajorVersion = major,
+    };
+
+    /// <summary>An Azure SQL target with its resource id set (#13243). The bare shapes beside it cover the unset id.</summary>
+    private static CollectorTargetInfo AzureSqlTarget(int major, bool hasMsdbAccess, bool isManagedInstance) => new()
+    {
+        Engine = CollectorTargetEngine.SqlServer,
+        IsAzureSqlDb = !isManagedInstance,
+        IsAzureManagedInstance = isManagedInstance,
+        AzureResourceId = "set",
         HasMsdbAccess = hasMsdbAccess,
         SqlMajorVersion = major,
     };
