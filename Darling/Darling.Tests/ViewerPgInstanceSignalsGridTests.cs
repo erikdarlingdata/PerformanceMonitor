@@ -83,6 +83,7 @@ public sealed class ViewerPgInstanceSignalsGridTests
     [InlineData(2_048, "bytes_per_second", "KB/s")]
     [InlineData(850, "microseconds", "850 µs")]
     [InlineData(12_000, "microseconds", "12 ms")]
+    [InlineData(350, "milliseconds", "350 ms")]
     public void ARateAndALatency_CarryTheirUnitInTheValue(double value, string unit, string shown)
     {
         var row = Assert.Single(PgDisplay.InstanceSignalRows(new[] { Signal("m", value, s_end, unit) }, s_end));
@@ -105,6 +106,35 @@ public sealed class ViewerPgInstanceSignalsGridTests
         Assert.Null(Note("azure-postgres", hasId: true));
         Assert.Null(Note("azure-postgres", hasId: false, rows: 3));
         Assert.Null(Note("aurora-postgres", hasId: false));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AGoogleServerWithNoResourceName_SaysTheNameIsNotSet_AndNoOtherServerDoes(bool events)
+    {
+        ViewerServerTab.PanelNoteText? Note(string kind, bool hasName, int rows = 0) =>
+            ViewerServerTab.GoogleResourceNameNote(new DarlingServer(1, "s", "s", true, null, engineKind: kind) { HasGoogleResourceName = hasName }, rows, events);
+
+        foreach (var kind in new[] { "cloudsql-postgres", "alloydb-postgres" })
+        {
+            Assert.Contains("resource name", Note(kind, hasName: false)!.Value.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Null(Note(kind, hasName: true));
+            Assert.Null(Note(kind, hasName: false, rows: 3));
+        }
+
+        Assert.Null(Note("azure-postgres", hasName: false));
+    }
+
+    [Theory]
+    [InlineData(false, null, true)]
+    [InlineData(true, null, false)]
+    [InlineData(false, 40.0, false)]
+    public void TheOverviewCpuRow_OfAGoogleServer_SaysToSetTheNameOnlyWhenItIsMissing(bool hasName, double? cpu, bool says)
+    {
+        var card = new ServerSummaryItem { IsPostgres = true, IsGooglePostgres = true, HasGoogleResourceName = hasName, InstanceCpuPercent = cpu };
+
+        Assert.Equal(says, card.CpuDetail.Contains("Google resource name", StringComparison.Ordinal));
     }
 
     [Fact]
