@@ -250,6 +250,35 @@ VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'bytes')",
         });
     }
 
+    /// <summary>#13213: 6 GB free of 50 is over both bars of a Cloud SQL disk, and 4 GB is under them.</summary>
+    [Fact]
+    public async Task CloudSql_StorageHasItsOwnSourceAndFloor_AndNoAzureName()
+    {
+        await RunAsync(async h =>
+        {
+            await DarlingMcpTestData.ExecAsync(h.Connection, h.Ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.CloudSqlPostgres);
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            foreach (var (first, free, pages) in new[] { (6, 6d, 0), (3, 4d, 1) })
+            {
+                for (var i = first; i > first - 3; i--)
+                {
+                    await h.SignalAsync(now.AddMinutes(-i), "orders-db", "storage_used", (50 - free) * Gb);
+                    await h.ObserveManagedAsync(now.AddMinutes(-i), "orders-db", "storage_free", free);
+                }
+
+                Assert.Equal(pages, await h.RowsAsync(Metric));
+            }
+
+            var volume = Assert.Single((await new DarlingPostgresAlertReadAdapter(h.Source).GetStorageAsync(ServerId, h.Ct)).Volumes);
+            Assert.Equal(PostgresStorageSources.CloudSql, volume.Source);
+            Assert.Equal("Cloud SQL storage (orders-db)", volume.Volume);
+            await using var command = h.Source.CreateCommand("SELECT count(*) FROM config_alert_log WHERE server_id = $1 AND metric_name = $2 AND context_json ILIKE '%azure%'");
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(Metric);
+            Assert.Equal(0L, await command.ExecuteScalarAsync(h.Ct));
+        });
+    }
+
     [Fact]
     public async Task Aurora_FreeLocalStorageUnderTheFloor_Pages_AndTheAlertNamesLocalStorage()
     {

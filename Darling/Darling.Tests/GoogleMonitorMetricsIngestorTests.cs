@@ -90,7 +90,7 @@ public sealed class GoogleMonitorMetricsIngestorTests : IDisposable
             ["cluster/storage/usage"] = Series([(At(3), "\"99098624\"")]),
             ["instance/postgres/total_connections"] = Series([(At(3), "\"19\"")]),
             ["instance/postgres/connections_limit"] = Series([(At(3), "\"1000\"")]),
-            ["instance/postgres/replication/maximum_lag"] = Series([(At(3), "\"12\"")]),
+            ["instance/postgres/replication/maximum_lag"] = Series([(At(3), "\"12\"")], [(At(3), "\"300\"")], [(At(3), "\"200\"")]),
         });
         var ingestor = new GoogleMonitorMetricsIngestor(store, new HttpClient(handler), new FakeToken().Get) { UtcNow = () => Now };
 
@@ -102,7 +102,7 @@ public sealed class GoogleMonitorMetricsIngestorTests : IDisposable
             ["cluster_storage_used"] = ("orders-primary", 99098624, "bytes"),
             ["active_connections"] = ("orders-primary", 19, "count"),
             ["connections_limit"] = ("orders-primary", 1000, "count"),
-            ["replication_lag_maximum"] = ("orders-primary", 12, "milliseconds"),
+            ["replication_lag_maximum"] = ("orders-primary", 300, "milliseconds"),
         }, await StoredAsync(store, ct));
         var cluster = Assert.Single(handler.Urls, u => u.Contains("alloydb.googleapis.com/Cluster", StringComparison.Ordinal));
         Assert.Contains("cluster/storage/usage", cluster, StringComparison.Ordinal);

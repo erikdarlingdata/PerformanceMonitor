@@ -135,7 +135,7 @@ public static class CollectorEngineCapability
                to be told nothing was holding its horizon back, which is a confident all-clear about a
                mechanism that engine does not have. */
             ["pg_wait_stats"] = "the aurora_stat_system_waits() cumulative wait counters",
-            ["pg_cpu_utilization"] = "the instance CPU that AWS Performance Insights reports for an Aurora or RDS instance and Azure Monitor for an Azure flexible server",
+            ["pg_cpu_utilization"] = "the instance CPU that AWS Performance Insights reports for an Aurora or RDS instance, Azure Monitor for an Azure flexible server and Google Cloud Monitoring for a Cloud SQL or AlloyDB instance",
             ["pg_wait_insights"] = "AWS Performance Insights' load by statement and wait event (db.load.avg by db.sql_tokenized and db.wait_event)",
             ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance, and the restarts and changes the Azure Activity Log holds for an Azure flexible server",
             ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance",
@@ -144,7 +144,7 @@ public static class CollectorEngineCapability
             ["pg_pgbouncer_pools"] = "the pools PgBouncer's admin console reports",
             ["pg_pgbouncer_stats"] = "the traffic totals PgBouncer's admin console reports",
             ["pg_pgbouncer_clients"] = "the client connections PgBouncer's admin console reports",
-            ["pg_instance_metrics"] = "the free-storage, capacity, replica-lag and I/O signals that CloudWatch reports for an Aurora or RDS instance and Azure Monitor for an Azure flexible server",
+            ["pg_instance_metrics"] = "the free-storage, capacity, replica-lag and I/O signals that CloudWatch reports for an Aurora or RDS instance, Azure Monitor for an Azure flexible server and Google Cloud Monitoring for a Cloud SQL or AlloyDB instance",
             ["pg_statement_stats"] = "the aurora_stat_statements() per-statement history",
             ["pg_wait_sampling"] = "the pg_wait_sampling extension's sampled wait profile",
             ["pg_kernel_stats"] = "the pg_stat_kcache extension's per-statement OS CPU and device I/O",
