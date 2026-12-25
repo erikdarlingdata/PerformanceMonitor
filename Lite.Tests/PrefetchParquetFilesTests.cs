@@ -49,7 +49,7 @@ public sealed class PrefetchParquetFilesTests : IDisposable
     {
         Directory.CreateDirectory(_dir);
         _duckDb = new DuckDbInitializer(Path.Combine(_dir, "test.duckdb"));
-        await _duckDb.InitializeFromTemplateAsync();
+        await _duckDb.InitializeAsync();
 
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync();
@@ -71,7 +71,7 @@ public sealed class PrefetchParquetFilesTests : IDisposable
     {
         Directory.CreateDirectory(_dir);
         _duckDb = new DuckDbInitializer(Path.Combine(_dir, "test.duckdb"));
-        await _duckDb.InitializeFromTemplateAsync();
+        await _duckDb.InitializeAsync();
 
         Assert.Equal("true", _duckDb.ReadSentinelSettingForTests("prefetch_all_parquet_files"), ignoreCase: true);
     }
@@ -96,7 +96,7 @@ public sealed class PrefetchParquetFilesTests : IDisposable
     {
         Directory.CreateDirectory(_dir);
         _duckDb = new DuckDbInitializer(Path.Combine(_dir, "test.duckdb"));
-        await _duckDb.InitializeFromTemplateAsync();
+        await _duckDb.InitializeAsync();
 
         using var connection = new DuckDBConnection("DataSource=:memory:");
         await connection.OpenAsync();
