@@ -65,7 +65,7 @@ internal sealed class NodeScenarios
         {
             proc = Process.Start(psi)!;
         }
-        catch (Win32Exception)
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 2) // no such file: any other start failure must fail the class
         {
             return null;
         }

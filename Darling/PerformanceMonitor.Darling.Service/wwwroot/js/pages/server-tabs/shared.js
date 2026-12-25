@@ -8,7 +8,7 @@
 
 import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
 import { renderPanel, panelEmptyStrip, emptyHeadline, saysClaim, setPanelSignal, getPanelSignal, drawController, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
-import { panelSlot, neverShown } from "../../refresh-in-place.js";
+import { panelSlot, canReachPage } from "../../refresh-in-place.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
@@ -499,14 +499,12 @@ export function rankedCard(kind, build, cmp) {
 const slicedSlots = new Set();
 const sliceDrawOf = new WeakMap();
 
-/* The slots a slice can still reach. A slot off the page waits to be swapped in until its read fails or a newer build aborts the signal it was
-   built on. A slot on the page stays through that abort, because a refresh keeps it until the new card lands (#13124). */
+/* The slots a slice can still reach: the ones on the page and the ones waiting to go on it. */
 function reachableSlots() {
   const reachable = [];
   for (const ref of [...slicedSlots]) {
     const node = ref.deref();
-    const built = node && sliceDrawOf.get(node).built;
-    if (node && (node.isConnected !== false || !((built && built.aborted) || neverShown(node)))) reachable.push(node);
+    if (node && canReachPage(node, sliceDrawOf.get(node).built)) reachable.push(node);
     else slicedSlots.delete(ref);
   }
   return reachable;

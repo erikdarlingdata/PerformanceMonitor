@@ -589,7 +589,7 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
     }
 }
 
-/* #1776 own-store: each test mints its own scratch store database through ScratchPostgres. */
+/* #1776 own-store: the class mints its own scratch store databases through ScratchPostgres. */
 
 /// <summary>
 /// #10086 oracle: the summary reads each object's first and last day of the window through the edge-day statements, and an exact
@@ -597,8 +597,40 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
 /// returns the rows the whole-window statement returns for the same days and the same object, and the window deltas computed
 /// from the edge days are the deltas computed from the whole window.
 /// </summary>
-public sealed class StoreMetricsDailyEdgesOracleLiveTests
+public sealed class StoreMetricsDailyEdgesOracleLiveTests(StoreMetricsDailyEdgesOracleLiveTests.SeededStore store)
+    : IClassFixture<StoreMetricsDailyEdgesOracleLiveTests.SeededStore>
 {
+    /// <summary>One seeded store for the tests that only read it. The test that drops the index seeds its own.</summary>
+    public sealed class SeededStore : IAsyncDisposable
+    {
+        private ScratchPostgres? _scratch;
+        private NpgsqlDataSource? _dataSource;
+
+        internal async Task<NpgsqlDataSource> GetAsync(string baseConnectionString, CancellationToken ct)
+        {
+            if (_dataSource is null)
+            {
+                _scratch ??= await ScratchPostgres.CreateAsync(baseConnectionString, ct);
+                _dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(_scratch.ConnectionString, ct);
+            }
+
+            return _dataSource;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_dataSource is not null)
+            {
+                await _dataSource.DisposeAsync();
+            }
+
+            if (_scratch is not null)
+            {
+                await _scratch.DisposeAsync();
+            }
+        }
+    }
+
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static List<DarlingStoreMetricsReader.StoreMetricDailyPoint> Ordered(IEnumerable<DarlingStoreMetricsReader.StoreMetricDailyPoint> points) =>
@@ -626,8 +658,7 @@ public sealed class StoreMetricsDailyEdgesOracleLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 oracle test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
-        await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
+        var dataSource = await store.GetAsync(BaseConnectionString!, ct);
 
         var since = DateTime.UtcNow.AddDays(-daysBack);
         var all = await DarlingStoreMetricsReader.GetDailyAsync(dataSource, since, ct);
@@ -669,8 +700,7 @@ public sealed class StoreMetricsDailyEdgesOracleLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 oracle test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
-        await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
+        var dataSource = await store.GetAsync(BaseConnectionString!, ct);
 
         foreach (var daysBack in new[] { 30, 400 })
         {

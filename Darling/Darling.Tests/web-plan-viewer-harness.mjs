@@ -429,25 +429,36 @@ const scenarios = {
   },
   /* A plan column's factory runs once per grid build, and the page throws the old grid away. A cell nobody clicked leaves the
      redraw set once its grid is gone, so the set holds about two builds' cells however many builds go by, whether the rows are
-     the same each time or new each time. A cell of the build in progress is not on the page yet and stays in the set. */
+     the same each time or new each time. A cell of the build in progress is not on the page yet and stays in the set. Every plan column is
+     rebuilt in turn under a server name of its own, so only its own cells are counted (#13126). */
   async rebuildsBounded() {
     FakeNode.newConnected = false;
-    const total = () => Object.values(viewer.planViewerViewCounts()).reduce((a, b) => a + b, 0);
-    const rows = (build) => [1, 2, 3].map((i) => ({ database_name: "Orders", query_id: build * 10 + i, plan_id: i }));
-    let page = [];
-    out.sameRows = { during: [], after: [] };
-    out.newRows = { during: [], after: [] };
-    for (let build = 0; build < 12; build++) {
-      const phase = build < 6 ? out.sameRows : out.newRows;
-      const grid = viewer.queryStorePlanColumn("srv-a");
-      const cells = rows(build < 6 ? 0 : build).map((r) => grid.render(r));
-      phase.during.push(total());
-      cells.forEach((x) => body.appendChild(x));
-      page.forEach((x) => body.removeChild(x));
-      page = cells;
-      phase.after.push(total());
+    const time = "2026-03-04T05:06:07.1234567";
+    const columns = {
+      active: [(s) => viewer.activePlanColumns(s)[0], (id) => ({ has_query_plan: true, collection_time: time, session_id: id })],
+      queryStore: [viewer.queryStorePlanColumn, (id) => ({ database_name: "Orders", query_id: id, plan_id: 1 })],
+      procedure: [viewer.procedurePlanColumn, (id) => ({ sql_handle: "0x" + id })],
+      blocking: [(s) => viewer.blockingPlanColumns(s)[0], (id) => ({ has_blocked_plan: true, event_time: time, blocked_spid: id, blocking_spid: 1 })],
+      deadlock: [viewer.deadlockPlanColumn, (id) => ({ has_victim_plan: true, collection_time: time, deadlock_time: time, victim_process_id: "p" + id })],
+      queryHash: [viewer.planColumn, (id) => ({ query_hash: "0x" + id, database_name: "Orders" })],
+    };
+    for (const [name, [column, rowOf]] of Object.entries(columns)) {
+      const held = () => Object.entries(viewer.planViewerViewCounts()).filter(([key]) => key.startsWith(name + "|")).map(([, n]) => n);
+      const total = () => held().reduce((a, b) => a + b, 0);
+      let page = [];
+      const o = (out[name] = { sameRows: { during: [], after: [] }, newRows: { during: [], after: [] } });
+      for (let build = 0; build < 12; build++) {
+        const phase = build < 6 ? o.sameRows : o.newRows;
+        const grid = column(name);
+        const cells = [1, 2, 3].map((i) => grid.render(rowOf((build < 6 ? 0 : build) * 10 + i)));
+        phase.during.push(total());
+        cells.forEach((x) => body.appendChild(x));
+        page.forEach((x) => body.removeChild(x));
+        page = cells;
+        phase.after.push(total());
+      }
+      o.keys = held().length;
     }
-    out.keys = Object.keys(viewer.planViewerViewCounts()).length;
   },
   async noPlanKind() {
     reply = { status: 200, body: JSON.stringify({ status: "unavailable", message: "No stored Query Store plan found for query_id 42 in database 'Orders'." }) };

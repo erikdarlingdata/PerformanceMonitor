@@ -49,6 +49,9 @@ internal static class PerfmonRegroupLiveSupport
         return connectionString!;
     }
 
+    /// <summary>The store of <see cref="BuildOldStoreAsync"/>, built once and cloned per test.</summary>
+    internal static readonly PreparedStore OldStore = new(parent: null, BuildOldStoreAsync);
+
     /// <summary>
     /// perfmon_stats as every build before #5574 left it: a hypertable compressed by <c>server_id</c> alone, five daily
     /// chunks inside the reach (yesterday back to five days ago) and one 45 days back, all compressed. Skips on a TimescaleDB

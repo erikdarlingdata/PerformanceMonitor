@@ -19,7 +19,11 @@ namespace Darling.Tests;
 /// (<c>web-dag-12342-harness.mjs</c>). Skipped when Node is not installed.</summary>
 public sealed class WebDagSectionTests
 {
-    private static JsonElement Run()
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-dag-12342-harness.mjs"));

@@ -27,6 +27,7 @@ class FakeNode {
   get parentNode() { return this.parent; }
   get isConnected() { let n = this; while (n.parent) n = n.parent; return n.offPage !== true; }
   closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
+  contains(n) { for (; n; n = n.parent) if (n === this) return true; return false; }
   get firstChild() { return this.children[0] || null; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
