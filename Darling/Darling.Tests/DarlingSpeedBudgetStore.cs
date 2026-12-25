@@ -241,7 +241,7 @@ internal static partial class DarlingSpeedBudgetStore
             /* #11715: the day statements write whole-second TIMESTAMP literals, so a day's first collection sits just before a day bound that carries a fraction. It then
                belongs to the previous day's range, which was processed before the row existed, and no day step counts it. Every day bound is the whole second. */
             var end = DateTime.SpecifyKind(new DateTime(endUtc.Ticks - endUtc.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
-            var start = end.AddDays(-subset.Days);
+            var start = end.AddDays(-Days);
             var servers = await RegisterServersAsync(connectionString, ct);
 
             await using var dataSource = NpgsqlDataSource.Create(connectionString);
@@ -274,6 +274,12 @@ internal static partial class DarlingSpeedBudgetStore
                 tables = tables.Where(t => wanted.Contains(t.Name, StringComparer.Ordinal)).ToList();
             }
 
+            var unknown = (subset.ServerNames ?? []).Except(servers.Select(s => s.ServerName), StringComparer.Ordinal).ToList();
+            if (unknown.Count > 0)
+            {
+                throw new ArgumentException("The seed registers no server named: " + string.Join(", ", unknown), nameof(subset));
+            }
+
             var dayServers = subset.ServerNames is { } names ? servers.Where(s => names.Contains(s.ServerName, StringComparer.Ordinal)).ToList() : servers;
 
             var cadences = await ReadCadencesAsync(dataSource, ct);
@@ -300,7 +306,7 @@ internal static partial class DarlingSpeedBudgetStore
 
             /* #11715: the Query Store history before the week, written first and closed by the same day steps, so the wide table is filled and the chunks
                compressed as they would be. Their day index is 0 (BuildDayStatements), so the week's rows keep the counters they had without them. */
-            for (var day = -QueryStoreExtraDays; day < 0; day++)
+            for (var day = -QueryStoreExtraDays; day < 0 && subset.Days == Days; day++)
             {
                 var dayStart = start.AddDays(day);
                 var dayEnd = dayStart.AddDays(1);
@@ -315,7 +321,7 @@ internal static partial class DarlingSpeedBudgetStore
                 }
             }
 
-            for (var day = 0; day < subset.Days; day++)
+            for (var day = Days - subset.Days; day < Days; day++)
             {
                 var dayStart = start.AddDays(day);
                 var dayEnd = dayStart.AddDays(1);

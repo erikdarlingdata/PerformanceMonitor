@@ -55,7 +55,7 @@ internal sealed record DarlingSeeded(
 /// <summary>The part of the seed a test reads (#13088). The first-call pass passes none and gets the whole seed.</summary>
 internal sealed record DarlingSeedSubset
 {
-    /// <summary>The days before the end that hold rows.</summary>
+    /// <summary>The newest days of the week that the day statements write. Below the whole week they skip the Query Store days before it too. The other families cover the week.</summary>
     public int Days { get; init; } = DarlingSpeedBudgetStore.Days;
 
     /// <summary>The only collect tables the day statements write. With a list, only the dimensions are written beside them. Null writes everything.</summary>
