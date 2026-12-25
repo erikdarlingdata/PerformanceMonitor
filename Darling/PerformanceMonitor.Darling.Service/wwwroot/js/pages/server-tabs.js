@@ -1277,11 +1277,7 @@ export const POSTGRES_TABS = [
         1,
         "No freeze-headroom samples in this window."
       ),
-      /* #2719, #12289: Aurora and plain Amazon RDS. get_pg_cpu_utilization reads AWS Performance Insights' os.cpuUtilization.total.avg
-         over the RDS/PI API, which self-hosted PostgreSQL has no route to at all — not gated by major version
-         or by an extension the way the rest of this tab's panels are, but by the target being Amazon Aurora in
-         the first place. On a stock PostgreSQL target the panel is permanently empty and says so in its own
-         words, the same treatment the Waits tab gives get_pg_wait_stats. */
+      /* #2719, #12289, #12299: Aurora and plain Amazon RDS from AWS Performance Insights, and an Azure flexible server from Azure Monitor. */
       linePanel(
         "Instance CPU",
         "get_pg_cpu_utilization",
@@ -1290,10 +1286,10 @@ export const POSTGRES_TABS = [
         "sample_time",
         PG_CPU_SERIES,
         {
-          subtitle: "Amazon Aurora and RDS, from AWS Performance Insights",
+          subtitle: "from AWS Performance Insights or Azure Monitor",
           format: "pct",
           unit: "%",
-          emptyText: "No CPU samples in this window. This reads AWS Performance Insights, so it needs an Amazon Aurora or RDS target with Performance Insights on. On a self-hosted PostgreSQL target this panel is permanently empty.",
+          emptyText: "No CPU samples in this window. An Amazon Aurora or RDS server needs Performance Insights on. An Azure server needs its Azure resource id and the Monitoring Reader role.",
           /* Click-through 3: on a server that is not Aurora or RDS the read answers "not collected", and the panel is not drawn. */
           hideWhenNotCollected: true,
           atTime: false,
@@ -1727,14 +1723,15 @@ export const POSTGRES_TABS = [
           columns: PG_INSTANCE_EVENT_COLUMNS,
           emptyText: "No control-plane event to show in this window.",
           noteKey: "events_note",
+          statusKey: "events_status",
         },
         {
           title: "Instance Signals",
-          subtitle: "newest CloudWatch reading",
+          subtitle: "newest reading of each metric",
           viz: "table",
           rowsKey: "instance_signals",
           columns: PG_INSTANCE_SIGNAL_COLUMNS,
-          emptyText: "No CloudWatch signal to show in this window.",
+          emptyText: "No instance signal to show in this window.",
           ownCollector: true,
           noteKey: "signals_note",
           noteShort: pgInstanceSignalsNoteShort,
@@ -1751,6 +1748,7 @@ export const POSTGRES_TABS = [
           emptyText: "No cluster snapshot to show in this window.",
           ownCollector: true,
           noteKey: "cluster_note",
+          statusKey: "events_status",
           hideWhenNotCollected: true,
         },
         {
@@ -1762,6 +1760,7 @@ export const POSTGRES_TABS = [
           emptyText: "No pending maintenance to show in this window.",
           ownCollector: true,
           noteKey: "pending_note",
+          statusKey: "events_status",
           hideWhenNotCollected: true,
         },
       ]),

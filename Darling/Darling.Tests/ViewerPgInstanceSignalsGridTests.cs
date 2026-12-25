@@ -62,6 +62,38 @@ public sealed class ViewerPgInstanceSignalsGridTests
     }
 
     [Fact]
+    public void AByteValue_ReadsAsASize_WithNoSecondUnit_AndKeepsItsNumberForSorting()
+    {
+        var rows = PgDisplay.InstanceSignalRows(new[]
+        {
+            Signal("a_storage_free", 34_359_738_368, s_end, "bytes"),
+            Signal("b_storage_percent", 40.5, s_end, "percent"),
+        }, s_end);
+
+        Assert.Equal(PgDisplay.Bytes(34_359_738_368), rows[0].ValueText);
+        Assert.Contains("GB", rows[0].ValueText, StringComparison.Ordinal);
+        Assert.Equal("", rows[0].UnitText);
+        Assert.Equal(34_359_738_368d, rows[0].Value);
+        Assert.Equal(40.5.ToString("N2", System.Globalization.CultureInfo.CurrentCulture), rows[1].ValueText);
+        Assert.Equal("percent", rows[1].UnitText);
+    }
+
+    [Fact]
+    public void AnAzureServerWithNoResourceId_SaysTheIdIsNotSet_AndNoOtherServerDoes()
+    {
+        static ViewerServerTab.PanelNoteText? Note(string kind, bool hasId, int rows = 0) =>
+            ViewerServerTab.AzureResourceIdNote(new DarlingServer(1, "s", "s", true, null, engineKind: kind) { HasAzureResourceId = hasId }, rows);
+
+        var note = Note("azure-postgres", hasId: false);
+        Assert.NotNull(note);
+        Assert.Contains("resource id", note.Value.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(note.Value.Detail);
+        Assert.Null(Note("azure-postgres", hasId: true));
+        Assert.Null(Note("azure-postgres", hasId: false, rows: 3));
+        Assert.Null(Note("aurora-postgres", hasId: false));
+    }
+
+    [Fact]
     public void NoStoredSignal_IsNoRow_NotAZeroedRow()
     {
         Assert.Empty(PgDisplay.InstanceSignalRows(Array.Empty<DarlingPgInstanceEventsReader.PgInstanceSignalRow>(), s_end));

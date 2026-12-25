@@ -814,8 +814,8 @@ LIMIT 1";
        at MaxResponseBytes. DarlingCloudIdentityProbe caps at 257 bytes, far under a metrics answer, so this cap is 4 MiB. */
     private static readonly System.Net.Http.HttpClient AzureMonitorHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
     {
-        Timeout = Targets.AzureMonitorCpuIngestor.RequestTimeout,
-        MaxResponseContentBufferSize = Targets.AzureMonitorCpuIngestor.MaxResponseBytes,
+        Timeout = Targets.AzureMonitorClient.RequestTimeout,
+        MaxResponseContentBufferSize = Targets.AzureMonitorClient.MaxResponseBytes,
     };
 
     private Targets.AzureMonitorCpuIngestor? _azureCpu;
@@ -922,18 +922,39 @@ LIMIT 1";
     /// <summary>#12056: hands this runner the signals ingestor <see cref="PublishedRdsMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake CloudWatch client.</summary>
     internal void UseRdsMetricsIngestorForTests(RdsInstanceMetricsIngestor ingestor) => Volatile.Write(ref _rdsMetrics, ingestor);
 
+    private Targets.AzureMonitorMetricsIngestor? _azureMetrics;
+
+    internal Targets.AzureMonitorMetricsIngestor PublishedAzureMetricsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _azureMetrics, () => new Targets.AzureMonitorMetricsIngestor(
+            _postgres, AzureMonitorHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedAzureMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
+    internal void UseAzureMetricsIngestorForTests(Targets.AzureMonitorMetricsIngestor ingestor) => Volatile.Write(ref _azureMetrics, ingestor);
+
     /// <summary>
-    /// The CloudWatch instance signals of an Aurora or RDS target (#12056). The only route, and the collector's own gate
+    /// The instance signals of an Aurora or RDS target from CloudWatch (#12056), or of an Azure flexible server with a resource id
+    /// from Azure Monitor. The only routes, and the collector's own gate
     /// (<see cref="PgInstanceMetricsCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceMetricsAsync(
         ServerRuntime server, CancellationToken cancellationToken)
     {
-        var ingestor = PublishedRdsMetricsIngestor();
-
         var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
 
         var started = Stopwatch.GetTimestamp();
+
+        if (server.Target.IsAzurePostgres)
+        {
+            var azure = await PublishedAzureMetricsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.Config.AzureResourceId, cancellationToken);
+            var (azureSqlMs, azureStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, azure.StoreMs);
+            var azureNote = azure.Rows == 0 ? "no new Azure Monitor signal datapoint this cycle" : null;
+
+            return new CollectorRunResult(azure.Rows, azureSqlMs, azureStorageMs, CollectorContext.NoMeasurements,
+                azure.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(azureNote, gap) : azureNote);
+        }
+
+        var ingestor = PublishedRdsMetricsIngestor();
 
         var outcome = await ingestor.IngestAsync(
             server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);

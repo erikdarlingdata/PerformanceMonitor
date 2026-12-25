@@ -375,7 +375,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The instance CPU gauge (#2719), read from AWS Performance Insights, so an empty grid means the ingestor has not run.
+    /// The instance CPU gauge, read from AWS Performance Insights (#2719) or Azure Monitor (#12299), so an empty grid means the ingestor has not run.
     /// </summary>
     private async Task LoadPgCpuUtilizationAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
@@ -398,8 +398,9 @@ public partial class ViewerServerTab
         UpdateTruncationBanner(PgCpuDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL CPU"), startUtc);
         var cpuMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_cpu_utilization", 5));
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgCpuNote, await WatchedPanelNoteAsync("pg_cpu_utilization", rows.Count,
-            $"This collector samples AWS Performance Insights {CollectorCadenceText.Every(cpuMinutes)}, so a server added "
-            + "recently may have nothing here yet.", startUtc, endUtc, timer));
+            $"This collector samples {(_server.IsAzurePostgres ? "Azure Monitor" : "AWS Performance Insights")} {CollectorCadenceText.Every(cpuMinutes)}, so a server added "
+            + "recently may have nothing here yet."
+            + (_server.IsAzurePostgres && !_server.HasAzureResourceId ? " It needs the server's Azure resource id, which is not set." : string.Empty), startUtc, endUtc, timer));
     }
 
     /// <summary>
@@ -956,6 +957,15 @@ public partial class ViewerServerTab
         }
     }
 
+    /// <summary>The empty Instance Signals note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
+    internal static PanelNoteText? AzureResourceIdNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !server.IsAzurePostgres || server.HasAzureResourceId
+            ? null
+            : new PanelNoteText(
+                "No signals: this server's Azure resource id is not set.",
+                "This is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its storage, I/O and connection "
+                + "figures are not read from Azure Monitor. Set the Azure resource id on the server's settings and the collector reads them from the next run.");
+
     /// <summary>
     /// AWS control-plane events for an Aurora or RDS instance and the newest CloudWatch metrics (#12056). The collectors
     /// have separate gates, and the metrics show low local storage even when there are no events.
@@ -993,10 +1003,13 @@ public partial class ViewerServerTab
             var signalRows = PgDisplay.InstanceSignalRows(signals, endUtc);
             ClientStep(timer, "PostgreSQL instance signals grid build", () => PgInstanceSignalsGrid.ItemsSource = signalRows);
 
-            ShowNote(PgInstanceSignalsNote, await WatchedPanelNotePartsAsync("pg_instance_metrics", signalRows.Count,
-                "No CloudWatch signal was stored in this window.",
-                "No CloudWatch signal was stored in this window. The collector reads CloudWatch every 5 minutes and needs cloudwatch:GetMetricData, "
-                + "so a window shorter than that, or a role without the grant, reads the same way. The Overview tab shows the collector's last run.",
+            ShowNote(PgInstanceSignalsNote, AzureResourceIdNote(_server, signalRows.Count) ?? await WatchedPanelNotePartsAsync("pg_instance_metrics", signalRows.Count,
+                $"No {(_server.IsAzurePostgres ? "Azure Monitor" : "CloudWatch")} signal was stored in this window.",
+                _server.IsAzurePostgres
+                    ? "No Azure Monitor signal was stored in this window. The collector reads Azure Monitor every 5 minutes. It needs the server's Azure "
+                      + "resource id and the Monitoring Reader role. The Overview tab shows the collector's last run."
+                    : "No CloudWatch signal was stored in this window. The collector reads CloudWatch every 5 minutes and needs cloudwatch:GetMetricData, "
+                      + "so a window shorter than that, or a role without the grant, reads the same way. The Overview tab shows the collector's last run.",
                 startUtc, endUtc, timer, setupInText: true),
                 signalRows.Count == 0
                     ? string.Empty

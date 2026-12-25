@@ -225,6 +225,24 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     }
 
     [Fact]
+    public void AnAzureServer_ShowsWhyItHasNoEvents_KeepsTheSignals_AndHidesTheAwsOnlyPanels()
+    {
+        foreach (var name in new[] { "azureSignals", "azureNoSignals" })
+        {
+            var panels = Run().GetProperty(name);
+            bool Shown(string title) => panels.GetProperty(title).GetProperty("shown").GetBoolean();
+            string Text(string title) => panels.GetProperty(title).GetProperty("text").GetString()!;
+
+            Assert.Equal("EVENTS-REASON", Text("Instance Events"));
+            Assert.True(Shown("Instance Events"));
+            Assert.True(Shown("Instance Signals"));
+            Assert.Contains(name == "azureSignals" ? "storage_free" : "SIGNALS-REASON", Text("Instance Signals"), StringComparison.Ordinal);
+            Assert.False(Shown("Cluster Members"));
+            Assert.False(Shown("Pending Maintenance"));
+        }
+    }
+
+    [Fact]
     public void AnEmptyWinsPanel_NeitherSaysTheMessage_NorTakesThePointer()
     {
         var r = Run();

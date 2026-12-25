@@ -96,6 +96,10 @@ public static class PgCapacityForecast
     /// <summary>A fall of this share or more from one sample to the next starts the history again.</summary>
     public const double RestartFall = 0.10;
 
+    /* An Azure server goes read-only at 95 percent used or under 5 GiB free, whichever comes first. */
+    private const double AzureReadOnlyUsedShare = 0.95;
+    private const double AzureReadOnlyFreeBytes = 5d * 1024 * 1024 * 1024;
+
     private const double AgreementFloorShare = 0.01;
 
     /* Slopes at or under these are flat, so floating point noise does not read as growth. */
@@ -275,6 +279,28 @@ public static class PgCapacityForecast
                 return NoDisk(PgCapacityReasons.LimitNotCollected, "The allocated storage size has not been collected, so used space and the limit are unknown.");
             }
         }
+        else if (data.Cloud.Rows.Any(r => r.Metric is "storage_free" or "storage_used"))
+        {
+            foreach (var source in data.Cloud.Rows.Where(r => r.Metric is "storage_free" or "storage_used").GroupBy(r => r.SourceId, StringComparer.Ordinal))
+            {
+                var used = source.Where(r => r.Metric == "storage_used").OrderBy(r => r.AtUtc).ToList();
+                var totals = used.Join(source.Where(r => r.Metric == "storage_free"), u => u.AtUtc.Date, f => f.AtUtc.Date, (u, f) => u.Value + f.Value).ToList();
+                if (totals.Count == 0)
+                {
+                    missingLimit++;
+                    continue;
+                }
+
+                var total = totals[^1];
+                series.Add(($"{PgTargetAdvice.AzureStorageName} ({source.Key})", used.Select(u => (u.AtUtc, u.Value)).ToList(),
+                    Math.Min(total * AzureReadOnlyUsedShare, total - AzureReadOnlyFreeBytes)));
+            }
+
+            if (series.Count == 0)
+            {
+                return NoDisk(PgCapacityReasons.LimitNotCollected, "Used and free storage have not been collected on the same day, so the limit is unknown.");
+            }
+        }
         else
         {
             var volumes = new Dictionary<string, List<(DateTime At, double Value, double Total)>>(StringComparer.Ordinal);
@@ -298,6 +324,10 @@ public static class PgCapacityForecast
                 .Select(v => (v.Key, v.Value.Select(s => (s.At, s.Value)).ToList(), v.Value[^1].Total)));
         }
 
+        if (series.Count == 0 && MonitoredEngineKind.IsAzurePostgres(data.EngineKind))
+        {
+            return NoDisk(PgCapacityReasons.NoData, "No Azure storage metrics are stored. A disk date needs the server's Azure resource id.");
+        }
         if (series.Count == 0)
         {
             return NoDisk(PgCapacityReasons.NoHostStatistics,
@@ -313,7 +343,7 @@ public static class PgCapacityForecast
         var sentence = $"{first.Name}: {first.Sentence}";
         if (missingLimit > 0)
         {
-            sentence += $" {missingLimit} instance(s) have no allocated storage size and are not forecast.";
+            sentence += $" {missingLimit} instance(s) have no known storage size and are not forecast.";
         }
 
         return new PgDiskForecast(first.Reason, sentence, all.Take(MaxListed).ToList(), Math.Max(0, all.Count - MaxListed));

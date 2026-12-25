@@ -1,0 +1,151 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Threading;
+using System.Threading.Tasks;
+using Azure.Core;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Service.Targets;
+
+/// <summary>
+/// The token request and the metrics GET of the Azure Monitor readers, with their limits and refusals (#12299).
+/// A caller asks <see cref="Recheck"/> before any token or HTTP call.
+/// One client serves one run: the time limit covers the run's token and its request, because a run holds a sweep slot that
+/// the other servers need.
+/// </summary>
+internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> credential, TimeSpan timeout)
+{
+    /// <summary>The management endpoint, and the scope its token is requested for.</summary>
+    internal const string ManagementHost = "https://management.azure.com";
+
+    internal const string Scope = "https://management.azure.com/.default";
+
+    /// <summary>The time limit of one run's token request and metrics requests together.</summary>
+    internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>The largest metrics answer read. 24 hours of two one-minute series is a few hundred kilobytes.</summary>
+    internal const int MaxResponseBytes = 4 * 1024 * 1024;
+
+    private const string MonitoringReaderNote =
+        "Azure Monitor refused the read. The credential needs the Monitoring Reader role on the server or its resource group.";
+
+    private readonly HttpClient _http = http ?? throw new ArgumentNullException(nameof(http));
+    private readonly Func<TokenCredential> _credential = credential ?? throw new ArgumentNullException(nameof(credential));
+
+    private readonly long _started = Stopwatch.GetTimestamp();
+
+    private TimeSpan Timeout { get; } = timeout;
+
+    private TimeSpan Remaining
+    {
+        get
+        {
+            var left = Timeout - Stopwatch.GetElapsedTime(_started);
+            return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+        }
+    }
+
+    /// <summary>The checks that run before any token or HTTP call. Null when the stored id may be read, else the sentence that names the failed check.</summary>
+    internal static string? Recheck(string? resourceId, string host)
+    {
+        var id = AzureResourceSettings.Normalize(resourceId);
+        if (AzureResourceSettings.Validate(id, isPostgres: true, host) is { } problem)
+        {
+            return "The stored Azure resource id no longer passes its checks, so Azure Monitor was not read: " + problem;
+        }
+
+        if (!AzureSubscriptionAllowlist.Current.IsAllowed(id))
+        {
+            return "The subscription of the stored Azure resource id is not in azureMonitor.allowedAzureSubscriptions, so Azure Monitor was not read.";
+        }
+
+        return null;
+    }
+
+    /// <summary>The body of one metrics answer: one-minute averages of <paramref name="metricNames"/> over the span. Every failure throws and quotes no body.</summary>
+    internal async Task<string> GetMetricsAsync(
+        string token, string resourceId, string metricNames, DateTime from, DateTime until, CancellationToken cancellationToken)
+    {
+        var url = ManagementHost + resourceId + "/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnames=" + metricNames
+            + "&interval=PT1M&aggregation=Average&timespan=" + Iso(from) + "/" + Iso(until);
+
+        using (var request = new HttpRequestMessage(HttpMethod.Get, url))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(Remaining);
+            try
+            {
+                using var response = await _http.SendAsync(request, limit.Token);
+                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                {
+                    throw new AzureMonitorPreconditionException(MonitoringReaderNote);
+                }
+
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    throw new AzureMonitorPreconditionException(
+                        "Azure Monitor found no server for the stored Azure resource id. Check the id on the server's settings.");
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    /* 429 and 5xx: this run's error, the next run retries. The body is not quoted. */
+                    throw new InvalidOperationException(
+                        $"Azure Monitor answered HTTP {(int)response.StatusCode}. The next run retries.");
+                }
+
+                return await response.Content.ReadAsStringAsync(limit.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new AzureMonitorTimeoutException($"Azure Monitor did not answer within {Timeout.TotalSeconds:0} seconds. The next run retries.");
+            }
+            catch (HttpRequestException ex)
+            {
+                /* The exception text can name the request URL, which is the resource id: no secret. No header is in it. */
+                throw new InvalidOperationException("Azure Monitor could not be reached: " + ex.Message, ex);
+            }
+        }
+    }
+
+    internal async Task<string> GetTokenAsync(CancellationToken cancellationToken)
+    {
+        /* WaitAsync bounds the wait even for a credential that ignores its cancellation token. */
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(Remaining);
+        try
+        {
+            var token = await _credential().GetTokenAsync(new TokenRequestContext(new[] { Scope }), limit.Token).AsTask().WaitAsync(limit.Token);
+            return token.Token;
+        }
+        catch (AzureMonitorPreconditionException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new AzureMonitorTimeoutException($"the credential did not return a token within {Timeout.TotalSeconds:0} s");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* Only the type is carried: the credential's text can quote the response of the identity service. */
+            throw new InvalidOperationException(
+                $"The Azure Monitor credential could not get a token ({ex.GetType().Name}). Check azureMonitor.credential and the identity it uses.");
+        }
+    }
+
+    private static string Iso(DateTime utc) => utc.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+}

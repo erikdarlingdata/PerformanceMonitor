@@ -145,6 +145,9 @@ public static partial class PgTargetAdvice
     /// <summary>See <see cref="DiskForecastDayKey"/>.</summary>
     public const string DiskForecastGrowthKey = "growth_bytes_per_day";
 
+    /// <summary>The start of the forecast's volume name for an Azure server, whose limit is the point where it goes read-only.</summary>
+    public const string AzureStorageName = "Azure storage";
+
     private static AdviceBlock ComposeDiskFullForecast(IReadOnlyDictionary<string, Fact> facts)
     {
         var fact = KnobFact(facts, PgTargetFactKeys.DiskFullForecast);
@@ -164,6 +167,16 @@ public static partial class PgTargetAdvice
 
         var date = DateOnly.FromDayNumber((int)day).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var volume = string.IsNullOrEmpty(fact.ObjectName) ? "A volume" : fact.ObjectName;
+        if (volume.StartsWith(AzureStorageName, StringComparison.Ordinal))
+        {
+            return new AdviceBlock(
+                Headline: $"{volume} is forecast to go read-only on {date}",
+                Investigation: "An Azure server goes read-only at 95 percent used or under 5 GiB free, whichever comes first. get_pg_capacity_forecast shows the date and " +
+                    $"the fastest growing databases. {volume} grows about {KnobBytes(growth)} a day, which reaches that point on {date}. " +
+                    "The 30 day and 7 day bars are chosen, not measured (threshold_lineage = 0).",
+                Remediation: Fix);
+        }
+
         return new AdviceBlock(
             Headline: $"Volume {volume} is forecast to be full on {date}",
             Investigation: Where + $"{volume} grows about {KnobBytes(growth)} a day, which fills it on {date}. " +

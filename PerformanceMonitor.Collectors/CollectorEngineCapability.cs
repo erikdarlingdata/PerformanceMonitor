@@ -144,7 +144,7 @@ public static class CollectorEngineCapability
             ["pg_pgbouncer_pools"] = "the pools PgBouncer's admin console reports",
             ["pg_pgbouncer_stats"] = "the traffic totals PgBouncer's admin console reports",
             ["pg_pgbouncer_clients"] = "the client connections PgBouncer's admin console reports",
-            ["pg_instance_metrics"] = "the CloudWatch free-storage, serverless-capacity, replica-lag and billed-I/O signals AWS reports for an Aurora or RDS instance",
+            ["pg_instance_metrics"] = "the free-storage, capacity, replica-lag and I/O signals that CloudWatch reports for an Aurora or RDS instance and Azure Monitor for an Azure flexible server",
             ["pg_statement_stats"] = "the aurora_stat_statements() per-statement history",
             ["pg_wait_sampling"] = "the pg_wait_sampling extension's sampled wait profile",
             ["pg_kernel_stats"] = "the pg_stat_kcache extension's per-statement OS CPU and device I/O",

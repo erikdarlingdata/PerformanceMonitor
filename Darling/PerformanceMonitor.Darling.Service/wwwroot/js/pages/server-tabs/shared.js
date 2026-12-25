@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
+import { el, emptyMessageText, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
 import { renderPanel, panelEmptyStrip, emptyHeadline, saysClaim, setPanelSignal, getPanelSignal, drawController, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
 import { panelSlot, canReachPage } from "../../refresh-in-place.js";
 import { estimatedPlotPx } from "../../trend-points.js";
@@ -101,6 +101,14 @@ const panelHadRows = new Map();
 function panelMemoryKey(read, params, spec) {
   return read + "|" + JSON.stringify(params || {}) + "|" + spec.title;
 }
+/* `statusKey`: the field of a data answer that holds "not_collected" when the panel's own list does not exist on this kind of server while a
+   sibling list does (an Azure server has signals and no control-plane events). The panel then takes that as its whole answer. */
+function panelAnswer(spec, res) {
+  if (!spec.statusKey || res.kind !== "data" || getPath(res.data, spec.statusKey) !== "not_collected") return res;
+  if ((getPath(res.data, spec.rowsKey) || []).length > 0) return res;
+  const message = emptyMessageText({ message: getPath(res.data, spec.noteKey) || spec.emptyText });
+  return { kind: "empty", status: "not_collected", message, hints: null, data: { status: "not_collected", message } };
+}
 function hidesPanel(spec, res, shell, key) {
   /* #7409: a spec that says `hideWhenNotCollected` is not drawn when the read answers "not collected" (it does not apply to this
      kind of server), the same switch tablePanel and the Instance CPU panel use. Any other answer draws it again. */
@@ -181,7 +189,12 @@ export function fanout(read, params, specs, intro = null) {
     };
     specs.forEach((spec, i) => {
       const body = shells[i].body;
-      if (hidesPanel(spec, res, shells[i], keys[i])) return;
+      const own = panelAnswer(spec, res);
+      if (hidesPanel(spec, own, shells[i], keys[i])) return;
+      if (own !== res) {
+        body.className = holdBodyClass(spec);
+        return mount(body, panelEmptyStrip(spec, own));
+      }
       /* #11930: a spec with `holdHeight` keeps its reserved height when it ends empty or failed, so the panels below do not move up. */
       if (res.kind === "error" || res.kind === "empty") body.className = holdBodyClass(spec);
       if (res.kind === "error") return mount(body, readErrorStrip(res.message));

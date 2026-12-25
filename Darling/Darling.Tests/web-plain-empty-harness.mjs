@@ -223,6 +223,30 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   out.heatmapEmptyMessage = heatmapMessage;
 }
 
+/* The real Activity tab of an Azure server: the events answer is not_collected and its siblings are lists. */
+{
+  const { POSTGRES_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
+  const azure = async (instanceSignals) => {
+    const reply = {
+      events_returned: 0, events_status: "not_collected", events_note: "EVENTS-REASON", events: [],
+      instance_signals: instanceSignals, signals_note: "SIGNALS-REASON",
+      cluster_members: [], cluster_note: "CLUSTER-REASON", pending_maintenance: [], pending_note: "PENDING-REASON",
+    };
+    globalThis.fetch = async (url) => ({ ok: true, status: 200, headers: { get: () => null },
+      text: async () => JSON.stringify(String(url).includes("get_pg_instance_events") ? reply : { status: "unavailable", message: "n/a" }) });
+    const nodes = [];
+    const walk = (n) => { if (Array.isArray(n)) n.forEach(walk); else if (n) nodes.push(n); };
+    walk(POSTGRES_TABS.find((t) => t.id === "activity").build("example-pg-01", { hours: 6, label: "last 6 hours", server: "example-pg-01" }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return Object.fromEntries(["Instance Events", "Instance Signals", "Cluster Members", "Pending Maintenance"].map((title) => {
+      const p = nodes.flatMap((n) => n.findAll((x) => x.attrs["data-title"] === title))[0];
+      return [title, { shown: p.style.display !== "none", text: p.findAll((x) => String(x.className).includes("panel-body"))[0].textContent }];
+    }));
+  };
+  out.azureSignals = await azure([{ metric: "storage_free", value: 5000, unit: "bytes", metric_time: "2026-12-20T10:03:00Z", age_minutes: 2, source_id: "orders-db" }]);
+  out.azureNoSignals = await azure([]);
+}
+
 /* #7410 pass 4: an empty alert list that hid dismissed alerts says so in words; any other empty reply keeps its text. */
 {
   const { emptyAlertsStrip } = await import(pathToFileURL(root + "/pages/alerts.js").href);

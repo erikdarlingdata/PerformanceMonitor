@@ -1281,8 +1281,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         var now = DateTime.UtcNow;
         var floor = now - DarlingPgInstanceReader.ConnectionsFreshness;
         var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(_postgres, serverId, now - StorageSignalLookback, now, cancellationToken);
-        var storage = signals.Where(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage").ToList();
-        if (storage.Count > 0)
+        if (signals.Any(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage" or "storage_free"))
         {
             return GradeCloudStorage(signals, floor);
         }
@@ -1341,21 +1340,35 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             : new PostgresStorageRead(PostgresReadStatus.Ok, collectedUtc, volumes);
     }
 
+    /// <summary>How far apart an Azure server's free and used readings may be and still add up to its storage size.</summary>
+    internal static readonly TimeSpan AzureStoragePairing = TimeSpan.FromMinutes(15);
+
     /// <summary>
     /// #12274: the managed volumes of a target from its newest instance signals. A <c>FreeStorageSpace</c> older than <paramref name="floorUtc"/> is no sample. The allocated size makes a percent only when it is
     /// stored, is not under the free figure, and no <c>MaxAllocatedStorage</c> is stored (storage autoscaling on: the size is a ceiling that grows, so only the GB floor is honest).
     /// </summary>
+    /// <remarks>Azure: <c>storage_free</c>, with a percent only when a <c>storage_used</c> of the same source is within <see cref="AzureStoragePairing"/> of it.</remarks>
     internal static PostgresStorageRead GradeCloudStorage(IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow> signals, DateTime floorUtc)
     {
         var volumes = new List<PostgresStorageVolume>();
         DateTime? newest = null;
-        foreach (var signal in signals.Where(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage" && s.MetricTimeUtc >= floorUtc))
+        foreach (var signal in signals.Where(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage" or "storage_free" && s.MetricTimeUtc >= floorUtc))
         {
             var free = (long)signal.Value;
             newest = newest is null || signal.MetricTimeUtc > newest ? signal.MetricTimeUtc : newest;
             if (signal.MetricName == "FreeLocalStorage")
             {
                 volumes.Add(new PostgresStorageVolume($"Aurora local storage ({signal.SourceId})", free, null, null, PostgresStorageSources.AuroraLocal));
+                continue;
+            }
+
+            if (signal.MetricName == "storage_free")
+            {
+                long? size = signals.Where(s => s.MetricName == "storage_used" && s.SourceId == signal.SourceId
+                        && (s.MetricTimeUtc - signal.MetricTimeUtc).Duration() <= AzureStoragePairing && s.Value + signal.Value > 0)
+                    .Select(s => (long?)(s.Value + signal.Value)).FirstOrDefault();
+                volumes.Add(new PostgresStorageVolume(
+                    $"Azure storage ({signal.SourceId})", free, size, size is { } whole ? (double)free / whole * 100 : null, PostgresStorageSources.Azure));
                 continue;
             }
 

@@ -96,6 +96,12 @@ out.indexSizeSortedAsc = sortedSizes(storage.PG_INDEX_USAGE_COLUMNS, storage.PG_
 out.heapSortedAsc = sortedSizes(storage.PG_BLOAT_COLUMNS, storage.PG_BLOAT_ROWS, "tables",
   [{ heap_bytes: 466944 }, { heap_bytes: -1 }, { heap_bytes: 0 }], "Heap");
 
+/* A signal grid mixes units: bytes read as a size with no second unit, and the sort is by the raw number. */
+const signals = [{ value: 34359738368, unit: "bytes" }, { value: 40.5, unit: "percent" }, { value: 5000, unit: "count" }];
+out.signalValue = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, signals, "Value");
+out.signalUnit = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, signals, "Unit");
+out.signalSortedAsc = sortedSizes(pg.PG_INSTANCE_SIGNAL_COLUMNS, undefined, "instance_signals", signals, "Value");
+
 /* 29 buffers of 8 KB is 0.2% of a small pool and 232 KB; the reply rounds it to 0.2 MB. */
 out.resident = cells(io.PG_BUFFER_USAGE_COLUMNS, [{ buffer_bytes: 29 * 8192, buffer_mb: 0.2 }, { buffer_bytes: 0, buffer_mb: 0 }], "Resident");
 out.deviceRead = cells(waits.PG_KERNEL_COLUMNS, [{ device_read_bytes: 209715, device_read_mb: 0.2, device_write_bytes: 0, device_write_mb: 0 }], "Device Read");

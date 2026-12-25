@@ -32,7 +32,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgInstanceEventsTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_instance_events"), Description("Gets control-plane events of an Aurora or RDS PostgreSQL instance from AWS, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals carries the newest CloudWatch value per metric (free storage, replica lag, serverless capacity, billed I/O). cluster_members lists each instance, its role and pending_reboot. Stock PostgreSQL is not_collected, it has no control plane. An empty list is not a quiet instance when the role lacks rds:DescribeEvents: that shows as a precondition, not as empty. <<GUIDE>> Gets what the AWS control plane recorded about the instance or cluster, the events no database connection can see: a failover, a restart or reboot, a parameter group change, maintenance, low storage. Each row is one event with event_time (UTC, when AWS stamped it), source_type (db-instance or db-cluster), source_id, event_kind, categories (AWS's own category names) and message (AWS's text). event_kind is a closed vocabulary: failover, restart, parameter_change, maintenance, low_storage, other. An unknown kind is refused, not read as no events. Kinds come from AWS's categories, with the message deciding restart, since availability also covers a start and a shutdown, and deciding an event AWS sent with no category. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. budget_truncated is true when the reply was cut to the response budget, and budget_note says how many events were left out and how to read them. The collector reads AWS every 15 minutes and keeps a year. Only an Aurora or RDS target is read: a self-hosted or other stock PostgreSQL target is not_collected for good, with the engine as the reason, and nothing there can be started to change it. When the role has no rds:DescribeEvents the read answers precondition with the missing action, because nothing was read and a quiet list would be taken for a quiet instance. When the answer carries other lists and no event, events_status is the status word the events alone would have, with the reason in events_note, and null means a quiet, watched window. instance_signals is a sibling of events for the same window, read from CloudWatch by its own collector every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC, when CloudWatch stamped the datapoint) and age_minutes against the window end. The metrics are FreeLocalStorage (Aurora) and FreeStorageSpace (RDS) in bytes, ServerlessDatabaseCapacity in ACUs, AuroraReplicaLag in milliseconds and ReplicaLag in seconds, and the Aurora cluster volume VolumeReadIOPs and VolumeWriteIOPs as billed I/O counts per period. A metric the engine does not publish has no entry, which is not zero. Low free storage fails sorts and temp files, the twin of tempdb full. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty, and a role without cloudwatch:GetMetricData is named there as a precondition while the events still read. cluster_members is the newest cluster snapshot in the window from its own collector every 15 minutes: one entry per instance with member_id, role (writer or reader for an Aurora cluster, instance or replica for an instance), parameter_group_status (AWS's text), pending_reboot (true when a parameter change waits for a reboot), observed_time (when AWS was asked, up to an hour before the snapshot) and observed_age_minutes. cluster_note says why the list is empty. pending_maintenance is the maintenance AWS has queued, read in the same snapshot: source_id, action, description, current_apply_date, auto_applied_after_date (UTC) and opt_in_status. A role without rds:DescribePendingMaintenanceActions is named in pending_note as a precondition, and an empty list there is then not 'nothing queued'.")]
+    [McpServerTool(Name = "get_pg_instance_events"), Description("Gets control-plane events of an Aurora or RDS PostgreSQL instance from AWS, newest first, in the window ending at as_of: failover, restart, parameter_change, maintenance, low_storage, other. Filter with event_kind. instance_signals carries the newest CloudWatch or Azure Monitor value per metric (storage, replica lag, capacity, I/O). cluster_members lists each instance, its role and pending_reboot. Stock PostgreSQL is not_collected, it has no control plane. An empty list is not a quiet instance when the role lacks rds:DescribeEvents: that shows as a precondition, not as empty. <<GUIDE>> Gets what the AWS control plane recorded about the instance or cluster, the events no database connection can see: a failover, a restart or reboot, a parameter group change, maintenance, low storage. Each row is one event with event_time (UTC, when AWS stamped it), source_type (db-instance or db-cluster), source_id, event_kind, categories (AWS's own category names) and message (AWS's text). event_kind is a closed vocabulary: failover, restart, parameter_change, maintenance, low_storage, other. An unknown kind is refused, not read as no events. Kinds come from AWS's categories, with the message deciding restart, since availability also covers a start and a shutdown, and deciding an event AWS sent with no category. total_events is the window's count under the kind filter, events_returned the limit-bounded page, truncated is observed. budget_truncated is true when the reply was cut to the response budget, and budget_note says how many events were left out and how to read them. The collector reads AWS every 15 minutes and keeps a year. Only an Aurora or RDS target has events: a self-hosted or Azure target is not_collected, with the engine as the reason. When the role has no rds:DescribeEvents the read answers precondition with the missing action, because nothing was read and a quiet list would be taken for a quiet instance. When the answer carries other lists and no event, events_status is the status word the events alone would have, with the reason in events_note, and null means a quiet, watched window. instance_signals is a sibling of events for the same window, read from CloudWatch or Azure Monitor by its own collector every 5 minutes: one entry per metric and source with value, unit, metric_time (UTC) and age_minutes against the window end. The metrics are FreeLocalStorage (Aurora) and FreeStorageSpace (RDS) in bytes, ServerlessDatabaseCapacity in ACUs, AuroraReplicaLag in milliseconds and ReplicaLag in seconds, and the Aurora cluster volume VolumeReadIOPs and VolumeWriteIOPs as billed I/O counts per period. Azure metrics keep their Azure names, such as storage_free. A metric the engine does not publish has no entry, which is not zero. Low free storage fails sorts and temp files, the twin of tempdb full. A stale age_minutes means the metric stopped publishing. signals_note says why the list is empty, and a role without cloudwatch:GetMetricData is named there as a precondition while the events still read. cluster_members is the newest cluster snapshot in the window from its own collector every 15 minutes: one entry per instance with member_id, role (writer or reader for an Aurora cluster, instance or replica for an instance), parameter_group_status (AWS's text), pending_reboot (true when a parameter change waits for a reboot), observed_time (when AWS was asked, up to an hour before the snapshot) and observed_age_minutes. cluster_note says why the list is empty. pending_maintenance is the maintenance AWS has queued, read in the same snapshot: source_id, action, description, current_apply_date, auto_applied_after_date (UTC) and opt_in_status. A role without rds:DescribePendingMaintenanceActions is named in pending_note as a precondition, and an empty list there is then not 'nothing queued'.")]
     public static Task<string> GetPgInstanceEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -89,6 +89,8 @@ public sealed class DarlingMcpPgInstanceEventsTools
             string? eventsNote = null;
             string? eventsStatus = null;
             string? gateStatus = null;
+            var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, resolved.ServerId, cancellationToken);
+            var isAzure = MonitoredEngineKind.IsAzurePostgres(engineKind);
             var nothingElse = signals.Count == 0 && cluster is null;
             McpWindowNotice? emptyNotice = null;
 
@@ -103,8 +105,9 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, cancellationToken)
                     ?? await FailedRunStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowStart, windowEnd, cancellationToken);
 
-                /* Asked before the other collectors, so a target with no control plane costs none of their reads (#13135). */
-                if (gateStatus is not null && nothingElse)
+                /* Asked before the other collectors, so a target with no control plane costs none of their reads (#13135).
+                   An Azure server has signals but no events, so its answer goes on to say why the signals are empty. */
+                if (gateStatus is not null && nothingElse && !isAzure)
                 {
                     return gateStatus;
                 }
@@ -207,7 +210,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     metric_time = McpHelpers.FormatUtcInstant(g.MetricTimeUtc),
                     age_minutes = (int)Math.Max(0, (windowEnd - g.MetricTimeUtc).TotalMinutes),
                 }),
-                signals_note = SignalsNote(signals.Count, signalsReason),
+                signals_note = SignalsNote(signals.Count, signalsReason, isAzure ? "Azure Monitor" : "CloudWatch"),
                 cluster_members = (cluster?.Members ?? []).Select(m => new
                 {
                     member_id = m.MemberId,
@@ -403,22 +406,23 @@ public sealed class DarlingMcpPgInstanceEventsTools
         CollectorWatchReader.JudgeAsync(postgres, serverId, null, collectorName, windowStart, windowEnd,
             onFailure: ex => logger?.LogWarning(ex, "The watched range of {Collector} could not be read.", collectorName), cancellationToken: cancellationToken);
 
-    /// <summary>Why no signal is stored: the collector's own refusal, else what its range says. Null when it was read and watched.</summary>
+    /// <summary>Why no signal is stored: an Azure server with no resource id, the collector's own refusal, else what its range says. Null when it was read and watched.</summary>
     private static async Task<string?> SignalsReasonAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken) =>
-        await SignalsPreconditionAsync(postgres, serverId, serverName, cancellationToken)
+        await DarlingPgRdsOnlyStatus.AzureResourceIdMissingAsync(postgres, serverId, serverName, cancellationToken)
+            ?? await SignalsPreconditionAsync(postgres, serverId, serverName, cancellationToken)
             ?? await UnwatchedSentenceAsync(postgres, serverId, "pg_instance_metrics", windowStart, windowEnd, logger, cancellationToken);
 
-    private static string SignalsNote(int signalCount, string? reason)
+    private static string SignalsNote(int signalCount, string? reason, string source)
     {
         if (signalCount > 0)
         {
-            return "instance_signals holds the newest CloudWatch datapoint per metric in the window, with its own metric_time and age_minutes. "
+            return $"instance_signals holds the newest {source} datapoint per metric in the window, with its own metric_time and age_minutes. "
                 + "A metric the engine does not publish has no entry. A value is the average over its period, in the unit shown.";
         }
 
         return reason
-            ?? "No CloudWatch signal datapoint was stored in the window. The collector reads CloudWatch every 5 minutes (get_collection_health shows its last run).";
+            ?? $"No {source} signal datapoint was stored in the window. The collector reads {source} every 5 minutes (get_collection_health shows its last run).";
     }
 
     /// <summary>The message of the signals collector's own engine answer or stored precondition (a refused <c>cloudwatch:GetMetricData</c>), or null when neither applies.</summary>

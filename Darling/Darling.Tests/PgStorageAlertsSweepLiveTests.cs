@@ -233,6 +233,24 @@ VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'bytes')",
     }
 
     [Fact]
+    public async Task Azure_StorageUnderThePercentBar_PagesOnTheThirdCollection()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            for (var i = 3; i >= 1; i--)
+            {
+                /* 40 GB free of 500 GB is 8 percent, over the 10 GB floor: only the percent bar can page it. */
+                Assert.Equal(0, await h.RowsAsync(Metric));
+                await h.SignalAsync(now.AddMinutes(-i), "srv", "storage_used", 460d * Gb);
+                await h.ObserveManagedAsync(now.AddMinutes(-i), "srv", "storage_free", 40);
+            }
+
+            Assert.Equal(1, await h.RowsAsync(Metric));
+        });
+    }
+
+    [Fact]
     public async Task Aurora_FreeLocalStorageUnderTheFloor_Pages_AndTheAlertNamesLocalStorage()
     {
         await RunAsync(async h =>
