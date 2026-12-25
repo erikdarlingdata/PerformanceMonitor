@@ -188,6 +188,8 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
         {
             Assert.True(facets["log_line_prefix_readable"].Satisfied);
             Assert.Contains("%m [%p] %q%u@%d %e ", facets["log_line_prefix_readable"].Detail, StringComparison.Ordinal);
+            Assert.True(facets["library_loaded"].Satisfied);
+            Assert.DoesNotContain("restart", facets["library_loaded"].Detail, StringComparison.Ordinal);
             Assert.True(facets["plan_attribution"].Satisfied);
             Assert.DoesNotContain("csvlog", facets["plan_attribution"].Detail, StringComparison.Ordinal);
         }

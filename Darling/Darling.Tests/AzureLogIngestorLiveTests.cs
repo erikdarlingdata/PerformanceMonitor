@@ -194,6 +194,24 @@ public sealed class AzureLogIngestorLiveTests : IDisposable
     }
 
     [Fact]
+    public async Task AzuresOwnConnections_AreLeftOut_AndTheOthersStay()
+    {
+        await WithStoreAsync(async (store, ct) =>
+        {
+            const string Azures = "LOG:  connection authenticated: identity=\\\"CN=azuresu.a1b2.database.azure.com\\\" method=cert (/data/pg_hba.conf:12)";
+            var server = new LogServer(_now);
+            server.Files[FileName(0)] = Line(77, "LOG:  connection received: host=127.0.0.1 port=39898")
+                + Line(78, "LOG:  connection received: host=10.0.0.5 port=5001")
+                + Line(77, Azures)
+                + Line(78, "LOG:  connection authenticated: identity=\\\"app\\\" method=md5 (/data/pg_hba.conf:29)")
+                + Line(77, "LOG:  connection authorized: user=azuresu database=postgres")
+                + Line(77, "LOG:  disconnection: session time: 0:00:00.013 user=azuresu database=postgres host=127.0.0.1 port=39898");
+            Assert.Equal(2, (await RunAsync(Runner(store, server), "pg_log_events", ct)).Rows);
+            Assert.Equal(2, await ScalarAsync<long>(store, $"SELECT count(*) FROM collect.pg_log_events WHERE server_id = {ServerId} AND pid = 78", ct));
+        });
+    }
+
+    [Fact]
     public async Task OverTheByteLimit_TheOldestPartIsLeftOut_AndTheNoteSaysSo()
     {
         await WithStoreAsync(async (store, ct) =>

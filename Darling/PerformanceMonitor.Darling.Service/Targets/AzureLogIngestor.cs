@@ -48,6 +48,12 @@ internal sealed class AzureLogIngestor
     private static readonly Regex s_sessionLogin = new(
         @"^(?:[0-9A-Z]{5}: )?(?<event>connection authorized|disconnection): .*?\buser=(?<user>[^ ]+)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    /* Azure's own login uses a certificate, and its connection lines come before the line that names the user. */
+    private static readonly Regex s_azureAuthenticated = new(
+        @"^(?:[0-9A-Z]{5}: )?connection authenticated: identity=""CN=azuresu\.", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_received = new(@"^(?:[0-9A-Z]{5}: )?connection received: ", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     /* The worker's text as a slow statement or in a captured plan. */
     private static readonly Regex s_queryStoreText = new(
         @"^(?:[0-9A-Z]{5}: )?duration: [0-9.]+ ms  (?:(?:statement|parse [^:]*|bind [^:]*|execute [^:]*): |plan:\s+(?:\{\s*""Query Text"": ""|Query Text: ))\s*query_store\.",
@@ -240,6 +246,8 @@ internal sealed class AzureLogIngestor
     {
         var entries = new List<PgLogEntry>();
         var azureSessions = new HashSet<string>(StringComparer.Ordinal);
+        var received = new Dictionary<string, PgLogEntry>(StringComparer.Ordinal);
+        var azureReceived = new HashSet<PgLogEntry>(ReferenceEqualityComparer.Instance);
         var unreadable = 0;
         var foreignZone = 0;
         var otherFormat = false;
@@ -264,23 +272,42 @@ internal sealed class AzureLogIngestor
                 }
 
                 otherFormat |= AzureLogText.ShowsVerbose(entry, format.Verbosity);
-                if (!IsAzures(entry, session, azureSessions) && wanted(entry))
+                var azures = IsAzures(entry, session, azureSessions);
+                if (azures && received.Remove(session, out var opening))
+                {
+                    azureReceived.Add(opening);
+                }
+
+                if (!azures && wanted(entry))
                 {
                     entries.Add(entry);
+                    if (IsServersOwn(entry) && s_received.IsMatch(entry.Message))
+                    {
+                        received[session] = entry;
+                    }
                 }
             }
         }
 
+        entries.RemoveAll(azureReceived.Contains);
         return (entries, unreadable, foreignZone, otherFormat);
     }
 
     /// <summary>Whether Azure's own login or its Query Store worker wrote the record.</summary>
     private static bool IsAzures(PgLogEntry entry, string session, HashSet<string> azureSessions)
     {
-        /* A client can RAISE the same text, but its record then has a CONTEXT. The server's own has none. */
-        if (entry is { Severity: "LOG", Context: null, Statement: null } && s_sessionLogin.Match(entry.Message) is { Success: true } login)
+        if (IsServersOwn(entry) && s_received.IsMatch(entry.Message))
         {
             /* A process id is used again by a later session. */
+            azureSessions.Remove(session);
+        }
+        else if (IsServersOwn(entry) && s_azureAuthenticated.IsMatch(entry.Message))
+        {
+            azureSessions.Add(session);
+            return true;
+        }
+        else if (IsServersOwn(entry) && s_sessionLogin.Match(entry.Message) is { Success: true } login)
+        {
             azureSessions.Remove(session);
             if (login.Groups["user"].Value == AzureLogin)
             {
@@ -298,6 +325,9 @@ internal sealed class AzureLogIngestor
             || (entry.Statement?.TrimStart().StartsWith("query_store.", StringComparison.Ordinal) ?? false)
             || s_queryStoreText.IsMatch(entry.Message);
     }
+
+    /// <summary>A client can RAISE the text of a connection line, but its record then has a CONTEXT. The server's own has none.</summary>
+    private static bool IsServersOwn(PgLogEntry entry) => entry is { Severity: "LOG", Context: null, Statement: null };
 
     private static string? NoteOf(long skippedBytes, int unreadableLines)
     {
