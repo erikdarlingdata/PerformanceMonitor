@@ -179,17 +179,19 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
     [Fact]
     public async Task AnEndpointThatNeverAnswers_EndsTheRequestAsATimeout()
     {
-        using var http = new HttpClient(new NeverAnswersHandler());
+        using var http = new HttpClient(new NeverAnswersHandler()) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         var client = new AzureMonitorClient(http, () => new FakeCredential(), TimeSpan.FromMilliseconds(200));
 
         await Assert.ThrowsAsync<AzureMonitorTimeoutException>(() => client.GetMetricsAsync(
-            "token", "/subscriptions/x", "iops", DateTime.UnixEpoch, DateTime.UnixEpoch.AddMinutes(5), TestContext.Current.CancellationToken));
+            "token", "/subscriptions/x", "iops", DateTime.UnixEpoch, DateTime.UnixEpoch.AddMinutes(5), TestContext.Current.CancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public void AMalformedCpuAnswer_Throws_WithoutQuotingIt()
     {
         var fault = Assert.Throws<InvalidOperationException>(() => AzureMonitorCpuIngestor.Parse("zq-secret-text", DateTime.UnixEpoch, DateTime.UnixEpoch.AddDays(1)));
+        Assert.Null(fault.InnerException);
         Assert.DoesNotContain("zq", fault.ToString(), StringComparison.Ordinal);
     }
 
