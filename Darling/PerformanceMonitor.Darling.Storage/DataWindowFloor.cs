@@ -135,8 +135,8 @@ public static class DataWindowFloor
         public bool EndExclusive { get; }
 
         /// <summary>
-        /// The two config snapshot tables the probe reads without an index. They hold one snapshot per server a day and every
-        /// read carries the window's bounds, so the oldest-row walk (a whole-table read) never applies to them.
+        /// The two config snapshot tables the probe reads without an index. They hold one snapshot per server a day. A window
+        /// read carries its bounds, and <see cref="OldestRowAsync"/> reads one server's oldest row of them without one (#13185).
         /// </summary>
         private static readonly HashSet<string> s_configSnapshotTables =
             new HashSet<string>(StringComparer.Ordinal) { "server_config", "database_config" };
@@ -148,8 +148,8 @@ public static class DataWindowFloor
 
         /// <summary>
         /// The raw collector table <paramref name="table"/>, or false when the catalog does not list it or its index does not lead
-        /// with <c>(server_id, time)</c> (<see cref="PgSchemaGenerator.CreateIndex"/>). The config snapshot tables are exempt and
-        /// read bounded by the window. index_object_stats orders by object before time, so a probe would read every row of the
+        /// with <c>(server_id, time)</c> (<see cref="PgSchemaGenerator.CreateIndex"/>). The config snapshot tables are
+        /// exempt. index_object_stats orders by object before time, so a probe would read every row of the
         /// server. The collection log has its own factory (<see cref="ForCollectionLog"/>). A sparse baseline collector's table is
         /// answered by <see cref="ForSparseCollectorRuns"/>.
         /// </summary>

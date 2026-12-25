@@ -488,6 +488,16 @@ public sealed class WebDataStartNoteLiveTests
     [InlineData("get_memory_grants", "memory_grant_stats", "memory_grant_stats", "unavailable")]
     [InlineData("get_pg_database_stats", "pg_database_stats", "pg_database_stats", "unavailable")]
     [InlineData("get_pg_column_stats", "pg_column_stats", "pg_column_stats", "empty")]
+    [InlineData("get_memory_trend", "memory_stats", "memory_stats", "unavailable")]
+    [InlineData("get_memory_trend", "memory_stats", "memory_stats", "empty")]
+    [InlineData("get_file_io_trend", "file_io_stats", "file_io_stats", "unavailable")]
+    [InlineData("get_file_io_trend", "file_io_stats", "file_io_stats", "empty")]
+    [InlineData("get_lock_wait_trend", "wait_stats", "wait_stats", "unavailable")]
+    [InlineData("get_lock_wait_trend", "wait_stats", "wait_stats", "empty")]
+    [InlineData("get_wait_trend", "wait_stats", "wait_stats", "unavailable")]
+    [InlineData("get_wait_trend", "wait_stats", "wait_stats", "empty")]
+    [InlineData("get_perfmon_trend", "perfmon_stats", "perfmon_stats", "unavailable")]
+    [InlineData("get_tempdb_trend", "tempdb_stats", "tempdb_stats", "unavailable")]
     public async Task ARangeAfterTheServerWasAdded_IsMeasuredAgainstThePanelsFirstRow_AgainstDevPostgres(string read, string table, string collector, string status)
     {
         var ct = TestContext.Current.CancellationToken;

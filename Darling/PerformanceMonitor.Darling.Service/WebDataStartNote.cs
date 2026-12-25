@@ -884,11 +884,20 @@ internal static class WebDataStartNote
     internal static readonly string[] NotStartedReads =
         ["get_pg_autovacuum_workers", "get_pg_connection_trend", "get_pg_connections", "get_pg_disk_usage", "get_pg_progress"];
 
-    /// <summary>Reads that carry no partial-window note and still say where their data starts when a past range ends before it (#13185).</summary>
+    /// <summary>
+    /// Reads that get no partial-window note here and still say where their data starts when a past range ends before it (#13185). Each answers
+    /// from one raw table that gets a row on every run. A read with a rollup, a second table or an event table stays out.
+    /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> NotStartedTableByRead = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        ["get_file_io_trend"] = "file_io_stats",
+        ["get_lock_wait_trend"] = "wait_stats",
+        ["get_memory_trend"] = "memory_stats",
+        ["get_perfmon_trend"] = "perfmon_stats",
         ["get_pg_column_stats"] = "pg_column_stats",
         ["get_pg_plan_capture_readiness"] = "pg_plan_capture_readiness",
+        ["get_tempdb_trend"] = "tempdb_stats",
+        ["get_wait_trend"] = "wait_stats",
     };
 
     private static bool TryGetNotStartedSource(string tool, out IReadOnlyList<DataWindowFloor.Source> sources)

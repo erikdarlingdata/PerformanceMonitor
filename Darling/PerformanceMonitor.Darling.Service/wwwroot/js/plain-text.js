@@ -599,6 +599,11 @@ export function longEmptyLine(res, emptyText, noteShown) {
   if (message.length <= LONG_EMPTY || (res.data && typeof res.data.collected_through === "string")) return null;
   const first = firstSentence(message);
   if (res.status === "unavailable") {
+    /* #13185: rows that are gone were collected, so the Collectors sentence would be false. The note says why, and one too long for a panel is an MCP client's. */
+    if (res.hints && res.hints.window_state === "not_held") {
+      const note = typeof res.hints.truncation_note === "string" ? plainText(firstSentence(res.hints.truncation_note)) : "";
+      return !note ? first : note.length > LONG_EMPTY ? "The store holds no data for this window." : note;
+    }
     /* Some `unavailable` answers did read something (one snapshot of a counter, or a purged day), so their own sentence stands. */
     return /ran successfully|have been purged/.test(message) ? first : "No data was collected for this range. Check the Collectors panel.";
   }
