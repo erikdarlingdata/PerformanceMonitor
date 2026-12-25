@@ -93,7 +93,7 @@ export function sideOf(reply, period) {
   const res = asEmpty(reply);
   if (res && res.kind === "data" && res.data) {
     const d = res.data;
-    /* #13244: the web read sends range_start_held only when its coverage check ran and the data reaches the period's start. It is absent for
+    /* #13244: the web read sends range_start_held only when its coverage check ran and the data starts at or before the period's start. It is absent for
        90 minutes or less and after a failed check. A cut list may hide a row. The period's end is not checked. */
     return { ok: true, data: d, ...heldOf(res, period), whole: d.range_start_held === true && !res.keptHours && d.truncated !== true };
   }
@@ -381,8 +381,9 @@ function pair(before, after, absent = {}) {
 const cutNotes = (limit) => (e, l) => [["Earlier", e], ["Later", l]]
   .map(([name, side]) => (side.data.truncated === true ? name + " period: only the top " + limit + " rows were read." : null));
 
+const wasReset = (side) => ((side.data || {}).databases || []).some((r) => r && r.counters_were_reset === true);
 const resetNotes = (e, l) => [["Earlier", e], ["Later", l]]
-  .map(([name, side]) => ((side.data.databases || []).some((r) => r && r.counters_were_reset === true)
+  .map(([name, side]) => (wasReset(side)
     ? name + " period: statistics were reset, so its totals are lower bounds." : null));
 
 /* A statement cut for its cell keeps the whole text in `more`. */
@@ -452,12 +453,13 @@ const MEASURE_HEADERS = ["Measure", "Earlier", "Later", "Change"];
 /* The two-sided sections: the read each makes, and the table made from two good sides. `zero` is the reply that a watched
    period with nothing in it stands for. A read whose empty reply measures nothing has none. `quiet` is said when both periods were
    watched and nothing happened: words that "in either period." or "." ends, or a function of the two sides that gives the sentence.
-   `emptyText` gives the words for an empty table when that is not proven, null for none.
+   `emptyText` gives the words for an empty table when that is not proven, null for none. It is asked only with two good sides.
+   `unsure` is true when the replies themselves say that a zero may hide activity, so nothing is called quiet.
    `totals` is false where no measure is a total over the period.
    `finding` is a warning read from the two replies as they came, with or without rows. `none` stands for a long reason of a period without an answer. */
 export const SECTIONS = [
   {
-    id: "activity", title: "Activity", read: "get_pg_database_stats", limit: 1000, quiet: "No database activity was recorded",
+    id: "activity", title: "Activity", read: "get_pg_database_stats", limit: 1000, quiet: "No database activity was recorded", unsure: (e, l) => wasReset(e) || wasReset(l),
     headers: MEASURE_HEADERS, textColumns: 1,
     zero: { databases: [{ xact_commit: 0, xact_rollback: 0, blks_hit: 0, blks_read: 0 }], total_temp_bytes: 0, total_deadlocks: 0 },
     rows: (e, l) => measureRows(pair(activityTotals(e.data), activityTotals(l.data)), e, l),
@@ -504,7 +506,7 @@ export const SECTIONS = [
     id: "plans", title: "Changed plans", read: "get_pg_plans", limit: 100, totals: false, none: "No plan was captured",
     quiet: (e, l, mixed) => (!e.ok && !l.ok ? "No plan was captured in either period." : mixed && mixed.size ? null : "No changed plan was captured."),
     headers: ["Query", "Earlier plans", "Later plans"],
-    rows: (e, l, mixed) => planChanges(e.data.plans, l.data.plans, mixed), emptyText: () => "No rows.",
+    rows: (e, l, mixed) => planChanges(e.data.plans, l.data.plans, mixed), emptyText: () => "No changed plan was found among the plans that were read.",
     note: (e, l, mixed) => [
       mixed && mixed.size ? "Queries in more than one database are left out." : null,
       e.data.truncated ? "Earlier period: only the top 100 plans were read, so a later plan may not be new." : null,
@@ -566,7 +568,7 @@ export function buildSection(def, earlierSide, laterSide, mixed) {
     if (part) notes.push(part);
   }
   if (rows && def.note) notes.push(...[def.note(earlier, later, mixed)].flat().filter(Boolean));
-  return finish(def, notes, rows, quiet, def.emptyText ? def.emptyText(earlier, later) : NO_FIGURES);
+  return finish(def, notes, rows, quiet, rows && def.emptyText ? def.emptyText(earlier, later) : NO_FIGURES);
 }
 
 /* #13244: for two replies that hold no figure to show, where nothing proves that both periods were watched. It speaks of the figures only. */
@@ -588,7 +590,7 @@ const heldHoursKnown = (e, l) => !!(e.hours && l.hours);
 
 /* The section's sentence for two periods that were both watched whole, or null. */
 function quietText(def, earlier, later, mixed) {
-  if (!earlier.whole || !later.whole || !def.quiet) return null;
+  if (!earlier.whole || !later.whole || !def.quiet || (def.unsure && def.unsure(earlier, later))) return null;
   if (typeof def.quiet === "string") return def.quiet + " in either period.";
   return def.quiet(earlier, later, mixed);
 }

@@ -865,8 +865,9 @@ internal static class WebDataStartNote
 
             if (!RawWindowFloor.IsTruncated(start, windowStart))
             {
-                /* #13244: a null start is no proof, and an event's own time can reach before the collection, so only the store's start counts. */
-                if (dataStart is null || RawWindowFloor.IsTruncated(dataStart, windowStart) || IsNothingFoundStatus(tool, payload))
+                /* #13244: a null start is no proof, and an event's own time can reach before the collection, so only the store's start counts,
+                   without the 90-minute slack, which keeps the note quiet and proves nothing. */
+                if (dataStart is null || dataStart > windowStart || IsNothingFoundStatus(tool, payload))
                 {
                     return result;
                 }
@@ -1036,8 +1037,8 @@ internal static class WebDataStartNote
     }
 
     /// <summary>
-    /// #13244: true on an answer with rows when the coverage check ran and the data reaches the window's start. Absent when the check was
-    /// skipped (90 minutes or less), failed or found no start. It says nothing of the window's end.
+    /// #13244: true on an answer with rows when the coverage check ran and the data starts at or before the window's start. Absent when the
+    /// check was skipped (90 minutes or less), failed, or found no start or a later one. It says nothing of the window's end.
     /// </summary>
     internal const string RangeStartHeldField = "range_start_held";
 

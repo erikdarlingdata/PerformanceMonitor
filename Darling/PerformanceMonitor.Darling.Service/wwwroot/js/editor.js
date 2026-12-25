@@ -2365,7 +2365,7 @@ function topLevelArrayKeys(sample) {
 
 function topLevelScalarKeys(sample) {
   if (!sample || typeof sample !== "object" || Array.isArray(sample)) return [];
-  return Object.keys(sample).filter((k) => sample[k] === null || typeof sample[k] !== "object");
+  return Object.keys(sample).filter((k) => derive.isFigureKey(k) && (sample[k] === null || typeof sample[k] !== "object"));
 }
 
 function rowKeys(sample, rowsKey) {
