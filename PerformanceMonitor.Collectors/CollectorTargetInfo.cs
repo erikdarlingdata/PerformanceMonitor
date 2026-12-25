@@ -165,7 +165,7 @@ public sealed class CollectorTargetInfo
     public bool IsInRecovery { get; init; }
 
     /// <summary>
-    /// True when <c>pg_wait_sampling</c> is created in the monitored database (probed at connect). It picks which stock wait
+    /// True when <c>pg_wait_sampling</c> is created in the monitored database and its library is loaded (probed at connect, #13230). It picks which stock wait
     /// instrument <see cref="PgWaitSamplingCollector"/> reads (#3604). On Aurora the sampler runs beside the native counters
     /// for the by-statement view (#12055). Installing it needs a <c>shared_preload_libraries</c> restart, so the tier moves at
     /// the next connect.

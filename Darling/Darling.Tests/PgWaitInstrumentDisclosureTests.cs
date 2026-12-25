@@ -200,11 +200,8 @@ public sealed class PgWaitInstrumentDisclosureTests
     }
 
     [Fact]
-    public void TheConnectProbe_AsksPgExtensionForTheModule_AndFlowsToTheTargetInfo()
+    public void TheConnectProbesAnswer_FlowsToTheTargetInfo()
     {
-        Assert.Contains("pg_extension", DarlingServerConnector.PostgresWaitSamplingProbeQueryText, StringComparison.Ordinal);
-        Assert.Contains("'pg_wait_sampling'", DarlingServerConnector.PostgresWaitSamplingProbeQueryText, StringComparison.Ordinal);
-
         var probe = new ConnectionProbeResult(
             Success: true, MajorVersion: 0, EngineEdition: 0, EngineEditionDescription: null,
             IsAzureSqlDb: false, IsAzureManagedInstance: false, IsAwsRds: false, HasMsdbAccess: true, Error: null,

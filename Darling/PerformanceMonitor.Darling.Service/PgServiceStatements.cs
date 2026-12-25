@@ -32,6 +32,7 @@ internal static class PgServiceStatements
         PgControlCheckpointCapability.ProbeSql,
         DarlingCollectorRunner.LogTimezoneReadSql,
         DarlingCollectorRunner.PgExtensionSchemasSql,
+        DarlingCollectorRunner.PgSettingExistsSql,
         DarlingServerConnector.PostgresDetectionQueryText,
         DarlingServerConnector.PostgresWaitSamplingProbeQueryText,
         DarlingServerConnector.PostgresIdentityQueryText,
