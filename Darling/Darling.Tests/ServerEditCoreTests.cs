@@ -435,7 +435,7 @@ public sealed class ServerEditCoreTests : IDisposable
         };
 
         Assert.Empty(Edit.EditColumnOfField.Values.Intersect(forbidden));
-        Assert.Equal(18, Edit.EditColumnOfField.Count); // #12299: the Azure resource id is the 18th.
+        Assert.Equal(19, Edit.EditColumnOfField.Count); // #12875: the Patroni addresses are the 19th.
     }
 
     [Fact]
@@ -457,7 +457,7 @@ public sealed class ServerEditCoreTests : IDisposable
         Assert.Equal(DBNull.Value, parameters[4].Value);
         Assert.DoesNotContain("encrypted_password", Edit.EditFunctionSql, StringComparison.Ordinal);
         Assert.Equal(
-            Edit.EditColumnOfField.Values.Except(["capture_plans", "alert_delivery_mode_override", Edit.AzureResourceColumn]).Order(StringComparer.Ordinal).ToArray(),
+            Edit.EditColumnOfField.Values.Except(["capture_plans", "alert_delivery_mode_override", Edit.AzureResourceColumn, Edit.PatroniUrlsColumn]).Order(StringComparer.Ordinal).ToArray(),
             Edit.EditFunctionColumns.Select(c => c.Column).Order(StringComparer.Ordinal).ToArray());
     }
 
@@ -1004,6 +1004,20 @@ public sealed class ServerEditCoreTests : IDisposable
         Assert.Equal("invalid", answer["status"]!.GetValue<string>());
         Assert.Equal(Edit.EditReferenceRefusedText, answer["message"]!.GetValue<string>());
         Assert.NotEqual(ServerConnectionRule.ReferenceRefusedText, answer["message"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("sqlserver", "{\"patroni_urls\":\"https://pg1:8008\"}", PatroniUrlsSetting.NeedsPostgresMessage)]
+    [InlineData("postgres", "{\"patroni_urls\":\"https://pg1:8008/patroni\"}", PatroniUrlsSetting.InvalidMessage)]
+    [InlineData("postgres", "{\"patroni_urls\":5}", "patroni_urls must be text, or null to remove it.")]
+    public async Task APatroniValueTheRulesRefuse_IsInvalid_AndNothingIsWritten(string engine, string changes, string message)
+    {
+        var store = new FakeStore { Row = SqlRow(engine: engine) };
+
+        var answer = JsonNode.Parse(await Run(store, changes))!;
+
+        Assert.Equal("invalid", answer["status"]!.GetValue<string>());
+        Assert.Equal(message, answer["message"]!.GetValue<string>());
     }
 
     [Fact]

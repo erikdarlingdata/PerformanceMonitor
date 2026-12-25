@@ -74,7 +74,7 @@ internal static class DiagnosticsBundle
     /// </summary>
     internal static readonly string[] ConfigShapeProjected =
     {
-        "DarlingConfig.Postgres", "DarlingConfig.Servers", "DarlingConfig.AzureMonitor", "AzureMonitorConfig.Credential", "AzureMonitorConfig.AllowedAzureSubscriptions", "MonitoredServer.AzureResourceId", "DarlingConfig.Analyzer", "DarlingConfig.CapturePlans",
+        "DarlingConfig.Postgres", "DarlingConfig.Servers", "DarlingConfig.AzureMonitor", "AzureMonitorConfig.Credential", "AzureMonitorConfig.AllowedAzureSubscriptions", "MonitoredServer.AzureResourceId", "MonitoredServer.PatroniUrls", "DarlingConfig.Analyzer", "DarlingConfig.CapturePlans",
         "DarlingConfig.Mcp", "DarlingConfig.Web", "DarlingConfig.Reads", "ReadsConfig.MaxHeavyReads", "DarlingConfig.QueryStatsDeferredPlanFetch", "DarlingConfig.QueryTextTrigramIndexEnabled", "DarlingConfig.QueryStoreTextTrigramIndexEnabled", "DarlingConfig.ProcedureStatsDeferredPlanFetch", "PostgresConfig.Managed", "PostgresConfig.ConnectionString",
         "PostgresConfig.Network", "McpConfig.Enabled", "McpConfig.Network", "McpConfig.AllowWrites", "McpConfig.AllowServerAdmin", "McpConfig.AllowInvestigations", "McpConfig.AllowAgentMuteRules", "McpConfig.AllowEvents", "McpConfig.AllowWindowsAuthOverUnverifiedTls", "McpConfig.DataDetail", "McpConfig.AllowTokenlessLoopback", "McpConfig.RequestTimingLog", "McpConfig.PersonalTokens", "WebConfig.Enabled", "WebConfig.Network", "WebConfig.AllowTokenlessLoopback", "WebConfig.AllowAdminWrites", "WebConfig.AllowWindowsAuthOverUnverifiedTls",
         /* #8184: the health port is projected as its on/off flag, like mcp_enabled; its port and address stay out, like McpConfig.Port. */
@@ -213,6 +213,7 @@ internal static class DiagnosticsBundle
             ["azure_monitor_secret_set"] = !string.IsNullOrWhiteSpace(config.AzureMonitor?.Secret),
             ["azure_allowed_subscription_count"] = config.AzureMonitor?.AllowedAzureSubscriptions?.Count ?? 0,
             ["azure_resource_id_server_count"] = config.Servers.Count(s => !string.IsNullOrWhiteSpace(s.AzureResourceId)),
+            ["patroni_urls_server_count"] = config.Servers.Count(s => !string.IsNullOrWhiteSpace(s.PatroniUrls)),
             ["mcp_enabled"] = config.Mcp?.Enabled ?? false,
             ["mcp_network_exposed"] = McpNetworkExposed(config),
             ["mcp_allow_writes"] = config.Mcp?.AllowWrites ?? false,
@@ -523,6 +524,7 @@ internal static class DiagnosticsBundle
 
             SeedAwsRole(aliaser, server.AwsRoleArn, server.AwsExternalId);
             SeedAzureResourceId(aliaser, server.AzureResourceId);
+            SeedPatroniUrls(aliaser, server.PatroniUrls);
         }
 
         foreach (var subscription in config.AzureMonitor?.AllowedAzureSubscriptions ?? new List<string>())
@@ -829,6 +831,18 @@ internal static class DiagnosticsBundle
 
         aliaser.AddName(AliasKind.Role, id);
         aliaser.AddName(AliasKind.Role, AzureResourceSettings.SubscriptionOf(id));
+    }
+
+    /// <summary>Registers the host of each Patroni address (#12875), masked as a server host is.</summary>
+    internal static void SeedPatroniUrls(BundleAliaser aliaser, string? urls)
+    {
+        foreach (var part in (urls ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Uri.TryCreate(part, UriKind.Absolute, out var address))
+            {
+                aliaser.AddName(AliasKind.Host, address.DnsSafeHost);
+            }
+        }
     }
 
     private static readonly System.Text.RegularExpressions.Regex s_awsRoleAccount = new(

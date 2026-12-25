@@ -366,6 +366,7 @@ public class PostgresTargetConfigTests
             ("AwsExternalId", "aws_external_id"),
             /* V390 (#12299): the Azure resource id of a flexible server. Settable from darling.json (seeded into a new row) and read back by the registry read. */
             ("AzureResourceId", "azure_resource_id"),
+            ("PatroniUrls", "patroni_urls"),
             /* V203 (#6170): the per-server login the hypothetical-index check runs under. Settable from darling.json and read back
                by the registry read, like the remediation credential above. */
             ("HypotheticalIndexUsername", "hypothetical_index_username"),

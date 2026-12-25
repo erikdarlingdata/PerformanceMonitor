@@ -1716,7 +1716,9 @@ public sealed partial class DarlingWorker
         && string.Equals(a.PgBouncerUsername, b.PgBouncerUsername, StringComparison.Ordinal)
         && string.Equals(a.PgBouncerEncryptedPassword, b.PgBouncerEncryptedPassword, StringComparison.Ordinal)
         && string.Equals(a.PgBouncerEncryptMode, b.PgBouncerEncryptMode, StringComparison.OrdinalIgnoreCase)
-        && a.PgBouncerEncryptedPasswordDeclaredByFile == b.PgBouncerEncryptedPasswordDeclaredByFile;
+        && a.PgBouncerEncryptedPasswordDeclaredByFile == b.PgBouncerEncryptedPasswordDeclaredByFile
+        /* #12875: the Patroni addresses reach CollectorTargetInfo only at connect too. */
+        && string.Equals(PatroniUrlsSetting.Normalize(a.PatroniUrls), PatroniUrlsSetting.Normalize(b.PatroniUrls), StringComparison.Ordinal);
 
     /// <summary>
     /// #4732: whether a runtime this body connected still describes the server it was installed on. False when the held

@@ -107,6 +107,8 @@ public static class McpDataDetailKeys
             "error_text",
             // get_pg_log_summary: one log line of each error group.
             "example_message",
+            // get_pg_patroni: why the promotion history could not be read, which can hold the REST address or its answer.
+            "history_error",
             // Free text that can quote collected text: the generic "message" key (a tool's status sentence, which can
             // quote what the monitored server said) and the job-failure alert context label "Message" (the step's
             // output, normalized to the same entry).

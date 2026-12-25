@@ -383,8 +383,8 @@ public sealed class AwsRoleEditTests
     [Fact]
     public void TheInsert_WritesTheRoleAndExternalId_BeforeTheReplica()
     {
-        Assert.Contains("aws_role_arn, aws_external_id, query_store_replica, azure_resource_id)", Edit.InsertServerSql, StringComparison.Ordinal);
-        Assert.Contains("$17, $18, $19, $22)", Edit.InsertServerSql, StringComparison.Ordinal);
+        Assert.Contains("aws_role_arn, aws_external_id, query_store_replica, azure_resource_id, patroni_urls)", Edit.InsertServerSql, StringComparison.Ordinal);
+        Assert.Contains("$17, $18, $19, $22, $24)", Edit.InsertServerSql, StringComparison.Ordinal);
     }
 
 

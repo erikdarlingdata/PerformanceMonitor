@@ -47,7 +47,7 @@ public sealed class ViewerAwsRoleFieldsTests
             Assert.Contains("$20", sql, StringComparison.Ordinal);
         }
 
-        Assert.DoesNotContain("$23", ViewerDataService.MonitoredServerInsertIfAbsentSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("$24", ViewerDataService.MonitoredServerInsertIfAbsentSql, StringComparison.Ordinal);
         Assert.Contains("aws_role_arn = EXCLUDED.aws_role_arn", ViewerDataService.MonitoredServerUpsertSql, StringComparison.Ordinal);
     }
 

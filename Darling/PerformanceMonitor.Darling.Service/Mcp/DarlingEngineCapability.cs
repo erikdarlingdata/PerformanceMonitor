@@ -85,7 +85,7 @@ WHERE server_id = $1";
         {
             /* #12033: the stored PostgreSQL major and role ride the same read, so a read replica's writer-only collectors answer not_collected
                here as they do in collection health. A NULL role (never probed) makes no claim. */
-            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+            (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, _) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -414,7 +414,7 @@ ORDER BY server_name";
             string? envelope;
             try
             {
-                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+                var (engineEdition, engineKind, awsRdsKind, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, _) = await ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
                 envelope = NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion, postgresMajorVersion: postgresMajorVersion, postgresIsInRecovery: postgresIsInRecovery);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -499,15 +499,15 @@ ORDER BY server_name";
         return (edition, kind, CollectorEngineCapability.AwsRdsKindOf(isAwsRds, isAwsRdsWebOrExpress), sqlMajorVersion);
     }
 
-    /// <summary>The columns <see cref="ServerEngineSql"/> reads plus the stored PostgreSQL role (V366, #12027), for the per-server collection-health gate. $1 server_id.</summary>
+    /// <summary>The columns <see cref="ServerEngineSql"/> reads plus the stored PostgreSQL role (V366, #12027) and Patroni addresses (#12875), for the per-server collection-health gate. $1 server_id.</summary>
     public const string ServerEngineGateSql = CollectorOutcomeStatements.ServerEngineGateSql;
 
     /// <summary>
     /// #12027: every fact the per-server collection-health gate asks <see cref="FleetEngineGatedCollectors.For"/> with, in ONE read:
-    /// <see cref="ReadServerEngineAsync"/>'s answer plus the stored PostgreSQL major and role. A NULL major is 0 and a NULL role is
-    /// null, and neither makes a claim.
+    /// <see cref="ReadServerEngineAsync"/>'s answer plus the stored PostgreSQL major, role and addresses. A NULL major is 0, a NULL role is
+    /// null and a server with no registry row has null addresses, and none of them makes a claim.
     /// </summary>
-    internal static async Task<(int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, int SqlMajorVersion, int PostgresMajorVersion, bool? PostgresIsInRecovery)> ReadServerEngineGateFactsAsync(
+    internal static async Task<(int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, int SqlMajorVersion, int PostgresMajorVersion, bool? PostgresIsInRecovery, CollectorAddresses? Addresses)> ReadServerEngineGateFactsAsync(
         NpgsqlDataSource postgres,
         int serverId,
         CancellationToken cancellationToken)
@@ -519,7 +519,7 @@ ORDER BY server_name";
 
         if (!await reader.ReadAsync(cancellationToken))
         {
-            return (CollectorEngineCapability.UnknownEngineEdition, null, AwsRdsKind.None, 0, 0, null);
+            return (CollectorEngineCapability.UnknownEngineEdition, null, AwsRdsKind.None, 0, 0, null, null);
         }
 
         var edition = reader.IsDBNull(0) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(0);
@@ -529,7 +529,8 @@ ORDER BY server_name";
         var sqlMajorVersion = reader.IsDBNull(4) ? 0 : reader.GetInt32(4);
         var postgresMajorVersion = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
         bool? inRecovery = reader.IsDBNull(6) ? null : reader.GetBoolean(6);
-        return (edition, kind, CollectorEngineCapability.AwsRdsKindOf(isAwsRds, isAwsRdsWebOrExpress), sqlMajorVersion, postgresMajorVersion, inRecovery);
+        return (edition, kind, CollectorEngineCapability.AwsRdsKindOf(isAwsRds, isAwsRdsWebOrExpress), sqlMajorVersion, postgresMajorVersion, inRecovery,
+            new CollectorAddresses(reader.IsDBNull(7) ? null : reader.GetString(7)));
     }
 
     /// <summary>

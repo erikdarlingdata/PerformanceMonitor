@@ -191,6 +191,23 @@ public sealed class DarlingWorkerTests
         Assert.True(DarlingWorker.ServerDefinitionEquals(none, blank), "a blank id is no id");
     }
 
+    /// <summary>#12875: the Patroni addresses reach the collector target only at connect, so an edit reconnects.</summary>
+    [Fact]
+    public void ServerDefinitionEquals_PatroniUrlsDelta_IsNotEqual_SoReconnects()
+    {
+        var none = SampleServer();
+        var withA = SampleServer();
+        withA.PatroniUrls = "https://pg1:8008";
+        var withB = SampleServer();
+        withB.PatroniUrls = "https://pg2:8008";
+        var spaced = SampleServer();
+        spaced.PatroniUrls = " https://pg1:8008 ";
+
+        Assert.False(DarlingWorker.ServerDefinitionEquals(none, withA), "setting the addresses must reconnect");
+        Assert.False(DarlingWorker.ServerDefinitionEquals(withA, withB), "changing the addresses must reconnect");
+        Assert.True(DarlingWorker.ServerDefinitionEquals(withA, spaced), "stray spaces are not a change");
+    }
+
     /// <summary>
     /// D-BYO: managed=false with postgres.network.* set warns that the fields are ignored (the operator's own
     /// PostgreSQL governs exposure). Asserted against the pure function's returned strings, NOT a live logger and

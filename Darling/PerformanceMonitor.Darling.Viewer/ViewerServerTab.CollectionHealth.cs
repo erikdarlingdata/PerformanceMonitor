@@ -82,13 +82,13 @@ public partial class ViewerServerTab
 
         _extensionsNotOffered = notOfferedTask.Result;
         /* #12027: a PostgreSQL target's stored role is one keyed row, read on its own after the width above ends, so it adds no lane to the reads priced there. */
-        var roleTask = ReadPostgresRoleAsync();
+        var roleTask = ReadPostgresGateFactsAsync();
         _ = timer?.Track("postgres role read", roleTask);
-        _postgresIsInRecovery = await roleTask;
+        (_postgresIsInRecovery, _collectorAddresses) = await roleTask;
 
         ApplyEngineGate(
             healthTask.Result, _server.DisplayName, _server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0,
-            _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery);
+            _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery, _collectorAddresses);
         await ShowCollectionHealthAsync(
             healthTask.Result, logTask.Result, durationTask.Result, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
             _collectionHealthFilterMgr!.UpdateData, _collectionLogFilterMgr!.UpdateData, RenderCollectorDurationChart, ShowCollectionCaveats);
@@ -125,10 +125,13 @@ public partial class ViewerServerTab
     /// <summary>The PostgreSQL role the store holds for this server (<c>servers.is_in_recovery</c>), read with each Collection Health load. Null until read, for a server no connect has reported a role for, and when the read fails, which makes no claim (#12027).</summary>
     private bool? _postgresIsInRecovery;
 
-    /// <summary>#12027: the stored role of a PostgreSQL target, which a failover changes. Null for any other engine, for a role no connect has reported, and when the read fails, so none of them makes a claim.</summary>
-    private Task<bool?> ReadPostgresRoleAsync() =>
-        PostgresRoleReadOverride is { } read ? read()
-        : _server.IsPostgres ? _dataService.GetPostgresIsInRecoveryAsync(_server.ServerId) : Task.FromResult<bool?>(null);
+    /// <summary>The optional addresses the store holds for this server (#12875), read with the role. Null until read and when the read fails, which makes no claim.</summary>
+    private CollectorAddresses? _collectorAddresses;
+
+    /// <summary>#12027: the stored role and addresses of a PostgreSQL target, which a failover or a settings edit changes. Null for any other engine, for a role no connect has reported, and when the read fails, so none of them makes a claim.</summary>
+    private async Task<(bool? IsInRecovery, CollectorAddresses? Addresses)> ReadPostgresGateFactsAsync() =>
+        PostgresRoleReadOverride is { } read ? (await read(), null)
+        : _server.IsPostgres ? await _dataService.GetPostgresGateFactsAsync(_server.ServerId) : (null, null);
 
     /// <summary>A test's stand-in for the stored role read, so a test sets the role a load sees; null in the product.</summary>
     internal Func<Task<bool?>>? PostgresRoleReadOverride { get; set; }
@@ -201,9 +204,10 @@ public partial class ViewerServerTab
     /// </summary>
     internal static void ApplyEngineGate(
         List<CollectorHealthRow> health, string serverName, int engineEdition, string? engineKind, AwsRdsKind awsRdsKind,
-        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
+        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null,
+        CollectorAddresses? addresses = null)
     {
-        var gated = FleetEngineGatedCollectors.For(engineEdition, engineKind, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
+        var gated = FleetEngineGatedCollectors.For(engineEdition, engineKind, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, addresses);
         if (gated.Count == 0)
         {
             return;
@@ -214,7 +218,8 @@ public partial class ViewerServerTab
             if (gated.Contains(row.CollectorName))
             {
                 row.EngineGated = true;
-                row.EngineNotCollectedMessage = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, row.CollectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
+                row.EngineNotCollectedMessage = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, row.CollectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery)
+                    ?? CollectorAddresses.MissingMessage(serverName, engineKind, row.CollectorName, addresses);
             }
         }
     }
@@ -228,7 +233,7 @@ public partial class ViewerServerTab
         try
         {
             /* #6912: the same gate get_collection_health leaves the gated collectors' runs out with, so the panel and the tool name the same peak collector. */
-            var engineGated = FleetEngineGatedCollectors.For(_server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0, _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery);
+            var engineGated = FleetEngineGatedCollectors.For(_server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0, _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery, _collectorAddresses);
             ShowSweepPressure(await _dataService.GetSweepPressureAsync(_server.ServerId, engineGated: engineGated));
         }
         catch (OperationCanceledException)

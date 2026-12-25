@@ -167,6 +167,17 @@ public sealed class CollectorReadinessPostgresGateLiveTests
             Assert.All(WriterOnly, name => Assert.DoesNotContain(name, replica));
             Assert.Contains("pg_io_stats", replica);
 
+            /* #12875: the Patroni collectors wait only on a server that has an address. */
+            string[] patroni = ["pg_patroni_cluster", "pg_patroni_history"];
+            Assert.All(patroni, name => Assert.DoesNotContain(name, replica));
+            using (var address = new NpgsqlCommand("INSERT INTO config_monitored_servers (server_id, name, host, patroni_urls) VALUES (12021003, 'pg-new', 'patroni.example.test', 'https://pg1:8008')", connection))
+            {
+                await address.ExecuteNonQueryAsync(ct);
+            }
+
+            var withAddress = await WaitingCollectorsAsync(postgres, start, now, ct);
+            Assert.All(patroni, name => Assert.Contains(name, withAddress));
+
             /* A failover promotes it, and the next connect reports the writer: the four are due again. */
             await RegisterServerAsync(connection, serverId, "pg-new", 16, false, ct);
             var promoted = await WaitingCollectorsAsync(postgres, start, now, ct);

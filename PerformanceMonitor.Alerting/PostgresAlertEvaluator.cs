@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
@@ -196,6 +197,28 @@ public static class PostgresAlertEvaluator
 
     /// <summary>#12274: the title of the notice that closes <see cref="ReplicationLagMetric"/> for a standby.</summary>
     public const string ReplicationLagClearedTitle = ReplicationLagMetric + " Cleared";
+
+    /// <summary>#12875: no member of a Patroni cluster holds a leader role. Critical, one finding per cluster scope.</summary>
+    public const string PatroniNoLeaderMetric = "PostgreSQL Cluster No Leader";
+
+    public const string PatroniNoLeaderClearedTitle = PatroniNoLeaderMetric + " Cleared";
+
+    /// <summary>#12875: a Patroni member is in a failed state or gone from the cluster. Warning, one finding per member.</summary>
+    public const string PatroniMemberDownMetric = "PostgreSQL Cluster Member Down";
+
+    public const string PatroniMemberDownClearedTitle = PatroniMemberDownMetric + " Cleared";
+
+    public const int PatroniNoLeaderBreachSamples = 2;
+    public const int PatroniMemberDownBreachSamples = 5;
+    public const int PatroniClearSamples = 2;
+
+    private const string PatroniPausedText = " Failover is paused, so Patroni will not promote a replica.";
+
+    private static readonly HashSet<string> s_patroniUpStates = new(StringComparer.Ordinal)
+    {
+        "", "running", "streaming", "in archive recovery", "creating replica", "initializing new cluster",
+        "running custom bootstrap script", "starting after custom bootstrap",
+    };
 
     /// <summary>#12274: the bytes bar of the <c>PG_REPLICATION_LAG</c> fact (the slot alert's retained WAL bar, by reference): unreplayed WAL on a standby is WAL its primary keeps.</summary>
     public const long ReplicationLagBytes = PostgresOutagePredictorThresholds.SlotRetainedWalWarningBytes;
@@ -529,6 +552,47 @@ public static class PostgresAlertEvaluator
                 + "Unreplayed WAL is held on the primary, so a standby that stays behind fills its disk, and it cannot serve reads or be promoted without waiting. Check the standby's replay (a long query holding back replay, a paused replay, a slow disk) and the network.",
                 bytes,
                 bytesBar));
+        }
+
+        return findings;
+    }
+
+    /// <summary>#12875: one Critical when no member of the newest snapshot is a leader. Empty when the read did not answer.</summary>
+    public static List<Finding> EvaluatePatroniNoLeader(PostgresPatroniRead? read)
+    {
+        if (read is null || read.Status != PostgresReadStatus.Ok
+            || read.Members.Any(m => !m.Gone && m.Role is "leader" or "standby_leader" or "promoted"))
+        {
+            return [];
+        }
+
+        var body = $"No member of cluster {read.Scope} is the leader. Run patronictl list, then check the members' services and logs, and the DCS."
+            + (read.Paused ? PatroniPausedText : "");
+        return [new Finding(PatroniNoLeaderMetric, AlertSeverityLevel.Critical, read.Scope, "no leader", "a leader", body, 0, 1)];
+    }
+
+    /// <summary>#12875: one Warning per member that is in a failed state or gone. Empty when the read did not answer.</summary>
+    public static List<Finding> EvaluatePatroniMemberDown(PostgresPatroniRead? read)
+    {
+        var findings = new List<Finding>();
+        if (read is null || read.Status != PostgresReadStatus.Ok)
+        {
+            return findings;
+        }
+
+        foreach (var member in read.Members)
+        {
+            if (!member.Gone && s_patroniUpStates.Contains(member.State ?? ""))
+            {
+                continue;
+            }
+
+            var seen = member.Gone ? "is no longer listed" : $"is in state '{member.State}'";
+            var body = $"{member.Name} {seen} in cluster {read.Scope}. Run patronictl list, then check the member's service and log, and the DCS."
+                + (read.Paused ? PatroniPausedText : "");
+            findings.Add(new Finding(
+                PatroniMemberDownMetric, AlertSeverityLevel.Warning, member.Name,
+                member.Gone ? "not listed" : member.State!, "running", body, 1, 0));
         }
 
         return findings;

@@ -154,6 +154,33 @@ if (scenario === "blocking" || scenario === "blockingNarrow") {
   const root = await draw(modules.tabs.SERVER_TABS, "blocking");
   out.waitingTasks = axisOf(panelOf(root, "Waiting Tasks"));
   out.lockWaits = axisOf(panelOf(root, "Lock Waits"));
+} else if (scenario === "patroni") {
+  const { panels, replication } = modules;
+  const [cluster, promotions] = replication.PG_PATRONI_PANELS;
+  const cells = (desc, data) => all(panels.VIZ.table(data, { ...desc, tools: false }))
+    .filter((n) => n.tag === "tr" && n.parent && n.parent.tag === "tbody")
+    .map((tr) => tr.children.map((td) => td.textContent));
+  out.members = cells(cluster, { members: [
+    { name: "a", role: "replica", state: "start failed", lag_bytes: null, timeline: null },
+    { name: "b", role: "replica", state: "streaming", lag_bytes: 12582912, timeline: 4 },
+    { name: "c", role: "leader", state: "running", lag_bytes: null, timeline: 4 },
+  ] });
+  out.promotions = cells(promotions, { promotions: [{ timeline: 2, new_leader: "", event_time: null }] });
+  const emptyWith = (history_error) => panels.VIZ.table({ promotions: [], history_error }, { ...promotions, tools: false }).textContent;
+  out.noPromotion = emptyWith(null);
+  out.failedPromotion = emptyWith("address 1: HTTP 500.");
+  /* Drawn as the tab's fanout draws a panel's note. */
+  const strip = (data) => {
+    const note = promotions.noteFrom(data);
+    return note === null ? null : modules.util.noteStrip(promotions, note, data).textContent;
+  };
+  const failed = { history_error: "address 1: HTTP 500." };
+  out.historyNote = strip(failed);
+  out.cutNote = strip({ history_error: null, promotions_truncated: true });
+  out.bothNote = strip({ ...failed, promotions_truncated: true });
+  out.wholeNote = strip({ history_error: null, promotions_truncated: false });
+  out.note = replication.pgPatroniNote({ paused: true, stale: false, last_error: "address 1: HTTP 503." });
+  out.quiet = replication.pgPatroniNote({ paused: false, stale: false, last_error: null });
 } else if (scenario === "tiles") {
   const { panels, shared, vacuum, replication } = modules;
   const severity = (stats, data) => tiles(panels.VIZ.stat(data, { stats }))["Severity"];

@@ -658,6 +658,23 @@ FROM (VALUES
 CROSS JOIN LATERAL generate_series(0, e.times - 1) AS k
 CROSS JOIN LATERAL (SELECT :'anchor'::timestamp - make_interval(mins => 3 + e.n + k * e.step) AS at) AS t;
 
+-- Patroni (#12875): one cluster (a leader, a lagging replica, a replica that failed to start) and three promotions.
+-- The panels show only for a server with an address. Nothing reads this one: the collectors need the connection, and ui-pg never has one.
+UPDATE config.config_monitored_servers SET patroni_urls = 'http://127.0.0.1:1' WHERE server_id = :pgid;
+
+INSERT INTO collect.pg_patroni_cluster (collection_id, collection_time, server_id, server_name, row_kind, scope, patroni_version, paused,
+    system_identifier, member_name, role, state, timeline, lag_bytes, receive_lag_bytes, replay_lag_bytes)
+SELECT 43000000 + m.n, :'anchor'::timestamp, :pgid, :'pgname', 'member', 'ui-cluster', '4.0.4', FALSE, '7300000000000000001',
+       m.name, m.role, m.state, m.timeline, m.lag, m.lag, m.lag
+FROM (VALUES (1, 'pg-node-1', 'leader', 'running', 4, NULL::bigint), (2, 'pg-node-2', 'replica', 'streaming', 4, 12582912),
+    (3, 'pg-node-3', 'replica', 'start failed', NULL, NULL)) AS m(n, name, role, state, timeline, lag);
+
+INSERT INTO collect.pg_patroni_history (collection_id, collection_time, server_id, server_name, system_identifier, timeline, lsn, reason,
+    event_time, new_leader)
+SELECT 44000000 + h.timeline, :'anchor'::timestamp, :pgid, :'pgname', '7300000000000000001', h.timeline, h.timeline * 67108864,
+       'no recovery target specified', :'anchor'::timestamp - make_interval(days => 4 - h.timeline), h.leader
+FROM (VALUES (1, 'pg-node-2'), (2, ''), (3, 'pg-node-1')) AS h(timeline, leader);
+
 -- A running store has planner statistics from autovacuum. Without them a read over rows loaded a moment ago can time out.
 ANALYZE collect.pg_connection_stats,
     collect.pg_server_config,
@@ -683,7 +700,9 @@ ANALYZE collect.pg_connection_stats,
     collect.pg_deadlocks,
     collect.pg_log_events,
     collect.pg_schema_changes,
-    collect.pg_security_checks;
+    collect.pg_security_checks,
+    collect.pg_patroni_cluster,
+    collect.pg_patroni_history;
 
 -- Keep the three connect-state columns as seeded (#7590). The service retries each unreachable server on a backoff of 1 to 4 minutes and writes the failure
 -- onto the registry row every time: the first three servers would turn Offline in the middle of the run and ui-down-sql's error and retry time would move.

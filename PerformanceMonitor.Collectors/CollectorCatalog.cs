@@ -136,6 +136,8 @@ public static class CollectorCatalog
         PgInstanceMetricsCollector.Instance,
         /* #12056: the cluster shape (members, roles, parameter group status) and the pending maintenance actions of the same targets. A plain table with no SQL route. */
         PgInstanceClusterCollector.Instance,
+        PgPatroniClusterCollector.Instance,
+        PgPatroniHistoryCollector.Instance,
         /* #12096, #12097: the WAL archiver and the disk PostgreSQL itself uses (pg_wal, temp files, the log directory, tablespaces) of every PostgreSQL target but Aurora. A plain table. */
         PgDiskUsageCollector.Instance,
         /* #12103: the pg_cron jobs and the outcome of their finished runs, read from the cron schema of the cron database. A plain table. */

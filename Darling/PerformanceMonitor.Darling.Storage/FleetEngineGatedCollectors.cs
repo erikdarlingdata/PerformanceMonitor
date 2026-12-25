@@ -22,20 +22,24 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class FleetEngineGatedCollectors
 {
-    /// <summary>The registry's engine facts for every server, the columns <c>DarlingEngineCapability.ServerEngineSql</c> reads for one.</summary>
+    /// <summary>The registry's engine facts and the stored addresses for every server, the columns <see cref="CollectorOutcomeStatements.ServerEngineGateSql"/> reads for one.</summary>
     public const string Sql = @"
-SELECT server_id, sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version, is_in_recovery
-FROM servers";
+SELECT s.server_id, s.sql_engine_edition, s.engine_kind, s.is_aws_rds, s.is_aws_rds_web_or_express, s.sql_major_version, s.postgres_major_version, s.is_in_recovery,
+       m.patroni_urls
+FROM servers AS s
+LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id";
 
     /// <summary>
     /// The catalog collectors that do not run on a server with these engine facts. Empty when the facts make no claim (an unknown edition, no kind, no RDS fact), so a server
     /// nobody has connected to yet is judged by its log. A SQL Server below the supported floor also has the collectors its version is too old for (#9099), which the runner skips.
     /// A PostgreSQL server whose stored major is too old for a collector, or that is a read replica for a writer-only one, has it too (#12021). An unreported fact (null, 0) gates nothing.
+    /// So does a PostgreSQL server with no address for a collector that needs one (<see cref="CollectorAddresses"/>, #12875), and addresses nobody read (null) gate nothing.
     /// </summary>
     public static HashSet<string> For(
-        int engineEdition, string? engineKind, AwsRdsKind awsRdsKind, IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
+        int engineEdition, string? engineKind, AwsRdsKind awsRdsKind, IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null,
+        CollectorAddresses? addresses = null)
     {
-        var gated = new HashSet<string>(StringComparer.Ordinal);
+        var gated = new HashSet<string>(CollectorAddresses.Missing(engineKind, addresses), StringComparer.Ordinal);
         foreach (var definition in CollectorCatalog.All)
         {
             if (CollectorEngineCapability.NotCollectedMessage(string.Empty, engineEdition, engineKind, definition.Name, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery) is not null)
@@ -72,7 +76,8 @@ FROM servers";
                 var postgresMajor = reader.IsDBNull(6) ? 0 : reader.GetInt32(6);
                 /* V366: NULL is a role no connect has reported, and keeps the writer-only collectors due. */
                 bool? inRecovery = reader.IsDBNull(7) ? null : reader.GetBoolean(7);
-                var gated = For(edition, kind, rds, notOffered.GetValueOrDefault(reader.GetInt32(0)), major, postgresMajor, inRecovery);
+                var gated = For(edition, kind, rds, notOffered.GetValueOrDefault(reader.GetInt32(0)), major, postgresMajor, inRecovery,
+                    new CollectorAddresses(reader.IsDBNull(8) ? null : reader.GetString(8)));
                 if (gated.Count > 0)
                 {
                     byServer[reader.GetInt32(0)] = gated;

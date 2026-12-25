@@ -702,6 +702,11 @@ public sealed class DarlingConfig
                 problems.Add($"{label}: {azureProblem}");
             }
 
+            if (PatroniUrlsSetting.Validate(server.PatroniUrls, server.IsPostgres) is { } patroniProblem)
+            {
+                problems.Add($"{label}: {patroniProblem}");
+            }
+
             /* The PgBouncer settings (#12844). */
             if (Targets.PgBouncerSettings.Validate(server, Servers.Take(i)) is { } pgBouncerProblem)
             {
@@ -3048,6 +3053,12 @@ public sealed class MonitoredServer
     /// </summary>
     [JsonPropertyName("azureResourceId")]
     public string? AzureResourceId { get; set; }
+
+    /// <summary>
+    /// A PostgreSQL server's Patroni REST addresses (#12875), 1 to 5 separated by commas, such as <c>https://pg1:8008</c>. Seeds a new row only.
+    /// </summary>
+    [JsonPropertyName("patroniUrls")]
+    public string? PatroniUrls { get; set; }
 
     /// <summary>
     /// The role and external ID as one value, trimmed, or null when no role is set (an external ID with no role is

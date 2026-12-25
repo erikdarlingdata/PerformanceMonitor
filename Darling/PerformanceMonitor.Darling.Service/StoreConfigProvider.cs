@@ -947,7 +947,8 @@ public sealed class StoreConfigProvider
         using var command = new NpgsqlCommand(@"
 SELECT server_id, name, host, database, auth, username, encrypt_mode, trust_server_certificate,
        read_only_intent, multi_subnet_failover, excluded_databases, monthly_cost_usd,
-       alert_delivery_mode_override, engine, port, is_enabled, aws_role_arn, query_store_replica, xe_session_databases, azure_resource_id
+       alert_delivery_mode_override, engine, port, is_enabled, aws_role_arn, query_store_replica, xe_session_databases, azure_resource_id,
+       patroni_urls
 FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -980,6 +981,8 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
                     XeSessionDatabases = ReadTextArray(reader, 18),
                     /* V390 (#12299): compared, so a darling.json id that differs from the store's is reported. */
                     AzureResourceId = reader.IsDBNull(19) ? null : reader.GetString(19),
+                    /* V409 (#12875): compared, so darling.json addresses that differ from the store's are reported. */
+                    PatroniUrls = reader.IsDBNull(20) ? null : reader.GetString(20),
                 },
                 /* NOT NULL DEFAULT TRUE in the table, so the guard is for a store mid-migration; an unknown
                    enablement reads as ENABLED, which is the direction that keeps the drift visible. */
@@ -1225,6 +1228,14 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
                 "azureResourceId",
                 NoneIfBlank(Trimmed(AzureResourceSettings.Normalize(file.AzureResourceId))),
                 NoneIfBlank(Trimmed(AzureResourceSettings.Normalize(store.AzureResourceId))),
+                StringComparison.OrdinalIgnoreCase,
+                false);
+
+            AddDrift(
+                drift,
+                "patroniUrls",
+                NoneIfBlank(Trimmed(PatroniUrlsSetting.Normalize(file.PatroniUrls))),
+                NoneIfBlank(Trimmed(PatroniUrlsSetting.Normalize(store.PatroniUrls))),
                 StringComparison.OrdinalIgnoreCase,
                 false);
         }
@@ -2025,8 +2036,8 @@ INSERT INTO config_monitored_servers (
     monthly_cost_usd, capture_plans, alert_delivery_mode_override, engine, port, is_enabled, plan_force_bot_enabled,
     remediation_username, remediation_encrypted_password, aws_role_arn, aws_external_id,
     hypothetical_index_username, hypothetical_index_encrypted_password, query_store_replica, xe_session_databases, azure_resource_id, pgbouncer_addresses, pgbouncer_username,
-    pgbouncer_encrypted_password, pgbouncer_encrypt_mode, created_at, modified_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, $14, $16, $17, TRUE, FALSE, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $15, $15)
+    pgbouncer_encrypted_password, pgbouncer_encrypt_mode, patroni_urls, created_at, modified_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, $14, $16, $17, TRUE, FALSE, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $15, $15)
 ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
             /* THE ALLOCATION SITE. A darling.json entry has no StoredServerId, so this is the derivation —
                and this is where it is minted and made permanent. When new rows stop being hash-keyed
@@ -2091,6 +2102,8 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
             AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerUsername) is null ? null : pgBouncer!.PgBouncerUsername);
             AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerEncryptedPassword) is null ? null : pgBouncer!.PgBouncerEncryptedPassword);
             AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerEncryptMode));
+            /* V409 (#12875): the Patroni addresses, for a NEW row only. */
+            AddNullableText(command, PatroniUrlsSetting.Normalize(server.PatroniUrls));
             await command.ExecuteNonQueryAsync(ct);
         }
 
@@ -2739,7 +2752,7 @@ SELECT name, host, database, auth, username, encrypted_password, encrypt_mode, t
        engine, port, server_id, plan_force_bot_enabled, remediation_username, remediation_encrypted_password,
        aws_role_arn, aws_external_id, hypothetical_index_username, hypothetical_index_encrypted_password,
        query_store_replica, capture_plans, xe_session_databases, is_enabled, azure_resource_id,
-       pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypted_password, pgbouncer_encrypt_mode
+       pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypted_password, pgbouncer_encrypt_mode, patroni_urls
 FROM config_monitored_servers WHERE is_enabled = TRUE OR $1
 ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds };
         /* Only a caller that hands in a set (--set-login-password, #9689) gets the disabled rows, and its set names them. The
@@ -2932,6 +2945,8 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
             PgBouncerUsername = reader.IsDBNull(29) ? null : reader.GetString(29),
             PgBouncerEncryptedPassword = reader.IsDBNull(30) ? null : reader.GetString(30),
             PgBouncerEncryptMode = reader.IsDBNull(31) ? null : reader.GetString(31),
+            /* V409 (#12875): NULL is every server with no Patroni read. */
+            PatroniUrls = reader.IsDBNull(32) ? null : reader.GetString(32),
         };
 
         /* #5366: the identity a sealed password is bound to is the row's own text, read through the one raw-row mapping

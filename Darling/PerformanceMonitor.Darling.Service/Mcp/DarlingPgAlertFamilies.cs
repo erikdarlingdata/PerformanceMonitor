@@ -87,6 +87,14 @@ internal static class DarlingPgAlertFamilies
                 aurora_replica_lag_seconds = PostgresAlertEvaluator.AuroraReplicaLagSeconds,
                 breach_samples = PostgresAlertEvaluator.ReplicationLagBreachSamples
             }),
+            Fixed(PostgresAlertEvaluator.PatroniNoLeaderMetric, master, new
+            {
+                breach_samples = PostgresAlertEvaluator.PatroniNoLeaderBreachSamples
+            }),
+            Fixed(PostgresAlertEvaluator.PatroniMemberDownMetric, master, new
+            {
+                breach_samples = PostgresAlertEvaluator.PatroniMemberDownBreachSamples
+            }),
             Tunable(PostgresAlertEvaluator.StorageLowMetric, "low_disk.enabled", master && s.LowDiskEnabled, new
             {
                 threshold_percent = Bar("low_disk.threshold_percent", s.LowDiskThresholdPercent),

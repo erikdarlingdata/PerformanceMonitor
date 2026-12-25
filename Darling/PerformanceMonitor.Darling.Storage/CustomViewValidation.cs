@@ -151,6 +151,7 @@ public static partial class CustomViewValidation
         "get_pg_index_gaps",
         "get_pg_top_functions",
         "get_pg_security_checks",
+        "get_pg_patroni",
         "get_pg_index_candidates",
         "get_pg_table_bloat",
         "get_pg_session_states",
