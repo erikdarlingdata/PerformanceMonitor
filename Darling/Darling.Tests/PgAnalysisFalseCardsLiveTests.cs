@@ -108,7 +108,8 @@ public sealed class PgAnalysisFalseCardsLiveTests
     [InlineData("4096", null, true)]
     [InlineData("4096", "1024", true)]
     [InlineData("4096", "2048", false)]
-    [InlineData("0", "8192", true)]
+    [InlineData("0", "8192", false)]
+    [InlineData("0", "4096", true)]
     [InlineData(null, null, true)]
     public async Task AWalDirectoryWithinWalKeepSize_IsNotAGrowth(string? walKeepMb, string? maxWalMb, bool fires)
     {

@@ -413,7 +413,8 @@ SELECT
     COUNT(*) OVER () AS tables_in_backlog,
     l.insert_past_line,
     MAX(l.dead_tuples) OVER () AS most_dead_tuples,
-    FIRST_VALUE(concat_ws('.', l.schema_name, l.table_name)) OVER (ORDER BY l.dead_tuples DESC NULLS LAST) AS most_dead_table
+    FIRST_VALUE(concat_ws('.', l.schema_name, l.table_name)) OVER (ORDER BY l.dead_tuples DESC NULLS LAST) AS most_dead_table,
+    FIRST_VALUE(l.database_name) OVER (ORDER BY l.dead_tuples DESC NULLS LAST) AS most_dead_database
 FROM latest AS l
 JOIN run_start AS rs
   ON  rs.database_name IS NOT DISTINCT FROM l.database_name
@@ -1167,7 +1168,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
                 /* The table with the most dead tuples, not the subject: a large table has a large line, so its ratio ranks low. */
                 var mostDead = reader.IsDBNull(22) ? 0L : ToInt64(reader.GetValue(22));
                 maintWorkMem.Metadata[PgTargetScorer.MaintWorkMemBacklogDeadTuplesKey] = mostDead;
-                maintWorkMem.Ranked = [new RankedObject(reader.GetString(23), databaseName, mostDead)];
+                maintWorkMem.Ranked = [new RankedObject(reader.GetString(23), reader.IsDBNull(24) ? null : reader.GetString(24), mostDead)];
                 if (facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion) is { } version)
                     maintWorkMem.Metadata[PgTargetScorer.MaintWorkMemServerMajorKey] = version.Value;
             }

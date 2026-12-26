@@ -159,7 +159,7 @@ public static partial class PgTargetScorer
     /// </summary>
     public const string MaintWorkMemBacklogRatioKey = "autovacuum_backlog_ratio";
 
-    /// <summary>The backlog table's dead tuples, stamped beside <see cref="MaintWorkMemBacklogRatioKey"/> (#13335).</summary>
+    /// <summary>The most dead tuples of any table in the backlog, stamped beside <see cref="MaintWorkMemBacklogRatioKey"/> (#13335).</summary>
     public const string MaintWorkMemBacklogDeadTuplesKey = "backlog_dead_tuples";
 
     /// <summary>The server's major version, stamped beside the backlog. Absent when the registry does not know it.</summary>

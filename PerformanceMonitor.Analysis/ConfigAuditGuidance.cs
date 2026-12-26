@@ -88,11 +88,14 @@ public static class ConfigAuditGuidance
         $"MAXDOP is 0 (unlimited). This lets one query fan out across all schedulers, " +
         $"leading to CXPACKET waits and thread exhaustion under load. Microsoft's guidance is " +
         $"topology-based: keep MAXDOP at or under the logical processors in a single NUMA node, capped at 8. " +
-        $"Start with {recommended} ({basis.Source}, capped at 8) and adjust to the workload.";
+        $"Start with {recommended} ({basis.Source}, capped at 8) and adjust to the workload.{SmallNodeSuffix(basis)}";
 
     /// <summary>The MAXDOP above-guidance review note. It names the figure it used (<see cref="FactRemediation.MaxdopBasis.Source"/>), the same as <see cref="MaxdopUnlimitedMessage"/>.</summary>
     public static string MaxdopAboveMessage(int maxdop, long recommended, FactRemediation.MaxdopBasis basis) =>
         $"MAXDOP {maxdop} is above the topology-based guidance of {recommended} " +
         $"({basis.Source}, capped at 8). Review whether queries here genuinely " +
-        $"benefit from the higher degree, or lower it to {recommended}.";
+        $"benefit from the higher degree, or lower it to {recommended}.{SmallNodeSuffix(basis)}";
+
+    private static string SmallNodeSuffix(FactRemediation.MaxdopBasis basis) =>
+        basis.FromVcores ? string.Empty : " " + FactRemediation.SmallNumaNodeNote;
 }

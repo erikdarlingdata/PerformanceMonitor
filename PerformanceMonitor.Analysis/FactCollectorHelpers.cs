@@ -25,8 +25,8 @@ public static class FactCollectorHelpers
     /// <para>On Azure SQL DB (<paramref name="hardwareIsTheHosts"/>) the stored ratio, memory, socket and core columns
     /// describe the host, so none are carried. <paramref name="cpuCount"/> is the service objective's
     /// <c>vcore_count</c>, not stored <c>cpu_count</c> (visible schedulers, can be higher). It is 0, so no fact, for DTU
-    /// and elastic pool objectives. It rides as <c>cpu_count</c> and <c>vcore_count</c>, which MAXDOP advice uses with no
-    /// <c>cores_per_socket</c> (<c>FactRemediation.MaxdopBasisFrom</c>).</para>
+    /// and elastic pool objectives. It rides as <c>cpu_count</c> and <c>vcore_count</c>, and the presence of
+    /// <c>vcore_count</c> tells MAXDOP advice it is on an Azure SQL Database (<c>FactRemediation.MaxdopBasisFrom</c>).</para>
     /// </summary>
     public static Fact? BuildServerHardwareFact(
         AnalysisContext context, bool hardwareIsTheHosts, int cpuCount, int hyperthreadRatio, long physicalMemoryMb,

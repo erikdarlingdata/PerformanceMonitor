@@ -181,6 +181,21 @@ public static class FactAdvice
     /// </summary>
     public static AdviceBlock? Compose(string? rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
     {
+        var advice = ComposeForKey(rootFactKey, factsByKey);
+        if (advice?.Remediation is null || FactRemediation.RecommendedMaxdop(FactRemediation.MaxdopBasisFrom(factsByKey).Cores) is not null)
+            return advice;
+
+        // The fixed texts that name MAXDOP as one of two levers keep only the cost threshold on a server that gets no MAXDOP advice.
+        return advice with
+        {
+            Remediation = advice.Remediation
+                .Replace("(cost threshold for parallelism, MAXDOP)", "(cost threshold for parallelism)", StringComparison.Ordinal)
+                .Replace("lower MAXDOP / raise the", "raise the", StringComparison.Ordinal)
+        };
+    }
+
+    private static AdviceBlock? ComposeForKey(string? rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
+    {
         if (string.IsNullOrEmpty(rootFactKey))
             return null;
         /* #3542: the PostgreSQL-target vocabulary composes in PgTargetAdvice — one delegating arm, so the
@@ -414,7 +429,7 @@ public static class FactAdvice
         "Collection Health around this window corroborates the event, it is not a separate problem.";
 
     /// <summary>
-    /// THREADPOOL_PARALLEL composed with the server's actual MAXDOP, CTFP and cores-per-socket. When both are already
+    /// THREADPOOL_PARALLEL composed with the server's actual MAXDOP, CTFP and logical processors. When both are already
     /// within guidance and the pool still exhausted, the cause is concurrency, so the guard is stated harder.
     /// Static block when neither config fact was collected.
     /// </summary>
@@ -423,11 +438,11 @@ public static class FactAdvice
         var fallback = _byKey["THREADPOOL_PARALLEL"];
         var maxdop = FactValue(facts, "CONFIG_MAXDOP");
         var ctfp = FactValue(facts, "CONFIG_CTFP");
-        if (maxdop is null && ctfp is null)
-            return fallback;
-
         var basis = FactRemediation.MaxdopBasisFrom(facts);
         var rec = FactRemediation.RecommendedMaxdop(basis.Cores);
+        if (maxdop is null && ctfp is null && rec is not null)
+            return fallback;
+
         return fallback with { Remediation = ParallelGuardCore(maxdop, ctfp, basis, rec) + CollectionGapNote };
     }
 
@@ -440,11 +455,11 @@ public static class FactAdvice
         var fallback = _byKey["THREADPOOL_MIXED"];
         var maxdop = FactValue(facts, "CONFIG_MAXDOP");
         var ctfp = FactValue(facts, "CONFIG_CTFP");
-        if (maxdop is null && ctfp is null)
-            return fallback;
-
         var basis = FactRemediation.MaxdopBasisFrom(facts);
         var rec = FactRemediation.RecommendedMaxdop(basis.Cores);
+        if (maxdop is null && ctfp is null && rec is not null)
+            return fallback;
+
         var remediation =
             "Collapse the blocking first, workers parked on locks are not running, so it is the " +
             "faster win: if the chain was headed by a sleeping/abandoned transaction, fix the code " +
@@ -458,27 +473,28 @@ public static class FactAdvice
     /// The parallelism-guard recommendation shared by THREADPOOL_PARALLEL and THREADPOOL_MIXED. Omits the
     /// collection-gap note, which the caller appends once.
     /// </summary>
-    private static string ParallelGuardCore(long? maxdop, long? ctfp, FactRemediation.MaxdopBasis basis, long rec)
+    private static string ParallelGuardCore(long? maxdop, long? ctfp, FactRemediation.MaxdopBasis basis, long? rec)
     {
         var sb = new StringBuilder();
 
         // 1. State what was observed — no conditional about settings the engine collected.
-        sb.Append("This server's MAXDOP is ")
-          .Append(maxdop?.ToString() ?? "not readable this window")
-          .Append(" and cost threshold for parallelism is ")
-          .Append(ctfp?.ToString() ?? "not readable this window")
-          .Append(basis.Cores > 0 ? $" {basis.Note}." : ".");
+        sb.Append(SettingsStatement(maxdop, ctfp, basis, rec)).Append('.');
 
         var ctfpGuarded = ctfp is >= 50;
         var maxdopGuarded = maxdop is > 0 && maxdop <= rec;
 
-        if (ctfpGuarded && maxdopGuarded)
+        if (rec is null && ctfpGuarded)
+        {
+            sb.Append(" The cost threshold is already within guidance, so the exhaustion is the volume of concurrent parallel queries, ")
+              .Append($"not a loose setting: guard harder for this concurrency level by raising it above {ctfp}, and go after the specific high-DOP offenders");
+        }
+        else if (rec is { } cap && ctfpGuarded && maxdopGuarded)
         {
             // Workload-aware override: settings are sane, so the driver is the VOLUME of concurrent
             // parallel queries — guard harder and go after the specific offenders. #7894: the MAXDOP
             // half is named only when the harder value is below the current one; at MAXDOP 1 or 2
             // the threshold is the lever left.
-            var harder = Math.Max(2, rec / 2);
+            var harder = Math.Max(2, cap / 2);
             sb.Append(" Both are already within topology guidance, so the exhaustion is the volume of ")
               .Append("concurrent parallel queries, not loose settings: guard harder for this concurrency ")
               .Append("level by ");
@@ -498,7 +514,11 @@ public static class FactAdvice
             else
                 sb.Append(" cost threshold for parallelism is already past the trivial-query cutoff");
 
-            if (maxdop is 0)
+            if (rec is null)
+            {
+                // No MAXDOP advice for this server.
+            }
+            else if (maxdop is 0)
                 sb.Append($", and cap MAXDOP at {rec} ({basis.Source}, capped at 8) instead of unlimited");
             else if (maxdop > rec)
                 sb.Append($", and lower MAXDOP from {maxdop} to {rec} ({basis.Bare}, capped at 8)");
@@ -532,17 +552,20 @@ public static class FactAdvice
 
         var basis = FactRemediation.MaxdopBasisFrom(facts);
         var rec = FactRemediation.RecommendedMaxdop(basis.Cores);
+        if (rec is null)
+            return fallback with { Headline = $"MAXDOP is {maxdop}", Remediation = FactRemediation.NoMaxdopAdviceReason(basis) };
+
         var coresNote = basis.Cores > 0 ? $" {basis.Note}" : string.Empty;
-        var cappedFrom = basis.FromVcores ? "vCores" : "cores-per-socket";
+        var cappedFrom = basis.FromVcores ? "vCores" : "logical processors";
         /* MAXDOP is an instance option (sp_configure) everywhere except an Azure SQL Database, which has no instance setting for it:
-           there it is the database-scoped MAXDOP, set with ALTER DATABASE SCOPED CONFIGURATION. Only that engine carries vCores
-           instead of cores per socket, so the vCores basis is the one that names the database-scoped statement. */
+           there it is the database-scoped MAXDOP, set with ALTER DATABASE SCOPED CONFIGURATION. Only that engine has the vCores basis. */
         var applySentence = basis.FromVcores
             ? $"An Azure SQL Database has no instance setting for it; set it per database with ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = {rec}, an online change."
-            : "sp_configure + RECONFIGURE is an online metadata change.";
+            : $"sp_configure + RECONFIGURE is an online metadata change. {ManagedServiceSettingNote}";
         var viaClause = basis.FromVcores
             ? $"with ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = {rec}"
             : "via sp_configure + RECONFIGURE";
+        var smallNodeSentence = basis.FromVcores ? string.Empty : $" {FactRemediation.SmallNumaNodeNote}";
 
         string headline, remediation;
         if (maxdop == 0)
@@ -560,9 +583,9 @@ public static class FactAdvice
                     : $" ({schedulers} on this {(basis.FromVcores ? "database" : "server")})";
             headline = $"MAXDOP is 0: a single query can fan out across every scheduler{schedulerNote}";
             remediation =
-                $"Set MAXDOP to {rec}: this {(basis.FromVcores ? "database" : "server")}'s {cappedFrom} capped at 8{coresNote}, the per-NUMA-node " +
-                $"proxy; the SKU is irrelevant to the right value. {applySentence} On hardware with more than 16 logical processors " +
-                "per NUMA node you can raise it by hand. Raise Cost Threshold for Parallelism in the same pass " +
+                $"Set MAXDOP to {rec}: this {(basis.FromVcores ? "database" : "server")}'s {cappedFrom} capped at 8{coresNote}; " +
+                $"the SKU is irrelevant to the right value. {applySentence} On hardware with more than 16 logical processors " +
+                $"per NUMA node you can raise it by hand.{smallNodeSentence} Raise Cost Threshold for Parallelism in the same pass " +
                 "if its companion finding fired.";
         }
         else if (maxdop == 1)
@@ -571,15 +594,16 @@ public static class FactAdvice
             remediation =
                 $"MAXDOP 1 forces every query serial: large analytical queries, index rebuilds, and DBCC run " +
                 $"far slower. Unless this was set deliberately to fix a specific parallelism problem, set MAXDOP " +
-                $"to {rec} ({cappedFrom} capped at 8{coresNote}) {viaClause}, an online change.";
+                $"to {rec} ({cappedFrom} capped at 8{coresNote}) {viaClause}, an online change." +
+                (basis.FromVcores ? string.Empty : $" {ManagedServiceSettingNote}") + smallNodeSentence;
         }
         else
         {
             headline = $"MAXDOP is {maxdop}, above this {(basis.FromVcores ? "database" : "server")}'s topology-based guidance of {rec}";
             remediation =
-                $"Lower MAXDOP from {maxdop} to {rec} ({cappedFrom} capped at 8{coresNote}, the per-NUMA-node " +
-                $"proxy; the SKU is irrelevant). {applySentence} On hardware with more than 16 logical processors per NUMA node a higher value " +
-                "can be justified by hand. Pair it with a sane Cost Threshold for Parallelism if that finding fired.";
+                $"Lower MAXDOP from {maxdop} to {rec} ({cappedFrom} capped at 8{coresNote}; " +
+                $"the SKU is irrelevant). {applySentence} On hardware with more than 16 logical processors per NUMA node a higher value " +
+                $"can be justified by hand.{smallNodeSentence} Pair it with a sane Cost Threshold for Parallelism if that finding fired.";
         }
 
         return fallback with { Headline = headline, Remediation = remediation };
@@ -596,6 +620,10 @@ public static class FactAdvice
         if (ctfp is null)
             return fallback;
 
+        var basis = FactRemediation.MaxdopBasisFrom(facts);
+        var pairSentence = FactRemediation.RecommendedMaxdop(basis.Cores) is null
+            ? string.Empty
+            : " Pair it with a sane MAXDOP if that companion finding fired.";
         string headline = ctfp <= 5
             ? $"Cost Threshold for Parallelism is {ctfp}, at (or below) the 1990s default"
             : $"Cost Threshold for Parallelism is {ctfp}";
@@ -603,10 +631,12 @@ public static class FactAdvice
             ? $"CTFP is {ctfp}, the shipped default, on modern hardware it sends trivial queries parallel, paying " +
               "thread-coordination overhead (CXPACKET) for no gain. Raise it to 50 as a starting point, then tune " +
               "up if CXPACKET persists on genuinely large queries. sp_configure + RECONFIGURE is " +
-              "an online metadata change. Pair it with a sane MAXDOP if that companion finding fired."
+              "an online metadata change." + pairSentence
             : $"CTFP is {ctfp}. Raise it toward 50 so only genuinely expensive queries go parallel, then tune up if " +
               "CXPACKET persists on large queries. sp_configure + RECONFIGURE is an online change.";
 
+        if (!basis.FromVcores)
+            remediation += " " + ManagedServiceSettingNote;
         return fallback with { Headline = headline, Remediation = remediation };
     }
 
@@ -614,42 +644,57 @@ public static class FactAdvice
     private static string MaxdopCtfpClause(IReadOnlyDictionary<string, Fact> facts)
     {
         var s = ReadParallelismSettings(facts);
-        if (!s.Read)
+        if (s.UseFixedText)
             return string.Empty;
 
         var sb = new StringBuilder(s.Statement).Append(". ");
         if (s.Recs.Count > 0)
-            sb.Append("Bring them to guidance: ").Append(s.RecsText).Append(". ");
-        else if (s.BothRead)
-            sb.Append("Both are within topology guidance, so the parallelism is coming from the plans themselves (below). ");
+            sb.Append($"Bring {s.Them} to guidance: ").Append(s.RecsText).Append(". ");
+        else if (s.AllRead)
+            sb.Append($"{s.BothAre} within topology guidance, so the parallelism is coming from the plans themselves (below). ");
 
         return sb.ToString();
     }
 
     /// <summary>
-    /// #7894: MAXDOP and CTFP as collected, the MAXDOP guidance (per-NUMA-node proxy or vCores), and the changes
+    /// #7894: MAXDOP and CTFP as collected, the MAXDOP guidance (from logical processors or vCores), and the changes
     /// guidance asks for. An empty <see cref="Recs"/> with both values read means both are within guidance.
     /// </summary>
-    private readonly record struct ParallelismSettings(long? Maxdop, long? Ctfp, FactRemediation.MaxdopBasis Basis, long Rec, IReadOnlyList<string> Recs)
+    private readonly record struct ParallelismSettings(long? Maxdop, long? Ctfp, FactRemediation.MaxdopBasis Basis, long? Rec, IReadOnlyList<string> Recs)
     {
-        /// <summary>At least one of the two settings was collected.</summary>
-        public bool Read => Maxdop is not null || Ctfp is not null;
+        /// <summary>The fixed block stands: neither setting was collected, and its MAXDOP sentence applies to this server.</summary>
+        public bool UseFixedText => Maxdop is null && Ctfp is null && Rec is not null;
 
-        /// <summary>Both settings were collected, so "within guidance" is a statement about both.</summary>
-        public bool BothRead => Maxdop is not null && Ctfp is not null;
+        /// <summary>Every setting this server gets advice on was collected, so "within guidance" covers them all.</summary>
+        public bool AllRead => Ctfp is not null && (Maxdop is not null || Rec is null);
+
+        /// <summary>The settings the advice covers. With no MAXDOP advice (<see cref="Rec"/> null) only the cost threshold is named.</summary>
+        public string Them => Rec is null ? "the cost threshold" : "them";
+
+        /// <summary>The subject of "within topology guidance".</summary>
+        public string BothAre => Rec is null ? "The cost threshold is" : "Both are";
+
+        /// <summary>The sentence for a window where a setting the advice covers was not readable.</summary>
+        public string CheckByHand => Rec is null
+            ? "Check the cost threshold for parallelism by hand (50 or above). "
+            : OtherSettingByHand;
 
         /// <summary>A MAXDOP change is among the recommendations (0 to the cap, or above the cap down to it).</summary>
         public bool CapsMaxdop => Maxdop is 0 || (Maxdop is not null && Maxdop > Rec);
 
-        /// <summary>"This server's MAXDOP is 4 and cost threshold for parallelism is 80 (cores per socket 4)", no full stop.</summary>
-        public string Statement =>
-            "This server's MAXDOP is " + (Maxdop?.ToString() ?? "not readable this window") +
-            " and cost threshold for parallelism is " + (Ctfp?.ToString() ?? "not readable this window") +
-            (Basis.Cores > 0 ? $" {Basis.Note}" : string.Empty);
+        /// <summary>"This server's MAXDOP is 4 and cost threshold for parallelism is 80 (4 logical processors)", no full stop.</summary>
+        public string Statement => SettingsStatement(Maxdop, Ctfp, Basis, Rec);
 
-        /// <summary>The recommendations joined: "raise cost threshold for parallelism to 50, cap MAXDOP at 4 (the cores-per-socket, ≤ 8)".</summary>
+        /// <summary>The recommendations joined: "raise cost threshold for parallelism to 50, cap MAXDOP at 8 (the server's logical processors, ≤ 8)".</summary>
         public string RecsText => string.Join(", ", Recs);
     }
+
+    /// <summary>The two settings as collected, no full stop. An unread MAXDOP is left out on a server that gets no MAXDOP advice.</summary>
+    private static string SettingsStatement(long? maxdop, long? ctfp, FactRemediation.MaxdopBasis basis, long? rec) =>
+        "This server's " +
+        (maxdop is null && rec is null ? string.Empty : $"MAXDOP is {maxdop?.ToString() ?? "not readable this window"} and ") +
+        "cost threshold for parallelism is " + (ctfp?.ToString() ?? "not readable this window") +
+        (basis.Cores > 0 ? $" {basis.Note}" : string.Empty);
 
     private static ParallelismSettings ReadParallelismSettings(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -663,13 +708,17 @@ public static class FactAdvice
             recs.Add("raise cost threshold for parallelism to 50");
         else if (ctfp is not null && ctfp < 50)
             recs.Add($"raise cost threshold for parallelism from {ctfp} toward 50");
-        if (maxdop is 0)
+        if (maxdop is 0 && rec is not null)
             recs.Add($"cap MAXDOP at {rec} ({basis.Bare}, ≤ 8)");
         else if (maxdop is not null && maxdop > rec)
             recs.Add($"lower MAXDOP from {maxdop} to {rec}");
 
         return new ParallelismSettings(maxdop, ctfp, basis, rec, recs);
     }
+
+    /// <summary>Where a managed service keeps an instance setting. Once in each card that gives an sp_configure command.</summary>
+    private const string ManagedServiceSettingNote =
+        "On Amazon RDS this is a parameter group setting, and on Google Cloud SQL a database flag.";
 
     /// <summary>The sentence for a window where one setting was read and found within guidance and the other was not readable.</summary>
     private const string OtherSettingByHand =
@@ -691,17 +740,17 @@ public static class FactAdvice
     {
         var fallback = _byKey["CXPACKET"];
         var s = ReadParallelismSettings(facts);
-        if (!s.Read)
+        if (s.UseFixedText)
             return fallback;
 
         var sb = new StringBuilder(s.Statement).Append(". ");
         if (s.Recs.Count > 0)
-            sb.Append("Bring them to guidance: ").Append(s.RecsText)
+            sb.Append($"Bring {s.Them} to guidance: ").Append(s.RecsText)
               .Append(". Most OLTP queries should not go parallel. If CXPACKET persists after that, the parallelism is coming from the plans themselves: ");
-        else if (s.BothRead)
-            sb.Append("Both are within topology guidance, so the parallelism is coming from the plans themselves: ");
+        else if (s.AllRead)
+            sb.Append($"{s.BothAre} within topology guidance, so the parallelism is coming from the plans themselves: ");
         else
-            sb.Append(OtherSettingByHand).Append("If both are at guidance the parallelism is coming from the plans themselves: ");
+            sb.Append(s.CheckByHand).Append(s.Rec is null ? "If it is at guidance the" : "If both are at guidance the").Append(" parallelism is coming from the plans themselves: ");
         sb.Append(CxpacketPlanTail);
 
         return fallback with { Remediation = sb.ToString() };
@@ -715,16 +764,16 @@ public static class FactAdvice
     {
         var fallback = _byKey["THREADPOOL"];
         var s = ReadParallelismSettings(facts);
-        if (!s.Read)
+        if (s.UseFixedText)
             return fallback;
 
         var sb = new StringBuilder("Resolve the dominant cause: parallelism or blocking. ").Append(s.Statement).Append(". ");
         if (s.Recs.Count > 0)
-            sb.Append("If it is parallelism, bring them to guidance: ").Append(s.RecsText).Append(". ");
-        else if (s.BothRead)
-            sb.Append("Both are within topology guidance, so if it is parallelism the driver is the volume of concurrent parallel queries, not loose settings: guard harder for that concurrency level and tune the specific high-DOP queries. ");
+            sb.Append($"If it is parallelism, bring {s.Them} to guidance: ").Append(s.RecsText).Append(". ");
+        else if (s.AllRead)
+            sb.Append($"{s.BothAre} within topology guidance, so if it is parallelism the driver is the volume of concurrent parallel queries, not loose settings: guard harder for that concurrency level and tune the specific high-DOP queries. ");
         else
-            sb.Append(OtherSettingByHand);
+            sb.Append(s.CheckByHand);
         sb.Append(ThreadpoolGenericTail);
 
         return fallback with { Remediation = sb.ToString() };
@@ -1331,17 +1380,17 @@ public static class FactAdvice
                within guidance; the fixed "raise to 50, cap at 8" stands only when neither setting was collected. */
             rem.Append(" CXPACKET co-fired this window, so part of the CPU is parallelism overhead: ");
             var s = ReadParallelismSettings(facts);
-            if (!s.Read)
+            if (s.UseFixedText)
                 rem.Append("raise cost threshold for parallelism to 50 and cap MAXDOP at the per-NUMA-node processor count (no more than 8).");
             else
             {
                 rem.Append(char.ToLowerInvariant(s.Statement[0])).Append(s.Statement, 1, s.Statement.Length - 1).Append("; ");
                 if (s.Recs.Count > 0)
                     rem.Append(s.RecsText).Append('.');
-                else if (s.BothRead)
-                    rem.Append("both are within topology guidance, so the parallelism is coming from the plans themselves, and the attached top queries show which.");
+                else if (s.AllRead)
+                    rem.Append(char.ToLowerInvariant(s.BothAre[0])).Append(s.BothAre.AsSpan(1)).Append(" within topology guidance, so the parallelism is coming from the plans themselves, and the attached top queries show which.");
                 else
-                    rem.Append(char.ToLowerInvariant(OtherSettingByHand[0])).Append(OtherSettingByHand.AsSpan(1).TrimEnd());
+                    rem.Append(char.ToLowerInvariant(s.CheckByHand[0])).Append(s.CheckByHand.AsSpan(1).TrimEnd());
             }
         }
 
@@ -1794,6 +1843,9 @@ public static class FactAdvice
         var fallback = _byKey["QUERY_HIGH_DOP"];
         var count = FactMeta(facts, "QUERY_HIGH_DOP", "high_dop_query_count");
         var clause = MaxdopCtfpClause(facts);
+        var s = ReadParallelismSettings(facts);
+        if (s.Rec is null)
+            fallback = fallback with { Remediation = "Check these queries for the setting that gives them their degree: a database-scoped MAXDOP (ALTER DATABASE SCOPED CONFIGURATION), a Resource Governor workload group MAX_DOP, or an OPTION (MAXDOP n) hint." };
         if (count is null)
             return clause.Length == 0 ? fallback : fallback with { Remediation = clause + fallback.Remediation };
 
@@ -1803,10 +1855,11 @@ public static class FactAdvice
             "(CXPACKET), and beyond the processors in a single NUMA node the returns turn negative.";
         /* #7894: "the cap above" is said only when the clause recommended one. A MAXDOP within guidance cannot give a query DOP
            above 8 on its own, so the degree is coming from a database-scoped MAXDOP, a workload group or a hint. */
-        var s = ReadParallelismSettings(facts);
         const string Explicitly = "genuinely large analytical queries that benefit from parallelism can be granted a higher degree explicitly rather than through a loose global default.";
         var rem = clause + (
-            !s.Read || s.CapsMaxdop
+            s.Rec is null
+                ? fallback.Remediation
+            : s.UseFixedText || s.CapsMaxdop
                 ? "The cap above brings these queries in line with the box's topology; " + Explicitly
                 : s.Maxdop is not null
                     ? $"MAXDOP at {s.Maxdop} is within guidance, so these queries are getting their degree from somewhere else: a database-scoped MAXDOP (ALTER DATABASE SCOPED CONFIGURATION), a Resource Governor workload group MAX_DOP, or an OPTION (MAXDOP n) hint; find which and bring it in line. Even so, " + Explicitly
@@ -3044,7 +3097,8 @@ public static class FactAdvice
             Investigation =
                 $"`max server memory (MB)` is at its ~2 PB default, so SQL Server will grow its buffer pool until the OS is under memory pressure, which can page out SQL's own working set and destabilize the whole host (and any other instances). This server has {total.Value:N0} MB of physical RAM.",
             Remediation =
-                $"Cap max server memory below total RAM, leaving headroom for the OS and the SQL Server thread stacks: a sensible starting point here is ~{suggested:N0} MB ({total.Value:N0} MB total minus {osReserve:N0} MB for the OS), then adjust for anything else on the box. This is intentionally NOT auto-applied: the correct value is workload- and host-specific. Run `sp_configure 'max server memory (MB)', {suggested}` + RECONFIGURE once you've settled on a number."
+                $"Cap max server memory below total RAM, leaving headroom for the OS and the SQL Server thread stacks: a sensible starting point here is ~{suggested:N0} MB ({total.Value:N0} MB total minus {osReserve:N0} MB for the OS), then adjust for anything else on the box. This is intentionally NOT auto-applied: the correct value is workload- and host-specific. Run `sp_configure 'max server memory (MB)', {suggested}` + RECONFIGURE once you've settled on a number." +
+                (FactRemediation.MaxdopBasisFrom(facts).FromVcores ? string.Empty : $" {ManagedServiceSettingNote}")
         };
     }
 
@@ -3211,7 +3265,7 @@ public static class FactAdvice
             Investigation:
                 "`sp_configure 'priority boost'` raises the Windows scheduling priority of SQL Server's threads above normal. Microsoft recommends against it for essentially all servers: it can starve OS threads (network, disk, cluster heartbeat), destabilize the instance, and cause connectivity or failover problems, with no reliable throughput gain. It is almost always a leftover from bad tuning advice rather than a deliberate, measured choice.",
             Remediation:
-                "Disable it: `EXECUTE sp_configure 'priority boost', 0; RECONFIGURE;`, the change takes effect after a SQL Server service restart. There is effectively no workload for which priority boost is the right fix.");
+                "Disable it: `EXECUTE sp_configure 'priority boost', 0; RECONFIGURE;`, the change takes effect after a SQL Server service restart. There is effectively no workload for which priority boost is the right fix. " + ManagedServiceSettingNote);
 
         t["CONFIG_LIGHTWEIGHT_POOLING"] = new AdviceBlock(
             Headline:
@@ -3219,7 +3273,7 @@ public static class FactAdvice
             Investigation:
                 "`sp_configure 'lightweight pooling'` (fiber mode) switches SQL Server to fiber-based scheduling. It disables features that assume thread-based scheduling: most OLEDB providers (linked servers, some CLR, extended stored procedures) fail or misbehave, and its narrow high-end NUMA / context-switch benefit almost never applies. Microsoft recommends leaving it off for essentially all workloads.",
             Remediation:
-                "Disable it: `EXECUTE sp_configure 'lightweight pooling', 0; RECONFIGURE;`, takes effect after a service restart. Only consider re-enabling it under a specific, measured high-end OLTP/NUMA scenario with vendor guidance, and never with linked servers / OLEDB in use.");
+                "Disable it: `EXECUTE sp_configure 'lightweight pooling', 0; RECONFIGURE;`, takes effect after a service restart. Only consider re-enabling it under a specific, measured high-end OLTP/NUMA scenario with vendor guidance, and never with linked servers / OLEDB in use. " + ManagedServiceSettingNote);
 
         t["RESOURCE_SEMAPHORE"] = new AdviceBlock(
             Headline:
@@ -3545,7 +3599,7 @@ public static class FactAdvice
             Investigation:
                 "`max degree of parallelism` at 0 lets one query use all available schedulers, up to a hard limit of 64 processors. On a server with more cores than a single NUMA node, that lets one large query monopolize schedulers and drive up CXPACKET / SOS_SCHEDULER_YIELD; on a small box (a single NUMA node of 8 or fewer logical processors) MAXDOP 0 is within Microsoft's guidance and is far less likely to be the problem. Open Configuration → Server Configuration to see the value alongside the socket/core layout. Note this is the SERVER default: MAXDOP can be overridden per database with `ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = N`, which takes precedence for queries running in that database, so if the parallelism is concentrated in one database, set it there rather than changing the instance default. (The analysis engine scores only the server default today; per-database overrides live in the database scoped configuration.)",
             Remediation:
-                "Set MAXDOP from CPU topology, not edition: the SKU is irrelevant to the right value. Microsoft's guidance keys on logical processors per NUMA node: on a single NUMA node keep MAXDOP at or under the processor count, capped at 8; only on multi-NUMA hardware with more than 16 logical processors per node does it go higher (half the per-node count, max 16). The suggested value is this server's cores-per-socket capped at 8 (cores-per-socket is the NUMA-node proxy, since NUMA node count isn't collected) set with sp_configure + RECONFIGURE, an online metadata change. On a box with more than 16 logical processors per NUMA node you can raise it by hand. Raise Cost Threshold for Parallelism (the companion finding, if it fired) in the same pass.");
+                "Set MAXDOP from CPU topology, not edition: the SKU is irrelevant to the right value. Microsoft's guidance keys on logical processors per NUMA node: on a single NUMA node keep MAXDOP at or under the processor count, capped at 8; only on multi-NUMA hardware with more than 16 logical processors per node does it go higher (half the per-node count, max 16). The suggested value is this server's logical processors capped at 8, set with sp_configure + RECONFIGURE, an online metadata change. " + ManagedServiceSettingNote + " On a box with more than 16 logical processors per NUMA node you can raise it by hand. " + FactRemediation.SmallNumaNodeNote + " Raise Cost Threshold for Parallelism (the companion finding, if it fired) in the same pass.");
 
         t["CONFIG_CTFP"] = new AdviceBlock(
             Headline:
@@ -3553,7 +3607,7 @@ public static class FactAdvice
             Investigation:
                 "`cost threshold for parallelism` is the optimizer-cost cutoff above which a query gets a parallel plan. The shipped default of 5 is from the 1990s: on modern hardware it sends trivial queries parallel, paying thread-coordination overhead (CXPACKET) for no gain.",
             Remediation:
-                "Raise CTFP to 50 as a starting point (then tune up if CXPACKET persists on genuinely large queries). `sp_configure 'cost threshold for parallelism', 50` + RECONFIGURE is an online metadata change. Pair it with a sane MAXDOP (the companion finding).");
+                "Raise CTFP to 50 as a starting point (then tune up if CXPACKET persists on genuinely large queries). `sp_configure 'cost threshold for parallelism', 50` + RECONFIGURE is an online metadata change. Pair it with a sane MAXDOP (the companion finding). " + ManagedServiceSettingNote);
 
         t["CONFIG_MAX_MEMORY_MB"] = new AdviceBlock(
             Headline:
@@ -3561,7 +3615,7 @@ public static class FactAdvice
             Investigation:
                 "`max server memory (MB)` is at its ~2 PB default, so SQL Server will grow its buffer pool until the OS is under memory pressure, which can page out SQL's own working set and destabilize the whole host (and any other instances). Open Server Configuration for the current value and the server's total physical RAM.",
             Remediation:
-                "Cap max server memory below total RAM, leaving headroom for the OS, the SQL Server thread stacks, and anything else on the box (a common starting point is total RAM minus 4 GB for the OS plus ~1 GB per 4 GB beyond 16 GB, but the right number depends on what else runs here). This is intentionally NOT auto-applied: the correct value is workload- and host-specific. Copy the statement, set the value you've chosen, and run `sp_configure 'max server memory (MB)', <your MB>` + RECONFIGURE.");
+                "Cap max server memory below total RAM, leaving headroom for the OS, the SQL Server thread stacks, and anything else on the box (a common starting point is total RAM minus 4 GB for the OS plus ~1 GB per 4 GB beyond 16 GB, but the right number depends on what else runs here). This is intentionally NOT auto-applied: the correct value is workload- and host-specific. Copy the statement, set the value you've chosen, and run `sp_configure 'max server memory (MB)', <your MB>` + RECONFIGURE. " + ManagedServiceSettingNote);
 
         t["CONFIG_MIN_MAX_MEMORY_NARROW"] = new AdviceBlock(
             Headline:
@@ -3569,7 +3623,7 @@ public static class FactAdvice
             Investigation:
                 "`min server memory (MB)` is set within ~20% of `max server memory (MB)`. min server memory is a floor SQL will not release BELOW once reached: pinning it near max means SQL effectively never gives memory back to the OS, which starves other processes and defeats the OS's ability to reclaim under pressure. The finding states the configured min and max.",
             Remediation:
-                "Lower min server memory well below max so SQL can grow into the cap under load but release memory back to the OS when idle (min is best left at the default 0, or a modest floor only if you have a specific reason). This is NOT auto-applied: how low to set it is a workload judgement. Copy the statement, choose your floor, and run `sp_configure 'min server memory (MB)', <your MB>` + RECONFIGURE.");
+                "Lower min server memory well below max so SQL can grow into the cap under load but release memory back to the OS when idle (min is best left at the default 0, or a modest floor only if you have a specific reason). This is NOT auto-applied: how low to set it is a workload judgement. Copy the statement, choose your floor, and run `sp_configure 'min server memory (MB)', <your MB>` + RECONFIGURE. " + ManagedServiceSettingNote);
 
 
         t["CONFIG_IFI_DISABLED"] = new AdviceBlock(

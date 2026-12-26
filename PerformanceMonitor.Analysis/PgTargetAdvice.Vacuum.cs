@@ -623,6 +623,9 @@ public static partial class PgTargetAdvice
             return s_maintWorkMemStatic;
 
         var suggested = SizingSentence(facts, PgTargetFactKeys.ConfigMaintWorkMem);
+        /* The sentence can also be the reason a raise is blocked, and that helps no index build. */
+        if (suggested is not null && PgConfigSizing.Suggest(facts)[PgTargetFactKeys.ConfigMaintWorkMem].Text is not null)
+            suggested += " That helps index builds and manual vacuums.";
         if (setting.Metadata.GetValueOrDefault(PgTargetScorer.MaintWorkMemServerMajorKey) is var major && major > PgTargetScorer.LastMajorWithDeadTupleArray)
         {
             return new AdviceBlock(
@@ -630,7 +633,7 @@ public static partial class PgTargetAdvice
                 Investigation: "PostgreSQL 17 and later keep dead-tuple identifiers in a compact store, so the memory limit rarely forces a vacuum to scan the indexes more than once.",
                 Remediation: suggested is null
                     ? "Nothing to change for autovacuum. Look at the backlogged table's own settings and at what blocks its vacuum."
-                    : suggested + " That helps index builds and manual vacuums. For the autovacuum backlog, look at the table's own settings and at what blocks its vacuum.");
+                    : suggested + " For the autovacuum backlog, look at the table's own settings and at what blocks its vacuum.");
         }
 
         double? limit = setting.Metadata.TryGetValue(PgTargetScorer.MaintWorkMemAutovacuumBytesKey, out var autovacuumBytes) ? autovacuumBytes : null;
@@ -640,8 +643,11 @@ public static partial class PgTargetAdvice
         /* A sized value, or the reason a raise is blocked, replaces the advice to raise autovacuum_work_mem. */
         var block = s_maintWorkMemStatic with
         {
-            Remediation = !ownLimit && suggested is { } sized
-                ? sized + " Autovacuum workers use this setting unless autovacuum_work_mem is set."
+            Remediation = suggested is { } sized
+                ? sized + (ownLimit
+                    ? " It does not reach autovacuum, which uses autovacuum_work_mem here. If a vacuum needs more than one index pass, raise autovacuum_work_mem " +
+                      "(a reload is enough) to the largest backlog's dead-tuple count × 6 bytes on PostgreSQL 16 and earlier. Every autovacuum worker may take that much memory at once."
+                    : " Autovacuum workers use this setting unless autovacuum_work_mem is set.")
                 : Join(s_maintWorkMemStatic.Remediation, NoMemorySentence(facts, PgTargetFactKeys.ConfigMaintWorkMem)),
         };
 
@@ -665,8 +671,8 @@ public static partial class PgTargetAdvice
                     {
                         (null, true) => "Nothing to change for this setting. More memory does not shorten this vacuum.",
                         (null, false) => "Do not raise this setting: more memory is not used. Vacuum the table more often, with a lower autovacuum_vacuum_scale_factor on it.",
-                        (_, true) => suggested + " That helps index builds and manual vacuums. It does not shorten this autovacuum.",
-                        (_, false) => suggested + " That helps index builds. For this table, vacuum more often, with a lower autovacuum_vacuum_scale_factor on it.",
+                        (_, true) => suggested + " More memory does not shorten this autovacuum.",
+                        (_, false) => suggested + " For this table, vacuum more often, with a lower autovacuum_vacuum_scale_factor on it.",
                     });
             }
 
