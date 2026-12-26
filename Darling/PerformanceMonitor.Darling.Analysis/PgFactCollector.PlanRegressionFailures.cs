@@ -113,7 +113,7 @@ public sealed partial class PgFactCollector
     /// </summary>
     internal static readonly string PlanRegressionFailureWideAsOfSql = "WITH "
         + QueryStoreAsOfSplit.LateCte("query_store_stats", "query_store_interval_wide", s_failureLateColumns, true,
-            "$1", "$6", s_failureWideFilter, "s.last_execution_time >= $2")
+            "$1", "$6", s_failureWideFilter, "s." + QueryStoreRegressionBaseline.NonRegularPredicate + " AND s.last_execution_time >= $2")
         + $$"""
         ,
         src AS (

@@ -678,7 +678,7 @@ CROSS JOIN LATERAL
 
     /// <summary>
     /// #11358: <see cref="ChooseRecent"/> for an as-of read, over days closed by <paramref name="windowEnd"/> minus
-    /// <see cref="WholeMarginFor"/>, so no interval collected after the end (<see cref="AsOfLateSelectSql"/>) is on them.
+    /// <see cref="WholeMarginFor"/>, so no interval collected after the end (<see cref="AsOfLateSetSql"/>) is on them.
     /// </summary>
     internal static DateOnly[] ChooseRecentAsOf(
         IEnumerable<PlanRegressionDaily.BuiltDay> built, DateTime baselineStart, DateTime windowStart, DateTime windowEnd, TimeSpan? measuredMargin = null)
@@ -1260,67 +1260,9 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
     /// <summary>
     /// #11340: intervals whose table row was collected after the window end, as they stood at the end: the newest raw snapshot
     /// at or before it. Where raw holds none and does not reach the end, the table row stands (<c>from_after_end</c>).
-    /// The probe is bounded below by the margin before the end, since a baseline-start bound walks every raw chunk.
-    /// <para>#11358: <c>m</c> holds raw's newest first execution per database, so a row above it skips the index probe.
+    /// The raw read is bounded below by the margin before the end, since a baseline-start bound walks every raw chunk.
+    /// <para>#13282: raw is read once and joined. A lookup per late row unpacks a compressed batch for each row once raw is compressed.
     /// The arguments are the SQL text of the server, the end and the database filter.</para>
-    /// </summary>
-    internal static string AsOfLateSelectSql(string server, string end, string databases) => $$"""
-            WITH m AS MATERIALIZED (
-                SELECT d.database_name, MAX(d.first_execution_time) AS max_fet
-                FROM query_store_stats AS d
-                WHERE d.server_id = {{server}}
-                AND   d.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
-                AND   d.collection_time <= {{end}}
-                AND   ({{databases}}::text[] IS NULL OR d.database_name = ANY({{databases}}))
-                GROUP BY d.database_name
-            )
-            SELECT w.database_name, w.runtime_stats_interval_id, w.query_id, w.plan_id, w.execution_type_desc,
-                   CASE WHEN r.found THEN r.query_text ELSE w.query_text END AS query_text,
-                   CASE WHEN r.found THEN r.execution_count ELSE w.execution_count END AS execution_count,
-                   CASE WHEN r.found THEN r.avg_duration_us ELSE w.avg_duration_us END AS avg_duration_us,
-                   CASE WHEN r.found THEN r.avg_cpu_time_us ELSE w.avg_cpu_time_us END AS avg_cpu_time_us,
-                   CASE WHEN r.found THEN r.last_execution_time ELSE w.last_execution_time END AS last_execution_time,
-                   NOT COALESCE(r.found, FALSE) AS from_after_end
-            FROM query_store_interval_wide AS w
-            CROSS JOIN (
-                SELECT EXISTS (
-                    SELECT 1
-                    FROM query_store_stats AS h
-                    WHERE h.server_id = {{server}}
-                    AND   h.collection_time <= {{end}}
-                    AND   h.collection_time > {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
-                ) AS covers
-            ) AS c
-            LEFT JOIN m ON m.database_name = w.database_name
-            LEFT JOIN LATERAL (
-                SELECT TRUE AS found, s.query_text, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time
-                FROM query_store_stats AS s
-                WHERE w.first_execution_time <= m.max_fet
-                AND   s.server_id = w.server_id
-                AND   s.database_name = w.database_name
-                AND   s.query_id = w.query_id
-                AND   s.plan_id = w.plan_id
-                AND   s.runtime_stats_interval_id IS NOT DISTINCT FROM w.runtime_stats_interval_id
-                AND   s.first_execution_time IS NOT DISTINCT FROM w.first_execution_time
-                AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
-                AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
-                AND   s.collection_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
-                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
-                AND   s.collection_time <= {{end}}
-                ORDER BY s.collection_time DESC, s.execution_count DESC
-                LIMIT 1
-            ) AS r ON TRUE
-            WHERE w.server_id = {{server}}
-            AND   w.collection_time > {{end}}
-            AND   w.first_execution_time >= {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
-            AND   w.first_execution_time <= {{end}} + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
-            AND   ({{databases}}::text[] IS NULL OR w.database_name = ANY({{databases}}))
-            AND   (r.found OR (NOT c.covers AND w.first_execution_time <= {{end}}))
-""";
-
-    /// <summary>
-    /// #11358: <see cref="AsOfLateSelectSql"/> as sets, for the first-day cut, with the same rows and columns. The planner
-    /// estimates one late row and runs the per-row form as a nested loop with one raw probe per late row.
     /// </summary>
     internal static string AsOfLateSetSql(string server, string end, string databases) => $$"""
             WITH late_w AS MATERIALIZED (
@@ -1388,7 +1330,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
     /// holds their as-of snapshot. $1 server_id, $2 window end, $3 database filter (text[] or NULL). The read runs it with the read's own
     /// measured edge margin written in, as it does its statement.</summary>
     internal static readonly string AsOfAfterEndCountSql =
-        "SELECT COUNT(DISTINCT (late.database_name, late.runtime_stats_interval_id)) FROM (" + AsOfLateSelectSql("$1", "$2", "$3") + ") AS late WHERE late.from_after_end";
+        "SELECT COUNT(DISTINCT (late.database_name, late.runtime_stats_interval_id)) FROM (" + AsOfLateSetSql("$1", "$2", "$3") + ") AS late WHERE late.from_after_end";
 
     /// <summary>#5882, #11340: <paramref name="sql"/> with the measured edge margin written in, when it is shorter than
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>. The read's statement and the as-of count both go through here, so the margin in
@@ -1547,7 +1489,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
         """;
         if (splitAtEnd)
         {
-            arms = "WITH asof_late AS MATERIALIZED (\n" + (firstDayCut ? AsOfLateSetSql("$1", "$3", "$4") : AsOfLateSelectSql("$1", "$3", "$4")) + "        ),\n        " + arms["WITH ".Length..];
+            arms = "WITH asof_late AS MATERIALIZED (\n" + AsOfLateSetSql("$1", "$3", "$4") + "        ),\n        " + arms["WITH ".Length..];
         }
 
         if (!recentFromDaily)

@@ -18,21 +18,21 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// <summary>
 /// #11347: the as_of split of an anchored read over <c>query_store_interval_latest</c> or <c>query_store_interval_wide</c>. These
 /// hold only an interval's newest snapshot. Rows stored at or before the end are taken as they are. Each row stored after it (the
-/// late set, one MATERIALIZED CTE) probes raw <c>query_store_stats</c> for the newest snapshot at or before the end. Where raw has none:
+/// late set, <c>late_t</c>) takes the newest raw <c>query_store_stats</c> snapshot at or before the end. Where raw has none:
 /// <list type="bullet">
 /// <item><description>raw holds a snapshot of the server in the margin before the end: the interval was not collected by then, so it is
 /// left out,</description></item>
 /// <item><description>raw holds none there (aged past the end): the table row stands if its interval began by the end, with a collection
 /// caveat (the reader repeats the <see cref="ReachesTheEnd"/> test).</description></item>
 /// </list>
-/// The probe is bounded below by the reach test's margin, so it cannot walk raw back to the window start, and by the row's
-/// <c>first_execution_time</c>, so ChunkAppend skips older chunks. Snapshots are stamped by the service's clock and
-/// <c>first_execution_time</c> by the monitored server's, so the late set takes intervals begun up to
-/// <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> after the end and the probe reads that far before the first execution.
+/// #13282: raw is read once (<c>late_raw</c>) and joined, since a lookup per late row unpacks a compressed batch for each row. That read is
+/// bounded by the reach test's margin and by the late set's own first-execution bounds, so it cannot walk raw back to the window
+/// start. Snapshots are stamped by the service's clock and <c>first_execution_time</c> by the monitored server's, so the late set takes intervals begun up to
+/// <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> after the end and the raw read reaches that far before the first execution.
 /// </summary>
 internal static class QueryStoreAsOfSplit
 {
-    /// <summary>The margin before the end that raw must hold a snapshot in, and that a probe reads back to: the skew margin plus <see cref="QueryStoreIntervalWide.AsOfProbeClockSlackSql"/> for the clock skew between collector and monitored server.</summary>
+    /// <summary>The margin before the end that raw must hold a snapshot in, and that the raw read reaches back to: the skew margin plus <see cref="QueryStoreIntervalWide.AsOfProbeClockSlackSql"/> for the clock skew between collector and monitored server.</summary>
     internal static string LowerBound(string end) => $"({end} - interval '{PgFactCollector.PlanRegressionSkewMarginDays} day' - {QueryStoreIntervalWide.AsOfProbeClockSlackSql})";
 
     /// <summary>True when raw holds any snapshot of the server in the margin before <paramref name="end"/>.</summary>
@@ -40,7 +40,7 @@ internal static class QueryStoreAsOfSplit
         $"EXISTS (SELECT 1 FROM {rawRelation} WHERE server_id = {server} AND collection_time <= {end} AND collection_time >= {LowerBound(end)})";
 
     /// <summary>
-    /// #11358: the margin the late set's table half floors <c>first_execution_time</c> by, below the end. As written it is
+    /// #11358: the margin the late set's table rows and raw read floor <c>first_execution_time</c> by, below the end. As written it is
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>, which holds for any server, so the statement answers as with no
     /// floor. A caller that measured the server's interval length passes it through <see cref="WithMeasuredLateFloorAsync"/>,
     /// which writes the measured margin in its place.
@@ -88,8 +88,8 @@ internal static class QueryStoreAsOfSplit
     }
 
     /// <summary>
-    /// The late rows of an anchored table read, as <c>late_reach</c> and <c>late</c> CTEs (no leading WITH, no trailing comma).
-    /// <paramref name="columns"/> are the probe's when raw holds a snapshot, else the table row's. <paramref name="tableFilter"/>
+    /// The late rows of an anchored table read, as <c>late_reach</c>, <c>late_t</c>, <c>late_raw</c>, <c>late_snap</c> and <c>late</c> CTEs (no leading WITH, no trailing comma).
+    /// <paramref name="columns"/> are the raw snapshot's when raw holds a snapshot, else the table row's. <paramref name="tableFilter"/>
     /// bounds the table rows as the statement's table half does (no alias), <paramref name="probeFilter"/> the raw snapshot as its
     /// raw twin does (alias <c>s</c>).
     /// </summary>
@@ -103,47 +103,69 @@ internal static class QueryStoreAsOfSplit
         var tableColumns = identity.Concat(columns).Distinct().ToArray();
         var select = string.Join(",\n        ", columns.Select(c => $"CASE WHEN p.found THEN p.{c} ELSE t.{c} END AS {c}"));
         var tableList = string.Join(", ", tableColumns);
-        var probeList = string.Join(", ", columns.Select(c => $"s.{c}"));
-        var typeMatch = byExecutionType ? "\n        AND   s.execution_type_desc = t.execution_type_desc" : "";
+        var rawList = string.Join(", ", tableColumns.Select(c => $"s.{c}"));
+        var key = string.Join(", ", identity.Select(c => $"r.{c}"));
+        var typeMatch = byExecutionType ? "\n    AND  p.execution_type_desc = t.execution_type_desc" : "";
+        var slack = QueryStoreIntervalWide.AsOfProbeClockSlackSql;
         return $@"late_reach AS MATERIALIZED
 (
     SELECT {ReachesTheEnd(rawRelation, server, end)} AS ok
 ),
+late_t AS MATERIALIZED
+(
+    -- #11347: the table rows stored after the end whose interval began by it (or within the clock slack after it).
+    SELECT {tableList}
+    FROM {tableRelation}
+    WHERE server_id = {server}
+    AND   collection_time > {end}
+    AND   first_execution_time <= {end} + {slack}
+    AND   first_execution_time >= {end} - {LateFloorMarginSql} - {slack}
+    AND   {tableFilter}
+),
+late_raw AS MATERIALIZED
+(
+    -- #13282: raw read once. A match has a late row's first execution, so late_t's bounds hold here, and the third collection_time bound follows from them.
+    SELECT {rawList}, s.collection_time
+    FROM {rawRelation} AS s
+    WHERE s.server_id = {server}
+    AND   s.collection_time <= {end}
+    AND   s.collection_time >= {LowerBound(end)}
+    AND   s.collection_time >= {end} - {LateFloorMarginSql} - {slack} - {slack}
+    AND   s.first_execution_time <= {end} + {slack}
+    AND   s.first_execution_time >= {end} - {LateFloorMarginSql} - {slack}
+    AND   s.collection_time >= s.first_execution_time - {slack}
+    AND   {probeFilter}
+),
+late_snap AS
+(
+    -- The newest snapshot of each late interval at or before the end.
+    SELECT DISTINCT ON ({key}) r.*, TRUE AS found
+    FROM late_raw AS r
+    WHERE EXISTS
+    (
+        SELECT 1
+        FROM late_t AS k
+        WHERE k.database_name = r.database_name
+        AND   k.query_id = r.query_id
+        AND   k.plan_id = r.plan_id
+        AND   k.first_execution_time = r.first_execution_time
+    )
+    ORDER BY {key}, r.collection_time DESC, r.execution_count DESC
+),
 late AS MATERIALIZED
 (
-    -- #11347: the table rows stored after the end whose interval began by it (or within the probe's clock slack after it), each with raw's newest snapshot of the same interval at or before the end.
     SELECT
         {select}
-    FROM
-    (
-        SELECT {tableList}
-        FROM {tableRelation}
-        WHERE server_id = {server}
-        AND   collection_time > {end}
-        AND   first_execution_time <= {end} + {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
-        AND   first_execution_time >= {end} - {LateFloorMarginSql} - {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
-        AND   {tableFilter}
-    ) AS t
-    LEFT JOIN LATERAL
-    (
-        SELECT TRUE AS found, {probeList}
-        FROM {rawRelation} AS s
-        WHERE s.server_id = {server}
-        AND   s.database_name = t.database_name
-        AND   s.runtime_stats_interval_id = t.runtime_stats_interval_id
-        AND   s.plan_id = t.plan_id
-        AND   s.query_id = t.query_id
-        AND   s.replica_role IS NOT DISTINCT FROM t.replica_role
-        AND   s.first_execution_time = t.first_execution_time{typeMatch}
-        AND   s.collection_time <= {end}
-        AND   s.collection_time >= {LowerBound(end)}
-        AND   s.collection_time >= t.first_execution_time - {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
-        AND   {probeFilter}
-        ORDER BY s.collection_time DESC, s.execution_count DESC
-        LIMIT 1
-    ) AS p ON TRUE
+    FROM late_t AS t
+    LEFT JOIN late_snap AS p
+    ON   p.database_name = t.database_name
+    AND  p.runtime_stats_interval_id = t.runtime_stats_interval_id
+    AND  p.plan_id = t.plan_id
+    AND  p.query_id = t.query_id
+    AND  p.replica_role IS NOT DISTINCT FROM t.replica_role
+    AND  p.first_execution_time = t.first_execution_time{typeMatch}
     -- Raw holds no snapshot at or before the end: left out while raw reaches the end, standing once raw has aged past it.
-    -- The clock slack only widens what the probe may find: a row that began after the end stands on nothing but the table's say-so, so it is left out.
+    -- The clock slack only widens what the raw read may find: a row that began after the end stands on nothing but the table's say-so, so it is left out.
     WHERE p.found OR (t.first_execution_time <= {end} AND NOT (SELECT ok FROM late_reach))
 )";
     }

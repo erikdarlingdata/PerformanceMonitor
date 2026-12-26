@@ -130,7 +130,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// $4 to $5.
     /// Where raw holds none and does not reach the end, the table row stands, marked <c>from_after_end</c>. Where raw reaches the end and
     /// holds none, the interval is left out, as in the raw read. Same rules as
-    /// <see cref="QueryStoreRegressionBaseline.AsOfLateSelectSql"/>. The probe has a literal and a per-row floor (both
+    /// <see cref="QueryStoreRegressionBaseline.AsOfLateSetSql"/>, with a raw probe per row, since one query has few late rows. The probe has a literal and a per-row floor (both
     /// less <c>AsOfProbeClockSlack</c>). The per-row one excludes raw chunks at run time. Both clocks are UTC, so the
     /// slack is far smaller than the wide gate's. After <see cref="HistoryTableSql"/>'s columns come the interval id,
     /// the outcome and the flag.
