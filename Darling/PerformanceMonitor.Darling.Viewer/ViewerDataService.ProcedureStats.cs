@@ -723,7 +723,7 @@ public sealed partial class ViewerDataService
                        SUM(ps.delta_execution_count) AS exec_count,
                        SUM(ps.delta_elapsed_time)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
                        SUM(ps.delta_worker_time)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-                       SUM(ps.delta_physical_reads)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
+                       SUM(ps.delta_logical_reads)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
                        MAX(ps.sql_handle) AS sql_handle
                 FROM procedure_stats ps
                 WHERE ps.server_id = $1
@@ -748,7 +748,7 @@ public sealed partial class ViewerDataService
                        SUM(ps.delta_execution_count) AS exec_count,
                        SUM(ps.delta_elapsed_time)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
                        SUM(ps.delta_worker_time)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-                       SUM(ps.delta_physical_reads)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
+                       SUM(ps.delta_logical_reads)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
                        MAX(ps.sql_handle) AS sql_handle
                 FROM procedure_stats ps
                 WHERE ps.server_id = $1
