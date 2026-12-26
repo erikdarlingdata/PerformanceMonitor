@@ -605,7 +605,7 @@ public static class DataWindowFloor
     }
 
     /// <summary>#13303: one part of a panel whose collector asks a provider that keeps a history, so its first run that read the part reaches back.</summary>
-    /// <param name="Panel">The name the answer is filed under. Of two looks with one name the earlier start counts.</param>
+    /// <param name="Panel">The name the answer is filed under, one look for each.</param>
     /// <param name="Table">The table the collector fills, for its purge edge.</param>
     /// <param name="LookBack">How far before itself that run read.</param>
     /// <param name="WholeRun">False when a run that stored rows counts whatever its status: AWS can refuse the maintenance list after it gave the
@@ -677,7 +677,7 @@ public static class DataWindowFloor
                 start = reader.GetDateTime(2);
             }
 
-            if (start < endUtc && (!starts.TryGetValue(look.Panel, out var other) || start < other))
+            if (start < endUtc)
             {
                 starts[look.Panel] = DateTime.SpecifyKind(start, DateTimeKind.Utc);
             }
