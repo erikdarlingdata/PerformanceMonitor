@@ -118,6 +118,10 @@ public partial class ViewerServerTab
         banner.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         _comparisonLoads[comparisonGrid] = new object();
         ShowComparisonEmptyText(comparisonGrid, null);
+        if (!active)
+        {
+            ComparisonBaselineNote.HideStripSentenceOverRows(StripMessageOf(comparisonGrid), normalGrid);
+        }
 
         if (active && baselineRange.HasValue)
         {
@@ -130,24 +134,30 @@ public partial class ViewerServerTab
     /* #13021: the newest load of each comparison grid, so a note that lands late never words a newer load's rows. */
     private readonly Dictionary<DataGrid, object> _comparisonLoads = [];
 
-    private void ShowComparisonEmptyText(DataGrid comparisonGrid, string? text, bool hasRows = false)
+    private TextBlock StripMessageOf(DataGrid comparisonGrid) =>
+        ReferenceEquals(comparisonGrid, QueryStatsComparisonGrid) ? QueryStatsEmptyMessage
+        : ReferenceEquals(comparisonGrid, ProcStatsComparisonGrid) ? ProcStatsEmptyMessage
+        : QueryStoreEmptyMessage;
+
+    private void ShowComparisonEmptyText(DataGrid comparisonGrid, string? text, bool hasRows = false, bool rangeHasRows = false)
     {
         var (message, stripMessage, stripNote) =
             ReferenceEquals(comparisonGrid, QueryStatsComparisonGrid) ? (QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote)
             : ReferenceEquals(comparisonGrid, ProcStatsComparisonGrid) ? (ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote)
             : (QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote);
-        ComparisonBaselineNote.ShowEmpty(message, stripMessage, stripNote, text, hasRows);
+        ComparisonBaselineNote.ShowEmpty(message, stripMessage, stripNote, text, hasRows, rangeHasRows);
     }
 
     /// <summary>
     /// #13021: a comparison with no row in either period says how much of the current window was watched, or that neither period has a
     /// row. The note the strip above read for the same window is used again. Call it right after the rows are bound.
     /// </summary>
-    private async Task WordEmptyComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid comparisonGrid, int rows, string collectorName, bool readRaw)
+    private async Task WordEmptyComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid comparisonGrid, List<T> items, string collectorName, bool readRaw)
+        where T : ComparisonItemBase
     {
-        if (rows > 0)
+        if (items.Count > 0)
         {
-            ShowComparisonEmptyText(comparisonGrid, null, hasRows: true);
+            ShowComparisonEmptyText(comparisonGrid, null, hasRows: true, ComparisonBaselineNote.RangeHasRows(items));
             return;
         }
 
@@ -188,8 +198,7 @@ public partial class ViewerServerTab
                 return;
             }
 
-            var heldFrom = ComparisonBaselineNote.HeldFrom(true, (comparison.BaselineFrom, comparison.BaselineTo), start, RawWindowFloor.IsTruncated);
-            banner.Text += ComparisonBaselineNote.NoteEmpty(items, verdict, heldFrom is { } from ? BannerTime(from) : null);
+            banner.Text += ComparisonBaselineNote.NoteEmpty(items, verdict, (comparison.BaselineFrom, comparison.BaselineTo), start, RawWindowFloor.IsTruncated, BannerTime);
             comparisonGrid.Items.Refresh();
             return;
         }
@@ -290,7 +299,7 @@ public partial class ViewerServerTab
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
-        await WordEmptyComparisonAsync(comparison, QueryStatsComparisonGrid, items.Count, "query_stats", readRaw: !_queryStatsSlicerReadsRollup);
+        await WordEmptyComparisonAsync(comparison, QueryStatsComparisonGrid, items, "query_stats", readRaw: !_queryStatsSlicerReadsRollup);
         await NoteBaselineAsync(comparison, items, QueryStatsComparisonGrid, QueryStatsComparisonBanner, "query_stats", mine);
     }
 
@@ -380,7 +389,7 @@ public partial class ViewerServerTab
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
-        await WordEmptyComparisonAsync(comparison, ProcStatsComparisonGrid, items.Count, "procedure_stats", readRaw: !_procStatsSlicerReadsRollup);
+        await WordEmptyComparisonAsync(comparison, ProcStatsComparisonGrid, items, "procedure_stats", readRaw: !_procStatsSlicerReadsRollup);
         await NoteBaselineAsync(comparison, items, ProcStatsComparisonGrid, ProcStatsComparisonBanner, "procedure_stats", mine);
     }
 
@@ -438,7 +447,7 @@ public partial class ViewerServerTab
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
-        await WordEmptyComparisonAsync(comparison, QueryStoreComparisonGrid, items.Count, "query_store", readRaw: _queryStoreSlicerPlan is null);
+        await WordEmptyComparisonAsync(comparison, QueryStoreComparisonGrid, items, "query_store", readRaw: _queryStoreSlicerPlan is null);
         await NoteBaselineAsync(comparison, items, QueryStoreComparisonGrid, QueryStoreComparisonBanner, "query_store", mine);
     }
 

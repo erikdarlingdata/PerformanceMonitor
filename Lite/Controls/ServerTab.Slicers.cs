@@ -99,7 +99,7 @@ public partial class ServerTab : UserControl
                 else if (strip == ProcStatsSlicer) _procStatsSlicerData = null;
                 else if (strip == QueryStoreSlicer) _queryStoreSlicerData = null;
                 else if (strip == BlockingSlicer) _blockingSlicerData = null;
-                strip.ShowEmpty("The time-range chart did not load.");
+                strip.ShowEmpty(PerformanceMonitor.Ui.ComparisonBaselineNote.StripNotLoaded);
                 break;
         }
     }

@@ -858,7 +858,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>What a strip says when its read failed.</summary>
-    internal const string StripNotLoadedText = "The time-range chart did not load.";
+    internal const string StripNotLoadedText = PerformanceMonitor.Ui.ComparisonBaselineNote.StripNotLoaded;
 
     /// <summary>#13010: what an emptied grid says when its read failed.</summary>
     internal const string GridNotLoadedText = "This range did not load. The status bar says why.";

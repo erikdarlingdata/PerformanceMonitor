@@ -449,6 +449,30 @@ SELECT
 FROM collect.query_store_interval_wide AS t
 WHERE t.server_id = $1;";
 
+    /// <summary>When one server's oldest row past $2 was collected (#13313), or null without one. A row of an older collection has a first
+    /// execution before that of the first interval's snapshot, so only those rows are read. $1 server_id, $2 <see cref="WideReadPlan.ReadStart"/>.</summary>
+    public static string OldestRowFromSql => $@"
+WITH first_interval AS
+(
+    SELECT
+        t.first_execution_time,
+        t.collection_time
+    FROM collect.query_store_interval_wide AS t
+    WHERE t.server_id = $1
+    AND   t.first_execution_time >= $2 - {PurgeEdgeMarginSql}
+    AND   t.collection_time > $2
+    ORDER BY
+        t.first_execution_time
+    LIMIT 1
+)
+SELECT
+    MIN(w.collection_time)
+FROM collect.query_store_interval_wide AS w
+WHERE w.server_id = $1
+AND   w.first_execution_time >= (SELECT f.first_execution_time FROM first_interval AS f)
+AND   w.first_execution_time <= (SELECT f.collection_time FROM first_interval AS f)
+AND   w.collection_time > $2;";
+
     /// <summary>
     /// The table's floor over every server (#7746), standing in for the purge's cutoff for a young server
     /// (<see cref="IsYoungFloor"/>). <see cref="UseTable"/> raises it to the clock minus the wide horizon, since a

@@ -45,6 +45,37 @@ public sealed class ViewerComparisonHeldPartTests
         Assert.Contains("03-09 09:00", ComparisonBaselineNote.PartlyHeld("03-09 09:00"), StringComparison.Ordinal);
     }
 
+    /// <summary>#13313: the first stored row is named for a baseline that ended before it and is gone, and for no other.</summary>
+    [Fact]
+    public void ABaselineThatIsWhollyGone_NamesTheFirstStoredRow()
+    {
+        var to = new DateTime(2026, 3, 10, 17, 0, 0, DateTimeKind.Unspecified);
+        var baseline = (From: to.AddHours(-24), To: to);
+        string Words(WatchKind kind, DateTime? dataStart)
+        {
+            var verdict = new WatchVerdict(kind, "why.");
+            var stored = ComparisonBaselineNote.StoredFrom(verdict, baseline, dataStart)?.ToString("O", CultureInfo.InvariantCulture);
+            return ComparisonBaselineNote.EmptyBaseline(verdict, heldFrom: null, storedFrom: stored);
+        }
+
+        var first = to.AddDays(5);
+        var named = first.ToString("O", CultureInfo.InvariantCulture);
+        Assert.Contains(named, Words(WatchKind.NotHeld, first), StringComparison.Ordinal);
+        Assert.Equal(Words(WatchKind.NotHeld, null), Words(WatchKind.NotHeld, to.AddHours(-1)));
+        foreach (var kind in new[] { WatchKind.AllClear, WatchKind.NotWatched, WatchKind.EveryRunFailed, WatchKind.PartlyWatched, WatchKind.Unknown })
+        {
+            Assert.DoesNotContain(named, Words(kind, first), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>#13313: over rows of the current range the strip's sentence about an empty range is hidden. A failed strip read still shows.</summary>
+    [Theory]
+    [InlineData("The run history no longer covers this range.", true, false)]
+    [InlineData("The run history no longer covers this range.", false, true)]
+    [InlineData(ViewerServerTab.StripNotLoadedText, true, true)]
+    public void AStripSentence_StandsOverRowsOfTheRange_OnlyForAFailedRead(string sentence, bool rangeHasRows, bool stands) =>
+        Assert.Equal(stands, ComparisonBaselineNote.StripSentenceStands(sentence, rangeHasRows));
+
     /// <summary>A steady query reads 0 percent over the held hours, and one with no executions in the held part stays NEW. Rows need Windows.</summary>
     [Fact]
     public void ABaselineHeldInPart_StampsItsHeldHours_AndAFullOneKeepsItsOwn()

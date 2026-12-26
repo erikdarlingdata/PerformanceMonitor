@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
@@ -339,6 +340,33 @@ public partial class LocalDataService
         return includeAlsoCovered && QueryWindowRelationAlsoCoveredBy(relation) is QueryWindowRelation also
             ? EarlierCoverageFloor(own, await GetOwnQueryWindowFloorAsync(also, serverId, startUtc, endUtc, serverClock, rowsNotBeforeUtc, cancellationToken))
             : own;
+    }
+
+    /// <summary>The time of one server's oldest stored row, hot or archived, or null when it has none (#13313).</summary>
+    public async Task<DateTime?> GetOldestStoredRowAsync(QueryWindowRelation relation, int serverId, CancellationToken cancellationToken = default)
+    {
+        using var slot = await WaitForArchiveSlotAsync(timer: null, cancellationToken);
+        using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT MIN({QueryWindowRelationTimeColumn(relation)}) FROM {QueryWindowRelationView(relation)} WHERE server_id = $1";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
+    }
+
+    /// <summary>
+    /// #13313: the start a comparison names for a baseline with no rows. When its rows are gone, that is the oldest row stored after it, whatever
+    /// <paramref name="windowFloor"/> says: the floor can count logged runs, which outlive the rows. Null when a row is older than the baseline's end.
+    /// </summary>
+    internal async Task<DateTime?> GetEmptyBaselineStartAsync(
+        QueryWindowRelation relation, int serverId, WatchVerdict? verdict, DateTime baselineEnd, DateTime? windowFloor, CancellationToken cancellationToken = default)
+    {
+        if (verdict?.Kind != WatchKind.NotHeld)
+        {
+            return windowFloor;
+        }
+
+        var oldest = await GetOldestStoredRowAsync(relation, serverId, cancellationToken);
+        return oldest >= baselineEnd ? oldest : null;
     }
 
     /// <summary>One relation's own probe, which <see cref="GetQueryWindowFloorAsync"/> documents. Each call opens and releases its

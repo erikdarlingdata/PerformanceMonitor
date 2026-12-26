@@ -88,6 +88,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
         {
             new(EveryTab, nameof(ViewerDataService.GetServerClockAsync)),
             new(EveryTab, nameof(ViewerDataService.GetServerDataStartAsync)),
+            new(EveryTab, nameof(ViewerDataService.GetPickerDataStartAsync)),
             new(EveryTab, nameof(ViewerDataService.GetServerCollectionStateAsync)),
             new(EveryTab, nameof(ViewerDataService.GetPermissionDeniedCollectorCountAsync)),
             new(EveryTab, nameof(ViewerDataService.GetCollectorSchedulesWithRunTimesAsync), "the schedule overrides"),
@@ -160,6 +161,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
         {
             nameof(ViewerDataService.GetServerClockAsync) => await data.GetServerClockAsync(serverId, ct),
             nameof(ViewerDataService.GetServerDataStartAsync) => await data.GetServerDataStartAsync(serverId, isPostgres: false, ct),
+            nameof(ViewerDataService.GetPickerDataStartAsync) => await data.GetPickerDataStartAsync(serverId, isPostgres: false, dataStart: null, ct),
             nameof(ViewerDataService.GetServerCollectionStateAsync) => await data.GetServerCollectionStateAsync(ct),
             nameof(ViewerDataService.GetPermissionDeniedCollectorCountAsync) => new[] { await data.GetPermissionDeniedCollectorCountAsync(serverId, ct) },
             nameof(ViewerDataService.GetCollectorSchedulesWithRunTimesAsync) => await data.GetCollectorSchedulesWithRunTimesAsync(ct),
