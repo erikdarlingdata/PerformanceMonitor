@@ -256,7 +256,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
 
         var ranAt = await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, resolved.ServerId, collector, start, end, cancellationToken);
         return ranAt is { } at
-            ? new PgIndexCandidateComposition.SourceResult(source, "empty", $"The {collector} collector completed a clean run at {Format(at)} and stored nothing for the window.", 0)
+            ? new PgIndexCandidateComposition.SourceResult(source, "empty", $"The {collector} collector completed a clean run at {Format(at)}, and no row it stored in the window names a candidate.", 0)
             : new PgIndexCandidateComposition.SourceResult(source, "unavailable", $"No {collector} row in the window and no clean run of the {collector} collector is logged in it, so this is NOT an all-clear. get_collection_log shows its runs.", 0);
     }
 

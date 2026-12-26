@@ -565,6 +565,21 @@ public sealed class DarlingMcpPgIndexUsageTools
                 hints, cancellationToken);
         }
 
+        if (probe.SnapshotsInWindow == 0
+            && await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, serverId, "pg_index_usage_stats", start, end, cancellationToken) is { } ranAt)
+        {
+            var answer = McpHelpers.Status(
+                "empty",
+                notice.QuietUnlessCut(
+                    factual: $"No indexes are stored for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. The pg_index_usage_stats collector completed a clean run at "
+                        + ranAt.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture)
+                        + ", and it keeps only indexes of 64 KB and more",
+                    coveredClaim: ", so none was that large. That is a genuine all-clear rather than missing data."),
+                hints);
+            return await DarlingServerOfflineNote.EmptyAsync(
+                postgres, serverId, displayName, end, DarlingMcpWindowNotice.FinishEmpty(answer, notice), cancellationToken, start);
+        }
+
         return await DarlingServerOfflineNote.UnavailableAsync(
             postgres, serverId, displayName,
             probe.RowsEver > 0

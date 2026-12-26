@@ -30,7 +30,7 @@ const SOURCE_LABELS = {
 
 /** What each source state the read can answer with means, in the words of a sentence that follows the source name. "used" says nothing. */
 const SOURCE_STATE_TEXT = {
-  empty: "was read clean and found nothing",
+  empty: "found nothing",
   unavailable: "gave no answer for this range, so this is not an all-clear",
   not_collected: "is not collected on this server",
   precondition: "is waiting on a setup step on the monitored server",
@@ -126,13 +126,13 @@ export function candidateRows(candidates) {
 
 /**
  * The sentence about the sources that did not give a clean answer, shown over the grid when the read carries candidates from the other source.
- * Every state the read can answer with has its words, and a source that was used says nothing. The read's own reason follows the words.
- * Null when every source was used and nothing warned.
+ * A source that was used, or that ran and found nothing, says nothing. The read's own reason follows the words of the others.
+ * Null when no source has a line and nothing warned.
  */
 export function sourceNotesText(data) {
   const lines = [];
   for (const s of (data && Array.isArray(data.sources) ? data.sources : [])) {
-    if (!s || s.state === "used") continue;
+    if (!s || s.state === "used" || s.state === "empty") continue;
     const words = SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
     /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. */
     const reason = missReason(s);

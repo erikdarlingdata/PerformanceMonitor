@@ -21,7 +21,7 @@ public static class PgIndexCandidateNote
     /// <summary>What each source state means after the source's name. <c>used</c> says nothing.</summary>
     private static string? StateText(string state) => state switch
     {
-        "empty" => "was read clean and found nothing",
+        "empty" => "found nothing",
         "unavailable" => "gave no answer for this range",
         "not_collected" => "is not collected on this server",
         "precondition" => "is waiting on a setup step on the monitored server",
@@ -54,7 +54,7 @@ public static class PgIndexCandidateNote
 
         var status = PgIndexCandidateComposition.TopStatus(sources, 0);
         var head = status == "empty"
-            ? "No index candidate in this window: every source that can run was read clean and found nothing."
+            ? "No index candidate in this window: every source that can run found nothing."
             : "No index candidate in this window, and this is not an all-clear.";
         return head + SourceSentences(sources, onlyUnread: false) + tail;
     }

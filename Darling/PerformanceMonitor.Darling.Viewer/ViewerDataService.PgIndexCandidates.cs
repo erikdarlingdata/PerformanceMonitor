@@ -138,7 +138,7 @@ public sealed partial class ViewerDataService
                 {
                     return new PgIndexCandidateComposition.SourceResult(
                         source, "empty",
-                        $"The {collector} collector completed a clean run at {PgIndexCandidateComposition.Format(DateTime.SpecifyKind(ranAt, DateTimeKind.Utc))} and stored nothing for the window.", 0);
+                        $"The {collector} collector completed a clean run at {PgIndexCandidateComposition.Format(DateTime.SpecifyKind(ranAt, DateTimeKind.Utc))}, and no row it stored in the window names a candidate.", 0);
                 }
             }
         }

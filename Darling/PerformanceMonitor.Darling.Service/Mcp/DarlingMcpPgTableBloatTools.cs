@@ -521,6 +521,21 @@ public sealed class DarlingMcpPgTableBloatTools
                 hints), cancellationToken, start);
         }
 
+        if (probe.SnapshotsInWindow == 0
+            && await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, serverId, "pg_table_bloat_stats", start, end, cancellationToken) is { } ranAt)
+        {
+            var answer = McpHelpers.Status(
+                "empty",
+                notice.QuietUnlessCut(
+                    factual: $"No tables are stored for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. The pg_table_bloat_stats collector completed a clean run at "
+                        + ranAt.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture)
+                        + ", and it keeps only tables of 1 MB and more",
+                    coveredClaim: ", so none was that large. That is a genuine all-clear rather than missing data."),
+                hints);
+            return await DarlingServerOfflineNote.EmptyAsync(
+                postgres, serverId, serverName, end, DarlingMcpWindowNotice.FinishEmpty(answer, notice), cancellationToken, start);
+        }
+
         return await DarlingServerOfflineNote.UnavailableAsync(
             postgres, serverId, serverName,
             probe.RowsEver > 0

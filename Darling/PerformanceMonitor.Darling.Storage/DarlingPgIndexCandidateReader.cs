@@ -59,6 +59,25 @@ public static class DarlingPgIndexCandidateReader
             AND   operator = ANY($5::text[])
             ORDER BY database_name, schema_name, table_name, column_name, operator, query_id, collection_time DESC
         ) AS latest
+        /* A predicate that filtered nothing gives an index nothing to skip. */
+        WHERE rows_filtered > 0
+        /* The service's own statement names no candidate, unless another login or database ran the same query id in the window. */
+        AND   NOT EXISTS (
+            SELECT 1
+            FROM collect.pg_statement_text AS own
+            WHERE own.server_id = $1
+            AND   own.queryid = latest.query_id
+            AND   jsonb_array_length(own.own_entries) > 0
+            AND   NOT EXISTS (
+                SELECT 1
+                FROM pg_statement_stats AS s
+                WHERE s.server_id = $1
+                AND   s.queryid = own.queryid
+                AND   s.collection_time > $2
+                AND   s.collection_time <= $3
+                AND   NOT coalesce(jsonb_contains(own.own_entries, jsonb_build_array(jsonb_build_object('u', s.user_id, 'd', s.database_id))), false)
+            )
+        )
         ORDER BY rows_filtered DESC, database_name, schema_name, table_name, column_name, operator, query_id
         LIMIT $6
         """;
