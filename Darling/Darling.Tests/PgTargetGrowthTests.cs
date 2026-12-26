@@ -250,7 +250,7 @@ public sealed class PgTargetGrowthTests
         Assert.Equal("appdb grew 38 GB (38%) in 14 days: 2.7 GB/day; at that slope it doubles in ~51 days", block.Headline);
         Assert.Contains("appdb measured 100 GB at its earliest sample", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("and 138 GB at its latest (336 hourly samples, 14 days apart at the ends)", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("a straight-line extrapolation of the lookback's slope, not a forecast", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("a straight-line extrapolation of the slope over 14 days, not a forecast", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("The instance total moved from 200 GB to 240 GB", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("The line is measured against the dogfood fleet", block.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("chosen, not measured", block.Investigation, StringComparison.Ordinal);
