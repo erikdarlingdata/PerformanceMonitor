@@ -107,7 +107,8 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         var r = Run("notes");
         Assert.Equal(JsonValueKind.Null, r.GetProperty("used").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("none").ValueKind);
-        Assert.Equal("Sampled predicates (pg_qualstats) was read clean and found nothing.", Str(r, "empty"));
+        // A source that ran and found nothing has nothing to say over a list of candidates.
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("empty").ValueKind);
         Assert.Equal("Sampled predicates (pg_qualstats) gave no answer for this range, so this is not an all-clear. reason for unavailable.", Str(r, "unavailable"));
         Assert.Equal("Sampled predicates (pg_qualstats) is not collected on this server. reason for not_collected.", Str(r, "not_collected"));
         Assert.Equal("Sampled predicates (pg_qualstats) is waiting on a setup step on the monitored server. reason for precondition.", Str(r, "precondition"));

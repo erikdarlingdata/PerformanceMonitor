@@ -6961,7 +6961,7 @@
                             <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="120"/>
                             <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="180"/>
                             <DataGridTextColumn Header="Columns" Binding="{Binding Columns}" Width="160"/>
-                            <DataGridTextColumn Header="Overlap" Binding="{Binding Overlap}" Width="90"/>
+                            <DataGridTextColumn Header="Overlap" Binding="{Binding Overlap}" Width="260"/>
                             <DataGridTextColumn Header="Sources" Binding="{Binding Sources}" Width="110"/>
                             <DataGridTextColumn Header="Statements" Binding="{Binding StatementCount}" SortMemberPath="StatementCountValue" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                             <DataGridTextColumn Header="Rows Filtered" Binding="{Binding RowsFiltered}" SortMemberPath="RowsFilteredValue" ElementStyle="{StaticResource NumericCell}" Width="120"/>

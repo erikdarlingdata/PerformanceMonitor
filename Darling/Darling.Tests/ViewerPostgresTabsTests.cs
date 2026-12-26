@@ -1029,6 +1029,7 @@ public sealed class ViewerPostgresTabsTests
             ["PgStatementRow.DatabaseName"] = "DatabaseId (shown as Database) — the cell shows the name, or 'database <id>' for a row stored before the name was collected",
             ["PgStatementRow.JitMeasuredExecTimeMs"] = "not shown: it is only the denominator of the JIT share (the execution time of the intervals whose JIT time could be differenced), and the grid shows the JIT time itself (#12054)",
             ["PgStatementRow.MeanExecTimeMs"] = "not shown: it is only the basis StddevExecTimeMs is read against (the mean of the calls whose deviation could be differenced), and the Avg column already shows the window's mean (#12054)",
+            ["PgWaitRow.IsIdleExtensionWait"] = "not shown: it only leaves the idle wait out of the totals the web shares divide by, and the grid names the wait itself (#13286)",
             ["PgXminRow.IsWinner"] = "IsWinnerText — rendered as a word rather than True/False",
             ["PgXminRow.SamplesAsWinner"] = "WinnerShare — '58 of 60 captures' says more than either half alone",
             ["PgXminRow.Samples"] = "not shown: it is only the captures in which this source recorded a holder, not the window's capture count that WinnerShare divides by (#8014)",

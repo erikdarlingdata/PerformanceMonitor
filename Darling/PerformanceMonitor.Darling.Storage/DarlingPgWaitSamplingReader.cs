@@ -48,12 +48,16 @@ public static class DarlingPgWaitSamplingReader
         int BackendCount,
         bool CounterReset,
         DateTime CaptureTime,
-        string? QueryText = null);
+        string? QueryText = null)
+    {
+        /// <summary>The row keeps its counts and has no share: it is not in <c>WindowTotalSamples</c>.</summary>
+        public bool IsIdleExtensionWait => PgIdleWaits.IsIdleExtensionWait(EventType, Event);
+    }
 
     /// <summary>
     /// One page of sampled waits plus the denominator their shares are taken over (#3541 A7).
-    /// <para><c>WindowTotalSamples</c> is the differenced sample count of EVERY (event type, event, query) series in the window, not of the
-    /// rows on the page. It is a window aggregate over the joined result before <c>LIMIT</c>, and lives on the page because a per-row copy
+    /// <para><c>WindowTotalSamples</c> is the differenced sample count of EVERY (event type, event, query) series in the window but the idle
+    /// Extension / Extension wait (<see cref="PgIdleWaits"/>), not of the rows on the page. It is a window aggregate over the joined result before <c>LIMIT</c>, and lives on the page because a per-row copy
     /// would invite a reader to sum it.</para>
     /// </summary>
     public sealed record PgWaitSamplingPage(List<PgWaitSamplingRow> Rows, long WindowTotalSamples);
@@ -238,7 +242,7 @@ public static class DarlingPgWaitSamplingReader
             SUM(CASE WHEN n.sample_count < o.sample_count
                      THEN n.sample_count
                      ELSE n.sample_count - coalesce(o.sample_count, 0)
-                END) OVER () AS window_total_samples
+                END) FILTER (WHERE NOT (e.event_type IS NOT DISTINCT FROM 'Extension' AND e.event IS NOT DISTINCT FROM 'Extension')) OVER () AS window_total_samples
         FROM edges AS e
         CROSS JOIN LATERAL (SELECT e.newest_sample_count AS sample_count) AS n
         CROSS JOIN first_snapshot AS f

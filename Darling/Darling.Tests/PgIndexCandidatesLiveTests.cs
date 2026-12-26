@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -46,13 +47,13 @@ public sealed class PgIndexCandidatesLiveTests
     private static async Task<JsonDocument> ReadAsync(NpgsqlDataSource source, CancellationToken ct) =>
         JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(source, ServerName, hours_back: 48, cancellationToken: ct));
 
-    private static Task PredicateAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string table, string column, long queryId = 7) =>
+    private static Task PredicateAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string table, string column, long queryId = 7, long rowsFiltered = 900) =>
         DarlingMcpTestData.ExecAsync(c, ct, @"
 INSERT INTO pg_predicate_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, operator, query_id,
      sample_count, rows_evaluated, rows_filtered, worst_estimate_error_ratio, sample_rate)
-VALUES ($1, $2, $3, $4, 'app', 'public', $5, $6, '=', $7, 120, 1000, 900, 1.5, 0.01)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, table, column, queryId);
+VALUES ($1, $2, $3, $4, 'app', 'public', $5, $6, '=', $7, 120, 1000, $8, 1.5, 0.01)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, table, column, queryId, rowsFiltered);
 
     private static Task ForeignKeyAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string table, string columns, bool partitioned) =>
         DarlingMcpTestData.ExecAsync(c, ct, @"
@@ -188,6 +189,59 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
         Assert.False(whole.RootElement.GetProperty("summary").GetProperty("predicates_truncated").GetBoolean());
         Assert.Equal(4, whole.RootElement.GetProperty("summary").GetProperty("candidates").GetInt32());
         Assert.Empty(whole.RootElement.GetProperty("warnings").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task APredicateWhoseNewestSampleFilteredNothing_NamesNoCandidate_AndTakesNoPlaceUnderTheCap()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await PredicateAsync(connection, ct, now.AddHours(-4), "orders", "status");
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "status", rowsFiltered: 0);
+        await RunAsync(connection, ct, now.AddHours(-3), "pg_predicate_stats");
+        using (var none = await ReadAsync(source, ct))
+        {
+            Assert.Equal("empty", State(none.RootElement, "qualstats"));
+            Assert.Equal(0, none.RootElement.GetProperty("candidates").GetArrayLength());
+        }
+
+        /* A run that skips a database without the extension stores rows and logs a note, so it is not a clean run. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET error_message = '1 of 2 databases failed' WHERE collector_name = 'pg_predicate_stats'");
+        using (var partial = await ReadAsync(source, ct))
+        {
+            Assert.Equal("unavailable", partial.RootElement.GetProperty("status").GetString());
+            Assert.Contains(partial.RootElement.GetProperty("sources").EnumerateArray(), s => s.GetProperty("reason").GetString() == PgIndexCandidateComposition.NoStoredPredicateNamesOne);
+        }
+
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "customer_id", queryId: 8);
+        using var one = JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(source, ServerName, 48, null, 25, null, maxPredicates: 1, ct));
+        Assert.Equal("customer_id", Assert.Single(one.RootElement.GetProperty("candidates").EnumerateArray()).GetProperty("columns")[0].GetString());
+        Assert.False(one.RootElement.GetProperty("summary").GetProperty("predicates_truncated").GetBoolean());
+    }
+
+    [Fact]
+    public async Task TheServicesOwnStatement_NamesNoCandidate()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await PredicateAsync(connection, ct, now.AddHours(-3), "job_run_details", "status");
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_statement_text (server_id, queryid, query_text, first_seen, last_seen, own_entries)
+VALUES ($1, 7, 'SELECT 1', $2, $2, '[{""u"":10,""d"":1}]'::jsonb)", ServerId, DarlingMcpTestData.Naive(now));
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "customer_id", queryId: 8);
+
+        using var doc = await ReadAsync(source, ct);
+        Assert.Equal("customer_id", Assert.Single(doc.RootElement.GetProperty("candidates").EnumerateArray()).GetProperty("columns")[0].GetString());
     }
 
     [Fact]

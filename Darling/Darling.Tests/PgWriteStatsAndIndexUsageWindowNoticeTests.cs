@@ -190,7 +190,8 @@ VALUES ($1,$2,$3,$4,'db1','public','t1','ix_t1',$5, 0,0,0,0, 10485760, 20971520,
 
             var root = WindowFloorLiveHarness.Parse(await UsageAsync(ds, "uempty", 168, end));
 
-            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            /* The collector ran clean in the window and stored nothing. */
+            Assert.Equal("empty", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(McpHelpers.FormatEffectiveStart(added), hints.GetProperty("effective_start").GetString());

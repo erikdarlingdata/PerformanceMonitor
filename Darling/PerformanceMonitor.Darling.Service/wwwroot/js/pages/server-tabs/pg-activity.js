@@ -490,13 +490,13 @@ export const PG_CRON_JOB_COLUMNS = [
   { key: "job_name", label: "Job" },
   { key: "cron_database", label: "Database" },
   { key: "schedule", label: "Schedule" },
-  { key: "active", label: "Active" },
+  { key: "active", label: "Active", format: "bool" },
   { key: "runs", label: "Runs", format: "int" },
   { key: "failures", label: "Failures", format: "int" },
   { key: "avg_duration_seconds", label: "Avg Seconds", format: "num2" },
   { key: "max_duration_seconds", label: "Max Seconds", format: "num2" },
   { key: "last_run.status", label: "Last Run" },
-  { key: "last_run.ended", label: "Last Run Ended" },
+  { key: "last_run.ended", label: "Last Run Ended", format: "time" },
   { key: "last_failure.message", label: "Last Failure" },
 ];
 

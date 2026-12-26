@@ -1692,7 +1692,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours },
         "snapshots",
         PG_DISK_USAGE_COLUMNS,
-        "every 5 minutes",
+        "oldest and two newest snapshots of the range",
         "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora."
       ),
       ...fanout("get_pg_capacity_forecast", { server, as_of: activeRangeEnd(server) }, [

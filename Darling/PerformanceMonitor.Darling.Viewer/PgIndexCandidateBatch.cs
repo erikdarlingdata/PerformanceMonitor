@@ -50,8 +50,23 @@ public sealed class PgIndexCandidateRow : INotifyPropertyChanged
 
     public string Sources => string.Join(", ", Candidate.Sources);
 
-    /// <summary>How the candidate compares with the table's stored indexes (same, covered_by, covers, none, unknown).</summary>
-    public string Overlap => Candidate.Overlap.Kind;
+    /// <summary>How the candidate compares with the table's stored indexes, in the words of the web page's <c>OVERLAP_TEXT</c>, then the index it names.</summary>
+    public string Overlap
+    {
+        get
+        {
+            var words = Candidate.Overlap.Kind switch
+            {
+                PgIndexCandidates.OverlapNone => "No existing index overlaps it",
+                PgIndexCandidates.OverlapSame => "An existing index has the same columns",
+                PgIndexCandidates.OverlapCoveredBy => "An existing index already covers it",
+                PgIndexCandidates.OverlapCovers => "It would cover an existing index",
+                PgIndexCandidates.OverlapUnknown => "Not known: no stored index rows for this table",
+                var other => other,
+            };
+            return string.IsNullOrEmpty(Candidate.Overlap.Index) ? words : words + ": " + Candidate.Overlap.Index;
+        }
+    }
 
     /// <summary>Sampled statements that name the candidate. Blank, never 0, for a foreign key candidate no predicate named.</summary>
     public string StatementCount => Candidate.QueriesServed.Count == 0 ? string.Empty : Candidate.QueriesServed.Count.ToString("N0", CultureInfo.CurrentCulture);

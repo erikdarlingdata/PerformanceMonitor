@@ -102,6 +102,9 @@ public sealed class WebPgGridTextTests
             new[] { "restart", "reload, new connections", "reload, new connections", "cannot be changed", "reload", "reload", "reload", "later", "—" },
             Strings(r, "changeNeeds"));
         Assert.Equal(new[] { "Lock wait", "Error", "A later family", "—" }, Strings(r, "families"));
+        /* #13286: the pg_cron grid shows a flag as a word and an instant in the reader's local form, not as the stored text. */
+        Assert.Equal(new[] { "yes", "no" }, Strings(r, "cronActive"));
+        Assert.DoesNotContain("T14:", Assert.Single(Strings(r, "cronEnded")), StringComparison.Ordinal);
     }
 
     [Fact]

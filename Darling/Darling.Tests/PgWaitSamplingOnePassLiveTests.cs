@@ -120,8 +120,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", connection);
 
         var whole = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(postgres, ServerId, Start, End, 10, ct);
 
-        /* The window's total is every moved series: 80 + 60 + 40 + 25 + 10,000. */
-        Assert.Equal(10_205, whole.WindowTotalSamples);
+        /* The window's total is every moved series but the idle Extension wait: 80 + 60 + 40 + 25. */
+        Assert.Equal(205, whole.WindowTotalSamples);
         Assert.Equal(5, whole.Rows.Count);
 
         AssertRow(whole.Rows[0], "Lock", "relation", null, samples: 80, estimatedMs: 2_400, backends: 4, reset: false, Start.AddMinutes(30));
@@ -132,7 +132,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", connection);
 
         /* The cap cuts the list, ranked by delta with the Extension series after the others, and the window total stays whole. */
         var capped = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(postgres, ServerId, Start, End, 3, ct);
-        Assert.Equal(10_205, capped.WindowTotalSamples);
+        Assert.Equal(205, capped.WindowTotalSamples);
         Assert.Equal(new long?[] { null, 1, 2 }, capped.Rows.Select(r => r.QueryId).ToArray());
 
         var beforeExtension = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(postgres, ServerId, Start, End, 4, ct);

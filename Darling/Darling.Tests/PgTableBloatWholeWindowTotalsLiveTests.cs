@@ -41,6 +41,24 @@ public sealed class PgTableBloatWholeWindowTotalsLiveTests
         return JsonDocument.Parse(await DarlingMcpPgTableBloatTools.GetPgTableBloat(dataSource, ServerName, 24, limit, null, null, ct));
     }
 
+    /// <summary>#13286: a clean run that stored nothing is a true negative. With no run in the window the answer stays unavailable.</summary>
+    [Fact]
+    public async Task ACleanRunThatStoredNoTable_IsEmpty_AndNoRunIsUnavailable()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var storeConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(storeConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(storeConnectionString!, ct);
+
+        using (var never = await ReadAsync(scratch.ConnectionString, 25, (_, _) => Task.CompletedTask, ct))
+            Assert.Equal("unavailable", never.RootElement.GetProperty("status").GetString());
+
+        using var ran = await ReadAsync(scratch.ConnectionString, 25, (store, _) =>
+            WindowFloorLiveHarness.SeedWatchedAsync(store, ServerName, "pg_table_bloat_stats", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow, ct), ct);
+        Assert.Equal("empty", ran.RootElement.GetProperty("status").GetString());
+        Assert.False(ran.RootElement.GetProperty("hints").GetProperty("ever_collected").GetBoolean());
+    }
+
     [Fact]
     public async Task APageOfSuppressedRows_CountsTheWholeWindow_AndSaysNoEstimateWasPublished()
     {

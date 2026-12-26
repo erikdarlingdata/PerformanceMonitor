@@ -28,7 +28,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgWaitTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_wait_stats"), Description("Top PostgreSQL wait events aggregated over a period, Aurora only - the engine_cumulative tier, the finest of three wait instruments (stock targets are served by get_pg_wait_sampling instead, or get_pg_wait_load_trend by wait class). Background-worker and idle waits are excluded, so every row is real work. Values are milliseconds. THE PAGE IS BOUNDED BY limit: wait_events_returned/truncated. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_wait divides by total_wait_time_ms, not the page sum. Empty can mean no Aurora wait data yet, or a non-Aurora target - check list_servers. <<GUIDE>> Gets the top PostgreSQL wait events aggregated over a time period, for Amazon Aurora PostgreSQL targets - the engine_cumulative tier, the finest of the three PostgreSQL wait instruments (Aurora native > pg_wait_sampling extension > service sampler; stock targets take one of the other two and get_pg_wait_sampling serves them, disclosing which). Waits reveal what the database spends time waiting on: IO events point at storage or cache misses, Lock events at blocking between sessions, LWLock at internal contention, and LSN is Aurora's storage-durability wait. Background-worker and client-idle waits are already excluded by the collector, so every row here is real work. Note this is a separate tool from get_wait_stats, which covers SQL Server: PostgreSQL has a two-level type/event taxonomy, no signal-wait concept, and reports in microseconds, so the two cannot share one result shape. THE PAGE IS BOUNDED BY limit: wait_events_returned is how many events you got, truncated says the window held more, and the rows are the heaviest so the ones past the cap are lighter. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_wait's denominator is total_wait_time_ms, the WHOLE window's wait time across every event, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_wait_time_ms (what the page adds up to) and total_wait_time_ms is the waiting the cap left out; returned_pct_of_total is that ratio stated once. Raising or lowering limit does not change that math - the shares stay of the whole window whatever this is set to.")]
+    [McpServerTool(Name = "get_pg_wait_stats"), Description("Top PostgreSQL wait events aggregated over a period, Aurora only - the engine_cumulative tier, the finest of three wait instruments (stock targets are served by get_pg_wait_sampling instead, or get_pg_wait_load_trend by wait class). Background-worker and idle waits are excluded, so every row is real work. Values are milliseconds. THE PAGE IS BOUNDED BY limit: wait_events_returned/truncated. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_wait divides by total_wait_time_ms, not the page sum. Empty can mean no Aurora wait data yet, or a non-Aurora target - check list_servers. <<GUIDE>> Gets the top PostgreSQL wait events aggregated over a time period, for Amazon Aurora PostgreSQL targets - the engine_cumulative tier, the finest of the three PostgreSQL wait instruments (Aurora native > pg_wait_sampling extension > service sampler; stock targets take one of the other two and get_pg_wait_sampling serves them, disclosing which). Waits reveal what the database spends time waiting on: IO events point at storage or cache misses, Lock events at blocking between sessions, LWLock at internal contention, and LSN is Aurora's storage-durability wait. Background-worker and client-idle waits are already excluded by the collector, so every row here is real work. Note this is a separate tool from get_wait_stats, which covers SQL Server: PostgreSQL has a two-level type/event taxonomy, no signal-wait concept, and reports in microseconds, so the two cannot share one result shape. THE PAGE IS BOUNDED BY limit: wait_events_returned is how many events you got, truncated says the window held more, and the rows are the heaviest so the ones past the cap are lighter. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_wait's denominator is total_wait_time_ms, the WHOLE window's wait time across every event except the generic Extension / Extension wait (where background workers sleep, its share is null), computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_wait_time_ms (what the page adds up to) and total_wait_time_ms is the waiting the cap left out; returned_pct_of_total is that ratio stated once. Raising or lowering limit does not change that math - the shares stay of the whole window whatever this is set to.")]
     public static async Task<string> GetPgWaitStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -111,7 +111,7 @@ public sealed class DarlingMcpPgWaitTools
         var rows = truncated ? page.Rows.Take(limit).ToList() : page.Rows;
 
         var windowTotalMs = page.WindowTotalWaitTimeMs;
-        var returnedMs = rows.Sum(r => r.TotalWaitTimeMs);
+        var returnedMs = rows.Where(r => !r.IsIdleExtensionWait).Sum(r => r.TotalWaitTimeMs);
 
         var result = rows.Select(r => new
         {
@@ -123,7 +123,7 @@ public sealed class DarlingMcpPgWaitTools
             /* Share of the WINDOW's total wait time - never of the page's. The absolute figure alone does
                not say whether an event is the story or a rounding error; a share of the page could not say
                it either, because a page always sums to itself. */
-            pct_of_total_wait = windowTotalMs > 0 ? Math.Round(r.TotalWaitTimeMs / windowTotalMs * 100, 1) : 0,
+            pct_of_total_wait = r.IsIdleExtensionWait ? (double?)null : windowTotalMs > 0 ? Math.Round(r.TotalWaitTimeMs / windowTotalMs * 100, 1) : 0,
         })
         .ToList();
 
@@ -149,7 +149,7 @@ public sealed class DarlingMcpPgWaitTools
                             + "estimating it from samples. Stock PostgreSQL targets are served by "
                             + "get_pg_wait_sampling instead, whose instrument field says whether the "
                             + "pg_wait_sampling extension or the service-side sampler fed them.",
-            /* The WINDOW's wait time, across every event that accrued any — the denominator of every
+            /* The WINDOW's wait time, across every event that accrued any but the idle Extension wait — the denominator of every
                pct_of_total_wait above. NOT the sum of the rows; that is returned_wait_time_ms. */
             total_wait_time_ms = Math.Round(windowTotalMs, 1),
             returned_wait_time_ms = Math.Round(returnedMs, 1),
@@ -157,7 +157,7 @@ public sealed class DarlingMcpPgWaitTools
             note = "total_wait_time_ms is the WHOLE window's wait time across every event, computed in the "
                  + "same statement as the rows; each row's pct_of_total_wait divides by it, so the shares on "
                  + "a page do not sum to 100 unless the page is the whole window (truncated = false). "
-                 + "returned_wait_time_ms is what the rows returned add up to.",
+                 + "returned_wait_time_ms is what the rows returned add up to. The generic Extension / Extension wait, where background workers sleep, is in neither total and its share is null.",
             waits = result,
         }, McpHelpers.JsonOptions);
         return notice is null || notice.Value.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
