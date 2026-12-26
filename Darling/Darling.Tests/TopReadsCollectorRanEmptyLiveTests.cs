@@ -240,7 +240,7 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
         Assert.Equal(JsonValueKind.Null, hints.GetProperty("truncation_note").ValueKind);
     }
 
-    private static void AssertNotCovered(JsonElement answer, string note = "The store holds no collection of ")
+    private static void AssertNotCovered(JsonElement answer, string note)
     {
         var hints = answer.GetProperty("hints");
         Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
@@ -256,7 +256,8 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
             /* No run in the window: the note is true here. */
             var none = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
             Assert.Equal("unavailable", none.GetProperty("status").GetString());
-            AssertNotCovered(none);
+            Assert.Equal("not_watched", none.GetProperty("hints").GetProperty("window_state").GetString());
+            AssertNotCovered(none, "The query_stats collector did not run in this range");
 
             await PlantRunsAsync(connection, ct, "query_stats", now, 55, 0, 5);
             var ran = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
