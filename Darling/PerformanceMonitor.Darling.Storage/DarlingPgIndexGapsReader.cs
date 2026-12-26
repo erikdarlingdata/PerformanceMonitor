@@ -129,6 +129,7 @@ public static class DarlingPgIndexGapsReader
     public static async Task<string?> ReadReplicaNoteAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
         await using var command = postgres.CreateCommand("SELECT s.is_in_recovery FROM servers AS s WHERE s.server_id = $1");
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         return await command.ExecuteScalarAsync(cancellationToken) is true ? ReplicaNote : null;
     }
