@@ -146,7 +146,7 @@ public sealed partial class ViewerDataService
                 && await DarlingPgIndexCandidateReader.HoldsPredicatesAsync(
                     postgres, serverId, startUtc, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken)))
             {
-                return new PgIndexCandidateComposition.SourceResult(source, "empty", PgIndexCandidateComposition.NoStoredPredicateNamesOne, 0);
+                return new PgIndexCandidateComposition.SourceResult(source, "unavailable", PgIndexCandidateComposition.NoStoredPredicateNamesOne, 0);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

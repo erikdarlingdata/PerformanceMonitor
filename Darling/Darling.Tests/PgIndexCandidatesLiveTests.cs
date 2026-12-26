@@ -212,7 +212,10 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
         /* A run that skips a database without the extension stores rows and logs a note, so it is not a clean run. */
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET error_message = '1 of 2 databases failed' WHERE collector_name = 'pg_predicate_stats'");
         using (var partial = await ReadAsync(source, ct))
-            Assert.Equal("empty", State(partial.RootElement, "qualstats"));
+        {
+            Assert.Equal("unavailable", partial.RootElement.GetProperty("status").GetString());
+            Assert.Contains(partial.RootElement.GetProperty("sources").EnumerateArray(), s => s.GetProperty("reason").GetString() == PgIndexCandidateComposition.NoStoredPredicateNamesOne);
+        }
 
         await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "customer_id", queryId: 8);
         using var one = JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(source, ServerName, 48, null, 25, null, maxPredicates: 1, ct));

@@ -145,7 +145,7 @@ public sealed class ViewerPgIndexSourceMissLiveTests
 
     /// <summary>#13286: a run that skips a database without the extension logs a note, so it is not a clean run although it stored rows.</summary>
     [Fact]
-    public async Task StoredPredicatesThatNameNoCandidate_AreEmpty_WithoutACleanRun()
+    public async Task StoredPredicatesThatNameNoCandidate_WithoutACleanRun_AreNoAllClear_AndNotMissing()
     {
         var ct = TestContext.Current.CancellationToken;
         var (scratch, connection, source) = await OpenAsync(ct);
@@ -159,7 +159,7 @@ public sealed class ViewerPgIndexSourceMissLiveTests
             CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddHours(-2)));
         Task<PgIndexCandidateComposition.SourceResult> Miss() => ViewerDataService.PgIndexSourceMissAsync(
             source, ServerId, ServerName, PgIndexCandidates.SourceQualstats, PgIndexCandidateComposition.QualstatsCollector, now.AddHours(-48), now, ct);
-        Assert.Equal("unavailable", (await Miss()).State);
+        Assert.NotEqual(PgIndexCandidateComposition.NoStoredPredicateNamesOne, (await Miss()).Reason);
 
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_predicate_stats
@@ -167,7 +167,9 @@ INSERT INTO pg_predicate_stats
      sample_count, rows_evaluated, rows_filtered, worst_estimate_error_ratio, sample_rate)
 VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 'status', '=', 7, 120, 1000, 0, 1.5, 0.01)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddHours(-2)), ServerId, ServerName);
-        Assert.Equal("empty", (await Miss()).State);
+        var miss = await Miss();
+        Assert.Equal("unavailable", miss.State);
+        Assert.Equal(PgIndexCandidateComposition.NoStoredPredicateNamesOne, miss.Reason);
     }
 
     /// <summary>#12963: a run that stored rows proves nothing once those rows are purged. A run that stored none still does.</summary>
