@@ -38,6 +38,16 @@
          readable on a selected row. Without a style it takes the color of the themes' TextBlock style, which cannot be read there. -->
     <Style x:Key="CellTemplateText" TargetType="TextBlock"/>
 
+    <!-- A grid cell colored by its heat. Tag holds the heat's brush. A selected row shows the plain selection, on which the number can be read. -->
+    <Style x:Key="HeatCell" TargetType="Border">
+        <Setter Property="Background" Value="{Binding Tag, RelativeSource={RelativeSource Self}}"/>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}, FallbackValue=False}" Value="True">
+                <Setter Property="Background" Value="Transparent"/>
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- #10512: a wrapped grid cell that holds SQL text, a script or a message. It shows at most five whole lines and ends the text
          with an ellipsis where it is cut. A fixed line height (BlockLineHeight) at a fixed font size makes MaxHeight exactly five
          lines, so no sixth line is ever half drawn. The font size has no setting, so 16 px stays one line of 12 px text. -->
