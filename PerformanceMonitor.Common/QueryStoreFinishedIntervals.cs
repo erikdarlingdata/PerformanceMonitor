@@ -18,8 +18,11 @@ namespace PerformanceMonitor.Common;
 /// </summary>
 public static class QueryStoreFinishedIntervals
 {
-    /// <summary>Query Store's default interval length, for a server whose length the store does not hold.</summary>
-    private static readonly TimeSpan DefaultLength = TimeSpan.FromMinutes(60);
+    /// <summary>Query Store's default interval length, for a database whose length the store does not hold.</summary>
+    private const int DefaultMinutes = 60;
+
+    /// <summary>The lengths Query Store allows.</summary>
+    private static readonly int[] AllowedMinutes = [1, 5, 10, 15, 30, DefaultMinutes, 1440];
 
     /// <summary>One database of the server's newest collection: its newest interval start, and that collection's longest interval, null when its rows name no end.</summary>
     public readonly record struct Sample(string? Database, DateTime? IntervalStart, TimeSpan? Length);
@@ -29,18 +32,45 @@ public static class QueryStoreFinishedIntervals
     {
         /// <summary>False when no finished interval starts in the window.</summary>
         public bool HasInterval => End > Start;
+
+        /// <summary>The databases with one-day intervals beside databases with shorter ones. Their open interval would show a false change, so they are not compared.</summary>
+        public IReadOnlyList<string> LeftOut { get; init; } = [];
+
+        /// <summary>The rows of the compared databases.</summary>
+        public List<T> Compared<T>(IEnumerable<T> rows, Func<T, string?> databaseOf)
+        {
+            var leftOut = LeftOut;
+            return rows.Where(row => databaseOf(row) is not { } name || !leftOut.Contains(name)).ToList();
+        }
+
+        /// <summary>What a grid says about the window, "" when it is the picked one for every database. <paramref name="format"/> words a UTC time.</summary>
+        public string Describe(Func<DateTime, string> format) => string.Join(" ", new[]
+        {
+            !HasInterval ? NoInterval : Moved ? $"Compared up to {format(End)}, the end of the last finished Query Store interval." : "",
+            LeftOutNote,
+        }.Where(s => s.Length > 0));
+
+        /// <summary>How many databases are left out and how to compare them, "" for none.</summary>
+        public string LeftOutNote => LeftOut.Count switch
+        {
+            0 => "",
+            1 => "1 database with one-day intervals is left out. Select it alone to compare it.",
+            var count => $"{count} databases with one-day intervals are left out. Select them alone to compare them.",
+        };
     }
 
     /// <summary>What a grid says when the range holds no finished interval.</summary>
     public const string NoInterval = "No Query Store interval has finished in this range, so there is nothing to compare.";
 
-    /// <summary>What a grid says when the compared window ends before the picked one. <paramref name="end"/> is in the page's time zone.</summary>
-    public static string ComparedUpTo(string end) => $"Compared up to {end}, the end of the last finished Query Store interval.";
+    /// <summary>How far back to look for a run newer than the newest stored row: one older than the longest interval before the start gives no window.</summary>
+    public static DateTime RunFloor(DateTime start, DateTime? newestRow) =>
+        newestRow is { } row && row > start.AddDays(-1) ? row : start.AddDays(-1);
 
     /// <summary>
     /// The window for a picked range. It ends at the last interval border at or before both the picked end and
     /// <paramref name="newestCollection"/>, because an interval is known whole only once a collection ran after it ended. The picked length stays.
-    /// Databases can have different lengths: the longest one's borders are borders of the shorter ones too.
+    /// Databases can have different lengths: the border is one of all of them, so it repeats at their least common multiple, except that one-day
+    /// intervals beside shorter ones are left out. No interval when the border is more than one length before the picked start.
     /// </summary>
     /// <param name="start">The picked start.</param>
     /// <param name="end">The picked end.</param>
@@ -50,15 +80,32 @@ public static class QueryStoreFinishedIntervals
     public static Window Resolve(
         DateTime start, DateTime end, DateTime? newestCollection, IReadOnlyDictionary<string, long> lengths, IReadOnlyCollection<Sample> samples)
     {
-        TimeSpan? LengthOf(Sample s) =>
-            s.Length is { } own && own > TimeSpan.Zero ? own
-            : s.Database is { } name && lengths.TryGetValue(name, out var minutes) && minutes > 0 ? TimeSpan.FromMinutes(minutes)
-            : null;
+        /* An interval that was cut short names an odd length: the next allowed one is its database's. */
+        static int Allowed(double minutes) => AllowedMinutes.FirstOrDefault(m => m >= minutes, AllowedMinutes[^1]);
 
-        var known = lengths.Values.Where(m => m > 0).Select(m => TimeSpan.FromMinutes(m))
-            .Concat(samples.Select(LengthOf).OfType<TimeSpan>()).ToList();
-        var length = known.Count > 0 ? known.Max() : DefaultLength;
-        var anchor = samples.Where(s => (LengthOf(s) ?? DefaultLength) == length).Max(s => s.IntervalStart) ?? DateTime.MinValue;
+        var known = lengths.Where(l => l.Value > 0).Select(l => (Database: (string?)l.Key, Minutes: Allowed(l.Value), Start: (DateTime?)null))
+            .Concat(samples.Select(s => (s.Database,
+                Minutes: s.Length is { } own && own > TimeSpan.Zero ? Allowed(own.TotalMinutes)
+                    : s.Database is { } name && lengths.TryGetValue(name, out var minutes) && minutes > 0 ? Allowed(minutes)
+                    : DefaultMinutes,
+                Start: s.IntervalStart)))
+            .ToList();
+        var days = known.Where(k => k.Minutes > DefaultMinutes).Select(k => k.Database).ToHashSet();
+        var shorter = known.Where(k => !days.Contains(k.Database)).ToList();
+        IReadOnlyList<string> leftOut = shorter.Count > 0 ? days.OfType<string>().Order(StringComparer.Ordinal).ToList() : [];
+
+        /* Per length, a place where one of its intervals starts: the newest one seen, else a whole UTC hour or day. */
+        var starts = (shorter.Count > 0 ? shorter : known.Where(k => k.Minutes > DefaultMinutes))
+            .GroupBy(k => k.Minutes).ToDictionary(g => g.Key, g => g.Max(k => k.Start) ?? DateTime.MinValue);
+        if (starts.Count == 0)
+        {
+            starts[DefaultMinutes] = DateTime.MinValue;
+        }
+
+        var longest = starts.Keys.Max();
+        var length = TimeSpan.FromMinutes(starts.Keys.Aggregate(LeastCommonMultiple));
+        var anchor = Enumerable.Range(0, (int)(length.TotalMinutes / longest)).Select(i => starts[longest].AddMinutes((double)i * longest))
+            .FirstOrDefault(t => starts.All(s => (t - s.Value).Ticks % TimeSpan.FromMinutes(s.Key).Ticks == 0), starts[longest]);
 
         DateTime Floor(DateTime time)
         {
@@ -68,8 +115,24 @@ public static class QueryStoreFinishedIntervals
 
         var last = newestCollection is { } newest && newest < end ? end.AddTicks(newest.Ticks - end.Ticks) : end;
         var to = Floor(last);
+        if (to < start - length)
+        {
+            return new Window(to, to, true) { LeftOut = leftOut };
+        }
+
         var from = to.AddTicks(start.Ticks - end.Ticks);
         var border = Floor(from);
-        return new Window(border < from ? border + length : from, to, to < end);
+        return new Window(border < from ? border + length : from, to, to < end) { LeftOut = leftOut };
+    }
+
+    private static int LeastCommonMultiple(int a, int b)
+    {
+        var (x, y) = (a, b);
+        while (y != 0)
+        {
+            (x, y) = (y, x % y);
+        }
+
+        return a / x * b;
     }
 }

@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
@@ -49,8 +50,23 @@ public static class QueryStoreFinishedIntervalReader
     public const string AppliedThroughSql = "SELECT c.applied_through FROM collect.query_store_interval_wide_coverage AS c WHERE c.server_id = $1";
 
     /// <summary>
+    /// When the newest good Query Store run began: $1 server, $2 floor. A run that found nothing new stores no row, and still shows that every interval
+    /// that ended before it is whole. The log's time is the run's end, so its duration comes off.
+    /// </summary>
+    public const string NewestRunSql = $"""
+        SELECT r.collection_time - COALESCE(r.duration_ms, 0) * interval '1 millisecond'
+        FROM collect.collection_log AS r
+        WHERE r.server_id = $1
+        AND   r.collector_name = 'query_store'
+        AND   r.collection_time > $2
+        AND   {CollectorWatchRules.GoodRunPredicateSql}
+        ORDER BY r.collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>
     /// Each database's own interval length from the newest health capture up to a day after the picked end: $1 server, $2 picked end, $3 databases
-    /// (NULL = all). A database with Query Store off opens no interval.
+    /// (NULL = all). A database with Query Store off or read-only opens no interval.
     /// </summary>
     public const string LengthsSql = """
         SELECT h.database_name, h.interval_length_minutes
@@ -65,7 +81,7 @@ public static class QueryStoreFinishedIntervalReader
               )
         AND   h.interval_length_minutes > 0
         AND   h.database_name IS NOT NULL
-        AND   h.actual_state IS DISTINCT FROM 'OFF'
+        AND   COALESCE(h.actual_state, '') NOT IN ('OFF', 'READ_ONLY')
         AND   ($3::text[] IS NULL OR h.database_name = ANY($3))
         """;
 
@@ -105,6 +121,17 @@ public static class QueryStoreFinishedIntervalReader
             await using var command = new NpgsqlCommand(AppliedThroughSql, connection) { CommandTimeout = commandTimeoutSeconds };
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             newest = await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
+        }
+
+        if (newest is null || newest < end)
+        {
+            await using var command = new NpgsqlCommand(NewestRunSql, connection) { CommandTimeout = commandTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(QueryStoreFinishedIntervals.RunFloor(start, newest), DateTimeKind.Unspecified) });
+            if (await command.ExecuteScalarAsync(cancellationToken) is DateTime run && (newest is null || run > newest))
+            {
+                newest = run;
+            }
         }
 
         var lengths = new Dictionary<string, long>(StringComparer.Ordinal);

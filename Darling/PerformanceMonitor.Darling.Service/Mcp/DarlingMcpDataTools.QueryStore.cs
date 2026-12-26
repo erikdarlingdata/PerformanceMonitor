@@ -433,6 +433,7 @@ public sealed partial class DarlingMcpDataTools
     /// for one half of the web's Compare: finished intervals only (<see cref="QueryStoreFinishedIntervals"/>). <paramref name="asOf"/> is the half's picked
     /// end and <paramref name="shiftDays"/> how far that is before the current half's, so both halves resolve one border.
     /// <paramref name="read"/> is that read over the window's end it is given. An empty answer names the end under <c>hints.compared_through</c>.
+    /// <c>left_out_databases</c> and <c>left_out_note</c>, in the answer or its hints, name the databases whose rows the page drops.
     /// </summary>
     internal static async Task<string> GetQueryStoreTopOfFinishedIntervals(
         NpgsqlDataSource postgres, string? serverName, int hoursBack, DatabaseFilter databases, string? asOf, int shiftDays, Func<string?, Task<string>> read,
@@ -443,15 +444,16 @@ public sealed partial class DarlingMcpDataTools
         if (DarlingReadWindow.Validate(hoursBack, asOf, out var halfEnd) is { } refusal) return refusal;
 
         string end;
+        QueryStoreFinishedIntervals.Window window;
         try
         {
             var picked = halfEnd.AddDays(shiftDays);
             await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-            var window = await QueryStoreFinishedIntervalReader.ResolveAsync(
+            window = await QueryStoreFinishedIntervalReader.ResolveAsync(
                 connection, resolved.ServerId, picked.AddHours(-hoursBack), picked, databases.Names, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (!window.HasInterval)
             {
-                return McpHelpers.Status("empty", QueryStoreFinishedIntervals.NoInterval, new { no_finished_interval = true });
+                return McpHelpers.Status("empty", window.Describe(_ => ""), new { no_finished_interval = true });
             }
 
             end = WindowEndText(window.End.AddDays(-shiftDays));
@@ -462,17 +464,33 @@ public sealed partial class DarlingMcpDataTools
         }
 
         var answer = await read(end);
-        if (JsonNode.Parse(answer) is not JsonObject reply || (string?)reply["status"] is not ("empty" or "unavailable"))
+        if (JsonNode.Parse(answer) is not JsonObject reply)
         {
             return answer;
         }
 
-        if (reply["hints"] is not JsonObject hints)
+        var holder = reply;
+        if ((string?)reply["status"] is "empty" or "unavailable")
         {
-            reply["hints"] = hints = new JsonObject();
+            if (reply["hints"] is not JsonObject hints)
+            {
+                reply["hints"] = hints = new JsonObject();
+            }
+
+            hints["compared_through"] = end;
+            holder = hints;
+        }
+        else if (window.LeftOut.Count == 0 || reply["queries"] is null)
+        {
+            return answer;
         }
 
-        hints["compared_through"] = end;
+        if (window.LeftOut.Count > 0)
+        {
+            holder["left_out_databases"] = new JsonArray(window.LeftOut.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
+            holder["left_out_note"] = window.LeftOutNote;
+        }
+
         return reply.ToJsonString(McpHelpers.JsonOptions);
     }
 

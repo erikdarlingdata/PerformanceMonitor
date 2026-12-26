@@ -93,11 +93,9 @@ public partial class ServerTab : UserControl
 
     private const string BaselineTimeFormat = "yyyy-MM-dd HH:mm:ss";
 
-    /// <summary>#13342: the banner of a comparison over finished intervals. It starts with the end when that is before the picked one.</summary>
+    /// <summary>#13342: the banner of a comparison over finished intervals. It starts with what the window leaves out.</summary>
     internal static string FinishedBannerText(QueryStoreFinishedIntervals.Window window, (DateTime From, DateTime To) baseline, TimeZoneInfo zone) =>
-        !window.HasInterval ? QueryStoreFinishedIntervals.NoInterval
-        : window.Moved ? QueryStoreFinishedIntervals.ComparedUpTo(DisplayZone.Format(window.End, zone, BaselineTimeFormat)) + " " + BaselineBannerText(baseline, zone)
-        : BaselineBannerText(baseline, zone);
+        (window.Describe(end => DisplayZone.Format(end, zone, BaselineTimeFormat)) + " " + (window.HasInterval ? BaselineBannerText(baseline, zone) : "")).Trim();
 
     /// <summary>
     /// #13021: what a comparison grid with no row in either period says: an engine gap or nothing collected, else how much of the
@@ -352,7 +350,7 @@ public partial class ServerTab : UserControl
             _serverId, currentStart, currentEnd,
             baselineRange.Value.From, baselineRange.Value.To, databases));
         var dataStart = StartBaselineDataStart(QueryWindowRelation.QueryStoreStats, baselineRange.Value);
-        var items = await read;
+        var items = finished.Compared(await read, item => item.DatabaseName);
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
 
         /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */

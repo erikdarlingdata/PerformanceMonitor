@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 
@@ -34,6 +35,12 @@ public sealed partial class LocalDataService
             (newest, samples) = await ReadNewestIntervalsAsync(connection, serverId, databaseNames, "v_query_store_stats");
         }
 
+        if (newest is null || newest < end)
+        {
+            var run = await ReadNewestQueryStoreRunAsync(connection, serverId, QueryStoreFinishedIntervals.RunFloor(start, newest));
+            newest = run > newest || newest is null ? run : newest;
+        }
+
         var lengths = new Dictionary<string, long>(StringComparer.Ordinal);
         using var command = connection.CreateCommand();
         var dbClause = BuildDbInClause(databaseNames, "database_name", 3, out var dbValues);
@@ -44,7 +51,7 @@ WHERE server_id = $1
 AND   capture_time = (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1 AND capture_time <= $2)
 AND   interval_length_minutes > 0
 AND   database_name IS NOT NULL
-AND   actual_state IS DISTINCT FROM 'OFF'" + dbClause;
+AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = end.AddDays(1) });
         foreach (var db in dbValues)
@@ -59,6 +66,33 @@ AND   actual_state IS DISTINCT FROM 'OFF'" + dbClause;
         }
 
         return QueryStoreFinishedIntervals.Resolve(start, end, newest, lengths, samples);
+    }
+
+    /// <summary>
+    /// When the newest good Query Store run after <paramref name="floor"/> began, which is the time Lite logs. A run that found nothing new stores no row,
+    /// and still shows that every interval that ended before it is whole.
+    /// </summary>
+    private static async Task<DateTime?> ReadNewestQueryStoreRunAsync(LockedConnection connection, int serverId, DateTime floor)
+    {
+        foreach (var relation in NewestFirstRelations("collection_log"))
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = $@"
+SELECT MAX(collection_time)
+FROM {relation}
+WHERE server_id = $1
+AND   collector_name = 'query_store'
+AND   collection_time > $2
+AND   {CollectorWatchRules.GoodRunPredicateSql}";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = floor });
+            if (await command.ExecuteScalarAsync() is DateTime run)
+            {
+                return run;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>The server's newest collection time, and per compared database of that collection its newest interval start and longest interval.</summary>

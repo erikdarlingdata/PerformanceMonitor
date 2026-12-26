@@ -26,8 +26,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 internal static class QueryStoreComparisonHourlyEdges
 {
-    /// <summary>A stretch of <c>collection_time</c> the wide table answers. A window's first range starts at <c>lo</c> (exclusive) and its last
-    /// ends at <c>hi</c> (inclusive); every other bound is an hour boundary, where a range ends exclusive and the next starts inclusive.</summary>
+    /// <summary>A stretch of <c>collection_time</c> the wide table answers. A window's first range starts at <c>lo</c> with <c>StartInclusive</c> false and its
+    /// last ends at <c>hi</c> with <c>EndInclusive</c> true: the read puts no collection bound on those two sides (#13342). Every other bound is an hour
+    /// boundary, where a range ends exclusive and the next starts inclusive.</summary>
     internal readonly record struct WideRange(DateTime Start, bool StartInclusive, DateTime End, bool EndInclusive);
 
     /// <summary><see cref="SummaryHours"/> come from the hourly rollup, <see cref="SummaryDays"/> (whole UTC days, #11493) from the daily table, <see cref="WideRanges"/> (ascending, never touching) from the wide table.
@@ -62,12 +63,12 @@ internal static class QueryStoreComparisonHourlyEdges
     /// <summary>The first hour the rollup may answer for the window starting after <paramref name="lo"/>: <c>floor(lo) + 1h</c>.</summary>
     internal static DateTime FirstCandidateHour(DateTime lo) => FloorHour(lo).AddHours(1);
 
-    /// <summary>The first hour the rollup may NOT answer for the window ending at <paramref name="hi"/>: <c>floor(hi)</c>. The hour that starts
-    /// at an on-the-hour <c>hi</c> is read from the wide table, as its rows at exactly <c>hi</c> are inside the window.</summary>
+    /// <summary>The first hour the rollup may NOT answer for the window ending at <paramref name="hi"/>: <c>floor(hi)</c>. From there on
+    /// the wide table answers, because the last snapshots of the window's last intervals are collected after <c>hi</c>.</summary>
     internal static DateTime EndCandidateHour(DateTime hi) => FloorHour(hi);
 
     /// <summary>
-    /// Splits <c>(lo, hi]</c>. <paramref name="validHours"/> are the hours the ledger says the rollup holds exactly
+    /// Splits the collection time around <c>[lo, hi)</c>. <paramref name="validHours"/> are the hours the ledger says the rollup holds exactly
     /// (<see cref="ViewerDataService.ComparisonValidHoursSql"/>). Returns null when none lies in <c>[floor(lo)+1h, floor(hi))</c>.
     /// </summary>
     internal static Plan? Segment(DateTime lo, DateTime hi, IEnumerable<DateTime> validHours)
@@ -106,7 +107,7 @@ internal static class QueryStoreComparisonHourlyEdges
             return null;
         }
 
-        /* The trailing stretch: the open run if the last candidate hour was not valid, else [floor(hi), hi]. */
+        /* The trailing stretch: the open run if the last candidate hour was not valid, else the one from floor(hi) on. */
         ranges.Add(inWide ? new WideRange(runStart, runStartInclusive, hi, EndInclusive: true) : new WideRange(last, true, hi, true));
         return new Plan(summary, ranges);
     }

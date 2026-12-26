@@ -133,11 +133,9 @@ public partial class ViewerServerTab
     private static string BaselineBannerText((DateTime From, DateTime To) baseline) =>
         $"Comparing against baseline: {ViewerTimeHelper.FormatForDisplay(baseline.From, "yyyy-MM-dd HH:mm")} → {ViewerTimeHelper.FormatForDisplay(baseline.To, "yyyy-MM-dd HH:mm")}";
 
-    /// <summary>#13342: the banner of a comparison over finished intervals. It starts with the end when that is before the picked one.</summary>
+    /// <summary>#13342: the banner of a comparison over finished intervals. It starts with what the window leaves out.</summary>
     internal static string FinishedBannerText(QueryStoreFinishedIntervals.Window window, (DateTime From, DateTime To) baseline, Func<DateTime, string> format) =>
-        !window.HasInterval ? QueryStoreFinishedIntervals.NoInterval
-        : window.Moved ? QueryStoreFinishedIntervals.ComparedUpTo(format(window.End)) + " " + BaselineBannerText(baseline)
-        : BaselineBannerText(baseline);
+        (window.Describe(format) + " " + (window.HasInterval ? BaselineBannerText(baseline) : "")).Trim();
 
     /* #13021: the newest load of each comparison grid, so a note that lands late never words a newer load's rows. */
     private readonly Dictionary<DataGrid, object> _comparisonLoads = [];
@@ -429,8 +427,9 @@ public partial class ViewerServerTab
             }
 
             var (from, to) = ShiftComparisonRange(pick, window.Start, window.End)!.Value;
-            return await WithWindowLengths(window.Start, window.End, (from, to),
+            var rows = await WithWindowLengths(window.Start, window.End, (from, to),
                 _dataService.GetQueryStoreComparisonAsync(_server.ServerId, window.Start, window.End, from, to, databases, at => rawStart = at, default, read => dataStart = read));
+            return window.Compared(rows, row => row.DatabaseName);
         }
 
         return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, Timed(timer, "comparison read",

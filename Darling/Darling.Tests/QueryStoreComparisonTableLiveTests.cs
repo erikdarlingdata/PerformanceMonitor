@@ -478,18 +478,19 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
     /// <summary>
     /// #13342: a query that runs equally often in every interval shows no change, though the range ends inside an interval that has half its runs,
     /// and though the last collection of an interval came just before its end in the current window and just after it in the baseline.
-    /// Last week is read once with its raw rows and once with the interval table alone.
+    /// Last week is read once with its raw rows and once with the interval table alone. A database with one-day intervals beside it is left out.
     /// </summary>
     [Theory]
-    [InlineData(60)]
-    [InlineData(15)]
-    public async Task ASteadyQuery_ShowsNoChange_WhateverTheMinute(int intervalMinutes)
+    [InlineData(60, false)]
+    [InlineData(15, false)]
+    [InlineData(60, true)]
+    public async Task ASteadyQuery_ShowsNoChange_WhateverTheMinute(int intervalMinutes, bool dayLong)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13342 live test.");
         var ct = TestContext.Current.CancellationToken;
         using var loadedLegDeadline = LoadedLegDeadline();
-        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseCs!, intervalMinutes, ct);
+        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseCs!, intervalMinutes, ct, dayLong);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
@@ -502,7 +503,8 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
                 var end = SteadyQueryStoreSeed.PickedEnd;
                 var window = await viewer.ResolveFinishedQueryStoreWindowAsync(SteadyQueryStoreSeed.ServerId, end.AddHours(-hours), end, null, ct);
                 var (from, to) = ViewerServerTab.ShiftComparisonRange(pick, window.Start, window.End)!.Value;
-                var row = Assert.Single(await viewer.GetQueryStoreComparisonAsync(SteadyQueryStoreSeed.ServerId, window.Start, window.End, from, to, null, ct));
+                var row = Assert.Single(window.Compared(await viewer.GetQueryStoreComparisonAsync(SteadyQueryStoreSeed.ServerId, window.Start, window.End, from, to, null, ct), r => r.DatabaseName));
+                Assert.Equal(dayLong ? [SteadyQueryStoreSeed.DayLongDatabase] : [], window.LeftOut);
                 var expected = SteadyQueryStoreSeed.Executions * hours * 60 / intervalMinutes;
                 Assert.True(row.ExecutionCount == expected && row.BaselineExecutionCount == expected, $"{label}: {row.ExecutionCount} against {row.BaselineExecutionCount}, not {expected}");
                 Assert.Equal(SteadyQueryStoreSeed.OpenStart(intervalMinutes), window.End);
@@ -516,5 +518,26 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
         await CheckAsync("raw", 2);
         await SteadyQueryStoreSeed.DropRawOfLastWeekAsync(connection, ct);
         await CheckAsync("the baseline from the interval table", 2);
+
+        /* Ten hours later with no new row: a stopped collector has no window. A good run shows what had finished when it began. */
+        var later = SteadyQueryStoreSeed.PickedEnd.AddHours(10);
+        async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> LaterAsync(DateTime? loggedAt = null, string status = "SUCCESS", int durationMs = 1000)
+        {
+            if (loggedAt is { } at)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status) SELECT COALESCE(max(log_id), 0) + 1, $1, $2, 'query_store', $3, $4, $5 FROM collect.collection_log",
+                    SteadyQueryStoreSeed.ServerId, SteadyQueryStoreSeed.ServerName, at, durationMs, status);
+            }
+
+            return await viewer.ResolveFinishedQueryStoreWindowAsync(SteadyQueryStoreSeed.ServerId, later.AddHours(-1), later, null, ct);
+        }
+
+        Assert.False((await LaterAsync()).HasInterval);
+        Assert.False((await LaterAsync(later.AddMinutes(-2), "ERROR")).HasInterval);
+        var border = later.AddMinutes(-(later.Minute % intervalMinutes));
+        var running = await LaterAsync(border.AddMinutes(1), durationMs: 120_000);
+        Assert.Equal((border.AddMinutes(-intervalMinutes), true), (running.End, running.HasInterval));
+        Assert.Equal(border, (await LaterAsync(later.AddMinutes(-2))).End);
     }
 }

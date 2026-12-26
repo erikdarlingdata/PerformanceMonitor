@@ -143,7 +143,7 @@ async function finished(tc) {
   const answer = globalThis.fetch;
   const picked = Date.parse("2026-10-21T16:54:00Z");
   const reply = (execs, end) => ({ queries: [{ database_name: "d", query_hash: "0xA", query_text: "select 1", execution_count: execs, avg_duration_ms: 1, avg_cpu_ms: 1 }], truncated: false, window_truncated: false, window_end: end });
-  const draw = async (kind, replyTo) => {
+  const draw = async (kind, replyTo, more = {}) => {
     const asks = [];
     globalThis.fetch = async (url) => {
       const query = new URL(String(url), "http://page").searchParams;
@@ -153,7 +153,7 @@ async function finished(tc) {
     const body = new FakeNode("div");
     const panel = new FakeNode("div");
     panel.appendChild(body);
-    const holder = tc.compareCard({ kind, params: { server: "a", hours: 1, top: 100 }, pick: "yesterday", server: "a", endMs: picked, title: "t", shell: () => ({ panel, body }), viz: VIZ, statement: (s) => new FakeText(s), plain: () => new FakeNode("div") });
+    const holder = tc.compareCard({ kind, params: { server: "a", hours: 1, top: 100, ...more }, pick: "yesterday", server: "a", endMs: picked, title: "t", shell: () => ({ panel, body }), viz: VIZ, statement: (s) => new FakeText(s), plain: () => new FakeNode("div") });
     await turns(25);
     const strip = find(holder, (n) => /\bstrip notice\b/.test(n.className))[0];
     return { asks, line: body.children[0] ? body.children[0].textContent : "", cells: find(holder, (n) => n.tag === "td").map((n) => n.textContent), notice: strip ? strip.textContent : null };
@@ -169,6 +169,15 @@ async function finished(tc) {
       raced: await draw("querystore", (days) => (days === "0" ? reply(88, end) : days === "1" ? reply(44, "2026-10-20T17:00:00Z") : reply(88, before))),
       none: await draw("querystore", () => ({ status: "empty", message: "No interval has finished.", hints: { no_finished_interval: true } })),
       emptyUpToThere: await draw("querystore", (days) => (days === "0" ? { status: "empty", message: "Nothing ran.", hints: { compared_through: end } } : reply(88, before))),
+      filteredEmpty: await draw("querystore", (days) => (days === "0" ? { status: "empty", message: "Nothing ran.", hints: { compared_through: end } } : reply(88, before)), { tag: "t" }),
+      unavailable: await draw("querystore", (days) => (days === "0" ? { status: "unavailable", message: "Nobody watched.", hints: { compared_through: end } } : reply(88, before))),
+      /* A second database whose rows are not compared, and an earlier window that is close, not exact. */
+      leftOut: await draw("querystore", (days) => {
+        const half = days === "0" ? reply(88, end) : { ...reply(88, before), approximation_note: "Close, not exact." };
+        const day = { ...half.queries[0], database_name: "day", execution_count: days === "0" ? 10 : 20 };
+        return { ...half, queries: [day, ...half.queries], left_out_databases: ["day"], left_out_note: "One is left out." };
+      }),
+      leftOutOnly: await draw("querystore", (days) => ({ ...reply(88, days === "0" ? end : before), left_out_databases: ["d"], left_out_note: "One is left out." })),
       planCache: await draw("queries", () => reply(88, end)),
     };
   } finally {

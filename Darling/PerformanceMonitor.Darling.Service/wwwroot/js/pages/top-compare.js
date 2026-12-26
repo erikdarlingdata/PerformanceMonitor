@@ -35,7 +35,8 @@
  *
  * #13342: Query Store keeps figures per interval, and the interval that is still open holds only what ran so far. So a Query Store comparison asks both
  * windows for finished intervals only (`finished_shift_days`): this window ends at the end of the newest one, and the earlier window ends exactly the
- * shift before that. The line above the grid names that end when it is not the picked one.
+ * shift before that. The line above the grid names that end when it is not the picked one. A database with one-day intervals beside shorter ones is
+ * left out: the reply names it (`left_out_databases`), its rows are dropped here, and the line says so.
  *
  * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
@@ -156,7 +157,7 @@ export function formatDelta(pct) {
  * window. Both can be true.
  */
 export function missingFrom(data, rows) {
-  const cut = data && data.truncated === true ? rows.length : 0;
+  const cut = data && data.truncated === true ? data.listed ?? rows.length : 0;
   const part = !!data && data.window_truncated === true;
   return cut || part ? { cut, part } : null;
 }
@@ -288,19 +289,27 @@ function noComparison(res, win) {
  * both reads answered with rows and the earlier window ran something. Otherwise `{ mode: "plain", notice, detail }`: the plain grid under a
  * sentence saying why there is no comparison (noComparison). The earlier window's answer being empty or an error is "no data for the comparison
  * window" with the answer's reason, never every row NEW. `more`: what the second reads answered, `{ now, before }`, each null or measureKeys' answer. `asked`: the
- * windows asked for, `{ hours, nowEnd, beforeEnd, through }`, the ends for a reply that names none. `through` (#13342): where a Query Store comparison
- * ends when that is before the picked end.
+ * windows asked for, `{ hours, nowEnd, beforeEnd, through, filtered }`, the ends for a reply that names none. `through` (#13342): where a Query Store comparison
+ * ends when that is before the picked end. `filtered`: the reads ask for some of the queries only.
  */
 export function planComparison(kind, currentRes, baselineRes, more = {}, asked = {}) {
   const rowsOf = (res) => rowsIn(kind, res);
   /* #6353: when the page's own window is the empty one (nothing there, or unread) its card already says so, and "no data for the
      comparison window" would blame the wrong window, so the plain grid is drawn with no notice. */
   if (currentRes && currentRes.kind === "empty" && currentRes.hints && currentRes.hints.no_finished_interval) return { mode: "plain", notice: currentRes.message, detail: null };
-  if (currentRes && currentRes.kind === "empty" && asked.through) return { mode: "plain", notice: comparedThrough(asked.through) + " No query ran in the range up to then.", detail: null };
+  const leftOut = leftOutOf(currentRes).note;
+  if (currentRes && currentRes.kind === "empty" && asked.through) {
+    /* Only an unfiltered "empty" says that nothing ran. Any other reply has its own reason. */
+    const looked = currentRes.status === "empty" && !currentRes.notHeld;
+    const reason = looked && !asked.filtered ? "No query ran in the range up to then." : currentRes.message;
+    return { mode: "plain", notice: sentences(looked ? comparedThrough(asked.through) : "", reason, leftOut) || null, detail: null };
+  }
   const currentHasRows = !!currentRes && currentRes.kind === "data" && rowsOf(currentRes).length > 0;
   if (!baselineRes || baselineRes.kind !== "data" || !hasExecutions(kind, rowsOf(baselineRes))) {
     const win = readPinWindow({ as_of: asked.beforeEnd, hours: asked.hours }, baselineRes && baselineRes.keptHours);
-    return { mode: "plain", ...(currentHasRows ? noComparison(baselineRes, win) : { notice: null }) };
+    if (!currentHasRows) return { mode: "plain", notice: leftOut || null };
+    const none = noComparison(baselineRes, win);
+    return { mode: "plain", ...none, notice: sentences(none.notice, leftOut) };
   }
   if (!currentRes || currentRes.kind !== "data") return { mode: "plain", notice: null };
   const now = rowsOf(currentRes);
@@ -319,8 +328,24 @@ export function planComparison(kind, currentRes, baselineRes, more = {}, asked =
   return {
     mode: "delta",
     rows: compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured, hours),
-    note: (asked.through ? " " + comparedThrough(asked.through) : "") + listNote(kind, noNow, noBefore, dashes, !!(more.now || more.before), heldNow, heldBefore),
+    note: [asked.through ? comparedThrough(asked.through) : "", leftOut, ...new Set([currentRes, baselineRes].map((res) => res.data.approximation_note || ""))]
+      .filter(Boolean).map((sentence) => " " + sentence).join("") + listNote(kind, noNow, noBefore, dashes, !!(more.now || more.before), heldNow, heldBefore),
   };
+}
+
+const sentences = (...parts) => parts.filter(Boolean).join(" ");
+
+/* #13342: the databases a reply says are not compared, and its sentence about them. */
+function leftOutOf(res) {
+  const from = (res && (res.kind === "data" ? res.data : res.hints)) || {};
+  return { databases: Array.isArray(from.left_out_databases) ? from.left_out_databases : [], note: from.left_out_note || "" };
+}
+
+/* The reply without the rows of `databases`. `listed`: how many rows its list had, which is where a cut list stops. */
+function withoutDatabases(kind, res, databases) {
+  const rows = rowsIn(kind, res);
+  if (!databases.length || !rows.length) return res;
+  return { ...res, data: { ...res.data, listed: rows.length, [KINDS[kind].rowsKey]: rows.filter((r) => !databases.includes(r.database_name)) } };
 }
 
 const comparedThrough = (end) => "Compared up to " + localTime(end) + ", the end of the last finished Query Store interval.";
@@ -457,7 +482,8 @@ export function compareCard(o) {
       readToolWithinKeptHistory(KINDS[o.kind].read, { ...half(shift / DAY_MS), as_of: asOf }, o.signal),
     ]);
     if (o.signal && o.signal.aborted) return;
-    const currentRes = answers[0];
+    const { databases: leftOut } = leftOutOf(answers[0]);
+    const currentRes = withoutDatabases(o.kind, answers[0], leftOut);
     let baselineRes = answers[1];
     const through = finished ? finishedEnd(currentRes) : null;
     /* A collection between the two reads can finish one more interval for one of them: the earlier window then follows this one. */
@@ -465,7 +491,9 @@ export function compareCard(o) {
       baselineRes = await readToolWithinKeptHistory(KINDS[o.kind].read, { ...params, as_of: new Date(through - shift).toISOString() }, o.signal);
       if (o.signal && o.signal.aborted) return;
     }
+    baselineRes = withoutDatabases(o.kind, baselineRes, leftOut);
     const asked = {
+      filtered: !!(params.tag || params.module_name || params.execution_type || params.database_name || getActiveDatabaseFilter()),
       hours: o.params.hours,
       nowEnd: through != null ? new Date(through).toISOString() : o.params.as_of || new Date(windowEnd).toISOString(),
       beforeEnd: through != null ? new Date(through - shift).toISOString() : asOf,

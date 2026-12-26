@@ -127,29 +127,38 @@ public sealed class QueryStoreComparisonHourlyEdgesTests
     /// <summary>
     /// #13342: a compared window ends at the last border that a collection ran after, and starts the picked length before it, on a border too.
     /// Times are minutes of one day. <paramref name="intervalStart"/> is where the newest collection saw an interval start, -1 for not known.
+    /// <paramref name="other"/> is the length of a second database, and <paramref name="leftOut"/> the databases that are not compared.
     /// </summary>
     [Theory]
-    [InlineData(60, -1, 954, 1014, 1012, 900, 960)] // 15:54 to 16:54, collected at 16:52
-    [InlineData(60, -1, 954, 1014, 958, 840, 900)] // the last collection was at 15:58: the 15:00 interval was still open then
-    [InlineData(60, -1, 900, 960, 1012, 900, 960)] // ends on a border in the past
-    [InlineData(60, -1, 900, 960, 958, 840, 900)] // the same end, with no collection after it yet
-    [InlineData(60, 990, 954, 1014, 1012, 930, 990)] // borders on the half hour
-    [InlineData(15, -1, 954, 1014, 1012, 945, 1005)]
-    [InlineData(1440, -1, 954, 1014, 1012, 0, 0)] // no interval of a day starts in the hour before midnight
-    [InlineData(1440, -1, -1146, 1014, 1012, -1440, 0)] // 36 hours hold one whole day
-    [InlineData(0, -1, 954, 1014, 1012, 900, 960)] // no length stored: Query Store's default of an hour
-    public void AComparedWindow_HoldsFinishedIntervalsOnly(int length, int intervalStart, int start, int end, int collected, int expectedStart, int expectedEnd)
+    [InlineData(60, 1, -1, 954, 1014, 1012, 900, 960, "")] // 15:54 to 16:54, collected at 16:52
+    [InlineData(60, 1, -1, 954, 1014, 958, 840, 900, "")] // the last collection was at 15:58: the 15:00 interval was still open then
+    [InlineData(60, 1, -1, 900, 960, 1012, 900, 960, "")] // ends on a border in the past
+    [InlineData(60, 1, -1, 900, 960, 958, 840, 900, "")] // the same end, with no collection after it yet
+    [InlineData(60, 1, 990, 954, 1014, 1012, 930, 990, "")] // borders on the half hour
+    [InlineData(15, 1, -1, 954, 1014, 1012, 945, 1005, "")]
+    [InlineData(10, 15, -1, 917, 977, 977, 900, 960, "")] // 16:15 is no border of the 10-minute intervals
+    [InlineData(10, 15, 970, 917, 977, 977, 900, 960, "")] // the same with both borders seen
+    [InlineData(37, 60, -1, 954, 1014, 1012, 900, 960, "")] // an interval that was cut short
+    [InlineData(60, 1440, -1, 954, 1014, 1012, 900, 960, "other")] // a day beside an hour is left out
+    [InlineData(1440, 1, -1, 954, 1014, 1012, 952, 1012, "d")]
+    [InlineData(1440, 1440, -1, 954, 1014, 1012, 0, 0, "")] // days only: none starts in the hour before midnight
+    [InlineData(1440, 1440, -1, -1146, 1014, 1012, -1440, 0, "")] // 36 hours hold one whole day
+    [InlineData(60, 1, -1, 954, 1014, 840, 840, 840, "")] // the collector stopped at 14:00: its last interval is not of the picked range
+    [InlineData(0, 0, -1, 954, 1014, 1012, 900, 960, "")] // no length stored: Query Store's default of an hour
+    public void AComparedWindow_HoldsFinishedIntervalsOnly(
+        int length, int other, int intervalStart, int start, int end, int collected, int expectedStart, int expectedEnd, string leftOut)
     {
         DateTime Minute(int minute) => At(20, 0).AddMinutes(minute);
         DateTime? seen = intervalStart < 0 ? null : Minute(intervalStart);
-        /* A second database with intervals of a minute: the longest length places the border. */
         var known = length > 0;
-        var lengths = known ? new Dictionary<string, long> { ["d"] = length, ["other"] = 1 } : [];
-        QueryStoreFinishedIntervals.Sample[] samples = known ? [new("d", seen, null), new("other", Minute(collected - 1), null)] : [new("d", seen, null)];
+        var lengths = known ? new Dictionary<string, long> { ["d"] = length, ["other"] = other } : [];
+        QueryStoreFinishedIntervals.Sample[] samples = known ? [new("d", seen, null), new("other", Minute(collected - collected % other), null)] : [new("d", seen, null)];
         var window = QueryStoreFinishedIntervals.Resolve(Minute(start), Minute(end), Minute(collected), lengths, samples);
 
         Assert.Equal((Minute(expectedStart), Minute(expectedEnd)), (window.Start, window.End));
         Assert.Equal(expectedEnd > expectedStart, window.HasInterval);
         Assert.Equal(expectedEnd < end, window.Moved);
+        Assert.Equal(leftOut, string.Join(",", window.LeftOut));
+        Assert.Equal(new[] { "d", "other" }.Where(name => name != leftOut), window.Compared(new[] { "d", "other" }, name => name));
     }
 }

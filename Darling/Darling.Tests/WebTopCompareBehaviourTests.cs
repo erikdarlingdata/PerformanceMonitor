@@ -506,6 +506,18 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Contains("No interval has finished.", finished.GetProperty("none").GetProperty("notice").GetString(), System.StringComparison.Ordinal);
         Assert.Contains(Text("end"), finished.GetProperty("emptyUpToThere").GetProperty("notice").GetString(), System.StringComparison.Ordinal);
 
+        /* A reply that does not prove that nothing ran keeps its own reason, and one that saw nothing names no end. */
+        string Notice(string name) => finished.GetProperty(name).GetProperty("notice").GetString()!;
+        Assert.Contains(Text("end"), Notice("filteredEmpty"), System.StringComparison.Ordinal);
+        Assert.Contains("Nothing ran.", Notice("filteredEmpty"), System.StringComparison.Ordinal);
+        Assert.Equal("Nobody watched.", Notice("unavailable"));
+
+        Assert.Equal(Cells("moved"), Cells("leftOut"));
+        Assert.Contains("One is left out.", Line("leftOut"), System.StringComparison.Ordinal);
+        Assert.Contains("Close, not exact.", Line("leftOut"), System.StringComparison.Ordinal);
+        Assert.Contains("One is left out.", Notice("leftOutOnly"), System.StringComparison.Ordinal);
+        Assert.Empty(Cells("leftOutOnly"));
+
         Assert.Equal(new string?[] { null, null }, Shifts("planCache"));
         Assert.DoesNotContain("finished", Line("planCache"), System.StringComparison.Ordinal);
     }

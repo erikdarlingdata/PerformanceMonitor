@@ -22,6 +22,7 @@ namespace Darling.Tests;
 /// #13342: a store of one server with one query that runs <see cref="Executions"/> times in every Query Store interval, half of them in its first
 /// half, around the picked end and one and seven days before it. The interval open at the picked end has its first half only. The last
 /// collection of an interval is two minutes before its end today, and three minutes after it on the earlier days.
+/// With <c>dayLong</c> a second database, <see cref="DayLongDatabase"/>, has one-day intervals, and today's is open.
 /// </summary>
 /* #1776 own-store: every caller gets its own scratch database. */
 internal static class SteadyQueryStoreSeed
@@ -29,6 +30,7 @@ internal static class SteadyQueryStoreSeed
     internal const int ServerId = 13342;
     internal const string ServerName = "steady";
     internal const int Executions = 88;
+    internal const string DayLongDatabase = "day";
 
     internal static readonly DateTime PickedEnd = new(2026, 9, 20, 16, 54, 0, DateTimeKind.Unspecified);
 
@@ -38,7 +40,7 @@ internal static class SteadyQueryStoreSeed
     internal static DateTime OpenStart(int intervalMinutes) =>
         PickedEnd.AddMinutes(-((PickedEnd.Hour * 60 + PickedEnd.Minute) % intervalMinutes));
 
-    internal static async Task<ScratchPostgres> CreateAsync(string baseConnectionString, int intervalMinutes, CancellationToken ct)
+    internal static async Task<ScratchPostgres> CreateAsync(string baseConnectionString, int intervalMinutes, CancellationToken ct, bool dayLong = false)
     {
         var scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
@@ -81,19 +83,35 @@ internal static class SteadyQueryStoreSeed
             SELECT row_number() OVER (), c, $1, $2, 'd', 'READ_WRITE', $3::bigint
             FROM generate_series($4::timestamp - interval '12 days', $4::timestamp, interval '12 hours') AS caps(c)
             """, ServerId, ServerName, (long)intervalMinutes, PickedEnd);
+        if (dayLong)
+        {
+            var newest = OpenStart(intervalMinutes).AddMinutes(intervalMinutes * 0.4);
+            foreach (var daysBack in new[] { 8, 7, 2, 1, 0 })
+            {
+                var day = PickedEnd.Date.AddDays(-daysBack);
+                await WriteAsync(day, daysBack == 0 ? newest : day.AddDays(1).AddMinutes(3), daysBack == 0 ? Executions : Executions * 2, DayLongDatabase, 1440);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, interval_length_minutes)
+                SELECT 1000 + h.config_id, h.capture_time, h.server_id, h.server_name, $1, h.actual_state, 1440
+                FROM collect.query_store_health AS h
+                """, DayLongDatabase);
+        }
+
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "UPDATE collect.query_store_interval_wide_coverage SET filled_since = $2 WHERE server_id = $1", ServerId, PickedEnd.AddDays(-20));
         return scratch;
 
-        async Task WriteAsync(DateTime start, DateTime collectedAt, int executions) =>
+        async Task WriteAsync(DateTime start, DateTime collectedAt, int executions, string database = "d", int? minutes = null) =>
             await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, new List<QueryStoreCollector.Row>
             {
                 new()
                 {
-                    QueryText = "select steady", DatabaseName = "d", QueryId = 1, PlanId = 10, ExecutionTypeDesc = "Regular",
+                    QueryText = "select steady", DatabaseName = database, QueryId = 1, PlanId = 10, ExecutionTypeDesc = "Regular",
                     FirstExecutionTime = start.AddMinutes(1), LastExecutionTime = start.AddMinutes(2), QueryHash = "0xSTEADY", QueryPlanHash = "0xPLAN",
                     ExecutionCount = executions, AvgCpuTimeUs = 100, AvgDurationUs = 300, AvgLogicalIoReads = 50,
-                    RuntimeStatsIntervalId = start.Ticks / TimeSpan.TicksPerMinute, IntervalStartTimeUtc = start, IntervalEndTimeUtc = start.AddMinutes(intervalMinutes),
+                    RuntimeStatsIntervalId = start.Ticks / TimeSpan.TicksPerMinute, IntervalStartTimeUtc = start, IntervalEndTimeUtc = start.AddMinutes(minutes ?? intervalMinutes),
                 },
             }, server, collectedAt, context, ct);
     }
