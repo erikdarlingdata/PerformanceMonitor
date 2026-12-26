@@ -367,6 +367,9 @@ public sealed class PgInstanceEventsReadLiveTests
             await InsertRunAtAsync(connection, ct, firstRun);
             await InsertEventAsync(connection, ct, minutesAgo: (windowEndDaysAgo * 24 + 10) * 60, "restart", "The instance restarted");
 
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE collect.pg_instance_events SET collection_time = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(firstRun));
+
             /* A window is a week at most, so the one that holds a start two weeks back ends in the past. */
             var asOf = windowEndDaysAgo == 0 ? null
                 : DateTime.UtcNow.AddDays(-windowEndDaysAgo).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
@@ -428,6 +431,33 @@ public sealed class PgInstanceEventsReadLiveTests
             var hints = reply.RootElement.GetProperty("hints");
             Assert.Equal("all_clear", hints.GetProperty("window_state").GetString());
             Assert.InRange((hints.GetProperty("effective_start").GetDateTime().ToUniversalTime() - now.AddDays(-5)).TotalMinutes, -1, 1);
+        });
+    }
+
+    /// <summary>#13314: an earlier version asked for a day and found nothing. The run five days later that stored an old event asked for two weeks
+    /// before itself, so nothing older than that was looked at.</summary>
+    [Fact]
+    public async Task AnOldEventStoredDaysAfterTheFirstRun_ShowsTheLookOfItsOwnRun_NotOfTheFirst()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(now.AddDays(-5)));
+            await InsertRunAtAsync(connection, ct, now.AddDays(-5));
+            await InsertRunAtAsync(connection, ct, now);
+            await InsertEventAsync(connection, ct, minutesAgo: 7 * 24 * 60, "failover", "A failover completed");
+            var asked = now.AddDays(-14).AddHours(1);
+
+            var before = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, Collector, asked.AddDays(-4), asked.AddHours(-2), cancellationToken: ct);
+            Assert.Equal(WatchKind.NotWatched, before.Kind);
+
+            var over = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, Collector, asked.AddDays(-1), asked.AddDays(5), cancellationToken: ct);
+            Assert.Equal(WatchKind.PartlyWatched, over.Kind);
+            Assert.InRange((asked - over.FromUtc!.Value).TotalMinutes, -1, 1);
         });
     }
 

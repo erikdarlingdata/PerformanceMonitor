@@ -68,8 +68,9 @@ public static class CloudEventsFirstLook
     /// The first good run of <paramref name="collectorName"/> in the log, or null when there is none. <paramref name="isAws"/> is null
     /// when the caller does not know the provider.
     /// <para>The log does not say how far a run asked, and an earlier version asked AWS for one day for a PostgreSQL server, so the
-    /// longer look needs proof: the first events stored hold one from before that day. A later batch proves nothing, because each read
-    /// starts a day before the newest stored event. With nothing stored every run asks for the longer span, so the newest one counts.</para>
+    /// longer look needs proof: the first events stored hold one from before that day. It proves the look of the run that stored them, which
+    /// can be days after the first good run. A later batch proves nothing, because each read starts a day before the newest stored event.
+    /// With nothing stored every run asks for the longer span, so the newest one counts.</para>
     /// </summary>
     public static async Task<FirstRead?> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, bool? isAws, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
@@ -82,11 +83,12 @@ public static class CloudEventsFirstLook
         var good = $"SELECT collection_time FROM collect.collection_log WHERE server_id = $1 AND collector_name = '{name}' AND {CollectorWatchRules.GoodRunPredicateSql} ORDER BY collection_time";
 
         DateTime first, last;
-        DateTime? oldest;
+        DateTime? oldest, batch;
         await using (var command = postgres.CreateCommand($"""
-            SELECT ({good} LIMIT 1), ({good} DESC LIMIT 1),
-                   (SELECT MIN(e.event_time) FROM {table} AS e WHERE e.server_id = $1
-                    AND e.collection_time = (SELECT b.collection_time FROM {table} AS b WHERE b.server_id = $1 ORDER BY b.collection_time LIMIT 1))
+            SELECT ({good} LIMIT 1), ({good} DESC LIMIT 1), MIN(e.event_time), MIN(e.collection_time)
+            FROM {table} AS e
+            WHERE e.server_id = $1
+            AND   e.collection_time = (SELECT b.collection_time FROM {table} AS b WHERE b.server_id = $1 ORDER BY b.collection_time LIMIT 1)
             """))
         {
             command.CommandTimeout = commandTimeoutSeconds;
@@ -101,6 +103,7 @@ public static class CloudEventsFirstLook
             first = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
             last = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
             oldest = reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
+            batch = reader.IsDBNull(3) ? null : DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc);
         }
 
         isAws ??= (await ProviderAsync(postgres, serverId, isSqlServer, commandTimeoutSeconds, cancellationToken)).IsAws;
@@ -114,12 +117,13 @@ public static class CloudEventsFirstLook
             return new(first, longLook);
         }
 
-        if (oldest is { } stored)
+        if (oldest >= first - ShortLook - ProofMargin)
         {
-            return new(first, stored < first - ShortLook - ProofMargin ? longLook : ShortLook);
+            return new(first, ShortLook);
         }
 
-        var reached = longLook - (last - first);
-        return new(first, reached > ShortLook ? reached : ShortLook);
+        /* The run known to have asked for the longer span. What it reached is counted from the first good run. */
+        var reached = longLook - ((batch ?? last) - first);
+        return new(first, reached < ShortLook ? ShortLook : reached > longLook ? longLook : reached);
     }
 }
