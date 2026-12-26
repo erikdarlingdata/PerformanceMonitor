@@ -369,4 +369,71 @@ public sealed class WebTopCompareByQueryLiveTests
 
             Assert.Equal(raw, await CheckAsync("host hourly"));
         });
+
+    /// <summary>
+    /// #13342: the two halves of a Query Store comparison of a steady query hold the same executions, from raw and from the interval table, with the
+    /// picked end inside an interval. A range that ends in the past on an interval border is the plain read's. A range without a finished interval says so.
+    /// A database with one-day intervals beside it is named, for the page to leave out.
+    /// </summary>
+    [Theory]
+    [InlineData(60, false)]
+    [InlineData(15, false)]
+    [InlineData(60, true)]
+    public async Task ASteadyQuery_HasEqualHalves_OfFinishedIntervals(int intervalMinutes, bool dayLong)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #13342 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseConnectionString!, intervalMinutes, ct, dayLong);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        async Task<JsonElement> HalfAsync(int hours, DateTime end, int? shiftDays)
+        {
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var query = Query(SteadyQueryStoreSeed.ServerName, hours, end.AddDays(-(shiftDays ?? 0))) + "&with_window_end=true"
+                + (shiftDays is { } days ? "&finished_shift_days=" + days.ToString(CultureInfo.InvariantCulture) : "");
+            return JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top", query)).RootElement;
+        }
+
+        static long Executions(JsonElement reply) => reply.TryGetProperty("queries", out var rows) ? Assert.Single(rows.EnumerateArray(), r => r.GetProperty("database_name").GetString() == "d").GetProperty("execution_count").GetInt64() : 0;
+
+        async Task CheckAsync(string source, int days)
+        {
+            foreach (var hours in SteadyQueryStoreSeed.Hours(intervalMinutes))
+            {
+                var now = await HalfAsync(hours, SteadyQueryStoreSeed.PickedEnd, 0);
+                var before = await HalfAsync(hours, SteadyQueryStoreSeed.PickedEnd, days);
+                var expected = SteadyQueryStoreSeed.Executions * hours * 60 / intervalMinutes;
+                Assert.True(Executions(now) == expected && Executions(before) == expected, $"{source}, {days} days back, {hours} h: {Executions(now)} against {Executions(before)}, not {expected}");
+                Assert.Equal(TimeSpan.FromDays(days), now.GetProperty("window_end").GetDateTime() - before.GetProperty("window_end").GetDateTime());
+                foreach (var half in new[] { now, before })
+                {
+                    Assert.Equal(dayLong ? [SteadyQueryStoreSeed.DayLongDatabase] : [],
+                        half.TryGetProperty("left_out_databases", out var names) ? names.EnumerateArray().Select(n => n.GetString()) : []);
+                    Assert.Equal(dayLong, half.TryGetProperty("left_out_note", out _));
+                }
+            }
+        }
+
+        await CheckAsync("raw", 1);
+        await CheckAsync("raw", 7);
+        await SteadyQueryStoreSeed.DropRawOfLastWeekAsync(connection, ct);
+        await CheckAsync("the baseline from the interval table", 7);
+
+        if (dayLong)
+        {
+            return;
+        }
+
+        var border = SteadyQueryStoreSeed.OpenStart(intervalMinutes);
+        Assert.Equal((await HalfAsync(4, border, null)).ToString(), (await HalfAsync(4, border, 0)).ToString());
+
+        /* One database with intervals of a day: the only one that starts in the past hour is none. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_store_health SET interval_length_minutes = 1440");
+        var none = await HalfAsync(1, SteadyQueryStoreSeed.PickedEnd, 0);
+        Assert.Equal("empty", none.GetProperty("status").GetString());
+        Assert.True(none.GetProperty("hints").GetProperty("no_finished_interval").GetBoolean());
+        Assert.False(none.TryGetProperty("queries", out _));
+    }
 }

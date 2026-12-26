@@ -39,6 +39,10 @@ public static partial class DarlingWebEndpoints
     /// <summary>The signature every read endpoint's handler shares: bind the query string, call the tool.</summary>
     internal delegate Task<string> ReadToolHandler(HttpContext context, NpgsqlDataSource postgres, DarlingAnalysisService analysis);
 
+    /// <summary>The <c>get_query_store_top</c> read of a request, over the window that ends at <paramref name="asOf"/>.</summary>
+    private static Task<string> QueryStoreTopRead(HttpContext c, NpgsqlDataSource pg, DatabaseFilter databases, TopKeyFilter? keys, string? asOf) =>
+        DarlingMcpDataTools.GetQueryStoreTop(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, as_of: asOf, execution_type: Str(c, "execution_type"), module_name: Str(c, "module_name"), full_text: QueryBool(c, "full_text", false), previewLength: 2000, cancellationToken: c.RequestAborted, tag: Str(c, "tag"), responseByteBudget: null, roundAverages: false, byQuery: QueryBool(c, "by_query", false), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false));
+
     /// <summary>
     /// The endpoint-name to tool-call table for <c>/api/read/*</c> (no reflection). The parity test asserts the keys equal the
     /// <c>[McpServerTool]</c> catalog minus <see cref="ExcludedToolNames"/>.
@@ -255,7 +259,10 @@ public static partial class DarlingWebEndpoints
                #13236: so are keys (the rows of those keys only) and with_window_end, here and on the two reads by CPU below. */
             ["get_query_store_top"] = (c, pg, an) => DatabaseNames(c) is not { } databases ? DatabaseNamesRefusal(c)
                 : !TopKeyFilter.TryBind(c.Request.Query[TopKeyFilter.QueryKey], out var keys, out var keysRefusal) ? Task.FromResult(keysRefusal!)
-                : DarlingMcpDataTools.GetQueryStoreTop(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, as_of: AsOf(c), execution_type: Str(c, "execution_type"), module_name: Str(c, "module_name"), full_text: QueryBool(c, "full_text", false), previewLength: 2000, cancellationToken: c.RequestAborted, tag: Str(c, "tag"), responseByteBudget: null, roundAverages: false, byQuery: QueryBool(c, "by_query", false), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false)),
+                : QueryNullableInt(c, "finished_shift_days") is { } shiftDays
+                    /* #13342: one half of a Compare, over finished intervals only, this many days before the current half. */
+                    ? DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(pg, Server(c), Hours(c, 24), databases, AsOf(c), shiftDays, end => QueryStoreTopRead(c, pg, databases, keys, end), c.RequestAborted)
+                    : QueryStoreTopRead(c, pg, databases, keys, AsOf(c)),
             ["get_long_query_completions"] = (c, pg, an) => DatabaseNames(c) is { } databases
                 ? DarlingMcpLongQueryTools.GetLongQueryCompletions(pg, Server(c), Hours(c, 24), Rows(c, "limit", 30), AsOf(c), databases, logger, c.RequestAborted, tag: Str(c, "tag"), include_monitor: QueryBool(c, "include_monitor", false), responseByteBudget: null)
                 : DatabaseNamesRefusal(c),

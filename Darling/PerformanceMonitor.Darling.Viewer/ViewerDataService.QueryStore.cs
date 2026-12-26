@@ -1509,7 +1509,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// Query-Store comparison, Lite's <c>GetQueryStoreComparisonAsync</c> ported to Postgres. The join pairs <c>COALESCE</c> with
     /// <c>IS NULL</c> so a NULL key and an empty-string key stay apart (#5420).
-    /// $1 server_id, $2/$3 current window, $4/$5 baseline window (naive UTC).
+    /// $1 server_id, $2/$3 current window, $4/$5 baseline window (naive UTC, half-open by interval start, #13342).
     /// </summary>
     public static readonly string QueryStoreComparisonSql = $$"""
         WITH deduped_current AS (
@@ -1542,7 +1542,11 @@ public sealed partial class ViewerDataService
                 ) AS rn
             FROM query_store_stats
             WHERE server_id = $1
-            AND   collection_time > $2 AND collection_time <= $3
+            /* #13342: intervals by their start, so each counts whole in one window. The collection bounds are chunk exclusion. */
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $2
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $3
+            AND   collection_time >= $2 - {{QueryStoreClockAhead.CollectionFloorSql}}
+            AND   collection_time <= $3 + {{QueryStoreIntervalWide.FinishedCollectionCeilingSql}}
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
             /*SELFKEY:stats*/
         ),
@@ -1565,7 +1569,11 @@ public sealed partial class ViewerDataService
                 ) AS rn
             FROM query_store_stats
             WHERE server_id = $1
-            AND   collection_time > $4 AND collection_time <= $5
+            /* #13342: intervals by their start, so each counts whole in one window. The collection bounds are chunk exclusion. */
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $4
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $5
+            AND   collection_time >= $4 - {{QueryStoreClockAhead.CollectionFloorSql}}
+            AND   collection_time <= $5 + {{QueryStoreIntervalWide.FinishedCollectionCeilingSql}}
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
             /*SELFKEY:stats*/
         ),
@@ -1706,9 +1714,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #11493: <see cref="QueryStoreComparisonSql"/> with the named windows read from <c>query_store_interval_wide</c>. An interval
-    /// open at a window's end has a table row collected after it, so a second arm re-dedupes those from raw, within the edge margin
-    /// (<see cref="QueryStoreIntervalWide.EdgeMarginFor"/>). Where raw has aged out, a third arm keeps the table row (#11347).
+    /// #11493: <see cref="QueryStoreComparisonSql"/> with the named windows read from <c>query_store_interval_wide</c>, one row per interval. Both
+    /// statements count the intervals that start in a window with their last snapshot.
     /// </summary>
     internal static string QueryStoreComparisonTableSql(
         bool currentWide, TimeSpan currentEdgeMargin, bool baselineWide, TimeSpan baselineEdgeMargin)
@@ -1732,90 +1739,48 @@ public sealed partial class ViewerDataService
             + dev[topAt..];
     }
 
+    /// <summary>One window's rows from the interval table, whose row of a finished interval is its last snapshot. <paramref name="firstArmTimes"/>: the
+    /// collection ranges the hourly rollup leaves (<see cref="QueryStoreComparisonHourlySql"/>), null for the whole window.</summary>
     private static string ComparisonWideWindowCte(string name, string lo, string hi, TimeSpan edgeMargin, IReadOnlyList<(string Time, string Start)>? firstArmTimes = null)
     {
         var margin = QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin);
         var upperSlack = QueryStoreIntervalWide.FirstExecUpperSlackSql;
-        var probeSlack = QueryStoreIntervalWide.AsOfProbeClockSlackSql;
         const string select = "database_name, query_id, query_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, 1 AS rn";
-        const string key = "query_id, plan_id, runtime_stats_interval_id, first_execution_time, database_name, execution_type_desc, replica_role";
 
         /* The table is aliased query_store_stats so the self-statement key test (QueryStoreSelfStatement.WithComparisonKeyTest), which names
            that relation, applies to this arm unchanged.
-           #11493: the window's raw reach is asked once (QueryStoreAsOfSplit.ReachesTheEnd, the as-of reads' own test, #11347). Raw holds a
-           snapshot of the server in the margin before the end: the second arm rebuilds the open interval from it, and the third arm stays
-           out. Raw holds none (raw has aged past the end, as a baseline of a week ago is on a store whose raw keeps four days): the second
-           arm has nothing to read, so the third keeps the table row of each interval open at the end, as QueryStoreAsOfSplit.LateCte does.
-           Without it the window loses its last interval while the current window, whose raw still reaches its end, keeps its own, and
-           every row's delta leans one way. The reach test gates both arms, so they never both answer for one interval. */
-        var reach = PerformanceMonitor.Darling.Analysis.QueryStoreAsOfSplit.ReachesTheEnd("query_store_stats", "$1", hi);
-
-        /* #11493: the first arm is one SELECT over (lo, hi] by collection_time, or, when the hourly rollup answers whole hours of the window
-           (QueryStoreComparisonHourlySql), one SELECT per range the rollup leaves. Every one keeps the window's upper first_execution_time
-           bound (hi + slack), the clock-ahead trade of QueryStoreIntervalWide.FirstExecUpperSlack, and takes its OWN start minus the margin as
-           the lower bound. No row has first_execution_time <= collection_time - margin (#11207, QueryStoreIntervalWide.PurgeEdgeMargin), and
-           every row of a range is collected after the range's start, so a range's own lower bound drops nothing the window's would keep, the
-           same argument the window's lo - margin rests on. A short edge range at the window's start or end then walks the btree for its own
-           hour, not for the window's whole first-execution span. The rollup admits rows with first_execution_time >= hour - PurgeEdgeMargin
-           (QueryStoreComposeStamp.BuildCmpHourSql), so a rollup hour and a range for the same hour answer for the same rows. */
-        string FirstArm(string time, string start) => $"""
+           #13342: the window is placed by the interval's start. No row has first_execution_time <= collection_time - margin (#11207), and a range's
+           rows are collected after the range's start, so a range's own start less the margin is its first-execution floor and drops nothing. A short
+           range then walks the btree for its own hours, not for the window's (#11493). */
+        string Arm(string? time, string start) => $"""
             SELECT {select}
                 FROM query_store_interval_wide AS query_store_stats
                 WHERE server_id = $1
-                AND   {time}
+                AND   {QueryStoreIntervalWide.IntervalStartExpressionSql} >= {lo}
+                AND   {QueryStoreIntervalWide.IntervalStartExpressionSql} < {hi}
+                AND   {time ?? "TRUE"}
                 AND   first_execution_time >= {start} - {margin}
                 AND   first_execution_time <= {hi} + {upperSlack}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
                 /*SELFKEY:stats*/
             """;
-        var times = firstArmTimes ?? [($"collection_time > {lo} AND collection_time <= {hi}", lo)];
-        var firstArms = string.Join("\n                UNION ALL\n                (\n                    ", times.Select((t, i) => i == 0 ? FirstArm(t.Time, t.Start) : FirstArm(t.Time, t.Start) + "\n                )"));
+        var arms = firstArmTimes is null
+            ? Arm(null, lo)
+            : string.Join("\n                UNION ALL\n                (\n                    ", firstArmTimes.Select((t, i) => i == 0 ? Arm(t.Time, t.Start) : Arm(t.Time, t.Start) + "\n                )"));
         return $$"""
-            {{name}}_reach AS MATERIALIZED (SELECT {{reach}} AS ok),
             {{name}} AS (
-                {{firstArms}}
-                UNION ALL
-                (
-                    SELECT {{select}}
-                    FROM query_store_interval_wide AS query_store_stats
-                    WHERE server_id = $1
-                    AND   collection_time > {{hi}}
-                    AND   first_execution_time > {{hi}} - {{margin}}
-                    AND   first_execution_time <= {{hi}}
-                    AND   NOT (SELECT ok FROM {{name}}_reach)
-                    AND   ($6::text[] IS NULL OR database_name = ANY($6))
-                    /*SELFKEY:stats*/
-                )
-                UNION ALL
-                (
-                    SELECT DISTINCT ON ({{key}}) {{select}}
-                    FROM query_store_stats
-                    WHERE server_id = $1
-                    AND   collection_time > {{lo}} AND collection_time <= {{hi}}
-                    AND   collection_time > {{hi}} - {{margin}} - {{probeSlack}}
-                    AND   (SELECT ok FROM {{name}}_reach)
-                    AND   ($6::text[] IS NULL OR database_name = ANY($6))
-                    /*SELFKEY:stats*/
-                    AND   EXISTS
-                    (
-                        SELECT 1
-                        FROM query_store_interval_wide AS w
-                        WHERE w.server_id = $1
-                        AND   w.collection_time > {{hi}}
-                        AND   w.first_execution_time > {{hi}} - {{margin}}
-                        AND   w.first_execution_time <= {{hi}} + {{upperSlack}}
-                        AND   w.query_id = query_store_stats.query_id
-                        AND   w.plan_id = query_store_stats.plan_id
-                        AND   w.first_execution_time = query_store_stats.first_execution_time
-                        AND   w.database_name IS NOT DISTINCT FROM query_store_stats.database_name
-                        AND   w.execution_type_desc IS NOT DISTINCT FROM query_store_stats.execution_type_desc
-                        AND   w.replica_role IS NOT DISTINCT FROM query_store_stats.replica_role
-                        AND   w.runtime_stats_interval_id IS NOT DISTINCT FROM query_store_stats.runtime_stats_interval_id
-                    )
-                    ORDER BY {{key}}, collection_time DESC, execution_count DESC
-                )
+                {{arms}}
             )
             """;
+    }
+
+    /// <summary>#13342: the window of finished intervals a Query Store comparison of a picked range covers.</summary>
+    public async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> ResolveFinishedQueryStoreWindowAsync(
+        int serverId, DateTime start, DateTime end, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        return await QueryStoreFinishedIntervalReader.ResolveAsync(
+            connection, serverId, start, end, databaseNames, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
     }
 
     /// <summary>The comparison for a caller that does not show where raw starts.</summary>
@@ -1876,11 +1841,16 @@ public sealed partial class ViewerDataService
         var comparisonSql = keyTestReady
             ? QueryStoreSelfStatement.WithComparisonKeyTest(QueryStoreComparisonSql)
             : QueryStoreComparisonSql;
-        await using var command = new Npgsql.NpgsqlCommand(comparisonSql, connection);
+        /* A server clock that runs ahead moves the statement's collection floor for this transaction (#10959). */
+        await using var transaction = await connection.BeginTransactionAsync(ViewerReadScope.Effective(cancellationToken));
+        await QueryStoreClockAhead.ApplyAsync(connection, transaction, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        await using var command = new Npgsql.NpgsqlCommand(comparisonSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
         command.Parameters.Add(DatabaseFilterParameter(databaseNames));
-        return await ReadComparisonRowsAsync(command, cancellationToken);
+        var rows = await ReadComparisonRowsAsync(command, cancellationToken);
+        await transaction.CommitAsync(ViewerReadScope.Effective(cancellationToken));
+        return rows;
     }
 
     /// <summary>
@@ -1904,7 +1874,7 @@ public sealed partial class ViewerDataService
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            async Task<(bool Wide, DateTime ReadStart, TimeSpan Margin, string Why)> ResolveWindowAsync(DateTime start, DateTime end)
+            async Task<(bool Wide, DateTime ReadStart, TimeSpan Margin, TimeSpan Span, string Why)> ResolveWindowAsync(DateTime start, DateTime end)
             {
                 var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                     connection, serverId, start, end, end, QueryStoreIntervalWide.GridWideMinWindow,
@@ -1918,12 +1888,12 @@ public sealed partial class ViewerDataService
                         System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(decisionError);
                     }
 
-                    return (false, start, TimeSpan.Zero, "the gate says raw");
+                    return (false, start, TimeSpan.Zero, TimeSpan.Zero, "the gate says raw");
                 }
 
-                var (margin, _) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
+                var (margin, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
                     connection, serverId, plan.ReadStart, end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-                return (true, plan.ReadStart, margin, "");
+                return (true, plan.ReadStart, margin, span, "");
             }
 
             var current = await ResolveWindowAsync(currentStart, currentEnd);
@@ -1956,12 +1926,12 @@ public sealed partial class ViewerDataService
                 var useDaily = await ComparisonDailyTableAvailableAsync(cancellationToken);
                 if (current.Wide)
                 {
-                    currentHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, current.ReadStart, currentEnd, current.Margin, cancellationToken, useDaily);
+                    currentHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, current.ReadStart, currentEnd, current.Margin, cancellationToken, useDaily, current.Span);
                 }
 
                 if (baseline.Wide)
                 {
-                    baselineHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, baseline.ReadStart, baselineEnd, baseline.Margin, cancellationToken, useDaily);
+                    baselineHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, baseline.ReadStart, baselineEnd, baseline.Margin, cancellationToken, useDaily, baseline.Span);
                 }
             }
 

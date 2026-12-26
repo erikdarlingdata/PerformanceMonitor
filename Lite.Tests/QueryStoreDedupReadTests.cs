@@ -1153,4 +1153,90 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(30d, brief[2].PartialCoveredSeconds!.Value, 6);
         Assert.Equal(4_412_812d / 3600d, brief[0].ExecutionsPerSecond!.Value, 9);
     }
+
+    /// <summary>
+    /// #13342: a query that runs equally often in every interval shows no change, though the range ends inside an interval that has half its runs,
+    /// and though the last collection of an interval came just before its end today and just after it a day and a week ago.
+    /// A database with one-day intervals beside it (<paramref name="dayLong"/>) is left out.
+    /// </summary>
+    [Theory]
+    [InlineData(60, false)]
+    [InlineData(15, false)]
+    [InlineData(60, true)]
+    public async Task Comparison_OfASteadyQuery_ShowsNoChange_WhateverTheMinute(int intervalMinutes, bool dayLong)
+    {
+        var open = new DateTime(2026, 9, 20, 16, 0, 0);
+        var pickedEnd = open.AddMinutes(intervalMinutes * 0.9);
+        int[] ranges = intervalMinutes == 60 ? [1, 4, 24] : [1, 4];
+        foreach (var daysBack in new[] { 7, 1, 0 })
+        {
+            var last = open.AddDays(-daysBack).AddHours(daysBack == 0 ? 0 : 2);
+            for (var start = open.AddDays(-daysBack).AddHours(-ranges[^1] - 2); start <= last; start = start.AddMinutes(intervalMinutes))
+            {
+                var end = start.AddMinutes(intervalMinutes);
+                await SeedAsync(start.AddMinutes(intervalMinutes * 0.4), 501, 5001, start.AddMinutes(1), 44, 100, 300, 5, "0xSTEADY", start.Ticks, start, end);
+                if (daysBack > 0 || start < open)
+                {
+                    await SeedAsync(end.AddMinutes(daysBack == 0 ? -2 : 3), 501, 5001, start.AddMinutes(1), 88, 100, 300, 5, "0xSTEADY", start.Ticks, start, end);
+                }
+            }
+        }
+
+        foreach (var daysBack in dayLong ? new[] { 8, 7, 2, 1, 0 } : [])
+        {
+            var day = open.Date.AddDays(-daysBack);
+            var collected = daysBack == 0 ? open.AddMinutes(intervalMinutes * 0.4) : day.AddDays(1).AddMinutes(3);
+            await SeedAsync(collected, 502, 5002, day.AddMinutes(1), daysBack == 0 ? 88 : 176, 100, 300, 5, "0xDAY", day.Ticks, day, day.AddDays(1), databaseName: "DayDb");
+        }
+
+        var service = new LocalDataService(_duckDb);
+        foreach (var pick in new[] { 1, 2 })
+        {
+            foreach (var hours in ranges)
+            {
+                var window = await service.ResolveFinishedQueryStoreWindowAsync(ServerId, pickedEnd.AddHours(-hours), pickedEnd);
+                var baseline = PerformanceMonitorLite.Controls.ServerTab.ShiftComparisonRange(pick, window.Start, window.End)!.Value;
+                var row = Assert.Single(window.Compared(await service.GetQueryStoreComparisonAsync(ServerId, window.Start, window.End, baseline.From, baseline.To), r => r.DatabaseName));
+                Assert.Equal(dayLong ? ["DayDb"] : [], window.LeftOut);
+                var expected = 88L * hours * 60 / intervalMinutes;
+                Assert.Equal((expected, expected), (row.ExecutionCount, row.BaselineExecutionCount));
+                Assert.Equal(open, window.End);
+                Assert.Contains("2026-09-20 16:00:00", PerformanceMonitorLite.Controls.ServerTab.FinishedBannerText(window, baseline, TimeZoneInfo.Utc), StringComparison.Ordinal);
+            }
+        }
+
+        var none = await service.ResolveFinishedQueryStoreWindowAsync(ServerId, pickedEnd.AddMinutes(-intervalMinutes / 2), pickedEnd);
+        Assert.False(none.HasInterval);
+
+        async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> AfterRunAsync(DateTime start, DateTime end, DateTime? ranAt, string status = "SUCCESS")
+        {
+            if (ranAt is { } at)
+            {
+                using var readLock = _duckDb.AcquireReadLock();
+                using var command = (await SeedConnectionAsync()).CreateCommand();
+                command.CommandText = "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status) VALUES ($1, $2, 'S', 'query_store', $3, 1000, $4)";
+                command.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+                command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                command.Parameters.Add(new DuckDBParameter { Value = at });
+                command.Parameters.Add(new DuckDBParameter { Value = status });
+                await command.ExecuteNonQueryAsync();
+            }
+
+            return await service.ResolveFinishedQueryStoreWindowAsync(ServerId, start, end);
+        }
+
+        /* The newest rows are of a run that is not in the log: it is still going, and has not read every database. */
+        Assert.Equal(open.AddMinutes(-intervalMinutes), (await AfterRunAsync(pickedEnd.AddHours(-1), pickedEnd, open.AddMinutes(-10))).End);
+
+        /* Ten hours later with no new row: a stopped collector has no window. A good run shows what had finished when it began. */
+        var later = open.AddHours(10);
+        Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> LaterAsync(DateTime? ranAt = null, string status = "SUCCESS") =>
+            AfterRunAsync(later.AddMinutes(-6), later.AddMinutes(54), ranAt, status);
+
+        Assert.False((await LaterAsync()).HasInterval);
+        Assert.False((await LaterAsync(later.AddMinutes(1), "ERROR")).HasInterval);
+        var running = await LaterAsync(later.AddMinutes(-1));
+        Assert.Equal((later.AddMinutes(-intervalMinutes), true), (running.End, running.HasInterval));
+        Assert.Equal(later, (await LaterAsync(later.AddMinutes(1))).End);
+    }
 }

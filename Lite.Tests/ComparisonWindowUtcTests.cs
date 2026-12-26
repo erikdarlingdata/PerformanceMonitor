@@ -209,9 +209,9 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
                VALUES ({++_nextId}, {time}, {serverId}, 'S', 'Db', 'dbo', 'usp_Compare', 'SQL_STORED_PROCEDURE', {time}, {executions}, 100, 200)",
             $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
                    execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
-                   avg_duration_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads, runtime_stats_interval_id, interval_start_time_utc)
+                   avg_duration_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads, runtime_stats_interval_id, interval_start_time_utc, interval_end_time_utc)
                VALUES ({++_nextId}, {time}, {serverId}, 'S', 'Db', 11, 22, 'Regular', {began}, {time}, 'SELECT 1', '0x0000000000000011',
-                   {executions}, 100, 200, 1, 1, 1, {at.Ticks / TimeSpan.TicksPerHour}, {began})",
+                   {executions}, 100, 200, 1, 1, 1, {at.Ticks / TimeSpan.TicksPerHour}, {began}, {time})",
         })
         {
             using var command = connection.CreateCommand();

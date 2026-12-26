@@ -25,10 +25,8 @@ namespace Darling.Tests;
 /// #11493: the Viewer's Query Store comparison read takes each window's newest-snapshot-per-interval from
 /// <c>query_store_interval_wide</c> where the gate lets it, and from raw where it does not. The rows must be exactly the old statement's
 /// (<see cref="QueryStoreComparisonReferenceSql"/>, a frozen copy of the statement before the text step moved behind the top-100 cut),
-/// every column, text included, whichever source each window got. The seed holds hourly
-/// intervals of three snapshots each, so a window that ends part way through an interval has that interval open: its table row was collected
-/// after the window's end, and only the edge arm of <see cref="ViewerDataService.QueryStoreComparisonTableSql"/> brings back the snapshot
-/// the old statement kept.
+/// every column, text included, whichever source each window got. The seed holds hourly intervals of three snapshots each, the last one collected
+/// after the interval's end.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The test reaches DARLING_TEST_PG only to CREATE and DROP its own database
    through ScratchPostgres and works entirely inside it, so it cannot race live collection. */
@@ -147,10 +145,9 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
 
     /// <summary>
     /// The review fix for #11493: a baseline whose end raw has aged past. Last week's baseline is that on a store whose raw keeps four days,
-    /// so the raw rows at or before the baseline's end are deleted here and the table keeps them all. The table row of the interval open at
-    /// the baseline's end was collected after it, the second arm of the table read has no raw to rebuild it from, and the baseline used to
-    /// lose that interval while the current window, whose raw still reaches its end, kept its own. The baseline's executions and averages
-    /// must be the sums of the table's rows for every interval that began by its end, the last one included, and the current window's
+    /// so the raw rows at or before the baseline's end are deleted here and the table keeps them all. The last interval's table row was collected
+    /// after the baseline's end. The baseline's executions and averages
+    /// must be the sums of the table's rows for every interval that starts in it, the last one included, and the current window's
     /// columns must be the ones the old statement gave with all of raw in place.
     /// </summary>
     [Fact]
@@ -197,11 +194,10 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
             var viaTable = await viewer.TryGetQueryStoreComparisonFromTableAsync(tableConnection, ServerId, currentStart, End, from, to, filter, keyTestReady: false, ct);
             Assert.NotNull(viaTable);
 
-            /* The baseline side: the table's own rows, every interval that began by the baseline's end and was collected after its start,
-               the one still open at the end included (collected after it). */
+            /* The baseline side: the table's own rows, every interval that starts in the baseline, the one collected after its end included. */
             var filterSql = filter is null ? "" : "AND database_name = ANY(@dbs)";
-            var interval = await TableSumsAsync(connection, $"collection_time > @from AND first_execution_time <= @to {filterSql}", from, to, filter, ct);
-            var closed = await TableSumsAsync(connection, $"collection_time > @from AND collection_time <= @to {filterSql}", from, to, filter, ct);
+            var interval = await TableSumsAsync(connection, $"interval_start_time_utc >= @from AND interval_start_time_utc < @to {filterSql}", from, to, filter, ct);
+            var closed = await TableSumsAsync(connection, $"interval_start_time_utc >= @from AND collection_time <= @to {filterSql}", from, to, filter, ct);
             Assert.Contains(interval, kv => kv.Value.Exec > closed.GetValueOrDefault(kv.Key).Exec);
 
             var matched = 0;
@@ -477,5 +473,78 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
         }
 
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// #13342: a query that runs equally often in every interval shows no change, though the range ends inside an interval that has half its runs,
+    /// and though the last collection of an interval came just before its end in the current window and just after it in the baseline.
+    /// Last week is read once with its raw rows and once with the interval table alone. A database with one-day intervals beside it is left out.
+    /// </summary>
+    [Theory]
+    [InlineData(60, false)]
+    [InlineData(15, false)]
+    [InlineData(60, true)]
+    public async Task ASteadyQuery_ShowsNoChange_WhateverTheMinute(int intervalMinutes, bool dayLong)
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13342 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var loadedLegDeadline = LoadedLegDeadline();
+        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseCs!, intervalMinutes, ct, dayLong);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        async Task CheckAsync(string source, int pick)
+        {
+            foreach (var hours in SteadyQueryStoreSeed.Hours(intervalMinutes))
+            {
+                var label = $"{source}, pick {pick}, {hours} h";
+                var end = SteadyQueryStoreSeed.PickedEnd;
+                var window = await viewer.ResolveFinishedQueryStoreWindowAsync(SteadyQueryStoreSeed.ServerId, end.AddHours(-hours), end, null, ct);
+                var (from, to) = ViewerServerTab.ShiftComparisonRange(pick, window.Start, window.End)!.Value;
+                var row = Assert.Single(window.Compared(await viewer.GetQueryStoreComparisonAsync(SteadyQueryStoreSeed.ServerId, window.Start, window.End, from, to, null, ct), r => r.DatabaseName));
+                Assert.Equal(dayLong ? [SteadyQueryStoreSeed.DayLongDatabase] : [], window.LeftOut);
+                var expected = SteadyQueryStoreSeed.Executions * hours * 60 / intervalMinutes;
+                Assert.True(row.ExecutionCount == expected && row.BaselineExecutionCount == expected, $"{label}: {row.ExecutionCount} against {row.BaselineExecutionCount}, not {expected}");
+                Assert.Equal(SteadyQueryStoreSeed.OpenStart(intervalMinutes), window.End);
+
+                var banner = ViewerServerTab.FinishedBannerText(window, (from, to), t => t.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture));
+                Assert.Contains(window.End.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), banner, StringComparison.Ordinal);
+            }
+        }
+
+        await CheckAsync("raw", 1);
+        await CheckAsync("raw", 2);
+        await SteadyQueryStoreSeed.DropRawOfLastWeekAsync(connection, ct);
+        await CheckAsync("the baseline from the interval table", 2);
+
+        async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> AfterRunAsync(DateTime end, DateTime? loggedAt, string status = "SUCCESS", int durationMs = 1000)
+        {
+            if (loggedAt is { } at)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status) SELECT COALESCE(max(log_id), 0) + 1, $1, $2, 'query_store', $3, $4, $5 FROM collect.collection_log",
+                    SteadyQueryStoreSeed.ServerId, SteadyQueryStoreSeed.ServerName, at, durationMs, status);
+            }
+
+            return await viewer.ResolveFinishedQueryStoreWindowAsync(SteadyQueryStoreSeed.ServerId, end.AddHours(-1), end, null, ct);
+        }
+
+        /* The newest rows are of a run that is not in the log: it is still going, and has not read every database. */
+        var openStart = SteadyQueryStoreSeed.OpenStart(intervalMinutes);
+        Assert.Equal(openStart.AddMinutes(-intervalMinutes), (await AfterRunAsync(SteadyQueryStoreSeed.PickedEnd, openStart.AddMinutes(-10))).End);
+
+        /* Ten hours later with no new row: a stopped collector has no window. A good run shows what had finished when it began. */
+        var later = SteadyQueryStoreSeed.PickedEnd.AddHours(10);
+        Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> LaterAsync(DateTime? loggedAt = null, string status = "SUCCESS", int durationMs = 1000) =>
+            AfterRunAsync(later, loggedAt, status, durationMs);
+
+        Assert.False((await LaterAsync()).HasInterval);
+        Assert.False((await LaterAsync(later.AddMinutes(-2), "ERROR")).HasInterval);
+        var border = later.AddMinutes(-(later.Minute % intervalMinutes));
+        var running = await LaterAsync(border.AddMinutes(1), durationMs: 120_000);
+        Assert.Equal((border.AddMinutes(-intervalMinutes), true), (running.End, running.HasInterval));
+        Assert.Equal(border, (await LaterAsync(later.AddMinutes(-2))).End);
     }
 }

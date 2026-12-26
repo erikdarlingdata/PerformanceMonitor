@@ -342,7 +342,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
         var from = Naive(_end.AddHours(-24));
         foreach (var collector in new[] { "query_stats", "procedure_stats", "query_store" })
         {
-            for (var minutes = 0; minutes <= 24 * 60; minutes += 15)
+            for (var minutes = -24 * 60; minutes <= 24 * 60; minutes += 15)
             {
                 await _seed.ExecuteAsync(@"
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
@@ -467,12 +467,24 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
 
                 /* One row in the baseline period only: the strip's sentence moves above the comparison rows. */
                 await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', {(name == "QueryStore" ? "1, 1, " : "")}'k', 1)",
-                    _nextId++, from.AddHours(-6), _serverId, ServerName);
+                    _nextId++, from.AddHours(-18), _serverId, ServerName);
                 _seed.Flush();
                 await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
                 await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded); // the bindings land
                 var note = Find<System.Windows.Controls.Border>(name + "ComparisonStripNote");
                 var noteText = (System.Windows.Controls.TextBlock)note.Child;
+                if (name == "QueryStore" && shape == Failed)
+                {
+                    /* #13342: the newest row is from before the range, so no finished interval is stored for it, and nothing is compared. */
+                    Assert.Equal((System.Windows.Visibility.Visible, 0.0, System.Windows.Visibility.Collapsed), (message.Visibility, stripMessage.Opacity, note.Visibility));
+                    Assert.Contains("no run succeeded", message.Text, StringComparison.Ordinal);
+                    Assert.Equal(PerformanceMonitor.Common.QueryStoreFinishedIntervals.NoInterval, Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Text);
+                    compare.SelectedIndex = 0;
+                    await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                    Assert.Equal((System.Windows.Visibility.Collapsed, 1.0, System.Windows.Visibility.Collapsed), (message.Visibility, stripMessage.Opacity, note.Visibility));
+                    continue;
+                }
+
                 Assert.Equal((System.Windows.Visibility.Collapsed, 0.0, System.Windows.Visibility.Visible), (message.Visibility, stripMessage.Opacity, note.Visibility));
                 Assert.NotEqual("", stripMessage.Text);
                 Assert.Equal((stripMessage.Text, System.Windows.Visibility.Visible), (noteText.Text, noteText.Visibility));
@@ -488,7 +500,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
                 Assert.Equal(System.Windows.Visibility.Collapsed, note.Visibility);
                 Assert.Contains("Baseline period: ", Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Text, StringComparison.Ordinal);
-                await _seed.ExecuteAsync($"UPDATE {table} SET collection_time = $1 WHERE server_id = $2", from.AddHours(-6), _serverId);
+                await _seed.ExecuteAsync($"UPDATE {table} SET collection_time = $1 WHERE server_id = $2", from.AddHours(-18), _serverId);
                 _seed.Flush();
 
                 compare.SelectedIndex = 0;

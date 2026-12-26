@@ -93,14 +93,19 @@ public partial class ServerTab : UserControl
 
     private const string BaselineTimeFormat = "yyyy-MM-dd HH:mm:ss";
 
+    /// <summary>#13342: the banner of a comparison over finished intervals. It starts with what the window leaves out.</summary>
+    internal static string FinishedBannerText(QueryStoreFinishedIntervals.Window window, (DateTime From, DateTime To) baseline, TimeZoneInfo zone) =>
+        (window.Describe(end => DisplayZone.Format(end, zone, BaselineTimeFormat)) + " " + (window.HasInterval ? BaselineBannerText(baseline, zone) : "")).Trim();
+
     /// <summary>
     /// #13021: what a comparison grid with no row in either period says: an engine gap or nothing collected, else how much of the
     /// current window was watched, else that neither period has a row. The baseline banner stays.
     /// </summary>
-    private async System.Threading.Tasks.Task<string> EmptyComparisonTextAsync(string collectorName, Func<System.Threading.Tasks.Task<WatchVerdict?>> judge)
+    private async System.Threading.Tasks.Task<string> EmptyComparisonTextAsync(
+        string collectorName, Func<System.Threading.Tasks.Task<WatchVerdict?>> judge, string own = ComparisonBaselineNote.NoRowsInEither)
     {
-        var text = EmptyPanelText(collectorName, 0, ComparisonBaselineNote.NoRowsInEither);
-        if (text != ComparisonBaselineNote.NoRowsInEither)
+        var text = EmptyPanelText(collectorName, 0, own);
+        if (text != own)
         {
             return text;
         }
@@ -326,11 +331,27 @@ public partial class ServerTab : UserControl
 
         SetQueryStoreComparisonMode(true, baselineRange);
 
+        /* #13342: both windows hold finished intervals only, so the border is read before the rows. */
+        var pick = CompareToCombo.SelectedIndex;
+        var (pickedStart, pickedEnd, databases) = (currentStart, currentEnd, SelectedDatabaseFilter);
+        var finished = await Task.Run(() => _dataService.ResolveFinishedQueryStoreWindowAsync(_serverId, pickedStart, pickedEnd, databases));
+        if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
+
+        (currentStart, currentEnd) = (finished.Start, finished.End);
+        baselineRange = ShiftComparisonRange(pick, currentStart, currentEnd)!.Value;
+        QueryStoreComparisonBanner.Text = FinishedBannerText(finished, baselineRange.Value, GetPickerZone());
+        if (!finished.HasInterval)
+        {
+            QueryStoreComparisonGrid.ItemsSource = null;
+            await ShowEmptyTextAsync(QueryStoreFinishedIntervals.NoInterval);
+            return;
+        }
+
         var read = Task.Run(() => _dataService.GetQueryStoreComparisonAsync(
             _serverId, currentStart, currentEnd,
-            baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
+            baselineRange.Value.From, baselineRange.Value.To, databases));
         var dataStart = StartBaselineDataStart(QueryWindowRelation.QueryStoreStats, baselineRange.Value);
-        var items = await read;
+        var items = finished.Compared(await read, item => item.DatabaseName);
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
 
         /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */
@@ -349,15 +370,22 @@ public partial class ServerTab : UserControl
         }
         else
         {
-            ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, " ", hasRows: false);
-            var emptyText = await EmptyComparisonTextAsync("query_store", () => JudgeCollectorAsync("query_store", currentStart, currentEnd));
+            await ShowEmptyTextAsync(ComparisonBaselineNote.NoRowsInEither);
             if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
-            ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, emptyText, hasRows: false);
         }
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "query_store", QueryWindowRelation.QueryStoreStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
         NoteBaseline(start, emptyBaseline, items, (currentStart, currentEnd), baselineRange.Value, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
+
+        /* How much of the picked range was watched: the compared window ends where the watching did. */
+        async System.Threading.Tasks.Task ShowEmptyTextAsync(string own)
+        {
+            ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, " ", hasRows: false);
+            var text = await EmptyComparisonTextAsync("query_store", () => JudgeCollectorAsync("query_store", pickedStart, pickedEnd), own);
+            if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
+            ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, text, hasRows: false);
+        }
     }
 
     /// <summary>
