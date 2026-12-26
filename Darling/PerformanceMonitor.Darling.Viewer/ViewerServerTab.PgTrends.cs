@@ -232,7 +232,7 @@ public partial class ViewerServerTab
             new PgTrendPanel("PgIo_ReadMs", "Avg Read (ms)", "ms", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
                 new PgTrendLine("Avg Read (ms)", Times(p, x => x.CollectionTimeUtc), Values(p, x => trend.TimingTracked ? x.AvgReadMs : null))).ToList()),
             new PgTrendPanel("PgIo_Bytes", "Read Bytes/sec", "bytes/s", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
-                new PgTrendLine("Read Bytes/sec", Times(p, x => x.CollectionTimeUtc), Values(p, x => trend.BytesShown ? x.ReadBytesPerSecond : null))).ToList()),
+                new PgTrendLine("Read Bytes/sec", Times(p, x => x.CollectionTimeUtc), Values(p, x => trend.BytesShown ? x.ReadBytesPerSecond : null))).ToList(), v => PgDisplay.Bytes((long)v)),
         }, startUtc, endUtc);
 
         /* #12948: the note comes after the charts, so the read behind an empty one holds no chart up. */

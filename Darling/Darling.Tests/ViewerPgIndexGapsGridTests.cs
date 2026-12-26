@@ -41,5 +41,8 @@ public sealed class ViewerPgIndexGapsGridTests
         Assert.StartsWith("No", rows[1].CanItGo, StringComparison.Ordinal);
         Assert.Equal("CREATE INDEX CONCURRENTLY ON public.orders (customer_id);", rows[2].Fix);
         Assert.Equal("public.customers", rows[2].CoveredBy);
+        Assert.Equal((5_000L, PgDisplay.Bytes(5_000)), (rows[2].TableBytes!.Value, rows[2].TableSize));
+        Assert.EndsWith(" KB", rows[2].TableSize, StringComparison.Ordinal);
+        Assert.Equal("", rows[0].TableSize);
     }
 }

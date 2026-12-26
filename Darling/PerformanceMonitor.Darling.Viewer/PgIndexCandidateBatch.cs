@@ -48,7 +48,7 @@ public sealed class PgIndexCandidateRow : INotifyPropertyChanged
 
     public string CreateStatement => Candidate.CreateStatement;
 
-    public string Sources => string.Join(", ", Candidate.Sources);
+    public string Sources => string.Join(", ", Candidate.Sources.Select(s => s == PgIndexCandidates.SourceForeignKey ? "foreign key" : s));
 
     /// <summary>How the candidate compares with the table's stored indexes, in the words of the web page's <c>OVERLAP_TEXT</c>, then the index it names.</summary>
     public string Overlap
