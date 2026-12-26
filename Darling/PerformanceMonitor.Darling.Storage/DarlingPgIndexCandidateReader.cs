@@ -61,22 +61,13 @@ public static class DarlingPgIndexCandidateReader
         ) AS latest
         /* A predicate that filtered nothing gives an index nothing to skip. */
         WHERE rows_filtered > 0
-        /* The service's own statement names no candidate, unless another login or database ran the same query id in the window. */
+        /* A statement that the service itself sends names no candidate. */
         AND   NOT EXISTS (
             SELECT 1
             FROM collect.pg_statement_text AS own
             WHERE own.server_id = $1
             AND   own.queryid = latest.query_id
             AND   jsonb_array_length(own.own_entries) > 0
-            AND   NOT EXISTS (
-                SELECT 1
-                FROM pg_statement_stats AS s
-                WHERE s.server_id = $1
-                AND   s.queryid = own.queryid
-                AND   s.collection_time > $2
-                AND   s.collection_time <= $3
-                AND   NOT coalesce(jsonb_contains(own.own_entries, jsonb_build_array(jsonb_build_object('u', s.user_id, 'd', s.database_id))), false)
-            )
         )
         ORDER BY rows_filtered DESC, database_name, schema_name, table_name, column_name, operator, query_id
         LIMIT $6
@@ -114,6 +105,22 @@ public static class DarlingPgIndexCandidateReader
         WHERE u.server_id = $1
         ORDER BY u.database_name, u.schema_name, u.table_name, u.index_name, u.collection_time DESC
         """;
+
+    /// <summary>Whether the window holds any stored predicate, one that names a candidate or not. A run that could not read every database
+    /// logs a note, so it stores rows and is not a clean run.</summary>
+    public static async Task<bool> HoldsPredicatesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int timeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_predicate_stats WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3)");
+        command.CommandTimeout = timeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
 
     public static Task<QualstatsRead> ReadQualstatsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string? databaseName,

@@ -237,7 +237,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
 
     /// <summary>
     /// The state of a source that returned no rows: <c>not_collected</c> or <c>precondition</c> when one applies, else <c>empty</c> if its collector logged
-    /// a clean run in the window, else <c>unavailable</c>. The collector names are literals because the wiring pins scan the calls for them.
+    /// a clean run in the window or stored predicates in it, else <c>unavailable</c>. The collector names are literals because the wiring pins scan the calls for them.
     /// </summary>
     private static async Task<PgIndexCandidateComposition.SourceResult> MissAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, string source, string collector, DateTime start, DateTime end, CancellationToken cancellationToken)
@@ -255,8 +255,12 @@ public sealed class DarlingMcpPgIndexCandidateTools
         }
 
         var ranAt = await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, resolved.ServerId, collector, start, end, cancellationToken);
-        return ranAt is { } at
-            ? new PgIndexCandidateComposition.SourceResult(source, "empty", $"The {collector} collector completed a clean run at {Format(at)}, and no row it stored in the window names a candidate.", 0)
+        if (ranAt is { } at)
+            return new PgIndexCandidateComposition.SourceResult(source, "empty", $"The {collector} collector completed a clean run at {Format(at)}, and no row it stored in the window names a candidate.", 0);
+
+        return collector == PgIndexCandidateComposition.QualstatsCollector
+               && await DarlingPgIndexCandidateReader.HoldsPredicatesAsync(postgres, resolved.ServerId, start, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken)
+            ? new PgIndexCandidateComposition.SourceResult(source, "empty", PgIndexCandidateComposition.NoStoredPredicateNamesOne, 0)
             : new PgIndexCandidateComposition.SourceResult(source, "unavailable", $"No {collector} row in the window and no clean run of the {collector} collector is logged in it, so this is NOT an all-clear. get_collection_log shows its runs.", 0);
     }
 

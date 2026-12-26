@@ -143,6 +143,33 @@ public sealed class ViewerPgIndexSourceMissLiveTests
         Assert.Contains("completed a clean run", ran.Reason, StringComparison.Ordinal);
     }
 
+    /// <summary>#13286: a run that skips a database without the extension logs a note, so it is not a clean run although it stored rows.</summary>
+    [Fact]
+    public async Task StoredPredicatesThatNameNoCandidate_AreEmpty_WithoutACleanRun()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+              VALUES ($1, $2, $3, 'pg_predicate_stats', $4, 12, 'SUCCESS', 1, '1 of 2 databases failed')",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddHours(-2)));
+        Task<PgIndexCandidateComposition.SourceResult> Miss() => ViewerDataService.PgIndexSourceMissAsync(
+            source, ServerId, ServerName, PgIndexCandidates.SourceQualstats, PgIndexCandidateComposition.QualstatsCollector, now.AddHours(-48), now, ct);
+        Assert.Equal("unavailable", (await Miss()).State);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_predicate_stats
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, operator, query_id,
+     sample_count, rows_evaluated, rows_filtered, worst_estimate_error_ratio, sample_rate)
+VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 'status', '=', 7, 120, 1000, 0, 1.5, 0.01)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddHours(-2)), ServerId, ServerName);
+        Assert.Equal("empty", (await Miss()).State);
+    }
+
     /// <summary>#12963: a run that stored rows proves nothing once those rows are purged. A run that stored none still does.</summary>
     [Theory]
     [InlineData(5, "unavailable")]

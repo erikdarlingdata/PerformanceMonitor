@@ -51,6 +51,10 @@ public static class PgIndexCandidateComposition
 
     public const string ForeignKeyCollector = "pg_index_gaps";
 
+    /// <summary>For stored predicates without a clean run: a run that could not read every database logs a note.</summary>
+    public const string NoStoredPredicateNamesOne =
+        "No pg_predicate_stats row stored in the window names a candidate. A run may not have read every database: get_collection_log shows the runs.";
+
     public static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture) : null;
 

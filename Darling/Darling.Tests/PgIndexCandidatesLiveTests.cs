@@ -209,6 +209,11 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
             Assert.Equal(0, none.RootElement.GetProperty("candidates").GetArrayLength());
         }
 
+        /* A run that skips a database without the extension stores rows and logs a note, so it is not a clean run. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET error_message = '1 of 2 databases failed' WHERE collector_name = 'pg_predicate_stats'");
+        using (var partial = await ReadAsync(source, ct))
+            Assert.Equal("empty", State(partial.RootElement, "qualstats"));
+
         await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "customer_id", queryId: 8);
         using var one = JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(source, ServerName, 48, null, 25, null, maxPredicates: 1, ct));
         Assert.Equal("customer_id", Assert.Single(one.RootElement.GetProperty("candidates").EnumerateArray()).GetProperty("columns")[0].GetString());
@@ -216,7 +221,7 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
     }
 
     [Fact]
-    public async Task TheServicesOwnStatement_NamesNoCandidate_UntilAnotherLoginRunsTheSameQueryId()
+    public async Task TheServicesOwnStatement_NamesNoCandidate()
     {
         var ct = TestContext.Current.CancellationToken;
         var (scratch, connection, source) = await OpenAsync(ct);
@@ -229,22 +234,11 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_statement_text (server_id, queryid, query_text, first_seen, last_seen, own_entries)
 VALUES ($1, 7, 'SELECT 1', $2, $2, '[{""u"":10,""d"":1}]'::jsonb)", ServerId, DarlingMcpTestData.Naive(now));
-        await StatementAsync(connection, ct, now.AddHours(-3), userId: 10);
-        using (var own = await ReadAsync(source, ct))
-            Assert.Equal(0, own.RootElement.GetProperty("candidates").GetArrayLength());
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "customer_id", queryId: 8);
 
-        await StatementAsync(connection, ct, now.AddHours(-3), userId: 11);
-        using var shared = await ReadAsync(source, ct);
-        Assert.Equal("status", Assert.Single(shared.RootElement.GetProperty("candidates").EnumerateArray()).GetProperty("columns")[0].GetString());
+        using var doc = await ReadAsync(source, ct);
+        Assert.Equal("customer_id", Assert.Single(doc.RootElement.GetProperty("candidates").EnumerateArray()).GetProperty("columns")[0].GetString());
     }
-
-    private static Task StatementAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, long userId) =>
-        DarlingMcpTestData.ExecAsync(c, ct, @"
-INSERT INTO pg_statement_stats
-    (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, max_exec_time_ms,
-     rows_returned, shared_blks_hit, shared_blks_read, temp_blks_read, temp_blks_written, delta_calls, delta_total_exec_time_ms, delta_rows)
-VALUES ($1, $2, $3, $4, 7, 1, $5, TRUE, 100, 5000, 91.5, 250, 10, 5, 0, 0, 1, 10, 0)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, userId);
 
     [Fact]
     public async Task AnIndexAbsentFromTheNewestUsageCaptureOfItsTable_IsNotCountedAsExisting()
