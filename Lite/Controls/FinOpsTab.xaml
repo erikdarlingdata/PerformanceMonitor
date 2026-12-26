@@ -9,6 +9,10 @@
              d:DesignHeight="450" d:DesignWidth="800">
     <UserControl.Resources>
         <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- The shared text styles, resolved here so the tab reads them wherever it is built. -->
+                <ResourceDictionary Source="pack://application:,,,/PerformanceMonitor.Ui;component/Themes/SharedStyles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
             <ContextMenu x:Key="DataGridContextMenu">
                 <MenuItem Header="Copy _Cell" Click="CopyCell_Click">
                     <MenuItem.Icon><TextBlock Text="&#x1F4CB;"/></MenuItem.Icon>
@@ -400,9 +404,6 @@
                                             <DataTrigger Binding="{Binding Status}" Value="UNDER_PROVISIONED">
                                                 <Setter Property="Foreground" Value="#E74C3C"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
-                                            </DataTrigger>
-                                            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow, AncestorLevel=1}, FallbackValue=False}" Value="True">
-                                                <Setter Property="Foreground" Value="{DynamicResource GridSelectionForegroundBrush}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -1120,16 +1121,16 @@
                             <DataGridTemplateColumn Width="140" SortMemberPath="RowLockWaitInMs" ui:DataGridNumberHeaders.IsNumberColumn="True">
                                 <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RowLockWaitInMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Row Lock Wait ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                                    <Border Background="{Binding RowLockHeat, Converter={StaticResource HeatBrush}, ConverterParameter=Lock}">
-                                        <TextBlock Text="{Binding RowLockWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
+                                    <Border Style="{StaticResource HeatCell}" Tag="{Binding RowLockHeat, Converter={StaticResource HeatBrush}, ConverterParameter=Lock}">
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding RowLockWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
                                     </Border>
                                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTemplateColumn Width="140" SortMemberPath="PageLockWaitInMs" ui:DataGridNumberHeaders.IsNumberColumn="True">
                                 <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PageLockWaitInMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Page Lock Wait ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                                    <Border Background="{Binding PageLockHeat, Converter={StaticResource HeatBrush}, ConverterParameter=Lock}">
-                                        <TextBlock Text="{Binding PageLockWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
+                                    <Border Style="{StaticResource HeatCell}" Tag="{Binding PageLockHeat, Converter={StaticResource HeatBrush}, ConverterParameter=Lock}">
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding PageLockWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
                                     </Border>
                                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -1139,16 +1140,16 @@
                             <DataGridTemplateColumn Width="145" SortMemberPath="PageLatchWaitInMs" ui:DataGridNumberHeaders.IsNumberColumn="True">
                                 <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PageLatchWaitInMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Page Latch Wait ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                                    <Border Background="{Binding PageLatchHeat, Converter={StaticResource HeatBrush}, ConverterParameter='Buffer Latch'}">
-                                        <TextBlock Text="{Binding PageLatchWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
+                                    <Border Style="{StaticResource HeatCell}" Tag="{Binding PageLatchHeat, Converter={StaticResource HeatBrush}, ConverterParameter='Buffer Latch'}">
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding PageLatchWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
                                     </Border>
                                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTemplateColumn Width="160" SortMemberPath="PageIoLatchWaitInMs" ui:DataGridNumberHeaders.IsNumberColumn="True">
                                 <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PageIoLatchWaitInMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Page I/O Latch Wait ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                                    <Border Background="{Binding PageIoLatchHeat, Converter={StaticResource HeatBrush}, ConverterParameter='Buffer IO'}">
-                                        <TextBlock Text="{Binding PageIoLatchWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
+                                    <Border Style="{StaticResource HeatCell}" Tag="{Binding PageIoLatchHeat, Converter={StaticResource HeatBrush}, ConverterParameter='Buffer IO'}">
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding PageIoLatchWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
                                     </Border>
                                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -2172,9 +2173,6 @@
                                         <DataTrigger Binding="{Binding Severity}" Value="Low">
                                             <Setter Property="Foreground" Value="#27AE60"/>
                                         </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow, AncestorLevel=1}, FallbackValue=False}" Value="True">
-                                            <Setter Property="Foreground" Value="{DynamicResource GridSelectionForegroundBrush}"/>
-                                        </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </DataGridTextColumn.ElementStyle>
@@ -2485,7 +2483,7 @@
                                     <DataGridTemplateColumn Header="Query Preview" Width="*" MinWidth="100">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryPreview, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryPreview, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -2674,7 +2672,7 @@
                             </DataGridTemplateColumn.Header>
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding SampleQueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding SampleQueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>

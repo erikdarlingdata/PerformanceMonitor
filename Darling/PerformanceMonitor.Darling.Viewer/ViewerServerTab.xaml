@@ -785,7 +785,7 @@
                                         <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="QueryText" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Query Text" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
                                                            ToolTip="{Binding QueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -906,7 +906,7 @@
                                     <DataGridTemplateColumn Header="Query Text" Width="320">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
                                                            ToolTip="{Binding QueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -1023,7 +1023,7 @@
                                         <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="QueryText" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Query Text" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
                                                            ToolTip="{Binding QueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -1206,7 +1206,7 @@
                                         <DataGridTemplateColumn.Header><TextBlock Text="Query Text" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTemplateColumn.Header>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
                                                            ToolTip="{Binding QueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -1441,7 +1441,7 @@
                                         <DataGridTemplateColumn.Header><TextBlock Text="Statement (representative)" FontWeight="Bold"/></DataGridTemplateColumn.Header>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
                                                            ToolTip="{Binding QueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -1557,7 +1557,7 @@
                                         <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="QueryText" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Query Text" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
                                                            ToolTip="{Binding QueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -1751,7 +1751,7 @@
                                         <DataGridTemplateColumn.Header><TextBlock Text="Query Text" FontWeight="Bold"/></DataGridTemplateColumn.Header>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
                                                            ToolTip="{Binding QueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -1851,7 +1851,7 @@
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <!-- #10504: one trimmed line, like the other Query Text columns. The sample keeps the batch's own line breaks, so a wrapped cell would make every row several lines tall. -->
-                                                <TextBlock Text="{Binding QueryTextSample, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryTextSample, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
                                                            ToolTip="{Binding QueryTextSample}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -2112,7 +2112,7 @@
                                         <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="QueryText" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Query Text" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2"
                                                            ToolTip="{Binding QueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -4142,7 +4142,7 @@
                                     <DataGridTextColumn Binding="{Binding EventTimeLocal}" Width="145" SortMemberPath="EventTime"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="EventTimeLocal" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Event Time" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     <DataGridTemplateColumn Width="320">
                                         <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="QueryText" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Query Text" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
-                                        <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding QueryText}"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                                        <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding QueryText}"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
                                     <DataGridTextColumn Binding="{Binding WaitType}" Width="190"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="WaitType" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Wait Type" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding DurationMs, StringFormat=N0}" Width="105" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Duration ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
@@ -4475,7 +4475,7 @@
                                     <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LastError" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Last Error" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding LastError}" TextTrimming="CharacterEllipsis" ToolTip="{Binding LastError}"/>
+                                            <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding LastError}" TextTrimming="CharacterEllipsis" ToolTip="{Binding LastError}"/>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
@@ -4529,7 +4529,7 @@
                                     <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RecoveredNote" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Recovered" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding RecoveredNote}" TextTrimming="CharacterEllipsis" ToolTip="{Binding RecoveredNote}"/>
+                                            <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding RecoveredNote}" TextTrimming="CharacterEllipsis" ToolTip="{Binding RecoveredNote}"/>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
@@ -4537,7 +4537,7 @@
                                     <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SkippedDayNote" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Run time" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding SkippedDayNote}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SkippedDayNote}"/>
+                                            <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding SkippedDayNote}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SkippedDayNote}"/>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
@@ -4545,7 +4545,7 @@
                                     <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ReadSource" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Read source" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding ReadSource}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ReadSource}"/>
+                                            <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding ReadSource}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ReadSource}"/>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
@@ -4553,7 +4553,7 @@
                                     <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="OutputFinding" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Output" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding OutputFinding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding OutputFinding}"/>
+                                            <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding OutputFinding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding OutputFinding}"/>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
@@ -4561,7 +4561,7 @@
                                     <DataGridTemplateColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AnyRegressionFinding" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Regression" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTemplateColumn.Header>
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding AnyRegressionFinding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding AnyRegressionFinding}"/>
+                                            <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding AnyRegressionFinding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding AnyRegressionFinding}"/>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
@@ -4756,7 +4756,7 @@
                             <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="StatementText" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Statement" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" ToolTip="{Binding StatementText}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" ToolTip="{Binding StatementText}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -4905,7 +4905,7 @@
                         <DataGridTemplateColumn Header="Why" Width="*">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Explanation}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Explanation}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Explanation}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Explanation}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -4936,7 +4936,7 @@
                         <DataGridTemplateColumn Header="What It Would Give Us" Width="*">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Comment}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Comment}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Comment}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Comment}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -5244,14 +5244,14 @@
                                     <DataGridTemplateColumn Header="Root Query" Width="320">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding RootQuery, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding RootQuery}"/>
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding RootQuery, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding RootQuery}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
                                     <DataGridTemplateColumn Header="Worst Victim Query" Width="320">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding WorstVictimQuery, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding WorstVictimQuery}"/>
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding WorstVictimQuery, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding WorstVictimQuery}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -5544,7 +5544,7 @@
                                     <DataGridTemplateColumn Header="Statement" Width="*">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding QueryText}"/>
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding QueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -5568,7 +5568,7 @@
                                     <DataGridTemplateColumn Header="Statement" Width="*">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding QueryText}"/>
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding QueryText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -5633,7 +5633,7 @@
                                     <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -5673,7 +5673,7 @@
                                     <DataGridTemplateColumn Header="Plan (redacted)" Width="300">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding PlanJson, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" ToolTip="{Binding PlanJson}"/>
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding PlanJson, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" ToolTip="{Binding PlanJson}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -5681,7 +5681,7 @@
                                     <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
+                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -6005,7 +6005,7 @@
                         <DataGridTemplateColumn Header="Caveats" Width="300">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Caveats}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Caveats}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Caveats}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Caveats}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6013,7 +6013,7 @@
                         <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6043,7 +6043,7 @@
                         <DataGridTemplateColumn Header="Detail" Width="*">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6154,7 +6154,7 @@
                         <DataGridTemplateColumn Header="Facet" Width="230" SortMemberPath="Facet">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Facet}" Margin="5,2" ToolTip="{Binding FacetName}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Facet}" Margin="5,2" ToolTip="{Binding FacetName}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6287,7 +6287,7 @@
                         <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200" SortMemberPath="Statement">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Statement, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding Statement}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Statement, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding Statement}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6323,7 +6323,7 @@
                         <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6371,7 +6371,7 @@
                         <DataGridTemplateColumn Header="Context" Width="140">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Context}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ContextMeaning}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Context}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ContextMeaning}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6416,7 +6416,7 @@
                         <DataGridTemplateColumn Header="What It Means" SortMemberPath="Note" Width="*">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Note}" TextWrapping="Wrap" ToolTip="{Binding Note}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Note}" TextWrapping="Wrap" ToolTip="{Binding Note}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6712,7 +6712,7 @@
                         <DataGridTemplateColumn Header="Confidence" SortMemberPath="Confidence" Width="*">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Confidence}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Confidence}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Confidence}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Confidence}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6759,7 +6759,7 @@
                         <DataGridTemplateColumn Header="Can It Go?" SortMemberPath="Droppability" Width="220">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Droppability}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Droppability}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Droppability}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Droppability}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6844,14 +6844,14 @@
                         <DataGridTemplateColumn Header="Exact Measurement" Width="260">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding ExactMeasurementCommand}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ExactMeasurementCommand}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding ExactMeasurementCommand}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ExactMeasurementCommand}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
                         <DataGridTemplateColumn Header="Not Measured Because" Width="*">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding SkippedReason}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SkippedReason}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding SkippedReason}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SkippedReason}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -6891,7 +6891,7 @@
                             <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -6928,7 +6928,7 @@
                             <DataGridTemplateColumn Header="Create statement" Width="*" MinWidth="240">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding CreateStatement}" TextTrimming="CharacterEllipsis" ToolTip="{Binding CreateStatement}"/>
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding CreateStatement}" TextTrimming="CharacterEllipsis" ToolTip="{Binding CreateStatement}"/>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -6948,7 +6948,7 @@
                             <DataGridTemplateColumn Header="Candidate" Width="*" MinWidth="260">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding CreateStatement}" TextTrimming="CharacterEllipsis" ToolTip="{Binding CreateStatement}"/>
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding CreateStatement}" TextTrimming="CharacterEllipsis" ToolTip="{Binding CreateStatement}"/>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -6959,7 +6959,7 @@
                             <DataGridTemplateColumn Header="Reason" Width="320">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding Reason}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Reason}"/>
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Reason}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Reason}"/>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -7000,7 +7000,7 @@
                         <DataGridTemplateColumn Header="What It Says" Width="*" MinWidth="200" SortMemberPath="Says">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Says}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Says}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Says}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Says}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -7017,7 +7017,7 @@
                         <DataGridTemplateColumn Header="What It Says" Width="*" MinWidth="200" SortMemberPath="Says">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Says}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Says}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Says}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Says}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -7042,7 +7042,7 @@
                         <DataGridTemplateColumn Header="Note" Width="*" MinWidth="200">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Note}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Note}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Note}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Note}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -7064,7 +7064,7 @@
                         <DataGridTemplateColumn Header="Detail" Width="*" MinWidth="240">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -7091,7 +7091,7 @@
                         <DataGridTemplateColumn Header="Last Failure" Width="*" MinWidth="240">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -7119,7 +7119,7 @@
                         <DataGridTemplateColumn Header="Suggested Statement" Width="*" MinWidth="260">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Fix}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Fix}"/>
+                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Fix}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Fix}"/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
