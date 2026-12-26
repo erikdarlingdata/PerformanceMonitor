@@ -119,15 +119,15 @@ public static class FactRemediation
     public const long MaxdopCap = 8;
 
     /// <summary>
-    /// The recommended MAXDOP: the smaller of <paramref name="processors"/> and 8, or 8 when the count is unknown (0).
-    /// Microsoft's guidance counts one NUMA node. The NUMA layout is not collected, so the cards state that limit in words.
+    /// The recommended MAXDOP: 8, or null (no advice, whatever the setting) on a server known to have fewer than 8 processors.
+    /// An unknown count (0) gets 8. The NUMA layout is not collected, so the texts state that limit in words.
     /// </summary>
-    public static long RecommendedMaxdop(int processors)
-    {
-        if (processors <= 0)
-            return MaxdopCap;
-        return Math.Min(processors, MaxdopCap);
-    }
+    public static long? RecommendedMaxdop(int processors) =>
+        processors > 0 && processors < MaxdopCap ? null : MaxdopCap;
+
+    /// <summary>Why a server gets no MAXDOP suggestion, for the audit row and the card.</summary>
+    public static string NoMaxdopAdviceReason(MaxdopBasis basis) =>
+        $"No suggestion: this {(basis.FromVcores ? "database" : "server")} has {basis.Count}, and MAXDOP advice starts at {MaxdopCap}.";
 
     /// <summary>What a server with small NUMA nodes does instead, for every text that recommends a MAXDOP off an Azure SQL Database.</summary>
     public const string SmallNumaNodeNote =
@@ -140,9 +140,10 @@ public static class FactRemediation
     public readonly record struct MaxdopBasis(int Cores, bool FromVcores)
     {
         /// <summary>The parenthetical that states the figure, such as "(16 logical processors)" or "(4 vCores)"; empty when unknown.</summary>
-        public string Note => Cores <= 0 ? string.Empty
-            : FromVcores ? $"({Cores} vCores)"
-            : Cores == 1 ? "(1 logical processor)" : $"({Cores} logical processors)";
+        public string Note => Cores <= 0 ? string.Empty : $"({Count})";
+
+        /// <summary>The count with its unit: "16 logical processors" or "1 vCore".</summary>
+        public string Count => $"{Cores} {(FromVcores ? "vCore" : "logical processor")}{(Cores == 1 ? "" : "s")}";
 
         /// <summary>What the recommended MAXDOP is capped from, as a noun phrase: "this server's logical processors" or "this database's vCores".</summary>
         public string Source => FromVcores ? "this database's vCores" : "this server's logical processors";

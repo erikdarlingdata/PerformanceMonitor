@@ -136,14 +136,14 @@ public sealed class ConfigAuditGuidanceTests
     [InlineData(true, "vCores")]
     public void MaxdopMessages_NameTheFigureTheyUsed_TheSameWayInBothBranches(bool fromVcores, string expectedSource)
     {
-        var basis = new FactRemediation.MaxdopBasis(4, fromVcores);
+        var basis = new FactRemediation.MaxdopBasis(16, fromVcores);
 
-        var above = ConfigAuditGuidance.MaxdopAboveMessage(8, FactRemediation.RecommendedMaxdop(basis.Cores), basis);
-        var unlimited = ConfigAuditGuidance.MaxdopUnlimitedMessage(FactRemediation.RecommendedMaxdop(basis.Cores), basis);
+        var above = ConfigAuditGuidance.MaxdopAboveMessage(16, 8, basis);
+        var unlimited = ConfigAuditGuidance.MaxdopUnlimitedMessage(8, basis);
 
-        Assert.Contains("guidance of 4", above, StringComparison.Ordinal);
+        Assert.Contains("guidance of 8", above, StringComparison.Ordinal);
         Assert.Contains(expectedSource, above, StringComparison.Ordinal);
-        Assert.Contains("Start with 4", unlimited, StringComparison.Ordinal);
+        Assert.Contains("Start with 8", unlimited, StringComparison.Ordinal);
         Assert.Contains(expectedSource, unlimited, StringComparison.Ordinal);
     }
 }

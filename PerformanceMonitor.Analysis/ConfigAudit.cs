@@ -10,11 +10,11 @@ using System.Collections.Generic;
 
 namespace PerformanceMonitor.Analysis;
 
-/// <summary>One setting of the SQL Server configuration audit.</summary>
+/// <summary>One setting of the SQL Server configuration audit. <c>SuggestedValue</c> is null when there is no advice for this server.</summary>
 public record ConfigRecommendation(
     string Setting,
     int CurrentValue,
-    int SuggestedValue,
+    int? SuggestedValue,
     string Status,
     string Recommendation);
 
@@ -57,13 +57,18 @@ public static class ConfigAudit
             }
         }
 
-        // MAXDOP audit — min(logical processors, 8), or min(vCores, 8) on an Azure SQL Database. NOT edition-based.
+        // MAXDOP audit — by processor count, NOT edition-based.
         if (factsByKey.TryGetValue("CONFIG_MAXDOP", out var maxdopFact))
         {
             var maxdop = (int)maxdopFact.Value;
-            var recommended = (int)FactRemediation.RecommendedMaxdop(maxdopBasis.Cores);
+            var advised = FactRemediation.RecommendedMaxdop(maxdopBasis.Cores);
+            var recommended = (int)(advised ?? 0);
 
-            if (maxdop == 0)
+            if (advised is null)
+            {
+                recommendations.Add(new("max degree of parallelism", maxdop, null, "ok", FactRemediation.NoMaxdopAdviceReason(maxdopBasis)));
+            }
+            else if (maxdop == 0)
             {
                 recommendations.Add(new("max degree of parallelism", maxdop, recommended, "warning",
                     ConfigAuditGuidance.MaxdopUnlimitedMessage(recommended, maxdopBasis)));

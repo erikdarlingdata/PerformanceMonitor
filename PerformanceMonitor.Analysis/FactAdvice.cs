@@ -181,6 +181,21 @@ public static class FactAdvice
     /// </summary>
     public static AdviceBlock? Compose(string? rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
     {
+        var advice = ComposeForKey(rootFactKey, factsByKey);
+        if (advice?.Remediation is null || FactRemediation.RecommendedMaxdop(FactRemediation.MaxdopBasisFrom(factsByKey).Cores) is not null)
+            return advice;
+
+        // The fixed texts that name MAXDOP as one of two levers keep only the cost threshold on a server that gets no MAXDOP advice.
+        return advice with
+        {
+            Remediation = advice.Remediation
+                .Replace("(cost threshold for parallelism, MAXDOP)", "(cost threshold for parallelism)", StringComparison.Ordinal)
+                .Replace("lower MAXDOP / raise the", "raise the", StringComparison.Ordinal)
+        };
+    }
+
+    private static AdviceBlock? ComposeForKey(string? rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
+    {
         if (string.IsNullOrEmpty(rootFactKey))
             return null;
         /* #3542: the PostgreSQL-target vocabulary composes in PgTargetAdvice — one delegating arm, so the
@@ -423,11 +438,11 @@ public static class FactAdvice
         var fallback = _byKey["THREADPOOL_PARALLEL"];
         var maxdop = FactValue(facts, "CONFIG_MAXDOP");
         var ctfp = FactValue(facts, "CONFIG_CTFP");
-        if (maxdop is null && ctfp is null)
-            return fallback;
-
         var basis = FactRemediation.MaxdopBasisFrom(facts);
         var rec = FactRemediation.RecommendedMaxdop(basis.Cores);
+        if (maxdop is null && ctfp is null && rec is not null)
+            return fallback;
+
         return fallback with { Remediation = ParallelGuardCore(maxdop, ctfp, basis, rec) + CollectionGapNote };
     }
 
@@ -440,11 +455,11 @@ public static class FactAdvice
         var fallback = _byKey["THREADPOOL_MIXED"];
         var maxdop = FactValue(facts, "CONFIG_MAXDOP");
         var ctfp = FactValue(facts, "CONFIG_CTFP");
-        if (maxdop is null && ctfp is null)
-            return fallback;
-
         var basis = FactRemediation.MaxdopBasisFrom(facts);
         var rec = FactRemediation.RecommendedMaxdop(basis.Cores);
+        if (maxdop is null && ctfp is null && rec is not null)
+            return fallback;
+
         var remediation =
             "Collapse the blocking first, workers parked on locks are not running, so it is the " +
             "faster win: if the chain was headed by a sleeping/abandoned transaction, fix the code " +
@@ -458,27 +473,28 @@ public static class FactAdvice
     /// The parallelism-guard recommendation shared by THREADPOOL_PARALLEL and THREADPOOL_MIXED. Omits the
     /// collection-gap note, which the caller appends once.
     /// </summary>
-    private static string ParallelGuardCore(long? maxdop, long? ctfp, FactRemediation.MaxdopBasis basis, long rec)
+    private static string ParallelGuardCore(long? maxdop, long? ctfp, FactRemediation.MaxdopBasis basis, long? rec)
     {
         var sb = new StringBuilder();
 
         // 1. State what was observed — no conditional about settings the engine collected.
-        sb.Append("This server's MAXDOP is ")
-          .Append(maxdop?.ToString() ?? "not readable this window")
-          .Append(" and cost threshold for parallelism is ")
-          .Append(ctfp?.ToString() ?? "not readable this window")
-          .Append(basis.Cores > 0 ? $" {basis.Note}." : ".");
+        sb.Append(SettingsStatement(maxdop, ctfp, basis, rec)).Append('.');
 
         var ctfpGuarded = ctfp is >= 50;
         var maxdopGuarded = maxdop is > 0 && maxdop <= rec;
 
-        if (ctfpGuarded && maxdopGuarded)
+        if (rec is null && ctfpGuarded)
+        {
+            sb.Append(" The cost threshold is already within guidance, so the exhaustion is the volume of concurrent parallel queries, ")
+              .Append($"not a loose setting: guard harder for this concurrency level by raising it above {ctfp}, and go after the specific high-DOP offenders");
+        }
+        else if (rec is { } cap && ctfpGuarded && maxdopGuarded)
         {
             // Workload-aware override: settings are sane, so the driver is the VOLUME of concurrent
             // parallel queries — guard harder and go after the specific offenders. #7894: the MAXDOP
             // half is named only when the harder value is below the current one; at MAXDOP 1 or 2
             // the threshold is the lever left.
-            var harder = Math.Max(2, rec / 2);
+            var harder = Math.Max(2, cap / 2);
             sb.Append(" Both are already within topology guidance, so the exhaustion is the volume of ")
               .Append("concurrent parallel queries, not loose settings: guard harder for this concurrency ")
               .Append("level by ");
@@ -498,7 +514,11 @@ public static class FactAdvice
             else
                 sb.Append(" cost threshold for parallelism is already past the trivial-query cutoff");
 
-            if (maxdop is 0)
+            if (rec is null)
+            {
+                // No MAXDOP advice for this server.
+            }
+            else if (maxdop is 0)
                 sb.Append($", and cap MAXDOP at {rec} ({basis.Source}, capped at 8) instead of unlimited");
             else if (maxdop > rec)
                 sb.Append($", and lower MAXDOP from {maxdop} to {rec} ({basis.Bare}, capped at 8)");
@@ -532,6 +552,9 @@ public static class FactAdvice
 
         var basis = FactRemediation.MaxdopBasisFrom(facts);
         var rec = FactRemediation.RecommendedMaxdop(basis.Cores);
+        if (rec is null)
+            return fallback with { Headline = $"MAXDOP is {maxdop}", Remediation = FactRemediation.NoMaxdopAdviceReason(basis) };
+
         var coresNote = basis.Cores > 0 ? $" {basis.Note}" : string.Empty;
         var cappedFrom = basis.FromVcores ? "vCores" : "logical processors";
         /* MAXDOP is an instance option (sp_configure) everywhere except an Azure SQL Database, which has no instance setting for it:
@@ -597,6 +620,10 @@ public static class FactAdvice
         if (ctfp is null)
             return fallback;
 
+        var basis = FactRemediation.MaxdopBasisFrom(facts);
+        var pairSentence = FactRemediation.RecommendedMaxdop(basis.Cores) is null
+            ? string.Empty
+            : " Pair it with a sane MAXDOP if that companion finding fired.";
         string headline = ctfp <= 5
             ? $"Cost Threshold for Parallelism is {ctfp}, at (or below) the 1990s default"
             : $"Cost Threshold for Parallelism is {ctfp}";
@@ -604,11 +631,11 @@ public static class FactAdvice
             ? $"CTFP is {ctfp}, the shipped default, on modern hardware it sends trivial queries parallel, paying " +
               "thread-coordination overhead (CXPACKET) for no gain. Raise it to 50 as a starting point, then tune " +
               "up if CXPACKET persists on genuinely large queries. sp_configure + RECONFIGURE is " +
-              "an online metadata change. Pair it with a sane MAXDOP if that companion finding fired."
+              "an online metadata change." + pairSentence
             : $"CTFP is {ctfp}. Raise it toward 50 so only genuinely expensive queries go parallel, then tune up if " +
               "CXPACKET persists on large queries. sp_configure + RECONFIGURE is an online change.";
 
-        if (!FactRemediation.MaxdopBasisFrom(facts).FromVcores)
+        if (!basis.FromVcores)
             remediation += " " + ManagedServiceSettingNote;
         return fallback with { Headline = headline, Remediation = remediation };
     }
@@ -617,14 +644,14 @@ public static class FactAdvice
     private static string MaxdopCtfpClause(IReadOnlyDictionary<string, Fact> facts)
     {
         var s = ReadParallelismSettings(facts);
-        if (!s.Read)
+        if (s.UseFixedText)
             return string.Empty;
 
         var sb = new StringBuilder(s.Statement).Append(". ");
         if (s.Recs.Count > 0)
-            sb.Append("Bring them to guidance: ").Append(s.RecsText).Append(". ");
-        else if (s.BothRead)
-            sb.Append("Both are within topology guidance, so the parallelism is coming from the plans themselves (below). ");
+            sb.Append($"Bring {s.Them} to guidance: ").Append(s.RecsText).Append(". ");
+        else if (s.AllRead)
+            sb.Append($"{s.BothAre} within topology guidance, so the parallelism is coming from the plans themselves (below). ");
 
         return sb.ToString();
     }
@@ -633,26 +660,41 @@ public static class FactAdvice
     /// #7894: MAXDOP and CTFP as collected, the MAXDOP guidance (from logical processors or vCores), and the changes
     /// guidance asks for. An empty <see cref="Recs"/> with both values read means both are within guidance.
     /// </summary>
-    private readonly record struct ParallelismSettings(long? Maxdop, long? Ctfp, FactRemediation.MaxdopBasis Basis, long Rec, IReadOnlyList<string> Recs)
+    private readonly record struct ParallelismSettings(long? Maxdop, long? Ctfp, FactRemediation.MaxdopBasis Basis, long? Rec, IReadOnlyList<string> Recs)
     {
-        /// <summary>At least one of the two settings was collected.</summary>
-        public bool Read => Maxdop is not null || Ctfp is not null;
+        /// <summary>The fixed block stands: neither setting was collected, and its MAXDOP sentence applies to this server.</summary>
+        public bool UseFixedText => Maxdop is null && Ctfp is null && Rec is not null;
 
-        /// <summary>Both settings were collected, so "within guidance" is a statement about both.</summary>
-        public bool BothRead => Maxdop is not null && Ctfp is not null;
+        /// <summary>Every setting this server gets advice on was collected, so "within guidance" covers them all.</summary>
+        public bool AllRead => Ctfp is not null && (Maxdop is not null || Rec is null);
+
+        /// <summary>The settings the advice covers. With no MAXDOP advice (<see cref="Rec"/> null) only the cost threshold is named.</summary>
+        public string Them => Rec is null ? "the cost threshold" : "them";
+
+        /// <summary>The subject of "within topology guidance".</summary>
+        public string BothAre => Rec is null ? "The cost threshold is" : "Both are";
+
+        /// <summary>The sentence for a window where a setting the advice covers was not readable.</summary>
+        public string CheckByHand => Rec is null
+            ? "Check the cost threshold for parallelism by hand (50 or above). "
+            : OtherSettingByHand;
 
         /// <summary>A MAXDOP change is among the recommendations (0 to the cap, or above the cap down to it).</summary>
         public bool CapsMaxdop => Maxdop is 0 || (Maxdop is not null && Maxdop > Rec);
 
         /// <summary>"This server's MAXDOP is 4 and cost threshold for parallelism is 80 (4 logical processors)", no full stop.</summary>
-        public string Statement =>
-            "This server's MAXDOP is " + (Maxdop?.ToString() ?? "not readable this window") +
-            " and cost threshold for parallelism is " + (Ctfp?.ToString() ?? "not readable this window") +
-            (Basis.Cores > 0 ? $" {Basis.Note}" : string.Empty);
+        public string Statement => SettingsStatement(Maxdop, Ctfp, Basis, Rec);
 
-        /// <summary>The recommendations joined: "raise cost threshold for parallelism to 50, cap MAXDOP at 4 (the server's logical processors, ≤ 8)".</summary>
+        /// <summary>The recommendations joined: "raise cost threshold for parallelism to 50, cap MAXDOP at 8 (the server's logical processors, ≤ 8)".</summary>
         public string RecsText => string.Join(", ", Recs);
     }
+
+    /// <summary>The two settings as collected, no full stop. An unread MAXDOP is left out on a server that gets no MAXDOP advice.</summary>
+    private static string SettingsStatement(long? maxdop, long? ctfp, FactRemediation.MaxdopBasis basis, long? rec) =>
+        "This server's " +
+        (maxdop is null && rec is null ? string.Empty : $"MAXDOP is {maxdop?.ToString() ?? "not readable this window"} and ") +
+        "cost threshold for parallelism is " + (ctfp?.ToString() ?? "not readable this window") +
+        (basis.Cores > 0 ? $" {basis.Note}" : string.Empty);
 
     private static ParallelismSettings ReadParallelismSettings(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -666,7 +708,7 @@ public static class FactAdvice
             recs.Add("raise cost threshold for parallelism to 50");
         else if (ctfp is not null && ctfp < 50)
             recs.Add($"raise cost threshold for parallelism from {ctfp} toward 50");
-        if (maxdop is 0)
+        if (maxdop is 0 && rec is not null)
             recs.Add($"cap MAXDOP at {rec} ({basis.Bare}, ≤ 8)");
         else if (maxdop is not null && maxdop > rec)
             recs.Add($"lower MAXDOP from {maxdop} to {rec}");
@@ -698,17 +740,17 @@ public static class FactAdvice
     {
         var fallback = _byKey["CXPACKET"];
         var s = ReadParallelismSettings(facts);
-        if (!s.Read)
+        if (s.UseFixedText)
             return fallback;
 
         var sb = new StringBuilder(s.Statement).Append(". ");
         if (s.Recs.Count > 0)
-            sb.Append("Bring them to guidance: ").Append(s.RecsText)
+            sb.Append($"Bring {s.Them} to guidance: ").Append(s.RecsText)
               .Append(". Most OLTP queries should not go parallel. If CXPACKET persists after that, the parallelism is coming from the plans themselves: ");
-        else if (s.BothRead)
-            sb.Append("Both are within topology guidance, so the parallelism is coming from the plans themselves: ");
+        else if (s.AllRead)
+            sb.Append($"{s.BothAre} within topology guidance, so the parallelism is coming from the plans themselves: ");
         else
-            sb.Append(OtherSettingByHand).Append("If both are at guidance the parallelism is coming from the plans themselves: ");
+            sb.Append(s.CheckByHand).Append(s.Rec is null ? "If it is at guidance the" : "If both are at guidance the").Append(" parallelism is coming from the plans themselves: ");
         sb.Append(CxpacketPlanTail);
 
         return fallback with { Remediation = sb.ToString() };
@@ -722,16 +764,16 @@ public static class FactAdvice
     {
         var fallback = _byKey["THREADPOOL"];
         var s = ReadParallelismSettings(facts);
-        if (!s.Read)
+        if (s.UseFixedText)
             return fallback;
 
         var sb = new StringBuilder("Resolve the dominant cause: parallelism or blocking. ").Append(s.Statement).Append(". ");
         if (s.Recs.Count > 0)
-            sb.Append("If it is parallelism, bring them to guidance: ").Append(s.RecsText).Append(". ");
-        else if (s.BothRead)
-            sb.Append("Both are within topology guidance, so if it is parallelism the driver is the volume of concurrent parallel queries, not loose settings: guard harder for that concurrency level and tune the specific high-DOP queries. ");
+            sb.Append($"If it is parallelism, bring {s.Them} to guidance: ").Append(s.RecsText).Append(". ");
+        else if (s.AllRead)
+            sb.Append($"{s.BothAre} within topology guidance, so if it is parallelism the driver is the volume of concurrent parallel queries, not loose settings: guard harder for that concurrency level and tune the specific high-DOP queries. ");
         else
-            sb.Append(OtherSettingByHand);
+            sb.Append(s.CheckByHand);
         sb.Append(ThreadpoolGenericTail);
 
         return fallback with { Remediation = sb.ToString() };
@@ -1338,17 +1380,17 @@ public static class FactAdvice
                within guidance; the fixed "raise to 50, cap at 8" stands only when neither setting was collected. */
             rem.Append(" CXPACKET co-fired this window, so part of the CPU is parallelism overhead: ");
             var s = ReadParallelismSettings(facts);
-            if (!s.Read)
+            if (s.UseFixedText)
                 rem.Append("raise cost threshold for parallelism to 50 and cap MAXDOP at the per-NUMA-node processor count (no more than 8).");
             else
             {
                 rem.Append(char.ToLowerInvariant(s.Statement[0])).Append(s.Statement, 1, s.Statement.Length - 1).Append("; ");
                 if (s.Recs.Count > 0)
                     rem.Append(s.RecsText).Append('.');
-                else if (s.BothRead)
-                    rem.Append("both are within topology guidance, so the parallelism is coming from the plans themselves, and the attached top queries show which.");
+                else if (s.AllRead)
+                    rem.Append(char.ToLowerInvariant(s.BothAre[0])).Append(s.BothAre.AsSpan(1)).Append(" within topology guidance, so the parallelism is coming from the plans themselves, and the attached top queries show which.");
                 else
-                    rem.Append(char.ToLowerInvariant(OtherSettingByHand[0])).Append(OtherSettingByHand.AsSpan(1).TrimEnd());
+                    rem.Append(char.ToLowerInvariant(s.CheckByHand[0])).Append(s.CheckByHand.AsSpan(1).TrimEnd());
             }
         }
 
@@ -1801,6 +1843,9 @@ public static class FactAdvice
         var fallback = _byKey["QUERY_HIGH_DOP"];
         var count = FactMeta(facts, "QUERY_HIGH_DOP", "high_dop_query_count");
         var clause = MaxdopCtfpClause(facts);
+        var s = ReadParallelismSettings(facts);
+        if (s.Rec is null)
+            fallback = fallback with { Remediation = "Check these queries for the setting that gives them their degree: a database-scoped MAXDOP (ALTER DATABASE SCOPED CONFIGURATION), a Resource Governor workload group MAX_DOP, or an OPTION (MAXDOP n) hint." };
         if (count is null)
             return clause.Length == 0 ? fallback : fallback with { Remediation = clause + fallback.Remediation };
 
@@ -1810,10 +1855,11 @@ public static class FactAdvice
             "(CXPACKET), and beyond the processors in a single NUMA node the returns turn negative.";
         /* #7894: "the cap above" is said only when the clause recommended one. A MAXDOP within guidance cannot give a query DOP
            above 8 on its own, so the degree is coming from a database-scoped MAXDOP, a workload group or a hint. */
-        var s = ReadParallelismSettings(facts);
         const string Explicitly = "genuinely large analytical queries that benefit from parallelism can be granted a higher degree explicitly rather than through a loose global default.";
         var rem = clause + (
-            !s.Read || s.CapsMaxdop
+            s.Rec is null
+                ? fallback.Remediation
+            : s.UseFixedText || s.CapsMaxdop
                 ? "The cap above brings these queries in line with the box's topology; " + Explicitly
                 : s.Maxdop is not null
                     ? $"MAXDOP at {s.Maxdop} is within guidance, so these queries are getting their degree from somewhere else: a database-scoped MAXDOP (ALTER DATABASE SCOPED CONFIGURATION), a Resource Governor workload group MAX_DOP, or an OPTION (MAXDOP n) hint; find which and bring it in line. Even so, " + Explicitly

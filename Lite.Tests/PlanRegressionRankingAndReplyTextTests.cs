@@ -206,7 +206,7 @@ public class PlanRegressionRankingAndReplyTextTests : IClassFixture<SharedDuckDb
     private static Fact Maxdop0 => new() { Source = "config", Key = "CONFIG_MAXDOP", Value = 0 };
 
     [Theory]
-    [InlineData(2, "every scheduler (2 on this server)")]
+    [InlineData(8, "every scheduler (8 on this server)")]
     [InlineData(128, "every scheduler (up to 64 of this server's 128)")]
     public void MaxdopZeroHeadline_UsesTheServersOwnSchedulerCount(int cpus, string expected)
     {

@@ -116,7 +116,7 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
         Assert.NotEmpty(rows);
         Assert.Equal(
             doc.RootElement.GetProperty("recommendations").EnumerateArray()
-                .Select(r => (r.GetProperty("setting").GetString(), r.GetProperty("current_value").GetInt32(), r.GetProperty("suggested_value").GetInt32(), r.GetProperty("status").GetString())),
+                .Select(r => (r.GetProperty("setting").GetString(), r.GetProperty("current_value").GetInt32(), (int?)r.GetProperty("suggested_value").GetInt32(), r.GetProperty("status").GetString())),
             rows.Select(r => ((string?)r.Setting, r.CurrentValue, r.SuggestedValue, (string?)r.Status)));
         Assert.All(rows, r => Assert.Equal(r.Status == "ok" ? HealthSeverity.Healthy : HealthSeverity.Warning, r.Severity));
         Assert.Contains(rows, r => r.Status == "ok");
@@ -146,11 +146,11 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
         Assert.Contains("may not have run yet", box, StringComparison.Ordinal);
     }
 
-    /// <summary>The MAXDOP audit follows the vCores on an Azure SQL Database. The seeded row holds the host's 32 cores per socket
-    /// beside 4 vCores, so a recommendation taken from cores per socket would read 8 and one taken from the vCores reads 4. An
+    /// <summary>The MAXDOP audit follows the vCores on an Azure SQL Database. The seeded row holds 8 visible schedulers and the host's 32
+    /// cores per socket beside 4 vCores, so either of those would suggest 8 and the vCores suggest nothing. An
     /// Azure SQL Database collects no <c>server_config</c> in production; the rows are seeded here to reach the recommendation.</summary>
     [Fact]
-    public async Task AuditConfig_OnAzureSqlDatabase_RecommendsMaxdopFromTheVcores_NotTheHostsCoresPerSocket()
+    public async Task AuditConfig_OnAzureSqlDatabase_WithFourVcores_SuggestsNoMaxdop()
     {
         await SeedServerPropertiesAsync(_azureServerId, AzureServerName, CollectorEngineCapability.AzureSqlDatabaseEngineEdition, vcoreCount: 4, coresPerSocket: 32);
         await SeedServerConfigAsync(_azureServerId, AzureServerName);
@@ -158,23 +158,23 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
         var json = await McpAnalysisTools.AuditConfig(new AnalysisService(_duckDb), new LocalDataService(_duckDb), _serverManager, AzureServerName);
 
         var maxdop = MaxdopRecommendation(json);
-        Assert.Equal(4, maxdop.GetProperty("suggested_value").GetInt32());
-        var text = maxdop.GetProperty("recommendation").GetString()!;
-        Assert.Contains("vCores", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("this server's logical processors", text, StringComparison.Ordinal);
+        Assert.Equal(0, maxdop.GetProperty("current_value").GetInt32());
+        Assert.Equal(JsonValueKind.Null, maxdop.GetProperty("suggested_value").ValueKind);
+        Assert.Equal("ok", maxdop.GetProperty("status").GetString());
+        Assert.Contains("4 vCores", maxdop.GetProperty("recommendation").GetString()!, StringComparison.Ordinal);
     }
 
     /// <summary>The same rows on SQL Server recommend from the logical processors, whatever the socket layout.</summary>
     [Fact]
     public async Task AuditConfig_OffAzureSqlDatabase_RecommendsMaxdopFromTheLogicalProcessors()
     {
-        await SeedServerPropertiesAsync(_boxServerId, BoxServerName, engineEdition: 3, vcoreCount: null, coresPerSocket: 1, cpuCount: 6);
+        await SeedServerPropertiesAsync(_boxServerId, BoxServerName, engineEdition: 3, vcoreCount: null, coresPerSocket: 1, cpuCount: 16);
         await SeedServerConfigAsync(_boxServerId, BoxServerName);
 
         var json = await McpAnalysisTools.AuditConfig(new AnalysisService(_duckDb), new LocalDataService(_duckDb), _serverManager, BoxServerName);
 
         var maxdop = MaxdopRecommendation(json);
-        Assert.Equal(6, maxdop.GetProperty("suggested_value").GetInt32());
+        Assert.Equal(8, maxdop.GetProperty("suggested_value").GetInt32());
         Assert.Contains("logical processors", maxdop.GetProperty("recommendation").GetString(), StringComparison.Ordinal);
     }
 
@@ -231,16 +231,16 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
     [Fact]
     public async Task AuditConfig_MaxdopAboveGuidance_NamesTheLogicalProcessorsItUsed()
     {
-        await SeedServerPropertiesAsync(_boxServerId, BoxServerName, engineEdition: 3, coresPerSocket: 1, cpuCount: 4);
-        await SeedServerConfigAsync(_boxServerId, BoxServerName, maxdop: 8);
+        await SeedServerPropertiesAsync(_boxServerId, BoxServerName, engineEdition: 3, coresPerSocket: 1, cpuCount: 8);
+        await SeedServerConfigAsync(_boxServerId, BoxServerName, maxdop: 16);
 
         var json = await McpAnalysisTools.AuditConfig(new AnalysisService(_duckDb), new LocalDataService(_duckDb), _serverManager, BoxServerName);
 
         var maxdop = MaxdopRecommendation(json);
         Assert.Equal("review", maxdop.GetProperty("status").GetString());
-        Assert.Equal(4, maxdop.GetProperty("suggested_value").GetInt32());
+        Assert.Equal(8, maxdop.GetProperty("suggested_value").GetInt32());
         var text = maxdop.GetProperty("recommendation").GetString()!;
-        Assert.Contains("guidance of 4", text, StringComparison.Ordinal);
+        Assert.Contains("guidance of 8", text, StringComparison.Ordinal);
         Assert.Contains("logical processors", text, StringComparison.Ordinal);
     }
 
@@ -248,13 +248,13 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
     [Fact]
     public async Task AuditConfig_MaxdopAboveGuidance_OnAzureSqlDatabase_NamesTheVcores()
     {
-        await SeedServerPropertiesAsync(_azureServerId, AzureServerName, CollectorEngineCapability.AzureSqlDatabaseEngineEdition, vcoreCount: 4, coresPerSocket: 32);
-        await SeedServerConfigAsync(_azureServerId, AzureServerName, maxdop: 8);
+        await SeedServerPropertiesAsync(_azureServerId, AzureServerName, CollectorEngineCapability.AzureSqlDatabaseEngineEdition, vcoreCount: 8, coresPerSocket: 32);
+        await SeedServerConfigAsync(_azureServerId, AzureServerName, maxdop: 16);
 
         var json = await McpAnalysisTools.AuditConfig(new AnalysisService(_duckDb), new LocalDataService(_duckDb), _serverManager, AzureServerName);
 
         var recommendation = MaxdopRecommendation(json).GetProperty("recommendation").GetString();
-        Assert.Contains("guidance of 4", recommendation);
+        Assert.Contains("guidance of 8", recommendation);
         Assert.Contains("vCores", recommendation);
     }
 
