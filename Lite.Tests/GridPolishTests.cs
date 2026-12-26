@@ -104,8 +104,8 @@ public sealed class GridPolishTests
                     }
                 }
 
-                var red = Color.FromRgb(0xFF, 0x6B, 0x6B);
-                var green = Color.FromRgb(0x4E, 0xC9, 0xB0);
+                var red = theme == "DarkTheme" ? Color.FromRgb(0xFF, 0x6B, 0x6B) : Color.FromRgb(0xB7, 0x1C, 0x1C);
+                var green = theme == "DarkTheme" ? Color.FromRgb(0x4E, 0xC9, 0xB0) : Color.FromRgb(0x1B, 0x5E, 0x20);
                 Expect("ExecutionDeltaDisplay", false, normal);
                 Expect("DurationDeltaDisplay", false, red);
                 Expect("CpuDeltaDisplay", false, green);
