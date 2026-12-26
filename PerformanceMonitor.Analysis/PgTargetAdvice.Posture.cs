@@ -45,13 +45,17 @@ public static partial class PgTargetAdvice
 
         if (fact.Metadata.GetValueOrDefault("managed_by_platform") == 1)
         {
+            var alloyDb = fact.Metadata.GetValueOrDefault(PgTargetScorer.IsAlloyDbKey) == 1;
+            var platform = alloyDb ? "AlloyDB" : "Aurora";
+            var product = alloyDb ? "AlloyDB for PostgreSQL" : "Aurora PostgreSQL";
+            var settings = alloyDb ? "database flags do" : "parameter group does";
             return new AdviceBlock(
                 Headline:
-                    $"{settingName} is managed by Aurora: reported for posture, not graded",
+                    $"{settingName} is managed by {platform}: reported for posture, not graded",
                 Investigation:
-                    $"The configuration snapshot{snapshot} reports {settingName} = {(fact.Value == 1 ? "off" : "on")}. On Aurora PostgreSQL the storage layer owns durability for this setting and the parameter group does not expose it, so the value is the platform's, not this server's operator's, and no finding is raised on it.",
+                    $"The configuration snapshot{snapshot} reports {settingName} = {(fact.Value == 1 ? "off" : "on")}. On {product} the storage layer owns durability for this setting and the {settings} not expose it, so the value is the platform's, not this server's operator's, and no finding is raised on it.",
                 Remediation:
-                    "Nothing to change here. Durability on Aurora is a property of the storage service; the one durability setting the operator does own on Aurora is synchronous_commit, which has its own posture fact.");
+                    $"Nothing to change here. Durability on {platform} is a property of the storage service; the one durability setting the operator does own on {platform} is synchronous_commit, which has its own posture fact.");
         }
 
         if (fact.Value != 1 && key == PgTargetFactKeys.PostureDataChecksums)

@@ -220,7 +220,7 @@ SELECT
 FROM sampled";
 
     /// <summary>
-    /// #12136: the newest <c>pg_server_config</c> snapshot values for the wal-buffers fact and the backend-fsync advice
+    /// #12136: the newest <c>pg_server_config</c> snapshot values for the wal-buffers fact, the backend-fsync advice and the WAL directory fact
     /// (<c>$1</c> server, <c>$2</c> window end, <c>$3</c> the <see cref="ConfigSnapshotLowerBounds"/> lower bound, #3928).
     /// <c>collection_time</c> is projected so the fact can say how old the snapshot is.
     /// </summary>
@@ -242,7 +242,7 @@ AND   c.collection_time = (
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
-AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_target', 'checkpoint_flush_after', 'bgwriter_flush_after')";
+AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_target', 'checkpoint_flush_after', 'bgwriter_flush_after', 'wal_keep_size', 'max_wal_size')";
 
     /// <summary>
     /// <c>PG_WAL_BUFFERS_FULL</c> and <c>PG_BACKEND_FSYNC</c> (#12136), emitted only when the counter rose with two samples.

@@ -619,27 +619,68 @@ public static partial class PgTargetAdvice
 
     private static AdviceBlock ComposeConfigMaintWorkMem(IReadOnlyDictionary<string, Fact> facts)
     {
-        if (!facts.TryGetValue(PgTargetFactKeys.ConfigMaintWorkMem, out _))
+        if (!facts.TryGetValue(PgTargetFactKeys.ConfigMaintWorkMem, out var setting))
             return s_maintWorkMemStatic;
+
+        var suggested = SizingSentence(facts, PgTargetFactKeys.ConfigMaintWorkMem);
+        /* The sentence can also be the reason a raise is blocked, and that helps no index build. */
+        if (suggested is not null && PgConfigSizing.Suggest(facts)[PgTargetFactKeys.ConfigMaintWorkMem].Text is not null)
+            suggested += " That helps index builds and manual vacuums.";
+        if (setting.Metadata.GetValueOrDefault(PgTargetScorer.MaintWorkMemServerMajorKey) is var major && major > PgTargetScorer.LastMajorWithDeadTupleArray)
+        {
+            return new AdviceBlock(
+                Headline: $"maintenance_work_mem does not hold autovacuum back on PostgreSQL {major:0}",
+                Investigation: "PostgreSQL 17 and later keep dead-tuple identifiers in a compact store, so the memory limit rarely forces a vacuum to scan the indexes more than once.",
+                Remediation: suggested is null
+                    ? "Nothing to change for autovacuum. Look at the backlogged table's own settings and at what blocks its vacuum."
+                    : suggested + " For the autovacuum backlog, look at the table's own settings and at what blocks its vacuum.");
+        }
+
+        double? limit = setting.Metadata.TryGetValue(PgTargetScorer.MaintWorkMemAutovacuumBytesKey, out var autovacuumBytes) ? autovacuumBytes : null;
+        /* A sized maintenance_work_mem does not reach autovacuum when autovacuum_work_mem has its own value. */
+        var ownLimit = limit is { } own && setting.Metadata.TryGetValue("bytes", out var maintBytes) && own != maintBytes;
 
         /* A sized value, or the reason a raise is blocked, replaces the advice to raise autovacuum_work_mem. */
         var block = s_maintWorkMemStatic with
         {
-            Remediation = SizingSentence(facts, PgTargetFactKeys.ConfigMaintWorkMem) is { } sized
-                ? sized + " Autovacuum workers use this setting unless autovacuum_work_mem is set."
+            Remediation = suggested is { } sized
+                ? sized + (ownLimit
+                    ? " It does not reach autovacuum, which uses autovacuum_work_mem here. If a vacuum needs more than one index pass, raise autovacuum_work_mem " +
+                      "(a reload is enough) to the largest backlog's dead-tuple count × 6 bytes on PostgreSQL 16 and earlier. Every autovacuum worker may take that much memory at once."
+                    : " Autovacuum workers use this setting unless autovacuum_work_mem is set.")
                 : Join(s_maintWorkMemStatic.Remediation, NoMemorySentence(facts, PgTargetFactKeys.ConfigMaintWorkMem)),
         };
 
         if (facts.TryGetValue(PgTargetFactKeys.AutovacuumBacklog, out var bl) && bl.Severity > 0)
         {
-            var table = string.IsNullOrEmpty(bl.ObjectName) ? "the backlogged table" : bl.ObjectName;
-            var dead = bl.Metadata.GetValueOrDefault(PgTargetScorer.BacklogDeadTuplesKey);
-            var bytesNeeded = dead * 6;
+            /* The table that needs the most memory, which can differ from the backlog card's own table. */
+            var most = setting.Ranked.Count > 0 ? setting.Ranked[0] : null;
+            var table = most?.ObjectName ?? (string.IsNullOrEmpty(bl.ObjectName) ? "the backlogged table" : bl.ObjectName);
+            var dead = most?.Value ?? bl.Metadata.GetValueOrDefault(PgTargetScorer.BacklogDeadTuplesKey);
+            var bytesNeeded = dead * PgTargetScorer.DeadTupleIdBytes;
+            var limitText = limit is { } allowed ? $" Autovacuum may use {FmtBytes(allowed)} per worker here." : string.Empty;
+            if (limit is { } max && (bytesNeeded <= max || max >= PgTargetScorer.DeadTupleArrayMaxBytes))
+            {
+                var fits = bytesNeeded <= Math.Min(max, PgTargetScorer.DeadTupleArrayMaxBytes);
+                return new AdviceBlock(
+                    Headline: fits
+                        ? $"maintenance_work_mem is large enough for {table}'s {Fmt(dead)} dead tuples"
+                        : $"{table}'s {Fmt(dead)} dead tuples need more than the 1 GB PostgreSQL 16 and earlier can use",
+                    Investigation: $"{table} (PG_AUTOVACUUM_BACKLOG) needs about {FmtBytes(bytesNeeded)} to collect its dead tuples in one index pass on PostgreSQL 16 and earlier.{limitText}",
+                    Remediation: (suggested, fits) switch
+                    {
+                        (null, true) => "Nothing to change for this setting. More memory does not shorten this vacuum.",
+                        (null, false) => "Do not raise this setting: more memory is not used. Vacuum the table more often, with a lower autovacuum_vacuum_scale_factor on it.",
+                        (_, true) => suggested + " More memory does not shorten this autovacuum.",
+                        (_, false) => suggested + " For this table, vacuum more often, with a lower autovacuum_vacuum_scale_factor on it.",
+                    });
+            }
+
             return block with
             {
                 Headline = $"maintenance_work_mem is being tested by {table}'s {Fmt(dead)} dead tuples",
                 Investigation = s_maintWorkMemStatic.Investigation +
-                    $" Here: {table} carries {Fmt(dead)} dead tuples (PG_AUTOVACUUM_BACKLOG), which on PostgreSQL 16 and earlier needs about {FmtBytes(bytesNeeded)} of autovacuum_work_mem to collect in one index pass.",
+                    $" Here: {table} carries {Fmt(dead)} dead tuples (PG_AUTOVACUUM_BACKLOG), which on PostgreSQL 16 and earlier needs about {FmtBytes(bytesNeeded)} to collect in one index pass.{limitText}",
             };
         }
 

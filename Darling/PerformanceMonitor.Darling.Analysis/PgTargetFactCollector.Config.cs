@@ -60,7 +60,7 @@ AND   c.name IN (
           'track_io_timing', 'checkpoint_timeout', 'checkpoint_completion_target', 'wal_compression',
           'bgwriter_delay', 'bgwriter_lru_maxpages',
           'max_connections', 'superuser_reserved_connections', 'reserved_connections',
-          'work_mem', 'maintenance_work_mem', 'autovacuum',
+          'work_mem', 'maintenance_work_mem', 'autovacuum_work_mem', 'autovacuum',
           'huge_pages_status', 'shared_memory_size_in_huge_pages')";
 
     /// <summary>
@@ -272,6 +272,9 @@ AND   c.name IN (
             {
                 var fact = ConfigFact(context, PgTargetFactKeys.ConfigMaintWorkMem, ToMb(maintWorkMem), mwmRow, snapshotAgeSeconds);
                 fact.Metadata["bytes"] = maintWorkMem;
+                /* autovacuum_work_mem = -1 means "use maintenance_work_mem", and ToBytes keeps the -1. */
+                fact.Metadata[PgTargetScorer.MaintWorkMemAutovacuumBytesKey] =
+                    TryBytes(settings, "autovacuum_work_mem", out var autovacuumWorkMem, out _) && autovacuumWorkMem >= 0 ? autovacuumWorkMem : maintWorkMem;
                 facts.Add(fact);
             }
 

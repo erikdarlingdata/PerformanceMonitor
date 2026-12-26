@@ -454,6 +454,8 @@ public static partial class PgTargetAdvice
     public const string WalSpanHoursKey = "span_hours";
     public const string WalArchiveReadyFilesKey = "archive_ready_files";
     public const string WalArchivingKey = "archiving";
+    /// <summary><c>wal_keep_size</c> in bytes, present only when it is above 0 (#13335).</summary>
+    public const string WalKeepBytesKey = "wal_keep_bytes";
     /// <summary>#12190: unix seconds of the newest <c>.backup</c> history file seen in pg_wal, a lower bound. Absent when none was seen or pg_wal could not be listed.</summary>
     public const string WalBaseBackupSeenKey = "base_backup_seen_unix";
 
@@ -483,6 +485,10 @@ public static partial class PgTargetAdvice
                 ? $"The archiver has {files.ToString("0", CultureInfo.InvariantCulture)} segments waiting (.ready files), so it is not keeping up: check get_pg_disk_usage for the last failure."
                 : "The archiver has no .ready backlog, so it is keeping up.";
 
+        var keepLine = Meta(WalKeepBytesKey) is var keep && keep > 0
+            ? $" wal_keep_size keeps {FmtBytes(keep)} on purpose, and the directory is larger than that."
+            : string.Empty;
+
         /* #12157: the sentence about the two figures is kept only when the block has figures to read, so the no-fact block does not describe numbers it does not print. */
         var figuresNote = fact is null
             ? string.Empty
@@ -495,7 +501,7 @@ public static partial class PgTargetAdvice
             Investigation:
                 "PostgreSQL keeps WAL segments until a checkpoint has passed them and nothing still needs them. A directory that keeps growing means " +
                 "something holds segments back: a failing or slow archive_command, a replication slot whose consumer is behind or gone, a large wal_keep_size, " +
-                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + backupLine + figuresNote,
+                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + keepLine + backupLine + figuresNote,
             Remediation:
                 "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
                 "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot rather than deleting files from pg_wal, which corrupts " +
