@@ -38,14 +38,21 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The start the time range picker's "Data starts" note names (#13313): <paramref name="dataStart"/>, or the server's first hourly query or
-    /// procedure row when that is older. The hourly history outlives raw <c>wait_stats</c>, but the charts have no rows there, so their axis
+    /// procedure bucket when that is at least an hour older. A bucket is stamped with the start of its hour, so a closer one can hold the same
+    /// first rows. The hourly history outlives raw <c>wait_stats</c>, but the charts have no rows there, so their axis
     /// keeps <paramref name="dataStart"/>. A read that fails throws.
     /// </summary>
-    public async Task<DateTime?> GetPickerDataStartAsync(int serverId, bool isPostgres, DateTime? dataStart, CancellationToken cancellationToken = default) =>
-        isPostgres
-            ? dataStart
-            : Earlier(dataStart, await OldestStoredAsync(
-                null, [.. ServerDataStart.QueryStatsHourlyViews, .. ServerDataStart.ProcedureStatsHourlyViews], serverId, cancellationToken));
+    public async Task<DateTime?> GetPickerDataStartAsync(int serverId, bool isPostgres, DateTime? dataStart, CancellationToken cancellationToken = default)
+    {
+        if (isPostgres)
+        {
+            return dataStart;
+        }
+
+        var hourly = await OldestStoredAsync(
+            null, [.. ServerDataStart.QueryStatsHourlyViews, .. ServerDataStart.ProcedureStatsHourlyViews], serverId, cancellationToken);
+        return dataStart is null || hourly <= dataStart.Value.AddHours(-1) ? hourly : dataStart;
+    }
 
     /// <summary>One server's oldest row over a raw table and the hourly rollups the store has (<see cref="ServerDataStart.OldestSql"/>), as UTC.</summary>
     private async Task<DateTime?> OldestStoredAsync(string? rawTable, IEnumerable<string> hourlyViews, int serverId, CancellationToken cancellationToken)

@@ -123,7 +123,7 @@ public sealed class ViewerOldRangeNotesLiveTests
         }
 
         Assert.Equal((null, null), await StartsAsync());
-        var raw = now.AddDays(-30);
+        var raw = now.AddDays(-30).AddMinutes(41);
         await RunAsync(connection,
             $"INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_wait_time_ms) VALUES (1, $1, {Server}, 's', 'W', 1)", ct, raw);
         Assert.Equal((raw, raw), await StartsAsync());
@@ -132,7 +132,14 @@ public sealed class ViewerOldRangeNotesLiveTests
         await RunAsync(connection, $"INSERT INTO collect.query_stats_hourly (server_id, bucket) VALUES ({Other}, $1), ({Server}, $2)", ct, now.AddDays(-80), now.AddDays(-5));
         Assert.Equal((raw, raw), await StartsAsync());
 
-        await RunAsync(connection, $"INSERT INTO collect.procedure_stats_io_hourly (server_id, bucket) VALUES ({Server}, $1)", ct, now.AddDays(-60));
+        /* The bucket of the hour the server was added in starts before its first row, and is no older history. The hour before is. */
+        var bucket = $"INSERT INTO collect.procedure_stats_io_hourly (server_id, bucket) VALUES ({Server}, $1)";
+        await RunAsync(connection, bucket, ct, raw.AddMinutes(-41));
+        Assert.Equal((raw, raw), await StartsAsync());
+        await RunAsync(connection, bucket, ct, raw.AddMinutes(-101));
+        Assert.Equal((raw, raw.AddMinutes(-101)), await StartsAsync());
+
+        await RunAsync(connection, bucket, ct, now.AddDays(-60));
         Assert.Equal((raw, now.AddDays(-60)), await StartsAsync());
 
         await RunAsync(connection, "DELETE FROM collect.wait_stats", ct);
