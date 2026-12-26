@@ -93,6 +93,31 @@ SELECT i, TIMESTAMP '2026-09-01 00:00:00' + INTERVAL (i) MINUTE, 1, 'S1', 'Sales
         Assert.Equal(alertsBefore > 0 ? 1 : 0, Scalar(initializer, "SELECT COUNT(*) FROM v_config_alert_log WHERE dismissed"));
     }
 
+    /// <summary>A timed pass deletes the live row it exported before the dismissal, so the file must not hold the older copy (#13377).</summary>
+    [Fact]
+    public async Task AnAlertDismissedWhileATimedPassRuns_StaysDismissed()
+    {
+        var initializer = await OpenAsync();
+        await initializer.CreateArchiveViewsAsync();
+        AddAlerts(initializer, 0, 3);
+        var service = new ArchiveService(initializer, _archiveDir)
+        {
+            ExportReadHoldForTests = (table, _, entered) =>
+            {
+                if (table == "config_alert_log" && !entered)
+                    Exec(initializer, "UPDATE config_alert_log SET dismissed = TRUE WHERE current_value = 0");
+            }
+        };
+
+        await service.ArchiveOldDataAsync(hotDataDays: 7);
+        service.TimestampForTests = "20260930_0000";
+        await service.ArchiveOldDataAsync(hotDataDays: 7);
+
+        Assert.Equal(0, Scalar(initializer, "SELECT COUNT(*) FROM config_alert_log"));
+        Assert.Equal(3, Scalar(initializer, "SELECT COUNT(*) FROM v_config_alert_log"));
+        Assert.Equal(1, Scalar(initializer, "SELECT COUNT(*) FROM v_config_alert_log WHERE dismissed"));
+    }
+
     /// <summary>The table is exported a second time only when a backfill slice was written after its first export.</summary>
     [Theory]
     [InlineData(true, 3)]

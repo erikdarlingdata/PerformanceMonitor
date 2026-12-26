@@ -112,13 +112,13 @@ VALUES ('rule-1', true, TIMESTAMP '2026-09-01 00:00:00', NULL, 'test', 'S1', 'Bl
         var initializer = await SeedAsync();
         var service = new ArchiveService(initializer, _archiveDir);
 
-        /* collection_log is the last archivable table, so config_alert_log's export is already on disk as a
-           temp when this throws: the failure must take that temp with it. */
+        /* config_alert_log is exported last, so collection_log's export is already on disk as a temp when this throws: the failure must
+           take that temp with it. */
         var exportsStarted = 0;
         service.BeforeTableExportForTests = table =>
         {
             exportsStarted++;
-            if (table == "collection_log")
+            if (table == "config_alert_log")
                 throw new IOException("There is not enough space on the disk.");
         };
 
