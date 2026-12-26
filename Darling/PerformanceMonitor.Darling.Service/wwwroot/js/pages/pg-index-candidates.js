@@ -11,10 +11,11 @@
  * the statements it serves, where the suggestion came from and the figures the read returns. It is read-only. The hypothetical index check
  * runs SQL on the monitored server, so it stays in the Viewer: this page has no checkbox and no button, only a note that says where it is.
  *
- * Only util.js, plain-text.js and pg-xmin-text.js are imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
+ * Only util.js, plain-text.js, pg-grid-text.js and pg-xmin-text.js are imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
  */
 import { el, captionStrip } from "../util.js";
 import { plainText, ENGINE_GATE_MARK } from "../plain-text.js";
+import { pgOnlyCyclesText } from "../pg-grid-text.js";
 import { pgXminClearedText, pgXminNoRowsText } from "./pg-xmin-text.js";
 
 /** The sentence under the grid. It names the Viewer panel and the button, and offers nothing to click here. It is a caption (what this page leaves to the Viewer), not a caveat about the data. */
@@ -189,6 +190,7 @@ export function noCandidateText(data) {
     #13180: a cell of the xmin horizon read words an answer with no current holder as the Vacuum tab does. */
 export function withEmptyText(cell) {
   if (cell && cell.read === "get_pg_xmin_horizon") return { ...cell, noRowsFrom: cell.viz === "table" ? pgXminNoRowsText : pgXminClearedText };
+  if (cell && cell.read === "get_pg_blocking") return { ...cell, noRowsFrom: (data) => pgOnlyCyclesText(data) };
   return cell && cell.read === "get_pg_index_candidates" ? { ...cell, emptyFrom: noCandidateText } : cell;
 }
 

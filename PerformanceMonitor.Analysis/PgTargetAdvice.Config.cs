@@ -979,6 +979,7 @@ public static partial class PgTargetAdvice
                 "only an advisory card (D5). It is NOT a memory figure and this product never treats it as one.",
             Remediation:
                 (SizingSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize)
+                    ?? InRangeSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize)
                     ?? Join("Set effective_cache_size to roughly 50-75 % of the host's RAM.",
                         NoMemorySentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize))) +
                 " It is a planner hint, reloadable with no restart. Counter-objective: set too high, the planner " +

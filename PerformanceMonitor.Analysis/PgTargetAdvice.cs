@@ -60,6 +60,10 @@ public static partial class PgTargetAdvice
             ? s.Why
             : null;
 
+    /// <summary>The sentence for a setting whose current value the sizing accepts.</summary>
+    private static string? InRangeSentence(IReadOnlyDictionary<string, Fact> facts, string key) =>
+        PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && s is { Text: null, OutOfRange: false, Missing: null } ? s.Why : null;
+
     /// <summary>The missing host memory sentence, for the settings sized from memory alone.</summary>
     private static string? NoMemorySentence(IReadOnlyDictionary<string, Fact> facts, string key) =>
         PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && s.Missing == "host memory" ? s.Why : null;

@@ -149,7 +149,8 @@ public static class PgConfigSizing
         {
             /* Google documents 10 to 70 percent for this flag and starts a server at about 40: https://docs.cloud.google.com/sql/docs/postgres/flags */
             if (fact.Value >= memory * 0.35 && fact.Value <= memory * 0.70) return Fine();
-            var most = RoundDown(memory * 0.70);
+            var step = memory * 0.70 >= 8192 ? 1024 : memory * 0.70 >= 1024 ? 256 : 64;
+            var most = Math.Floor(memory * 0.70 / step) * step;
             return Memory(most, $"Set effective_cache_size to {Size(most)}. Google documents at most 70 percent of the instance's {HostSize(memory)} of memory for it.", host);
         }
 
