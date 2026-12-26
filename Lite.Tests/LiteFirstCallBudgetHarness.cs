@@ -650,7 +650,7 @@ public sealed class LiteFirstCallBudgetHarness
     /* ═══════════════════════════ the host ═══════════════════════════ */
 
     /// <summary>The real <see cref="McpHostService"/> (its registration, call-tool filters and pipeline) over a store, on a loopback port, with a real MCP client over HTTP.</summary>
-    private sealed class RunningHost : IAsyncDisposable
+    internal sealed class RunningHost : IAsyncDisposable
     {
         private readonly McpHostService _service;
 

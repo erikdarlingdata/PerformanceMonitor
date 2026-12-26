@@ -175,7 +175,9 @@ internal static class LiteSpeedBudgetStore
     internal static async Task<Seeded> SeedAsync(string dataRoot, DateTime endUtc, CancellationToken cancellationToken = default)
         => await SeedAsync(dataRoot, endUtc, 1.0, cancellationToken);
 
-    internal static async Task<Seeded> SeedAsync(string dataRoot, DateTime endUtc, double scale, CancellationToken cancellationToken = default)
+    /// <summary><paramref name="archivedDays"/> is how many of the oldest days move to the archive files. 0 leaves every row live.</summary>
+    internal static async Task<Seeded> SeedAsync(string dataRoot, DateTime endUtc, double scale, CancellationToken cancellationToken = default,
+        int archivedDays = Days - HotDays)
     {
         RefuseRealStore(dataRoot);
         if (scale <= 0) throw new ArgumentOutOfRangeException(nameof(scale));
@@ -275,14 +277,14 @@ internal static class LiteSpeedBudgetStore
 
         var archiveService = new ArchiveService(duckDb, duckDb.ArchivePath);
         /* Hours from now back to the start of the hot window (the newest 6 days). The archived span is the 24 hours before that. */
-        var hotHours = (int)Math.Max(1, Math.Floor((DateTime.UtcNow - end.AddDays(-HotDays)).TotalHours));
+        var hotHours = (int)Math.Max(1, Math.Floor((DateTime.UtcNow - end.AddDays(-(Days - archivedDays))).TotalHours));
         var passes = 0;
         var passSeconds = new List<double>();
         var stampDays = new List<string>();
         /* A Lite archives every hour: each pass takes the hours older than its cutoff, so the archived span arrives one hour at a time
            (#11715). The pass stamps its files with the minute it ran, so each pass's stamp is the simulated time of the pass, the newest
            pass at the end of the window. Lite's own compaction runs at the end of every pass, as it does in a running Lite. */
-        for (var step = (Days - HotDays) * 24 - ArchiveStepHours; step >= 0; step -= ArchiveStepHours)
+        for (var step = archivedDays * 24 - ArchiveStepHours; step >= 0; step -= ArchiveStepHours)
         {
             var passOpened = DateTime.UtcNow;
             var passHours = hotHours + step;
