@@ -897,8 +897,8 @@ LIMIT 1";
 
         var rdsCpu = PublishedRdsCpuIngestor();
 
-        var outcome = await rdsCpu.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+        var outcome = await LimitedRdsAsync(server, host, (store, limited) => rdsCpu.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, store, limited), cancellationToken);
 
         /* #9523: booked the way the three log ingests are. The watermark read and the COPY are storage time, and
            the Describe calls and the Performance Insights call are the fetch. */
@@ -923,9 +923,9 @@ LIMIT 1";
 
         var started = Stopwatch.GetTimestamp();
 
-        var outcome = await ingestor.IngestAsync(
+        var outcome = await LimitedRdsAsync(server, host, (store, limited) => ingestor.IngestAsync(
             server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey,
-            CollectorFrequencyMinutesFor("pg_wait_insights", server.ServerId), cancellationToken);
+            CollectorFrequencyMinutesFor("pg_wait_insights", server.ServerId), store, limited), cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -1115,8 +1115,8 @@ LIMIT 1";
 
         var ingestor = PublishedRdsEventsIngestor();
 
-        var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken: cancellationToken);
+        var outcome = await LimitedRdsAsync(server, host, (store, limited) => ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, store: store, cancellationToken: limited), cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -1150,6 +1150,18 @@ LIMIT 1";
 
     /// <summary>The tests' way to say whether the monitoring host has AWS credentials, without a search.</summary>
     internal void UseAwsHostCredentialsForTests(Targets.AwsHostCredentials credentials) => _awsHost = credentials;
+
+    /// <summary>The AWS read of a PostgreSQL server under the run's time limit (#13272). A host that is not an RDS endpoint makes no AWS call.</summary>
+    private Task<RdsIngestOutcome> LimitedRdsAsync(
+        ServerRuntime server, string host, Func<Targets.RdsStorePhase, CancellationToken, Task<RdsIngestOutcome>> ingest, CancellationToken cancellationToken)
+    {
+        var store = new Targets.RdsStorePhase();
+
+        return Targets.RdsEndpoint.TryParse(host) is { } endpoint
+            ? Targets.RdsRunLimit.RunAsync(
+                _awsHost.RunLimit, _awsRoles, server.Config.AwsRoleKey, endpoint.Region, store, limited => ingest(store, limited), cancellationToken)
+            : ingest(store, cancellationToken);
+    }
 
     private async Task<CollectorRunResult> RunSqlServerRdsAsync(
         ServerRuntime server, string nothingNewNote, bool readsCloudWatch,
@@ -1231,8 +1243,8 @@ LIMIT 1";
 
         var ingestor = PublishedRdsMetricsIngestor();
 
-        var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken: cancellationToken);
+        var outcome = await LimitedRdsAsync(server, host, (store, limited) => ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, store: store, cancellationToken: limited), cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -1298,8 +1310,8 @@ LIMIT 1";
 
         var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
 
-        var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken: cancellationToken);
+        var outcome = await LimitedRdsAsync(server, host, (store, limited) => ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, store: store, cancellationToken: limited), cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 

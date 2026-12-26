@@ -151,6 +151,11 @@ public sealed class RdsLogEventIngestor
         {
             chunk = await _logs.ReadNewestAsync(host, kind, serverId, cancellationToken, loginConnectionString, role);
         }
+        catch (RdsRunTimeoutException)
+        {
+            /* Before the role arm: an unanswered role is inside it, and only this type makes the worker try less often (#13272). */
+            throw;
+        }
         catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
         {
             /* #5452: the server's AWS role could not be used. Propagated as the role exception itself, not wrapped in the
