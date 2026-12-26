@@ -39,7 +39,7 @@ public static partial class PgTargetScorer
 
     private static partial double ScorePostureFact(Fact fact)
     {
-        /* Platform-owned on Aurora: the value is not the operator's policy, so it is not graded (D6). */
+        /* Platform-owned on Aurora and AlloyDB: the value is not the operator's policy, so it is not graded (D6). */
         if (fact.Metadata.GetValueOrDefault("managed_by_platform") == 1)
             return 0.0;
 

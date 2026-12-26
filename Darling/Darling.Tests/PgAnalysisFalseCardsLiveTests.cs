@@ -35,12 +35,12 @@ public sealed class PgAnalysisFalseCardsLiveTests
     public async Task FsyncOff_IsGradedOnlyWhereTheOperatorOwnsIt(string engineKind, bool managed)
     {
         await using var store = await StoreAsync(engineKind, 16);
-        foreach (var name in new[] { "fsync", "full_page_writes", "synchronous_commit" })
+        foreach (var name in new[] { "fsync", "full_page_writes", "data_checksums", "synchronous_commit" })
             await store.SettingAsync(name, "off", null);
 
         var facts = await store.FactsAsync();
 
-        foreach (var key in new[] { PgTargetFactKeys.PostureFsync, PgTargetFactKeys.PostureFullPageWrites })
+        foreach (var key in new[] { PgTargetFactKeys.PostureFsync, PgTargetFactKeys.PostureFullPageWrites, PgTargetFactKeys.PostureDataChecksums })
         {
             var fact = Assert.Single(facts, f => f.Key == key);
             Assert.Equal(managed, fact.Severity == 0);
@@ -61,12 +61,32 @@ public sealed class PgAnalysisFalseCardsLiveTests
         await store.SettingAsync("maintenance_work_mem", "65536", "kB");
         await store.SettingAsync("autovacuum_work_mem", autovacuumWorkMemKb, "kB");
         for (var hour = 0; hour < 4; hour++)
-            await store.AutovacuumAsync(hour, dead: deadTuples, inserts: 0, autovacuumCount: 1);
+        {
+            await store.AutovacuumAsync(hour, dead: 10_000, inserts: 0, autovacuumCount: 1, table: "queue");
+            await store.AutovacuumAsync(hour, dead: deadTuples, inserts: 0, autovacuumCount: 1, deadLine: deadTuples / 2);
+        }
 
         var facts = await store.FactsAsync();
 
-        Assert.True(Assert.Single(facts, f => f.Key == PgTargetFactKeys.AutovacuumBacklog).Severity > 0);
+        var backlog = Assert.Single(facts, f => f.Key == PgTargetFactKeys.AutovacuumBacklog);
+        Assert.True(backlog.Severity > 0);
+        Assert.Equal("public.queue", backlog.ObjectName);
         Assert.Equal(fires, Assert.Single(facts, f => f.Key == PgTargetFactKeys.ConfigMaintWorkMem).Severity > 0);
+        if (major == 16 && deadTuples > 10_000)
+            Assert.Contains("public.events", PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMaintWorkMem, facts.GroupBy(f => f.Key).ToDictionary(g => g.Key, g => g.First()))!.Headline, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ATablePastOnlyItsDeadLine_IsNotRatedByInsertsThatVacuumsKeepClearing()
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        for (var hour = 0; hour < 6; hour++)
+            await store.AutovacuumAsync(hour, dead: 5_000, inserts: 50_000, autovacuumCount: 1_000 - hour * 18);
+
+        var backlog = Assert.Single(await store.FactsAsync(), f => f.Key == PgTargetFactKeys.AutovacuumBacklog);
+
+        Assert.Equal(5.0, backlog.Value);
+        Assert.Equal(0, backlog.Metadata["backlog_arm_is_insert"]);
     }
 
     [Theory]
@@ -84,15 +104,19 @@ public sealed class PgAnalysisFalseCardsLiveTests
     }
 
     [Theory]
-    [InlineData("8192", false)]
-    [InlineData("4096", true)]
-    [InlineData("0", true)]
-    [InlineData(null, true)]
-    public async Task AWalDirectoryWithinWalKeepSize_IsNotAGrowth(string? walKeepMb, bool fires)
+    [InlineData("8192", null, false)]
+    [InlineData("4096", null, true)]
+    [InlineData("4096", "1024", true)]
+    [InlineData("4096", "2048", false)]
+    [InlineData("0", "8192", true)]
+    [InlineData(null, null, true)]
+    public async Task AWalDirectoryWithinWalKeepSize_IsNotAGrowth(string? walKeepMb, string? maxWalMb, bool fires)
     {
         await using var store = await StoreAsync("postgres", 16);
         if (walKeepMb is not null)
             await store.SettingAsync("wal_keep_size", walKeepMb, "MB");
+        if (maxWalMb is not null)
+            await store.SettingAsync("max_wal_size", maxWalMb, "MB");
         await store.WalDirectoryAsync(5, 2 * Gib);
         await store.WalDirectoryAsync(0.5, 6 * Gib);
 
@@ -138,13 +162,13 @@ INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_
 VALUES ($1, $2, $3, $4, $5, $6, nullif($7, ''), 'sighup', 'configuration file', $6, false)",
             CollectionIdGenerator.Next(), s_end.AddMinutes(-40), ServerId, ServerName, name, setting, unit ?? string.Empty);
 
-        public Task AutovacuumAsync(int hoursAgo, long dead, long inserts, long autovacuumCount) => DarlingMcpTestData.ExecAsync(connection, ct, @"
+        public Task AutovacuumAsync(int hoursAgo, long dead, long inserts, long autovacuumCount, string table = "events", long deadLine = 1_000) => DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_autovacuum_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name,
      live_tuples, dead_tuples, vacuum_threshold, mods_since_analyze, analyze_threshold,
      inserts_since_vacuum, insert_vacuum_threshold, autovacuum_disabled, total_bytes, autovacuum_count)
-VALUES ($1, $2, $3, $4, 'appdb', 'public', 'events', 10000, $5, 1000, 0, 500, $6, 1000, false, 1000000, $7)",
-            CollectionIdGenerator.Next(), s_end.AddHours(-hoursAgo).AddMinutes(-5), ServerId, ServerName, dead, inserts, autovacuumCount);
+VALUES ($1, $2, $3, $4, 'appdb', 'public', $8, 10000, $5, $9, 0, 500, $6, 1000, false, 1000000, $7)",
+            CollectionIdGenerator.Next(), s_end.AddHours(-hoursAgo).AddMinutes(-5), ServerId, ServerName, dead, inserts, autovacuumCount, table, deadLine);
 
         public Task WalDirectoryAsync(double hoursAgo, long bytes) => DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_disk_usage (collection_id, collection_time, server_id, server_name, archive_mode, wal_dir_bytes, wal_dir_files, wal_readable)

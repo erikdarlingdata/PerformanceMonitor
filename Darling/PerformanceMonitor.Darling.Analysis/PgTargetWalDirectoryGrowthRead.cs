@@ -29,8 +29,9 @@ public static class PgTargetWalDirectoryGrowthFinding
     public sealed record Decision(DarlingPgDiskUsageReader.PgDiskUsageRow Oldest, DarlingPgDiskUsageReader.PgDiskUsageRow Newest, long GrowthBytes);
 
     /// <summary><paramref name="rows"/> are the reader's rows, oldest first. Null unless the directory grew past both bars between the first and the last,
-    /// and null while the newest size is within <paramref name="walKeepBytes"/> (<c>wal_keep_size</c>, null when unknown): the server keeps that much on purpose.</summary>
-    public static Decision? Decide(IReadOnlyList<DarlingPgDiskUsageReader.PgDiskUsageRow> rows, long? walKeepBytes = null)
+    /// and null while the newest size is within <paramref name="walKeepBytes"/> (<c>wal_keep_size</c>, null when unknown) plus <paramref name="maxWalBytes"/>
+    /// (<c>max_wal_size</c>): the server keeps the first on purpose, and WAL since the last checkpoint sits on top of it.</summary>
+    public static Decision? Decide(IReadOnlyList<DarlingPgDiskUsageReader.PgDiskUsageRow> rows, long? walKeepBytes = null, long? maxWalBytes = null)
     {
         ArgumentNullException.ThrowIfNull(rows);
         if (rows.Count < 2)
@@ -41,7 +42,7 @@ public static class PgTargetWalDirectoryGrowthFinding
         if (oldest.WalReadable != true || newest.WalReadable != true || oldest.WalDirBytes is not long before || newest.WalDirBytes is not long after)
             return null;
 
-        if (after <= walKeepBytes)
+        if (walKeepBytes > 0 && after <= walKeepBytes + (maxWalBytes ?? 0))
             return null;
 
         var growth = after - before;
@@ -102,7 +103,8 @@ public sealed partial class PgTargetFactCollector
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
             var (settings, _) = await ReadWalSettingsAsync(context, connection);
             var walKeepBytes = settings.TryGetValue("wal_keep_size", out var keep) ? PgSettingValue.ToBytes(keep.Setting, keep.Unit) : null;
-            if (PgTargetWalDirectoryGrowthFinding.Decide(rows, walKeepBytes) is { } decision)
+            var maxWalBytes = settings.TryGetValue("max_wal_size", out var maxWal) ? PgSettingValue.ToBytes(maxWal.Setting, maxWal.Unit) : null;
+            if (PgTargetWalDirectoryGrowthFinding.Decide(rows, walKeepBytes, maxWalBytes) is { } decision)
                 facts.Add(PgTargetWalDirectoryGrowthFinding.ToFact(decision, context.ServerId, walKeepBytes));
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))

@@ -215,6 +215,26 @@ public sealed class PgConfigSizingTests
         Assert.DoesNotContain("Raise autovacuum_work_mem", row.Recommendation, StringComparison.Ordinal);
     }
 
+    /* #13335: 1 GB is the most PostgreSQL 16 uses for dead tuples, so 400 million do not fit whatever the setting. */
+    [Theory]
+    [InlineData(16, 5_250, 64)]
+    [InlineData(16, 400_000_000, 1024)]
+    [InlineData(17, 5_250, 64)]
+    public void ASizedMaintenanceWorkMem_KeepsItsValueBesideABacklogItCannotHelp(int major, double deadTuples, double autovacuumMb)
+    {
+        var knob = F(PgTargetFactKeys.ConfigMaintWorkMem, 64,
+            (PgTargetScorer.MaintWorkMemServerMajorKey, major), (PgTargetScorer.MaintWorkMemAutovacuumBytesKey, autovacuumMb * 1024 * 1024));
+        var backlog = F(PgTargetFactKeys.AutovacuumBacklog, 5, (PgTargetScorer.BacklogDeadTuplesKey, deadTuples));
+        backlog.Severity = 0.6;
+
+        var row = Row(PgTargetFactKeys.ConfigMaintWorkMem, knob, backlog, Memory(64), Overcommit(0.5));
+
+        Assert.Equal("2 GB", row.SuggestedValue);
+        Assert.Contains("maintenance_work_mem to 2 GB", row.Recommendation, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nothing to change", row.Recommendation, StringComparison.Ordinal);
+        Assert.DoesNotContain("Do not raise", row.Recommendation, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheCheckpointCard_CarriesTheSizedMaxWalSize()
     {

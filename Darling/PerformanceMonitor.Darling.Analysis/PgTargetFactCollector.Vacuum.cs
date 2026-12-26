@@ -329,10 +329,10 @@ WITH samples AS (
         live_tuples, dead_tuples, vacuum_threshold,
         inserts_since_vacuum, insert_vacuum_threshold,
         autovacuum_disabled, total_bytes, last_autovacuum, autovacuum_count,
-        (vacuum_threshold > 0 AND dead_tuples > vacuum_threshold)
-            OR (insert_vacuum_threshold > 0 AND inserts_since_vacuum > insert_vacuum_threshold
-                /* A finished vacuum resets the insert count, so a busy table that is over the line again is not behind. */
-                AND COALESCE(autovacuum_count = LAG(autovacuum_count) OVER per_table, true)) AS past_line
+        (vacuum_threshold > 0 AND dead_tuples > vacuum_threshold) AS dead_past_line,
+        /* A finished vacuum resets the insert count, so a busy table that is over the line again is not behind. */
+        (insert_vacuum_threshold > 0 AND inserts_since_vacuum > insert_vacuum_threshold
+            AND COALESCE(autovacuum_count = LAG(autovacuum_count) OVER per_table, true)) AS insert_past_line
     FROM pg_autovacuum_stats
     WHERE server_id = $1
     AND   is_partitioned_parent IS NOT TRUE
@@ -343,8 +343,9 @@ WITH samples AS (
 marked AS (
     SELECT
         s.*,
+        (dead_past_line OR insert_past_line) AS past_line,
         COUNT(*) OVER per_table AS samples_in_window,
-        MAX(CASE WHEN NOT past_line THEN collection_time END) OVER per_table AS last_clear_time
+        MAX(CASE WHEN NOT (dead_past_line OR insert_past_line) THEN collection_time END) OVER per_table AS last_clear_time
     FROM samples AS s
     WINDOW per_table AS (PARTITION BY database_name, schema_name, table_name)
 ),
@@ -404,12 +405,15 @@ SELECT
     GREATEST(
         l.dead_tuples::numeric / NULLIF(l.vacuum_threshold, 0),
         CASE
-            WHEN l.insert_vacuum_threshold > 0
+            WHEN l.insert_past_line
                 THEN l.inserts_since_vacuum::numeric / l.insert_vacuum_threshold
             ELSE 0
         END
     ) AS backlog_ratio,
-    COUNT(*) OVER () AS tables_in_backlog
+    COUNT(*) OVER () AS tables_in_backlog,
+    l.insert_past_line,
+    MAX(l.dead_tuples) OVER () AS most_dead_tuples,
+    FIRST_VALUE(concat_ws('.', l.schema_name, l.table_name)) OVER (ORDER BY l.dead_tuples DESC NULLS LAST) AS most_dead_table
 FROM latest AS l
 JOIN run_start AS rs
   ON  rs.database_name IS NOT DISTINCT FROM l.database_name
@@ -786,7 +790,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
 
                 /* The arm the ratio came from — the backlog read's re-derivation, so the advice names the right line. */
                 var deadRatio = vacuumThreshold > 0 ? (double)dead / vacuumThreshold : 0.0;
-                var insertRatio = insertThreshold > 0 ? (double)inserts / insertThreshold : 0.0;
+                var insertRatio = reader.GetBoolean(21) ? (double)inserts / insertThreshold : 0.0;
                 var insertArm = insertRatio > deadRatio;
 
                 var serverOff = facts.Find(f => f.Key == PgTargetFactKeys.ConfigAutovacuumOff) is { Value: > 0 };
@@ -1091,7 +1095,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
             /* Which arm the ratio came from — the same GREATEST the SQL ranked on, re-derived here so the
                metadata names the arm the number belongs to. */
             var deadRatio = vacuumThreshold > 0 ? (double)dead / vacuumThreshold : 0.0;
-            var insertRatio = insertThreshold > 0 ? (double)inserts / insertThreshold : 0.0;
+            var insertRatio = reader.GetBoolean(21) ? (double)inserts / insertThreshold : 0.0;
             var insertArm = insertRatio > deadRatio;
 
             var fact = new Fact
@@ -1160,7 +1164,10 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
             if (maintWorkMem is not null)
             {
                 maintWorkMem.Metadata[PgTargetScorer.MaintWorkMemBacklogRatioKey] = ratio;
-                maintWorkMem.Metadata[PgTargetScorer.MaintWorkMemBacklogDeadTuplesKey] = dead;
+                /* The table with the most dead tuples, not the subject: a large table has a large line, so its ratio ranks low. */
+                var mostDead = reader.IsDBNull(22) ? 0L : ToInt64(reader.GetValue(22));
+                maintWorkMem.Metadata[PgTargetScorer.MaintWorkMemBacklogDeadTuplesKey] = mostDead;
+                maintWorkMem.Ranked = [new RankedObject(reader.GetString(23), databaseName, mostDead)];
                 if (facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion) is { } version)
                     maintWorkMem.Metadata[PgTargetScorer.MaintWorkMemServerMajorKey] = version.Value;
             }
@@ -1185,7 +1192,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
                    the binding one has an insert slope, and mixing the two arms across rows would put counts from
                    different quantities under one figure name. */
                 var rowDeadRatio = rowVacuumThreshold > 0 ? (double)rowDead / rowVacuumThreshold : 0.0;
-                var rowInsertRatio = rowInsertThreshold > 0 ? (double)rowInserts / rowInsertThreshold : 0.0;
+                var rowInsertRatio = reader.GetBoolean(21) ? (double)rowInserts / rowInsertThreshold : 0.0;
 
                 StampBacklogRanked(
                     fact,
