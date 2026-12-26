@@ -440,6 +440,12 @@ LIMIT " + SamplerTallyCap;
         while (await reader.NextResultAsync(cancellationToken));
 
         var tally = ParseTally(context.State.TryGetValue(TallyStateKey, out var carried) ? carried : null);
+        /* A series of an event the snapshot leaves out never moves again, and every full capture would write it. */
+        foreach (var key in tally.Keys.Where(k => IdleWorkerEvents.Contains($"'{k.Event}'", StringComparison.Ordinal)).ToList())
+        {
+            tally.Remove(key);
+        }
+
         /* #6836: a tally carried from a build that stored 0 for "not reported" on a target without the column.
            Fold those series into the NULL ones so the cumulative counts continue as one series rather than
            freezing at the old key and being written unchanged at every full capture. */

@@ -656,6 +656,21 @@ public sealed class PgWaitSamplerArmTests
         Assert.DoesNotContain(roundTrip.Keys, k => k.QueryId == null);
     }
 
+    /// <summary>#13296: a carried series of an idle worker's event is dropped, so no full capture writes it again. The other series stay.</summary>
+    [Fact]
+    public async Task ACarriedSeriesOfAnIdleWorker_IsDropped()
+    {
+        const string carriedTally = "TimeConsumed\tWalReplayWorkerWaitForLeader\t0\t900\nIPC\tBGUltraFastCachePrewarmPause\t0\t800\nTimeConsumed\tWalReplayLeaderWaitForWorkers\t0\t7\n";
+        var stored = new Dictionary<string, string> { [PgWaitSamplingCollector.TallyStateKey] = carriedTally };
+
+        var (rows, context) = await SamplerCycle(stored, T0, Snap("Lock", "relation", 111, 10));
+
+        Assert.Equal(new[] { "Lock", "TimeConsumed" }, EventTypes(rows));
+        var tally = PgWaitSamplingCollector.ParseTally(context.PendingState[PgWaitSamplingCollector.TallyStateKey]);
+        Assert.Equal(2, tally.Count);
+        Assert.Equal(7, tally[("TimeConsumed", "WalReplayLeaderWaitForWorkers", 0)]);
+    }
+
     [Fact]
     public async Task AnEmptyWindowOnAnEmptyTallyWritesNothing_AndStillRecordsTheInstrument()
     {
