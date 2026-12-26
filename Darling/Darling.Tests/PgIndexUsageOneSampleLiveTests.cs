@@ -62,10 +62,7 @@ VALUES ($1,$2,$3,$4,'postgres','public','widget',$5, $6, 0,0,0,5000, 1000000, 20
         using (var never = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(dataSource, ServerName, 24, 25, null, null, ct)))
             Assert.Equal("unavailable", never.RootElement.GetProperty("status").GetString());
 
-        await DarlingMcpTestData.ExecAsync(store, ct,
-            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-              VALUES ($1, $2, $3, 'pg_index_usage_stats', $4, 12, 'SUCCESS', 0)",
-            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-1)));
+        await WindowFloorLiveHarness.SeedWatchedAsync(store, ServerName, "pg_index_usage_stats", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow, ct);
         using var ran = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(dataSource, ServerName, 24, 25, null, null, ct));
         Assert.Equal("empty", ran.RootElement.GetProperty("status").GetString());
         Assert.False(ran.RootElement.GetProperty("hints").GetProperty("ever_collected").GetBoolean());

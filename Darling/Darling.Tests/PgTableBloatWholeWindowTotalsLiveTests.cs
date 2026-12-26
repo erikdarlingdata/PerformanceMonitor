@@ -53,10 +53,8 @@ public sealed class PgTableBloatWholeWindowTotalsLiveTests
         using (var never = await ReadAsync(scratch.ConnectionString, 25, (_, _) => Task.CompletedTask, ct))
             Assert.Equal("unavailable", never.RootElement.GetProperty("status").GetString());
 
-        using var ran = await ReadAsync(scratch.ConnectionString, 25, (store, at) => DarlingMcpTestData.ExecAsync(store, ct,
-            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-              VALUES ($1, $2, $3, 'pg_table_bloat_stats', $4, 12, 'SUCCESS', 0)",
-            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(at)), ct);
+        using var ran = await ReadAsync(scratch.ConnectionString, 25, (store, _) =>
+            WindowFloorLiveHarness.SeedWatchedAsync(store, ServerName, "pg_table_bloat_stats", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow, ct), ct);
         Assert.Equal("empty", ran.RootElement.GetProperty("status").GetString());
         Assert.False(ran.RootElement.GetProperty("hints").GetProperty("ever_collected").GetBoolean());
     }
