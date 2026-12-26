@@ -117,6 +117,8 @@ public sealed class PgTargetBadActorCallsPerSecondLiveTests
                 await SeedRunAsync(connection, ct, t);
             }
 
+            // The server's rows cover the range from the first run on (#13304).
+            await SeedStatementAsync(connection, ct, T0, deltaCalls: 1, deltaMs: 1.0, queryId: SecondQueryId);
             await SeedStatementAsync(connection, ct, T0.AddMinutes(91), deltaCalls: 29, deltaMs: 290.0);
             await SeedStatementAsync(connection, ct, T0.AddMinutes(95), deltaCalls: 7, deltaMs: 70.0);
 
@@ -167,6 +169,30 @@ public sealed class PgTargetBadActorCallsPerSecondLiveTests
                     p => p.Calls > 0);
                 Assert.Equal(bucket.CallsPerSecond, fact.Metadata["calls_per_sec"], 9);
             }
+        });
+    }
+
+    /// <summary>
+    /// #13304: a run older than the server's oldest stored row has lost its rows, so its seconds are not in the rate. Runs
+    /// every minute from 09:30 to 10:59, rows from 10:00 on: 348 calls over 3,600 s, not over the 5,340 s of every run.
+    /// </summary>
+    [Fact]
+    public async Task RunsOlderThanTheServersOldestStoredRow_AreLeftOutOfTheFactsSeconds()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            for (var t = T0.AddMinutes(-30); t < T0.AddMinutes(60); t = t.AddMinutes(1))
+            {
+                await SeedRunAsync(connection, ct, t);
+            }
+
+            for (var t = T0; t < T0.AddMinutes(60); t = t.AddMinutes(5))
+            {
+                await SeedStatementAsync(connection, ct, t, deltaCalls: 29, deltaMs: 290.0);
+            }
+
+            var fact = await ReadFactAsync(postgres, ct);
+            Assert.Equal(348.0 / 3600.0, fact.Metadata["calls_per_sec"], 9);
         });
     }
 

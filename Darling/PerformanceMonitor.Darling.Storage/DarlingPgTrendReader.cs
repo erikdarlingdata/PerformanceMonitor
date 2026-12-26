@@ -381,7 +381,7 @@ public static class DarlingPgTrendReader
     /// it, not only runs with a row, because idle rows are skipped at the write.
     /// <para>The axis is SUCCESS runs in <c>collect.collection_log</c> (#5449). A run is logged after it finishes and its rows
     /// are stamped at its start, so a snapshot belongs to the nearest run logged at or after it, within ten minutes. A run with
-    /// no snapshot is a zero-call point. A gap over <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, or all
+    /// no snapshot is a zero-call point, unless the server's rows of that time are gone (#13304). A gap over <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, or all
     /// intervals 0, is unrated, never zero calls. A snapshot no run claims uses its stored interval, else the gap.</para>
     /// <para>The mean is summed time over summed calls, the peak the costliest run's mean. Points are stamped at the bucket
     /// start, the first at the window start. $1 server_id, $2 queryid, $3/$4 window (naive UTC), $5 bucket minutes.</para>
@@ -411,6 +411,16 @@ public static class DarlingPgTrendReader
             AND   collection_time >= $3 - INTERVAL '{CollectorDeltaCalculator.DefaultMaxGapSeconds} seconds'
             AND   collection_time <= $4 + INTERVAL '{CollectorDeltaCalculator.DefaultMaxGapSeconds} seconds'
         ),
+        /* #13304: collection_log outlives this table, so a run logged before the server's oldest stored row has lost its rows. A run is
+           logged after its rows are stamped, so the run that stored the oldest row is kept. */
+        held AS (
+            SELECT collection_time AS oldest_row
+            FROM pg_statement_stats
+            WHERE server_id = $1
+            AND   collection_time <= $4
+            ORDER BY collection_time
+            LIMIT 1
+        ),
         events AS (
             SELECT collection_time AS event_time, 0 AS is_run, calls, total_exec_ms, stored_interval,
                    CAST(NULL AS timestamp) AS logged_at
@@ -435,6 +445,7 @@ public static class DarlingPgTrendReader
         ),
         run_points AS (
             SELECT
+                r.logged_at,
                 COALESCE(o.snapshot_time, r.logged_at - r.duration_ms * INTERVAL '1 millisecond') AS point_time,
                 COALESCE(o.calls, 0)          AS calls,
                 COALESCE(o.total_exec_ms, 0)  AS total_exec_ms,
@@ -444,7 +455,7 @@ public static class DarlingPgTrendReader
             LEFT JOIN owned AS o ON o.run_logged_at = r.logged_at
         ),
         run_gaps AS (
-            SELECT point_time, calls, total_exec_ms, stored_interval, has_rows,
+            SELECT logged_at, point_time, calls, total_exec_ms, stored_interval, has_rows,
                    extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time)))) AS gap_seconds
             FROM run_points
         ),
@@ -465,6 +476,7 @@ public static class DarlingPgTrendReader
                      ELSE NULLIF(stored_interval, 0)
                 END AS interval_seconds
             FROM run_gaps
+            WHERE logged_at >= (SELECT oldest_row FROM held)
             UNION ALL
             SELECT
                 point_time,
