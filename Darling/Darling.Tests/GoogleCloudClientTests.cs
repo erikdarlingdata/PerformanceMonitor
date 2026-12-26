@@ -130,6 +130,11 @@ public sealed class GoogleCloudClientTests : IDisposable
         {
             Assert.Contains(GoogleCloudClient.MonitoringRole, fault.Message, StringComparison.Ordinal);
         }
+        else if (status == HttpStatusCode.Unauthorized)
+        {
+            Assert.DoesNotContain(GoogleCloudClient.MonitoringRole, fault.Message, StringComparison.Ordinal);
+            Assert.Contains("credentialFile", fault.Message, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

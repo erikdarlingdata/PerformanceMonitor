@@ -300,7 +300,7 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
 
     [Theory]
     [InlineData(HttpStatusCode.Forbidden, "Monitoring Reader")]
-    [InlineData(HttpStatusCode.Unauthorized, "Monitoring Reader")]
+    [InlineData(HttpStatusCode.Unauthorized, "tenant")]
     [InlineData(HttpStatusCode.NotFound, "no server")]
     public async Task ARefusalOrAMissingServer_IsAPreconditionThatNeverCarriesTheToken(HttpStatusCode status, string expected)
     {

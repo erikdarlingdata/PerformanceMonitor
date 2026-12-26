@@ -244,7 +244,13 @@ internal sealed class GoogleCloudClient(HttpClient http, Func<Task<ITokenAccess>
         try
         {
             using var response = await _http.SendAsync(request, limit.Token);
-            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                throw new GoogleCloudPreconditionException(
+                    $"{service} did not accept the sign-in of the Google credential. Check googleCloud.credentialFile, and that the identity it uses exists and is enabled.");
+            }
+
+            if (response.StatusCode == HttpStatusCode.Forbidden)
             {
                 throw new GoogleCloudPreconditionException(
                     $"{service} refused the read. The credential needs the role {role} on the project, and the project needs that API enabled.");
