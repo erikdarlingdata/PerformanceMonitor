@@ -96,6 +96,18 @@ public sealed class WebPgGridTextTests
         {
             contexts = new[] { "postmaster", "backend", "superuser-backend", "internal", "sighup", "superuser", "user", "later", null },
             families = new[] { "lock_wait", "error", "a_later_family", null },
+            locks = new object[]
+            {
+                new { mode = "AccessShareLock", database_name = "app", relation_name = "orders", relation_oid = 16_400 },
+                new { mode = "AccessShareLock", database_name = "elsewhere", relation_name = (string?)null, relation_oid = 2_603 },
+                new { mode = "ExclusiveLock", database_name = (string?)null, relation_name = (string?)null, relation_oid = (int?)null },
+            },
+            pools = new object[]
+            {
+                new { relation_breakdown = "relations", pool_buffers_total = 16_384, pool_buffers_used = 100, cap_buffers = 2_097_152 },
+                new { relation_breakdown = "skipped_over_cap", pool_buffers_total = 3_145_728, pool_buffers_used = 131_072, cap_buffers = 2_097_152 },
+                new { relation_breakdown = "precondition", pool_buffers_total = 3_145_728, pool_buffers_used = (int?)null, cap_buffers = 2_097_152 },
+            },
         });
 
         Assert.Equal(
@@ -105,6 +117,21 @@ public sealed class WebPgGridTextTests
         /* #13286: the pg_cron grid shows a flag as a word and an instant in the reader's local form, not as the stored text. */
         Assert.Equal(new[] { "yes", "no" }, Strings(r, "cronActive"));
         Assert.DoesNotContain("T14:", Assert.Single(Strings(r, "cronEnded")), StringComparison.Ordinal);
+
+        /* #13294: a lock in another database has no relation name, so its row shows the database and the OID. */
+        var locks = Strings(r, "locks");
+        Assert.Contains("orders", locks[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("16400", locks[0], StringComparison.Ordinal);
+        Assert.Contains("elsewhere", locks[1], StringComparison.Ordinal);
+        Assert.Contains("2603", locks[1], StringComparison.Ordinal);
+        Assert.DoesNotContain("OID", locks[2], StringComparison.Ordinal);
+
+        /* #13294: a pool over the scan limit names its size and use, and only an ordinary snapshot keeps the panel's own empty text. */
+        var pools = Strings(r, "poolTexts");
+        Assert.Equal("", pools[0]);
+        Assert.Contains("24.0 GB", pools[1], StringComparison.Ordinal);
+        Assert.Contains("1.0 GB", pools[1], StringComparison.Ordinal);
+        Assert.Contains("pg_buffercache", pools[2], StringComparison.Ordinal);
     }
 
     [Fact]

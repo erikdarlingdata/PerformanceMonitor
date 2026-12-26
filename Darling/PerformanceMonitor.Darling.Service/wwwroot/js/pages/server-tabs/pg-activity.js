@@ -673,7 +673,9 @@ export const PG_LOCK_STATS_COLUMNS = [
   { key: "mode", label: "Mode" },
   { key: "granted", label: "Granted", format: "bool" },
   { key: "lock_type", label: "Type" },
-  { key: "relation_name", label: "Relation" },
+  { key: "database_name", label: "Database" },
+  /* #13294: pg_locks covers every database and pg_class only the connected one, so a lock elsewhere has an OID and no name. */
+  { key: "relation_name", label: "Relation", display: (r) => r.relation_name || (r.relation_oid != null ? "OID " + r.relation_oid : null) },
   { key: "captures", label: "Captures", format: "int" },
   { key: "max_backends", label: "Max Backends", format: "int" },
   { key: "max_wait_ms", label: "Worst Wait", format: "ms" },

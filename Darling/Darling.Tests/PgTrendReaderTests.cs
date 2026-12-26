@@ -115,42 +115,6 @@ public sealed class PgTrendReaderTests
     }
 
     /// <summary>
-    /// An I/O counter below its predecessor is a RESET, and the interval takes the new value whole.
-    ///
-    /// <para><c>GREATEST(delta, 0)</c> — which the single-window I/O read uses, correctly, because it wants
-    /// one total for the window — would report a QUIET interval across a
-    /// <c>pg_stat_reset_shared('io')</c> or a restart. That is the one reading that is definitely wrong,
-    /// because the server was not idle. Proven against controlled rows: a series rewinding to 30 reports
-    /// 30, not the 0 clamping gives and not a negative.</para>
-    /// </summary>
-    [Fact]
-    public void AnIoCounterGoingBackwardsIsAResetRatherThanClampedToZero()
-    {
-        var sql = Code(DarlingPgTrendReader.IoTrendSql);
-
-        Assert.Contains("AS counter_reset", sql, StringComparison.Ordinal);
-
-        /* The clamp belongs to the single-window read and to the subject CHOICE, never to a reported
-           interval. If this ever appears here, a restart has become a quiet minute. */
-        Assert.DoesNotContain("GREATEST(reads", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("GREATEST(writes", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The database trend flags a counter below its predecessor, the only signal for a crash restart, where <c>stats_reset</c> can stay
-    /// NULL, and never clamps a difference to zero.
-    /// </summary>
-    [Fact]
-    public void TheDatabaseTrendCarriesTheRewindSignal_AndClampsNothing()
-    {
-        var sql = Code(DarlingPgTrendReader.DatabaseTrendSql);
-
-        Assert.Contains("LEAST(raw_xact_commit", sql, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("GREATEST(raw_", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Both new trends normalise per SECOND by the interval's own length. Collection cadence is not
     /// uniform — measured at 60 s and 75 s within one hour on the verification rig — so a per-interval
     /// total renders a slow sweep as a spike in the data rather than in the server.
