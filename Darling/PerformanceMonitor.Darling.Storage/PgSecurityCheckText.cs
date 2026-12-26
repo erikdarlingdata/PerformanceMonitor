@@ -71,7 +71,7 @@ public static class PgSecurityCheckText
         "hba_errors" => "Correct the named lines in pg_hba.conf, then reload.",
         "password_encryption" => "Set password_encryption to scram-sha-256 (in the parameter group on a managed service), reload, then set each password again. A stored password keeps its old form until then.",
         "unencrypted_sessions" => "Enable TLS on the server, require it with hostssl rules, and set sslmode=require or stronger in the client.",
-        "superuser_logins" => "Remove superuser with ALTER ROLE name NOSUPERUSER where the login does not need it.",
+        "superuser_logins" => "Take superuser away from each login that does not need it (the NOSUPERUSER role attribute).",
         "server_access_logins" => "Revoke the role with REVOKE role_name FROM login_name where the login does not need it.",
         "public_schema_create" => "REVOKE CREATE ON SCHEMA public FROM PUBLIC; in that database.",
         _ => null,

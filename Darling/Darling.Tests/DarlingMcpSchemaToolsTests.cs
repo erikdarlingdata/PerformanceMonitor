@@ -355,8 +355,8 @@ public sealed class DarlingMcpSchemaToolsTests
         var named = ColumnSelectivity.Decide(Facts(inOwnList: true, run: new SelectivityRun(s_read, "no_select"), rows: 0), "Sales]Db", null);
         Assert.Equal("precondition", named.Status);
         Assert.Contains("GRANT SELECT", named.Note, StringComparison.Ordinal);
-        /* A bare GRANT fails with 15151 where the login has no user: the statement makes the user first. */
-        Assert.Contains("CREATE USER", named.Note, StringComparison.Ordinal);
+        /* A bare GRANT fails with 15151 where the login has no user: the note names the user step. */
+        Assert.Contains("database user", named.Note, StringComparison.Ordinal);
         Assert.Contains("--column-stats-databases", named.Note, StringComparison.Ordinal);
         Assert.Contains("[Sales]]Db]", named.Note, StringComparison.Ordinal);
         /* The CLI hint passes the name as one quoted argument, so a name with a space or a comma survives the command line. */

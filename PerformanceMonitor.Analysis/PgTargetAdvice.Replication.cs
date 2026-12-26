@@ -288,7 +288,7 @@ public static partial class PgTargetAdvice
     /* ── PG_SLOT_DECODING_SPILL ── */
 
     private const string SpillStreamingAdvice =
-        "For a built-in subscription, set streaming = on (ALTER SUBSCRIPTION name SET (streaming = on), PostgreSQL 14 and later) so large transactions are " +
+        "For a built-in subscription, set streaming = on (the subscription's own streaming option, PostgreSQL 14 and later) so large transactions are " +
         "sent while still in progress instead of being spilled; another consumer needs its own streaming support. Counter-objective: the subscriber then " +
         "buffers the in-progress transaction and discards it if it rolls back.";
 

@@ -300,7 +300,7 @@ public static partial class PgTargetAdvice
                 $"{(JitShareFinding.MinJitMs / 1000).ToString("0", CultureInfo.InvariantCulture)} s of JIT time) are chosen, not measured.",
             Remediation:
                 "Raise `jit_above_cost` (the default is 100000) so this statement's plan cost no longer passes it, or turn `jit` off for the role or " +
-                "database that runs it (`ALTER ROLE ... SET jit = off`, `ALTER DATABASE ... SET jit = off`). Both are reloadable and need no restart. " +
+                "database that runs it (a role-level or database-level SET of `jit = off`). Both are reloadable and need no restart. " +
                 "Counter-objective: JIT pays off on long analytic queries over many rows, so a server-wide `jit = off` also removes that benefit. Prefer " +
                 "the narrowest scope that covers the statement, then watch `jit_pct_of_exec_time` and the statement's mean time fall.");
     }
@@ -366,7 +366,7 @@ public static partial class PgTargetAdvice
                 "a changed password or pg_hba rule, or a publisher that is down. The error counters exist from PostgreSQL 15, so on an older subscriber only the missing worker shows.",
             Remediation:
                 "Read get_pg_subscriptions for each subscription's state, lag and error counts, then the subscriber's server log for the failing change. Fix the cause on the subscriber, " +
-                "or skip the transaction with ALTER SUBSCRIPTION ... SKIP only when you accept losing it. A subscription that stays down holds WAL on the publisher, so check " +
+                "or skip the failing transaction (the subscription's SKIP option with that transaction's LSN, PostgreSQL 15 and later) only when you accept losing it. A subscription that stays down holds WAL on the publisher, so check " +
                 "get_pg_replication_slots on the publisher and drop the slot of a subscription that is gone for good. Counter-objective: re-enabling a subscription that failed with " +
                 "disable_on_error set without fixing the cause only repeats the error.");
     }

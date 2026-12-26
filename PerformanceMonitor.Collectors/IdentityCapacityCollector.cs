@@ -86,8 +86,8 @@ public sealed class IdentityCapacityCollector : CollectorDefinitionBase<Identity
     /// <summary>The grants that satisfy <see cref="SkipNoViewDefinition"/>, as a reader quotes them.</summary>
     public const string NoViewDefinitionFix =
         "Run GRANT VIEW ANY DEFINITION TO [monitoring login]; on the server to cover every database, or GRANT VIEW DEFINITION TO [monitoring user]; "
-        + "in each database. On Azure SQL Database run GRANT VIEW DEFINITION TO [monitoring user]; in the database, or ALTER SERVER ROLE ##MS_DefinitionReader## "
-        + "ADD MEMBER [monitoring login]; in master. On Google Cloud SQL end the server grant with AS CustomerDbRootRole.";
+        + "in each database. On Azure SQL Database run GRANT VIEW DEFINITION TO [monitoring user]; in the database, or, in master, add the monitoring login "
+        + "as a member of the server role ##MS_DefinitionReader##. On Google Cloud SQL end the server grant with AS CustomerDbRootRole.";
 
     /// <summary>What a reader says for a database stored with <paramref name="reason"/>, or null for a reason this build does not know.</summary>
     public static string? SkipReasonText(string? reason) => reason switch
