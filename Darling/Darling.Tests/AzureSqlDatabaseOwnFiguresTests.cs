@@ -326,7 +326,6 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         foreach (var key in new[] { "CXPACKET", "THREADPOOL", "THREADPOOL_PARALLEL", "THREADPOOL_MIXED", "THREADPOOL_BLOCKING", "QUERY_HIGH_DOP", "RUNNABLE_TASKS", "LATCH_EX", "LATCH_SH", "SOS_SCHEDULER_YIELD" })
         {
             var card = FactAdvice.Compose(key, facts)!;
-            TestContext.Current.TestOutputHelper?.WriteLine($"KEEP: {azureSqlDatabase}/{processors}/{facts.Count} {key}: {card.Remediation}");
             var text = card.Headline + " " + card.Investigation + " " + card.Remediation;
             Assert.DoesNotContain("  ", text, StringComparison.Ordinal);
 
