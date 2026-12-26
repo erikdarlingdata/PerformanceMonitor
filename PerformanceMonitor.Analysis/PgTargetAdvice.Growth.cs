@@ -92,11 +92,13 @@ public static partial class PgTargetAdvice
 
         var pctText = pctComputable ? $" ({Pct(pct)})" : " (from an earliest size of zero, no percentage to state)";
         var doublingText = doubling is { } dd && dd > 0 ? $"; at that slope it doubles in ~{FmtDays(dd)}" : string.Empty;
+        var measured = MeasuredSpan(spanHours, lookback);
+        var totalMeasured = MeasuredSpan(m.GetValueOrDefault(PgTargetScorer.GrowthTotalSpanHoursKey), lookback);
         var headline = graded
             ? subject == PgTargetScorer.GrowthSubjectInstance && totalAvailable
-                ? $"The instance grew {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesKey))}{TotalPctText(m)} in {FmtDays(lookback)}: {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesPerDayKey))}/day, led by {db} at {FmtBytes(growth)}"
-                : $"{db} grew {FmtBytes(growth)}{pctText} in {FmtDays(lookback)}: {FmtBytes(perDay)}/day{doublingText}"
-            : $"{db} is the fastest-growing database at {FmtBytes(growth)}{pctText} over {FmtDays(lookback)}, under the line";
+                ? $"The instance grew {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesKey))}{TotalPctText(m)} in {totalMeasured}: {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesPerDayKey))}/day, led by {db} at {FmtBytes(growth)}"
+                : $"{db} grew {FmtBytes(growth)}{pctText} in {measured}: {FmtBytes(perDay)}/day{doublingText}"
+            : $"{db} is the fastest-growing database at {FmtBytes(growth)}{pctText} over {measured}, under the line";
 
         var inv = new StringBuilder();
         inv.Append($"{db} measured {FmtBytes(first)} at its earliest sample inside the {lookback:0}-day lookback ending at the analysis window and {FmtBytes(latest)} at its latest ({samples:0} hourly samples, {FmtHours(spanHours)} apart at the ends): growth of {FmtBytes(growth)}{pctText}, {FmtBytes(perDay)} a day");
@@ -104,7 +106,7 @@ public static partial class PgTargetAdvice
             inv.Append($" ({Pct(pctPerDay)} a day)");
         inv.Append(". ");
         if (doubling is { } dbl && dbl > 0)
-            inv.Append($"At that slope the database is twice its current size in about {FmtDays(dbl)}, a straight-line extrapolation of the lookback's slope, not a forecast: a one-off load inside the fortnight reads as the same bytes as a steady drift. ");
+            inv.Append($"At that slope the database is twice its current size in about {FmtDays(dbl)}, a straight-line extrapolation of the slope over {measured}, not a forecast: a one-off load inside that span reads as the same bytes as a steady drift. ");
 
         if (totalAvailable)
         {
@@ -112,7 +114,7 @@ public static partial class PgTargetAdvice
             var tFirst = m.GetValueOrDefault(PgTargetScorer.GrowthTotalFirstBytesKey);
             var tLatest = m.GetValueOrDefault(PgTargetScorer.GrowthTotalLatestBytesKey);
             var tPerDay = m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesPerDayKey);
-            inv.Append($"The instance total moved from {FmtBytes(tFirst)} to {FmtBytes(tLatest)} over the same lookback: {FmtBytes(tGrowth)}{TotalPctText(m)}, {FmtBytes(tPerDay)} a day");
+            inv.Append($"The instance total moved from {FmtBytes(tFirst)} to {FmtBytes(tLatest)} over {totalMeasured}: {FmtBytes(tGrowth)}{TotalPctText(m)}, {FmtBytes(tPerDay)} a day");
             if (m.TryGetValue(PgTargetScorer.GrowthTotalDaysToDoubleKey, out var tdd) && tdd > 0)
                 inv.Append($", doubling in about {FmtDays(tdd)} on the same straight line");
             inv.Append(". ");
@@ -147,7 +149,7 @@ public static partial class PgTargetAdvice
         else if (bloat is not null)
             inv.Append($"PG_BLOAT_TREND fired in {bloat.DatabaseName ?? "another database"}, not one this trend names; the two findings do not share a cause on the evidence here. ");
         if (anomaly)
-            inv.Append("ANOMALY_PG_DATABASE_GROWTH co-fired: the instance's growth rate in this window is unusual against its own hour-of-week routine, so the fortnight's slope is happening now rather than being a step that already happened. ");
+            inv.Append("ANOMALY_PG_DATABASE_GROWTH co-fired: the instance's growth rate in this window is unusual against its own hour-of-week routine, so the measured slope is happening now rather than being a step that already happened. ");
 
         var rem = new StringBuilder();
         rem.Append("Ask the bloat question first. ");
@@ -208,8 +210,8 @@ public static partial class PgTargetAdvice
             "the grade until then. Both bars are chosen, not measured; the fact carries threshold_lineage = 0.",
         Remediation:
             "A growth-rate deviation on its own is context: read PG_DATABASE_GROWTH for which database is growing and by how " +
-            "much over the fortnight, and get_pg_table_bloat for whether the new bytes are live rows or dead ones. A rate " +
-            "spike with no fortnight trend behind it is a load, a restore or a rebuild: find the job; a spike on top of a " +
+            "much over its lookback, and get_pg_table_bloat for whether the new bytes are live rows or dead ones. A rate " +
+            "spike with no growth trend behind it is a load, a restore or a rebuild: find the job; a spike on top of a " +
             "trend is the trend accelerating.");
 
     private static partial AdviceBlock? ComposeGrowthAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)
@@ -238,11 +240,17 @@ public static partial class PgTargetAdvice
         {
             var db = string.IsNullOrEmpty(trend.ObjectName) ? "the fastest-growing database" : trend.ObjectName;
             sb.Append(" PG_DATABASE_GROWTH names ").Append(db).Append(" at ").Append(FmtBytes(KnobMeta(trend, PgTargetScorer.GrowthBytesKey) ?? trend.Value))
-              .Append(" over the fortnight").Append(trend.BaseSeverity > 0 ? ", over the line, so this rate is a trend accelerating." : ", under the line, so this rate is a load, not yet a trend.");
+              .Append(" over ").Append(MeasuredSpan(KnobMeta(trend, PgTargetScorer.GrowthSpanHoursKey) ?? 0, KnobMeta(trend, PgTargetScorer.GrowthLookbackDaysKey) ?? PgTargetScorer.GrowthLookbackDays))
+              .Append(trend.BaseSeverity > 0 ? ", over the line, so this rate is a trend accelerating." : ", under the line, so this rate is a load, not yet a trend.");
         }
 
         return block with { Investigation = block.Investigation + sb.ToString().TrimEnd() };
     }
+
+    /// <summary>The span the two end samples cover when it is more than a day short of the lookback, else the lookback.
+    /// The samples are hourly, so a full lookback spans slightly less than its days.</summary>
+    private static string MeasuredSpan(double spanHours, double lookbackDays) =>
+        spanHours > 0 && lookbackDays * 24 - spanHours > 24 ? FmtHours(spanHours) : FmtDays(lookbackDays);
 
     private static string FmtDays(double days) => days switch
     {

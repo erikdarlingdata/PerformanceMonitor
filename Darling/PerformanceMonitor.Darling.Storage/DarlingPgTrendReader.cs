@@ -231,12 +231,12 @@ public static class DarlingPgTrendReader
     /// The generic <c>Extension</c>/<c>Extension</c> event is skipped (#8916): background workers sleep in it and the counters
     /// have no backend type. A caller who names it still gets it. Unnamed events are skipped. $1 server_id, $2/$3 window.
     /// </summary>
-    public const string DominantWaitEventEngineSql = """
+    public const string DominantWaitEventEngineSql = $"""
         SELECT wait_event
         FROM pg_wait_stats
         WHERE server_id = $1
         AND   wait_event IS NOT NULL
-        AND   NOT (wait_type IS NOT DISTINCT FROM 'Extension' AND wait_event IS NOT DISTINCT FROM 'Extension')
+        AND   {PgIdleWaits.EngineNotIdleSql}
         AND   collection_time > $2
         AND   collection_time <= $3
         AND   sample_interval_seconds > 0
@@ -524,7 +524,7 @@ public static class DarlingPgTrendReader
             WHERE server_id = $1
             AND   event IS NOT NULL
             AND   coalesce(event_type, '') <> 'CPU'
-            AND   NOT (event_type IS NOT DISTINCT FROM 'Extension' AND event IS NOT DISTINCT FROM 'Extension')
+            AND   {{PgIdleWaits.SampledNotIdleSql}}
             AND   {{PgWaitSamplingLookback.ScanFrom}}
             AND   collection_time <= $3
             GROUP BY event_type, event, query_id, collection_time
@@ -838,7 +838,7 @@ public static class DarlingPgTrendReader
             AND   w.collection_time <= $3
             AND   w.sample_interval_seconds > 0
             AND   w.wait_type IS NOT NULL
-            AND   NOT (w.wait_type IS NOT DISTINCT FROM 'Extension' AND w.wait_event IS NOT DISTINCT FROM 'Extension')
+            AND   {PgIdleWaits.EngineNotIdleSql}
             GROUP BY w.collection_time, w.wait_type
         ),
         by_class AS (
@@ -880,7 +880,7 @@ public static class DarlingPgTrendReader
             WHERE server_id = $1
             AND   event_type IS NOT NULL
             AND   event_type <> 'CPU'
-            AND   NOT (event_type IS NOT DISTINCT FROM 'Extension' AND event IS NOT DISTINCT FROM 'Extension')
+            AND   {{PgIdleWaits.SampledNotIdleSql}}
             AND   {{PgWaitSamplingLookback.ScanFrom}}
             AND   collection_time <= $3
             GROUP BY event_type, event, query_id, collection_time
