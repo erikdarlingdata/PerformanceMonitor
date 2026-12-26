@@ -129,6 +129,41 @@ public sealed class PgWaitLoadTrendLiveTests
         });
     }
 
+    /// <summary>#13292: a series has a row only when its tally moved, so after a restart a quiet series falls below its old tally long
+    /// after the busy one did.</summary>
+    [Fact]
+    public async Task OnTheSampler_OneRestart_IsOneReset_HoweverLateEachSeriesReappears()
+    {
+        await RunAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            /* Restarts before capture 10 (09:01) and before capture 22 (10:01). IO moves in every capture. */
+            for (var i = 0; i < 24; i++)
+            {
+                await InsertSampleAsync(connection, CaptureAt(i), "IO", "DataFileRead", i < 10 ? 100L * (i + 1) : i < 22 ? 10L * (i - 9) : i - 21, ct);
+            }
+
+            foreach (var (i, count) in new[] { (0, 50L), (3, 60L), (14, 20L), (15, 30L) })
+            {
+                await InsertSampleAsync(connection, CaptureAt(i), "LWLock", "WALWrite", count, ct);
+            }
+
+            foreach (var (i, count) in new[] { (0, 40L), (1, 45L), (20, 3L) })
+            {
+                await InsertSampleAsync(connection, CaptureAt(i), "Lock", "relation", count, ct);
+            }
+
+            var root = Root(await DarlingMcpPgTrendTools.GetPgWaitLoadTrend(postgres, ServerName, Hours, AsOfText, BucketMinutes, cancellationToken: ct));
+            var points = root.GetProperty("points").EnumerateArray().ToArray();
+
+            Assert.Equal(new long[] { 0, 0, 1, 0, 1 }, points.Select(p => p.GetProperty("counter_resets").GetInt64()).ToArray());
+            /* The late series still count whole. */
+            Assert.Equal(30, Classes(points[2])["LWLock"].GetProperty("event_count").GetInt64());
+            Assert.Equal(3, Classes(points[3])["Lock"].GetProperty("event_count").GetInt64());
+        });
+
+        static DateTime CaptureAt(int i) => new DateTime(2026, 3, 6, 8, 11, 0).AddMinutes(5 * i);
+    }
+
     [Fact]
     public async Task OnATargetWithNoWaitCollector_TheAnswerIsNotCollected_NamingTheEngine()
     {

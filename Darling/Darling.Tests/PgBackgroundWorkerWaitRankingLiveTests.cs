@@ -157,7 +157,8 @@ public sealed class PgBackgroundWorkerWaitRankingLiveTests
                 (103, 'Extension', 'Extension', 'active', 'app', 7, 'client backend'),
                 (104, 'IO', 'WalSync', 'active', '', NULL, 'walwriter'),
                 (105, 'Extension', 'PostgresFdwGetResult', 'active', 'app', 8, 'client backend'),
-                (106, NULL, NULL, 'active', '', NULL, 'autovacuum worker')",
+                (106, NULL, NULL, 'active', '', NULL, 'autovacuum worker'),
+                (107, 'IPC', 'BGUltraFastCachePrewarmPause', 'active', '', NULL, 'background worker')",
         })
         {
             await using var setup = new NpgsqlCommand(statement, connection);

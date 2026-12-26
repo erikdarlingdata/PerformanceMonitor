@@ -145,6 +145,16 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     }
 
     [Fact]
+    public void AnEmptyAnswerOverALateStart_SaysMoreThanWhereTheDataStarts_AndKeepsTheReadsOwnText()
+    {
+        var r = Run();
+        var shown = r.GetProperty("lateStart");
+        Assert.Contains("watch-claim", shown.GetProperty("cls").GetString()!, StringComparison.Ordinal);
+        Assert.False(shown.GetProperty("text").GetString()!.StartsWith("Data starts", StringComparison.Ordinal));
+        Assert.Equal(r.GetProperty("longMessages").GetProperty("quiet").GetString(), shown.GetProperty("detailBody").GetString());
+    }
+
+    [Fact]
     public void AnExtensionThatNeedsAPreload_SaysSo()
     {
         var shown = Run().GetProperty("extensionRestart").GetProperty("text").GetString()!;
