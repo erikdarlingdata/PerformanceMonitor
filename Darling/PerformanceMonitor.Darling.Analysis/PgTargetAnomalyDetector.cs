@@ -226,7 +226,7 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// The window's Aurora all-types wait rate per collection (CPU excluded), with the three-state interval of the <c>pg_wait_ms_per_sec</c>
+    /// The window's Aurora all-types wait rate per collection (CPU and the idle <see cref="PgIdleWaits"/> wait excluded), with the three-state interval of the <c>pg_wait_ms_per_sec</c>
     /// baseline arm (a restart collection is not a sample), then peak, mean (#3691), total and rated-collection count. Column order is the reader's
     /// ordinal contract (0 peak, 1 mean, 2 total, 3 sample count, 4 collection count). Zero rows means this flavour does not write the table
     /// and the detector sits out. Stock's sampled estimate is <c>SampledWaitRateWindowSql</c>.
@@ -234,7 +234,7 @@ ORDER BY " + WindowTiles.LocalHourSql;
     public const string WaitRateWindowSql = @"
 WITH per_collection AS (
     SELECT collection_time,
-           CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu') AS DOUBLE PRECISION) / 1000.0 AS total_wait_ms,
+           CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.EngineNotIdleSql + @") AS DOUBLE PRECISION) / 1000.0 AS total_wait_ms,
            /* #8106: each (wait_type, wait_event) row carries its own sample_interval_seconds, the seconds since that
               event's previous sighting, so the collection credits every row measured over a positive interval whole
               and rates the sum over its cadence, the shortest interval any of its rows measured (the total then equals
@@ -242,8 +242,8 @@ WITH per_collection AS (
               restart) has no cadence and is not a sample; a pre-V128 collection (no stored interval) rates its total
               over the LAG. */
            CASE WHEN MAX(sample_interval_seconds) IS NULL
-                THEN coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu') AS DOUBLE PRECISION), 0) / 1000.0 / NULLIF(extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))), 0)
-                ELSE coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu' AND sample_interval_seconds > 0) AS DOUBLE PRECISION), 0) / 1000.0
+                THEN coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.EngineNotIdleSql + @") AS DOUBLE PRECISION), 0) / 1000.0 / NULLIF(extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))), 0)
+                ELSE coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.EngineNotIdleSql + @" AND sample_interval_seconds > 0) AS DOUBLE PRECISION), 0) / 1000.0
                      / MIN(NULLIF(sample_interval_seconds, 0))
            END AS ms_per_sec
     FROM pg_wait_stats
@@ -264,7 +264,7 @@ FROM per_collection";
     public const string WaitRateTileWindowSql = @"
 WITH per_collection AS (
     SELECT collection_time,
-           CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu') AS DOUBLE PRECISION) / 1000.0 AS total_wait_ms,
+           CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.EngineNotIdleSql + @") AS DOUBLE PRECISION) / 1000.0 AS total_wait_ms,
            /* #8106: each (wait_type, wait_event) row carries its own sample_interval_seconds, the seconds since that
               event's previous sighting, so the collection credits every row measured over a positive interval whole
               and rates the sum over its cadence, the shortest interval any of its rows measured (the total then equals
@@ -272,8 +272,8 @@ WITH per_collection AS (
               restart) has no cadence and is not a sample; a pre-V128 collection (no stored interval) rates its total
               over the LAG. */
            CASE WHEN MAX(sample_interval_seconds) IS NULL
-                THEN coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu') AS DOUBLE PRECISION), 0) / 1000.0 / NULLIF(extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))), 0)
-                ELSE coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu' AND sample_interval_seconds > 0) AS DOUBLE PRECISION), 0) / 1000.0
+                THEN coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.EngineNotIdleSql + @") AS DOUBLE PRECISION), 0) / 1000.0 / NULLIF(extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))), 0)
+                ELSE coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.EngineNotIdleSql + @" AND sample_interval_seconds > 0) AS DOUBLE PRECISION), 0) / 1000.0
                      / MIN(NULLIF(sample_interval_seconds, 0))
            END AS ms_per_sec
     FROM pg_wait_stats
@@ -292,14 +292,14 @@ FROM per_collection
 GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
-    /// <summary>The window's six largest (type, event) wait contributors by measured time, CPU excluded, named in
+    /// <summary>The window's six largest (type, event) wait contributors by measured time, CPU and the idle Extension wait excluded, named in
     /// the anomaly's <c>contrib_Type:event</c> metadata keys (the value is milliseconds) for the advice to lead with.</summary>
     public const string WaitContribWindowSql = @"
 SELECT wait_type, wait_event, CAST(SUM(GREATEST(delta_wait_time_us, 0)) / 1000 AS bigint) AS total_ms
 FROM pg_wait_stats
 WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
 AND   wait_type IS NOT NULL
-AND   lower(wait_type) IS DISTINCT FROM 'cpu'
+AND   lower(wait_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.EngineNotIdleSql + @"
 AND   delta_wait_time_us > 0
 GROUP BY wait_type, wait_event
 ORDER BY total_ms DESC

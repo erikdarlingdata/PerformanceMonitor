@@ -163,7 +163,7 @@ public sealed class PgTargetGrowthLiveTests
                 var advice = finding.GetProperty("advice");
                 Assert.Equal("appdb grew 40 GB (40%) in 14 days: 2.9 GB/day; at that slope it doubles in ~49 days", advice.GetProperty("headline").GetString());
                 var investigation = advice.GetProperty("investigation").GetString()!;
-                Assert.Contains("a straight-line extrapolation of the lookback's slope, not a forecast", investigation, StringComparison.Ordinal);
+                Assert.Contains("a straight-line extrapolation of the slope over 14 days, not a forecast", investigation, StringComparison.Ordinal);
                 Assert.Contains("The instance total could not be trended: 1 database could not be sized by the monitoring role", investigation, StringComparison.Ordinal);
                 Assert.Contains("Population: 4 databases seen in the lookback, 1 unsized, 3 with at least 3 samples, 1 over the line.", investigation, StringComparison.Ordinal);
                 var remediation = advice.GetProperty("remediation").GetString()!;

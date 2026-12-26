@@ -382,12 +382,12 @@ ORDER BY b.estimated_wait_ms DESC NULLS LAST";
         var waitObservedMs = observedSec * 1000.0;
         rows = FoldBufferContentWaits(rows);
 
-        /* The share denominator: every wait the profile holds except on-CPU time. */
+        /* The share denominator: every wait the profile holds except on-CPU time and the wait background workers sleep in (PgIdleWaits). */
         double totalWaitMs = 0;
         var byType = new Dictionary<string, (double WaitMs, long Count, int Events, int PeakBackends)>(StringComparer.Ordinal);
         foreach (var row in rows)
         {
-            if (row.TypeKey.Equals("cpu", StringComparison.Ordinal)) continue;
+            if (row.TypeKey.Equals("cpu", StringComparison.Ordinal) || PgIdleWaits.IsIdleExtensionWait(row.TypeKey, row.EventKey)) continue;
             totalWaitMs += row.WaitMs;
             byType.TryGetValue(row.TypeKey, out var acc);
             byType[row.TypeKey] = (acc.WaitMs + row.WaitMs, acc.Count + row.Count, acc.Events + 1, Math.Max(acc.PeakBackends, row.PeakBackends));

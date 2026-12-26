@@ -73,12 +73,12 @@ public sealed partial class ChangeWatchEvaluator
        stored interval on any row falls back to the gap since the previous collection. A row whose own interval began before the window's
        start counts only the part inside the window, and the collection's seconds are clipped to the time since the start, so a collection
        after a long gap, or a returning event whose interval reaches back past the start, does not carry pre-window waits into the window or
-       inflate its coverage. Columns: wait time in ms (positive deltas only), seconds covered, collections. */
-    private const string PgWaitStatsSql = @"
+       inflate its coverage. Columns: wait time in ms (positive deltas only, CPU time and the idle Extension wait left out), seconds covered, collections. */
+    private const string PgWaitStatsSql = $@"
 WITH c AS (
     SELECT collection_time,
-           sum(CASE WHEN delta_wait_time_us > 0 THEN delta_wait_time_us ELSE 0 END)::double precision / 1000.0 AS total_wait_ms,
-           sum(CASE WHEN delta_wait_time_us > 0 AND sample_interval_seconds > 0
+           sum(CASE WHEN delta_wait_time_us > 0 AND lower(wait_type) IS DISTINCT FROM 'cpu' AND {PgIdleWaits.EngineNotIdleSql} THEN delta_wait_time_us ELSE 0 END)::double precision / 1000.0 AS total_wait_ms,
+           sum(CASE WHEN delta_wait_time_us > 0 AND sample_interval_seconds > 0 AND lower(wait_type) IS DISTINCT FROM 'cpu' AND {PgIdleWaits.EngineNotIdleSql}
                     THEN delta_wait_time_us::double precision * least(1.0, extract(epoch FROM collection_time - $2)::double precision / NULLIF(sample_interval_seconds, 0))
                END) / 1000.0 AS clipped_wait_ms,
            min(sample_interval_seconds) FILTER (WHERE sample_interval_seconds > 0) AS cadence_seconds,
@@ -152,7 +152,7 @@ FROM d";
     }
 
     /// <summary>Total wait time per second from the sampled profile (<c>pg_wait_sampling</c>), through the reader <c>get_pg_wait_sampling</c> uses.
-    /// Time on the CPU is not waiting, so the <c>CPU</c> event type is left out.</summary>
+    /// Time on the CPU is not waiting, so the <c>CPU</c> event type is left out, and so is the idle Extension wait.</summary>
     private async Task<RateSample> ReadPgWaitSamplingRateAsync(int serverId, DateTime start, DateTime end, CancellationToken cancellationToken)
     {
         var coverage = await ReadCoverageAsync(PgWaitSamplingCoverageSql, serverId, start, end, cancellationToken);
@@ -164,7 +164,7 @@ FROM d";
         /* The reader differences each series from the value it held at the window's first collection. The coverage above starts at the first
            collection after the window's start, so the reader is given the same instant and both figures cover the same span. */
         var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(_dataSource, serverId, Open(start), end, PostgresWaitSamplingRows, cancellationToken);
-        var waitedMs = page.Rows.Where(r => !string.Equals(r.EventType, "CPU", StringComparison.OrdinalIgnoreCase)).Sum(r => (double)r.EstimatedWaitMs);
+        var waitedMs = page.Rows.Where(r => !string.Equals(r.EventType, "CPU", StringComparison.OrdinalIgnoreCase) && !r.IsIdleExtensionWait).Sum(r => (double)r.EstimatedWaitMs);
         return new RateSample(coverage.First > 0 ? waitedMs / coverage.First : 0, coverage.Second, coverage.Rows);
     }
 

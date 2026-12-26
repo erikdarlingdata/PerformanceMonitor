@@ -317,14 +317,15 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         return new PostgresPoisonWaitWindow(rows, capturesInWindow);
     }
 
-    /// <summary>The top three wait events of the window by summed wait time, idle classes left out (#7082).</summary>
-    internal const string PoisonTopEventsSql = """
+    /// <summary>The top three wait events of the window by summed wait time, idle classes and the idle Extension wait left out (#7082).</summary>
+    internal const string PoisonTopEventsSql = $"""
         SELECT MAX(wait_type), MAX(wait_event), (SUM(delta_wait_time_us) / 1000)::bigint AS wait_ms
         FROM pg_wait_stats
         WHERE server_id = $1
         AND   collection_time >= $2
         AND   delta_wait_time_us > 0
         AND   lower(coalesce(wait_type, '')) NOT IN ('activity', 'client')
+        AND   {PgIdleWaits.EngineNotIdleSql}
         GROUP BY lower(wait_type), lower(wait_event)
         ORDER BY wait_ms DESC
         LIMIT 3

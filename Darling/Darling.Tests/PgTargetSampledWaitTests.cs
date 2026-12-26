@@ -50,12 +50,11 @@ public sealed class PgTargetSampledWaitTests
         Assert.Contains("WHERE collection_time >= $2", sql, StringComparison.Ordinal);
         Assert.EndsWith(PgBaselineProvider.RobustTierScaffold, sql, StringComparison.Ordinal);
         Assert.Contains("clean AS (", sql, StringComparison.Ordinal);
-        /* The reader's reset rule (newest whole, never GREATEST), the CPU exclusion, the V133 denominator. The series identity of the LAG
+        /* The reader's reset rule (newest whole, never GREATEST), the V133 denominator. The series identity of the LAG
            is not asserted by spelling (#12055 moved it onto the aliased table): PgTargetSampledWaitLiveTests and
            PgTargetSampledWaitFirstSeenLiveTests difference real series. */
         Assert.Contains("WHEN sample_count < prev_count THEN sample_count", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("GREATEST(", sql, StringComparison.Ordinal);
-        Assert.Contains("FILTER (WHERE lower(event_type) IS DISTINCT FROM 'cpu')", sql, StringComparison.Ordinal);
         Assert.Contains("MAX(sampled_ms) AS sampled_ms", sql, StringComparison.Ordinal);
         Assert.Contains("coalesce(sampled_ms / 1000.0, interval_sec)", sql, StringComparison.Ordinal);
         Assert.Contains("AS DOUBLE PRECISION", sql, StringComparison.Ordinal);

@@ -157,7 +157,8 @@ public sealed class PgTargetWalPressureTests
         Assert.Contains("not checkpoint pressure", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("track_wal_io_timing is off", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("8 MB now, under the 16 MB auto-tune cap", block.Remediation, StringComparison.Ordinal);
-        Assert.Contains("ALTER SYSTEM SET wal_buffers = -1, or '16MB'", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("wal_buffers = '16MB'", block.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("wal_buffers = -1, or", block.Remediation, StringComparison.Ordinal);   // shared_buffers is not known
         Assert.Contains("restart", block.Remediation, StringComparison.Ordinal);
 
         var timed = Full(perHour: 300, intervals: 240);
@@ -215,8 +216,25 @@ public sealed class PgTargetWalPressureTests
 
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = full })!;
         Assert.Contains("wal_buffers is 8 MB now", block.Remediation, StringComparison.Ordinal);
-        Assert.Contains("ALTER SYSTEM SET wal_buffers = -1, or '16MB'", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("wal_buffers = '16MB'", block.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("wal_buffers = -1, or", block.Remediation, StringComparison.Ordinal);   // shared_buffers is not known
         Assert.Contains("72.0 hours", block.Remediation, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13336: -1 gives shared_buffers / 32, so it is advice only where that is larger than the current size.</summary>
+    [Theory]
+    [InlineData("16384", false)]    // 128 MB: the automatic size is 4 MB, the current one
+    [InlineData("131072", true)]    // 1 GB: the automatic size is the 16 MB cap
+    public async Task WalBuffersAdvice_OffersTheAutomaticSize_OnlyWhereItIsLarger(string sharedBuffers, bool offersAutomatic)
+    {
+        var facts = await CollectAsync(ConfigId, ConfigName, major: 16, fullPerMinute: 5, fsyncPerMinute: 0, syncPerMinute: 0, syncMsPerMinute: 0, eventAtMinute: int.MaxValue,
+            config: [("wal_buffers", "512", "8kB"), ("shared_buffers", sharedBuffers, "8kB")]);
+        var full = Assert.Single(facts, f => f.Key == PgTargetFactKeys.WalBuffersFull);
+        var remediation = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = full })!.Remediation;
+
+        Assert.Equal(offersAutomatic, remediation.Contains("SET wal_buffers = -1", StringComparison.Ordinal));
+        Assert.Contains("16MB", remediation, StringComparison.Ordinal);
+        Assert.Contains(PgTargetAdvice.ManagedSettings, remediation, StringComparison.Ordinal);
     }
 
     [Fact]
