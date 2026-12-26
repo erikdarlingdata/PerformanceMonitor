@@ -109,8 +109,8 @@ public sealed class RdsInstanceEventsIngestor
 
             var now = (UtcNow ?? (() => DateTime.UtcNow))();
 
-            /* A SQL Server's runs can go without AWS for days, so its first read takes all that AWS keeps and the days before it are not lost (#13242). */
-            var firstLookback = into.TargetEngine == CollectorTargetEngine.SqlServer ? CollectorWatchRules.MaxCatchup(into.Name) : null;
+            /* With nothing stored, the read takes all that AWS keeps: runs before it can have been refused for days (#13242, #13314). */
+            var firstLookback = CollectorWatchRules.MaxCatchup(into.Name);
 
             events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members, firstLookback);
 

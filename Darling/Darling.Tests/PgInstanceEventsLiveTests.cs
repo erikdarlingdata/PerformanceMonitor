@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.RDS;
@@ -22,6 +23,7 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Service.Reports;
 using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -55,10 +57,14 @@ public sealed class PgInstanceEventsLiveTests
 
         public int Calls { get; private set; }
 
+        /// <summary>The start of the last read's window.</summary>
+        public DateTime? AskedFrom { get; private set; }
+
         public override Task<DescribeEventsResponse> DescribeEventsAsync(
             DescribeEventsRequest request, CancellationToken cancellationToken = default)
         {
             Calls++;
+            AskedFrom = request.StartTime;
 
             if (Fault is not null)
             {
@@ -270,6 +276,56 @@ public sealed class PgInstanceEventsLiveTests
 
             await RunAsync(worker, runtime, runner, Collector, ct);
             Assert.Equal(2, await CountEventsAsync(connection, ct));
+        });
+    }
+
+    /// <summary>#13314: AWS still holds the days that it refused to show, so the first good read stores them, and the page's start says so.</summary>
+    [Fact]
+    public async Task AfterARefusedWeek_TheFirstGoodReadStoresTheMissedDays_StartsThePanelThere_AndRaisesNothingForThem()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            const int Day = 24 * 60;
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1",
+                ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-7)));
+            var rds = new FakeRds
+            {
+                Events = [Ev(10 * Day, "Backup finished", "backup"), Ev(6 * Day, "DB instance restarted", "availability"), Ev(4 * Day, "Free storage is low", "low storage"), Ev(2 * Day, "Failover completed", "failover")],
+                Fault = new AmazonServiceException(
+                    "User is not authorized to perform: rds:DescribeEvents", (Exception?)null, ErrorType.Sender, "AccessDenied", "req-1", HttpStatusCode.Forbidden),
+            };
+            var runner = NewRunner(postgres, rds);
+            var runtime = Runtime();
+            var worker = NewWorker(postgres);
+
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(0, await CountEventsAsync(connection, ct));
+
+            rds.Fault = null;
+            var granted = DateTime.UtcNow;
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(4, await CountEventsAsync(connection, ct));
+            var firstAsked = rds.AskedFrom!.Value;
+
+            /* A window is a week at most, so the page is a week back to have the start of the read in it. */
+            var asOf = granted.AddDays(-8).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            var tool = await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 168, as_of: asOf, cancellationToken: ct);
+            using (var web = JsonDocument.Parse(await WebDataStartNote.AddAsync(postgres, "get_pg_instance_events", ServerName, 168, asOf, tool, null, ct)))
+            {
+                var start = web.RootElement.GetProperty("data_start_utc").GetDateTime().ToUniversalTime();
+                Assert.InRange((start - firstAsked).TotalMinutes, -5, 5);
+            }
+
+            /* The storage alert reads the metrics, and the daily report the events of its own day. */
+            Assert.Empty((await new DarlingPostgresAlertReadAdapter(postgres).GetStorageAsync(ServerId, ct)).Volumes);
+            Assert.Empty(await new DailyHealthReportBuilder(postgres).ReadInstanceEventsAsync([ServerId], granted.AddDays(-1), granted, ct));
+
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(4, await CountEventsAsync(connection, ct));
+            Assert.Equal(rds.Events[^1].Date!.Value.AddDays(-1), rds.AskedFrom!.Value);
         });
     }
 

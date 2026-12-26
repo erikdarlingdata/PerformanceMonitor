@@ -46,7 +46,7 @@ public static class RdsEventsReader
     /// <summary>The action <c>DescribeEvents</c> needs.</summary>
     public const string DescribeEventsAction = "rds:DescribeEvents";
 
-    /// <summary>A first read (nothing stored yet) asks for no more than a day, so a new target starts with a short timeline.</summary>
+    /// <summary>How far back a first read asks when its caller names no other span: the Azure and Google readers, whose lists can be cut (#13314).</summary>
     public static readonly TimeSpan MaxLookback = TimeSpan.FromDays(1);
 
     /// <summary><c>DescribeEvents</c> keeps 14 days of events and refuses a longer window.</summary>
@@ -58,12 +58,12 @@ public static class RdsEventsReader
     /// <summary>
     /// How far before the newest stored event a later read starts again (#12056, #12119). AWS can publish an event after
     /// a later one, and two can share a millisecond, so the window is re-read and the ingestor skips what it stored.
-    /// A day, like a first read: an hour missed events published later. The start cannot come from the last read time,
+    /// A day: an hour missed events published later. The start cannot come from the last read time,
     /// since every stored event is at or before it.
     /// </summary>
     public static readonly TimeSpan Overlap = MaxLookback;
 
-    /// <summary>The pages one read follows per source. A page holds up to 100 events, so a window of a day never needs more.</summary>
+    /// <summary>The pages one read follows per source. A page holds up to 100 events, so two weeks fit up to 71 events a day.</summary>
     internal const int MaxPages = 10;
 
     private static readonly IReadOnlyList<string> s_requiredActions = RdsControlPlaneUnavailableException.Actions(DescribeEventsAction);

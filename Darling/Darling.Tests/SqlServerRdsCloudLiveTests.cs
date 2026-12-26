@@ -595,7 +595,7 @@ public sealed class SqlServerRdsCloudLiveTests
 
         var end = DateTime.UtcNow;
         async Task<DateTime> EventsStartAsync() =>
-            (await CloudDataStart.ReadAsync(store, CloudDataStart.Read, "AWS", ServerId, end.AddDays(-90), end, ct))[CloudDataStart.Events];
+            (await CloudDataStart.ReadAsync(store, CloudDataStart.Read, ServerId, end.AddDays(-90), end, ct))[CloudDataStart.Events];
 
         var firstRead = end.AddDays(-2).Add(-CollectorWatchRules.MaxCatchup("instance_cloud_events")!.Value);
         Assert.InRange(await EventsStartAsync(), firstRead.AddMinutes(-6), firstRead.AddMinutes(6));

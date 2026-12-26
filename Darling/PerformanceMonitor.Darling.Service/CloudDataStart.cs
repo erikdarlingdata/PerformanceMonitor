@@ -39,13 +39,13 @@ internal static class CloudDataStart
 
     internal static bool Serves(string tool) => tool is Read or PostgresRead;
 
-    /// <summary>Each panel's part of the run log. The provider matters only for a SQL Server: AWS is asked for all it keeps, Azure and Google for a day.</summary>
+    /// <summary>Each panel's part of the run log. A first read asks AWS for all the events it keeps, and Azure and Google for a day.</summary>
     private static List<DataWindowFloor.FirstLook> Looks(bool isSqlServer, bool isAws, bool isAzure)
     {
         var events = isSqlServer ? "instance_cloud_events" : "pg_instance_events";
         var metrics = isSqlServer ? "instance_cloud_metrics" : "pg_instance_metrics";
         var state = isSqlServer ? "instance_cloud_state" : "pg_instance_cluster";
-        var eventsBack = isSqlServer && isAws ? CollectorWatchRules.MaxCatchup(events) : null;
+        var eventsBack = isAws ? CollectorWatchRules.MaxCatchup(events) : null;
         var looks = new List<DataWindowFloor.FirstLook>
         {
             new(Events, events, eventsBack ?? RdsEventsReader.MaxLookback),
@@ -62,10 +62,17 @@ internal static class CloudDataStart
     }
 
     /// <summary>The start of every panel of <paramref name="tool"/>'s reply. A panel that nothing has read is absent.</summary>
-    internal static Task<IReadOnlyDictionary<string, DateTime>> ReadAsync(
-        NpgsqlDataSource postgres, string tool, string? provider, int serverId, DateTime start, DateTime end, CancellationToken cancellationToken) =>
-        DataWindowFloor.FirstLookStartsAsync(
-            postgres, Looks(tool == Read, provider == "AWS", provider == "Azure"), serverId, start, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+    internal static async Task<IReadOnlyDictionary<string, DateTime>> ReadAsync(
+        NpgsqlDataSource postgres, string tool, int serverId, DateTime start, DateTime end, CancellationToken cancellationToken)
+    {
+        /* The provider comes from the stored server, because a short reply does not name it (#13314). */
+        var isSqlServer = tool == Read;
+        var facts = await DarlingEngineCapability.ReadServerEngineGateFactsAsync(postgres, serverId, cancellationToken);
+        var isAzure = isSqlServer ? facts.Addresses?.IsAzureSql == true : MonitoredEngineKind.IsAzurePostgres(facts.EngineKind);
+        var isAws = !isAzure && (isSqlServer ? facts.Addresses?.IsAwsRds == true : !MonitoredEngineKind.IsGooglePostgres(facts.EngineKind));
+        return await DataWindowFloor.FirstLookStartsAsync(
+            postgres, Looks(isSqlServer, isAws, isAzure), serverId, start, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+    }
 
     /// <summary>The events' start for the tool's own keys. Without a good run it is the coverage probe's answer, because the tool must not call such a window covered.</summary>
     internal static async Task<DateTime?> ProbeEventsAsync(
