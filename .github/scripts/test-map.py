@@ -129,6 +129,9 @@ MAX_OVERFLOW_FILES = 60  # a class that would be a hole may take the files of a 
 # class pins, so a change to it selects the class (#5459 slice 4, the Darling/Lite twin pairs).
 COMMENT_PATH = re.compile(r"(?<![\w./\-])((?:[\w.\-]+/)+[\w\-]+\.[A-Za-z][A-Za-z0-9]{0,7})\b")
 TEST_DIR = re.compile(r"(^|/)[\w.]*Tests?/")
+# A WPF resource address: `pack://application:,,,/<assembly>;component/<path>`, the scheme optional.
+PACK_URI = re.compile(r"([\w.]+);component/([^\"\s<]*)")
+TEST_METHOD = re.compile(r"\[\s*(?:\w*Fact|\w*Theory)\b")
 SKIP_DIRS = ("bin/", "obj/", "node_modules/")
 
 
@@ -410,9 +413,24 @@ def analyze_source(text: str, repo: Repo, own_file: str, own_types: set[str]) ->
                     patterns[f] = None
                     tools += 1
     walks = reads and "AllDirectories" in text
-    return {"patterns": list(patterns), "reads_text": reads, "walks_tree": walks, "tool_hits": tools,
+    return {"patterns": list(dict.fromkeys(list(patterns) + pack_patterns(text, repo))), "reads_text": reads, "walks_tree": walks, "tool_hits": tools,
             # A class that walks directories as text and names no place to walk, or only a bare wildcard, reads the tree.
             "tree": walks and (bare_glob or not patterns)}
+
+
+def pack_patterns(text: str, repo: Repo) -> list[str]:
+    """The markup files a source loads by WPF resource address. Coverage never sees a .xaml file, so this is the only edge
+    from a theme to the tests that draw with it. An interpolated part (`Themes/{name}Theme.xaml`) becomes a wildcard."""
+    found: dict[str, None] = {}
+    for assembly, path in PACK_URI.findall(text):
+        path = re.sub(r"\{[^{}]*\}", "*", path)
+        if "{" in path:  # an expression that holds a quote ends the match early: keep the folder
+            path = path[:path.index("{")].rsplit("/", 1)[0]
+        for project in repo.by_basename.get(assembly + ".csproj", []):
+            folder = project.rsplit("/", 1)[0] + "/" if "/" in project else ""
+            for pat in repo.resolve(folder + path, False):
+                found[pat] = None
+    return list(found)
 
 
 def type_name_files(name: str, repo: Repo, own_file: str, max_files: int) -> set[str]:
@@ -669,6 +687,10 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
                 m["tests"] = max(m["tests"], row["tests"])
                 m["skipped"] = max(m["skipped"], row["skipped"])
                 m["seen"] = m["seen"] or row["seen"]
+        # A shared helper that loads a theme for its callers: a class that names it draws with that theme.
+        helper_packs = {rel: pats for rel, text in ((f, read_text(root, f)) for f in repo.tracked
+                                                    if f.startswith(test_dir + "/") and f.endswith(".cs"))
+                        if not TEST_METHOD.search(text) and (pats := pack_patterns(text, repo))}
         sources: dict[str, dict] = {}  # simple class name -> {own files, ident files, patterns...}
         for rel in repo.tracked:
             if not rel.startswith(test_dir + "/") or not rel.endswith(".cs"):
@@ -695,7 +717,7 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
                 s["overflow"] |= over
                 s["guard"] = s["guard"] or guard
                 s["tree"] = s["tree"] or info["tree"]
-                for pat in info["patterns"]:
+                for pat in info["patterns"] + [p for f in sorted(idents) for p in helper_packs.get(f, ())]:
                     s["patterns"][pat] = None
         entries: dict[str, dict] = {}
         coverage: dict[str, set[str]] = {}

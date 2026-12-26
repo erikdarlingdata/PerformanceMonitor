@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks for test-map.py's store-setup plumbing rule (#10401). Run: python -I .github/scripts/tests/test-map-plumbing-test.py
+"""Checks for test-map.py's store-setup plumbing rule (#10401) and its WPF resource addresses (#13358). Run: python -I .github/scripts/tests/test-map-plumbing-test.py
 
 plumbing_edges() is pure, so the checks feed it a small synthetic suite: a xunit collection whose members all ran the
 store setup (Setup.cs) in their shared fixture, one member whose source names the setup, one that has nothing else to
@@ -115,7 +115,7 @@ def class_source(cls, collection=None, guard=False, body=""):
     return "namespace Darling.Tests;\n%spublic class %s { %s }\n" % (attrs, cls, body)
 
 
-def build(missing=None, guard=None, bodies=None):
+def build(missing=None, guard=None, bodies=None, extra=None, whole=False):
     """build_map()'s answer for the fixture, with bootstrap class `missing` left out of the shard (it never ran) or `guard`
     declared a Stage=Guard class."""
     root = tempfile.mkdtemp(prefix="test-map-plumbing-")
@@ -137,12 +137,16 @@ def build(missing=None, guard=None, bodies=None):
             visited = [SETUP, HELPER, reader(cls)] if cls in plain else [reader(cls)]  # LATE visited neither
             if cls != missing:
                 rows["Darling.Tests." + cls] = {"files": visited, "seconds": 1.0, "tests": 1, "skipped": 0, "seen": True}
+        for rel, text in (extra or {}).items():
+            put(rel, text)
         put("Lite.Tests/LiteATests.cs", "namespace Lite.Tests;\npublic class LiteATests { }\n")
         put("Lite/LiteA.cs", "namespace Lite { public static class LiteA { } }\n")
         lite = {"Lite.Tests.LiteATests": {"files": ["Lite/LiteA.cs"], "seconds": 1.0, "tests": 1, "skipped": 0, "seen": True}}
         shards = {"darling": [{"suite": "darling", "classes": rows, "listed": sorted(rows), "tests_exit": 0}],
                   "lite": [{"suite": "lite", "classes": lite, "listed": sorted(lite), "tests_exit": 0}]}
         built, _ = TM.build_map(root, tracked, shards, "0" * 40, "2026-12-03T00:00:00Z", "test", 25)
+        if whole:
+            return built
         names = built["files"]
         return {c: {names[i] for i in e["files"]} for c, e in built["classes"]["darling"].items()}
     finally:
@@ -218,6 +222,25 @@ check("a block comment beside the attribute keeps the attribute",
 in_string = ('static string Open = "/*";\n[Collection("live-postgres")]\npublic sealed class AfterStringLiveTests { }\n'
              'static string Close = "*/";\n')
 check("a slash-star inside a string does not open a comment", TM.class_collections(in_string), {"AfterStringLiveTests": {"live-postgres"}})
+
+# #13358: a theme's only edge to a test is the resource address the test loads it by.
+VIEWER = "Darling/Proj.Viewer/"
+uri = "pack://application:,,,/Proj.Viewer;component/Themes/"
+themed = build(whole=True, extra={
+    VIEWER + "Proj.Viewer.csproj": "<Project />\n", VIEWER + "Themes/DarkTheme.xaml": "<R />\n", VIEWER + "Themes/LightTheme.xaml": "<R />\n",
+    "Darling/Darling.Tests/ThemeHost.cs": 'namespace Darling.Tests { public static class ThemeHost { string U = $"%s{name}Theme.xaml"; } }\n' % uri,
+}, bodies={"LiveATests": 'string U = "%sDarkTheme.xaml";' % uri, "LiveBTests": 'string U = $"%s{name}Theme.xaml";' % uri,
+           "LiveCTests": 'string U = $"%s{(dark ? "Dark" : "Light")}Theme.xaml";' % uri, "LiveDTests": "object H = ThemeHost.Load();"})
+
+
+def drawn_with(theme):
+    hit = CS.text_pattern_classes(themed, [VIEWER + "Themes/" + theme], [])
+    return sorted(set(hit["darling"]) & set(plain))
+
+
+check("a dark theme change selects every class that loads it by address, a name put together at run time and a shared "
+      "helper included", drawn_with("DarkTheme.xaml"), plain[:4])
+check("a light theme change leaves out the class that loads only the dark theme", drawn_with("LightTheme.xaml"), plain[1:4])
 
 if failures:
     print("\n".join(failures))
