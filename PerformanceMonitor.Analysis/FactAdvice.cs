@@ -181,21 +181,6 @@ public static class FactAdvice
     /// </summary>
     public static AdviceBlock? Compose(string? rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
     {
-        var advice = ComposeForKey(rootFactKey, factsByKey);
-        if (advice?.Remediation is null || FactRemediation.RecommendedMaxdop(FactRemediation.MaxdopBasisFrom(factsByKey).Cores) is not null)
-            return advice;
-
-        // The fixed texts that name MAXDOP as one of two levers keep only the cost threshold on a server that gets no MAXDOP advice.
-        return advice with
-        {
-            Remediation = advice.Remediation
-                .Replace("(cost threshold for parallelism, MAXDOP)", "(cost threshold for parallelism)", StringComparison.Ordinal)
-                .Replace("lower MAXDOP / raise the", "raise the", StringComparison.Ordinal)
-        };
-    }
-
-    private static AdviceBlock? ComposeForKey(string? rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
-    {
         if (string.IsNullOrEmpty(rootFactKey))
             return null;
         /* #3542: the PostgreSQL-target vocabulary composes in PgTargetAdvice — one delegating arm, so the
@@ -219,6 +204,8 @@ public static class FactAdvice
             "CPU_SPIKE" => ComposeCpuSpike(factsByKey),
             "THREADPOOL_PARALLEL" => ComposeThreadpoolParallel(factsByKey),
             "THREADPOOL_MIXED" => ComposeThreadpoolMixed(factsByKey),
+            "THREADPOOL_BLOCKING" => ComposeThreadpoolBlocking(factsByKey),
+            "RUNNABLE_TASKS" => ComposeRunnableTasks(factsByKey),
             "CONFIG_MAXDOP" => ComposeConfigMaxdop(factsByKey),
             "CONFIG_CTFP" => ComposeConfigCtfp(factsByKey),
             // Parallelism value-gap blocks (#7894): state the server's actual MAXDOP/CTFP and recommend
@@ -436,6 +423,14 @@ public static class FactAdvice
     private static AdviceBlock ComposeThreadpoolParallel(IReadOnlyDictionary<string, Fact> facts)
     {
         var fallback = _byKey["THREADPOOL_PARALLEL"];
+        var settings = ReadParallelismSettings(facts);
+        if (settings.AzureSqlDatabase)
+            return fallback with
+            {
+                Investigation = ThreadpoolParallelInvestigation(azureSqlDatabase: true),
+                Remediation = AzureParallelGuard(settings) + CollectionGapNote
+            };
+
         var maxdop = FactValue(facts, "CONFIG_MAXDOP");
         var ctfp = FactValue(facts, "CONFIG_CTFP");
         var basis = FactRemediation.MaxdopBasisFrom(facts);
@@ -453,11 +448,8 @@ public static class FactAdvice
     private static AdviceBlock ComposeThreadpoolMixed(IReadOnlyDictionary<string, Fact> facts)
     {
         var fallback = _byKey["THREADPOOL_MIXED"];
-        var maxdop = FactValue(facts, "CONFIG_MAXDOP");
-        var ctfp = FactValue(facts, "CONFIG_CTFP");
-        var basis = FactRemediation.MaxdopBasisFrom(facts);
-        var rec = FactRemediation.RecommendedMaxdop(basis.Cores);
-        if (maxdop is null && ctfp is null && rec is not null)
+        var s = ReadParallelismSettings(facts);
+        if (s.UseFixedText)
             return fallback;
 
         var remediation =
@@ -465,9 +457,60 @@ public static class FactAdvice
             "faster win: if the chain was headed by a sleeping/abandoned transaction, fix the code " +
             "path that leaves a BEGIN TRAN open (and SET XACT_ABORT ON so an aborted batch rolls " +
             "back); otherwise fix the slow operation under the held lock. Then guard parallelism. " +
-            ParallelGuardCore(maxdop, ctfp, basis, rec) + CollectionGapNote;
+            (s.AzureSqlDatabase ? AzureParallelGuard(s) : ParallelGuardCore(s.Maxdop, s.Ctfp, s.Basis, s.Rec)) + CollectionGapNote;
         return fallback with { Remediation = remediation };
     }
+
+    /// <summary>THREADPOOL_BLOCKING: the fixed block, naming only the settings the engine has.</summary>
+    private static AdviceBlock ComposeThreadpoolBlocking(IReadOnlyDictionary<string, Fact> facts) =>
+        _byKey["THREADPOOL_BLOCKING"] with { Remediation = ThreadpoolBlockingRemediation(FactRemediation.IsAzureSqlDatabase(facts)) };
+
+    /// <summary>RUNNABLE_TASKS: the fixed block with the parallelism settings this server gets advice on.</summary>
+    private static AdviceBlock ComposeRunnableTasks(IReadOnlyDictionary<string, Fact> facts) =>
+        _byKey["RUNNABLE_TASKS"] with { Remediation = RunnableTasksRemediation(ReadParallelismSettings(facts)) };
+
+    /// <summary>The parallelism guard on an Azure SQL Database: its MAXDOP when that gets advice, then the queries.</summary>
+    private static string AzureParallelGuard(ParallelismSettings s) =>
+        s.AzureMaxdopSentence +
+        "Go after the queries that go parallel: the attached top parallel queries rank them; check whether each genuinely benefits from the parallelism it is getting. " +
+        "If these are deliberately large reporting/DW queries rather than OLTP, limit how many run at once. " +
+        "Do NOT raise `max worker threads` to mask it, that trades thread exhaustion for memory pressure without fixing the cause.";
+
+    private static string ThreadpoolParallelInvestigation(bool azureSqlDatabase) =>
+        "THREADPOOL fired alongside CXPACKET and/or high-DOP queries: a parallel query reserves up to DOP workers per parallel branch, so a moderate-concurrency workload at high DOP can drain the pool with zero blocking. This is the " +
+        (azureSqlDatabase ? "parallelism" : "MAXDOP/CTFP") +
+        " flavor of thread exhaustion. The attached top parallel queries rank the offenders; check whether they genuinely benefit from the degree of parallelism they are getting.";
+
+    private static string ThreadpoolBlockingRemediation(bool azureSqlDatabase) =>
+        "Clearing the blocking is what frees the workers, but this is a report on a window that has already passed, so the pile-up is gone and a `KILL` now buys nothing. Aim at the recurrence. If the chain was headed by a sleeping session, that is the abandoned-transaction signature: fix the code path that opens a BEGIN TRAN and never reaches COMMIT/ROLLBACK on the error or client-timeout path, and SET XACT_ABORT ON so an aborted batch rolls back automatically. If the apex was active, there is one slow operation everyone queued behind: fix it, and enable RCSI where the contention is readers blocked by writers. " +
+        (azureSqlDatabase ? "MAXDOP is not the lever" : "MAXDOP/CTFP are not the levers") +
+        " for this. Note on the data: under live thread exhaustion the collector is itself a query waiting for a worker, so expect a gap in collection during the worst of it, a missing interval in Collection Health around this window corroborates the event, it is not a separate problem.";
+
+    private static string CxpacketInvestigation(bool azureSqlDatabase) =>
+        "Every CX* wait (CXPACKET, CXCONSUMER, CXSYNC_PORT, CXSYNC_CONSUMER) is grouped into one parallelism-wait figure. That grouping hides producer/consumer skew: CXCONSUMER on its own specifically means one branch is doing the work while siblings stall waiting for rows. If the per-execution duration of the offending queries is closer to their CPU time than CPU÷DOP would predict, parallelism is mostly contending with itself, not paying for itself. Open the Wait Stats tab to see the breakdown over the analysis window" +
+        (azureSqlDatabase ? string.Empty : " (the server's current CTFP and MAXDOP are stated in the remediation below)") +
+        ". The high-DOP queries (those running above DOP 8) are the ones to look at first; the attached top parallel queries rank them.";
+
+    private static string RunnableTasksRemediation(ParallelismSettings s) =>
+        "CPU pressure: tune the CPU-heavy queries first (almost always cheaper than adding cores); the top consumers for the window are attached. Excessive parallelism is a frequent driver: if CXPACKET or high-DOP queries co-fired, " +
+        (s.AzureSqlDatabase
+            ? $"tune the queries that go parallel. {s.AzureMaxdopSentence}"
+            : (s.Rec is null ? string.Empty : "lower MAXDOP / ") + "raise the Cost Threshold for Parallelism so small queries stop going parallel and monopolizing schedulers. ") +
+        "If the queries are already tuned and the queue stays deep, the box is genuinely under-provisioned for the load: add CPU.";
+
+    /// <summary>The settings that reduce parallelism, as the latch cards name them in parentheses. Empty when none gets advice.</summary>
+    private static string ScanLatchLevers(ParallelismSettings s) => (s.AzureSqlDatabase, s.Rec) switch
+    {
+        (true, null) => string.Empty,
+        (true, _) => " (the database-scoped MAXDOP, ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP)",
+        (false, null) => " (cost threshold for parallelism)",
+        _ => " (cost threshold for parallelism, MAXDOP)"
+    };
+
+    /// <summary>The fixed remediation LATCH_EX and LATCH_SH share.</summary>
+    private static string FixedLatchRemediation(ParallelismSettings s) =>
+        "Act on the class, not on the wait type. For ACCESS_METHODS_DATASET_PARENT or ACCESS_METHODS_SCAN_RANGE_GENERATOR, reduce unnecessary parallelism" + ScanLatchLevers(s) +
+        " or fix why the optimizer is choosing wide parallel scans. For FGCB_ADD_REMOVE, pre-size the file and fix small autogrowth increments. For LOG_MANAGER, pre-size the transaction log and address whatever is generating excess log records.";
 
     /// <summary>
     /// The parallelism-guard recommendation shared by THREADPOOL_PARALLEL and THREADPOOL_MIXED. Omits the
@@ -585,8 +628,8 @@ public static class FactAdvice
             remediation =
                 $"Set MAXDOP to {rec}: this {(basis.FromVcores ? "database" : "server")}'s {cappedFrom} capped at 8{coresNote}; " +
                 $"the SKU is irrelevant to the right value. {applySentence} On hardware with more than 16 logical processors " +
-                $"per NUMA node you can raise it by hand.{smallNodeSentence} Raise Cost Threshold for Parallelism in the same pass " +
-                "if its companion finding fired.";
+                $"per NUMA node you can raise it by hand.{smallNodeSentence}" +
+                (basis.FromVcores ? string.Empty : " Raise Cost Threshold for Parallelism in the same pass if its companion finding fired.");
         }
         else if (maxdop == 1)
         {
@@ -603,7 +646,8 @@ public static class FactAdvice
             remediation =
                 $"Lower MAXDOP from {maxdop} to {rec} ({cappedFrom} capped at 8{coresNote}; " +
                 $"the SKU is irrelevant). {applySentence} On hardware with more than 16 logical processors per NUMA node a higher value " +
-                $"can be justified by hand.{smallNodeSentence} Pair it with a sane Cost Threshold for Parallelism if that finding fired.";
+                $"can be justified by hand.{smallNodeSentence}" +
+                (basis.FromVcores ? string.Empty : " Pair it with a sane Cost Threshold for Parallelism if that finding fired.");
         }
 
         return fallback with { Headline = headline, Remediation = remediation };
@@ -660,10 +704,29 @@ public static class FactAdvice
     /// #7894: MAXDOP and CTFP as collected, the MAXDOP guidance (from logical processors or vCores), and the changes
     /// guidance asks for. An empty <see cref="Recs"/> with both values read means both are within guidance.
     /// </summary>
-    private readonly record struct ParallelismSettings(long? Maxdop, long? Ctfp, FactRemediation.MaxdopBasis Basis, long? Rec, IReadOnlyList<string> Recs)
+    private readonly record struct ParallelismSettings(long? Maxdop, long? Ctfp, FactRemediation.MaxdopBasis Basis, long? Rec, IReadOnlyList<string> Recs, bool AzureSqlDatabase)
     {
+        private string AzureMaxdopStatement => $"ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = {Rec}";
+
+        /// <summary>
+        /// The MAXDOP advice of an Azure SQL Database, with a trailing space. Empty when it gets none. MAXDOP is not collected
+        /// there, so the sentence normally carries its own condition.
+        /// </summary>
+        public string AzureMaxdopSentence
+        {
+            get
+            {
+                if (Rec is null)
+                    return string.Empty;
+                if (Maxdop is null)
+                    return $"If this database's MAXDOP is 0 or above {Rec}, set it to {Rec} with {AzureMaxdopStatement}. ";
+                var state = $"This database's MAXDOP is {Maxdop}" + (Basis.Cores > 0 ? $" {Basis.Note}" : string.Empty);
+                return Recs.Count > 0 ? $"{state}: {RecsText} with {AzureMaxdopStatement}. " : $"{state}, within the guidance of {Rec}. ";
+            }
+        }
+
         /// <summary>The fixed block stands: neither setting was collected, and its MAXDOP sentence applies to this server.</summary>
-        public bool UseFixedText => Maxdop is null && Ctfp is null && Rec is not null;
+        public bool UseFixedText => !AzureSqlDatabase && Maxdop is null && Ctfp is null && Rec is not null;
 
         /// <summary>Every setting this server gets advice on was collected, so "within guidance" covers them all.</summary>
         public bool AllRead => Ctfp is not null && (Maxdop is not null || Rec is null);
@@ -696,10 +759,14 @@ public static class FactAdvice
         "cost threshold for parallelism is " + (ctfp?.ToString() ?? "not readable this window") +
         (basis.Cores > 0 ? $" {basis.Note}" : string.Empty);
 
+    /// <summary>The settings the fixed blocks are written for: nothing collected, so both settings are named.</summary>
+    private static ParallelismSettings UnknownServer => ReadParallelismSettings(new Dictionary<string, Fact>());
+
     private static ParallelismSettings ReadParallelismSettings(IReadOnlyDictionary<string, Fact> facts)
     {
+        var azureSqlDatabase = FactRemediation.IsAzureSqlDatabase(facts);
         var maxdop = FactValue(facts, "CONFIG_MAXDOP");
-        var ctfp = FactValue(facts, "CONFIG_CTFP");
+        var ctfp = azureSqlDatabase ? null : FactValue(facts, "CONFIG_CTFP");
         var basis = FactRemediation.MaxdopBasisFrom(facts);
         var rec = FactRemediation.RecommendedMaxdop(basis.Cores);
 
@@ -709,11 +776,11 @@ public static class FactAdvice
         else if (ctfp is not null && ctfp < 50)
             recs.Add($"raise cost threshold for parallelism from {ctfp} toward 50");
         if (maxdop is 0 && rec is not null)
-            recs.Add($"cap MAXDOP at {rec} ({basis.Bare}, ≤ 8)");
+            recs.Add(azureSqlDatabase ? $"cap MAXDOP at {rec}" : $"cap MAXDOP at {rec} ({basis.Bare}, ≤ 8)");
         else if (maxdop is not null && maxdop > rec)
             recs.Add($"lower MAXDOP from {maxdop} to {rec}");
 
-        return new ParallelismSettings(maxdop, ctfp, basis, rec, recs);
+        return new ParallelismSettings(maxdop, ctfp, basis, rec, recs, azureSqlDatabase);
     }
 
     /// <summary>Where a managed service keeps an instance setting. Once in each card that gives an sp_configure command.</summary>
@@ -723,6 +790,10 @@ public static class FactAdvice
     /// <summary>The sentence for a window where one setting was read and found within guidance and the other was not readable.</summary>
     private const string OtherSettingByHand =
         "What was read is within topology guidance; check the other setting by hand (cost threshold for parallelism at 50 or above, MAXDOP at the logical processors in one NUMA node, ≤ 8). ";
+
+    /// <summary>The fixed SOS_SCHEDULER_YIELD remediation before its parallelism sentence.</summary>
+    private const string SosTuneFirst =
+        "Tune the attached top queries first: the wait points straight at queries burning CPU, and cutting that work is cheaper than adding cores either way; fix what their plans show. If tuning cannot bring CPU demand back under capacity, the server is legitimately CPU-bound for its workload and more cores are justified.";
 
     /// <summary>The CXPACKET remediation's plan half, shared by the static block and the composed card.</summary>
     private const string CxpacketPlanTail =
@@ -740,6 +811,13 @@ public static class FactAdvice
     {
         var fallback = _byKey["CXPACKET"];
         var s = ReadParallelismSettings(facts);
+        if (s.AzureSqlDatabase)
+            return fallback with
+            {
+                Investigation = CxpacketInvestigation(azureSqlDatabase: true),
+                Remediation = s.AzureMaxdopSentence +
+                    (s.Rec is null ? "The" : "If CXPACKET persists, the") + " parallelism is coming from the plans themselves: " + CxpacketPlanTail
+            };
         if (s.UseFixedText)
             return fallback;
 
@@ -764,6 +842,12 @@ public static class FactAdvice
     {
         var fallback = _byKey["THREADPOOL"];
         var s = ReadParallelismSettings(facts);
+        if (s.AzureSqlDatabase)
+            return fallback with
+            {
+                Remediation = "Resolve the dominant cause: parallelism or blocking. If it is parallelism, tune the queries that go parallel. " +
+                    s.AzureMaxdopSentence + ThreadpoolGenericTail
+            };
         if (s.UseFixedText)
             return fallback;
 
@@ -1355,8 +1439,14 @@ public static class FactAdvice
     {
         var fallback = _byKey["SOS_SCHEDULER_YIELD"];
         var waitMs = FactMeta(facts, "SOS_SCHEDULER_YIELD", "wait_time_ms");
+        var s = ReadParallelismSettings(facts);
         if (waitMs is null || waitMs.Value <= 0)
-            return fallback;
+            return !s.AzureSqlDatabase ? fallback : fallback with
+            {
+                Remediation = SosTuneFirst + (s.Rec is null
+                    ? string.Empty
+                    : " If parallelism waits were also elevated this window, look at MAXDOP too. " + s.AzureMaxdopSentence.TrimEnd())
+            };
 
         var avg = FactMeta(facts, "SOS_SCHEDULER_YIELD", "avg_ms_per_wait");
         var signal = FactMeta(facts, "SOS_SCHEDULER_YIELD", "signal_wait_time_ms");
@@ -1378,9 +1468,11 @@ public static class FactAdvice
         {
             /* #7894: the parallelism sentence names the change from the collected MAXDOP and cost threshold, or says both are
                within guidance; the fixed "raise to 50, cap at 8" stands only when neither setting was collected. */
-            rem.Append(" CXPACKET co-fired this window, so part of the CPU is parallelism overhead: ");
-            var s = ReadParallelismSettings(facts);
-            if (s.UseFixedText)
+            rem.Append(" CXPACKET co-fired this window, so part of the CPU is parallelism overhead");
+            rem.Append(s.AzureSqlDatabase ? ". " : ": ");
+            if (s.AzureSqlDatabase)
+                rem.Append(s.AzureMaxdopSentence).Append("The attached top queries show which plans go parallel.");
+            else if (s.UseFixedText)
                 rem.Append("raise cost threshold for parallelism to 50 and cap MAXDOP at the per-NUMA-node processor count (no more than 8).");
             else
             {
@@ -1499,11 +1591,11 @@ public static class FactAdvice
     /// A simple wait-type block: the WaitNumbers sentence, then the caller's tool-name-free body and remediation.
     /// Static block when the wait metadata is absent.
     /// </summary>
-    private static AdviceBlock ComposeSimpleWait(IReadOnlyDictionary<string, Fact> facts, string key, string label, string headline, string conceptBody, string remediation)
+    private static AdviceBlock ComposeSimpleWait(IReadOnlyDictionary<string, Fact> facts, string key, string label, string headline, string conceptBody, string remediation, string? fixedRemediation = null)
     {
         var numbers = WaitNumbers(facts, key, label);
         if (numbers.Length == 0)
-            return _byKey[key];
+            return fixedRemediation is null ? _byKey[key] : _byKey[key] with { Remediation = fixedRemediation };
         return _byKey[key] with { Headline = headline, Investigation = numbers + conceptBody, Remediation = remediation };
     }
 
@@ -1538,11 +1630,13 @@ public static class FactAdvice
         "LATCH_EX" => ComposeSimpleWait(facts, key, "Exclusive latch waits",
             "Exclusive latch contention on a non-buffer resource: LATCH_EX",
             "LATCH_EX is contention on in-memory structures OTHER than buffer-pool pages or transaction-mark latches: sys.dm_os_wait_stats excludes both from this wait type. It is not last-page insert contention or tempdb allocation contention; those surface as PAGELATCH_EX and PAGELATCH_UP. Find the latch class first: ACCESS_METHODS_DATASET_PARENT and ACCESS_METHODS_SCAN_RANGE_GENERATOR point at parallel scan coordination, FGCB_ADD_REMOVE points at file growth or shrink, and LOG_MANAGER points at log growth.",
-            "Get the latch class before acting: the fix depends entirely on which one is hot. For ACCESS_METHODS_DATASET_PARENT or ACCESS_METHODS_SCAN_RANGE_GENERATOR, reduce unnecessary parallelism (cost threshold for parallelism, MAXDOP) or address why the optimizer is choosing wide parallel scans. For FGCB_ADD_REMOVE, fix file autogrowth (larger fixed increments, pre-size the file) so the file stops growing or shrinking under load. For LOG_MANAGER, address log growth directly: pre-size the log and fix whatever is generating excess log records."),
+            "Get the latch class before acting: the fix depends entirely on which one is hot. For ACCESS_METHODS_DATASET_PARENT or ACCESS_METHODS_SCAN_RANGE_GENERATOR, reduce unnecessary parallelism" + ScanLatchLevers(ReadParallelismSettings(facts)) + " or address why the optimizer is choosing wide parallel scans. For FGCB_ADD_REMOVE, fix file autogrowth (larger fixed increments, pre-size the file) so the file stops growing or shrinking under load. For LOG_MANAGER, address log growth directly: pre-size the log and fix whatever is generating excess log records.",
+            FixedLatchRemediation(ReadParallelismSettings(facts))),
         "LATCH_SH" => ComposeSimpleWait(facts, key, "Shared latch waits",
             "Shared latch contention on a non-buffer resource: LATCH_SH",
             "LATCH_SH is shared-latch contention on in-memory structures OTHER than buffer-pool pages: sys.dm_os_wait_stats excludes buffer latches from this wait type. It is not concurrent readers hitting the same hot page (that is a buffer-pool page latch, tracked separately); it frequently accompanies heavy parallelism or specific internal hotspots. Find the latch class first: ACCESS_METHODS_DATASET_PARENT and ACCESS_METHODS_SCAN_RANGE_GENERATOR point at parallel scan coordination, FGCB_ADD_REMOVE points at file growth or shrink, and LOG_MANAGER points at log growth.",
-            "Get the latch class before acting: the fix depends entirely on which one is hot. For ACCESS_METHODS_DATASET_PARENT or ACCESS_METHODS_SCAN_RANGE_GENERATOR, reduce unnecessary parallelism (cost threshold for parallelism, MAXDOP) or address why the optimizer is choosing wide parallel scans. For FGCB_ADD_REMOVE, fix file autogrowth. For LOG_MANAGER, address log growth directly."),
+            "Get the latch class before acting: the fix depends entirely on which one is hot. For ACCESS_METHODS_DATASET_PARENT or ACCESS_METHODS_SCAN_RANGE_GENERATOR, reduce unnecessary parallelism" + ScanLatchLevers(ReadParallelismSettings(facts)) + " or address why the optimizer is choosing wide parallel scans. For FGCB_ADD_REMOVE, fix file autogrowth. For LOG_MANAGER, address log growth directly.",
+            FixedLatchRemediation(ReadParallelismSettings(facts))),
         // #4149: last-page-insert / OPTIMIZE_FOR_SEQUENTIAL_KEY belongs here, not on LATCH_EX — the
         // wait CREATE INDEX's own docs name for it is PAGELATCH_EX.
         "PAGELATCH_EX" => ComposeSimpleWait(facts, key, "Exclusive page-latch waits",
@@ -1842,9 +1936,11 @@ public static class FactAdvice
     {
         var fallback = _byKey["QUERY_HIGH_DOP"];
         var count = FactMeta(facts, "QUERY_HIGH_DOP", "high_dop_query_count");
-        var clause = MaxdopCtfpClause(facts);
         var s = ReadParallelismSettings(facts);
-        if (s.Rec is null)
+        var clause = s.AzureSqlDatabase ? s.AzureMaxdopSentence : MaxdopCtfpClause(facts);
+        if (s.AzureSqlDatabase)
+            fallback = fallback with { Remediation = "Check these queries for an OPTION (MAXDOP n) hint that gives them their degree, and tune the plans that go parallel without needing it." };
+        else if (s.Rec is null)
             fallback = fallback with { Remediation = "Check these queries for the setting that gives them their degree: a database-scoped MAXDOP (ALTER DATABASE SCOPED CONFIGURATION), a Resource Governor workload group MAX_DOP, or an OPTION (MAXDOP n) hint." };
         if (count is null)
             return clause.Length == 0 ? fallback : fallback with { Remediation = clause + fallback.Remediation };
@@ -1857,7 +1953,7 @@ public static class FactAdvice
            above 8 on its own, so the degree is coming from a database-scoped MAXDOP, a workload group or a hint. */
         const string Explicitly = "genuinely large analytical queries that benefit from parallelism can be granted a higher degree explicitly rather than through a loose global default.";
         var rem = clause + (
-            s.Rec is null
+            s.AzureSqlDatabase || s.Rec is null
                 ? fallback.Remediation
             : s.UseFixedText || s.CapsMaxdop
                 ? "The cap above brings these queries in line with the box's topology; " + Explicitly
@@ -3169,7 +3265,8 @@ public static class FactAdvice
             Investigation:
                 "SOS_SCHEDULER_YIELD is logged when a worker uses its full 4 ms quantum and voluntarily yields, so a high count means workers ran CPU-bound for long stretches: most often large scans chewing through pages already in the buffer pool. High SOS on its own does not prove the box was short of CPU. The deciding signal is the runnable queue: how many tasks were ready to run but stacked up waiting their turn on a scheduler. A deep runnable queue alongside the yields is genuine CPU pressure: more demand than the schedulers could serve; a shallow queue means the CPUs were simply busy doing real work, not oversubscribed. The top CPU-consuming queries for this window are attached: those are what burned the CPU.",
             Remediation:
-                "Tune the attached top queries first: the wait points straight at queries burning CPU, and cutting that work is cheaper than adding cores either way; fix what their plans show. If tuning cannot bring CPU demand back under capacity, the server is legitimately CPU-bound for its workload and more cores are justified. If parallelism waits were also elevated this window, raise cost threshold for parallelism to 50 and cap MAXDOP at the logical processors in one NUMA node (no more than 8).");
+                SosTuneFirst +
+                " If parallelism waits were also elevated this window, raise cost threshold for parallelism to 50 and cap MAXDOP at the logical processors in one NUMA node (no more than 8).");
 
         // THREADPOOL (thread exhaustion) is attribution-keyed by InferenceEngine.ClassifyThreadpool:
         // the finding roots on THREADPOOL_PARALLEL / THREADPOOL_BLOCKING / THREADPOOL_MIXED when the
@@ -3187,7 +3284,7 @@ public static class FactAdvice
             Headline:
                 "Thread exhaustion driven by parallelism: too many parallel queries each reserving worker threads",
             Investigation:
-                "THREADPOOL fired alongside CXPACKET and/or high-DOP queries: a parallel query reserves up to DOP workers per parallel branch, so a moderate-concurrency workload at high DOP can drain the pool with zero blocking. This is the MAXDOP/CTFP flavor of thread exhaustion. The attached top parallel queries rank the offenders; check whether they genuinely benefit from the degree of parallelism they are getting.",
+                ThreadpoolParallelInvestigation(azureSqlDatabase: false),
             Remediation:
                 "Guard parallelism: raise `cost threshold for parallelism` to 50 so trivial queries stop going parallel, and cap `MAXDOP` at the logical processors in a single NUMA node (≤ 8). When both are already at guidance and the pool still exhausts, the driver is the volume of concurrent parallel queries: lower MAXDOP further and/or raise CTFP for that concurrency level, and tune the specific high-DOP queries. Do NOT raise `max worker threads` to mask it (trades thread exhaustion for memory pressure). Note on the data: under live thread exhaustion the collector is itself a query waiting for a worker, so expect a gap in collection during the worst of it, a missing interval in Collection Health around this window corroborates the event, it is not a separate problem.");
 
@@ -3197,7 +3294,7 @@ public static class FactAdvice
             Investigation:
                 "THREADPOOL fired alongside blocking: every session waiting on a lock keeps its worker thread assigned, so a wide or deep blocking chain ties up one worker per blocked session and can exhaust the pool. Lowering MAXDOP frees nothing here: the workers are not running parallel work, they are parked on locks. The blocking-chain finding shows the chain's head, whether it was sleeping, its depth, and its victim count.",
             Remediation:
-                "Clearing the blocking is what frees the workers, but this is a report on a window that has already passed, so the pile-up is gone and a `KILL` now buys nothing. Aim at the recurrence. If the chain was headed by a sleeping session, that is the abandoned-transaction signature: fix the code path that opens a BEGIN TRAN and never reaches COMMIT/ROLLBACK on the error or client-timeout path, and SET XACT_ABORT ON so an aborted batch rolls back automatically. If the apex was active, there is one slow operation everyone queued behind: fix it, and enable RCSI where the contention is readers blocked by writers. MAXDOP/CTFP are not the levers for this. Note on the data: under live thread exhaustion the collector is itself a query waiting for a worker, so expect a gap in collection during the worst of it, a missing interval in Collection Health around this window corroborates the event, it is not a separate problem.");
+                ThreadpoolBlockingRemediation(azureSqlDatabase: false));
 
         t["THREADPOOL_MIXED"] = new AdviceBlock(
             Headline:
@@ -3211,7 +3308,7 @@ public static class FactAdvice
             Headline:
                 "Parallelism waits: queries are spending real time waiting for their parallel workers to synchronize",
             Investigation:
-                "Every CX* wait (CXPACKET, CXCONSUMER, CXSYNC_PORT, CXSYNC_CONSUMER) is grouped into one parallelism-wait figure. That grouping hides producer/consumer skew: CXCONSUMER on its own specifically means one branch is doing the work while siblings stall waiting for rows. If the per-execution duration of the offending queries is closer to their CPU time than CPU÷DOP would predict, parallelism is mostly contending with itself, not paying for itself. Open the Wait Stats tab to see the breakdown over the analysis window (the server's current CTFP and MAXDOP are stated in the remediation below). The high-DOP queries (those running above DOP 8) are the ones to look at first; the attached top parallel queries rank them.",
+                CxpacketInvestigation(azureSqlDatabase: false),
             Remediation:
                 "Most OLTP queries should not go parallel: raise `cost threshold for parallelism` to 50 and cap `MAXDOP` at the logical processors in a single NUMA node (≤ 8). When MAXDOP and CTFP are already at guidance and CXPACKET persists, the parallelism is coming from the plans themselves: " + CxpacketPlanTail);
 
@@ -3237,7 +3334,7 @@ public static class FactAdvice
             Investigation:
                 "Every runnable task is a query that has everything it needs EXCEPT a free scheduler: the CPUs are the bottleneck, not I/O or locks. The count is the latest cpu_scheduler_stats snapshot's total across all schedulers (the runnable_tasks_warning flag trips when the queue reaches roughly one task per core). Open the CPU tab and the Wait Stats tab: SOS_SCHEDULER_YIELD co-elevation confirms scheduler starvation, and a THREADPOOL wait means it has escalated to worker-thread exhaustion. Cross-check the top CPU-consuming queries for the window.",
             Remediation:
-                "CPU pressure: tune the CPU-heavy queries first (almost always cheaper than adding cores); the top consumers for the window are attached. Excessive parallelism is a frequent driver: if CXPACKET or high-DOP queries co-fired, lower MAXDOP / raise the Cost Threshold for Parallelism so small queries stop going parallel and monopolizing schedulers. If the queries are already tuned and the queue stays deep, the box is genuinely under-provisioned for the load: add CPU.");
+                RunnableTasksRemediation(UnknownServer));
 
         // ─────────────────────────────────────────────────────────────────
         // Memory pressure
@@ -3457,7 +3554,7 @@ public static class FactAdvice
             Investigation:
                 "LATCH_EX is contention on in-memory structures OTHER than buffer-pool pages or transaction-mark latches: it is not last-page insert contention or tempdb allocation contention, which surface as PAGELATCH_EX and PAGELATCH_UP. Get the latch class with get_latch_stats first: ACCESS_METHODS_DATASET_PARENT and ACCESS_METHODS_SCAN_RANGE_GENERATOR point at parallel scan coordination, FGCB_ADD_REMOVE points at file growth or shrink, and LOG_MANAGER points at log growth. Co-elevated CXPACKET or SOS_SCHEDULER_YIELD corroborates the parallelism shape.",
             Remediation:
-                "Act on the class, not on the wait type. For ACCESS_METHODS_DATASET_PARENT or ACCESS_METHODS_SCAN_RANGE_GENERATOR, reduce unnecessary parallelism (cost threshold for parallelism, MAXDOP) or fix why the optimizer is choosing wide parallel scans. For FGCB_ADD_REMOVE, pre-size the file and fix small autogrowth increments. For LOG_MANAGER, pre-size the transaction log and address whatever is generating excess log records.");
+                FixedLatchRemediation(UnknownServer));
 
         t["LATCH_SH"] = new AdviceBlock(
             Headline:
@@ -3465,7 +3562,7 @@ public static class FactAdvice
             Investigation:
                 "LATCH_SH is shared-latch contention on in-memory structures OTHER than buffer-pool pages: sys.dm_os_wait_stats excludes buffer latches from this wait type, so it is not concurrent readers thrashing a hot page. Get the latch class with get_latch_stats first: ACCESS_METHODS_DATASET_PARENT and ACCESS_METHODS_SCAN_RANGE_GENERATOR point at parallel scan coordination, FGCB_ADD_REMOVE points at file growth or shrink, and LOG_MANAGER points at log growth. CXPACKET co-elevation means parallel operations are amplifying the contention.",
             Remediation:
-                "Act on the class, not on the wait type. For ACCESS_METHODS_DATASET_PARENT or ACCESS_METHODS_SCAN_RANGE_GENERATOR, reduce unnecessary parallelism (cost threshold for parallelism, MAXDOP) or fix why the optimizer is choosing wide parallel scans. For FGCB_ADD_REMOVE, pre-size the file and fix small autogrowth increments. For LOG_MANAGER, pre-size the transaction log and address whatever is generating excess log records.");
+                FixedLatchRemediation(UnknownServer));
 
         // #4149: last-page-insert / OPTIMIZE_FOR_SEQUENTIAL_KEY moved here from LATCH_EX — CREATE INDEX's
         // own docs name PAGELATCH_EX as the wait type this guidance is for.
