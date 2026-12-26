@@ -227,6 +227,7 @@ public sealed class ViewerUnwatchedChartsLiveTests
             };
             tab.SetCompareSelectionWithoutReload(1);
             await (Task)Call(tab, load, end.AddHours(-24), end, null)!;
+            await tab.BaselineNoteLanded;
             var banner = ((System.Windows.Controls.TextBlock)tab.FindName(name + "ComparisonBanner")).Text;
             ComparisonItemBase shown = name == "ProcStats" ? procRow : statsRow;
             if (shown.IsNew || !banner.Contains("Baseline period: ", StringComparison.Ordinal))
