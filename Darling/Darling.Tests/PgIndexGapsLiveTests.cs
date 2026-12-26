@@ -334,7 +334,14 @@ VALUES ($1, $2, 912139, 'idxgap-fixed', 'appdb', 'public', 'orders', $3, $4, $5,
         await GapAsync(now.AddHours(-30), PgIndexGapsCollector.KindDuplicate, "ix_a", "ix_orders_cust", null);
         await GapAsync(now.AddHours(-30), PgIndexGapsCollector.KindForeignKey, null, null, "orders_customer_fk");
         using (var before = await ToolAsync())
+        {
             Assert.Equal(2, before.RootElement.GetProperty("findings").GetArrayLength());
+            Assert.Equal(JsonValueKind.Null, before.RootElement.GetProperty("replica_note").ValueKind);
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET is_in_recovery = true WHERE server_id = 912139");
+        using (var onReplica = await ToolAsync())
+            Assert.Equal(DarlingPgIndexGapsReader.ReplicaNote, onReplica.RootElement.GetProperty("replica_note").GetString());
         await RunAsync(now.AddHours(-6), 12, null);
         /* The server is still collecting (another collector ran a minute ago), so the empty answer is not read as an offline one. */
         await RunAsync(now.AddMinutes(-1), 12, null, "pg_database_stats");

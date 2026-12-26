@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { claimBlockedBy, claimLine, localTime, windowNoteText } from "../util.js";
+import { answerFirst, claimBlockedBy, claimLine, localTime, windowNoteText } from "../util.js";
 import { rangeCut } from "../plain-text.js";
 
 /** One source that held the horizon and let go. The peak is the source's own, so it can belong to an earlier holder than the last one. */
@@ -43,5 +43,5 @@ export function pgXminNoRowsText(data) {
   const cleared = pgXminClearedText(data);
   if (cleared) return cleared;
   const claim = claimBlockedBy({ kind: "data", data });
-  return claim ? claimLine(claim).short : null;
+  return claim ? claimLine(answerFirst(claim)).short : null;
 }

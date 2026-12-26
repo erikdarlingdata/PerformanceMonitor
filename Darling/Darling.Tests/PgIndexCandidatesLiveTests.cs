@@ -294,6 +294,12 @@ VALUES ($1, $2, $3, $4, 'app', 'pg_qualstats', 'absent', TRUE)",
         Assert.Equal("used", State(root, "fk"));
         var only = Assert.Single(root.GetProperty("candidates").EnumerateArray());
         Assert.Equal("fk", only.GetProperty("sources")[0].GetString());
+        Assert.Empty(root.GetProperty("warnings").EnumerateArray());
+
+        /* PostgreSQL refuses CREATE INDEX on a standby, so the answer for one says where to run the statement. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET is_in_recovery = true WHERE server_id = $1", ServerId);
+        using var replica = await ReadAsync(source, ct);
+        Assert.Equal(DarlingPgIndexGapsReader.ReplicaNote, Assert.Single(replica.RootElement.GetProperty("warnings").EnumerateArray()).GetString());
     }
 
     [Fact]

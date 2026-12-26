@@ -2343,7 +2343,9 @@ export const POSTGRES_TABS = [
         "findings",
         PG_INDEX_GAPS_COLUMNS,
         "duplicates, overlaps, then unindexed foreign keys, collected daily",
-        "No duplicate index, overlapping index or foreign key without an index in the newest capture. The collector runs daily, so a new server answers the same way until its first run."
+        "No duplicate index, overlapping index or foreign key without an index in the newest capture. The collector runs daily, so a new server answers the same way until its first run.",
+        2,
+        "replica_note"
       ),
       /* #12277: ranked index suggestions from stored data (sampled predicates and foreign keys with no index). Read-only: the planner check runs SQL on the monitored server, so it stays in the Viewer, and the note under the grid says so. */
       tablePanel(

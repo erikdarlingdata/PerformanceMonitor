@@ -359,10 +359,15 @@ const CLAIM_LINE_MAX = 110;
  */
 export function claimStrip(text, message) {
   const startOnly = text.startsWith(DATA_START_LEAD);
-  const { short, full } = claimLine(startOnly ? "Nothing was found. " + text : text);
+  const { short, full } = claimLine(answerFirst(text));
   const strip = plainEmptyStrip({ message: (startOnly && message) || full }, short);
   strip.className += " watch-claim";
   return strip;
+}
+
+/** claimBlockedBy()'s text for a panel that found nothing: a text that says only where the data starts gets the answer in front of it. */
+export function answerFirst(text) {
+  return text.startsWith(DATA_START_LEAD) ? "Nothing was found. " + text : text;
 }
 
 /** #12948: claimBlockedBy()'s text as one line of a panel (`short`) and in whole (`full`), its times in the page's clock. */

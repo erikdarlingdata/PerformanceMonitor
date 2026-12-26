@@ -92,6 +92,26 @@ public sealed class WebPgXminClearedTests
         });
     }
 
+    /// <summary>The server was added inside the range: every panel of the range gives the answer, and not only the start of the data. The Overview card is about now.</summary>
+    [Fact]
+    public async Task ARangeWhoseDataStartsInside_SaysWhatWasFoundOnEveryPanelOfTheRange()
+    {
+        const string Name = "xmin-late-web";
+        await RunAsync(Name, async (c, ds, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            await WindowFloorLiveHarness.SeedServerAsync(c, Name, end.AddHours(-8), Collector, end.AddHours(-8), 10, end, [Collector], ct);
+            await WindowFloorLiveHarness.SeedRunAsync(c, Name, "pg_server_properties", "SUCCESS", end.AddMinutes(-1), ct);
+
+            var drawn = await DrawAsync(ds, Name, end, asThePageGetsIt: true);
+            foreach (var panel in Panels.Skip(1))
+            {
+                Assert.Contains("Data starts", drawn[panel], StringComparison.Ordinal);
+                Assert.Contains("Nothing was found", drawn[panel], StringComparison.Ordinal);
+            }
+        });
+    }
+
     /// <summary>The holder let go before the collector stopped: the panel says which part was watched, and not that nothing was found in it.</summary>
     [Fact]
     public async Task AHolderThatLetGo_InARangeNotWatchedToItsEnd_IsNotFollowedByNothingFound()
@@ -178,9 +198,14 @@ public sealed class WebPgXminClearedTests
         DarlingMcpPgXminTools.GetPgXminHorizon(postgres, name, 24, as_of: WebDataStartNote.FormatWindowEnd(end));
 
     /// <summary>Each panel's text by its title, from the tool's own answer for the 24 hours up to <paramref name="end"/>.</summary>
-    private static async Task<Dictionary<string, string>> DrawAsync(NpgsqlDataSource postgres, string name, DateTime end, string status = "empty")
+    private static async Task<Dictionary<string, string>> DrawAsync(NpgsqlDataSource postgres, string name, DateTime end, string status = "empty", bool asThePageGetsIt = false)
     {
         var answer = await AnswerAsync(postgres, name, end);
+        if (asThePageGetsIt)
+        {
+            answer = await WebDataStartNote.AddAsync(postgres, "get_pg_xmin_horizon", name, 24, WebDataStartNote.FormatWindowEnd(end), answer, null, TestContext.Current.CancellationToken);
+        }
+
         Assert.Equal(status, WindowFloorLiveHarness.Parse(answer).GetProperty("status").GetString());
 
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };

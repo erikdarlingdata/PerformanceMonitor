@@ -145,7 +145,11 @@ public static class PgIndexCandidateComposition
         if (predicatesTruncated)
             warnings.Add($"The predicate read was cut at {maxPredicates} rows, so summary counts, rows_filtered and filtered_pct cover the busiest {maxPredicates} predicate rows and not every predicate.");
 
-        return new Composition(sources, warnings, predicatesTruncated, PgIndexCandidates.Build(qualstats, foreignKeys, existing, rates), maxPredicates);
+        var ranked = PgIndexCandidates.Build(qualstats, foreignKeys, existing, rates);
+        if (ranked.Count > 0 && await DarlingPgIndexGapsReader.ReadReplicaNoteAsync(postgres, serverId, cancellationToken) is { } replicaNote)
+            warnings.Add(replicaNote);
+
+        return new Composition(sources, warnings, predicatesTruncated, ranked, maxPredicates);
     }
 
     /// <summary>
