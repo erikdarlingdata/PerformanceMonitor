@@ -466,7 +466,7 @@ export function noticeStrip(message) {
   const short = shortNote(text);
   if (short !== text) return noticeStripWithDetail(short, message);
   /* A late data start is a routine fact, so it is the quiet caption. */
-  return el("div", { class: "strip notice", role: "status", ...(text.startsWith("Data starts ") ? { "data-quiet": "1" } : {}) }, [text]);
+  return el("div", { class: "strip notice", role: "status", ...(text.startsWith(DATA_START_LEAD) ? { "data-quiet": "1" } : {}) }, [text]);
 }
 
 /**

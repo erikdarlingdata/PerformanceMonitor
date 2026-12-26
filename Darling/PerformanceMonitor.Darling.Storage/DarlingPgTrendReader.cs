@@ -108,8 +108,8 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #13292: CTEs <c>drops</c> and <c>resets</c> over a CTE <c>series</c> (<c>collection_time</c>, <c>sample_count</c>,
-    /// <c>prev_count</c>, <c>prev_at</c>). A series has a row only when its tally moved, so after one restart each series drops at
-    /// its own later capture. A capture is a reset only when a series that drops there had a row since the drop before it.
+    /// <c>prev_count</c>, <c>prev_at</c>). After one restart each series drops at the capture that first holds it again. A drop
+    /// counts as a new reset only when its series had a row at or after the last counted one, so each step needs the one before.
     /// </summary>
     private const string ResetCapturesCtes = """
         drops AS (
@@ -119,9 +119,14 @@ public static class DarlingPgTrendReader
             GROUP BY collection_time
         ),
         resets AS (
-            SELECT collection_time
-            FROM (SELECT collection_time, last_base_at, LAG(collection_time) OVER (ORDER BY collection_time) AS drop_before FROM drops) AS d
-            WHERE drop_before IS NULL OR last_base_at >= drop_before
+            WITH RECURSIVE counted AS (
+                SELECT MIN(collection_time) AS collection_time FROM drops
+                UNION ALL
+                SELECT (SELECT MIN(d.collection_time) FROM drops AS d WHERE d.last_base_at >= c.collection_time)
+                FROM counted AS c
+                WHERE c.collection_time IS NOT NULL
+            )
+            SELECT collection_time FROM counted
         )
         """;
 

@@ -164,6 +164,34 @@ public sealed class PgWaitLoadTrendLiveTests
         static DateTime CaptureAt(int i) => new DateTime(2026, 3, 6, 8, 11, 0).AddMinutes(5 * i);
     }
 
+    /// <summary>#13292: a query that has not waited since before the first restart waits again before the others after the second one. Its
+    /// late drop counts nothing, and it must not hide the restart the other series shows one capture later.</summary>
+    [Fact]
+    public async Task OnTheSampler_ASecondRestart_IsCounted_WhenALateSeriesDropsFirst()
+    {
+        await RunAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            /* Restarts before capture 2 (08:21) and before capture 5 (08:36). */
+            foreach (var (i, busy, quiet) in new (int, long?, long?)[] { (0, 100, 100), (1, 100, 100), (2, 10, null), (3, 20, null), (4, 30, null), (5, null, 5), (6, 4, 6) })
+            {
+                var at = new DateTime(2026, 3, 6, 8, 11, 0).AddMinutes(5 * i);
+                if (busy is { } b)
+                {
+                    await InsertSampleAsync(connection, at, "IO", "DataFileRead", b, ct);
+                }
+
+                if (quiet is { } q)
+                {
+                    await InsertSampleAsync(connection, at, "LWLock", "WALWrite", q, ct);
+                }
+            }
+
+            var root = Root(await DarlingMcpPgTrendTools.GetPgWaitLoadTrend(postgres, ServerName, Hours, AsOfText, BucketMinutes, cancellationToken: ct));
+
+            Assert.Equal(new long[] { 1, 1 }, root.GetProperty("points").EnumerateArray().Select(p => p.GetProperty("counter_resets").GetInt64()).ToArray());
+        });
+    }
+
     [Fact]
     public async Task OnATargetWithNoWaitCollector_TheAnswerIsNotCollected_NamingTheEngine()
     {
