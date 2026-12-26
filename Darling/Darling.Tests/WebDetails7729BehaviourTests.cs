@@ -84,6 +84,9 @@ public sealed class WebDetails7729BehaviourTests
                 "expensive.avg_reads_per_exec 0.04", "queryHistory.avg_reads 0.04", "queryHistory.avg_physical_reads 0.04",
             },
             Strings(r.GetProperty("averageReadsColumns")));
+        Assert.Equal(
+            new[] { "avg_logical_reads avgreads", "avg_physical_reads avgreads", "avg_reads avgreads", "avg_read_latency_ms ms", "total_logical_reads int" },
+            Strings(r.GetProperty("averageReadsDerived")));
     }
 
     [Fact]

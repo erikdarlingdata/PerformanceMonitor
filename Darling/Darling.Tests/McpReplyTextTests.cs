@@ -198,5 +198,9 @@ public sealed class McpReplyTextTests
 
         Assert.Contains("individually-cheap", advice.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("expensive each time", advice.Investigation, StringComparison.Ordinal);
+
+        /* #13324: the average reads print as the grids print them, so a fraction of a read is not "0 reads each". */
+        foreach (var (reads, text) in new[] { (4, "4"), (0.04, "0.04"), (0.00333, "0.0033"), (3.456, "3.46"), (12.6, "13") })
+            Assert.Contains($" and {text} reads each.", BadActor(121340, 0.1, reads).Investigation, StringComparison.Ordinal);
     }
 }

@@ -64,6 +64,9 @@ const columnLists = {
 };
 out.averageReadsColumns = Object.entries(columnLists).flatMap(([list, columns]) =>
   (columns ?? []).filter((c) => /^avg_.*reads/.test(c.key)).map((c) => list + "." + c.key + " " + util.applyFormat(c.format, 0.04)));
+/* A custom view's derived columns: the first row decides the format, so a whole first value must not make the column "int". */
+const { inferFormat } = await imp("derive.js");
+out.averageReadsDerived = [["avg_logical_reads", 0.04], ["avg_physical_reads", 0], ["avg_reads", null], ["avg_read_latency_ms", 0.04], ["total_logical_reads", 4]].map(([k, v]) => k + " " + inferFormat(k, v));
 
 /* Item 10: severity first (CRITICAL, HIGH, MEDIUM, LOW), then the added duration, most first. */
 const regs = [

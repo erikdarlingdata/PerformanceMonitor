@@ -732,9 +732,9 @@ public sealed class McpQueryTools
                 execution_count = r.TotalExecutions,
                 avg_duration_ms = Math.Round(r.AvgDurationMs, 2), // #8902: two places, as get_top_queries_by_cpu writes it
                 avg_cpu_ms = Math.Round(r.AvgCpuTimeMs, 2),
-                avg_logical_reads = Math.Round(r.AvgLogicalReads, 2),
+                avg_logical_reads = TrendPayloads.RoundRate(r.AvgLogicalReads, 2),
                 avg_logical_writes = Math.Round(r.AvgLogicalWrites, 2),
-                avg_physical_reads = Math.Round(r.AvgPhysicalReads, 2),
+                avg_physical_reads = TrendPayloads.RoundRate(r.AvgPhysicalReads, 2),
                 avg_rowcount = Math.Round(r.AvgRowcount, 2),
                 last_execution_time = McpHelpers.FormatUtcInstant(r.LastExecutionTime),
                 query_text = full_text ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, QueryTextPreviewLength),

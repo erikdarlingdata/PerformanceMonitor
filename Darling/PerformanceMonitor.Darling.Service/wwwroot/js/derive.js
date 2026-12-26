@@ -47,7 +47,7 @@ export function humanizeKey(key) {
 /**
  * Guess a FORMATTERS registry key (util.js) for a column from its NAME and a sample VALUE. A concrete
  * value wins first (a boolean is bool, an ISO string is time, any other string is text — a non-numeric string
- * can't take a numeric formatter); otherwise the name's unit suffix decides (ms / mb / pct), then a number
+ * can't take a numeric formatter); otherwise the name's unit suffix decides (ms / mb / pct / average reads), then a number
  * falls back to int (whole) or num1 (fractional), and finally a count/id name hint or plain text.
  */
 export function inferFormat(key, value) {
@@ -63,6 +63,7 @@ export function inferFormat(key, value) {
   if (/(pct|percent)/.test(k)) return "pct";
   if (k.endsWith("_enabled") || /^(is_|has_|can_|are_)/.test(k)) return "bool";
   if (k.endsWith("_at") || k.endsWith("_date") || k.startsWith("last_")) return "time";
+  if (/^avg_.*reads/.test(k)) return "avgreads";
   if (typeof value === "number") return Number.isInteger(value) ? "int" : "num1";
   if (/(_id$|_count$|count|_runs$|tasks)/.test(k)) return "int";
   return "text";

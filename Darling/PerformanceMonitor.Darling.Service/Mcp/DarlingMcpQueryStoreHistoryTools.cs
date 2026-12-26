@@ -290,6 +290,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// </summary>
     internal static double? WholeMicroseconds(double? milliseconds) => milliseconds is double value ? Math.Round(value, 3) : null;
 
+    /// <summary>An average of reads as the answer writes it: three places, or two significant digits when it is smaller, so it is not sent as 0.</summary>
+    private static double? AverageReads(double? reads) => TrendPayloads.RoundRate(reads, 3);
+
     /// <summary>
     /// The series for the plans the answer lists (#5300): rows of any other plan are dropped BEFORE the points are built,
     /// so a plan the answer cuts never uses up the point cap, and the points come out in one fixed order.
@@ -298,7 +301,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     {
         var kept = keptPlanIds.ToHashSet();
         return FoldPoints(rows.Where(r => kept.Contains(r.PlanId)))
-            .Select(r => new HistoryPoint(McpHelpers.FormatUtcInstant(r.CollectionTime), r.PlanId, r.ExecutionCount, WholeMicroseconds(r.AvgDurationMs), WholeMicroseconds(r.AvgCpuMs), WholeMicroseconds(r.AvgReads), WholeMicroseconds(r.AvgRows)))
+            .Select(r => new HistoryPoint(McpHelpers.FormatUtcInstant(r.CollectionTime), r.PlanId, r.ExecutionCount, WholeMicroseconds(r.AvgDurationMs), WholeMicroseconds(r.AvgCpuMs), AverageReads(r.AvgReads), WholeMicroseconds(r.AvgRows)))
             .ToList();
     }
 
@@ -589,7 +592,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                     total_duration_ms = WholeMicroseconds(p.TotalDurationMs),
                     avg_cpu_ms = WholeMicroseconds(p.AvgCpuMs),
                     total_cpu_ms = WholeMicroseconds(p.TotalCpuMs),
-                    avg_logical_reads = WholeMicroseconds(p.AvgReads),
+                    avg_logical_reads = AverageReads(p.AvgReads),
                     avg_logical_writes = WholeMicroseconds(p.AvgWrites),
                     avg_rows = WholeMicroseconds(p.AvgRows),
                     avg_memory_mb = WholeMicroseconds(p.AvgMemoryMb),
@@ -706,9 +709,11 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 for (var i = 0; i < reader.FieldCount; i++)
                 {
                     var value = reader.IsDBNull(i) ? null : reader.GetValue(i);
-                    row[reader.GetName(i)] = value switch
+                    var name = reader.GetName(i);
+                    row[name] = value switch
                     {
                         DateTime time => McpHelpers.FormatUtcInstant(time),
+                        double reads when name.StartsWith("avg_", StringComparison.Ordinal) && name.EndsWith("_reads", StringComparison.Ordinal) => AverageReads(reads),
                         double number => WholeMicroseconds(number),
                         _ => value,
                     };
