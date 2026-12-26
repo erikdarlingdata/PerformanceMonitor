@@ -667,10 +667,10 @@ export const PG_PREDICATE_COLUMNS = [
   { key: "query_text", label: "Query", wrap: true, valueList: false, render: (row) => codeDisclosure(row.query_text) },
 ];
 
-/* granted is second, right beside the mode, because an ungranted lock is the entire finding and burying it
-   among the counts would make a contended server look like a busy one. */
 const lockRelationText = (r) => r.relation_name || (r.relation_oid != null ? "OID " + r.relation_oid : null);
 
+/* granted is second, right beside the mode, because an ungranted lock is the entire finding and burying it
+   among the counts would make a contended server look like a busy one. */
 export const PG_LOCK_STATS_COLUMNS = [
   { key: "mode", label: "Mode" },
   { key: "granted", label: "Granted", format: "bool" },
