@@ -45,7 +45,7 @@ public static class PgIndexCandidateNote
 
         if (total > 0)
         {
-            var count = total > listed ? $"The top {listed} of {total} ranked candidates" : $"{total} ranked candidates";
+            var count = total > listed ? $"The top {listed} of {total} ranked candidates" : $"{total} ranked {(total == 1 ? "candidate" : "candidates")}";
             /* A source that did not read clean costs candidates the list could have had, so it is named beside them. */
             return $"{count} for this window (best first), none checked against the planner yet. Tick up to {PgIndexCandidateSelection.MaxChecked} of one database "
                  + "and press Check selected. Nothing is executed and no index is built." + SourceSentences(sources, onlyUnread: true)

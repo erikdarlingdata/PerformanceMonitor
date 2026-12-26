@@ -585,12 +585,15 @@ LIMIT 1";
         public double? CpuBusyPercent { get; init; }
         public double? MemoryUsedPercent { get; init; }
         public long? MemoryUsedBytes { get; init; }
+        public string MemoryUsed => MemoryUsedBytes is { } bytes ? PgDisplay.Bytes(bytes) : "";
         public long? MemoryTotalBytes { get; init; }
+        public string MemoryTotal => MemoryTotalBytes is { } bytes ? PgDisplay.Bytes(bytes) : "";
         public double? Load1M { get; init; }
         public double? Load5M { get; init; }
         public double? Load15M { get; init; }
         public string? DataDirMount { get; init; }
         public long? DataDirFreeBytes { get; init; }
+        public string DataDirFree => DataDirFreeBytes is { } bytes ? PgDisplay.Bytes(bytes) : "";
         public double? DataDirFreePercent { get; init; }
     }
 

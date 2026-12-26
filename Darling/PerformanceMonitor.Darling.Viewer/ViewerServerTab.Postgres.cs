@@ -640,10 +640,10 @@ public partial class ViewerServerTab
         {
             PgLoggingAuditGrid.ItemsSource = null;
             var auditMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_server_config", 60));
-            PgLoggingAuditNote.Text =
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgLoggingAuditNote,
                 $"No configuration snapshot to audit. pg_server_config runs {CollectorCadenceText.Every(auditMinutes)}, so a server registered in the last "
                 + $"{CollectorCadenceText.Span(auditMinutes)} has not reached its first collection. This is the absence of evidence, not a verdict about "
-                + "the server's logging.";
+                + "the server's logging.");
             return;
         }
 
@@ -653,13 +653,23 @@ public partial class ViewerServerTab
         var unknown = audit.Facets.Where(f => f.Verdict == DarlingPgLoggingAudit.Unknown).Select(f => f.Setting).ToList();
         var instrumented = audit.Facets.Count(f => f.Verdict == DarlingPgLoggingAudit.Instrumented);
         var partial = audit.Facets.Count(f => f.Verdict == DarlingPgLoggingAudit.Partial);
-        PgLoggingAuditNote.Text =
-            $"Configuration as of {PgDisplay.SnapshotTime(audit.CapturedAt)}. "
-                + $"{CountText.Plural(instrumented, "setting")} {(instrumented == 1 ? "writes" : "write")} every line "
-                + $"{(instrumented == 1 ? "it" : "they")} can, {partial} {(partial == 1 ? "is" : "are")} filtered by a threshold, "
-            + $"{off.Count} {(off.Count == 1 ? "is" : "are")} off and {unknown.Count} {(unknown.Count == 1 ? "is" : "are")} not in the snapshot."
-            + (off.Count > 0 ? "  Off: " + string.Join(", ", off) + "." : string.Empty)
-            + (unknown.Count > 0 ? "  Not in the snapshot: " + string.Join(", ", unknown) + "." : string.Empty);
+        /* A note shows its first sentence only, so the counts are one sentence and the names are its tooltip. */
+        var counts =
+            $"As of {PgDisplay.SnapshotTime(audit.CapturedAt)}, {CountText.Plural(instrumented, "setting")} {(instrumented == 1 ? "writes" : "write")} every line "
+            + $"{(instrumented == 1 ? "it" : "they")} can, {partial} {(partial == 1 ? "is" : "are")} filtered by a threshold, "
+            + $"{off.Count} {(off.Count == 1 ? "is" : "are")} off and {unknown.Count} {(unknown.Count == 1 ? "is" : "are")} not in the snapshot.";
+        var names = new List<string>();
+        if (off.Count > 0)
+        {
+            names.Add("Off: " + string.Join(", ", off) + ".");
+        }
+
+        if (unknown.Count > 0)
+        {
+            names.Add("Not in the snapshot: " + string.Join(", ", unknown) + ".");
+        }
+
+        ShowNote(PgLoggingAuditNote, new PanelNoteText(counts, names.Count == 0 ? null : string.Join("\n", names)));
     }
 
     /// <summary>

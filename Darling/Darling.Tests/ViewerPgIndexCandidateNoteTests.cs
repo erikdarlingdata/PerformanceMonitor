@@ -73,6 +73,14 @@ public sealed class ViewerPgIndexCandidateNoteTests
     }
 
     [Fact]
+    public void OneCandidate_IsSingular()
+    {
+        var note = PgIndexCandidateNote.Compose([S(PgIndexCandidates.SourceQualstats, "used")], 1, 50, []);
+
+        Assert.Contains("1 ranked candidate ", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void FortyCandidates_ListedAll_SayTheCount_AndAnUnreadSourceIsNamedBesideThem()
     {
         var note = PgIndexCandidateNote.Compose(
