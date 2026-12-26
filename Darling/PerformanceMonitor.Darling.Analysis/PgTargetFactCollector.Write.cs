@@ -607,7 +607,8 @@ AND   c.name IN ('subtransaction_buffers', 'multixact_member_buffers', 'multixac
                 fact.Metadata["expected_timed_checkpoints"] = observedSeconds / timeoutSeconds;
             }
             /* The scorer reads one fact at a time, so the knob carries the answer (#13290). */
-            if (PgTargetScorer.ScoreBase(fact) == 0 && PgConfigSizing.MaxWalSizeHoldsMeasuredWal(maxWalSize, fact) == true)
+            if (fact.Value < PgTargetScorer.CheckpointRequestedShareConcerning
+                && PgConfigSizing.MaxWalSizeHoldsMeasuredWal(maxWalSize, fact) == true)
                 maxWalSize.Metadata["holds_measured_wal"] = 1;
         }
 
