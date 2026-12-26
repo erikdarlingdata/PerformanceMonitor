@@ -201,6 +201,7 @@ public sealed class DarlingPgStaleStateLiveTests
             var finding = root.GetProperty("finding").GetString();
             Assert.Contains(rest, finding, StringComparison.Ordinal);
             Assert.Contains("otherdb", finding, StringComparison.Ordinal);
+            Assert.Equal(limit < 6, root.GetProperty("cleared_note").GetString()!.Contains("at least", StringComparison.OrdinalIgnoreCase));
         });
     }
 

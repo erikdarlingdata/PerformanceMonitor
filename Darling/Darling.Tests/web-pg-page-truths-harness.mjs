@@ -145,17 +145,40 @@ try {
     get_pg_blocking: { captures_total: 40, captures_with_blocking: 3, pct_of_captures_with_blocking: 7.5, worst_chain_victims: 2, worst_chain_root_state: "idle in transaction", cycles_sampled: 0, chains: [], cycles: [] },
   });
 
+  /* The only blocking of the window was a lock cycle: the read has no chain and no root blocker to give. */
+  const cycleOnly = {
+    get_pg_blocking: { status: "cycles_only", captures_total: 400, captures_with_blocking: 1, pct_of_captures_with_blocking: 0.3, cycles_sampled: 1, finding: "A lock cycle.",
+      cycles: [{ captured_at: "2026-11-01T00:00:00Z", participant_count: 2, pids: [11, 12], database: "db", application: "psql", blocked_behind_count: 0, blocked_behind_pids: [], finding: "A cycle." }] },
+  };
+  const blockedByCycle = await draw("activity", cycleOnly);
+
+  /* The same read as an alert notebook draws it: fields from the catalog, no tab around it. */
+  const { renderPanel } = await import(pathToFileURL(path.join(scratch, "panels.js")).href);
+  const { resolveReadTable } = await import(pathToFileURL(path.join(scratch, "read-fields.js")).href);
+  const { withEmptyText } = await import(pathToFileURL(path.join(scratch, "pages", "pg-index-candidates.js")).href);
+  const notebookCell = async (scripted) => {
+    answers = scripted;
+    const panel = renderPanel(resolveReadTable(withEmptyText({ title: "Blocking chains", read: "get_pg_blocking", params: { server: "srv-a", hours: 24 }, viz: "table" })));
+    await new Promise((r) => setTimeout(r, 150));
+    return panel.textContent;
+  };
+  const cellByCycle = await notebookCell(cycleOnly);
+  const cellNone = await notebookCell({ get_pg_blocking: { captures_total: 1437, captures_with_blocking: 0, chains: [], cycles: [] } });
+
   console.log(JSON.stringify({
     notCollected: Object.fromEntries(titles.map((t) => [t, hiddenState(panelTitled(waitsGone, t))])),
     withRows: Object.fromEntries(titles.map((t) => [t, hiddenState(panelTitled(waitsFull, t))])),
     wait: { note: tabOf("waits").note, noteInfo: tabOf("waits").noteInfo },
-    activity: { note: tabOf("activity").note, noteInfo: tabOf("activity").noteInfo },
     ioNothing: tiles(panelTitled(ioNothing, "I/O Summary")),
     ioByReads: tiles(panelTitled(ioByReads, "I/O Summary")),
     ioByTime: tiles(panelTitled(ioByTime, "I/O Summary")),
     blockedNone: tiles(panelTitled(blockedNone, "Blocking Sampling")),
     blockedUnavailable: tiles(panelTitled(blockedUnavailable, "Blocking Sampling")),
     blockedWithChain: tiles(panelTitled(blockedWithChain, "Blocking Sampling")),
+    chainsNone: panelTitled(blockedNone, "Blocking Chains").textContent,
+    cellByCycle,
+    cellNone,
+    chainsByCycle: panelTitled(blockedByCycle, "Blocking Chains").textContent,
   }));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

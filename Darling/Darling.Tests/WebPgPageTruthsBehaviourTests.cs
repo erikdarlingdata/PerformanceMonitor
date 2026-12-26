@@ -98,16 +98,6 @@ public sealed class WebPgPageTruthsBehaviourTests
     }
 
     [Fact]
-    public void TheActivityBanner_SaysTopQueryShapesNeedsPgStatStatements_NotAurora()
-    {
-        var banner = Page.Value.GetProperty("activity").GetProperty("note").GetString()!;
-
-        Assert.DoesNotContain("stays empty", banner);
-        Assert.Contains("pg_stat_statements", banner);
-        Assert.False(banner.Contains("Top Query Shapes needs Amazon Aurora", StringComparison.Ordinal), banner);
-    }
-
-    [Fact]
     public void TheBusiestTile_DrawsAFullSizeDash_WhenNothingWasRead()
     {
         Assert.Equal("—", Text("ioNothing", "Busiest"));
@@ -140,6 +130,20 @@ public sealed class WebPgPageTruthsBehaviourTests
     {
         foreach (var tile in new[] { "Of captures (%)", "Worst chain victims", "Cycles" })
             Assert.Equal("—", Text("blockedUnavailable", tile));
+    }
+
+    [Fact]
+    public void TheBlockingChainsPanel_PointsToTheLockCycles_OnlyWhenACycleWasTheBlocking()
+    {
+        Assert.Contains("Lock Cycles", Page.Value.GetProperty("chainsByCycle").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("Lock Cycles", Page.Value.GetProperty("chainsNone").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheBlockingCellOfANotebook_NamesTheLockCycle_OnlyWhenACycleWasTheBlocking()
+    {
+        Assert.Contains("lock cycle", Page.Value.GetProperty("cellByCycle").GetString()!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("lock cycle", Page.Value.GetProperty("cellNone").GetString()!, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

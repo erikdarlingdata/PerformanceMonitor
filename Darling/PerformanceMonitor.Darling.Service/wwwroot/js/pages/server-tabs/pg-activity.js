@@ -443,6 +443,12 @@ export function cloudMaintenanceNoteShort(data) {
     .replace(/^pending_maintenance /, "The queued maintenance ");
   return pgPendingMaintenanceNoteShort(data) || cloudEmptyNoteShort(data, note);
 }
+/* #13270: a note over rows, or a plain fact about an empty list, is quiet. A note that says why a list is empty stays yellow. */
+const hasRows = (data, key) => !!data && Array.isArray(data[key]) && data[key].length > 0;
+export const cloudMetricsNoteQuiet = (data) => hasRows(data, "instance_signals");
+export const cloudInstancesNoteQuiet = (data) => hasRows(data, "cluster_members");
+export const cloudMaintenanceNoteQuiet = (data) =>
+  !!pgPendingMaintenanceNoteShort(data) || /^Darling reads no maintenance list/.test(String((data && data.pending_note) || ""));
 
 /* #13208: an answer with data and no active worker, so a worker ran in the window before the newest sample. */
 export function pgAutovacuumRanEarlierText(data) {

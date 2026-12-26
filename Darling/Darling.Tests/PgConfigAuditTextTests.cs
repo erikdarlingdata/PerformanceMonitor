@@ -281,6 +281,10 @@ public sealed class PgConfigAuditTextTests
     }
 
     [Fact]
+    public void WalCompressionThatIsOn_IsNotAdvisedToBeEnabled()
+        => Assert.DoesNotContain("enabling", AuditRow(Stamped(PgTargetFactKeys.ConfigWalCompression, 1), isAurora: false).Recommendation, StringComparison.Ordinal);
+
+    [Fact]
     public void EveryToolTheCompositeAdviceNames_IsATool()
     {
         var tools = typeof(DarlingMcpTools).Assembly.GetTypes()

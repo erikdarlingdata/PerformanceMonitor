@@ -154,10 +154,10 @@ public sealed class WebTileTruthsTests
     [Fact]
     public void TheServerPageTabSlot_ReservesTheNoteLine_ForAServerRememberedAsPostgres_BeforeTheCardArrives()
     {
-        // #12568: the PostgreSQL Activity and I/O tabs carry a note and the SQL Server ones do not, so the rule over both registries reserves no line for them.
+        // #12568: the PostgreSQL Waits and I/O tabs carry a note and the SQL Server ones do not, so the rule over both registries reserves no line for them.
         // A server this browser remembers as PostgreSQL reserves the line from the PostgreSQL registry alone, so the slot holds the bar and the note from the first frame.
         var x = NoteSlot();
-        Assert.Equal("subtabs-slot with-note", x.GetProperty("pgActivity").GetString());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("pgWaits").GetString());
         Assert.Equal("subtabs-slot with-note", x.GetProperty("pgIo").GetString());
     }
 
@@ -168,9 +168,9 @@ public sealed class WebTileTruthsTests
         // with a note in both registries.
         var x = NoteSlot();
         Assert.Equal("subtabs-slot", x.GetProperty("pgOverview").GetString());
-        Assert.Equal("subtabs-slot", x.GetProperty("sqlActivity").GetString());
+        Assert.Equal("subtabs-slot", x.GetProperty("sqlIo").GetString());
         Assert.Equal("subtabs-slot with-note", x.GetProperty("sqlQueries").GetString());
-        Assert.Equal("subtabs-slot", x.GetProperty("unknownActivity").GetString());
+        Assert.Equal("subtabs-slot", x.GetProperty("unknownIo").GetString());
         Assert.Equal("subtabs-slot with-note", x.GetProperty("unknownQueries").GetString());
     }
 
