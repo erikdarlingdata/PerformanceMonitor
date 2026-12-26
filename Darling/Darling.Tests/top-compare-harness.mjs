@@ -130,7 +130,50 @@ async function whole(tc) {
   out.slices = await slices();
   out.live = await liveBars();
   out.pickers = await pickers();
+  out.finished = await finished(tc);
   return out;
+}
+
+/* #13342: a Query Store comparison whose replies end at the last finished interval. `line`: the text above the grid. `cells`: the first row.
+   `asks`: each request's shift and end. `notice`: what stands over the plain grid. */
+async function finished(tc) {
+  const { VIZ } = await import(pathToFileURL(path.join(scratch, "panels.js")).href);
+  const { localTime } = await import(pathToFileURL(path.join(scratch, "util.js")).href);
+  const find = (n, ok, acc = []) => { if (ok(n)) acc.push(n); n.children.forEach((c) => find(c, ok, acc)); return acc; };
+  const answer = globalThis.fetch;
+  const picked = Date.parse("2026-10-21T16:54:00Z");
+  const reply = (execs, end) => ({ queries: [{ database_name: "d", query_hash: "0xA", query_text: "select 1", execution_count: execs, avg_duration_ms: 1, avg_cpu_ms: 1 }], truncated: false, window_truncated: false, window_end: end });
+  const draw = async (kind, replyTo) => {
+    const asks = [];
+    globalThis.fetch = async (url) => {
+      const query = new URL(String(url), "http://page").searchParams;
+      asks.push([query.get("finished_shift_days"), query.get("as_of")]);
+      return { status: 200, ok: true, text: async () => JSON.stringify(replyTo(query.get("finished_shift_days"), query.get("as_of"))) };
+    };
+    const body = new FakeNode("div");
+    const panel = new FakeNode("div");
+    panel.appendChild(body);
+    const holder = tc.compareCard({ kind, params: { server: "a", hours: 1, top: 100 }, pick: "yesterday", server: "a", endMs: picked, title: "t", shell: () => ({ panel, body }), viz: VIZ, statement: (s) => new FakeText(s), plain: () => new FakeNode("div") });
+    await turns(25);
+    const strip = find(holder, (n) => /\bstrip notice\b/.test(n.className))[0];
+    return { asks, line: body.children[0] ? body.children[0].textContent : "", cells: find(holder, (n) => n.tag === "td").map((n) => n.textContent), notice: strip ? strip.textContent : null };
+  };
+  const end = "2026-10-21T16:00:00.0000000Z";
+  const before = "2026-10-20T16:00:00.0000000Z";
+  try {
+    return {
+      end: localTime(end), before: localTime(before), beforeStart: localTime("2026-10-20T15:00:00Z"),
+      moved: await draw("querystore", (days) => (days === "0" ? reply(88, end) : reply(88, before))),
+      onBorder: await draw("querystore", (days) => (days === "0" ? reply(88, "2026-10-21T16:54:00Z") : reply(88, "2026-10-20T16:54:00Z"))),
+      /* The earlier window's read saw a collection this window's read did not. */
+      raced: await draw("querystore", (days) => (days === "0" ? reply(88, end) : days === "1" ? reply(44, "2026-10-20T17:00:00Z") : reply(88, before))),
+      none: await draw("querystore", () => ({ status: "empty", message: "No interval has finished.", hints: { no_finished_interval: true } })),
+      emptyUpToThere: await draw("querystore", (days) => (days === "0" ? { status: "empty", message: "Nothing ran.", hints: { compared_through: end } } : reply(88, before))),
+      planCache: await draw("queries", () => reply(88, end)),
+    };
+  } finally {
+    globalThis.fetch = answer;
+  }
 }
 
 /* #13305: the page for each reply of the earlier window, this window having one row: `notice` (the line above the plain grid, null for none), `more` (what

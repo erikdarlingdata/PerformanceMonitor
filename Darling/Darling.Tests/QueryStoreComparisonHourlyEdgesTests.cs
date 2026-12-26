@@ -7,8 +7,10 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 using static PerformanceMonitor.Darling.Viewer.QueryStoreComparisonHourlyEdges;
@@ -16,7 +18,7 @@ using static PerformanceMonitor.Darling.Viewer.QueryStoreComparisonHourlyEdges;
 namespace Darling.Tests;
 
 /// <summary>
-/// #11493: how a comparison window <c>(lo, hi]</c> splits into the whole hours the hourly rollup answers and the ranges the wide table answers.
+/// #11493: how a comparison window <c>[lo, hi)</c> splits into the whole hours the hourly rollup answers and the ranges the wide table answers.
 /// An off-by-one hour here double-counts or drops a row silently, so each boundary rule has its own case.
 /// </summary>
 public sealed class QueryStoreComparisonHourlyEdgesTests
@@ -29,7 +31,7 @@ public sealed class QueryStoreComparisonHourlyEdgesTests
     [Fact]
     public void AnOnTheHourLo_StartsTheRollupAtTheNextHour_AndLeavesTheWholeHourItStartsToTheWideTable()
     {
-        /* A wide row stamped exactly at lo is outside (lo, hi], and the hour that starts at lo holds it: that hour must not come from the rollup (a ceil(lo) start would read it). */
+        /* The hour that starts at lo holds the last snapshots of the interval before the window: that hour must not come from the rollup (a ceil(lo) start would read it). */
         var plan = Segment(At(20, 10), At(20, 14, 30), Hours(20, 10, 14));
 
         Assert.NotNull(plan);
@@ -120,5 +122,34 @@ public sealed class QueryStoreComparisonHourlyEdgesTests
             var highest = Regex.Matches(sql, @"\$(\d+)").Select(m => int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).Max();
             Assert.Equal(6 + parameters.Count, highest);
         }
+    }
+
+    /// <summary>
+    /// #13342: a compared window ends at the last border that a collection ran after, and starts the picked length before it, on a border too.
+    /// Times are minutes of one day. <paramref name="intervalStart"/> is where the newest collection saw an interval start, -1 for not known.
+    /// </summary>
+    [Theory]
+    [InlineData(60, -1, 954, 1014, 1012, 900, 960)] // 15:54 to 16:54, collected at 16:52
+    [InlineData(60, -1, 954, 1014, 958, 840, 900)] // the last collection was at 15:58: the 15:00 interval was still open then
+    [InlineData(60, -1, 900, 960, 1012, 900, 960)] // ends on a border in the past
+    [InlineData(60, -1, 900, 960, 958, 840, 900)] // the same end, with no collection after it yet
+    [InlineData(60, 990, 954, 1014, 1012, 930, 990)] // borders on the half hour
+    [InlineData(15, -1, 954, 1014, 1012, 945, 1005)]
+    [InlineData(1440, -1, 954, 1014, 1012, 0, 0)] // no interval of a day starts in the hour before midnight
+    [InlineData(1440, -1, -1146, 1014, 1012, -1440, 0)] // 36 hours hold one whole day
+    [InlineData(0, -1, 954, 1014, 1012, 900, 960)] // no length stored: Query Store's default of an hour
+    public void AComparedWindow_HoldsFinishedIntervalsOnly(int length, int intervalStart, int start, int end, int collected, int expectedStart, int expectedEnd)
+    {
+        DateTime Minute(int minute) => At(20, 0).AddMinutes(minute);
+        DateTime? seen = intervalStart < 0 ? null : Minute(intervalStart);
+        /* A second database with intervals of a minute: the longest length places the border. */
+        var known = length > 0;
+        var lengths = known ? new Dictionary<string, long> { ["d"] = length, ["other"] = 1 } : [];
+        QueryStoreFinishedIntervals.Sample[] samples = known ? [new("d", seen, null), new("other", Minute(collected - 1), null)] : [new("d", seen, null)];
+        var window = QueryStoreFinishedIntervals.Resolve(Minute(start), Minute(end), Minute(collected), lengths, samples);
+
+        Assert.Equal((Minute(expectedStart), Minute(expectedEnd)), (window.Start, window.End));
+        Assert.Equal(expectedEnd > expectedStart, window.HasInterval);
+        Assert.Equal(expectedEnd < end, window.Moved);
     }
 }

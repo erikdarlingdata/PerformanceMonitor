@@ -33,6 +33,10 @@
  * #13247: when a window is held in part, the change of executions compares executions per hour over each window's held hours, as the Viewer and Lite
  * do (ComparisonItemBase.ExecutionDeltaPct). The counts stay raw, and the averages are per execution, so they need no hours.
  *
+ * #13342: Query Store keeps figures per interval, and the interval that is still open holds only what ran so far. So a Query Store comparison asks both
+ * windows for finished intervals only (`finished_shift_days`): this window ends at the end of the newest one, and the earlier window ends exactly the
+ * shift before that. The line above the grid names that end when it is not the picked one.
+ *
  * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
  */
@@ -81,7 +85,7 @@ export function comparisonAsOf(pick, endMs) {
 const KINDS = {
   queries: { read: "get_top_queries_by_cpu", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", byQuery: true, duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
   procedures: { read: "get_top_procedures_by_cpu", rowsKey: "procedures", keyOf: (r) => [r.database_name, r.full_name], nameOf: (r) => r.full_name, nameLabel: "Procedure", noun: "procedure", duration: "avg_elapsed_ms", cpu: "avg_cpu_ms" },
-  querystore: { read: "get_query_store_top", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", byQuery: true, duration: "avg_duration_ms", cpu: "avg_cpu_ms" },
+  querystore: { read: "get_query_store_top", rowsKey: "queries", keyOf: (r) => [r.database_name, r.query_hash], nameOf: (r) => r.query_text, nameLabel: "Query", noun: "query", byQuery: true, finished: true, duration: "avg_duration_ms", cpu: "avg_cpu_ms" },
 };
 
 /* A row's key as text: what the rows of the two windows are matched on. */
@@ -284,12 +288,15 @@ function noComparison(res, win) {
  * both reads answered with rows and the earlier window ran something. Otherwise `{ mode: "plain", notice, detail }`: the plain grid under a
  * sentence saying why there is no comparison (noComparison). The earlier window's answer being empty or an error is "no data for the comparison
  * window" with the answer's reason, never every row NEW. `more`: what the second reads answered, `{ now, before }`, each null or measureKeys' answer. `asked`: the
- * windows asked for, `{ hours, nowEnd, beforeEnd }`, the ends for a reply that names none.
+ * windows asked for, `{ hours, nowEnd, beforeEnd, through }`, the ends for a reply that names none. `through` (#13342): where a Query Store comparison
+ * ends when that is before the picked end.
  */
 export function planComparison(kind, currentRes, baselineRes, more = {}, asked = {}) {
   const rowsOf = (res) => rowsIn(kind, res);
   /* #6353: when the page's own window is the empty one (nothing there, or unread) its card already says so, and "no data for the
      comparison window" would blame the wrong window, so the plain grid is drawn with no notice. */
+  if (currentRes && currentRes.kind === "empty" && currentRes.hints && currentRes.hints.no_finished_interval) return { mode: "plain", notice: currentRes.message, detail: null };
+  if (currentRes && currentRes.kind === "empty" && asked.through) return { mode: "plain", notice: comparedThrough(asked.through) + " No query ran in the range up to then.", detail: null };
   const currentHasRows = !!currentRes && currentRes.kind === "data" && rowsOf(currentRes).length > 0;
   if (!baselineRes || baselineRes.kind !== "data" || !hasExecutions(kind, rowsOf(baselineRes))) {
     const win = readPinWindow({ as_of: asked.beforeEnd, hours: asked.hours }, baselineRes && baselineRes.keptHours);
@@ -312,8 +319,17 @@ export function planComparison(kind, currentRes, baselineRes, more = {}, asked =
   return {
     mode: "delta",
     rows: compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured, hours),
-    note: listNote(kind, noNow, noBefore, dashes, !!(more.now || more.before), heldNow, heldBefore),
+    note: (asked.through ? " " + comparedThrough(asked.through) : "") + listNote(kind, noNow, noBefore, dashes, !!(more.now || more.before), heldNow, heldBefore),
   };
+}
+
+const comparedThrough = (end) => "Compared up to " + localTime(end) + ", the end of the last finished Query Store interval.";
+
+/* The end a reply of finished intervals names, in ms, or null for any other reply. */
+function finishedEnd(res) {
+  const named = res && (res.kind === "data" ? res.data && res.data.window_end : res.kind === "empty" && res.hints ? res.hints.compared_through : null);
+  const end = named ? parseUtc(named) : null;
+  return end ? end.getTime() : null;
 }
 
 const rowsIn = (kind, res) => {
@@ -328,7 +344,7 @@ const rowsIn = (kind, res) => {
  */
 async function measureKeys(kind, params, asOf, res, otherRes, signal) {
   if (!asOf || !res.data || res.data.truncated !== true) return null;
-  const { with_window_end: _, ...same } = params;
+  const { with_window_end: _, finished_shift_days: __, ...same } = params;
   const base = { ...same, hours: res.keptHours || params.hours, top: KEYED_TOP, as_of: asOf };
   const filter = getActiveDatabaseFilter();
   const sent = filter && Array.isArray(filter.databases) ? { ...base, database_name: filter.databases } : base;
@@ -433,12 +449,28 @@ export function compareCard(o) {
     const windowEnd = Number.isFinite(o.endMs) ? o.endMs : windowEndMs(o.server);
     const asOf = comparisonAsOf(o.pick, windowEnd);
     const params = { ...o.params, with_window_end: true, ...(KINDS[o.kind].byQuery ? { by_query: true } : {}) };
-    const [currentRes, baselineRes] = await Promise.all([
-      readToolWithinKeptHistory(KINDS[o.kind].read, params, o.signal),
-      readToolWithinKeptHistory(KINDS[o.kind].read, { ...params, as_of: asOf }, o.signal),
+    const shift = compareShiftMs(o.pick);
+    const finished = KINDS[o.kind].finished === true;
+    const half = (days) => (finished ? { ...params, finished_shift_days: days } : params);
+    const answers = await Promise.all([
+      readToolWithinKeptHistory(KINDS[o.kind].read, half(0), o.signal),
+      readToolWithinKeptHistory(KINDS[o.kind].read, { ...half(shift / DAY_MS), as_of: asOf }, o.signal),
     ]);
     if (o.signal && o.signal.aborted) return;
-    const asked = { hours: o.params.hours, nowEnd: o.params.as_of || new Date(windowEnd).toISOString(), beforeEnd: asOf };
+    const currentRes = answers[0];
+    let baselineRes = answers[1];
+    const through = finished ? finishedEnd(currentRes) : null;
+    /* A collection between the two reads can finish one more interval for one of them: the earlier window then follows this one. */
+    if (through != null && finishedEnd(baselineRes) != null && finishedEnd(baselineRes) !== through - shift) {
+      baselineRes = await readToolWithinKeptHistory(KINDS[o.kind].read, { ...params, as_of: new Date(through - shift).toISOString() }, o.signal);
+      if (o.signal && o.signal.aborted) return;
+    }
+    const asked = {
+      hours: o.params.hours,
+      nowEnd: through != null ? new Date(through).toISOString() : o.params.as_of || new Date(windowEnd).toISOString(),
+      beforeEnd: through != null ? new Date(through - shift).toISOString() : asOf,
+      through: through != null && through < windowEnd ? new Date(through).toISOString() : null,
+    };
     let plan = planComparison(o.kind, currentRes, baselineRes, {}, asked);
     if (plan.mode === "delta") {
       /* The grid waits for these, so it is drawn once and a sort the person sets is not lost. A live window's end is the one the first reply names. */
@@ -469,7 +501,7 @@ export function compareCard(o) {
       }
       return;
     }
-    const end = windowEnd - compareShiftMs(o.pick);
+    const end = (through != null ? through : windowEnd) - shift;
     const hours = Number(o.params.hours) || 0;
     const grid = o.viz.table({ rows: plan.rows }, { rowsKey: "rows", columns: deltaColumns(o.kind, o.statement), emptyText: NO_COMPARISON_DATA + "." });
     mount(body, [

@@ -483,4 +483,30 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Equal(4, nested.Length);
         Assert.All(nested, n => Assert.EndsWith(": true,true,true > false,true,true", n));
     }
+
+    [Fact]
+    public void AQueryStoreComparison_EndsAtTheLastFinishedInterval_InBothWindows_AndSaysSo()
+    {
+        var finished = Run().GetProperty("finished");
+        string Text(string name) => finished.GetProperty(name).GetString()!;
+        string Line(string name) => finished.GetProperty(name).GetProperty("line").GetString()!;
+        string[] Cells(string name) => finished.GetProperty(name).GetProperty("cells").EnumerateArray().Select(c => c.GetString()!).ToArray();
+        string?[] Shifts(string name) => finished.GetProperty(name).GetProperty("asks").EnumerateArray().Select(a => a[0].GetString()).ToArray();
+
+        Assert.Equal(new[] { "0", "1" }, Shifts("moved"));
+        Assert.Contains(Text("beforeStart") + " to " + Text("before"), Line("moved"), System.StringComparison.Ordinal);
+        Assert.Contains(Text("end"), Line("moved"), System.StringComparison.Ordinal);
+        Assert.Contains("+0.0%", Cells("moved"));
+        Assert.DoesNotContain("finished", Line("onBorder"), System.StringComparison.Ordinal);
+
+        Assert.Equal(new[] { "0", "1", null }, Shifts("raced"));
+        Assert.Equal(Cells("moved"), Cells("raced"));
+
+        Assert.Empty(Cells("none"));
+        Assert.Contains("No interval has finished.", finished.GetProperty("none").GetProperty("notice").GetString(), System.StringComparison.Ordinal);
+        Assert.Contains(Text("end"), finished.GetProperty("emptyUpToThere").GetProperty("notice").GetString(), System.StringComparison.Ordinal);
+
+        Assert.Equal(new string?[] { null, null }, Shifts("planCache"));
+        Assert.DoesNotContain("finished", Line("planCache"), System.StringComparison.Ordinal);
+    }
 }

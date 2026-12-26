@@ -852,6 +852,10 @@ SELECT EXISTS
     /// which covers one interval (<see cref="IntervalSpanMargin"/>), the collector's catch-up cap and its replica look-back.</summary>
     public static readonly TimeSpan CollectionCeiling = QueryStoreCollectionCeiling.Span;
 
+    /// <summary><see cref="CollectionCeiling"/> less the interval's own length, for a window that ends on an interval border (#13342): each of its
+    /// intervals has ended by then.</summary>
+    public static readonly string FinishedCollectionCeilingSql = $"interval '{(long)(CollectionCeiling - IntervalSpanMargin).TotalMinutes} minutes'";
+
     /// <summary>The <c>collection_time</c> ceiling beside an interval-start-placed window (#7776, #7814): <see cref="CollectionCeiling"/>
     /// above the window end, so it drops no row the window keeps. It is chunk exclusion, not a filter: a historical window reads the chunks
     /// collected within about a day of it rather than every chunk through the present. Hours, because the same span in minutes could be the

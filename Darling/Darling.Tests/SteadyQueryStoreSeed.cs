@@ -1,0 +1,104 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Tests;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #13342: a store of one server with one query that runs <see cref="Executions"/> times in every Query Store interval, half of them in its first
+/// half, around the picked end and one and seven days before it. The interval open at the picked end has its first half only. The last
+/// collection of an interval is two minutes before its end today, and three minutes after it on the earlier days.
+/// </summary>
+/* #1776 own-store: every caller gets its own scratch database. */
+internal static class SteadyQueryStoreSeed
+{
+    internal const int ServerId = 13342;
+    internal const string ServerName = "steady";
+    internal const int Executions = 88;
+
+    internal static readonly DateTime PickedEnd = new(2026, 9, 20, 16, 54, 0, DateTimeKind.Unspecified);
+
+    /// <summary>The ranges to compare. Days of short intervals only make the seed larger.</summary>
+    internal static int[] Hours(int intervalMinutes) => intervalMinutes == 60 ? [1, 4, 24] : [1, 4];
+
+    internal static DateTime OpenStart(int intervalMinutes) =>
+        PickedEnd.AddMinutes(-((PickedEnd.Hour * 60 + PickedEnd.Minute) % intervalMinutes));
+
+    internal static async Task<ScratchPostgres> CreateAsync(string baseConnectionString, int intervalMinutes, CancellationToken ct)
+    {
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+        var context = new CollectorContext { ServerId = ServerId, ServerName = ServerName, CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = ServerName, Host = ServerName }, ConnectionString = "Server=" + ServerName,
+            Target = new CollectorTargetInfo { SqlMajorVersion = 16 }, StorageName = ServerName, ServerId = ServerId, EngineEdition = 3,
+        };
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) VALUES ($1, $2, $2, true, 16, now(), now())", ServerId, ServerName);
+
+        /* The interval table answers for a range only when its history goes back past the range by more than the purge's margin. */
+        var oldest = OpenStart(intervalMinutes).AddDays(-12);
+        await WriteAsync(oldest, oldest.AddMinutes(intervalMinutes + 3), Executions);
+
+        var hours = Hours(intervalMinutes)[^1] + 2;
+        foreach (var daysBack in new[] { 7, 1, 0 })
+        {
+            var open = OpenStart(intervalMinutes).AddDays(-daysBack);
+            /* The earlier days go on past the picked time. */
+            var last = daysBack == 0 ? open : open.AddHours(2);
+            for (var start = open.AddHours(-hours); start <= last; start = start.AddMinutes(intervalMinutes))
+            {
+                var end = start.AddMinutes(intervalMinutes);
+                await WriteAsync(start, start.AddMinutes(intervalMinutes * 0.4), Executions / 2);
+                if (daysBack > 0 || start < open)
+                {
+                    await WriteAsync(start, end.AddMinutes(daysBack == 0 ? -2 : 3), Executions);
+                }
+            }
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, interval_length_minutes)
+            SELECT row_number() OVER (), c, $1, $2, 'd', 'READ_WRITE', $3::bigint
+            FROM generate_series($4::timestamp - interval '12 days', $4::timestamp, interval '12 hours') AS caps(c)
+            """, ServerId, ServerName, (long)intervalMinutes, PickedEnd);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collect.query_store_interval_wide_coverage SET filled_since = $2 WHERE server_id = $1", ServerId, PickedEnd.AddDays(-20));
+        return scratch;
+
+        async Task WriteAsync(DateTime start, DateTime collectedAt, int executions) =>
+            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, new List<QueryStoreCollector.Row>
+            {
+                new()
+                {
+                    QueryText = "select steady", DatabaseName = "d", QueryId = 1, PlanId = 10, ExecutionTypeDesc = "Regular",
+                    FirstExecutionTime = start.AddMinutes(1), LastExecutionTime = start.AddMinutes(2), QueryHash = "0xSTEADY", QueryPlanHash = "0xPLAN",
+                    ExecutionCount = executions, AvgCpuTimeUs = 100, AvgDurationUs = 300, AvgLogicalIoReads = 50,
+                    RuntimeStatsIntervalId = start.Ticks / TimeSpan.TicksPerMinute, IntervalStartTimeUtc = start, IntervalEndTimeUtc = start.AddMinutes(intervalMinutes),
+                },
+            }, server, collectedAt, context, ct);
+    }
+
+    /// <summary>Raw keeps four days on a store with the rollups on: last week is in the interval table only.</summary>
+    internal static Task DropRawOfLastWeekAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time < $2", ServerId, PickedEnd.AddDays(-4));
+}

@@ -40,14 +40,14 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
 
     private static DateTime At(int day, int hour, int minute) => new(2026, 9, day, hour, minute, 0, DateTimeKind.Unspecified);
 
-    private static QueryStoreCollector.Row ExtraRow(string db, long qid, string? hash, DateTime firstExecution, DateTime collectedAt, long executions) => new()
+    private static QueryStoreCollector.Row ExtraRow(string db, long qid, string? hash, DateTime firstExecution, DateTime collectedAt, long executions, DateTime? intervalStart = null) => new()
     {
         QueryText = "inline text of extra " + qid.ToString(CultureInfo.InvariantCulture),
         DatabaseName = db, QueryId = qid, PlanId = qid * 10, ExecutionTypeDesc = "Regular",
         FirstExecutionTime = firstExecution, LastExecutionTime = collectedAt, QueryHash = hash,
         QueryPlanHash = "0x" + (qid * 10).ToString("X8", CultureInfo.InvariantCulture),
         ExecutionCount = executions, AvgCpuTimeUs = 111, AvgDurationUs = 777, AvgLogicalIoReads = 33,
-        ReplicaRole = null, RuntimeStatsIntervalId = 5_000_000 + qid, IntervalStartTimeUtc = firstExecution, IntervalEndTimeUtc = firstExecution.AddHours(1),
+        ReplicaRole = null, RuntimeStatsIntervalId = 5_000_000 + qid, IntervalStartTimeUtc = intervalStart ?? firstExecution, IntervalEndTimeUtc = (intervalStart ?? firstExecution).AddHours(1),
     };
 
     /// <summary>The seed, the rows at exactly lo and hi, a NULL and an empty hash, a NULL database, then every hour built as the compose pass does. Built once and cloned per test.</summary>
@@ -257,8 +257,8 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
         var connection = store.Connection;
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var currentPlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(connection, transaction, ServerId, currentStart, currentEnd, margin, ct);
-        var baselinePlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(connection, transaction, ServerId, baselineStart, baselineEnd, margin, ct);
+        var currentPlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(connection, transaction, ServerId, currentStart, currentEnd, margin, ct, longestSpan: TimeSpan.FromHours(1));
+        var baselinePlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(connection, transaction, ServerId, baselineStart, baselineEnd, margin, ct, longestSpan: TimeSpan.FromHours(1));
         Assert.NotNull(currentPlan);
         Assert.NotNull(baselinePlan);
 
@@ -295,7 +295,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var yesterday = Yesterday();
 
         var read = await CheckAsync(store, "Yesterday", End.AddHours(-24), End, yesterday.From, yesterday.To, null, keyTest: false, vsRaw: true, ct);
-        Assert.True(read.Current!.SummaryHours.Count >= 22 && read.Baseline!.SummaryHours.Count >= 22, "the rollup served most of each window");
+        Assert.True(read.Current!.SummaryHours.Count >= 20 && read.Baseline!.SummaryHours.Count >= 20, "the rollup served most of each window");
     }
 
     [Fact]
@@ -315,7 +315,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         await using var store = await Store.OpenAsync(ct);
 
         var read = await CheckAsync(store, "lo and hi on the hour", Lo, Hi, Lo.AddDays(-1), Lo, null, keyTest: false, vsRaw: true, ct);
-        Assert.True(read.Current!.SummaryHours.Count >= 22 && read.Baseline!.SummaryHours.Count >= 22, "the rollup served most of each window");
+        Assert.True(read.Current!.SummaryHours.Count >= 20 && read.Baseline!.SummaryHours.Count >= 20, "the rollup served most of each window");
     }
 
     [Fact]
@@ -324,7 +324,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var store = await Store.OpenAsync(ct);
 
-        /* A row at exactly lo is outside (lo, hi], so the hour that starts at lo is not the rollup's: floor(lo) + 1h is its first hour, never ceil(lo). */
+        /* A row collected at exactly lo is of an interval that began before it, so the hour that starts at lo is not the rollup's: floor(lo) + 1h is its first hour, never ceil(lo). */
         var read = await CheckAsync(store, "lo and hi on the hour", Lo, Hi, Lo.AddDays(-1), Lo, null, keyTest: false, vsRaw: true, ct);
         Assert.DoesNotContain(Lo, read.Current!.SummaryHours);
         Assert.DoesNotContain(Hi, read.Current.SummaryHours);
@@ -445,7 +445,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
         var start = End.AddHours(-24);
         await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct);
+        var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct, longestSpan: TimeSpan.FromHours(1));
         Assert.NotNull(plan);
         var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, plan, false, margin, null);
         var hourly = await RunAsync(store.Connection, transaction, sql, extras, start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
@@ -465,8 +465,8 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
            collection minus the margin (#11207), so these two are rows the contract forbids: one collected in an interior range (the stale hour at 02:00), one in the tail range
            (the last partial hour), each first executed an hour before its range's floor but after the window's own (lo - margin). The unsegmented table read keeps the window's
            floor and reads both, the hourly read's ranges do not. */
-        await WriteExtraAsync(store.Postgres, At(20, 2, 30), ExtraRow("dbA", 71001, "0xE1000001", At(20, 2, 0) - margin - TimeSpan.FromHours(1), At(20, 2, 30), 1_100_000), ct);
-        await WriteExtraAsync(store.Postgres, At(20, 20, 10), ExtraRow("dbA", 71002, "0xE1000002", At(20, 20, 0) - margin - TimeSpan.FromHours(1), At(20, 20, 10), 1_200_000), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 2, 30), ExtraRow("dbA", 71001, "0xE1000001", At(20, 2, 0) - margin - TimeSpan.FromHours(1), At(20, 2, 30), 1_100_000, intervalStart: At(20, 2, 0)), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 20, 10), ExtraRow("dbA", 71002, "0xE1000002", At(20, 20, 0) - margin - TimeSpan.FromHours(1), At(20, 20, 10), 1_200_000, intervalStart: At(20, 20, 0)), ct);
 
         var (plan, hourly, table) = await HourlyAndTableAsync(store, ct);
         Assert.DoesNotContain(At(20, 2, 0), plan.SummaryHours);
@@ -491,11 +491,11 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
            the margin), and one at the range's end with the newest, are inside it. The first range (starts at lo), a stale hour (an interior range, collected at both of its ends) and the
            tail range (collected at hi) each hold both. */
         var lo = End.AddHours(-24);
-        await WriteExtraAsync(store.Postgres, lo.AddSeconds(1), ExtraRow("dbA", 72001, "0xE2000001", lo.AddSeconds(1) - margin + oneMinute, lo.AddSeconds(1), 1_100_000), ct);
-        await WriteExtraAsync(store.Postgres, At(20, 3, 0), ExtraRow("dbA", 72002, "0xE2000002", At(20, 3, 0) - margin + oneMinute, At(20, 3, 0), 1_200_000), ct);
+        await WriteExtraAsync(store.Postgres, lo.AddSeconds(1), ExtraRow("dbA", 72001, "0xE2000001", lo.AddSeconds(1) - margin + oneMinute, lo.AddSeconds(1), 1_100_000, intervalStart: lo), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 3, 0), ExtraRow("dbA", 72002, "0xE2000002", At(20, 3, 0) - margin + oneMinute, At(20, 3, 0), 1_200_000, intervalStart: At(20, 2, 0)), ct);
         await WriteExtraAsync(store.Postgres, At(20, 3, 59), ExtraRow("dbA", 72003, "0xE2000003", At(20, 3, 59), At(20, 3, 59), 1_300_000), ct);
-        await WriteExtraAsync(store.Postgres, At(20, 20, 0), ExtraRow("dbA", 72004, "0xE2000004", At(20, 20, 0) - margin + oneMinute, At(20, 20, 0), 1_400_000), ct);
-        await WriteExtraAsync(store.Postgres, End, ExtraRow("dbA", 72005, "0xE2000005", End, End, 1_500_000), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 20, 0), ExtraRow("dbA", 72004, "0xE2000004", At(20, 20, 0) - margin + oneMinute, At(20, 20, 0), 1_400_000, intervalStart: At(20, 19, 0)), ct);
+        await WriteExtraAsync(store.Postgres, End, ExtraRow("dbA", 72005, "0xE2000005", End.AddMinutes(-1), End, 1_500_000), ct);
 
         var read = await CheckAsync(store, "margin extremes", lo, End, yesterday.From, yesterday.To, null, keyTest: false, vsRaw: true, ct);
         Assert.DoesNotContain(At(20, 3, 0), read.Current!.SummaryHours);
@@ -514,13 +514,21 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         await using var store = await Store.OpenAsync(ct);
         var yesterday = Yesterday();
 
+        /* The window starts inside an interval, so the public read needs the interval length to take the hours after that interval from the rollup (#13342). */
+        await ExecAsync(store.Connection, @"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
+SELECT 1334200 + row_number() OVER (), c, @server_id, 'srv', d, 60
+FROM generate_series(@from::timestamp, @through::timestamp, interval '12 hours') AS caps(c)
+CROSS JOIN (SELECT DISTINCT database_name FROM collect.query_store_interval_wide WHERE server_id = @server_id AND database_name IS NOT NULL) AS dbs(d)", ct,
+            ("server_id", ServerId), ("from", SeedFrom.AddDays(-3)), ("through", SeedThrough));
+
         /* One tampered partial shows in exactly that statement's row, in the rollup read and the public read, and in no other read: the hour is not read from the wide table. */
         await ExecAsync(store.Connection, "UPDATE collect.query_store_comparison_hourly SET exec_count = exec_count + 1000 WHERE server_id = @server_id AND query_id = 70003", ct, ("server_id", ServerId));
         var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
         var start = End.AddHours(-24);
         await using (var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct))
         {
-            var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct);
+            var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct, longestSpan: TimeSpan.FromHours(1));
             Assert.Contains(At(20, 6, 0), plan!.SummaryHours);
             var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, plan, false, margin, null);
             var rollupRows = await RunAsync(store.Connection, transaction, sql, extras, start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
@@ -546,7 +554,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
     {
         var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
         await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, end, margin, ct, useDailyTable: true);
+        var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, end, margin, ct, useDailyTable: true, longestSpan: TimeSpan.FromHours(1));
         Assert.NotNull(plan);
         var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, plan, false, margin, null);
         var viaDaily = await RunAsync(store.Connection, transaction, sql, extras, start, end, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
@@ -572,7 +580,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
         var start = At(12, 6, 20);
         await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var tamperedPlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct, useDailyTable: true);
+        var tamperedPlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct, useDailyTable: true, longestSpan: TimeSpan.FromHours(1));
         var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, tamperedPlan, false, margin, null);
         var daily = await RunAsync(store.Connection, transaction, sql, extras, start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
         var table = await RunAsync(store.Connection, transaction, ViewerDataService.QueryStoreComparisonTableSql(true, margin, false, margin), [], start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);

@@ -633,7 +633,7 @@ ORDER BY p.page_ord";
 
     /// <summary>
     /// Gets query store comparison between a current time range and a baseline range.
-    /// Uses weighted averages (execution_count * avg_metric) for accurate aggregation.
+    /// Uses weighted averages (execution_count * avg_metric) for accurate aggregation. Each range is [start, end) by interval start (#13342).
     /// </summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStoreComparisonAsync(
         int serverId,
@@ -643,13 +643,15 @@ ORDER BY p.page_ord";
     {
         using var _q = TimeQuery("GetQueryStoreComparisonAsync", "v_query_store_stats comparison");
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", currentStart < baselineStart ? currentStart : baselineStart, ReadAsync, CancellationToken.None);
+        var firstStart = currentStart < baselineStart ? currentStart : baselineStart;
+        var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, firstStart);
+        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
 
         async Task<List<QueryStatsComparisonItem>> ReadAsync(string relation)
         {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 6, out var dbValues);
+        var dbClause = BuildDbInClause(databaseNames, "database_name", 7, out var dbValues);
 
         command.CommandText = @"
 WITH deduped_current AS (
@@ -681,7 +683,11 @@ WITH deduped_current AS (
         ) AS rn
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   collection_time > $2 AND collection_time <= $3" + dbClause + @"
+    /* #13342: intervals by their start, so each counts whole in one window. The collection bounds are pruning, not filters. */
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $2
+    AND   COALESCE(interval_start_time_utc, collection_time) < $3
+    AND   collection_time >= $2 - to_seconds(CAST($6 AS BIGINT))
+    AND   collection_time <= $3 + INTERVAL '" + PerformanceMonitor.Collectors.QueryStoreCollectionCeiling.Hours + " hours'" + dbClause + @"
 ),
 deduped_baseline AS (
     SELECT
@@ -701,7 +707,11 @@ deduped_baseline AS (
         ) AS rn
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   collection_time > $4 AND collection_time <= $5" + dbClause + @"
+    /* #13342: intervals by their start, so each counts whole in one window. The collection bounds are pruning, not filters. */
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $4
+    AND   COALESCE(interval_start_time_utc, collection_time) < $5
+    AND   collection_time >= $4 - to_seconds(CAST($6 AS BIGINT))
+    AND   collection_time <= $5 + INTERVAL '" + PerformanceMonitor.Collectors.QueryStoreCollectionCeiling.Hours + " hours'" + dbClause + @"
 ),
 top_current AS (
     SELECT database_name, query_hash
@@ -834,6 +844,7 @@ FROM baseline_winner;";
         command.Parameters.Add(new DuckDBParameter { Value = currentEnd });
         command.Parameters.Add(new DuckDBParameter { Value = baselineStart });
         command.Parameters.Add(new DuckDBParameter { Value = baselineEnd });
+        command.Parameters.Add(new DuckDBParameter { Value = (long)Math.Ceiling((firstStart - collectionFloor).TotalSeconds) });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 

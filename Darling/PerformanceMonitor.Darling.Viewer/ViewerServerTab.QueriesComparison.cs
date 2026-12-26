@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
@@ -125,11 +126,18 @@ public partial class ViewerServerTab
 
         if (active && baselineRange.HasValue)
         {
-            var from = ViewerTimeHelper.FormatForDisplay(baselineRange.Value.From, "yyyy-MM-dd HH:mm");
-            var to = ViewerTimeHelper.FormatForDisplay(baselineRange.Value.To, "yyyy-MM-dd HH:mm");
-            banner.Text = $"Comparing against baseline: {from} → {to}";
+            banner.Text = BaselineBannerText(baselineRange.Value);
         }
     }
+
+    private static string BaselineBannerText((DateTime From, DateTime To) baseline) =>
+        $"Comparing against baseline: {ViewerTimeHelper.FormatForDisplay(baseline.From, "yyyy-MM-dd HH:mm")} → {ViewerTimeHelper.FormatForDisplay(baseline.To, "yyyy-MM-dd HH:mm")}";
+
+    /// <summary>#13342: the banner of a comparison over finished intervals. It starts with the end when that is before the picked one.</summary>
+    internal static string FinishedBannerText(QueryStoreFinishedIntervals.Window window, (DateTime From, DateTime To) baseline, Func<DateTime, string> format) =>
+        !window.HasInterval ? QueryStoreFinishedIntervals.NoInterval
+        : window.Moved ? QueryStoreFinishedIntervals.ComparedUpTo(format(window.End)) + " " + BaselineBannerText(baseline)
+        : BaselineBannerText(baseline);
 
     /* #13021: the newest load of each comparison grid, so a note that lands late never words a newer load's rows. */
     private readonly Dictionary<DataGrid, object> _comparisonLoads = [];
@@ -245,6 +253,9 @@ public partial class ViewerServerTab
 
         /// <summary>#13201: the read of where the baseline's source starts, once <see cref="Read"/> is done. Null when none was started.</summary>
         public Func<Task<DateTime?>?>? BaselineDataStart { get; init; }
+
+        /// <summary>#13342: the windows of finished intervals <see cref="Read"/> covered, once it is done. Null for a read that covers the picked windows.</summary>
+        public Func<(QueryStoreFinishedIntervals.Window Window, (DateTime From, DateTime To) Baseline)?>? Finished { get; init; }
 
         /// <summary>Awaits the read for its fault only, so a read nobody will apply (the grid beside it threw) is not left unobserved.</summary>
         public Task Observe() => ViewerDataService.ObserveAsync(Read);
@@ -402,14 +413,34 @@ public partial class ViewerServerTab
         }
 
         var databases = SelectedDatabaseFilter;
+        var pick = CompareToCombo.SelectedIndex;
         DateTime? rawStart = null;
         Task<DateTime?>? dataStart = null;
-        return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
-            QueriesReadsOverride?.QueryStoreComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
-            ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databases, at => rawStart = at, default, read => dataStart = read))))
+        QueryStoreFinishedIntervals.Window? finished = null;
+
+        /* #13342: both windows hold finished intervals only, so the border is read before the rows. */
+        async Task<List<QueryStatsComparisonItem>> ReadFinishedAsync()
+        {
+            var window = await _dataService.ResolveFinishedQueryStoreWindowAsync(_server.ServerId, currentStart, currentEnd, databases);
+            finished = window;
+            if (!window.HasInterval)
+            {
+                return [];
+            }
+
+            var (from, to) = ShiftComparisonRange(pick, window.Start, window.End)!.Value;
+            return await WithWindowLengths(window.Start, window.End, (from, to),
+                _dataService.GetQueryStoreComparisonAsync(_server.ServerId, window.Start, window.End, from, to, databases, at => rawStart = at, default, read => dataStart = read));
+        }
+
+        return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, Timed(timer, "comparison read",
+            QueriesReadsOverride?.QueryStoreComparison is { } overridden
+                ? WithWindowLengths(currentStart, currentEnd, baseline, overridden(currentStart, currentEnd, baseline.From, baseline.To))
+                : ReadFinishedAsync()))
         {
             RawStart = () => rawStart,
             BaselineDataStart = () => dataStart,
+            Finished = () => finished is { } window ? (window, ShiftComparisonRange(pick, window.Start, window.End)!.Value) : null,
         };
     }
 
@@ -433,6 +464,19 @@ public partial class ViewerServerTab
         if (items is null || !mine.IsNewest)
         {
             return;
+        }
+
+        if (comparison.Finished?.Invoke() is { } cut)
+        {
+            QueryStoreComparisonBanner.Text = FinishedBannerText(cut.Window, cut.Baseline, BannerTime);
+            if (!cut.Window.HasInterval)
+            {
+                QueryStoreComparisonGrid.ItemsSource = null;
+                ShowComparisonEmptyText(QueryStoreComparisonGrid, QueryStoreFinishedIntervals.NoInterval);
+                return;
+            }
+
+            comparison = comparison with { CurrentStart = cut.Window.Start, CurrentEnd = cut.Window.End, BaselineFrom = cut.Baseline.From, BaselineTo = cut.Baseline.To };
         }
 
         QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStoreComparisonBanner.Text, items);

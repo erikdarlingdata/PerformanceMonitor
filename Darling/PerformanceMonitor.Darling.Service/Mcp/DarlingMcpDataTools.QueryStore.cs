@@ -429,6 +429,54 @@ public sealed partial class DarlingMcpDataTools
     }
 
     /// <summary>
+    /// #13342: <see cref="GetQueryStoreTop(NpgsqlDataSource,string,int,int,DatabaseFilter,string,string,string,bool,int,CancellationToken,string,int?,bool,bool,TopKeyFilter,bool)"/>
+    /// for one half of the web's Compare: finished intervals only (<see cref="QueryStoreFinishedIntervals"/>). <paramref name="asOf"/> is the half's picked
+    /// end and <paramref name="shiftDays"/> how far that is before the current half's, so both halves resolve one border.
+    /// <paramref name="read"/> is that read over the window's end it is given. An empty answer names the end under <c>hints.compared_through</c>.
+    /// </summary>
+    internal static async Task<string> GetQueryStoreTopOfFinishedIntervals(
+        NpgsqlDataSource postgres, string? serverName, int hoursBack, DatabaseFilter databases, string? asOf, int shiftDays, Func<string?, Task<string>> read,
+        CancellationToken cancellationToken)
+    {
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, serverName, cancellationToken);
+        if (error != null) return error;
+        if (DarlingReadWindow.Validate(hoursBack, asOf, out var halfEnd) is { } refusal) return refusal;
+
+        string end;
+        try
+        {
+            var picked = halfEnd.AddDays(shiftDays);
+            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+            var window = await QueryStoreFinishedIntervalReader.ResolveAsync(
+                connection, resolved.ServerId, picked.AddHours(-hoursBack), picked, databases.Names, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (!window.HasInterval)
+            {
+                return McpHelpers.Status("empty", QueryStoreFinishedIntervals.NoInterval, new { no_finished_interval = true });
+            }
+
+            end = WindowEndText(window.End.AddDays(-shiftDays));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_query_store_top", ex);
+        }
+
+        var answer = await read(end);
+        if (JsonNode.Parse(answer) is not JsonObject reply || (string?)reply["status"] is not ("empty" or "unavailable"))
+        {
+            return answer;
+        }
+
+        if (reply["hints"] is not JsonObject hints)
+        {
+            reply["hints"] = hints = new JsonObject();
+        }
+
+        hints["compared_through"] = end;
+        return reply.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>
     /// #12963: the finding for a window whose raw rows are gone when the interval table was read and its proven history starts after the window,
     /// or null when the table cannot hold the window's rows either. <paramref name="served"/> is null when the gate said raw.
     /// </summary>

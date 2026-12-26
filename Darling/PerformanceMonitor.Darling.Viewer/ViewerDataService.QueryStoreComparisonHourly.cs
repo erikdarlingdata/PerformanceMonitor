@@ -18,10 +18,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #11493: splits one window <c>(lo, hi]</c> into the whole hours the hourly rollup (<c>collect.query_store_comparison_hourly</c>, V361)
+/// #11493: splits the collection time around one window <c>[lo, hi)</c> into the whole hours the hourly rollup (<c>collect.query_store_comparison_hourly</c>, V361)
 /// answers and the ranges of the wide table that answer the rest. A rollup hour <c>h</c> holds rows with <c>collection_time</c> in <c>[h, h+1h)</c>.
-/// The first candidate is <c>floor(lo) + 1h</c>, never <c>ceil(lo)</c>, because a row stamped exactly at <c>lo</c> is outside the window
-/// and the hour starting at <c>lo</c> holds it. The last candidate ends at <c>floor(hi)</c>. With no valid hour the caller keeps the wide read.
+/// The first candidate is <c>floor(lo) + 1h</c>, because the hour of <c>lo</c> also holds the last snapshots of intervals that began before the window.
+/// The last candidate ends at <c>floor(hi)</c>. With no valid hour the caller keeps the wide read. #13342: the window is placed by interval start, so
+/// the first range has no lower collection bound and the last no upper one: an interval's last snapshot is collected after it ends.
 /// </summary>
 internal static class QueryStoreComparisonHourlyEdges
 {
@@ -114,12 +115,14 @@ internal static class QueryStoreComparisonHourlyEdges
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The hours of <c>[$2, $3)</c> the hourly rollup holds exactly for a window with first-execution bounds <c>$4 - margin</c> and <c>$5 + slack</c> (#11493).
+    /// The hours of <c>[$2, $3)</c> whose rolled rows all start inside the window <c>[$4, $5)</c> (#11493, #13342). A first execution lies in its interval, so one
+    /// before <c>$5</c> has its start before it, and one at or after <c>$4</c> its start too when <c>$4</c> is an interval border. When it is not
+    /// known to be one, <paramref name="startSlack"/> is one interval.
     /// An hour qualifies when its pair for server <c>$1</c> is absent (valid and empty) or has <c>cmp_built_seq</c> equal to <c>late_seq</c>
     /// (NULL never matches: an old build wrote it, or the rollup insert failed), and <c>cmp_fe_min</c> / <c>cmp_fe_max</c> sit inside the bounds.
     /// A pair with no rolled row has NULL for both and passes.
     /// </summary>
-    internal static string ComparisonValidHoursSql(TimeSpan edgeMargin) => $@"
+    internal static string ComparisonValidHoursSql(TimeSpan startSlack) => $@"
 SELECT h.hour
 FROM collect.query_store_compose_stamp_hours AS h
 WHERE h.hour >= $2
@@ -131,8 +134,8 @@ AND   NOT EXISTS
           WHERE b.server_id = $1
           AND   b.hour = h.hour
           AND   (   b.cmp_built_seq IS DISTINCT FROM b.late_seq
-                 OR b.cmp_fe_min < $4::timestamp - {QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin)}
-                 OR b.cmp_fe_max > $5::timestamp + {QueryStoreIntervalWide.FirstExecUpperSlackSql})
+                 OR b.cmp_fe_min < $4::timestamp + {QueryStoreIntervalWide.EdgeMarginSqlFor(startSlack)}
+                 OR b.cmp_fe_max >= $5::timestamp)
       )
 ORDER BY h.hour";
 
@@ -153,7 +156,7 @@ ORDER BY h.hour";
     /// <summary>Reads the valid hours of one wide window in the caller's snapshot and segments the window. Null: read the window as today.</summary>
     internal static async Task<QueryStoreComparisonHourlyEdges.Plan?> ReadComparisonHourlyPlanAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime lo, DateTime hi, TimeSpan edgeMargin, CancellationToken cancellationToken,
-        bool useDailyTable = false)
+        bool useDailyTable = false, TimeSpan? longestSpan = null)
     {
         var first = QueryStoreComparisonHourlyEdges.FirstCandidateHour(lo);
         var last = QueryStoreComparisonHourlyEdges.EndCandidateHour(hi);
@@ -162,8 +165,10 @@ ORDER BY h.hour";
             return null;
         }
 
+        var span = longestSpan ?? QueryStoreIntervalWide.IntervalSpanMargin;
+        var startSlack = lo.Ticks % span.Ticks == 0 ? TimeSpan.Zero : span;
         var hours = new List<DateTime>();
-        await using (var command = new NpgsqlCommand(ComparisonValidHoursSql(edgeMargin), connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
+        await using (var command = new NpgsqlCommand(ComparisonValidHoursSql(startSlack), connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
         {
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(first, DateTimeKind.Unspecified) });
@@ -193,8 +198,7 @@ ORDER BY h.hour";
     /// #11493: <see cref="QueryStoreComparisonTableSql"/> with a window's per-id aggregate read from the hourly rollup for
     /// <paramref name="currentHourly"/> / <paramref name="baselineHourly"/> hours and from the wide table for the rest. A window with no
     /// plan gets <see cref="QueryStoreComparisonTableSql"/>'s text. Each wide range takes its start minus the edge
-    /// margin as the first-execution lower bound and <c>hi</c> plus the slack as upper. Arms two and three (#11531) are
-    /// untouched, and from <c>top_current AS (</c> on the
+    /// margin as the first-execution lower bound and <c>hi</c> plus the slack as upper. From <c>top_current AS (</c> on the
     /// text is <see cref="QueryStoreComparisonSql"/>'s byte for byte. Rollup rows are aliased <c>query_store_stats</c> so the
     /// self-statement key test applies. Extra parameters from <c>$7</c>, per window with a plan: hours and days
     /// (<c>timestamp[]</c>), then ranges' interior
@@ -272,11 +276,11 @@ ORDER BY h.hour";
             var times = new List<(string Time, string Start)>();
             foreach (var range in plan.WideRanges)
             {
-                /* The window's own lo and hi are $2/$3 (or $4/$5), never a second parameter: the first range starts exclusive at lo and the last ends inclusive at hi. */
+                /* The first range starts at the window's lo and the last ends at its hi: neither bounds the collection time on that side (#13342). */
                 var start = Bound(range.Start, !range.StartInclusive, lo);
                 var end = Bound(range.End, range.EndInclusive, hi);
                 /* The range's own start is its first-execution lower bound (minus the margin) in ComparisonWideWindowCte (#11493). */
-                times.Add(($"collection_time {(range.StartInclusive ? ">=" : ">")} {start} AND collection_time {(range.EndInclusive ? "<=" : "<")} {end}", start));
+                times.Add((string.Join(" AND ", new[] { range.StartInclusive ? $"collection_time >= {start}" : null, range.EndInclusive ? null : $"collection_time < {end}" }.OfType<string>()), start));
             }
 
             return (ComparisonWideWindowCte(name, lo, hi, margin, times), ComparisonHourlyIdsCte(idsName, name, hoursParameter, daysParameter));

@@ -93,6 +93,12 @@ public partial class ServerTab : UserControl
 
     private const string BaselineTimeFormat = "yyyy-MM-dd HH:mm:ss";
 
+    /// <summary>#13342: the banner of a comparison over finished intervals. It starts with the end when that is before the picked one.</summary>
+    internal static string FinishedBannerText(QueryStoreFinishedIntervals.Window window, (DateTime From, DateTime To) baseline, TimeZoneInfo zone) =>
+        !window.HasInterval ? QueryStoreFinishedIntervals.NoInterval
+        : window.Moved ? QueryStoreFinishedIntervals.ComparedUpTo(DisplayZone.Format(window.End, zone, BaselineTimeFormat)) + " " + BaselineBannerText(baseline, zone)
+        : BaselineBannerText(baseline, zone);
+
     /// <summary>
     /// #13021: what a comparison grid with no row in either period says: an engine gap or nothing collected, else how much of the
     /// current window was watched, else that neither period has a row. The baseline banner stays.
@@ -326,9 +332,25 @@ public partial class ServerTab : UserControl
 
         SetQueryStoreComparisonMode(true, baselineRange);
 
+        /* #13342: both windows hold finished intervals only, so the border is read before the rows. */
+        var pick = CompareToCombo.SelectedIndex;
+        var (pickedStart, pickedEnd, databases) = (currentStart, currentEnd, SelectedDatabaseFilter);
+        var finished = await Task.Run(() => _dataService.ResolveFinishedQueryStoreWindowAsync(_serverId, pickedStart, pickedEnd, databases));
+        if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
+
+        (currentStart, currentEnd) = (finished.Start, finished.End);
+        baselineRange = ShiftComparisonRange(pick, currentStart, currentEnd)!.Value;
+        QueryStoreComparisonBanner.Text = FinishedBannerText(finished, baselineRange.Value, GetPickerZone());
+        if (!finished.HasInterval)
+        {
+            QueryStoreComparisonGrid.ItemsSource = null;
+            ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, QueryStoreFinishedIntervals.NoInterval, hasRows: false);
+            return;
+        }
+
         var read = Task.Run(() => _dataService.GetQueryStoreComparisonAsync(
             _serverId, currentStart, currentEnd,
-            baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
+            baselineRange.Value.From, baselineRange.Value.To, databases));
         var dataStart = StartBaselineDataStart(QueryWindowRelation.QueryStoreStats, baselineRange.Value);
         var items = await read;
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;

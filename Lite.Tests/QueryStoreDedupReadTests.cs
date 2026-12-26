@@ -1123,4 +1123,49 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(30d, brief[2].PartialCoveredSeconds!.Value, 6);
         Assert.Equal(4_412_812d / 3600d, brief[0].ExecutionsPerSecond!.Value, 9);
     }
+
+    /// <summary>
+    /// #13342: a query that runs equally often in every interval shows no change, though the range ends inside an interval that has half its runs,
+    /// and though the last collection of an interval came just before its end today and just after it a day and a week ago.
+    /// </summary>
+    [Theory]
+    [InlineData(60)]
+    [InlineData(15)]
+    public async Task Comparison_OfASteadyQuery_ShowsNoChange_WhateverTheMinute(int intervalMinutes)
+    {
+        var open = new DateTime(2026, 9, 20, 16, 0, 0);
+        var pickedEnd = open.AddMinutes(intervalMinutes * 0.9);
+        int[] ranges = intervalMinutes == 60 ? [1, 4, 24] : [1, 4];
+        foreach (var daysBack in new[] { 7, 1, 0 })
+        {
+            var last = open.AddDays(-daysBack).AddHours(daysBack == 0 ? 0 : 2);
+            for (var start = open.AddDays(-daysBack).AddHours(-ranges[^1] - 2); start <= last; start = start.AddMinutes(intervalMinutes))
+            {
+                var end = start.AddMinutes(intervalMinutes);
+                await SeedAsync(start.AddMinutes(intervalMinutes * 0.4), 501, 5001, start.AddMinutes(1), 44, 100, 300, 5, "0xSTEADY", start.Ticks, start, end);
+                if (daysBack > 0 || start < open)
+                {
+                    await SeedAsync(end.AddMinutes(daysBack == 0 ? -2 : 3), 501, 5001, start.AddMinutes(1), 88, 100, 300, 5, "0xSTEADY", start.Ticks, start, end);
+                }
+            }
+        }
+
+        var service = new LocalDataService(_duckDb);
+        foreach (var pick in new[] { 1, 2 })
+        {
+            foreach (var hours in ranges)
+            {
+                var window = await service.ResolveFinishedQueryStoreWindowAsync(ServerId, pickedEnd.AddHours(-hours), pickedEnd);
+                var baseline = PerformanceMonitorLite.Controls.ServerTab.ShiftComparisonRange(pick, window.Start, window.End)!.Value;
+                var row = Assert.Single(await service.GetQueryStoreComparisonAsync(ServerId, window.Start, window.End, baseline.From, baseline.To));
+                var expected = 88L * hours * 60 / intervalMinutes;
+                Assert.Equal((expected, expected), (row.ExecutionCount, row.BaselineExecutionCount));
+                Assert.Equal(open, window.End);
+                Assert.Contains("2026-09-20 16:00:00", PerformanceMonitorLite.Controls.ServerTab.FinishedBannerText(window, baseline, TimeZoneInfo.Utc), StringComparison.Ordinal);
+            }
+        }
+
+        var none = await service.ResolveFinishedQueryStoreWindowAsync(ServerId, pickedEnd.AddMinutes(-intervalMinutes / 2), pickedEnd);
+        Assert.False(none.HasInterval);
+    }
 }

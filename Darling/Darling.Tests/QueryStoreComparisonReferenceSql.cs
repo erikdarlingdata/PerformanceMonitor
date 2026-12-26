@@ -15,6 +15,7 @@ namespace Darling.Tests;
 /// (the dedupe, the tie-break order and the self-statement filter are the statement's own, the period CTEs aggregate every group of the
 /// period with the text join inside). It is the reference the live test compares the product's statements with, so a change to the
 /// product's statement cannot move the reference with it. Do not edit it to follow the product.
+/// #13342: a window is the intervals that start in it, [start, end), each with its last snapshot.
 /// </summary>
 internal static class QueryStoreComparisonReferenceSql
 {
@@ -49,7 +50,7 @@ internal static class QueryStoreComparisonReferenceSql
                 ) AS rn
             FROM query_store_stats
             WHERE server_id = $1
-            AND   collection_time > $2 AND collection_time <= $3
+            AND   COALESCE(interval_start_time_utc, collection_time) >= $2 AND COALESCE(interval_start_time_utc, collection_time) < $3
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
             /*SELFKEY:stats*/
         ),
@@ -72,7 +73,7 @@ internal static class QueryStoreComparisonReferenceSql
                 ) AS rn
             FROM query_store_stats
             WHERE server_id = $1
-            AND   collection_time > $4 AND collection_time <= $5
+            AND   COALESCE(interval_start_time_utc, collection_time) >= $4 AND COALESCE(interval_start_time_utc, collection_time) < $5
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
             /*SELFKEY:stats*/
         ),
