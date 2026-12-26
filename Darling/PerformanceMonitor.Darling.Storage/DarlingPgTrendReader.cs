@@ -107,6 +107,30 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
+    /// #13292: CTEs <c>drops</c> and <c>resets</c> over a CTE <c>series</c> (<c>collection_time</c>, <c>sample_count</c>,
+    /// <c>prev_count</c>, <c>prev_at</c>). After one restart each series drops at the capture that first holds it again. A drop
+    /// counts as a new reset only when its series had a row at or after the last counted one, so each step needs the one before.
+    /// </summary>
+    private const string ResetCapturesCtes = """
+        drops AS (
+            SELECT collection_time, MAX(prev_at) AS last_base_at
+            FROM series
+            WHERE sample_count < prev_count
+            GROUP BY collection_time
+        ),
+        resets AS (
+            WITH RECURSIVE counted AS (
+                SELECT MIN(collection_time) AS collection_time FROM drops
+                UNION ALL
+                SELECT (SELECT MIN(d.collection_time) FROM drops AS d WHERE d.last_base_at >= c.collection_time)
+                FROM counted AS c
+                WHERE c.collection_time IS NOT NULL
+            )
+            SELECT collection_time FROM counted
+        )
+        """;
+
+    /// <summary>
     /// #12233: the sampler arm's CTE chain for one event (<c>$2</c>; <c>$1</c> server, <c>$3</c>/<c>$4</c> window), to follow
     /// <c>WITH</c>. Difference each series (event type, event, query id) alone, never the capture's total: the collector writes
     /// a series only when its tally moved, so a total would read a sat-out heavy series as a reset.
@@ -131,11 +155,13 @@ public static class DarlingPgTrendReader
         series AS (
             SELECT w.collection_time, w.event_type, w.event, w.query_id, w.sample_count, w.profile_period_ms, w.backend_count, w.sampled_ms,
                    {{DarlingPgWaitSamplingReader.PrevCountSql}} AS prev_count,
+                   LAG(w.collection_time) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time) AS prev_at,
                    f.first_at
             FROM per_series AS w
             CROSS JOIN first_snapshot AS f
             CROSS JOIN lookback AS l
         ),
+        {{ResetCapturesCtes}},
         event_edge AS (
             SELECT CASE WHEN bool_or(collection_time <= first_at) THEN max(first_at) ELSE min(collection_time) END AS edge_at
             FROM series
@@ -163,7 +189,7 @@ public static class DarlingPgTrendReader
                                           WHEN s.sample_count < s.prev_count THEN s.sample_count
                                           ELSE s.sample_count - s.prev_count
                                      END) AS bigint), 0) AS delta_samples,
-                   coalesce(bool_or(s.sample_count < s.prev_count), false) AS counter_reset,
+                   EXISTS (SELECT 1 FROM resets AS r WHERE r.collection_time = c.collection_time) AS counter_reset,
                    coalesce(MAX(s.profile_period_ms), c.profile_period_ms) AS profile_period_ms,
                    MAX(s.backend_count)            AS backend_count,
                    coalesce(MAX(s.sampled_ms), c.sampled_ms) AS sampled_ms
@@ -850,11 +876,13 @@ public static class DarlingPgTrendReader
         series AS (
             SELECT w.collection_time, w.event_type, w.sample_count, w.profile_period_ms,
                    {{DarlingPgWaitSamplingReader.PrevCountSql}} AS prev_count,
+                   LAG(w.collection_time) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time) AS prev_at,
                    f.first_at
             FROM per_series AS w
             CROSS JOIN first_snapshot AS f
             CROSS JOIN lookback AS l
         ),
+        {{ResetCapturesCtes}},
         gains AS (
             SELECT collection_time, event_type,
                    /* The new value is taken WHOLE across a reset, as WaitTrendSql takes it. */
@@ -862,7 +890,6 @@ public static class DarlingPgTrendReader
                         WHEN sample_count < prev_count THEN sample_count
                         ELSE sample_count - prev_count
                    END AS delta_samples,
-                   coalesce(sample_count < prev_count, false) AS is_reset,
                    profile_period_ms
             FROM series
             WHERE collection_time > first_at
@@ -888,14 +915,12 @@ public static class DarlingPgTrendReader
                    CASE WHEN coalesce(d.sampled_ms / 1000.0, d.interval_seconds) > 0
                         THEN CAST(coalesce(d.sampled_ms / 1000.0, d.interval_seconds) AS double precision)
                    END AS watched_seconds,
-                   coalesce(r.is_reset, false) AS is_reset
+                   EXISTS (SELECT 1 FROM resets AS r WHERE r.collection_time = d.collection_time) AS is_reset
             FROM (
                 SELECT collection_time, sampled_ms,
                        extract(epoch FROM (collection_time - LAG(collection_time) OVER (ORDER BY collection_time))) AS interval_seconds
                 FROM captures
             ) AS d
-            LEFT JOIN (SELECT collection_time, bool_or(is_reset) AS is_reset FROM gains GROUP BY collection_time) AS r
-                   ON r.collection_time = d.collection_time
             WHERE d.collection_time > (SELECT first_at FROM first_snapshot)
         ),
         bucketed AS (

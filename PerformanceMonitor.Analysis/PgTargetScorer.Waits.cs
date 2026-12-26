@@ -256,7 +256,7 @@ public static partial class PgTargetScorer
             [
                 new AmplifierDefinition
                 {
-                    Description = "PG_CHECKPOINT_PRESSURE co-fired: WAL volume is forcing checkpoints ahead of checkpoint_timeout, and commits are queued behind the same WAL",
+                    Description = "PG_CHECKPOINT_PRESSURE co-fired: most checkpoints were requested before checkpoint_timeout, and commits are queued behind the same WAL",
                     /* unmeasured: WaitCoFireBoost (see the constant). */
                     Boost = WaitCoFireBoost,
                     Predicate = facts => facts.TryGetValue(PgTargetFactKeys.CheckpointPressure, out var pressure) && pressure.BaseSeverity > 0,

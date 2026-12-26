@@ -193,7 +193,7 @@ export function panelEmptyStrip(desc, res) {
   /* #12948: a panel that would say its own sentence for a true negative shows the server's instead when the range was not watched to its end. */
   const ownSentence = desc.emptyText && (desc.emptyWins || long) || desc.emptyLine;
   const claim = res.status === "empty" && !res.notHeld && !saysLoss(desc, res) && ownSentence ? claimBlockedBy(res, desc) : null;
-  if (claim) return claimStrip(claim);
+  if (claim) return claimStrip(claim, res.message);
   if (emptyHeadline(desc, res) !== res.message) return emptyStrip(emptyHeadline(desc, res));
   /* A panel with `emptyLine` says that plain sentence for a true negative and keeps the tool's own text behind "More detail" (#7410). */
   if (desc.emptyLine && res.status === "empty" && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);

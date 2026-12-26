@@ -122,6 +122,10 @@ out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadl
   out.longCut = strip("empty", quiet, { ...panel, emptyLine: true }, cut);
   out.longCutPanel = strip("empty", quiet, panel, cut);
   out.longCutNoText = strip("empty", quiet, {}, cut);
+  /* #13292: the server was added inside the range and a clean run found nothing. */
+  out.lateStart = strip("empty", quiet, { ...panel, emptyLine: true }, { window_truncated: true, window_state: "partly_watched",
+    truncation_note: "Only 10:00 to 11:00 was watched, and nothing was found in it.", window_start_utc: "2026-12-20T07:00:00Z",
+    window_end_utc: "2026-12-20T11:00:00Z", data_start_utc: "2026-12-20T10:00:00Z" });
   out.longCutLossy = strip("empty", lossy, panel, { ...cut, ring_buffer_loss: { events_lost: 3 } });
 }
 
