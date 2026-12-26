@@ -153,7 +153,10 @@ public sealed class QueryStoreComparisonHourlyEdgesTests
         var known = length > 0;
         var lengths = known ? new Dictionary<string, long> { ["d"] = length, ["other"] = other } : [];
         QueryStoreFinishedIntervals.Sample[] samples = known ? [new("d", seen, null), new("other", Minute(collected - collected % other), null)] : [new("d", seen, null)];
-        var window = QueryStoreFinishedIntervals.Resolve(Minute(start), Minute(end), Minute(collected), lengths, samples);
+        /* The run's rows carry its exact start, and the one from the log can be seconds late. */
+        var newest = QueryStoreFinishedIntervals.NewestCollection(Minute(collected).AddSeconds(5), Minute(collected));
+        Assert.Equal(Minute(collected), newest);
+        var window = QueryStoreFinishedIntervals.Resolve(Minute(start), Minute(end), newest, lengths, samples);
 
         Assert.Equal((Minute(expectedStart), Minute(expectedEnd)), (window.Start, window.End));
         Assert.Equal(expectedEnd > expectedStart, window.HasInterval);

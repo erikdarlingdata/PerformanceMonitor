@@ -519,9 +519,7 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
         await SteadyQueryStoreSeed.DropRawOfLastWeekAsync(connection, ct);
         await CheckAsync("the baseline from the interval table", 2);
 
-        /* Ten hours later with no new row: a stopped collector has no window. A good run shows what had finished when it began. */
-        var later = SteadyQueryStoreSeed.PickedEnd.AddHours(10);
-        async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> LaterAsync(DateTime? loggedAt = null, string status = "SUCCESS", int durationMs = 1000)
+        async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> AfterRunAsync(DateTime end, DateTime? loggedAt, string status = "SUCCESS", int durationMs = 1000)
         {
             if (loggedAt is { } at)
             {
@@ -530,8 +528,17 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
                     SteadyQueryStoreSeed.ServerId, SteadyQueryStoreSeed.ServerName, at, durationMs, status);
             }
 
-            return await viewer.ResolveFinishedQueryStoreWindowAsync(SteadyQueryStoreSeed.ServerId, later.AddHours(-1), later, null, ct);
+            return await viewer.ResolveFinishedQueryStoreWindowAsync(SteadyQueryStoreSeed.ServerId, end.AddHours(-1), end, null, ct);
         }
+
+        /* The newest rows are of a run that is not in the log: it is still going, and has not read every database. */
+        var openStart = SteadyQueryStoreSeed.OpenStart(intervalMinutes);
+        Assert.Equal(openStart.AddMinutes(-intervalMinutes), (await AfterRunAsync(SteadyQueryStoreSeed.PickedEnd, openStart.AddMinutes(-10))).End);
+
+        /* Ten hours later with no new row: a stopped collector has no window. A good run shows what had finished when it began. */
+        var later = SteadyQueryStoreSeed.PickedEnd.AddHours(10);
+        Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> LaterAsync(DateTime? loggedAt = null, string status = "SUCCESS", int durationMs = 1000) =>
+            AfterRunAsync(later, loggedAt, status, durationMs);
 
         Assert.False((await LaterAsync()).HasInterval);
         Assert.False((await LaterAsync(later.AddMinutes(-2), "ERROR")).HasInterval);

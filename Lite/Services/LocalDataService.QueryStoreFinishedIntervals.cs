@@ -35,11 +35,8 @@ public sealed partial class LocalDataService
             (newest, samples) = await ReadNewestIntervalsAsync(connection, serverId, databaseNames, "v_query_store_stats");
         }
 
-        if (newest is null || newest < end)
-        {
-            var run = await ReadNewestQueryStoreRunAsync(connection, serverId, QueryStoreFinishedIntervals.RunFloor(start, newest));
-            newest = run > newest || newest is null ? run : newest;
-        }
+        newest = QueryStoreFinishedIntervals.NewestCollection(
+            await ReadNewestQueryStoreRunAsync(connection, serverId, QueryStoreFinishedIntervals.RunFloor(start)), newest);
 
         var lengths = new Dictionary<string, long>(StringComparer.Ordinal);
         using var command = connection.CreateCommand();

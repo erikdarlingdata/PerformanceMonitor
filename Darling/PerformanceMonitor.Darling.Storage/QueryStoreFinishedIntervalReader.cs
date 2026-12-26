@@ -123,15 +123,11 @@ public static class QueryStoreFinishedIntervalReader
             newest = await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
         }
 
-        if (newest is null || newest < end)
+        await using (var command = new NpgsqlCommand(NewestRunSql, connection) { CommandTimeout = commandTimeoutSeconds })
         {
-            await using var command = new NpgsqlCommand(NewestRunSql, connection) { CommandTimeout = commandTimeoutSeconds };
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(QueryStoreFinishedIntervals.RunFloor(start, newest), DateTimeKind.Unspecified) });
-            if (await command.ExecuteScalarAsync(cancellationToken) is DateTime run && (newest is null || run > newest))
-            {
-                newest = run;
-            }
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(QueryStoreFinishedIntervals.RunFloor(start), DateTimeKind.Unspecified) });
+            newest = QueryStoreFinishedIntervals.NewestCollection(await command.ExecuteScalarAsync(cancellationToken) as DateTime?, newest);
         }
 
         var lengths = new Dictionary<string, long>(StringComparer.Ordinal);

@@ -1178,9 +1178,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         var none = await service.ResolveFinishedQueryStoreWindowAsync(ServerId, pickedEnd.AddMinutes(-intervalMinutes / 2), pickedEnd);
         Assert.False(none.HasInterval);
 
-        /* Ten hours later with no new row: a stopped collector has no window. A good run shows what had finished when it began. */
-        var later = open.AddHours(10);
-        async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> LaterAsync(DateTime? ranAt = null, string status = "SUCCESS")
+        async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> AfterRunAsync(DateTime start, DateTime end, DateTime? ranAt, string status = "SUCCESS")
         {
             if (ranAt is { } at)
             {
@@ -1194,8 +1192,16 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
                 await command.ExecuteNonQueryAsync();
             }
 
-            return await service.ResolveFinishedQueryStoreWindowAsync(ServerId, later.AddMinutes(-6), later.AddMinutes(54));
+            return await service.ResolveFinishedQueryStoreWindowAsync(ServerId, start, end);
         }
+
+        /* The newest rows are of a run that is not in the log: it is still going, and has not read every database. */
+        Assert.Equal(open.AddMinutes(-intervalMinutes), (await AfterRunAsync(pickedEnd.AddHours(-1), pickedEnd, open.AddMinutes(-10))).End);
+
+        /* Ten hours later with no new row: a stopped collector has no window. A good run shows what had finished when it began. */
+        var later = open.AddHours(10);
+        Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> LaterAsync(DateTime? ranAt = null, string status = "SUCCESS") =>
+            AfterRunAsync(later.AddMinutes(-6), later.AddMinutes(54), ranAt, status);
 
         Assert.False((await LaterAsync()).HasInterval);
         Assert.False((await LaterAsync(later.AddMinutes(1), "ERROR")).HasInterval);

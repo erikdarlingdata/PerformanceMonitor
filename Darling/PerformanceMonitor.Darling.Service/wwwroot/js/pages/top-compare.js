@@ -348,7 +348,7 @@ function withoutDatabases(kind, res, databases) {
   return { ...res, data: { ...res.data, listed: rows.length, [KINDS[kind].rowsKey]: rows.filter((r) => !databases.includes(r.database_name)) } };
 }
 
-const comparedThrough = (end) => "Compared up to " + localTime(end) + ", the end of the last finished Query Store interval.";
+const comparedThrough = (end) => "Compared up to " + localTime(end) + ", the end of the last finished Query Store interval that was collected.";
 
 /* The end a reply of finished intervals names, in ms, or null for any other reply. */
 function finishedEnd(res) {

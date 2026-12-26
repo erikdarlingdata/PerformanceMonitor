@@ -46,7 +46,7 @@ public static class QueryStoreFinishedIntervals
         /// <summary>What a grid says about the window, "" when it is the picked one for every database. <paramref name="format"/> words a UTC time.</summary>
         public string Describe(Func<DateTime, string> format) => string.Join(" ", new[]
         {
-            !HasInterval ? NoInterval : Moved ? $"Compared up to {format(End)}, the end of the last finished Query Store interval." : "",
+            !HasInterval ? NoInterval : Moved ? $"Compared up to {format(End)}, the end of the last finished Query Store interval that was collected." : "",
             LeftOutNote,
         }.Where(s => s.Length > 0));
 
@@ -54,17 +54,24 @@ public static class QueryStoreFinishedIntervals
         public string LeftOutNote => LeftOut.Count switch
         {
             0 => "",
-            1 => "1 database with one-day intervals is left out. Select it alone to compare it.",
-            var count => $"{count} databases with one-day intervals are left out. Select them alone to compare them.",
+            1 => "1 database with one-day intervals is not compared. To compare it, select it alone and a range of 24 hours or more.",
+            var count => $"{count} databases with one-day intervals are not compared. To compare them, select them alone and a range of 24 hours or more.",
         };
     }
 
-    /// <summary>What a grid says when the range holds no finished interval.</summary>
-    public const string NoInterval = "No Query Store interval has finished in this range, so there is nothing to compare.";
+    /// <summary>What a grid says when the store holds no finished interval of the range.</summary>
+    public const string NoInterval = "The store holds no finished Query Store interval for this range, so there is nothing to compare.";
 
-    /// <summary>How far back to look for a run newer than the newest stored row: one older than the longest interval before the start gives no window.</summary>
-    public static DateTime RunFloor(DateTime start, DateTime? newestRow) =>
-        newestRow is { } row && row > start.AddDays(-1) ? row : start.AddDays(-1);
+    /// <summary>How far back to look for a run: one older than the longest interval before the start gives no window.</summary>
+    public static DateTime RunFloor(DateTime start) => start.AddDays(-1);
+
+    /// <summary>
+    /// The start of the newest collection that read every database: the newest good run's, and the newest row's only when the log has no such run.
+    /// The rows of a run that is still going, or that failed, are newer and show nothing about the databases it has not read.
+    /// </summary>
+    public static DateTime? NewestCollection(DateTime? goodRun, DateTime? newestRow) =>
+        /* A run's rows carry its exact start. The start from Darling's log can be some seconds late: the logged duration leaves out waits. */
+        goodRun is { } run && !(newestRow <= run && newestRow > run.AddMinutes(-1)) ? run : newestRow;
 
     /// <summary>
     /// The window for a picked range. It ends at the last interval border at or before both the picked end and
@@ -74,7 +81,7 @@ public static class QueryStoreFinishedIntervals
     /// </summary>
     /// <param name="start">The picked start.</param>
     /// <param name="end">The picked end.</param>
-    /// <param name="newestCollection">The server's newest Query Store collection, null when the store holds none.</param>
+    /// <param name="newestCollection">The server's newest Query Store collection (<see cref="NewestCollection"/>), null when the store holds none.</param>
     /// <param name="lengths">The interval length in minutes each compared database last reported.</param>
     /// <param name="samples">The databases of the newest collection. They place the borders, which need not be on whole UTC hours.</param>
     public static Window Resolve(
