@@ -137,6 +137,7 @@ public sealed class DarlingMcpServerActionTools
             ["server_name"] = r.ServerName,
             ["engine"] = r.Engine,
             ["engine_kind"] = r.EngineKind == CollectorTargetEngine.PostgreSql ? "postgresql" : "sqlserver",
+            ["engine_name"] = r.EngineName,
             ["actions"] = new JsonArray(r.Actions.Select(a => (JsonNode)new JsonObject
             {
                 ["action"] = a.Action,

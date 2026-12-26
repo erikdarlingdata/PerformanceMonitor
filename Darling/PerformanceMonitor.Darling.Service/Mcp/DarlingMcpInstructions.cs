@@ -287,7 +287,7 @@ internal static class DarlingMcpInstructions
 
     /// <summary>The preamble up to the settings paragraph, which <see cref="Compose"/> appends for the policy it renders.</summary>
     private const string PreambleHead = """
-        You are connected to a SQL Server performance monitoring tool via PerformanceMonitor Darling, the headless collector service.
+        You are connected to a SQL Server and PostgreSQL performance monitoring tool via PerformanceMonitor Darling, the headless collector service.
 
         ## What this server can and cannot do
 

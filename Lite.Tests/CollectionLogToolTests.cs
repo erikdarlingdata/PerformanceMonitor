@@ -418,6 +418,22 @@ public sealed class CollectionLogToolTests : IClassFixture<SharedDuckDbFixture>,
         Assert.Equal(oldest.ToString("o")[..19], root.GetProperty("oldest_returned_collection_time").GetString()![..19]);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1.0)]
+    public async Task RunsTiedOnTimeAndDuration_ComeBackNewestIdFirst(double? minDurationMs)
+    {
+        var at = DateTime.UtcNow.AddMinutes(-10);
+        foreach (var collector in new[] { "deadlocks", "wait_stats", "cpu", "memory" }) await SeedLogAsync(collector, at);
+
+        var expected = new[] { "memory", "cpu", "wait_stats", "deadlocks" };
+        var service = new LocalDataService(_duckDb);
+        var one = await service.GetRecentCollectionLogAsync(_serverId, minDurationMs: minDurationMs);
+        Assert.Equal(expected, one.Select(r => r.CollectorName));
+        var fleet = await service.GetRecentCollectionLogFleetAsync(new[] { _serverId }, minDurationMs: minDurationMs);
+        Assert.Equal(expected, fleet.Select(r => r.CollectorName));
+    }
+
     private async Task SeedLogAsync(string collector, DateTime collectionTimeUtc, double durationMs = 100, string status = "SUCCESS")
     {
         using var readLock = _duckDb.AcquireReadLock();
