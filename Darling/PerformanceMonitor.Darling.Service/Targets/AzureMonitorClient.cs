@@ -210,7 +210,14 @@ internal sealed class AzureMonitorClient(HttpClient http, Func<TokenCredential> 
             try
             {
                 using var response = await _http.SendAsync(request, limit.Token);
-                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    /* Azure answers 401, not 403, to a valid token of a tenant other than the subscription's. */
+                    throw new AzureMonitorPreconditionException(
+                        "Azure did not accept the sign-in of the azureMonitor credential. The identity must be enabled, and in the same tenant as the server's subscription.");
+                }
+
+                if (response.StatusCode == HttpStatusCode.Forbidden)
                 {
                     throw new AzureMonitorPreconditionException(MonitoringReaderNote);
                 }
