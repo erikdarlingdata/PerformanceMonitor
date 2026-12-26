@@ -142,8 +142,8 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// </summary>
     internal static string? WholeIntervalNote(IEnumerable<HistoryRow> rows, DateTime end) =>
         rows.Any(r => r.CollectionTime > end && r.LastExecutionTime > end)
-            ? "The interval that was open at as_of is counted whole, so its figures include runs after as_of. get_query_store_top counts it the same way, "
-                + "except over a window with a whole UTC day in it (approximate: true), where the two can differ by the intervals at the window's two edges."
+            ? "The interval that was open at the window's end is counted whole, so its figures include runs after that end. The Query Store ranking counts it "
+                + "the same way, except over a window with a whole UTC day in it, where the two can differ by the intervals at the window's two edges."
             : null;
 
     internal sealed record PlanTotals(

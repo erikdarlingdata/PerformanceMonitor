@@ -104,7 +104,7 @@ const answerFor = (name, params) => {
   }
   if (name === "get_query_store_query_history") {
     /* Servers y and z: the last interval was collected two minutes after the window's end, on z it is the only one. */
-    const late = { y: [4 * HOUR, 24 * HOUR + 120000], z: [24 * HOUR + 120000] }[params.get("server")];
+    const late = { y: [-HOUR, 4 * HOUR, 24 * HOUR + 120000], z: [24 * HOUR + 120000] }[params.get("server")];
     if (late) return { points: late.map((ms) => ({ collection_time: iso(START + ms), plan_id: 3, avg_duration_ms: 9 })), plans: [{ plan_id: 3 }] };
     return { points: [{ h: 2, plan: 3 }, { h: 4, plan: 4 }, { h: 10, plan: 3 }].map((p) => ({ collection_time: iso(START + p.h * HOUR), plan_id: p.plan, avg_duration_ms: 9 + p.h })), plans: [{ plan_id: 3 }, { plan_id: 4 }] };
   }
@@ -252,9 +252,11 @@ out.storeOverlay = {
   selected: / row-selected/.test(" " + qsRow.className),
 };
 
-/* 9b. #13341: the point of an interval collected after the window's end stays on the overlay, at the end. */
+/* 9b. #13341: the point of an interval collected after the window's end stays on the overlay, at the end, under a custom range with a past end.
+   The point an hour before the range's start is not on it. */
 out.lateOverlay = {};
 for (const server of ["y", "z"]) {
+  modules.util.setActiveRange({ server, hours: 24, startMs: START, endMs: END, asOf: new Date(END).toISOString() });
   const lateRoot = await draw(ctxOf(), "queries", server);
   all(lateRoot).find((n) => n.tag === "tr" && n.attrs["aria-pressed"] === "false" && /select qs/.test(n.textContent)).fire("click", {});
   await flush();
@@ -262,6 +264,7 @@ for (const server of ["y", "z"]) {
   const xs = [...(byClass(lateStrip, "slicer-overlay")[0].attrs.d || "").matchAll(/[ML]([\d.]+) /g)].map((m) => Number(m[1]));
   out.lateOverlay[server] = { xs: [...new Set(xs)], note: byClass(lateStrip, "slicer-overlay-note")[0].textContent };
 }
+modules.util.setActiveRange(null);
 
 /* 10. Reset on the Query Store strip puts the whole range back for the Query Store grid and the Active Queries list and grid. */
 asks.length = 0;

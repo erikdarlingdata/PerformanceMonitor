@@ -77,7 +77,7 @@ public sealed partial class DarlingMcpDataTools
         "Whole days in this window came from a daily summary built after each day ends. A row changed after its day was "
         + "summarized is missed, or for about a day can be counted twice, and rows from a server whose clock runs more than an hour "
         + "ahead are left out. Rows count by when they were collected, so the intervals at the window's two edges can differ from "
-        + "get_query_store_query_history. Treat totals and the ranking as close, not exact.";
+        + "a query's own Query Store history. Treat totals and the ranking as close, not exact.";
 
     /// <summary>
     /// get_query_store_top under an explicit <paramref name="previewLength"/> (#4198): the MCP tool passes <see cref="QueryTextPreviewLength"/>,
