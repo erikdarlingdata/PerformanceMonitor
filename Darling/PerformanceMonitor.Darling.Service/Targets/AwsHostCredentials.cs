@@ -35,7 +35,7 @@ internal sealed class AwsHostCredentials(Func<string, Task>? resolve = null, Fun
     /// <summary>How long a region that gave no answer is not asked again.</summary>
     internal static readonly TimeSpan UnreachableLifetime = TimeSpan.FromMinutes(15);
 
-    /// <summary>The longest one run of a SQL Server's collector may take.</summary>
+    /// <summary>The longest one run of a collector that asks AWS may take. A log read has the limits of <see cref="RdsLogSource"/>.</summary>
     internal TimeSpan RunLimit { get; init; } = GoogleCloudClient.RequestTimeout;
 
     private readonly ConcurrentDictionary<(string Region, bool CloudWatch), (string Failure, DateTime AtUtc)> _unreachable = new();

@@ -199,6 +199,7 @@ public sealed class RdsCpuIngestor
         string host,
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
+        RdsStorePhase? store = null,
         CancellationToken cancellationToken = default)
     {
         var endpoint = RdsEndpoint.TryParse(host);
@@ -230,7 +231,7 @@ public sealed class RdsCpuIngestor
         string? gapNote;
 
         /* #9523: the watermark read and the COPY are this cycle's store time. The AWS calls around them are not. */
-        var store = new RdsStorePhase(StoreClock);
+        store ??= new RdsStorePhase(StoreClock);
 
         /* #11778: what this run's DescribeDBInstances said about Performance Insights, read by both catches below. */
         var described = new DescribedPerformanceInsights();

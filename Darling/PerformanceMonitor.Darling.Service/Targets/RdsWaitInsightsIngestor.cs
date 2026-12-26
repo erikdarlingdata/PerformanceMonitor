@@ -130,6 +130,7 @@ public sealed class RdsWaitInsightsIngestor
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
         int scheduleMinutes = 5,
+        RdsStorePhase? store = null,
         CancellationToken cancellationToken = default)
     {
         var endpoint = RdsEndpoint.TryParse(host);
@@ -150,7 +151,7 @@ public sealed class RdsWaitInsightsIngestor
                 + "specific instance so waits belong to a server that can be named.");
         }
 
-        var store = new RdsStorePhase(StoreClock);
+        store ??= new RdsStorePhase(StoreClock);
         var described = new RdsCpuIngestor.DescribedPerformanceInsights();
         var written = 0;
         var ownStatementsLeftOut = 0;

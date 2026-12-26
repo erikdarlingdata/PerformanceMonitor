@@ -173,6 +173,14 @@ public sealed class RdsLogSource
     /// </summary>
     private readonly RdsLookupCache? _lookups;
 
+    private readonly AwsRoleCredentialCache? _roles;
+
+    /// <summary>The longest the calls that name the instance, and then its log listing, may take (#13272). An endpoint without an answer ends here.</summary>
+    internal TimeSpan CallLimit { get; init; } = GoogleCloudClient.RequestTimeout;
+
+    /// <summary>The longest the download of one portion may take (#13272).</summary>
+    internal TimeSpan DownloadLimit { get; init; } = AzureLogFiles.DownloadTimeout;
+
     public RdsLogSource(
         Func<string, IAmazonRDS>? clientFactory = null,
         Func<DateTime>? clock = null,
@@ -183,6 +191,7 @@ public sealed class RdsLogSource
         RdsLookupCache? lookups = null)
     {
         _lookups = lookups;
+        _roles = roles;
         _verifier = verifier ?? new RdsEndpointVerifier(clock);
         _clientFactory = roleClientFactory ?? AwsRoleClients.Rds(clientFactory, roles);
         _clock = clock ?? (() => DateTime.UtcNow);
@@ -396,19 +405,22 @@ public sealed class RdsLogSource
 
         /* The host must be the endpoint AWS reports for the id parsed from it before any log call is made. Under a role
            the check's Describe calls use this same role-bound client, and the verdict is kept per role (#5452). */
-        await _verifier.EnsureAsync(
-            client, parsed, host, serverId, cancellationToken, loginConnectionString, AwsRoleKey.ScopeOf(role));
-
         var isCluster = parsed.Kind == RdsEndpointKind.ClusterWriter;
 
-        /* #9522: the writer is the one the other readers of this cycle resolved, when they share a cache. */
-        var instanceId = !isCluster
-            ? parsed.Identifier
-            : _lookups is null
-                ? await ResolveWriterAsync(client, parsed.Identifier, cancellationToken)
-                : await _lookups.WriterAsync(
-                    role, parsed.Region, parsed.Identifier,
-                    () => ResolveWriterAsync(client, parsed.Identifier, cancellationToken), cancellationToken);
+        var instanceId = await RdsRunLimit.RunAsync(CallLimit, _roles, role, parsed.Region, store: null, async limited =>
+        {
+            await _verifier.EnsureAsync(
+                client, parsed, host, serverId, limited, loginConnectionString, AwsRoleKey.ScopeOf(role));
+
+            /* #9522: the writer is the one the other readers of this cycle resolved, when they share a cache. */
+            return !isCluster
+                ? parsed.Identifier
+                : _lookups is null
+                    ? await ResolveWriterAsync(client, parsed.Identifier, limited)
+                    : await _lookups.WriterAsync(
+                        role, parsed.Region, parsed.Identifier,
+                        () => ResolveWriterAsync(client, parsed.Identifier, limited), limited);
+        }, cancellationToken);
 
         try
         {
@@ -510,7 +522,7 @@ public sealed class RdsLogSource
         IAmazonRDS client, AwsRoleKey? role, string region, string instanceId, string fileName, string? marker,
         int numberOfLines, string? newerFile, CancellationToken cancellationToken)
     {
-        Task<DownloadDBLogFilePortionResponse> Download() => client.DownloadDBLogFilePortionAsync(
+        Task<DownloadDBLogFilePortionResponse> Download(CancellationToken limited) => client.DownloadDBLogFilePortionAsync(
             new DownloadDBLogFilePortionRequest
             {
                 DBInstanceIdentifier = instanceId,
@@ -518,15 +530,15 @@ public sealed class RdsLogSource
                 Marker = marker,
                 NumberOfLines = numberOfLines,
             },
-            cancellationToken);
+            limited);
 
-        return _lookups is null
-            ? Download()
+        return RdsRunLimit.RunAsync(DownloadLimit, store: null, limited => _lookups is null
+            ? Download(limited)
             : _lookups.PortionAsync(
                 role, region, instanceId, fileName,
                 (marker is null ? "first" : "marker " + marker) + "|" + numberOfLines.ToString(CultureInfo.InvariantCulture)
                     + (newerFile is null ? string.Empty : "|before " + newerFile),
-                Download, cancellationToken);
+                () => Download(limited), limited), cancellationToken);
     }
 
     /// <summary>
@@ -603,10 +615,10 @@ public sealed class RdsLogSource
     {
         /* #9522: one listing serves the readers of a cycle. It is the whole listing, before the name filter, so the
            stderr and the csv reader choose from the same one. Nothing below changes it. */
-        var files = _lookups is null
-            ? await ListLogFilesAsync(client, instanceId, cancellationToken)
-            : await _lookups.ListingAsync(
-                role, region, instanceId, () => ListLogFilesAsync(client, instanceId, cancellationToken), cancellationToken);
+        var files = await RdsRunLimit.RunAsync(CallLimit, store: null, limited => _lookups is null
+            ? ListLogFilesAsync(client, instanceId, limited)
+            : _lookups.ListingAsync(
+                role, region, instanceId, () => ListLogFilesAsync(client, instanceId, limited), limited), cancellationToken);
 
         /* Guarding the omitted collection is load bearing, as in ResolveWriterAsync above: the SDK omits the
            collection entirely on an answer that carried no file, so ordering a null raises
