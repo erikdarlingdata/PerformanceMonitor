@@ -263,6 +263,45 @@ public sealed class McpSweepAnalyzeResponseBudgetLiveTests
         Assert.Contains("narrow hours_back", note, StringComparison.Ordinal);
     }
 
+    /// <summary>#13347: <c>next_tools</c> follow the registry's engine edition: an Azure SQL Database is sent to no config audit.</summary>
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(3, true)]
+    public async Task AnalyzeServer_NextTools_FollowTheStoredEngineEdition(int engineEdition, bool namesAuditConfig)
+    {
+        var cs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live analyze_server budget test.");
+        var ct = Ct;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(WithSearchPath(scratch));
+        const string serverName = "analyze-budget-few";
+        var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            await RegisterServerAsync(connection, serverId, serverName, ct);
+            await using (var command = new NpgsqlCommand("UPDATE servers SET sql_engine_edition = $1 WHERE server_id = $2", connection))
+            {
+                command.Parameters.AddWithValue(engineEdition);
+                command.Parameters.AddWithValue(serverId);
+                Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
+            }
+
+            var windowStart = TruncateToMinutes(DateTime.UtcNow).AddMinutes(-241);
+            await PlantWaitAsync(connection, serverId, serverName, windowStart.AddHours(-26), "OLD_WAIT", 1_000L, ct);
+            for (var i = 0; i <= 16; i++)
+                await PlantWaitAsync(connection, serverId, serverName, windowStart.AddMinutes(15 * i), "CXPACKET", i == 0 ? 0L : 450_000L, ct);
+        }
+
+        using var doc = JsonDocument.Parse(await DarlingMcpTools.AnalyzeServer(new DarlingAnalysisService(postgres).WithNoStageBudgets(), postgres, serverName, 4));
+
+        var finding = doc.RootElement.GetProperty("findings").EnumerateArray()
+            .Single(f => f.GetProperty("root_fact").GetProperty("key").GetString() == "CXPACKET");
+        var tools = finding.GetProperty("next_tools").EnumerateArray().Select(t => t.GetProperty("tool").GetString()).ToList();
+        Assert.Contains("get_wait_trend", tools);
+        Assert.Equal(namesAuditConfig, tools.Contains("audit_config"));
+    }
+
     /// <summary>One wait type over the window: one or two findings, well under the budget. Nothing is cut and
     /// the reply says so, with every finding on it.</summary>
     [Fact]
