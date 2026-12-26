@@ -1238,7 +1238,7 @@ public static class DarlingPgTrendReader
     /// Whether two rows carry the same <c>stats_reset</c>, so nothing was reset between them. A counter that fell all the same came back
     /// from an older saved copy, as AlloyDB's do at a restart (#13294), so its value is history and the interval counts no growth for it.
     /// </summary>
-    internal const string StampHeldSql = "coalesce(stats_reset = LAG(stats_reset) OVER series, false)";
+    public const string StampHeldSql = "coalesce(stats_reset = LAG(stats_reset) OVER series, false)";
 
     /// <summary>
     /// One (backend_type, context) pair of <c>pg_io_stats</c> over time, summed across object types. A hit ratio summed across
