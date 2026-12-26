@@ -122,19 +122,34 @@ public sealed partial class ViewerDataService
             return (WatchVerdict.Unknown, null);
         }
 
-        /* A start inside the baseline can be a run that stored nothing, which holds none of it when every stored row is newer. */
-        var after = start > startUtc && start < endUtc ? await StoredAfterBaselineAsync(serverId, collectorName, startUtc, endUtc, cancellationToken) : null;
-        var held = start < endUtc && after is null;
+        /* A start inside the baseline can be a run that stored nothing, so only a stored row that old shows that the baseline is held. */
+        (bool Gone, DateTime? Oldest)? stored = null;
+        if (start > startUtc && start < endUtc)
+        {
+            stored = await StoredAfterBaselineAsync(serverId, collectorName, startUtc, endUtc, cancellationToken);
+            if (stored is null)
+            {
+                return (WatchVerdict.Unknown, null);
+            }
+        }
+
+        var held = start < endUtc && stored is not { Gone: true };
         var verdict = await JudgeEmptyRangeAsync(
             serverId, collectorName, startUtc, endUtc, readRaw: !held, cancellationToken, PerformanceMonitor.Ui.ComparisonBaselineNote.SpokenCollector(collectorName));
-        return (verdict, verdict.Kind != WatchKind.NotHeld ? start : after ?? await StoredAfterBaselineAsync(serverId, collectorName, startUtc, endUtc, cancellationToken));
+        if (verdict.Kind != WatchKind.NotHeld)
+        {
+            return (verdict, start);
+        }
+
+        stored ??= await StoredAfterBaselineAsync(serverId, collectorName, startUtc, endUtc, cancellationToken);
+        return (verdict, stored?.Oldest);
     }
 
     /// <summary>
-    /// #13313: the oldest row the comparison can read, for a baseline that ended before it. Null when none is stored, the read failed, or a
-    /// row is older than the baseline's end, because the baseline is then not wholly gone.
+    /// #13313: whether the comparison can read no row from before the baseline's end, and then the oldest row after it, if one is stored.
+    /// Null when the read failed.
     /// </summary>
-    private async Task<DateTime?> StoredAfterBaselineAsync(
+    private async Task<(bool Gone, DateTime? Oldest)?> StoredAfterBaselineAsync(
         int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         try
@@ -148,7 +163,7 @@ public sealed partial class ViewerDataService
                     await QueryStoreIntervalStartAsync(serverId, startUtc, cancellationToken)),
                 _ => null,
             };
-            return oldest >= endUtc ? oldest : null;
+            return oldest < endUtc ? (false, null) : (true, oldest);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

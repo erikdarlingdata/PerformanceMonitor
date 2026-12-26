@@ -90,13 +90,19 @@ public sealed class ViewerOldRangeNotesLiveTests
         Assert.Equal((WatchKind.NotHeld, null), (verdict.Kind, start));
         var sentence = verdict.Sentence;
 
-        await RowAsync(Server, now.AddDays(-2));
-        Assert.Equal(now.AddDays(-2), (await JudgeAsync(baseline)).DataStart);
+        /* Runs that stored nothing at the end of the baseline do not make its lost rows stored ones, with no row stored and with a newer one. */
+        Task LastRunsStoredAsync(int rows) => RunAsync(connection,
+            $"UPDATE collect.collection_log SET rows_collected = {rows} WHERE collection_time > $1", ct, baseline.To.AddHours(-1));
+        await LastRunsStoredAsync(0);
+        (verdict, start) = await JudgeAsync(baseline);
+        Assert.Equal((WatchKind.NotHeld, null), (verdict.Kind, start));
 
-        /* Runs that stored nothing at the end of the baseline do not make its lost rows stored ones. */
-        await RunAsync(connection, "UPDATE collect.collection_log SET rows_collected = 0 WHERE collection_time > $1", ct, baseline.To.AddHours(-1));
+        await RowAsync(Server, now.AddDays(-2));
         (verdict, start) = await JudgeAsync(baseline);
         Assert.Equal((WatchKind.NotHeld, now.AddDays(-2)), (verdict.Kind, start));
+
+        await LastRunsStoredAsync(5);
+        Assert.Equal(now.AddDays(-2), (await JudgeAsync(baseline)).DataStart);
 
         /* The run log is kept for a shorter time than this. */
         var ancient = (From: now.AddDays(-800), To: now.AddDays(-799));
@@ -113,6 +119,12 @@ public sealed class ViewerOldRangeNotesLiveTests
         await RunAsync(connection, "UPDATE collect.servers SET created_date = $1", ct, now.AddDays(-20));
         (verdict, start) = await JudgeAsync(ancient);
         Assert.Equal((WatchKind.NotWatched, null), (verdict.Kind, start));
+
+        /* Without the read of the oldest row nothing is claimed about a start inside the baseline. */
+        await RunAsync(connection, $"ALTER TABLE collect.{table} RENAME TO unreadable_rows", ct);
+        (verdict, start) = await viewer.JudgeEmptyBaselineAsync(
+            Server, collector, baseline.From, baseline.To, Task.FromResult<DateTime?>(baseline.To.AddHours(-1)), ct);
+        Assert.Equal((WatchVerdict.Unknown.Kind, null), (verdict.Kind, start));
 
         Assert.Contains($"The {spoken} collector", sentence, StringComparison.Ordinal);
     }
