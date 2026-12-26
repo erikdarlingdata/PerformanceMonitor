@@ -800,6 +800,7 @@ VALUES ($1,$2,$3,$4,'Enterprise Edition (64-bit)','15.0.4322.2','RTM',3,4,16,655
             await SaysAsync(read, "another database", 2, 1, "empty", "all_clear", database: "OtherDb");
             await SaysAsync(read, "rows the rollup lacks", 4, 1, "unavailable", "not_held");
             await SaysAsync(read, "rows the rollup lacks, tag", 4, 1, "unavailable", "not_held", tag: "untagged");
+            await SaysAsync(read, "rows the rollup lacks, tag, stopped partway", 16, 4, "unavailable", "not_held", tag: "untagged");
             await SaysAsync(read, "rows of a partial first hour", 6.5, 1, "unavailable", "not_held", names: day.AddHours(6));
             await SaysAsync(read, "not rolled up yet", 13, 1, "unavailable", "not_held", names: day.AddHours(11));
         }

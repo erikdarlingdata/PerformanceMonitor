@@ -271,14 +271,14 @@ public sealed partial class DarlingMcpDataTools
                 /* #5984: a tag that matched nothing is an answer, not a collection miss. */
                 if (tagFilter.Active)
                 {
-                    return await UnwatchedMissAsync(
+                    return await RollupHoldsNoneAsync()
+                    ?? await UnwatchedMissAsync(
                         postgres, resolved.ServerId, resolved.ServerName, "query_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
                             ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken),
                         rolledUp: hourly,
                         $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
                         $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)
-                    ?? await RollupHoldsNoneAsync()
                     ?? McpHelpers.Status(
                         "empty",
                         $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'. The tag filter was applied in SQL before the top-{top} ranking.");
@@ -748,14 +748,14 @@ public sealed partial class DarlingMcpDataTools
                 /* #5984: a tag that matched nothing is an answer, not a collection miss. */
                 if (tagFilter.Active)
                 {
-                    var miss = await UnwatchedMissAsync(
+                    var miss = await RollupHoldsNoneAsync()
+                    ?? await UnwatchedMissAsync(
                         postgres, resolved.ServerId, resolved.ServerName, "procedure_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
                             ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken),
                         rolledUp: routed.Tier == RetentionTier.Hourly,
                         $"No procedure on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
                         $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)
-                    ?? await RollupHoldsNoneAsync()
                     ?? McpHelpers.Status(
                         "empty",
                         $"No procedure on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'. The tag filter was applied in SQL before the top-{top} ranking.");
