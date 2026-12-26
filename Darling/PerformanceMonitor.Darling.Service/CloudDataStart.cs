@@ -49,15 +49,9 @@ internal static class CloudDataStart
         var looks = new List<DataWindowFloor.FirstLook>
         {
             new(Events, events, eventsBack ?? RdsEventsReader.MaxLookback),
-            new(Signals, metrics, TimeSpan.Zero),
+            new(Signals, metrics, isSqlServer && isAws ? RdsCloudWatchReader.BackfillLimit : TimeSpan.Zero),
             new(Members, state, TimeSpan.Zero),
         };
-
-        /* The settings among the metrics have no history. CloudWatch's own have, from the first run that it answered. */
-        if (isSqlServer && isAws)
-        {
-            looks.Add(new(Signals, metrics, RdsCloudWatchReader.BackfillLimit, WholeRun: true));
-        }
 
         if (!isAzure)
         {

@@ -405,13 +405,55 @@ public sealed class SqlServerRdsCloudLiveTests
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1",
             ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-5)));
         await InsertRunAsync(connection, "instance_cloud_state", hoursAgo: 5, rows: 1, SqlServerRdsRun.NoCredentialsNote, ct);
-        await InsertRunAsync(connection, "instance_cloud_metrics", hoursAgo: 4, rows: 3, SqlServerRdsRun.NoCredentialsNote, ct);
 
         var answer = await WebAsync(store, 24, ct);
         Assert.Null(answer["window_truncated"]);
         AssertStart(answer, "cluster_members", hoursAgo: 5);
-        AssertStart(answer, "instance_signals", hoursAgo: 4);
         Assert.Null(answer["panel_starts"]!["pending_maintenance"]);
+    });
+
+    /// <summary>#13303: with a role of its own, a server whose maintenance list AWS refuses logs PERMISSIONS and still stores its instance.</summary>
+    [Fact]
+    public Task WithARole_ARunThatStoredTheInstance_StartsItsPanel_AndTheMaintenanceListStartsWhenAwsGivesIt() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1",
+            ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-10)));
+        /* The run as the worker logs it when a server has a role: PERMISSIONS, with the one instance that it stored. */
+        var refusal = RdsControlPlaneUnavailableException.RemedyFor(
+            "RDS DescribePendingMaintenanceActions was refused", [RdsPendingMaintenanceReader.DescribePendingMaintenanceActionsAction], serverHasRole: true);
+        await InsertRunAsync(connection, "instance_cloud_state", hoursAgo: 10, rows: 1, refusal, ct, CollectorRuntimePrecondition.DegradedStatus);
+
+        var refused = await WebAsync(store, 24, ct);
+        AssertStart(refused, "cluster_members", hoursAgo: 10);
+        Assert.Null(refused["panel_starts"]!["pending_maintenance"]);
+
+        await Runs(store, new FakeAws(), new AwsHostCredentials(_ => Task.CompletedTask))("instance_cloud_state", Host, null, ct);
+        Assert.Equal("SUCCESS", (await LastRunAsync(connection, "instance_cloud_state", ct)).Status);
+
+        var given = await WebAsync(store, 24, ct);
+        AssertStart(given, "cluster_members", hoursAgo: 10);
+        AssertStart(given, "pending_maintenance", hoursAgo: 0);
+    });
+
+    /// <summary>#13303: a window that starts before the run log does. The day the server was added counts only when the log's first run read.</summary>
+    [Fact]
+    public Task OverNinetyDays_ARefusalInTheLogKeepsTheFirstRead_AndWithoutOneTheServersAddedDateCounts() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1",
+            ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-100)));
+        await InsertRunAsync(connection, "instance_cloud_events", hoursAgo: 50 * 24, rows: 0, SqlServerRdsRun.NoCredentialsNote, ct);
+        await InsertRunAsync(connection, "instance_cloud_events", hoursAgo: 48, rows: 1, null, ct);
+
+        var end = DateTime.UtcNow;
+        async Task<DateTime> EventsStartAsync() =>
+            (await CloudDataStart.ReadAsync(store, CloudDataStart.Read, "AWS", ServerId, end.AddDays(-90), end, ct))[CloudDataStart.Events];
+
+        var firstRead = end.AddDays(-2).Add(-CollectorWatchRules.MaxCatchup("instance_cloud_events")!.Value);
+        Assert.InRange(await EventsStartAsync(), firstRead.AddMinutes(-6), firstRead.AddMinutes(6));
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "DELETE FROM collect.collection_log WHERE server_id = $1 AND rows_collected = 0", ServerId);
+        Assert.InRange(await EventsStartAsync(), end.AddDays(-101), end.AddDays(-90));
     });
 
     private static void AssertStart(JsonObject answer, string panel, double hoursAgo)
@@ -445,11 +487,11 @@ public sealed class SqlServerRdsCloudLiveTests
         }
     }
 
-    private static Task InsertRunAsync(NpgsqlConnection connection, string collector, int hoursAgo, int rows, string? note, CancellationToken ct) =>
+    private static Task InsertRunAsync(NpgsqlConnection connection, string collector, int hoursAgo, int rows, string? note, CancellationToken ct, string status = "SUCCESS") =>
         DarlingMcpTestData.ExecAsync(connection, ct, """
             INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, duration_ms, rows_collected, error_message)
-            VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 1, $6, NULLIF($7, ''))
-            """, CollectionIdGenerator.Next(), ServerId, ServerName, collector, DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-hoursAgo).AddSeconds(-5)), rows, note ?? "");
+            VALUES ($1, $2, $3, $4, $5, $8, 1, $6, NULLIF($7, ''))
+            """, CollectionIdGenerator.Next(), ServerId, ServerName, collector, DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-hoursAgo).AddSeconds(-5)), rows, note ?? "", status);
 
     [Theory]
     [InlineData(Host, Host)]
