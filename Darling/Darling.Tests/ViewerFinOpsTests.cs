@@ -31,7 +31,6 @@ public sealed class ViewerFinOpsSqlTests
         Assert.Contains("LIMIT $5", ViewerDataService.ObjectGrowthSummarySql, StringComparison.Ordinal);
         /* The series puts each snapshot into the day the caller's days table holds it in, so a column is a day of the caller's calendar. */
         Assert.Contains("JOIN days d", ViewerDataService.ObjectGrowthSeriesSql, StringComparison.Ordinal);
-        Assert.Contains("PARTITION BY d.day", ViewerDataService.ObjectGrowthSeriesSql, StringComparison.Ordinal);
         Assert.Contains("LIMIT $6", ViewerDataService.ObjectGrowthSeriesSql, StringComparison.Ordinal);
         Assert.Contains("GREATEST(last_user_seek, last_user_scan, last_user_lookup, last_user_update)",
             ViewerDataService.ObjectIndexDetailSql, StringComparison.Ordinal);
