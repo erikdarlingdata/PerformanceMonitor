@@ -260,11 +260,11 @@ public partial class ViewerServerTab
     /// <summary>Puts <see cref="DescribeTrendCoverage"/> on a chart as its title, coloured like its tick
     /// labels (the heatmap's title idiom) so it reads as chart chrome rather than as a series.</summary>
     private void ShowTrendCoverage(ScottPlot.WPF.WpfPlot chart, QueryTrendSeries series)
-        => ShowTrendCoverageTitle(chart, ShortTrendCoverage(series, ServerDataStartUtc), DescribeTrendCoverage(series));
+        => ShowTrendCoverageTitle(chart, ShortTrendCoverage(series, RangePicker.DataStartUtc), DescribeTrendCoverage(series));
 
     /// <summary>The Query Store chart's arm of <see cref="ShowTrendCoverage(ScottPlot.WPF.WpfPlot, QueryTrendSeries)"/> (#3653).</summary>
     private void ShowTrendCoverage(ScottPlot.WPF.WpfPlot chart, QueryStoreTrendSeries series)
-        => ShowTrendCoverageTitle(chart, ShortTrendCoverage(series, ServerDataStartUtc), DescribeQueryStoreTrendCoverage(series));
+        => ShowTrendCoverageTitle(chart, ShortTrendCoverage(series, RangePicker.DataStartUtc), DescribeQueryStoreTrendCoverage(series));
 
     /// <summary>
     /// The chart title's short form (#12805): what a point is, and "Data begins" only when the picker's "Data starts" note does

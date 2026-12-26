@@ -296,6 +296,15 @@ public sealed class ViewerEmptyClaimsLiveTests
 
             /* A longer kept source holds the baseline, or its last part, for other databases. */
             await CheckAsync(9304, 0, Task.FromResult<DateTime?>(start), "was watched", collectedNothing: false, isNew: true);
+            await using (var kept = new NpgsqlCommand($"""
+                INSERT INTO collect.{(collector == "query_store" ? "query_store_stats" : collector)} (collection_id, collection_time, server_id, server_name, database_name)
+                VALUES (1, $1, 9304, 's9304', 'other')
+                """, connection))
+            {
+                kept.Parameters.AddWithValue(DateTime.SpecifyKind(start.AddHours(16), DateTimeKind.Unspecified));
+                await kept.ExecuteNonQueryAsync(ct);
+            }
+
             await CheckAsync(9304, 0, Task.FromResult<DateTime?>(start.AddHours(16)), $"{start.AddHours(16):s}", collectedNothing: false, isNew: false);
             await CheckAsync(9304, 0, Task.FromException<DateTime?>(new InvalidOperationException("planted")), "could not be read", collectedNothing: false, isNew: false);
         }

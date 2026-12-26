@@ -114,7 +114,8 @@ public sealed class QueryTagUsageWindow : Window
             {
                 if (!_dataStarts.ContainsKey(server.ServerId))
                 {
-                    _dataStarts[server.ServerId] = await _data.GetServerDataStartAsync(server.ServerId, server.IsPostgres);
+                    _dataStarts[server.ServerId] = await _data.GetPickerDataStartAsync(
+                        server.ServerId, server.IsPostgres, await _data.GetServerDataStartAsync(server.ServerId, server.IsPostgres));
                 }
             }
 

@@ -94,17 +94,18 @@ public sealed partial class ViewerDataService
 
     /// <summary>The verdict behind <see cref="EmptyRangeClaimAsync"/>.</summary>
     private Task<WatchVerdict> JudgeEmptyRangeAsync(
-        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken) =>
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken, string? spokenName = null) =>
         CollectorWatchReader.JudgeAsync(
             _dataSource, serverId, null, collectorName, startUtc, endUtc,
             at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
             onFailure: ex => ViewerLogger.Warn("Viewer", $"{collectorName} watched range read failed: {ex.Message}"),
-            heldElsewhere: !readRaw, cancellationToken: cancellationToken);
+            heldElsewhere: !readRaw, spokenName: spokenName, cancellationToken: cancellationToken);
 
     /// <summary>
     /// #13253: the verdict on a comparison baseline that came back with no rows, and where the data of its source starts.
     /// <paramref name="dataStart"/> is the read the comparison started (#13201). A source that holds a part of the baseline is judged on
-    /// the runs alone. One that holds none of it is judged as raw rows are, so rows that aged out are named as gone.
+    /// the runs alone. One that holds none of it is judged as raw rows are, so rows that aged out are named as gone, and the start is then the
+    /// oldest row stored after the baseline (#13313).
     /// </summary>
     internal async Task<(WatchVerdict Verdict, DateTime? DataStart)> JudgeEmptyBaselineAsync(
         int serverId, string collectorName, DateTime startUtc, DateTime endUtc, Task<DateTime?>? dataStart, CancellationToken cancellationToken = default)
@@ -121,7 +122,87 @@ public sealed partial class ViewerDataService
             return (WatchVerdict.Unknown, null);
         }
 
-        return (await JudgeEmptyRangeAsync(serverId, collectorName, startUtc, endUtc, readRaw: !(start < endUtc), cancellationToken), start);
+        /* A start inside the baseline can be a run that stored nothing, so only a stored row that old shows that the baseline is held. */
+        (bool Gone, DateTime? Oldest)? stored = null;
+        if (start > startUtc && start < endUtc)
+        {
+            stored = await StoredAfterBaselineAsync(serverId, collectorName, startUtc, endUtc, cancellationToken);
+            if (stored is null)
+            {
+                return (WatchVerdict.Unknown, null);
+            }
+        }
+
+        var held = start < endUtc && stored is not { Gone: true };
+        var verdict = await JudgeEmptyRangeAsync(
+            serverId, collectorName, startUtc, endUtc, readRaw: !held, cancellationToken, PerformanceMonitor.Ui.ComparisonBaselineNote.SpokenCollector(collectorName));
+        if (verdict.Kind != WatchKind.NotHeld)
+        {
+            return (verdict, start);
+        }
+
+        stored ??= await StoredAfterBaselineAsync(serverId, collectorName, startUtc, endUtc, cancellationToken);
+        return (verdict, stored?.Oldest);
+    }
+
+    /// <summary>
+    /// #13313: whether the comparison can read no row from before the baseline's end, and then the oldest row after it, if one is stored.
+    /// Null when the read failed.
+    /// </summary>
+    private async Task<(bool Gone, DateTime? Oldest)?> StoredAfterBaselineAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var oldest = collectorName switch
+            {
+                "query_stats" => await OldestStoredAsync("query_stats", ServerDataStart.QueryStatsHourlyViews, serverId, cancellationToken),
+                "procedure_stats" => await OldestStoredAsync("procedure_stats", ServerDataStart.ProcedureStatsHourlyViews, serverId, cancellationToken),
+                "query_store" => Earlier(
+                    await OldestStoredAsync("query_store_stats", [], serverId, cancellationToken),
+                    await QueryStoreIntervalStartAsync(serverId, startUtc, cancellationToken)),
+                _ => null,
+            };
+            return oldest < endUtc ? (false, null) : (true, oldest);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Viewer", $"{collectorName} oldest stored row read failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>#13313: the server's oldest row that a comparison from <paramref name="startUtc"/> can read in the Query Store interval table, or
+    /// null when it holds none or raw answers.</summary>
+    private async Task<DateTime?> QueryStoreIntervalStartAsync(int serverId, DateTime startUtc, CancellationToken cancellationToken)
+    {
+        if ((_cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken)) is not int version || version < QueryStoreIntervalWideMinSchemaVersion)
+        {
+            return null;
+        }
+
+        var now = DateTime.UtcNow;
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        var plan = await QueryStoreIntervalWide.ResolveReadAsync(
+            connection, serverId, startUtc, now, now, QueryStoreIntervalWide.GridWideMinWindow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+            logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, splitAtLiteralEnd: true);
+        /* The table may hold older rows than raw, so a decision that failed leaves the start unknown. */
+        if (plan.DecisionError is { } error)
+        {
+            throw error;
+        }
+
+        if (!plan.UseTable)
+        {
+            return null;
+        }
+
+        /* The plan's start can be the oldest raw chunk of the whole store, so it says nothing about this server's rows. */
+        await using var command = new NpgsqlCommand(QueryStoreIntervalWide.OldestRowFromSql, connection);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(plan.ReadStart, DateTimeKind.Unspecified) });
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? DateTime.SpecifyKind(oldest, DateTimeKind.Utc) : null;
     }
 
     /// <summary>#13253: the start for a baseline too short for the comparison's own start read (<see cref="DataWindowFloor.GetForServerAsync(NpgsqlDataSource, IReadOnlyList{DataWindowFloor.Source}, int, DateTime, DateTime, int, CancellationToken)"/>)

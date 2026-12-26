@@ -265,6 +265,39 @@ public sealed class ViewerUnwatchedChartsLiveTests
                 }
             }
 
+            /* #13313: rows in the range itself: the strip's sentence about an empty range shows nowhere. */
+            tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+            {
+                QueryStatsComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+                ProcStatsComparison = (_, _, _, _) => Task.FromResult(new List<ProcedureStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+                QueryStoreComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+            };
+            tab.SetCompareSelectionWithoutReload(1);
+            await (Task)Call(tab, load, end.AddHours(-24), end, null)!;
+            await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+            if (stripMessage.Opacity != 0 || note.Visibility != Visibility.Collapsed)
+            {
+                problems.Add($"{id} {name} over rows of the range: opacity {stripMessage.Opacity}, note {note.Visibility}: {noteText.Text}");
+            }
+
+            /* The plain grid shares its cell with the strip's sentence, which shows only while the grid has no row. */
+            tab.SetCompareSelectionWithoutReload(0);
+            foreach (var rows in new[] { 1, 0 })
+            {
+                tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+                {
+                    TopQueriesGrid = (_, _) => Task.FromResult(new ViewerRoutedRead<ViewerQueryStatsRow>([.. Enumerable.Range(0, rows).Select(_ => new ViewerQueryStatsRow())], "raw", null)),
+                    TopProceduresGrid = (_, _) => Task.FromResult(new ViewerRoutedRead<ViewerProcedureStatsRow>([.. Enumerable.Range(0, rows).Select(_ => new ViewerProcedureStatsRow())], "raw", null)),
+                    QueryStoreGrid = (_, _) => Task.FromResult<(List<ViewerQueryStoreRow>, QueryStoreIntervalWide.WideReadPlan?)>(([.. Enumerable.Range(0, rows).Select(_ => new ViewerQueryStoreRow())], null)),
+                };
+                await (Task)Call(tab, load, end.AddHours(-24), end, null)!;
+                await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+                if (stripMessage.Opacity != 1 - rows || stripMessage.Visibility != Visibility.Visible || !stripMessage.Text.Contains(NoRun, StringComparison.Ordinal))
+                {
+                    problems.Add($"{id} {name}, plain grid with {rows} rows: opacity {stripMessage.Opacity}, {stripMessage.Visibility}: {stripMessage.Text}");
+                }
+            }
+
             tab.QueriesReadsOverride = null;
         }
     }
