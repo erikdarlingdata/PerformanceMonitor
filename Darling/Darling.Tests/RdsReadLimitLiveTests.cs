@@ -87,7 +87,8 @@ public sealed class RdsReadLimitLiveTests
                 Assert.Equal(theRoleGetsNoAnswer, message.Contains(Role, StringComparison.Ordinal));
             }
 
-            Assert.True(state.RefusedBackoff.IsBackedOff(collector, DateTime.UtcNow, TimeSpan.FromMinutes(5)), collector);
+            /* The streak, because a collector that runs once an hour is never moved past its own next slot. */
+            Assert.Equal(RefusedCollectorBackoff.FreeRefusals + 1, state.RefusedBackoff.Streak(collector));
         }
 
         Assert.Equal(theRoleGetsNoAnswer, rds.Calls == 0);
