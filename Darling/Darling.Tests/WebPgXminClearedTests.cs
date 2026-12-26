@@ -92,9 +92,9 @@ public sealed class WebPgXminClearedTests
         });
     }
 
-    /// <summary>The server was added inside the range: every panel gives the answer for the part that was watched, and not only the start of the data.</summary>
+    /// <summary>The server was added inside the range: every panel of the range gives the answer, and not only the start of the data. The Overview card is about now.</summary>
     [Fact]
-    public async Task ARangeWhoseDataStartsInside_SaysWhatWasFoundOnEveryPanel()
+    public async Task ARangeWhoseDataStartsInside_SaysWhatWasFoundOnEveryPanelOfTheRange()
     {
         const string Name = "xmin-late-web";
         await RunAsync(Name, async (c, ds, end) =>
@@ -104,7 +104,7 @@ public sealed class WebPgXminClearedTests
             await WindowFloorLiveHarness.SeedRunAsync(c, Name, "pg_server_properties", "SUCCESS", end.AddMinutes(-1), ct);
 
             var drawn = await DrawAsync(ds, Name, end);
-            foreach (var panel in Panels)
+            foreach (var panel in Panels.Skip(1))
             {
                 Assert.Contains("Data starts", drawn[panel], StringComparison.Ordinal);
                 Assert.Contains("Nothing was found", drawn[panel], StringComparison.Ordinal);
