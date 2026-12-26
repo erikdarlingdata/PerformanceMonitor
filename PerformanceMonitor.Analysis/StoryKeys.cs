@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Analysis;
 /// <summary>
 /// The fact keys one finding is about, typed (#3859): the walked chain (<see cref="AnalysisFinding.PathKeys"/>) and its config
 /// side leaves (<see cref="AnalysisFinding.SideLeafKeys"/>), read together by <see cref="All"/>.
-/// <para>Typed so no consumer splits the rendered <see cref="AnalysisFinding.StoryPath"/> to recover the chain.</para>
+/// <para>Typed so nothing on the write path splits the rendered <see cref="AnalysisFinding.StoryPath"/> to recover the chain.</para>
 /// <para>Neither list has an <c>analysis_findings</c> column: the finding stores copy them off the story, and they are empty on
 /// read back. The drill-down collectors and <c>next_tools</c> run on the write path. A reader of stored findings uses
 /// <see cref="ForStoredFinding"/>.</para>

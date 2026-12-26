@@ -59,11 +59,11 @@ public sealed class NextToolsForAdviceKeysTests
     }
 
     /// <summary>#13347: a finding read back from the store has only its rendered path, and an investigation still suggests the reads
-    /// of its facts. A path with more segments than facts (a statement hash at its end) suggests the root's.</summary>
+    /// of its facts. A path with more segments than facts suggests the root's.</summary>
     [Theory]
     [InlineData("CXPACKET \u2192 SOS_SCHEDULER_YIELD", 2, 3, true, true)]
     [InlineData("CXPACKET \u2192 SOS_SCHEDULER_YIELD", 2, 5, true, false)]
-    [InlineData("CXPACKET \u2192 0123456789ABCDEF", 1, 3, false, true)]
+    [InlineData("CXPACKET \u2192 SOS_SCHEDULER_YIELD", 1, 3, false, true)]
     public void InvestigationNextTools_ComeFromAStoredFinding(string storyPath, int factCount, int engineEdition, bool secondKey, bool audit)
     {
         var stored = new AnalysisFinding { RootFactKey = "CXPACKET", StoryPath = storyPath, FactCount = factCount };
