@@ -1245,7 +1245,8 @@ public static class DarlingPgTrendReader
     /// contexts means nothing (<c>bulkread</c> uses a small ring buffer).
     /// <para>Differenced with <c>LAG</c> because the collector writes no <c>delta_*</c> columns for this table. A counter going
     /// backwards (crash restart, where <c>stats_reset</c> can stay NULL) or a moved <c>stats_reset</c>
-    /// (<see cref="StatsResetHereSql"/>) is a reset and the interval takes the new value whole, never clamped to zero.</para>
+    /// (<see cref="StatsResetHereSql"/>) is a reset and the interval takes the new value whole, never clamped to zero, unless <see cref="StampHeldSql"/> says that nothing
+    /// was reset.</para>
     /// <para>A combination first seen mid-window contributes zero to that interval, not its cumulative value.</para>
     /// <para>Bucketed (#3897). $1 server_id, $2 backend_type, $3 context, $4/$5 window (naive UTC), $6 bucket minutes.</para>
     /// </summary>
@@ -1493,7 +1494,8 @@ public static class DarlingPgTrendReader
     /// <summary>
     /// One database's <c>pg_stat_database</c> counters over time, bucketed (#3897).
     /// <para>Only a fallen counter takes new values whole. A moved <c>stats_reset</c> alone just sets <c>counter_reset</c>,
-    /// because <c>pg_stat_reset_single_table_counters()</c> moves the stamp while these counters keep running (#12707).</para>
+    /// because <c>pg_stat_reset_single_table_counters()</c> moves the stamp while these counters keep running (#12707). A counter that
+    /// fell under an unmoved stamp counts nothing (<see cref="StampHeldSql"/>).</para>
     /// <para><c>database_name IS NOT DISTINCT FROM $2</c>: shared-relation activity has a NULL <c>datname</c>.</para>
     /// <para>$1 server_id, $2 database_name (NULL = shared relations), $3/$4 window (naive UTC), $5 bucket minutes.</para>
     /// </summary>

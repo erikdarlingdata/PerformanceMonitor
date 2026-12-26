@@ -126,6 +126,7 @@ VALUES ($1,$2,$3,$4,$2,'lifecycle','LOG',$5,$6)",
                 (100, 10, 1_000, null),
                 (101, 10, 1_100, t0.AddDays(-2)),     // the row before has no stamp: a difference, not a reset
                 (105, 11, 1_300, t0.AddSeconds(90)),  // reset, and every counter climbed past its old value
+                (104, 12, 1_250, t0.AddSeconds(90)),  // restored from a saved copy: two counters fell under the same stamp (#13294)
             };
             for (var i = 0; i < rows.Length; i++)
             {
@@ -139,7 +140,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$5,$7,$8,$9)",
             var point = Assert.Single(doc.RootElement.GetProperty("points").EnumerateArray().ToList());
 
             Assert.Equal(106, point.GetProperty("checkpoints_timed").GetInt64());
-            Assert.Equal(11, point.GetProperty("checkpoints_requested").GetInt64());
+            Assert.Equal(12, point.GetProperty("checkpoints_requested").GetInt64());
             Assert.Equal(1_400.0, point.GetProperty("write_ms").GetDouble(), 1);
             Assert.True(point.GetProperty("counter_reset").GetBoolean());
         });
