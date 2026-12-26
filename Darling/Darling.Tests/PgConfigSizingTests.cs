@@ -114,6 +114,7 @@ public sealed class PgConfigSizingTests
         }.ToDictionary(f => f.Key);
         var card = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigEffectiveCacheSize, facts)!;
         Assert.Equal(asks, card.Remediation.Contains("Set effective_cache_size to", StringComparison.Ordinal));
+        Assert.Equal(asks, card.Remediation.Contains("Change it", StringComparison.Ordinal));
     }
 
     /* A size rounded to a whole gigabyte on a small host lands outside the rule's own range: 75 percent of 2 GB would read as 2 GB. */

@@ -977,9 +977,9 @@ public static partial class PgTargetAdvice
                 "miss and index scans are expensive. initdb does not write it, so an untouched install runs at the compiled " +
                 "value indefinitely. This is a convention finding: it is not amplified by any workload evidence and roots " +
                 "only an advisory card (D5). It is NOT a memory figure and this product never treats it as one.",
-            Remediation:
-                (SizingSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize)
-                    ?? InRangeSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize)
+            Remediation: InRangeSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize) is { } inRange
+                ? inRange + " Keep it, unless this host's memory changes."
+                : (SizingSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize)
                     ?? Join("Set effective_cache_size to roughly 50-75 % of the host's RAM.",
                         NoMemorySentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize))) +
                 " It is a planner hint, reloadable with no restart. Counter-objective: set too high, the planner " +
