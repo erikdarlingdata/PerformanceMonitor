@@ -38,6 +38,9 @@ public sealed class SqlServerRdsCloudLiveTests
     private const string ServerName = "sql-on-rds";
     private const string Host = "solo.abc123.us-east-1.rds.amazonaws.com";
     private const string Role = "arn:aws:iam::123456789012:role/monitor";
+    private static readonly DateTime s_noon = new(2026, 12, 25, 12, 0, 0, DateTimeKind.Utc);
+    private const string PointsSql =
+        "SELECT metric_name || ' ' || to_char(metric_time, 'HH24:MI') || ' ' || metric_value FROM collect.instance_cloud_metrics WHERE metric_name LIKE '%IOPS' AND metric_name <> 'BaselineIOPS'";
     private static readonly string[] s_collectors = ["instance_cloud_events", "instance_cloud_metrics", "instance_cloud_state"];
 
     [Fact]
@@ -345,16 +348,162 @@ public sealed class SqlServerRdsCloudLiveTests
     public Task AfterAStop_TheMetricsAreReadFromTheNewestStoredPoint() => WithStoreAsync(async (_, store, ct) =>
     {
         var aws = new FakeAws();
-        var stop = DateTime.UtcNow.AddHours(-5);
-        stop = DateTime.SpecifyKind(stop.AddTicks(-(stop.Ticks % TimeSpan.FromMinutes(5).Ticks)), DateTimeKind.Utc);
+        var now = s_noon;
+        var stop = now.AddHours(-5);
         aws.CloudWatch.Series["ReadIOPS"] = [(stop, 1)];
-        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask));
+        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), clock: () => now);
 
         await run("instance_cloud_metrics", Host, null, ct);
+        now = now.AddMinutes(15);
         await run("instance_cloud_metrics", Host, null, ct);
 
         var start = aws.CloudWatch.Requests[1].StartTime!.Value.ToUniversalTime();
         Assert.InRange(start, stop.AddHours(-1), stop);
+
+        /* The clock is set back to before the newest stored point. */
+        now = stop.AddHours(-2);
+        await run("instance_cloud_metrics", Host, null, ct);
+
+        var afterSetBack = aws.CloudWatch.Requests[2];
+        Assert.True(afterSetBack.StartTime < afterSetBack.EndTime, $"{afterSetBack.StartTime:O} to {afterSetBack.EndTime:O}");
+    });
+
+    [Fact]
+    public Task CloudWatch_IsAskedOnEveryThirdRun_AndEveryPointIsStored_ALateMetricToo() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        var aws = new FakeAws();
+        aws.CloudWatch.KeepsToTheWindow = true;
+        var now = s_noon;
+        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), clock: () => now);
+        var asked = new List<int>();
+
+        /* Five minutes apart, a few seconds early or late. */
+        foreach (var second in new[] { 0, 297, 602, 895, 1200, 1503, 1794 })
+        {
+            now = s_noon.AddSeconds(second);
+            var periods = Enumerable.Range(-6, 13).Select(i => s_noon.AddMinutes(5 * i)).Where(at => at <= now).ToList();
+            /* A period that is not over has another average. */
+            aws.CloudWatch.Series["ReadIOPS"] = periods.Select(at => (at, now - at >= TimeSpan.FromMinutes(5) ? 1.0 : 99.0)).ToList();
+            aws.CloudWatch.Series["WriteIOPS"] = periods.Where(at => at.AddMinutes(25) <= now).Select(at => (at, 2.0)).ToList();
+
+            /* The run stores the size again, and a run that stored a row still says that it did not ask. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.instance_cloud_metrics WHERE metric_name = 'AllocatedStorage'");
+            await run("instance_cloud_metrics", Host, null, ct);
+            asked.Add(aws.CloudWatch.Requests.Count);
+            var (status, message) = await LastRunAsync(connection, "instance_cloud_metrics", ct);
+            Assert.Equal("SUCCESS", status);
+
+            if (asked.Count > 1 && asked[^1] == asked[^2])
+            {
+                Assert.NotEqual("", message);
+                Assert.NotEqual(DarlingCollectorRunner.RdsMetricsEmptyNote, message);
+                Assert.False(CollectorHealthClassifier.IsDidNotLookNote(message), message);
+            }
+        }
+
+        Assert.Equal([1, 1, 1, 2, 2, 2, 3], asked);
+        Assert.Equal(
+            Enumerable.Range(-6, 11).Select(i => $"ReadIOPS {s_noon.AddMinutes(5 * i):HH:mm} 1")
+                .Concat(Enumerable.Range(-6, 7).Select(i => $"WriteIOPS {s_noon.AddMinutes(5 * i):HH:mm} 2")),
+            await RowsAsync(connection, PointsSql, ct));
+    });
+
+    /// <summary>Three runs without a row read as a collector that stopped, so a shorter schedule leaves out two runs as well.</summary>
+    [Fact]
+    public Task OnAShorterSchedule_CloudWatch_IsStillAskedOnEveryThirdRun() => WithStoreAsync(async (_, store, ct) =>
+    {
+        var aws = new FakeAws();
+        var now = s_noon;
+        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), clock: () => now);
+        var asked = new List<int>();
+
+        for (var i = 0; i < 7; i++)
+        {
+            await run("instance_cloud_metrics", Host, null, ct);
+            asked.Add(aws.CloudWatch.Requests.Count);
+            now = now.AddMinutes(3);
+        }
+
+        Assert.Equal([1, 1, 1, 2, 2, 2, 3], asked);
+    });
+
+    [Fact]
+    public Task AReadThatFailed_OrWasNotStored_IsAskedAgainOnTheNextRun_AndSoIsTheFirstAfterAStart() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        var aws = new FakeAws();
+        aws.CloudWatch.Series["ReadIOPS"] = [(s_noon.AddMinutes(-10), 1)];
+        var now = s_noon;
+        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), clock: () => now);
+        async Task<(string Status, int Asked)> NextAsync()
+        {
+            await run("instance_cloud_metrics", Host, null, ct);
+            now = now.AddMinutes(5);
+            return ((await LastRunAsync(connection, "instance_cloud_metrics", ct)).Status, aws.CloudWatch.Requests.Count);
+        }
+
+        aws.CloudWatch.Throw = new AmazonServiceException("Rate exceeded", (Exception?)null, ErrorType.Sender, "Throttling", "req-1", HttpStatusCode.BadRequest);
+        Assert.Equal(("ERROR", 1), await NextAsync());
+
+        aws.CloudWatch.Throw = null;
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.instance_cloud_metrics ADD CONSTRAINT refuses_rows CHECK (metric_value < 0)");
+        Assert.Equal(("ERROR", 2), await NextAsync());
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.instance_cloud_metrics DROP CONSTRAINT refuses_rows");
+        Assert.Equal(("SUCCESS", 3), await NextAsync());
+        Assert.Equal(["ReadIOPS 11:50 1"], await RowsAsync(connection, PointsSql, ct));
+        Assert.Equal(("SUCCESS", 3), await NextAsync());
+
+        run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), clock: () => now);
+        Assert.Equal(("SUCCESS", 4), await NextAsync());
+    });
+
+    [Fact]
+    public Task APointWhosePeriodIsNotOver_IsLeftForALaterRun() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        var aws = new FakeAws();
+        aws.CloudWatch.Series["ReadIOPS"] = [(s_noon.AddMinutes(-10), 1), (s_noon.AddMinutes(-5), 99)];
+        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), clock: () => s_noon);
+
+        await run("instance_cloud_metrics", Host, null, ct);
+
+        Assert.Equal(["ReadIOPS 11:50 1"], await RowsAsync(connection, PointsSql, ct));
+    });
+
+    [Fact]
+    public Task ARefusedRead_WritesNoWarning_AndAThrottledOneDoes() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        async Task<string> LoggedAsync(string collector, string code, HttpStatusCode http)
+        {
+            var fault = new AmazonServiceException("the answer of AWS", (Exception?)null, ErrorType.Sender, code, "req-1", http);
+            var aws = new FakeAws();
+            if (collector == "instance_cloud_state")
+            {
+                aws.Rds.MaintenanceFault = fault;
+            }
+            else
+            {
+                aws.Rds.Describe = _ => throw fault;
+            }
+
+            var log = new CapturingTestLogger();
+            await Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), log: log)(collector, Host, null, ct);
+            return log.Joined;
+        }
+
+        foreach (var (collector, action) in new[]
+        {
+            ("instance_cloud_events", RdsEventsReader.DescribeEventsAction), ("instance_cloud_state", "rds:DescribePendingMaintenanceActions"),
+        })
+        {
+            Assert.DoesNotContain("the answer of AWS", await LoggedAsync(collector, "AccessDenied", HttpStatusCode.Forbidden), StringComparison.Ordinal);
+            var (status, note) = await LastRunAsync(connection, collector, ct);
+            Assert.Equal("SUCCESS", status);
+            Assert.Contains(action, note, StringComparison.Ordinal);
+            Assert.True(CollectorHealthClassifier.IsDidNotLookNote(note), note);
+
+            Assert.Contains("the answer of AWS", await LoggedAsync(collector, "Throttling", HttpStatusCode.BadRequest), StringComparison.Ordinal);
+            Assert.Equal("ERROR", (await LastRunAsync(connection, collector, ct)).Status);
+        }
     });
 
     [Theory]
@@ -377,6 +526,8 @@ public sealed class SqlServerRdsCloudLiveTests
         public FakeRds() : base(new BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1) { }
 
         public Exception? Fault { get; set; }
+
+        public Exception? MaintenanceFault { get; set; }
 
         public int Calls { get; private set; }
 
@@ -432,7 +583,7 @@ public sealed class SqlServerRdsCloudLiveTests
             DescribePendingMaintenanceActionsRequest request, CancellationToken cancellationToken = default)
         {
             Calls++;
-            return Task.FromResult(new DescribePendingMaintenanceActionsResponse
+            return MaintenanceFault is not null ? throw MaintenanceFault : Task.FromResult(new DescribePendingMaintenanceActionsResponse
             {
                 PendingMaintenanceActions =
                 [
@@ -448,7 +599,8 @@ public sealed class SqlServerRdsCloudLiveTests
 
     /// <summary>A run of one collector through the worker, with the worker's own dispatch.</summary>
     private static Func<string, string, string?, CancellationToken, Task> Runs(
-        NpgsqlDataSource store, FakeAws aws, AwsHostCredentials credentials, DarlingWorker.ServerLoopState? state = null, AwsRoleCredentialCache? roles = null)
+        NpgsqlDataSource store, FakeAws aws, AwsHostCredentials credentials, DarlingWorker.ServerLoopState? state = null, AwsRoleCredentialCache? roles = null,
+        Func<DateTime>? clock = null, CapturingTestLogger? log = null)
     {
         var runner = new DarlingCollectorRunner(
             store, new CollectorDeltaCalculator(), databaseScope: (_, _) => new List<string>(),
@@ -457,9 +609,9 @@ public sealed class SqlServerRdsCloudLiveTests
             AwsRolesForTests = roles ?? new AwsRoleCredentialCache(AwsRoleAllowlist.From([Role]), stsFactory: new FakeSts().Factory, source: FakeSts.Source),
         };
         var verifier = RdsEndpointVerifier.ForTests(loginProbe: (_, _) => Task.FromResult<string?>(null));
-        runner.UseRdsEventsIngestorForTests(new RdsInstanceEventsIngestor(store, verifier: verifier, roleRdsClientFactory: (_, _) => aws.Rds));
-        runner.UseRdsMetricsIngestorForTests(new RdsInstanceMetricsIngestor(store, _ => aws.CloudWatch, _ => aws.Rds, verifier: verifier));
-        runner.UseRdsClusterIngestorForTests(new RdsInstanceClusterIngestor(store, _ => aws.Rds, verifier: verifier));
+        runner.UseRdsEventsIngestorForTests(new RdsInstanceEventsIngestor(store, logger: log, verifier: verifier, roleRdsClientFactory: (_, _) => aws.Rds));
+        runner.UseRdsMetricsIngestorForTests(new RdsInstanceMetricsIngestor(store, _ => aws.CloudWatch, _ => aws.Rds, log, verifier) { UtcNow = clock });
+        runner.UseRdsClusterIngestorForTests(new RdsInstanceClusterIngestor(store, _ => aws.Rds, log, verifier: verifier));
         runner.UseAwsHostCredentialsForTests(credentials);
 
         var worker = new DarlingWorker(

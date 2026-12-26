@@ -132,13 +132,18 @@ public sealed class RdsInstanceEventsIngestor
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning(
-                "RDS events unavailable for {Server}: {Message} - event capture is skipped for this target this cycle, every other collector is unaffected.",
-                storageName, ex.Message);
+            var refused = RdsControlPlaneUnavailableException.IsRefusal(ex);
+
+            /* A refusal is in the run log on every run, so it is no warning here (#13302). */
+            if (!refused)
+            {
+                _logger?.LogWarning(
+                    "RDS events unavailable for {Server}: {Message} - event capture is skipped for this target this cycle, every other collector is unaffected.",
+                    storageName, ex.Message);
+            }
 
             throw new RdsControlPlaneUnavailableException(
-                RdsControlPlaneUnavailableException.IsRefusal(ex) ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", ex),
-                RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
+                refused ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", ex), refused, s_endpointCheckActions, ex);
         }
 
         if (events.Count == 0)

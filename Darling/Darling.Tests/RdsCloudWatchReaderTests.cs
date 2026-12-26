@@ -39,6 +39,9 @@ public class RdsCloudWatchReaderTests
 
         public Exception? Throw { get; set; }
 
+        /// <summary>True to answer only with the points inside the asked window, as CloudWatch does.</summary>
+        public bool KeepsToTheWindow { get; set; }
+
         public List<GetMetricDataRequest> Requests { get; } = [];
 
         public override Task<GetMetricDataResponse> GetMetricDataAsync(GetMetricDataRequest request, CancellationToken cancellationToken = default)
@@ -58,6 +61,11 @@ public class RdsCloudWatchReaderTests
                 {
                     results.Add(new MetricDataResult { Id = query.Id, Label = query.Label });
                     continue;
+                }
+
+                if (KeepsToTheWindow)
+                {
+                    points = points.Where(p => p.At >= request.StartTime && p.At < request.EndTime).ToList();
                 }
 
                 results.Add(new MetricDataResult

@@ -155,9 +155,13 @@ public sealed class RdsInstanceClusterIngestor
 
         if (maintenanceFailure is not null)
         {
-            _logger?.LogWarning(
-                "Pending maintenance unavailable for {Server}: {Message} - the cluster shape was stored, the maintenance list was not read this cycle.",
-                storageName, maintenanceFailure.Message);
+            /* A refusal is in the run log on every run, so it is no warning here (#13302). */
+            if (!maintenanceFailure.IsAuthorizationFailure)
+            {
+                _logger?.LogWarning(
+                    "Pending maintenance unavailable for {Server}: {Message} - the cluster shape was stored, the maintenance list was not read this cycle.",
+                    storageName, maintenanceFailure.Message);
+            }
 
             maintenanceFailure.RowsStored = written;
             throw maintenanceFailure;
