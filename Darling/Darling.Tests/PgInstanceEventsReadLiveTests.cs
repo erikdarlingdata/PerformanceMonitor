@@ -348,6 +348,29 @@ public sealed class PgInstanceEventsReadLiveTests
         });
     }
 
+    /// <summary>#13303: the page's reply for a new server. The first read asks AWS for a day, so the events start before the first run.</summary>
+    [Fact]
+    public async Task ANewServersEvents_StartADayBeforeTheFirstRun_InTheWebReply()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var firstRun = DateTime.UtcNow.AddHours(-1);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(firstRun));
+            await InsertRunAtAsync(connection, ct, firstRun);
+            await InsertEventAsync(connection, ct, minutesAgo: 10 * 60, "restart", "The instance restarted");
+
+            var tool = await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 168, cancellationToken: ct);
+            var web = Parse(await PerformanceMonitor.Darling.Service.WebDataStartNote.AddAsync(postgres, "get_pg_instance_events", ServerName, 168, null, tool, null, ct));
+            Assert.Equal(["restart"], Kinds(web));
+            var start = web.GetProperty("data_start_utc").GetDateTime().ToUniversalTime();
+            Assert.InRange((firstRun.AddDays(-1) - start).TotalMinutes, -1, 1);
+        });
+    }
+
     private static Task InsertRunAtAsync(NpgsqlConnection connection, CancellationToken ct, DateTime atUtc) =>
         DarlingMcpTestData.ExecAsync(
             connection, ct,

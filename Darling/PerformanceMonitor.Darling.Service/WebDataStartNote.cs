@@ -534,6 +534,8 @@ internal static class WebDataStartNote
            oldest row; get_blocking and the two deadlock tools name theirs in oldest_returned_event_time / _deadlock_time. */
         ["get_pg_deadlocks"] = new(null, "deadlocks", "occurred_at"),
         ["get_pg_log_events"] = new("oldest_returned_at", null, null),
+        [CloudDataStart.PostgresRead] = new("oldest_returned_at", null, null),
+        [CloudDataStart.Read] = new("oldest_returned_at", null, null),
         ["get_blocking"] = new("oldest_returned_event_time", null, null),
         ["get_deadlocks"] = new("oldest_returned_deadlock_time", null, null),
         ["get_deadlock_detail"] = new("oldest_returned_deadlock_time", null, null),
@@ -1006,8 +1008,22 @@ internal static class WebDataStartNote
 
             var windowEnd = probe.WindowEnd;
             var windowStart = windowEnd.AddHours(-hours);
-            var dataStart = await DataWindowFloor.GetAsync(
-                postgres, probe.Sources, [probe.ServerName], windowStart, windowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            DateTime? dataStart;
+            var unnoted = result;
+            if (CloudDataStart.Serves(tool))
+            {
+                var starts = await CloudDataStart.ReadAsync(postgres, tool, TextOf(payload, "provider"), probe.ServerId, windowStart, windowEnd, cancellationToken);
+                dataStart = starts.TryGetValue(CloudDataStart.Events, out var events) ? events : null;
+                if (AddPanelStarts(payload, starts, windowStart, windowEnd))
+                {
+                    unnoted = payload.ToJsonString(McpHelpers.JsonOptions);
+                }
+            }
+            else
+            {
+                dataStart = await DataWindowFloor.GetAsync(
+                    postgres, probe.Sources, [probe.ServerName], windowStart, windowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            }
 
             /* An event read follows the event-time rule (ViewerEventDataStart.Of): the earlier of the coverage start and the
                earliest event the page shows, or that event alone when the probe found no coverage but rows exist. Any other
@@ -1030,23 +1046,51 @@ internal static class WebDataStartNote
                    dates its own first sample sees a gap over the start, which the store's start does not. */
                 if (toolSaysCut || dataStart is null || dataStart > windowStart || IsNothingFoundStatus(tool, payload))
                 {
-                    return result;
+                    return unnoted;
                 }
 
                 payload[RangeStartHeldField] = true;
                 return payload.ToJsonString(McpHelpers.JsonOptions);
             }
 
-            payload["window_truncated"] = true;
-            payload["effective_start"] = start!.Value.ToString("o", CultureInfo.InvariantCulture);
-            payload["truncation_note"] = ComposeStoreAvailability.BuildDataStartNotice(start.Value, windowStart, windowEnd);
-            AddInstants(payload, DataStartField, start.Value, windowStart, windowEnd);
+            AddDataStart(payload, start!.Value, windowStart, windowEnd);
             return payload.ToJsonString();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return ProbeFailed(result, ex, tool, logger, cancellationToken);
         }
+    }
+
+    private static void AddDataStart(JsonObject into, DateTime start, DateTime windowStart, DateTime windowEnd)
+    {
+        into["window_truncated"] = true;
+        into["effective_start"] = start.ToString("o", CultureInfo.InvariantCulture);
+        into["truncation_note"] = ComposeStoreAvailability.BuildDataStartNotice(start, windowStart, windowEnd);
+        AddInstants(into, DataStartField, start, windowStart, windowEnd);
+    }
+
+    /// <summary>#13303: the start of each panel that does not show the reply's own list, when it lies inside the window. False when none does.</summary>
+    private static bool AddPanelStarts(JsonObject payload, IReadOnlyDictionary<string, DateTime> starts, DateTime windowStart, DateTime windowEnd)
+    {
+        var panels = new JsonObject();
+        foreach (var (panel, start) in starts)
+        {
+            if (panel != CloudDataStart.Events && RawWindowFloor.IsTruncated(start, windowStart))
+            {
+                var own = new JsonObject();
+                AddDataStart(own, start, windowStart, windowEnd);
+                panels[panel] = own;
+            }
+        }
+
+        if (panels.Count == 0)
+        {
+            return false;
+        }
+
+        payload[CloudDataStart.PanelStartsField] = panels;
+        return true;
     }
 
     /// <summary>The reads whose answer for a window with nothing in it says where the store's data starts, if that is after the window (#12836).</summary>

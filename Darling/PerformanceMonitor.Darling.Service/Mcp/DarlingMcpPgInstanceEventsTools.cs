@@ -147,7 +147,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 else
                 {
                     var read = await DarlingMcpWindowNotice.ReadEventAsync(
-                        () => DarlingMcpWindowNotice.Probe(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
+                        () => CloudDataStart.ProbeEventsAsync(postgres, isSqlServer: false, isAws, resolved.ServerId, resolved.ServerName, windowStart, windowEnd, cancellationToken),
                         null, windowStart, windowEnd, "pg_instance_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
                         watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
                     emptyNotice = read;
@@ -180,7 +180,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
             /* The floor is the earlier of the coverage probe and the oldest event shown: the first run stores events from before itself. */
             var notice = emptyNotice ?? await DarlingMcpWindowNotice.ReadEventAsync(
-                () => DarlingMcpWindowNotice.Probe(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
+                () => CloudDataStart.ProbeEventsAsync(postgres, isSqlServer: false, isAws, resolved.ServerId, resolved.ServerName, windowStart, windowEnd, cancellationToken),
                 rows.Count == 0 ? null : rows.Min(r => r.EventTimeUtc), windowStart, windowEnd, "pg_instance_events", logger: logger, cancellationToken: cancellationToken);
 
             var payload = JsonSerializer.SerializeToNode(new

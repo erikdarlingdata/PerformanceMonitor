@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -601,6 +602,88 @@ public static class DataWindowFloor
         AddLowerBounds(command, sources);
 
         return CoverageWithin(await command.ExecuteScalarAsync(cancellationToken), endUtc);
+    }
+
+    /// <summary>#13303: one part of a panel whose collector asks a provider that keeps a history, so its first run that read the part reaches back.</summary>
+    /// <param name="Panel">The name the answer is filed under, one look for each.</param>
+    /// <param name="Table">The table the collector fills, for its purge edge.</param>
+    /// <param name="LookBack">How far before itself that run read.</param>
+    /// <param name="WholeRun">False when a run that stored rows counts whatever its status: AWS can refuse the maintenance list after it gave the
+    /// instances. True when such a run, or one with a note that it did not look, does not count.</param>
+    public sealed record FirstLook(string Panel, string Table, TimeSpan LookBack, bool WholeRun = false);
+
+    /// <summary>
+    /// #13303: where the data of each panel in <paramref name="looks"/> starts for one server: the first run that read it less its look back, or
+    /// <paramref name="startUtc"/> when an earlier run read it. A panel that no run has read for this window is absent. One read of the run log.
+    /// </summary>
+    public static async Task<IReadOnlyDictionary<string, DateTime>> FirstLookStartsAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<FirstLook> looks, int serverId, DateTime startUtc, DateTime endUtc,
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(looks);
+
+        var now = DateTime.UtcNow;
+
+        /* The log loses its oldest runs, so near its end the first run in it need not be the first one there was. */
+        var logTellsFirst = startUtc > now.AddDays(1 - DarlingRetentionHorizons.CollectionLogRetentionDays);
+
+        /* The names come from the collector catalog, never from a caller. */
+        var parts = looks.Select((look, i) =>
+        {
+            var source = Source.ForCollectorTable(look.Table);
+            var log = $"FROM {PgSchemaGenerator.CollectSchema}.collection_log WHERE server_id = $1 AND collector_name = '{source.CollectorName!.ToLowerInvariant()}'";
+            var runs = log + (look.WholeRun
+                ? $"{GoodRunClause(true)} AND COALESCE(error_message, '') NOT LIKE '%{CollectorHealthClassifier.DidNotLookNoteWords}%'"
+                : $" AND ({CollectorWatchRules.GoodRunPredicateSql} OR COALESCE(rows_collected, 0) > 0)");
+            /* A run before the first one that read says that the log still holds the beginning. */
+            var fromAdded = logTellsFirst ? "FALSE" : $"NOT EXISTS (SELECT 1 {log} AND collection_time < f.first_read)";
+            var edge = source.RetentionDefaultDays is int days ? $"$3 - make_interval(days => {HorizonSql(source, days)})" : "NULL::timestamp";
+            return $"SELECT {i.ToString(System.Globalization.CultureInfo.InvariantCulture)}, s.created_date, {edge}, EXISTS (SELECT 1 {runs} AND collection_time <= $2), f.first_read, {fromAdded}"
+                + $" FROM {PgSchemaGenerator.CollectSchema}.servers AS s"
+                + $" CROSS JOIN LATERAL (SELECT (SELECT collection_time {runs} AND collection_time > $2 ORDER BY collection_time LIMIT 1) AS first_read) AS f"
+                + " WHERE s.server_id = $1";
+        });
+        await using var command = postgres.CreateCommand(string.Join("\nUNION ALL\n", parts));
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now, DateTimeKind.Unspecified));
+
+        var starts = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var look = looks[reader.GetInt32(0)];
+            if (reader.IsDBNull(4))
+            {
+                continue;
+            }
+
+            var reached = reader.GetDateTime(4) - look.LookBack;
+            if (reached >= endUtc)
+            {
+                continue;
+            }
+
+            var start = reader.GetBoolean(3) ? startUtc : reached;
+            if (reader.GetBoolean(5) && !reader.IsDBNull(1) && reader.GetDateTime(1) < start)
+            {
+                start = reader.GetDateTime(1);
+            }
+
+            if (!reader.IsDBNull(2) && reader.GetDateTime(2) > start)
+            {
+                start = reader.GetDateTime(2);
+            }
+
+            if (start < endUtc)
+            {
+                starts[look.Panel] = DateTime.SpecifyKind(start, DateTimeKind.Utc);
+            }
+        }
+
+        return starts;
     }
 
     /// <summary>
