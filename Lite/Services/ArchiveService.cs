@@ -294,6 +294,21 @@ public class ArchiveService
        same lock that deletes the database (#13366). */
     private const string UngatedArchivableTable = "config_alert_log";
 
+    /* The Query Store backfill and the startup repair write this table without the gate too. It can be large, so the reset exports it a
+       second time only when it changed between the two locks (#13366). */
+    private const string BackfilledTable = "query_store_stats";
+
+    /* Tells whether the backfill or the repair wrote the table: an insert takes a higher id than any before it, and a repair that
+       changes a row also deletes one. */
+    private static async Task<(long Rows, long NewestId)> BackfilledTableStateAsync(DuckDBConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT COUNT(*), COALESCE(MAX(collection_id), 0) FROM {BackfilledTable}";
+        using var reader = await command.ExecuteReaderAsync(CancellationToken.None);
+        await reader.ReadAsync(CancellationToken.None);
+        return (Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
+    }
+
     /* #12526: the share of the hot store reset point that the object usage sums tables may take, measured in the store's own blocks
        as the reset point is. Past it the reset copies none of them or their catalog. The builder stops at ObjectUsageDaySums.BuilderHeadroom of it (#12536). */
     internal const double ObjectUsageSumsResetShare = 0.2;
@@ -3128,7 +3143,9 @@ COPY (
 
             _logger?.LogInformation("Archiving ALL data to Parquet (prefix: {Timestamp}) and resetting database", timestamp);
 
-            /* One table's rows to a .tmp beside the final name. The caller holds the write lock. */
+            (long Rows, long NewestId) backfilledAtExport = default;
+
+            /* One table's rows to a .tmp beside the final name, over the one a first export of the table wrote. The caller holds the write lock. */
             async Task ExportForResetAsync(DuckDBConnection connection, string table)
             {
                 BeforeTableExportForTests?.Invoke(table);
@@ -3149,7 +3166,7 @@ COPY (
                    through its query, and DiscardResetAttempt removes every tracked temp. Added after the
                    COPY, a table whose export threw left its partial file on disk on every attempt, which
                    the 15-minute backoff repeats up to 96 times a day. */
-                exports.Add((tempParquetPath, parquetPath));
+                if (!exports.Contains((tempParquetPath, parquetPath))) exports.Add((tempParquetPath, parquetPath));
 
                 await WithRaisedCopyMemoryLimit(connection, async () =>
                 {
@@ -3195,6 +3212,7 @@ COPY (
                         if (table == UngatedArchivableTable) continue;
 
                         await ExportForResetAsync(connection, table);
+                        if (table == BackfilledTable) backfilledAtExport = await BackfilledTableStateAsync(connection);
                     }
                     catch (Exception ex)
                     {
@@ -3244,11 +3262,18 @@ COPY (
                 try
                 {
                     /* #13366: exported here, not with the others, so an alert recorded or dismissed since the first lock is in the file.
-                       The marker is written again before the first promote, because it must name this file too. */
-                    using (var alertConnection = _duckDb.CreateConnection())
+                       The marker is written again before the first promote, because it must name every file. */
+                    using (var lateConnection = _duckDb.CreateConnection())
                     {
-                        await alertConnection.OpenAsync(CancellationToken.None);
-                        await ExportForResetAsync(alertConnection, UngatedArchivableTable);
+                        await lateConnection.OpenAsync(CancellationToken.None);
+                        await ExportForResetAsync(lateConnection, UngatedArchivableTable);
+
+                        /* The backfill's done markers are copied below, so a slice missing from the file would never be collected again. */
+                        if (await BackfilledTableStateAsync(lateConnection) != backfilledAtExport)
+                        {
+                            await ExportForResetAsync(lateConnection, BackfilledTable);
+                            exportedRows -= backfilledAtExport.Rows;
+                        }
                     }
                     File.WriteAllLines(ResetMarkerPath, exports.Select(e => Path.GetFileName(e.FinalPath)));
 

@@ -67,6 +67,10 @@ SELECT i, 1, 'S1', 'wait_stats', TIMESTAMP '2026-09-01 00:00:00' + INTERVAL (i) 
 INSERT INTO config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value)
 SELECT TIMESTAMP '2026-09-01 00:00:00' + INTERVAL (i) MINUTE, 1, 'S1', 'Blocking Detected', i, 10 FROM range({from}, {to}) t(i)");
 
+    private static void AddQueryStoreRows(DuckDbInitializer initializer, int from, int to) => Exec(initializer, $@"
+INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id)
+SELECT i, TIMESTAMP '2026-09-01 00:00:00' + INTERVAL (i) MINUTE, 1, 'S1', 'SalesDb', i, i FROM range({from}, {to}) t(i)");
+
     [Theory]
     [InlineData(3)]
     [InlineData(0)]
@@ -87,6 +91,40 @@ SELECT TIMESTAMP '2026-09-01 00:00:00' + INTERVAL (i) MINUTE, 1, 'S1', 'Blocking
         Assert.Equal(alertsBefore + 1, Scalar(initializer, "SELECT COUNT(*) FROM v_config_alert_log"));
         Assert.Equal(1, Scalar(initializer, "SELECT COUNT(*) FROM v_config_alert_log WHERE current_value = 100"));
         Assert.Equal(alertsBefore > 0 ? 1 : 0, Scalar(initializer, "SELECT COUNT(*) FROM v_config_alert_log WHERE dismissed"));
+    }
+
+    /// <summary>The table is exported a second time only when a backfill slice was written after its first export.</summary>
+    [Theory]
+    [InlineData(true, 3)]
+    [InlineData(true, 0)]
+    [InlineData(false, 3)]
+    public async Task ABackfillSliceWrittenBetweenTheLocksOfAReset_IsArchivedOnce(bool writeInTheGap, int rowsBefore)
+    {
+        var initializer = await OpenAsync();
+        AddQueryStoreRows(initializer, 0, rowsBefore);
+        ArchiveService.BetweenPreserveCopyAndResetForTests = () =>
+        {
+            using var readLock = initializer.AcquireReadLock();
+            if (writeInTheGap) AddQueryStoreRows(initializer, 100, 101);
+            return Task.CompletedTask;
+        };
+        var exportsOfTheTable = 0;
+        var history = new StoreHousekeepingHistory(Path.Combine(_tempDir, "housekeeping.json"));
+        var service = new ArchiveService(initializer, _archiveDir)
+        {
+            History = history,
+            BeforeTableExportForTests = table => exportsOfTheTable += table == "query_store_stats" ? 1 : 0
+        };
+
+        Assert.True(await service.ArchiveAllAndResetAsync());
+
+        var expected = rowsBefore + (writeInTheGap ? 1 : 0);
+        var files = Path.Combine(_archiveDir, "*_query_store_stats.parquet").Replace("\\", "/");
+        Assert.Equal(expected, Scalar(initializer, $"SELECT COUNT(*) FROM read_parquet('{files}')"));
+        Assert.Equal(expected, Scalar(initializer, $"SELECT COUNT(DISTINCT collection_id) FROM read_parquet('{files}')"));
+        Assert.Equal(0, Scalar(initializer, "SELECT COUNT(*) FROM query_store_stats"));
+        Assert.Equal(writeInTheGap ? 2 : 1, exportsOfTheTable);
+        Assert.Contains(history.Read(), e => e.Kind == StoreHousekeepingHistory.KindSizeReset && e.Rows == expected);
     }
 
     /// <summary>The alert table is archived before the collection log, so its view is read while the pass still runs.</summary>
