@@ -302,7 +302,7 @@ public static partial class PgTargetAdvice
                       "WAL to the device. It rises with commit rate, with WAL volume per transaction (full-page images after a " +
                       "checkpoint, unlogged-to-logged conversions, bulk loads) and with the latency of the WAL volume. ");
             AppendCoFire(sb, facts, PgTargetFactKeys.CheckpointPressure,
-                "PG_CHECKPOINT_PRESSURE co-fired: WAL volume is forcing checkpoints ahead of checkpoint_timeout, and each forced " +
+                "PG_CHECKPOINT_PRESSURE co-fired: most checkpoints were requested before checkpoint_timeout, and each forced " +
                 "checkpoint re-arms full-page images that inflate the WAL every commit is queued behind. ");
         }
         else if (key == PgTargetFactKeys.WaitKey("IO", null))
