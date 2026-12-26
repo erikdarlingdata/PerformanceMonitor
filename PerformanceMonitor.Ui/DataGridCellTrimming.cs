@@ -86,16 +86,16 @@ public static class DataGridCellTrimming
         return readable;
     });
 
-    private static bool SetsForeground(IEnumerable<SetterBase> setters) =>
-        setters.OfType<Setter>().Any(setter => setter.Property == TextBlock.ForegroundProperty);
+    private static bool SetsForeground(SetterBaseCollection? setters) =>
+        setters is not null && setters.OfType<Setter>().Any(setter => setter.Property == TextBlock.ForegroundProperty);
 
-    private static IEnumerable<SetterBase> SettersOf(TriggerBase trigger) => trigger switch
+    private static SetterBaseCollection? SettersOf(TriggerBase trigger) => trigger switch
     {
         Trigger t => t.Setters,
         DataTrigger t => t.Setters,
         MultiTrigger t => t.Setters,
         MultiDataTrigger t => t.Setters,
-        _ => [],
+        _ => null,
     };
 
     private static void OnEnabledChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
