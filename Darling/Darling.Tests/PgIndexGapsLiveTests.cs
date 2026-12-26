@@ -103,6 +103,32 @@ CREATE INDEX ix_child_wider ON public.child_wider (pid, extra);");
         Assert.Equal("a, b", rows.Single(r => r.Kind == PgIndexGapsCollector.KindForeignKey && r.TableName == "child_half").IndexColumns);
     }
 
+    /// <summary>#13287: the same shape twice, and one of the two tables belongs to an extension.</summary>
+    [Fact]
+    public async Task ATableThatAnExtensionOwns_HasNoRow_AndTheSameShapeOutsideHasBoth()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE TABLE public.parent (id int PRIMARY KEY);
+CREATE TABLE public.own_t (a int, pid int REFERENCES public.parent (id));
+CREATE INDEX ix_own_1 ON public.own_t (a);
+CREATE INDEX ix_own_2 ON public.own_t (a);
+CREATE TABLE public.ext_t (a int, pid int REFERENCES public.parent (id));
+CREATE INDEX ix_ext_1 ON public.ext_t (a);
+CREATE INDEX ix_ext_2 ON public.ext_t (a);
+ALTER EXTENSION plpgsql ADD TABLE public.ext_t;");
+
+        var rows = await CollectAsync(connection, ct);
+
+        Assert.DoesNotContain(rows, r => r.TableName == "ext_t");
+        Assert.Equal(new[] { PgIndexGapsCollector.KindDuplicate, PgIndexGapsCollector.KindForeignKey },
+            rows.Where(r => r.TableName == "own_t").Select(r => r.Kind).OrderBy(k => k, StringComparer.Ordinal).ToArray());
+    }
+
     [Fact]
     public async Task ThePartitionedParentsForeignKey_IsReportedOnce_NotOncePerPartition()
     {

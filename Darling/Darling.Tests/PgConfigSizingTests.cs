@@ -224,6 +224,41 @@ public sealed class PgConfigSizingTests
         Assert.Contains("max_wal_size to 3 GB", card.Remediation, StringComparison.Ordinal);
     }
 
+    /* #13287: over 300 s at completion 0.9, times 1.2, 0.48 MB/s needs under 1 GB and 4 MB/s needs 3 GB. */
+    [Theory]
+    [InlineData(0.48, 0.0, "ok", false)]
+    [InlineData(4.0, 0.0, "review", true)]
+    [InlineData(null, 0.0, "review", true)]
+    [InlineData(0.0, 0.0, "review", false)]
+    [InlineData(0.48, 0.9, "review", false)]
+    public void TheDefaultMaxWalSize_NeedsNoReviewOnlyWhenItHoldsTheMeasuredWal(double? mbPerSecond, double share, string status, bool saysRaise)
+    {
+        var knob = F(PgTargetFactKeys.ConfigMaxWalSize, 1024, ("checkpoint_timeout_s", 300), ("checkpoint_completion_target", 0.9));
+        knob.BaseSeverity = knob.Severity = 0.4;
+        var pressure = F(PgTargetFactKeys.CheckpointPressure, share, ("requested_share", share), ("wal_tracked", mbPerSecond is null ? 0 : 1));
+        pressure.BaseSeverity = pressure.Severity = share > 0.5 ? 0.6 : 0;
+        if (mbPerSecond is { } rate)
+        {
+            pressure.Metadata["wal_bytes"] = rate * 1024 * 1024 * 3600;
+            pressure.Metadata["wal_bytes_per_sec"] = rate * 1024 * 1024;
+        }
+
+        var row = Row(PgTargetFactKeys.ConfigMaxWalSize, knob, pressure);
+        Assert.Equal(status, row.Status);
+        Assert.Null(row.SuggestedValue);
+        Assert.Equal(saysRaise, row.Recommendation.Contains("raise", StringComparison.OrdinalIgnoreCase));
+
+        /* The fired card says the same about the setting, and names another source of the checkpoints. */
+        if (share > 0.5)
+        {
+            var facts = new[] { knob, pressure }.ToDictionary(f => f.Key);
+            var card = FactAdvice.Compose(PgTargetFactKeys.CheckpointPressure, facts)!;
+            Assert.DoesNotContain("raise", card.Remediation, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("CHECKPOINT statement", card.Remediation, StringComparison.Ordinal);
+            Assert.DoesNotContain("forced by WAL", card.Headline, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void TheWorkMemAuditRow_NamesNoDrillDown_AndTheSpillCardDoes()
     {

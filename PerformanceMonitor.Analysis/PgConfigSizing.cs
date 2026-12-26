@@ -206,6 +206,20 @@ public static class PgConfigSizing
             $"Set random_page_cost to 1.1: {N(reads)} reads averaged {latency.Value.ToString("0.0#", CultureInfo.InvariantCulture)} ms, so a random read costs about the same as a sequential one.", true);
     }
 
+    /// <summary>The max_wal_size, in MB rounded up to a whole GB, that holds the WAL written between checkpoints.</summary>
+    private static double WalNeedMb(double rate, double timeout, double completion) =>
+        Math.Ceiling(rate * timeout * (1 + completion) * 1.2 / (1024 * Mb)) * 1024;
+
+    /// <summary>Whether max_wal_size holds the measured WAL. Null when the WAL rate, checkpoint_timeout or
+    /// checkpoint_completion_target was not measured, or when no WAL was written.</summary>
+    public static bool? MaxWalSizeHoldsMeasuredWal(Fact? knob, Fact? pressure) =>
+        knob is not null
+        && Meta(pressure, "wal_bytes_per_sec") is { } rate && rate > 0
+        && Meta(knob, "checkpoint_timeout_s") is { } timeout && timeout > 0
+        && Meta(knob, "checkpoint_completion_target") is { } completion
+            ? WalNeedMb(rate, timeout, completion) <= knob.Value
+            : null;
+
     private static PgSizingSuggestion MaxWalSize(Fact fact, Host host)
     {
         var pressure = host.Find(PgTargetFactKeys.CheckpointPressure);
@@ -216,7 +230,7 @@ public static class PgConfigSizing
             || Meta(fact, "checkpoint_completion_target") is not { } completion)
             return Missing("the measured WAL rate and checkpoint settings");
 
-        var target = Math.Ceiling(rate * timeout * (1 + completion) * 1.2 / (1024 * Mb)) * 1024;
+        var target = WalNeedMb(rate, timeout, completion);
         if (target <= fact.Value) return Fine();
         return new(Size(target), target,
             $"Set max_wal_size to {Size(target)}: the server wrote {Size(Math.Max(1, Math.Round(rate * timeout / Mb)))} of WAL per {N(timeout / 60)} minute checkpoint interval, and most checkpoints were forced early.",
