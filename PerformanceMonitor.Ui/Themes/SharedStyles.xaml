@@ -34,11 +34,24 @@
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
     </Style>
 
+    <!-- #13319: a text in a grid's template column. It sets no color, so it takes the cell's own, which each app's cell style keeps
+         readable on a selected row. Without a style it takes the color of the themes' TextBlock style, which cannot be read there. -->
+    <Style x:Key="CellTemplateText" TargetType="TextBlock"/>
+
+    <!-- A grid cell colored by its heat. Tag holds the heat's brush. A selected row shows the plain selection, on which the number can be read. -->
+    <Style x:Key="HeatCell" TargetType="Border">
+        <Setter Property="Background" Value="{Binding Tag, RelativeSource={RelativeSource Self}}"/>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}, FallbackValue=False}" Value="True">
+                <Setter Property="Background" Value="Transparent"/>
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- #10512: a wrapped grid cell that holds SQL text, a script or a message. It shows at most five whole lines and ends the text
          with an ellipsis where it is cut. A fixed line height (BlockLineHeight) at a fixed font size makes MaxHeight exactly five
          lines, so no sixth line is ever half drawn. The font size has no setting, so 16 px stays one line of 12 px text. -->
     <Style x:Key="WrappedCellText" TargetType="TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
         <Setter Property="FontSize" Value="12"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
@@ -48,7 +61,7 @@
     </Style>
 
     <!-- #13312: a change in a comparison grid. Tag holds its ComparisonDeltaState. A change inside the thresholds sets no color, so it
-         takes the cell's own, which each app's cell style keeps readable on a selected row. A missing change is muted until its row is selected. -->
+         takes the cell's own. DataGridCellTrimming gives every change of a selected row the cell's own color. -->
     <Style x:Key="ComparisonDeltaCell" TargetType="TextBlock">
         <Setter Property="HorizontalAlignment" Value="Right"/>
         <Setter Property="Padding" Value="0,0,5,0"/>
@@ -60,13 +73,9 @@
             <Trigger Property="Tag" Value="{x:Static ui:ComparisonDeltaState.Better}">
                 <Setter Property="Foreground" Value="#4EC9B0"/>
             </Trigger>
-            <MultiDataTrigger>
-                <MultiDataTrigger.Conditions>
-                    <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="{x:Static ui:ComparisonDeltaState.None}"/>
-                    <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow, AncestorLevel=1}, FallbackValue=False}" Value="False"/>
-                </MultiDataTrigger.Conditions>
+            <Trigger Property="Tag" Value="{x:Static ui:ComparisonDeltaState.None}">
                 <Setter Property="Foreground" Value="{DynamicResource ForegroundMutedBrush}"/>
-            </MultiDataTrigger>
+            </Trigger>
         </Style.Triggers>
     </Style>
     <Style x:Key="ExecutionDeltaCell" TargetType="TextBlock" BasedOn="{StaticResource ComparisonDeltaCell}">

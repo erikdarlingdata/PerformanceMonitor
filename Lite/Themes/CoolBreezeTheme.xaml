@@ -1071,7 +1071,8 @@
         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
         <Style.Triggers>
             <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow, AncestorLevel=1}, FallbackValue=False}" Value="True">
-                <Setter Property="Foreground" Value="{DynamicResource GridSelectionForegroundBrush}"/>
+                <!-- #13319: the color of the cell, because a grid can paint its selection in another color than the theme. -->
+                <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridCell}}"/>
             </DataTrigger>
         </Style.Triggers>
     </Style>
