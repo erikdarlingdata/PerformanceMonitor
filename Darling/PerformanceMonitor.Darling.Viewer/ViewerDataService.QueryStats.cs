@@ -1173,7 +1173,7 @@ public sealed partial class ViewerDataService
                        SUM(qs.delta_execution_count) AS exec_count,
                        SUM(qs.delta_elapsed_time)::double precision / NULLIF(SUM(qs.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
                        SUM(qs.delta_worker_time)::double precision / NULLIF(SUM(qs.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-                       SUM(qs.delta_physical_reads)::double precision / NULLIF(SUM(qs.delta_execution_count), 0) AS avg_reads,
+                       SUM(qs.delta_logical_reads)::double precision / NULLIF(SUM(qs.delta_execution_count), 0) AS avg_reads,
                        MAX(qs.query_text) AS query_text
                 FROM v_query_stats qs
                 WHERE qs.server_id = $1
@@ -1196,7 +1196,7 @@ public sealed partial class ViewerDataService
                        SUM(qs.delta_execution_count) AS exec_count,
                        SUM(qs.delta_elapsed_time)::double precision / NULLIF(SUM(qs.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
                        SUM(qs.delta_worker_time)::double precision / NULLIF(SUM(qs.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-                       SUM(qs.delta_physical_reads)::double precision / NULLIF(SUM(qs.delta_execution_count), 0) AS avg_reads,
+                       SUM(qs.delta_logical_reads)::double precision / NULLIF(SUM(qs.delta_execution_count), 0) AS avg_reads,
                        MAX(qs.query_text) AS query_text
                 FROM v_query_stats qs
                 WHERE qs.server_id = $1
@@ -1386,11 +1386,11 @@ public sealed partial class ViewerDataService
             """;
     }
 
-    /// <summary>One window's aggregate for <see cref="BuildComparisonSql"/>: the same averages the raw statement computes, from the parts.</summary>
+    /// <summary>One window's aggregate for <see cref="BuildComparisonSql"/>: the same averages the raw statement computes, from the parts. Reads are logical, as in the plain grid (#13316).</summary>
     private static string ComparisonWindowAggregateSql(string table, string[] keys, ComparisonWindow window, int startParam, int endParam, ref int next)
     {
         var keyList = string.Join(", ", keys);
-        var rawColumns = $"{keyList}, delta_execution_count AS execs, delta_worker_time AS cpu, delta_elapsed_time AS elapsed, delta_physical_reads AS physical";
+        var rawColumns = $"{keyList}, delta_execution_count AS execs, delta_worker_time AS cpu, delta_elapsed_time AS elapsed, delta_logical_reads AS reads";
         string parts;
         if (window.Whole is null)
         {
@@ -1415,7 +1415,7 @@ public sealed partial class ViewerDataService
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
                 AND   delta_execution_count > 0
                 UNION ALL
-                SELECT {keyList}, execution_count_sum, worker_time_sum, elapsed_time_sum, {(window.HasReads ? "physical_reads_sum" : "NULL::numeric")}
+                SELECT {keyList}, execution_count_sum, worker_time_sum, elapsed_time_sum, {(window.HasReads ? "logical_reads_sum" : "NULL::numeric")}
                 FROM {window.FromClause}
                 WHERE server_id = $1
                 AND   bucket >= ${wholeStart} AND bucket < ${wholeEnd}
@@ -1435,10 +1435,10 @@ public sealed partial class ViewerDataService
                    exec_count,
                    elapsed_sum::double precision / NULLIF(exec_count, 0) / 1000.0 AS avg_duration_ms,
                    cpu_sum::double precision / NULLIF(exec_count, 0) / 1000.0 AS avg_cpu_ms,
-                   physical_sum::double precision / NULLIF(exec_count, 0) AS avg_reads
+                   reads_sum::double precision / NULLIF(exec_count, 0) AS avg_reads
             FROM (
                 SELECT {keyList},
-                       SUM(execs) AS exec_count, SUM(elapsed) AS elapsed_sum, SUM(cpu) AS cpu_sum, SUM(physical) AS physical_sum
+                       SUM(execs) AS exec_count, SUM(elapsed) AS elapsed_sum, SUM(cpu) AS cpu_sum, SUM(reads) AS reads_sum
                 FROM (
                     {parts}
                 ) AS p

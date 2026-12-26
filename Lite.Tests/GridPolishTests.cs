@@ -140,6 +140,7 @@ public sealed class GridPolishTests
             }).ToList();
             rows.Add(("QueryStatsGrid", new QueryStatsRow { TotalExecutions = 16, TotalLogicalReads = 1 }));
             rows.Add(("ProcedureStatsGrid", new ProcedureStatsRow { TotalExecutions = 16, TotalLogicalReads = 1 }));
+            rows.Add(("QueryStoreGrid", new QueryStoreRow { AvgLogicalReads = 1.0 / 16 }));
             foreach (var (name, row) in rows)
             {
                 var grid = ShowRow(tab, window, name, row);
@@ -155,7 +156,7 @@ public sealed class GridPolishTests
                     }
                 }
 
-                Expect("AvgReads", "0.063", 0.0625);
+                Expect(name == "QueryStoreGrid" ? "AvgLogicalReads" : "AvgReads", "0.063", 0.0625);
                 if (row is ComparisonItemBase)
                 {
                     Expect("BaselineAvgReads", "0.13", 0.125);
