@@ -69,6 +69,32 @@ public class ViewerPgTimelineTests
         Assert.Equal(new[] { "Stats reset or crash restart", "Postmaster restart" }, rows["restarts"].Marks.Select(m => m.Text));
     }
 
+    /// <summary>#13296: a class with no wait in a watched bucket reads 0 there, and only a server that made restart points gets a line for them.</summary>
+    [Fact]
+    public void Model_AQuietBucketReadsZero_AndAStandbyGetsItsRestartPoints()
+    {
+        DarlingPgTrendReader.PgWaitLoadBucket Load(int hour, double? total, params DarlingPgTrendReader.PgWaitLoadClass[] classes) =>
+            new(Start.AddHours(hour), 1, 60, 0, total, [.. classes]);
+        PgTimelineModel.Model Build(long restartpoints) => PgTimelineModel.Build(new(
+            new([Load(1, 5, new("IO", 1, 4, 4), new("Lock", 1, 1, 1)), Load(2, 4, new DarlingPgTrendReader.PgWaitLoadClass("IO", 1, 4, 4)), Load(3, null)]),
+            None<DarlingPgCpuUtilizationReader.CpuSample>(),
+            None<DarlingPgTrendReader.PgServerTrendPoint>(),
+            new([new(Start.AddHours(1), 0, 0, 1, false, false, 1, restartpoints)]),
+            None<DarlingPgBlockingReader.PgBlockingChainRow>(),
+            None<DarlingPgDeadlockReader.PgDeadlockRow>(),
+            None<DarlingPgServerConfigReader.PgConfigChangeRow>(),
+            new([]),
+            None<DarlingPgLogEventReader.PgLogEventRow>(),
+            None<DarlingPgLogEventReader.PgLogEventRow>(),
+            None<DarlingPgInstanceEventsReader.PgInstanceEventRow>(),
+            None<ViewerAlertRow>()), Start, End);
+
+        var standby = Build(2).Strips.ToDictionary(s => s.Key);
+        Assert.Equal(new[] { 1.0, 0.0 }, standby["waits"].Series.Single(s => s.Label == "Lock").Points.Select(p => p.Value));
+        Assert.Equal(2.0, Assert.Single(standby["checkpoints"].Series.Single(s => s.Label == "Restart points").Points).Value);
+        Assert.Equal(2, Build(0).Strips.Single(s => s.Key == "checkpoints").Series.Count);
+    }
+
     [Fact]
     public void View_DrawsFromFakeReads_AndAFailedReadCostsOnlyItsOwnPlace() => StaTestThread.Run(async () =>
     {

@@ -357,6 +357,9 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Contains("CLOCK-NOTE", aurora.GetProperty("detail").GetString());
         Assert.Contains("NO-WAL", aurora.GetProperty("detail").GetString());
         Assert.Equal(new[] { "Background writer buffers" }, Strings(aurora.GetProperty("labels")));
+        /* #13296: only a server that made restart points has a row for them. */
+        Assert.Contains("Restart points", Strings(r.GetProperty("standby").GetProperty("labels")));
+        Assert.DoesNotContain("Restart points", Strings(r.GetProperty("stock").GetProperty("labels")));
         /* A reset of the checkpointer's counters touches only rows that are not drawn. */
         var reset = r.GetProperty("auroraReset");
         Assert.Equal(new[] { "Background writer buffers" }, Strings(reset.GetProperty("labels")));

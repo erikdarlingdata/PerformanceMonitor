@@ -158,7 +158,9 @@ public sealed class PgBackgroundWorkerWaitRankingLiveTests
                 (104, 'IO', 'WalSync', 'active', '', NULL, 'walwriter'),
                 (105, 'Extension', 'PostgresFdwGetResult', 'active', 'app', 8, 'client backend'),
                 (106, NULL, NULL, 'active', '', NULL, 'autovacuum worker'),
-                (107, 'IPC', 'BGUltraFastCachePrewarmPause', 'active', '', NULL, 'background worker')",
+                (107, 'IPC', 'BGUltraFastCachePrewarmPause', 'active', '', NULL, 'background worker'),
+                (108, 'TimeConsumed', 'WalReplayWorkerWaitForLeader', 'active', '', NULL, 'background worker'),
+                (109, 'TimeConsumed', 'WalReplayLeaderWaitForWorkers', 'active', '', NULL, 'startup')",
         })
         {
             await using var setup = new NpgsqlCommand(statement, connection);
@@ -175,12 +177,12 @@ public sealed class PgBackgroundWorkerWaitRankingLiveTests
             }
         }
 
-        Assert.Equal(new[] { 103, 104, 105, 106 }, kept.OrderBy(pid => pid).ToArray());
+        Assert.Equal(new[] { 103, 104, 105, 106, 109 }, kept.OrderBy(pid => pid).ToArray());
     }
 
-    /// <summary>#13292: the extension's own query, over a stand-in profile, leaves AlloyDB's idle worker out and keeps every other wait.</summary>
+    /// <summary>#13292, #13296: the extension's own query, over a stand-in profile, leaves AlloyDB's idle workers out and keeps every other wait.</summary>
     [Fact]
-    public async Task TheExtensionProfile_LeavesTheIdleWorkerOut_AndKeepsTheOtherWaits()
+    public async Task TheExtensionProfile_LeavesTheIdleWorkersOut_AndKeepsTheOtherWaits()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live background worker wait tests.");
@@ -193,6 +195,7 @@ public sealed class PgBackgroundWorkerWaitRankingLiveTests
             "CREATE TEMP TABLE pg_wait_sampling_profile (pid int, event_type text, event text, queryid bigint, count bigint)",
             @"INSERT INTO pg_wait_sampling_profile VALUES
                 (101, 'IPC', 'BGUltraFastCachePrewarmPause', 0, 90000),
+                (104, 'TimeConsumed', 'WalReplayWorkerWaitForLeader', 0, 80000),
                 (102, 'IPC', 'BgWorkerStartup', 0, 300),
                 (103, NULL, NULL, 7, 20)",
         })

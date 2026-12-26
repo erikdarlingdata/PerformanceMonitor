@@ -88,9 +88,9 @@ public sealed class PgWaitSamplingCollector : PostgresCollectorDefinitionBase<Pg
     private static readonly string IgnoredTypeList =
         string.Join(", ", PgWaitStatsCollector.IgnoredWaitTypes.OrderBy(t => t, StringComparer.Ordinal).Select(t => $"'{t}'"));
 
-    /// <summary>AlloyDB's cache prewarm worker sleeping between rounds (#13292). Its type is <c>IPC</c>, so <see cref="IgnoredTypeList"/>
-    /// does not cover it, and one worker holds it all the time.</summary>
-    private const string IdleWorkerEvent = "'BGUltraFastCachePrewarmPause'";
+    /// <summary>AlloyDB workers with nothing to do: the cache prewarm worker between rounds (#13292) and a log replay worker waiting for
+    /// its leader (#13296). Their types also hold real waits, so <see cref="IgnoredTypeList"/> does not cover them.</summary>
+    private const string IdleWorkerEvents = "'BGUltraFastCachePrewarmPause', 'WalReplayWorkerWaitForLeader'";
 
     /// <summary>The state key under which the arm that ran records its <see cref="PgWaitInstrument"/> token
     /// (#3604), per server, every cycle — what the reads disclose as <c>instrument</c>.</summary>
@@ -147,7 +147,7 @@ WHERE a.pid <> pg_backend_pid()
   AND coalesce(a.application_name, '') NOT IN ('" + ServiceApplicationName + "', '" + ServiceRemediationApplicationName + @"')
   AND (a.wait_event_type IS NOT NULL OR a.state = 'active')
   AND coalesce(a.wait_event_type, 'CPU') NOT IN (" + IgnoredTypeList + @")
-  AND a.wait_event IS DISTINCT FROM " + IdleWorkerEvent + @"
+  AND coalesce(a.wait_event, '') NOT IN (" + IdleWorkerEvents + @")
   AND NOT (a.wait_event_type IS NOT DISTINCT FROM 'Extension' AND a.wait_event IS NOT DISTINCT FROM 'Extension'
            AND coalesce(a.backend_type, 'client backend') <> 'client backend')";
 
@@ -247,7 +247,7 @@ SELECT
     count(DISTINCT p.pid)::int                               AS backend_count
 FROM pg_wait_sampling_profile AS p
 WHERE coalesce(p.event_type, 'CPU') NOT IN (" + IgnoredTypeList + @")
-  AND p.event IS DISTINCT FROM " + IdleWorkerEvent + @"
+  AND coalesce(p.event, '') NOT IN (" + IdleWorkerEvents + @")
 GROUP BY coalesce(p.event_type, 'CPU'), coalesce(p.event, 'Running'), p.queryid
 ORDER BY sum(p.count) DESC, coalesce(p.event_type, 'CPU'), coalesce(p.event, 'Running')
 LIMIT " + SamplerTallyCap;
@@ -440,6 +440,12 @@ LIMIT " + SamplerTallyCap;
         while (await reader.NextResultAsync(cancellationToken));
 
         var tally = ParseTally(context.State.TryGetValue(TallyStateKey, out var carried) ? carried : null);
+        /* A series of an event the snapshot leaves out never moves again, and every full capture would write it. */
+        foreach (var key in tally.Keys.Where(k => IdleWorkerEvents.Contains($"'{k.Event}'", StringComparison.Ordinal)).ToList())
+        {
+            tally.Remove(key);
+        }
+
         /* #6836: a tally carried from a build that stored 0 for "not reported" on a target without the column.
            Fold those series into the NULL ones so the cumulative counts continue as one series rather than
            freezing at the old key and being written unchanged at every full capture. */

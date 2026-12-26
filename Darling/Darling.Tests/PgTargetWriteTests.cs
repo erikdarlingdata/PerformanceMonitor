@@ -1051,9 +1051,10 @@ public sealed class PgTargetWriteTests
             using (var doc = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, RestartServerName, 4, as_of: asOf)))
             {
                 var root = doc.RootElement;
-                foreach (var withheld in new[] { "checkpoints_requested", "pct_checkpoints_requested", "checkpoint_write_time_ms", "checkpoint_sync_time_ms", "buffers_written_checkpoint" })
+                foreach (var withheld in new[] { "checkpoints_requested", "pct_checkpoints_requested", "checkpoint_write_time_ms", "checkpoint_sync_time_ms", "buffers_written_checkpoint", "slru_written_checkpoint" })
                 {
                     Assert.Equal(JsonValueKind.Null, root.GetProperty(withheld).ValueKind);
+                    Assert.Contains(withheld, root.GetProperty("note").GetString(), StringComparison.Ordinal);
                 }
 
                 Assert.Equal(48, root.GetProperty("checkpoints_timed").GetInt64());
@@ -1063,7 +1064,6 @@ public sealed class PgTargetWriteTests
                 Assert.False(root.GetProperty("counter_reset").GetBoolean());
                 var note = root.GetProperty("note").GetString();
                 Assert.Contains("PostgreSQL RESTARTED inside this window", note, StringComparison.Ordinal);
-                Assert.Contains("checkpoint_write_time_ms, checkpoint_sync_time_ms and buffers_written_checkpoint are null", note, StringComparison.Ordinal);
             }
 
             using (var doc = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, SteadyServerName, 4, as_of: asOf)))

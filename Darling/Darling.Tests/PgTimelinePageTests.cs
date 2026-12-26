@@ -100,6 +100,20 @@ public sealed class PgTimelinePageTests
         Assert.Equal("None reported in this window.", r.GetProperty("eventsQuiet").GetString());
     }
 
+    /// <summary>#13296: a class with no wait in a watched bucket reads 0 there, and only a server that made restart points gets a line for them.</summary>
+    [Fact]
+    public void AQuietBucketReadsZero_AndAStandbyGetsItsRestartPoints()
+    {
+        var r = Run();
+        double[] Values(string list, string label) => r.GetProperty(list).EnumerateArray().Single(s => s.GetProperty("label").GetString() == label)
+            .GetProperty("values").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+        Assert.Equal(new[] { 1.0, 3.0, 0.0 }, Values("sparseWaits", "Lock"));
+        Assert.Equal(new[] { 4.0, 6.0, 4.0 }, Values("sparseWaits", "IO"));
+        Assert.Equal(new[] { 0.0, 2.0 }, Values("standby", "Restart points"));
+        Assert.Equal(2, r.GetProperty("primary").GetArrayLength());
+    }
+
     [Fact]
     public void TheAlertsRow_KeepsOnlyAlertsInsideTheStartExclusiveEndInclusiveWindow_AndNamesEachWithItsSeverity()
     {
