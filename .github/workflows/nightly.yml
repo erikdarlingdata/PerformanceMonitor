@@ -1,4 +1,6 @@
 name: Nightly Build
+# The runs API does not return a run's inputs, so a run that will not publish says so in its title: the `check` job reads it.
+run-name: Nightly Build${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.publish) == 'false' && ' (no publish)' || '' }}
 
 on:
   schedule:
@@ -105,6 +107,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       has_changes: ${{ steps.check.outputs.has_changes }}
       stamp: ${{ steps.stamp.outputs.stamp }}
@@ -176,6 +181,18 @@ jobs:
               echo "The nightly release was already built from ${GITHUB_SHA} — skipping the late scheduled rebuild (#8731)"
               exit 0
             fi
+            # A run that is still building this commit has no tag yet. A second run cancels its Linux and WPF checks (they share a
+            # concurrency group per ref) and then replaces its release. A map-only run skips `build`, so it does not count.
+            # Only a first attempt on dev that may publish counts. `gh api` prints an error's body to stdout, so a failed lookup is emptied.
+            RUNS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/nightly.yml/runs?branch=dev&head_sha=${GITHUB_SHA}&event=workflow_dispatch&per_page=20" --jq ".workflow_runs[] | select(.status != \"completed\" and .run_attempt == 1 and .id < ${GITHUB_RUN_ID} and (.display_title | endswith(\"(no publish)\") | not)) | .id" 2>/dev/null) || RUNS=""
+            for RUN in ${RUNS}; do
+              BUILDS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN}/jobs?per_page=100" --jq '[.jobs[] | select(.name == "build" and .conclusion != "skipped" and .conclusion != "failure" and .conclusion != "cancelled")] | length' 2>/dev/null) || BUILDS=0
+              if [ "${BUILDS}" != "0" ]; then
+                echo "has_changes=false" >> "$GITHUB_OUTPUT"
+                echo "Run ${RUN} is already building ${GITHUB_SHA} — skipping the late scheduled rebuild"
+                exit 0
+              fi
+            done
           fi
           echo "has_changes=true" >> "$GITHUB_OUTPUT"
           echo "New commits found — building nightly"
