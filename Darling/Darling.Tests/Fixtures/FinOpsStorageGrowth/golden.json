@@ -156,52 +156,52 @@
       {
         "ObjectKey": "dbo.Lines",
         "Day": "anchor-5d",
-        "ReservedMb": {}
+        "ReservedMb": 50
       },
       {
         "ObjectKey": "dbo.Lines",
         "Day": "anchor-3d",
-        "ReservedMb": {}
+        "ReservedMb": 70
       },
       {
         "ObjectKey": "dbo.Lines",
         "Day": "anchor-1d",
-        "ReservedMb": {}
+        "ReservedMb": 100
       },
       {
         "ObjectKey": "dbo.NewTable",
         "Day": "anchor-1d",
-        "ReservedMb": {}
+        "ReservedMb": 12.5
       },
       {
         "ObjectKey": "dbo.Orders",
         "Day": "anchor-5d",
-        "ReservedMb": {}
+        "ReservedMb": 100
       },
       {
         "ObjectKey": "dbo.Orders",
         "Day": "anchor-3d",
-        "ReservedMb": {}
+        "ReservedMb": 120
       },
       {
         "ObjectKey": "dbo.Orders",
         "Day": "anchor-1d",
-        "ReservedMb": {}
+        "ReservedMb": 167
       },
       {
         "ObjectKey": "dbo.TiedOne",
         "Day": "anchor-5d",
-        "ReservedMb": {}
+        "ReservedMb": 10
       },
       {
         "ObjectKey": "dbo.TiedOne",
         "Day": "anchor-3d",
-        "ReservedMb": {}
+        "ReservedMb": 15
       },
       {
         "ObjectKey": "dbo.TiedOne",
         "Day": "anchor-1d",
-        "ReservedMb": {}
+        "ReservedMb": 20
       }
     ],
     "indexDetailOrders": [
