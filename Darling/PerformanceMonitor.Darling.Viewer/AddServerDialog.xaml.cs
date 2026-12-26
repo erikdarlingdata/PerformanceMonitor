@@ -104,12 +104,13 @@ public partial class AddServerDialog : Window
             PostgresEngineRadio.IsChecked = true;
             PortBox.Text = existing.Port > 0 ? existing.Port.ToString(CultureInfo.InvariantCulture) : "";
 
-            /* #5452: the stored role. The external ID is not read back: the box stays empty and the line under it says
-               whether one is set. */
-            AwsRoleBox.Text = existing.AwsRoleArn ?? "";
-            AwsExternalIdState.Text = existing.AwsExternalIdSet ? AwsExternalIdSetNote : AwsExternalIdNoneNote;
             PatroniUrlsBox.Text = existing.PatroniUrls ?? "";
         }
+
+        /* #5452: the stored role, on either engine (#13242). The external ID is not read back: the box stays empty and the line under
+           it says whether one is set. */
+        AwsRoleBox.Text = existing.AwsRoleArn ?? "";
+        AwsExternalIdState.Text = existing.AwsExternalIdSet ? AwsExternalIdSetNote : AwsExternalIdNoneNote;
         AzureResourceIdBox.Text = existing.AzureResourceId ?? "";
         GoogleResourceNameBox.Text = existing.GoogleResourceName ?? "";
         SqlServerEngineRadio.IsEnabled = false;
@@ -741,23 +742,16 @@ public partial class AddServerDialog : Window
             return null;
         }
 
-        /* #5452: the AWS role belongs to a PostgreSQL target; a SQL Server row keeps whatever it already holds. */
-        var awsRole = _existing?.AwsRoleArn;
-        string? awsExternalId = null;
-        var awsExternalIdSent = false;
-        if (isPostgres)
+        /* #5452, #13242: the AWS role of a target on Amazon RDS or Aurora, of either engine. */
+        var (awsRole, awsExternalId, awsExternalIdSent, awsError) = ResolveAwsRole(
+            AwsRoleBox.Text, AwsExternalIdBox.Password, AwsClearExternalIdBox.IsChecked == true, _existing?.AwsRoleArn, _existing?.AwsExternalIdSet == true);
+        awsError ??= awsRole is null ? null : AwsRoleSettings.ValidateTarget(isPostgres, host,
+            /* What the last connect found holds for the same host only, and a stored role does not block another edit. */
+            string.Equals(host, _existing?.Host, StringComparison.OrdinalIgnoreCase) && awsRole != _existing?.AwsRoleArn ? _existing?.IsAwsRds : null);
+        if (awsError is not null)
         {
-            var (role, externalId, externalIdSent, awsError) = ResolveAwsRole(
-                AwsRoleBox.Text, AwsExternalIdBox.Password, AwsClearExternalIdBox.IsChecked == true, _existing?.AwsRoleArn, _existing?.AwsExternalIdSet == true);
-            if (awsError is not null)
-            {
-                error = awsError;
-                return null;
-            }
-
-            awsRole = role;
-            awsExternalId = externalId;
-            awsExternalIdSent = externalIdSent;
+            error = awsError;
+            return null;
         }
 
         var (azureResourceId, azureError) = ResolveAzureResourceId(AzureResourceIdBox.Text, isPostgres, host);

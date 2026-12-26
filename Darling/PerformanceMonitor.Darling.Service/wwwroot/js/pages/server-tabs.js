@@ -977,7 +977,7 @@ export const SERVER_TABS = [
         "",
         "No trace flags changed in this window."
       ),
-      /* #13241, #13243: what the cloud provider reports for a server on Cloud SQL or Azure SQL, one read for four panels. None is drawn on any other SQL Server. */
+      /* #13241, #13242, #13243: what the cloud provider reports for a server on Cloud SQL, Amazon RDS or Azure SQL, one read for four panels. None is drawn on any other SQL Server. */
       ...fanout("get_instance_events", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Cloud Instance Events",

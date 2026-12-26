@@ -89,6 +89,9 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>Drops the assumed-role sessions that no enabled server names any more (#5452). Called after each reload of the server list.</summary>
     internal void RetainAwsRoles(IEnumerable<Targets.AwsRoleKey> liveKeys) => _awsRoles.Retain(liveKeys);
 
+    /// <summary>The tests' way to hand the runner roles over a scripted STS (#13242).</summary>
+    internal Targets.AwsRoleCredentialCache AwsRolesForTests { init => _awsRoles = value; }
+
     /// <summary>The role-credential cache the RDS readers use, for the tests (#5452).</summary>
     internal Targets.AwsRoleCredentialCache AwsRoles => _awsRoles;
 
@@ -1113,7 +1116,7 @@ LIMIT 1";
         var ingestor = PublishedRdsEventsIngestor();
 
         var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken: cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -1121,12 +1124,15 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote));
     }
 
-    /// <summary>The operations of a SQL Server on Google Cloud SQL (#13241), or the Azure Activity Log of an Azure SQL target (#13243).</summary>
+    /// <summary>The operations of a SQL Server on Google Cloud SQL (#13241), the Azure Activity Log of an Azure SQL target (#13243) or the RDS events of one on Amazon RDS (#13242).</summary>
     public Task<CollectorRunResult> IngestInstanceCloudEventsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
         server.Target.IsAzureSql
             ? RunAzureSqlAsync(PublishedAzureEventsIngestor().IngestAsync(
                 server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, cancellationToken,
                 InstanceCloudEventsCollector.Instance, server.Config.Database), "no new Azure Activity Log event this cycle")
+            : server.Target.IsAwsRds
+            ? RunSqlServerRdsAsync(server, RdsEventsEmptyNote, readsCloudWatch: false, (host, store, ct) => PublishedRdsEventsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, InstanceCloudEventsCollector.Instance, store, ct), cancellationToken)
             : IngestGoogleEventsAsync(server, InstanceCloudEventsCollector.Instance, cancellationToken);
 
     private static async Task<CollectorRunResult> RunAzureSqlAsync(Task<RdsIngestOutcome> run, string? emptyNote)
@@ -1138,6 +1144,22 @@ LIMIT 1";
 
         return new CollectorRunResult(azure.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
             azure.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
+    }
+
+    private Targets.AwsHostCredentials _awsHost = new();
+
+    /// <summary>The tests' way to say whether the monitoring host has AWS credentials, without a search.</summary>
+    internal void UseAwsHostCredentialsForTests(Targets.AwsHostCredentials credentials) => _awsHost = credentials;
+
+    private async Task<CollectorRunResult> RunSqlServerRdsAsync(
+        ServerRuntime server, string nothingNewNote, bool readsCloudWatch,
+        Func<string, Targets.RdsStorePhase, CancellationToken, Task<RdsIngestOutcome>> ingest, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var (outcome, note) = await Targets.SqlServerRdsRun.RunAsync(server, _awsHost, _awsRoles, readsCloudWatch, ingest, cancellationToken);
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements, note ?? (outcome.Rows == 0 ? nothingNewNote : null));
     }
 
     private async Task<CollectorRunResult> IngestGoogleEventsAsync(
@@ -1210,7 +1232,7 @@ LIMIT 1";
         var ingestor = PublishedRdsMetricsIngestor();
 
         var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken: cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -1218,12 +1240,15 @@ LIMIT 1";
             RdsIngestNote(outcome, RdsMetricsNotReachedNote, RdsMetricsEmptyNote));
     }
 
-    /// <summary>The Cloud Monitoring figures of a SQL Server on Google Cloud SQL (#13241), or the Azure Monitor ones of an Azure SQL target (#13243).</summary>
+    /// <summary>The Cloud Monitoring figures of a SQL Server on Google Cloud SQL (#13241), the Azure Monitor ones of an Azure SQL target (#13243) or the CloudWatch ones on Amazon RDS (#13242).</summary>
     public Task<CollectorRunResult> IngestInstanceCloudMetricsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
         server.Target.IsAzureSql
             ? RunAzureSqlAsync(PublishedAzureMetricsIngestor().IngestAsync(
                 server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, cancellationToken,
                 InstanceCloudMetricsCollector.Instance, server.Config.Database), "no new Azure Monitor signal datapoint this cycle")
+            : server.Target.IsAwsRds
+            ? RunSqlServerRdsAsync(server, RdsMetricsEmptyNote, readsCloudWatch: true, (host, store, ct) => PublishedRdsMetricsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, InstanceCloudMetricsCollector.Instance, store, ct), cancellationToken)
             : IngestGoogleMetricsAsync(server, InstanceCloudMetricsCollector.Instance, cancellationToken);
 
     private async Task<CollectorRunResult> IngestGoogleMetricsAsync(
@@ -1274,7 +1299,7 @@ LIMIT 1";
         var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
 
         var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken: cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -1291,11 +1316,14 @@ LIMIT 1";
     /// <summary>Hands this runner the ingestor <see cref="PublishedAzureSqlInstancesIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
     internal void UseAzureSqlInstancesIngestorForTests(Targets.AzureSqlInstancesIngestor ingestor) => Volatile.Write(ref _azureSqlInstances, ingestor);
 
-    /// <summary>The instances and maintenance of a SQL Server on Google Cloud SQL (#13241), or the databases or managed instance of an Azure SQL target (#13243).</summary>
+    /// <summary>The instances and maintenance of a SQL Server on Google Cloud SQL (#13241) or Amazon RDS (#13242), or the databases or managed instance of an Azure SQL target (#13243).</summary>
     public Task<CollectorRunResult> IngestInstanceCloudStateAsync(ServerRuntime server, CancellationToken cancellationToken) =>
         server.Target.IsAzureSql
             ? RunAzureSqlAsync(PublishedAzureSqlInstancesIngestor().IngestAsync(
                 server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, server.Config.Database, cancellationToken), null)
+            : server.Target.IsAwsRds
+            ? RunSqlServerRdsAsync(server, RdsClusterEmptyNote, readsCloudWatch: false, (host, store, ct) => PublishedRdsClusterIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, InstanceCloudStateCollector.Instance, store, ct), cancellationToken)
             : IngestGoogleInstancesAsync(server, InstanceCloudStateCollector.Instance, cancellationToken);
 
     private async Task<CollectorRunResult> IngestGoogleInstancesAsync(

@@ -53,14 +53,19 @@ public sealed class RdsInstanceClusterIngestor
     }
 
     /// <param name="host">The target's connection host. A non-RDS host means AWS was never asked, and the outcome says so.</param>
+    /// <param name="into">The collector whose table takes the rows. A SQL Server one (#13242) also stores the status and the availability, asked anew each run.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
         string host,
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
+        CollectorDefinitionBase<PgInstanceClusterCollector.Row>? into = null,
+        RdsStorePhase? store = null,
         CancellationToken cancellationToken = default)
     {
+        into ??= PgInstanceClusterCollector.Instance;
+        var isSqlServer = into.TargetEngine == CollectorTargetEngine.SqlServer;
         var endpoint = RdsEndpoint.TryParse(host);
 
         if (endpoint is null)
@@ -79,7 +84,7 @@ public sealed class RdsInstanceClusterIngestor
                 + "specific instance so the cluster shape belongs to a server that can be named.");
         }
 
-        var store = new RdsStorePhase(StoreClock);
+        store ??= new RdsStorePhase(StoreClock);
         var scope = AwsRoleKey.ScopeOf(role);
         IReadOnlyList<RdsPendingMaintenance> maintenance = [];
         RdsControlPlaneUnavailableException? maintenanceFailure = null;
@@ -91,6 +96,11 @@ public sealed class RdsInstanceClusterIngestor
             try
             {
                 await _verifier.EnsureAsync(rds, parsed, host, serverId, cancellationToken, loginConnectionString, scope);
+
+                if (isSqlServer)
+                {
+                    await _verifier.RefreshShapeAsync(rds, parsed, host, serverId, TimeSpan.FromMinutes(5), cancellationToken, scope);
+                }
             }
             catch (Exception ex) when (ex is not (RdsEndpointMismatchException or RdsControlPlaneUnavailableException or OperationCanceledException)
                 && AwsRoleAssumeException.Find(ex) is null)
@@ -131,7 +141,7 @@ public sealed class RdsInstanceClusterIngestor
             throw;
         }
 
-        var rows = MemberRows(_verifier.ShapeOf(parsed, host, serverId, scope));
+        var rows = MemberRows(_verifier.ShapeOf(parsed, host, serverId, scope), isSqlServer);
         rows.AddRange(MaintenanceRows(maintenance));
 
         var written = 0;
@@ -139,7 +149,7 @@ public sealed class RdsInstanceClusterIngestor
         if (rows.Count > 0)
         {
             written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-                PgInstanceClusterCollector.Instance, _postgres, _logger, serverId, storageName, rows,
+                into, _postgres, _logger, serverId, storageName, rows,
                 "cluster shape and pending maintenance row(s)", "RDS DescribeDBClusters and DescribePendingMaintenanceActions", cancellationToken));
         }
 
@@ -165,11 +175,13 @@ public sealed class RdsInstanceClusterIngestor
             .ToList();
 
     /// <summary>One <c>member</c> row per instance the describe call reported. A target with no shape (the check is off) stores none.</summary>
-    internal static List<PgInstanceClusterCollector.Row> MemberRows(RdsEndpointShape? shape)
+    internal static List<PgInstanceClusterCollector.Row> MemberRows(RdsEndpointShape? shape, bool withStatus = false)
         => (shape?.Members ?? [])
             .Select(member => new PgInstanceClusterCollector.Row(
                 PgInstanceClusterCollector.MemberKind, member.MemberId, member.Role, member.ParameterGroupStatus, shape!.ObservedUtc,
                 null, null, null, null, null,
-                member.InstanceClass, member.StorageType, member.MinAcu, member.MaxAcu))
+                member.InstanceClass, member.StorageType, member.MinAcu, member.MaxAcu,
+                withStatus ? member.Status : null,
+                withStatus && member.MultiAz is { } multiAz ? multiAz ? "Multi-AZ" : "Single-AZ" : null))
             .ToList();
 }

@@ -146,11 +146,35 @@ public sealed class AwsRoleEditTests
     }
 
     [Fact]
-    public void ARole_OnASqlServerTarget_IsRefused()
+    public void ARole_OnASqlServer_IsRefusedOnlyWhenItIsKnownNotToBeOnRds()
     {
-        var (plan, error) = Plan(SqlServerRow(), $"{{\"aws_role_arn\":\"{RoleA}\"}}", AwsRoleAllowlist.From([RoleA]));
+        var body = $"{{\"aws_role_arn\":\"{RoleA}\"}}";
+        var (plan, error) = Plan(SqlServerRow() with { IsAwsRds = false }, body, AwsRoleAllowlist.From([RoleA]));
         Assert.Null(plan);
-        Assert.Equal(AwsRoleSettings.RoleNeedsPostgresMessage, error);
+        Assert.Equal(AwsRoleSettings.RoleNeedsRdsMessage, error);
+
+        /* #13242: on RDS, or not connected to yet, the role is taken. */
+        foreach (var isAwsRds in new bool?[] { true, null })
+        {
+            var (taken, none) = Plan(SqlServerRow() with { IsAwsRds = isAwsRds }, body, AwsRoleAllowlist.From([RoleA]));
+            Assert.Null(none);
+            Assert.Equal(RoleA, taken!.NewAwsRoleArn);
+        }
+    }
+
+    [Fact]
+    public void AStoredRole_IsRefusedOnAMoveToAzure_AndTakenOnAnRdsEndpoint_WhateverTheOldHostWas()
+    {
+        var list = AwsRoleAllowlist.From([RoleA]);
+        var (moved, refusal) = Plan(SqlServerRow() with { Auth = "windows", Username = null, AwsRoleArn = RoleA, IsAwsRds = true }, "{\"host\":\"example.database.windows.net\"}", list);
+        Assert.Null(moved);
+        Assert.Equal(AwsRoleSettings.RoleNeedsRdsMessage, refusal);
+
+        var onRds = SqlServerRow() with { Host = "solo.abc123.us-east-1.rds.amazonaws.com", IsAwsRds = false };
+        var (taken, none) = Plan(onRds, $"{{\"aws_role_arn\":\"{RoleA}\"}}", list);
+        Assert.Null(none);
+        Assert.Equal(RoleA, taken!.NewAwsRoleArn);
+        Assert.Null(AwsRoleSettings.ValidateTarget(isPostgres: false, "solo.abc123.rds.cn-north-1.amazonaws.com.cn", isAwsRds: false));
     }
 
     [Fact]
@@ -375,9 +399,9 @@ public sealed class AwsRoleEditTests
         var (_, badRole, _) = Edit.ParseRequest(AddJson(",\"aws_role_arn\":\"nope\""), key, false, list);
         Assert.Contains(badRole, r => r.Detail == AwsRoleSettings.InvalidRoleMessage);
 
-        var sqlServer = "[{\"host\":\"sql-09.example.test\",\"auth\":\"SQL\",\"username\":\"u\",\"password\":\"pw-secret-1\",\"aws_role_arn\":\"" + RoleA + "\"}]";
+        var sqlServer = "[{\"host\":\"sql-09.database.windows.net\",\"auth\":\"SQL\",\"username\":\"u\",\"password\":\"pw-secret-1\",\"aws_role_arn\":\"" + RoleA + "\"}]";
         var (_, onSql, _) = Edit.ParseRequest(sqlServer, key, false, list);
-        Assert.Contains(onSql, r => r.Detail == AwsRoleSettings.RoleNeedsPostgresMessage);
+        Assert.Contains(onSql, r => r.Detail == AwsRoleSettings.RoleNeedsRdsMessage);
     }
 
     [Fact]

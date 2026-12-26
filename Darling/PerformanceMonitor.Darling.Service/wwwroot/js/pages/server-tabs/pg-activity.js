@@ -412,9 +412,11 @@ export function pgPendingMaintenanceNoteShort(data) {
   return at ? "Nothing is queued, as of the newest snapshot" + at + "." : null;
 }
 
-/* #13241: the short notes of the four cloud panels of a SQL Server. cluster_status is "precondition" only when no resource name or id is set.
-   A short note of an empty grid says that there is a reason, and the read's own text is one click away. */
+/* #13241: the short notes of the four cloud panels of a SQL Server. On Google and Azure, cluster_status is "precondition" only when no resource name or id is set.
+   On AWS the first sentence of each list's own note says what is missing. A short note of an empty grid says that there is a reason, and the read's own text is one click away. */
+const noteReason = (note) => String(note).split(/(?<=\.)\s/)[0];
 function cloudEmptyNoteShort(data, note) {
+  if (data.provider === "AWS") return note ? noteReason(note) : null;
   if (data.cluster_status === "precondition") {
     const setting = /Azure resource id/.test(String(data.cluster_note || "")) ? "Azure resource id" : "Google resource name";
     return "No " + setting + " is set. Set it on the server's settings.";
@@ -425,12 +427,21 @@ const cloudNoteShort = (rowsKey, noteKey, overRows) => (data) => {
   if (!data || !Array.isArray(data[rowsKey])) return null;
   return data[rowsKey].length > 0 ? overRows : cloudEmptyNoteShort(data, data[noteKey]);
 };
-export const cloudEventsNoteShort = cloudNoteShort("events", "events_note", null);
+/* Over rows, the events note is there only when the collector no longer reads the provider's list, so the page shows it there too. */
+export const cloudEventsNoteShort = (data) => {
+  if (!data || !Array.isArray(data.events)) return null;
+  if (data.events.length === 0) return cloudEmptyNoteShort(data, data.events_note);
+  return data.events_note ? noteReason(data.events_note) : null;
+};
 export const cloudMetricsNoteShort = cloudNoteShort("instance_signals", "signals_note", "Each row is the newest reading of one metric, with its own time.");
 export const cloudInstancesNoteShort = cloudNoteShort("cluster_members", "cluster_note", "The newest snapshot of the instances.");
 export function cloudMaintenanceNoteShort(data) {
   if (!data) return null;
-  return pgPendingMaintenanceNoteShort(data) || cloudEmptyNoteShort(data, data.pending_note);
+  /* A run that did not look or was refused has its reason after the first sentence. A failed run has only the first one. */
+  const note = String(data.pending_note || "")
+    .replace(/^pending_maintenance is NOT read(: the run that stored this snapshot ended as PERMISSIONS at \S+)?\. /, "")
+    .replace(/^pending_maintenance /, "The queued maintenance ");
+  return pgPendingMaintenanceNoteShort(data) || cloudEmptyNoteShort(data, note);
 }
 /* #13270: a note over rows, or a plain fact about an empty list, is quiet. A note that says why a list is empty stays yellow. */
 const hasRows = (data, key) => !!data && Array.isArray(data[key]) && data[key].length > 0;

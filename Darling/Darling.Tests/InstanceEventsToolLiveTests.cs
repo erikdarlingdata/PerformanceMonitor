@@ -77,6 +77,27 @@ public sealed class InstanceEventsToolLiveTests
         Assert.Equal("orders", Text(Assert.Single(answer.GetProperty("cluster_members").EnumerateArray()), "member_id"));
         Assert.Null(Text(answer, "pending_maintenance_read_at"));
         Assert.DoesNotContain("Google", answer.GetRawText(), StringComparison.Ordinal);
+        Assert.Null(Text(answer, "events_note"));
+
+        /* #13242: rows do not say that reading has stopped, so the note does, until a run reads again. */
+        async Task<string?> NoteAfterAsync(int logId, string status, string? message, int minutesAgo)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES ($1, $2, $3, 'instance_cloud_events', $4, 1, $5, 0, $6)",
+                logId, ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-minutesAgo)), status, message ?? string.Empty);
+            return Text(await ReadAsync(store, ct), "events_note");
+        }
+
+        Assert.Contains("the role is missing", await NoteAfterAsync(1, "PERMISSIONS", "the role is missing", 8), StringComparison.Ordinal);
+        var failed = await NoteAfterAsync(2, "ERROR", "text of a driver", 6);
+        Assert.Contains("ERROR", failed, StringComparison.Ordinal);
+        Assert.DoesNotContain("text of a driver", failed, StringComparison.Ordinal);
+        Assert.Null(await NoteAfterAsync(3, "SUCCESS", null, 4));
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE config.config_monitored_servers SET azure_resource_id = NULL WHERE server_id = $1", ServerId);
+        Assert.Contains("Azure resource id", Text(await ReadAsync(store, ct), "events_note"), StringComparison.Ordinal);
     });
 
     [Fact]

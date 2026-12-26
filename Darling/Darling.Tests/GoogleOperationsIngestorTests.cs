@@ -182,7 +182,7 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
 
     /// <summary>#13241: the three collectors wait for nothing on a server that cannot run them: not on Cloud SQL, or without its resource name.</summary>
     [Fact]
-    public async Task ASqlServer_IsDueForTheCloudCollectors_OnlyOnCloudSqlWithAName()
+    public async Task ASqlServer_IsDueForTheCloudCollectors_OnlyOnRdsOrOnCloudSqlWithAName()
     {
         string[] cloud = ["instance_cloud_metrics", "instance_cloud_events", "instance_cloud_state"];
         await WithStoreAsync(MonitoredEngineKind.SqlServer, async (store, ct) =>
@@ -210,12 +210,22 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
 
             await SetNameAsync(store, Fakes.CloudSql, ct);
             Assert.Empty(await GatedAsync());
+
+            /* #13242: Amazon RDS needs no name. */
+            await using (var command = store.CreateCommand("UPDATE collect.servers SET is_cloud_sql = FALSE, is_aws_rds = TRUE"))
+            {
+                await command.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Empty(await GatedAsync());
+            Assert.Null(await NotCollectedAsync());
         });
 
         foreach (var name in cloud)
         {
             var collector = CollectorCatalog.Find(name)!;
             Assert.True(CollectorCatalog.AppliesTo(collector, new CollectorTargetInfo { IsCloudSql = true, GoogleResourceName = Fakes.CloudSql }));
+            Assert.True(CollectorCatalog.AppliesTo(collector, new CollectorTargetInfo { IsAwsRds = true }));
             Assert.False(CollectorCatalog.AppliesTo(collector, new CollectorTargetInfo { IsCloudSql = true }));
             Assert.False(CollectorCatalog.AppliesTo(collector, new CollectorTargetInfo { GoogleResourceName = Fakes.CloudSql }));
         }

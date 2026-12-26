@@ -41,17 +41,23 @@ public sealed class RdsControlPlaneUnavailableException : Exception
     public int RowsStored { get; set; }
 
     /// <summary>
-    /// The stored sentence for a refused control-plane read: the AWS text, the exact actions the monitoring host's role needs,
-    /// and that nothing was read, so a quiet timeline is not read as a quiet instance.
+    /// Who lacks the grant in a stored refusal (#13242): the role set on the server when it has one, because the calls are made as that role.
     /// </summary>
-    public static string RemedyFor(string awsMessage, IReadOnlyList<string> requiredActions)
+    public static string RefusedIdentity(bool serverHasRole) =>
+        serverHasRole ? "The AWS role set on this server" : "The MONITORING HOST's IAM role";
+
+    /// <summary>
+    /// The stored sentence for a refused control-plane read: who lacks which actions, that nothing was read, so a quiet timeline is not read
+    /// as a quiet instance, and last AWS's own text. A page that shows one sentence shows the first.
+    /// </summary>
+    public static string RemedyFor(string awsMessage, IReadOnlyList<string> requiredActions, bool serverHasRole = false)
     {
         ArgumentNullException.ThrowIfNull(requiredActions);
 
-        return $"{awsMessage}. The MONITORING HOST's IAM role lacks a grant this source needs, which is not a database grant: "
-            + "instance events (failover, restart, parameter changes, maintenance), instance signals (free storage, replica lag) and the cluster's pending maintenance come from the AWS control plane and CloudWatch, "
-            + $"so the role needs {string.Join(", ", requiredActions)}. "
-            + "Nothing was read this cycle: this is NOT 'no events happened' and NOT a healthy signal value.";
+        return $"{RefusedIdentity(serverHasRole)} lacks a grant this source needs: {string.Join(", ", requiredActions)}. It is not a database grant: "
+            + "instance events (failover, restart, parameter changes, maintenance), instance signals (free storage, replica lag) and the cluster's pending maintenance come from the AWS control plane and CloudWatch. "
+            + "Nothing was read this cycle: this is NOT 'no events happened' and NOT a healthy signal value. "
+            + $"AWS said: {awsMessage}";
     }
 
     /// <summary>

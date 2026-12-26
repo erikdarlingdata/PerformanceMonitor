@@ -53,7 +53,7 @@ public partial class ViewerServerTab
 
             return run.ReadMaintenance
                 ? null
-                : "the queued maintenance was not read. " + (CollectorOutcomeNote(_server.DisplayName, collector, run.Status, run.ErrorMessage, run.LoggedUtc)
+                : "the queued maintenance was not read. " + (CollectorHealthClassifier.DidNotLookReason(run.ErrorMessage) ?? CollectorOutcomeNote(_server.DisplayName, collector, run.Status, run.ErrorMessage, run.LoggedUtc)
                     ?? $"The run that stored this snapshot ended as {run.Status} at {BannerTime(run.LoggedUtc)}: {run.ErrorMessage}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

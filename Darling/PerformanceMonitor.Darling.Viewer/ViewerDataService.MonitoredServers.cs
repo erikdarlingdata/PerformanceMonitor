@@ -139,7 +139,8 @@ ORDER BY name";
 SELECT server_id, name, host, database, auth, username, encrypted_password, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, patroni_urls, google_resource_name, modified_at
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, patroni_urls, google_resource_name,
+       (SELECT s.is_aws_rds FROM servers AS s WHERE s.server_id = config_monitored_servers.server_id), modified_at
 FROM config_monitored_servers
 WHERE server_id = $1";
 
@@ -150,7 +151,8 @@ WHERE server_id = $1";
 SELECT server_id, name, host, database, auth, username, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, patroni_urls, google_resource_name, modified_at
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, patroni_urls, google_resource_name,
+       (SELECT s.is_aws_rds FROM servers AS s WHERE s.server_id = config_monitored_servers.server_id), modified_at
 FROM config_monitored_servers
 WHERE server_id = $1";
 
@@ -568,10 +570,11 @@ GROUP BY s.server_id";
         return await reader.ReadAsync(cancellationToken) ? WithModifiedAt(ReadMonitoredServerRow(reader), reader) : null;
     }
 
-    /// <summary>The by-id reads end in <c>modified_at</c>, which an edit's save compares (#12951).</summary>
+    /// <summary>The by-id reads end in what the last connect found about Amazon RDS (#13242) and in <c>modified_at</c>, which an edit's save compares (#12951).</summary>
     private static MonitoredServerRow WithModifiedAt(MonitoredServerRow row, NpgsqlDataReader reader)
     {
         var last = reader.FieldCount - 1;
+        row.IsAwsRds = reader.IsDBNull(last - 1) ? null : reader.GetBoolean(last - 1);
         row.ModifiedAt = reader.IsDBNull(last) ? null : reader.GetDateTime(last);
         return row;
     }
@@ -1263,6 +1266,9 @@ public sealed class MonitoredServerRow
     /// row has another value or is gone (#12951); null is not checked.</summary>
     public DateTime? ModifiedAt { get; set; }
 
+    /// <summary>Whether the last connect found the server on Amazon RDS (#13242). Null when no connect has, or when the read does not carry it.</summary>
+    public bool? IsAwsRds { get; set; }
+
     public string Name { get; set; } = "";
     public string Host { get; set; } = "";
     public string? Database { get; set; }
@@ -1313,7 +1319,7 @@ public sealed class MonitoredServerRow
 
     public bool IsEnabled { get; set; } = true;
 
-    /// <summary>The IAM role the service assumes to reach an Amazon RDS or Aurora PostgreSQL target (#5452), or null
+    /// <summary>The IAM role the service assumes to reach an Amazon RDS or Aurora target (#5452), or null
     /// to use the service's own credentials. Stored in <c>aws_role_arn</c>; the service uses it only if it is
     /// allowed (<c>allowedAwsRoles</c> or a darling.json server).</summary>
     public string? AwsRoleArn { get; set; }

@@ -11,17 +11,20 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
-/// <summary>#13241: the Cloud Instance sub-tab of Configuration Changes, what the provider's APIs say about a SQL Server on Google Cloud SQL or Azure SQL (#13243).</summary>
+/// <summary>#13241: the Cloud Instance sub-tab of Configuration Changes, what the provider's APIs say about a SQL Server on Google Cloud SQL, Azure SQL (#13243) or Amazon RDS (#13242).</summary>
 public partial class ViewerServerTab
 {
+    private bool IsSqlServerOnRds => !_server.IsPostgres && !_server.IsAzureSql && _server.AwsRdsKind != AwsRdsKind.None;
+
     /// <summary>Each of the three parts reads and fails on its own, so one refused read leaves the others with their rows.</summary>
     private async Task LoadCloudInstanceAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
-        if (!_server.IsCloudSql && !_server.IsAzureSql)
+        if (!_server.IsCloudSql && !_server.IsAzureSql && !IsSqlServerOnRds)
         {
             if (CloudInstanceTab.IsSelected && CloudInstanceTab.Parent is TabControl tabs)
             {
@@ -56,13 +59,20 @@ public partial class ViewerServerTab
             _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit, isSqlServer: true));
         ClientStep(timer, "Cloud instance events grid build", () => CloudEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
 
-        ShowNote(CloudEventsNote, page.Rows.Count > 0
+        var stopped = page.Rows.Count > 0 ? await CloudNoteOrNullAsync(_dataService.GetCloudEventsStoppedReasonAsync(_server, endUtc), "instance_cloud_events") : null;
+        ShowNote(CloudEventsNote, stopped is not null
+            ? new PanelNoteText($"Events after the last read are not here yet: {stopped}", $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
+            : page.Rows.Count > 0
             ? new PanelNoteText($"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.",
-                $"When is the time {(_server.IsAzureSql ? "Azure" : "Google")} stamped on the event.")
+                IsSqlServerOnRds
+                    ? "When is the time AWS stamped on the event. One restart sends two events, one before it and one after."
+                    : $"When is the time {(_server.IsAzureSql ? "Azure" : "Google")} stamped on the event.")
             : AzureEventsIdNote(_server, 0) ?? GoogleResourceNameNote(_server, 0, events: true) ?? await CloudEmptyNoteAsync("instance_cloud_events",
                 "No restart, failover or change was stored in this window.",
                 _server.IsAzureSql
                     ? "The Azure Activity Log held none, or the collector has not read the window yet. It needs the Monitoring Reader role on the server or instance."
+                    : IsSqlServerOnRds
+                    ? "The RDS event list held none, or the collector has not read the window yet. It needs rds:DescribeEvents and rds:DescribeDBInstances."
                     : "The Google Cloud operations list held none, or the collector has not read the window yet. It needs roles/cloudsql.viewer on the project.",
                 startUtc, endUtc));
     }
@@ -78,9 +88,11 @@ public partial class ViewerServerTab
             ? new PanelNoteText($"{CountText.Plural(rows.Count, "signal")}, the newest reading of each metric in the window.",
                 "Every row carries its own time and age. A metric that stopped publishing keeps its last reading.")
             : AzureResourceIdNote(_server, 0) ?? GoogleResourceNameNote(_server, 0, events: false) ?? await CloudEmptyNoteAsync("instance_cloud_metrics",
-                $"No {(_server.IsAzureSql ? "Azure Monitor" : "Google Cloud Monitoring")} signal was stored in this window.",
+                $"No {(_server.IsAzureSql ? "Azure Monitor" : IsSqlServerOnRds ? "CloudWatch" : "Google Cloud Monitoring")} signal was stored in this window.",
                 _server.IsAzureSql
                     ? "The collector reads Azure Monitor and needs the Monitoring Reader role on the server or instance."
+                    : IsSqlServerOnRds
+                    ? "The collector reads CloudWatch and needs cloudwatch:GetMetricData and rds:DescribeDBInstances."
                     : "The collector reads Google Cloud Monitoring and needs roles/monitoring.viewer on the project.",
                 startUtc, endUtc));
     }
@@ -98,6 +110,8 @@ public partial class ViewerServerTab
                 "No instance snapshot was stored in this window.",
                 _server.IsAzureSql
                     ? "The collector reads the databases of the server, or the managed instance, from Azure and needs the Monitoring Reader role on it."
+                    : IsSqlServerOnRds
+                    ? "The collector reads the instance and its maintenance from AWS and needs rds:DescribeDBInstances and rds:DescribePendingMaintenanceActions."
                     : "The collector reads the instances and their maintenance from Google Cloud and needs roles/cloudsql.viewer on the project.",
                 startUtc, endUtc));
             return;
@@ -120,7 +134,28 @@ public partial class ViewerServerTab
             null));
     }
 
-    /// <summary>An empty part's note: why the range was not watched when it was not, else the panel's own sentence. The hover names the role either way.</summary>
-    private async Task<PanelNoteText> CloudEmptyNoteAsync(string collectorName, string ownText, string detail, DateTime startUtc, DateTime endUtc) =>
-        new(await EmptyRangeNoteAsync(collectorName, startUtc, endUtc) ?? ownText, detail);
+    /// <summary>An empty part's note: what AWS needs when the run at the end of the range could not ask it, then why the range was not watched when it was not,
+    /// else the panel's own sentence. The hover names the role either way.</summary>
+    private async Task<PanelNoteText> CloudEmptyNoteAsync(string collectorName, string ownText, string detail, DateTime startUtc, DateTime endUtc)
+    {
+        return new(await CloudNotLookedAsync(collectorName, endUtc) ?? await EmptyRangeNoteAsync(collectorName, startUtc, endUtc) ?? ownText, detail);
+    }
+
+    /// <summary>Why AWS was not asked at the end of the range, or null when it was. Always null off RDS.</summary>
+    private async Task<string?> CloudNotLookedAsync(string collectorName, DateTime endUtc) =>
+        IsSqlServerOnRds ? await CloudNoteOrNullAsync(_dataService.GetDidNotLookReasonAsync(_server.ServerId, collectorName, endUtc), collectorName) : null;
+
+    /// <summary>A note from the collection log, or null when its read failed: the rows stay and the log has the failure.</summary>
+    private static async Task<string?> CloudNoteOrNullAsync(Task<string?> read, string collectorName)
+    {
+        try
+        {
+            return await read;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Cloud Instance", $"{collectorName} last run read failed: {ex.Message}");
+            return null;
+        }
+    }
 }

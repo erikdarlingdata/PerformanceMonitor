@@ -1647,6 +1647,10 @@ namespace PerformanceMonitor.Common
         public static bool IsDidNotLookNote(string? note) =>
             note is not null && note.Contains(DidNotLookNoteWords, StringComparison.Ordinal);
 
+        /// <summary>What a did-not-look note says before its marker words, as a sentence for a panel (#13242). Null for any other note.</summary>
+        public static string? DidNotLookReason(string? note) =>
+            IsDidNotLookNote(note) ? note![..note!.IndexOf(DidNotLookNoteWords, StringComparison.Ordinal)].TrimEnd(' ', '-', '.') + "." : null;
+
         /// <summary>
         /// Whether the newest denial postdates the newest success, so the undated <c>last_error</c> is current (#3010).
         /// </summary>

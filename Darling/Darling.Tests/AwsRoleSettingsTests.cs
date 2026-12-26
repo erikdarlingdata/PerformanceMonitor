@@ -180,8 +180,8 @@ public sealed class AwsRoleSettingsTests
             "An external ID needs an AWS role ARN. Set the role, or clear the external ID.",
             AwsRoleSettings.ExternalIdNeedsRoleMessage);
         Assert.Equal(
-            "An AWS role applies only to a PostgreSQL target on Amazon RDS or Aurora.",
-            AwsRoleSettings.RoleNeedsPostgresMessage);
+            "An AWS role applies only to a target on Amazon RDS or Aurora, and this SQL Server is not on Amazon RDS.",
+            AwsRoleSettings.RoleNeedsRdsMessage);
         Assert.Equal(
             "Changing the AWS role needs the external ID with it: send the external ID again, or clear it.",
             AwsRoleSettings.RoleChangeNeedsExternalIdMessage);

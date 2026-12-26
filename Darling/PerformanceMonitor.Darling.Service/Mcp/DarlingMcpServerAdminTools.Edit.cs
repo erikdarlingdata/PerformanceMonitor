@@ -236,7 +236,7 @@ public sealed partial class DarlingMcpServerAdminTools
         "Changes ONLY the fields named in changes_json, a JSON object. Keys: display_name, host, port (PostgreSQL), " +
         "database, read_only_intent, auth (\"Windows\", \"SQL\", \"ServicePrincipal\", \"ManagedIdentity\"), username, " +
         "password, encrypt_mode, trust_server_certificate, multi_subnet_failover, query_store_replica, monthly_cost_usd, " +
-        "aws_role_arn, aws_external_id, capture_plans, alert_delivery_mode_override, expected_modified_at. The values mean what they mean in add_servers (query_store_replica: empty or null removes it; monthly_cost_usd: null clears it, stored as 0, the unset value). capture_plans is true (capture plans on this server), false (never), or null (follow the service-wide capture_plans flag, the Viewer's \"Use the service setting\"); alert_delivery_mode_override is \"Summary\", \"PerEvent\", or null (inherit the global delivery mode), the same values the Viewer's Edit Server dialog stores. Both are plain settings: no probe and no reconnect, and the service applies them on its next config poll without a restart. Naming engine, is_enabled, " +
+        "aws_role_arn, aws_external_id, azure_resource_id, google_resource_name, patroni_urls, capture_plans, alert_delivery_mode_override, expected_modified_at. The values mean what they mean in add_servers (query_store_replica: empty or null removes it; monthly_cost_usd: null clears it, stored as 0, the unset value). capture_plans is true (capture plans on this server), false (never), or null (follow the service-wide capture_plans flag, the Viewer's \"Use the service setting\"); alert_delivery_mode_override is \"Summary\", \"PerEvent\", or null (inherit the global delivery mode), the same values the Viewer's Edit Server dialog stores. Both are plain settings: no probe and no reconnect, and the service applies them on its next config poll without a restart. Naming engine, is_enabled, " +
         "excluded_databases or any other key is status \"invalid\". The server keeps its id: tags, history and " +
         "settings stay attached, even when the address changes; the old address then cannot be added as a new " +
         "server under the same spelling. PASSWORD: omit it, or leave it blank, to keep the stored one; a typed one replaces it and is the password itself (a value starting with env: or file: is refused, references are set in the configuration file). The stored secret cannot be " +
@@ -244,7 +244,7 @@ public sealed partial class DarlingMcpServerAdminTools
         "trust_server_certificate, multi_subnet_failover or query_store_replica of a SQL or ServicePrincipal server REQUIRES password " +
         "again, and so does switching into either mode; a name or cost change, and a Windows or ManagedIdentity " +
         "server, need none. AWS ROLE: aws_role_arn (an IAM role ARN such as arn:aws:iam::123456789012:role/darling-monitor) " +
-        "applies to a PostgreSQL target only and can be set or changed only to a role darling.json's allowedAwsRoles lists; " +
+        "applies to a target on RDS or Aurora and can be set or changed only to a role darling.json's allowedAwsRoles lists; " +
         "omit it, or leave it blank, to keep the stored role, and send null to remove it (always allowed, and the " +
         "external ID goes with it). aws_external_id is write-only and never returned (current shows aws_external_id_set): " +
         "omit it to keep the stored one, send text to replace it, send null to clear it. Changing the role on a target " +
@@ -1501,9 +1501,11 @@ LIMIT 1";
            removes it, always allowed, and takes the external ID with it. A role set or changed must be on darling.json's
            list; the same role as stored is no change and is not checked. */
         var newRole = c.HasAwsRole ? c.AwsRoleArn : row.AwsRoleArn;
-        if (!isPostgres && (c.AwsRoleArn is not null || c.AwsExternalId is not null))
+        var hostChanges = c.Host is not null && !string.Equals(c.Host, row.Host, StringComparison.OrdinalIgnoreCase);
+        if ((c.AwsRoleArn is not null || c.AwsExternalId is not null || (hostChanges && newRole is not null))
+            && AwsRoleSettings.ValidateTarget(isPostgres, c.Host ?? row.Host, hostChanges ? null : row.IsAwsRds) is { } targetRefusal)
         {
-            return (null, AwsRoleSettings.RoleNeedsPostgresMessage);
+            return (null, targetRefusal);
         }
 
         if (newRole is null && c.HasAwsExternalId && c.AwsExternalId is not null)
@@ -1744,7 +1746,7 @@ LIMIT 1";
         DateTime ModifiedAt, string? AwsRoleArn = null, bool AwsExternalIdSet = false, string? QueryStoreReplica = null,
         bool? CapturePlans = null, string? AlertDeliveryModeOverride = null, string? AzureResourceId = null,
         bool IsEnabled = true, IReadOnlyList<string>? ExcludedDatabases = null, string? PatroniUrls = null,
-        string? GoogleResourceName = null, string? EngineKind = null);
+        string? GoogleResourceName = null, string? EngineKind = null, bool? IsAwsRds = null);
 
     /// <summary><c>Occupied</c>: another definition holds the address the edit moves to. <c>ActualOccupied</c>: another
     /// definition holds the storage key the probe's connected database gives (#5240), the refusal
@@ -1785,7 +1787,8 @@ LIMIT 1";
 SELECT server_id, name, host, port, database, read_only_intent, engine, auth, username, encrypt_mode,
        trust_server_certificate, multi_subnet_failover, monthly_cost_usd, modified_at, aws_role_arn, aws_external_id_set,
        query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id, is_enabled, excluded_databases, patroni_urls,
-       google_resource_name, (SELECT s.engine_kind FROM servers AS s WHERE s.server_id = config_monitored_servers.server_id)
+       google_resource_name, (SELECT s.engine_kind FROM servers AS s WHERE s.server_id = config_monitored_servers.server_id),
+       (SELECT s.is_aws_rds FROM servers AS s WHERE s.server_id = config_monitored_servers.server_id)
 FROM config_monitored_servers WHERE server_id = $1";
 
     internal const string OtherServersSql =
@@ -1905,7 +1908,7 @@ FROM config_monitored_servers WHERE server_id = $1";
                 reader.IsDBNull(19) ? null : reader.GetString(19),
                 reader.IsDBNull(20) || reader.GetBoolean(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<string[]>(21),
                 reader.IsDBNull(22) ? null : reader.GetString(22), reader.IsDBNull(23) ? null : reader.GetString(23),
-                reader.IsDBNull(24) ? null : reader.GetString(24));
+                reader.IsDBNull(24) ? null : reader.GetString(24), reader.IsDBNull(25) ? null : reader.GetBoolean(25));
         }
 
         public async Task<List<string>> LoadOtherStorageKeysAsync(int serverId, CancellationToken cancellationToken)

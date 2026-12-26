@@ -117,11 +117,11 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// Whether a fault reaching <see cref="RunOneAsync"/>'s general catch counts as a timeout for the backoff (#8891): a SQL Server
-    /// command timeout (number -2) on a connection that stays, or an Azure Monitor or Google Cloud read that ran out of time, which holds a sweep slot
+    /// command timeout (number -2) on a connection that stays, or an Azure Monitor, Google Cloud or AWS read that ran out of time or got no answer for its role, which holds a sweep slot
     /// the other servers need. A timeout that dropped the connection is not this collector's statement.
     /// </summary>
     internal static bool IsBackoffTimeout(Exception ex, bool dropped) =>
-        ex is AzureMonitorTimeoutException or GoogleCloudTimeoutException || (!dropped && ex is SqlException { Number: -2 });
+        ex is AzureMonitorTimeoutException or GoogleCloudTimeoutException or RdsRunTimeoutException || (!dropped && ex is SqlException { Number: -2 });
 
     /// <summary>
     /// #6186: feeds one run's status to the repeat-failure backoff. A PERMISSIONS run with the same answer as the last, or a
@@ -816,7 +816,7 @@ public sealed partial class DarlingWorker
 
             await LogRunAsync(
                 server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0,
-                $"{ex.Message}. The MONITORING HOST's IAM role lacks a grant this source needs, which is "
+                $"{ex.Message}. {RdsControlPlaneUnavailableException.RefusedIdentity(runtime.Config.AwsRoleKey is not null)} lacks a grant this source needs, which is "
                 + "not a database grant: plan capture on managed PostgreSQL reads the server log through "
                 + "the RDS API, so the role needs rds:DescribeDBInstances, rds:DescribeDBClusters, "
                 + "rds:DescribeDBLogFiles and rds:DownloadDBLogFilePortion "
@@ -857,7 +857,7 @@ public sealed partial class DarlingWorker
 
             await LogRunAsync(
                 server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0,
-                $"{ex.Message}. The MONITORING HOST's IAM role lacks a grant this source needs, which is "
+                $"{ex.Message}. {RdsControlPlaneUnavailableException.RefusedIdentity(runtime.Config.AwsRoleKey is not null)} lacks a grant this source needs, which is "
                 + (collectorName == "pg_wait_insights"
                     ? "not a database grant: waits by statement on Aurora read AWS Performance Insights, "
                       + "so the role needs rds:DescribeDBInstances, rds:DescribeDBClusters and "
@@ -881,7 +881,7 @@ public sealed partial class DarlingWorker
 
             await LogRunAsync(
                 server, runtime, collectorName, "PERMISSIONS", ex.RowsStored, runClock.ElapsedMilliseconds, 0,
-                RdsControlPlaneUnavailableException.RemedyFor(ex.Message, ex.RequiredActions),
+                RdsControlPlaneUnavailableException.RemedyFor(ex.Message, ex.RequiredActions, runtime.Config.AwsRoleKey is not null),
                 fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
             return 0;
         }

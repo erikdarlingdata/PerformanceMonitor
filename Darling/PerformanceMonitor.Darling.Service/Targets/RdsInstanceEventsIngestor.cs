@@ -59,14 +59,18 @@ public sealed class RdsInstanceEventsIngestor
     }
 
     /// <param name="host">The target's connection host. A non-RDS host means the control plane was never asked, and the outcome says so.</param>
+    /// <param name="into">The collector whose table takes the rows: the PostgreSQL one, or its SQL Server twin (#13242).</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
         string host,
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
+        CollectorDefinitionBase<PgInstanceEventsCollector.Row>? into = null,
+        RdsStorePhase? store = null,
         CancellationToken cancellationToken = default)
     {
+        into ??= PgInstanceEventsCollector.Instance;
         var endpoint = RdsEndpoint.TryParse(host);
 
         if (endpoint is null)
@@ -85,7 +89,7 @@ public sealed class RdsInstanceEventsIngestor
                 + "specific instance so events belong to a server that can be named.");
         }
 
-        var store = new RdsStorePhase(StoreClock);
+        store ??= new RdsStorePhase(StoreClock);
         IReadOnlyList<RdsInstanceEvent> events;
 
         try
@@ -95,7 +99,7 @@ public sealed class RdsInstanceEventsIngestor
             await _verifier.EnsureAsync(
                 rds, parsed, host, serverId, cancellationToken, loginConnectionString, AwsRoleKey.ScopeOf(role));
 
-            var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
+            var watermark = await store.TimeAsync(() => GetWatermarkAsync(into, serverId, cancellationToken));
             var isCluster = parsed.Kind == RdsEndpointKind.ClusterWriter;
 
             /* The members are what the ownership check already received, so they cost no AWS call (#12056). */
@@ -105,11 +109,14 @@ public sealed class RdsInstanceEventsIngestor
 
             var now = (UtcNow ?? (() => DateTime.UtcNow))();
 
-            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members);
+            /* A SQL Server's runs can go without AWS for days, so its first read takes all that AWS keeps and the days before it are not lost (#13242). */
+            var firstLookback = into.TargetEngine == CollectorTargetEngine.SqlServer ? CollectorWatchRules.MaxCatchup(into.Name) : null;
+
+            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members, firstLookback);
 
             if (events.Count > 0)
             {
-                var stored = await store.TimeAsync(() => GetStoredKeysAsync(_postgres, PgInstanceEventsCollector.Instance, serverId, RdsEventsReader.StartFor(watermark, now), cancellationToken));
+                var stored = await store.TimeAsync(() => GetStoredKeysAsync(_postgres, into, serverId, RdsEventsReader.StartFor(watermark, now, firstLookback), cancellationToken));
                 events = events.Where(e => !stored.Contains((e.EventTimeUtc, e.SourceId, e.Message))).ToList();
             }
         }
@@ -144,7 +151,7 @@ public sealed class RdsInstanceEventsIngestor
             .ToList();
 
         var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-            PgInstanceEventsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "RDS DescribeEvents",
+            into, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "RDS DescribeEvents",
             cancellationToken));
 
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
@@ -187,11 +194,11 @@ public sealed class RdsInstanceEventsIngestor
     }
 
     /// <summary>The newest stored event time of this server, or null.</summary>
-    private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)
+    private async Task<DateTime?> GetWatermarkAsync(CollectorDefinitionBase<PgInstanceEventsCollector.Row> collector, int serverId, CancellationToken cancellationToken)
     {
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
-            "SELECT MAX(event_time) FROM collect.pg_instance_events WHERE server_id = $1", connection);
+            $"SELECT MAX(event_time) FROM collect.{collector.TargetTable} WHERE server_id = $1", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
 

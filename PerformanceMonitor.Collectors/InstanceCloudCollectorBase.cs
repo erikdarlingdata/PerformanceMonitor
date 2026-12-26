@@ -33,9 +33,11 @@ public abstract class InstanceCloudCollectorBase<TRow>(string name, PostgresColl
 
     public sealed override bool IsDarlingOnly => true;
 
-    /// <summary>A SQL Server on Google Cloud SQL whose resource name is set, or an Azure SQL target whose resource id is set (#13243).</summary>
+    /// <summary>A SQL Server on Google Cloud SQL whose resource name is set, an Azure SQL target whose resource id is set (#13243), or one on Amazon RDS
+    /// (#13242), where the endpoint names the instance.</summary>
     public sealed override bool AppliesTo(CollectorTargetInfo target) =>
-        (target.IsCloudSql && !string.IsNullOrEmpty(target.GoogleResourceName))
+        target.IsAwsRds
+        || (target.IsCloudSql && !string.IsNullOrEmpty(target.GoogleResourceName))
         || (target.IsAzureSql && !string.IsNullOrEmpty(target.AzureResourceId));
 
     public sealed override CollectorQuery BuildQuery(CollectorContext context) =>

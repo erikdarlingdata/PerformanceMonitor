@@ -423,6 +423,11 @@ public sealed class DarlingMcpPgInstanceEventsTools
             return ((isGoogle ? "Google Cloud" : "AWS") + " reported no pending maintenance action in the newest snapshot, which is the quiet answer.", cluster.CollectionTimeUtc);
         }
 
+        if (CollectorHealthClassifier.DidNotLookReason(run.ErrorMessage) is { } notLooked)
+        {
+            return ("pending_maintenance is NOT read. " + notLooked, null);
+        }
+
         /* A refusal's stored text names the IAM action to grant. Any other failure is named by its class, never by AWS's text. */
         return ($"pending_maintenance is NOT read: the run that stored this snapshot ended as {run.Status} at {McpHelpers.FormatUtcInstant(run.LoggedUtc)}"
             + (run.Status == CollectorRuntimePrecondition.DegradedStatus
@@ -467,12 +472,12 @@ public sealed class DarlingMcpPgInstanceEventsTools
             ?? await SignalsPreconditionAsync(postgres, serverId, serverName, cancellationToken)
             ?? await UnwatchedSentenceAsync(postgres, serverId, "pg_instance_metrics", windowStart, windowEnd, logger, cancellationToken);
 
-    internal static string SignalsNote(int signalCount, string? reason, string source)
+    internal static string SignalsNote(int signalCount, string? reason, string source, string? valueNote = null)
     {
         if (signalCount > 0)
         {
             return $"instance_signals holds the newest {source} datapoint per metric in the window, with its own metric_time and age_minutes. "
-                + "A metric the engine does not publish has no entry. A value is the average over its period, in the unit shown.";
+                + "A metric the engine does not publish has no entry. " + (valueNote ?? "A value is the average over its period, in the unit shown.");
         }
 
         return reason

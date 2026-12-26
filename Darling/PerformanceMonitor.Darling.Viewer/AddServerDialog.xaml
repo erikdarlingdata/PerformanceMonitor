@@ -88,29 +88,29 @@
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"
                        Text="Uses a username and password. A blank database means postgres."/>
 
-            <!-- #5452: the per-server AWS role, for an Amazon RDS or Aurora target the service reaches by assuming a
-                 role. Blank = the service's own credentials. Clearing the box on an edit clears the stored role. -->
-            <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
-                <TextBlock Text="AWS role ARN:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
-                <TextBox x:Name="AwsRoleBox" Width="360"
-                         ToolTip="Optional. The IAM role the service assumes to reach this target, such as arn:aws:iam::123456789012:role/darling-monitor. Blank uses the service's own AWS credentials."/>
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                <TextBlock Text="External ID:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
-                <PasswordBox x:Name="AwsExternalIdBox" Width="360"
-                             ToolTip="Optional. The external ID the role's trust policy asks for. Needs a role ARN. When one is set, leave this blank to keep it."/>
-                <CheckBox x:Name="AwsClearExternalIdBox" Content="Clear external ID" Margin="10,0,0,0" VerticalAlignment="Center"
-                          ToolTip="Removes the stored external ID. Leave unchecked to keep it."/>
-            </StackPanel>
-            <TextBlock x:Name="AwsExternalIdState" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="110,0,0,4"/>
-            <TextBlock x:Name="AwsRoleNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
-
             <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
                 <TextBlock Text="Patroni addresses:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
                 <TextBox x:Name="PatroniUrlsBox" Width="360"
                          ToolTip="Optional. Patroni REST addresses such as https://pg1:8008, separated by commas. Blank means none."/>
             </StackPanel>
         </StackPanel>
+
+        <!-- #5452: the per-server AWS role, for an Amazon RDS or Aurora target of either engine (#13242) the service reaches by assuming a
+             role. Blank = the service's own credentials. Clearing the box on an edit clears the stored role. -->
+        <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
+            <TextBlock Text="AWS role ARN:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+            <TextBox x:Name="AwsRoleBox" Width="360"
+                     ToolTip="Optional. The IAM role the service assumes to reach this target, such as arn:aws:iam::123456789012:role/darling-monitor. Blank uses the service's own AWS credentials."/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+            <TextBlock Text="External ID:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+            <PasswordBox x:Name="AwsExternalIdBox" Width="360"
+                         ToolTip="Optional. The external ID the role's trust policy asks for. Needs a role ARN. When one is set, leave this blank to keep it."/>
+            <CheckBox x:Name="AwsClearExternalIdBox" Content="Clear external ID" Margin="10,0,0,0" VerticalAlignment="Center"
+                      ToolTip="Removes the stored external ID. Leave unchecked to keep it."/>
+        </StackPanel>
+        <TextBlock x:Name="AwsExternalIdState" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="110,0,0,4"/>
+        <TextBlock x:Name="AwsRoleNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,0,0,4"/>
 
         <!-- #12299, #13243: the Azure resource id of an Azure server, for both engines. Clearing the box on an edit clears the stored id. -->
         <DockPanel Margin="0,0,0,4">

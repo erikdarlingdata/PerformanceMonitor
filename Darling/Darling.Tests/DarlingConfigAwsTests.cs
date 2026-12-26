@@ -126,15 +126,18 @@ public sealed class DarlingConfigAwsTests
     [Theory]
     [InlineData("sqlserver")]
     [InlineData("")]
-    public void Validate_RefusesARoleOnATargetThatIsNotPostgres(string engine)
+    public void Validate_RefusesARoleOnASqlServerThatCannotBeOnRds(string engine)
     {
         var server = PgServer(Role, null);
         server.Engine = engine;
         server.Auth = "integrated";
+        var refusal = $"server 'aurora-writer': {AwsRoleSettings.RoleNeedsRdsMessage}";
 
-        var problems = ConfigWith(server).Validate();
+        /* #13242: nothing says yet that this host is not on RDS. */
+        Assert.DoesNotContain(refusal, ConfigWith(server).Validate());
 
-        Assert.Contains($"server 'aurora-writer': {AwsRoleSettings.RoleNeedsPostgresMessage}", problems);
+        server.Host = "sql-09.database.windows.net";
+        Assert.Contains(refusal, ConfigWith(server).Validate());
     }
 
     [Fact]

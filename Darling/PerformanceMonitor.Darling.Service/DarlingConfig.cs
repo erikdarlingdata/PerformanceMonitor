@@ -700,16 +700,16 @@ public sealed class DarlingConfig
             }
 
             /* The AWS role (#5452): each value's format, an external ID needs a role, and a role needs a
-               PostgreSQL target. The texts come from the one validator every surface shares. */
+               target that can be on RDS. The texts come from the one validator every surface shares. */
             var awsRole = AwsRoleSettings.Normalize(server.AwsRoleArn);
             var awsProblem = AwsRoleSettings.ValidatePair(awsRole, AwsRoleSettings.Normalize(server.AwsExternalId));
             if (awsProblem is not null)
             {
                 problems.Add($"{label}: {awsProblem}");
             }
-            else if (awsRole is not null && !server.IsPostgres)
+            else if (awsRole is not null && AwsRoleSettings.ValidateTarget(server.IsPostgres, server.Host, null) is { } targetProblem)
             {
-                problems.Add($"{label}: {AwsRoleSettings.RoleNeedsPostgresMessage}");
+                problems.Add($"{label}: {targetProblem}");
             }
 
             /* The Azure resource id (#12299): its shape, the engine and host of its service, and the name matching the host. */
@@ -3054,7 +3054,7 @@ public sealed class MonitoredServer
 
     /// <summary>
     /// The AWS IAM role Darling assumes to reach this Amazon RDS or Aurora target (#5452), a role ARN such as
-    /// <c>arn:aws:iam::123456789012:role/darling-monitor</c>. Unset uses the process's own AWS credentials. PostgreSQL targets only.
+    /// <c>arn:aws:iam::123456789012:role/darling-monitor</c>. Unset uses the process's own AWS credentials. PostgreSQL and SQL Server targets (#13242).
     /// darling.json seeds only a new row (<c>ON CONFLICT DO NOTHING</c> in <c>StoreConfigProvider</c>), so edit a stored server from the web, MCP or viewer.
     /// </summary>
     [JsonPropertyName("awsRoleArn")]

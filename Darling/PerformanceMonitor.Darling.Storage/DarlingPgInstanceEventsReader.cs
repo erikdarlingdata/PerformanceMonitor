@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -69,8 +70,8 @@ public static class DarlingPgInstanceEventsReader
     /// <summary>How the run that stored a cluster snapshot ended (#13143).</summary>
     public sealed record PgInstanceClusterRun(string Status, string? ErrorMessage, DateTime LoggedUtc)
     {
-        /// <summary>Whether the run read the maintenance list. Any status but SUCCESS stored the members only.</summary>
-        public bool ReadMaintenance => string.Equals(Status, "SUCCESS", StringComparison.Ordinal);
+        /// <summary>Whether the run read the maintenance list. Any status but SUCCESS stored the members only, and so did a run whose note says it did not look (#13242).</summary>
+        public bool ReadMaintenance => string.Equals(Status, "SUCCESS", StringComparison.Ordinal) && !CollectorHealthClassifier.IsDidNotLookNote(ErrorMessage);
     }
 
     /// <summary>The rows plus the window's event count under the same kind filter.</summary>
@@ -92,7 +93,7 @@ public static class DarlingPgInstanceEventsReader
         AND   e.event_time <= $3
         AND   e.collection_time >= $2
         AND   ($4::text IS NULL OR e.event_kind = $4)
-        AND   (NOT $6::boolean OR COALESCE(e.event_kind, 'other') <> 'other')
+        AND   (NOT $6::boolean OR COALESCE(e.event_kind, 'other') <> 'other' OR e.categories ILIKE '%configuration change%')
         ORDER BY e.event_time DESC, e.source_id
         LIMIT $5
         """;
@@ -286,7 +287,8 @@ public static class DarlingPgInstanceEventsReader
 
     /// <summary>
     /// The events of the window, newest first. <paramref name="excludeOther"/> leaves out the routine events <c>RdsEventsReader.Classify</c> sorts
-    /// into <c>other</c> (the daily automated backup, for one), for the Daily Health Report (#12056).
+    /// into <c>other</c> (the daily automated backup, for one), for the Daily Health Report (#12056). A storage, class or Multi-AZ change is
+    /// <c>other</c> too, but RDS files it under "configuration change", so it stays (#13242).
     /// </summary>
     public static async Task<PgInstanceEventsPage> GetEventsAsync(
         NpgsqlDataSource dataSource,

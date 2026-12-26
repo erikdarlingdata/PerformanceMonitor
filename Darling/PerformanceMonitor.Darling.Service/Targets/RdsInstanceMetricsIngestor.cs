@@ -66,14 +66,19 @@ public sealed class RdsInstanceMetricsIngestor
     }
 
     /// <param name="host">The target's connection host. A non-RDS host means CloudWatch was never asked, and the outcome says so.</param>
+    /// <param name="into">The collector whose table takes the rows. A SQL Server one (#13242) also decides which metrics and limits are read.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
         string host,
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
+        CollectorDefinitionBase<PgInstanceMetricsCollector.Row>? into = null,
+        RdsStorePhase? store = null,
         CancellationToken cancellationToken = default)
     {
+        into ??= PgInstanceMetricsCollector.Instance;
+        var isSqlServer = into.TargetEngine == CollectorTargetEngine.SqlServer;
         var endpoint = RdsEndpoint.TryParse(host);
 
         if (endpoint is null)
@@ -92,7 +97,7 @@ public sealed class RdsInstanceMetricsIngestor
                 + "specific instance so signals belong to a server that can be named.");
         }
 
-        var store = new RdsStorePhase(StoreClock);
+        store ??= new RdsStorePhase(StoreClock);
 
         try
         {
@@ -123,10 +128,18 @@ public sealed class RdsInstanceMetricsIngestor
             throw;
         }
 
-        /* A cluster's volume window starts at the newest stored point, so it is read before CloudWatch; an instance needs it only after. */
-        var stored = parsed.Kind == RdsEndpointKind.ClusterWriter
-            ? await store.TimeAsync(() => GetNewestStoredAsync(_postgres, PgInstanceMetricsCollector.Instance, serverId, cancellationToken))
+        var now = (UtcNow ?? (() => DateTime.UtcNow))();
+
+        /* The volume window of a cluster and the window of a SQL Server start at the newest stored point, so it is read before CloudWatch. Any other
+           instance needs it only after. A SQL Server's read goes an hour further back than CloudWatch's, so every point meets its stored twin. */
+        var stored = isSqlServer
+            ? await store.TimeAsync(() => GetNewestStoredAsync(
+                _postgres, into, serverId, cancellationToken, now - RdsCloudWatchReader.BackfillLimit - TimeSpan.FromHours(1)))
+            : parsed.Kind == RdsEndpointKind.ClusterWriter
+            ? await store.TimeAsync(() => GetNewestStoredAsync(_postgres, into, serverId, cancellationToken))
             : null;
+
+        store.AskedCloudWatch = true;
 
         IReadOnlyList<RdsMetricPoint> points;
 
@@ -148,9 +161,10 @@ public sealed class RdsInstanceMetricsIngestor
                 .Select(name => stored?.TryGetValue((parsed.Identifier, name), out var at) == true ? at : (DateTime?)null)
                 .Aggregate((a, b) => a is null || b is null ? null : a < b ? a : b);
 
-            points = await RdsCloudWatchReader.ReadNewestAsync(
-                cloudWatch, isCluster, parsed.Identifier, (UtcNow ?? (() => DateTime.UtcNow))(), cancellationToken, members, readers,
-                volumeStoredUntil);
+            points = isSqlServer
+                ? await RdsCloudWatchReader.ReadSqlServerAsync(cloudWatch, parsed.Identifier, now, cancellationToken, RdsCloudWatchReader.SqlServerStart(stored!, now))
+                : await RdsCloudWatchReader.ReadNewestAsync(
+                    cloudWatch, isCluster, parsed.Identifier, now, cancellationToken, members, readers, volumeStoredUntil);
         }
         catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
         {
@@ -170,7 +184,7 @@ public sealed class RdsInstanceMetricsIngestor
                 ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), RdsCloudWatchReader.RequiredActions, ex);
         }
 
-        stored ??= await store.TimeAsync(() => GetNewestStoredAsync(_postgres, PgInstanceMetricsCollector.Instance, serverId, cancellationToken));
+        stored ??= await store.TimeAsync(() => GetNewestStoredAsync(_postgres, into, serverId, cancellationToken));
 
         /* #12274: the allocated size the endpoint check already received is stored as synthetic rows, so a percent free exists for RDS storage. No extra AWS call is made, and a check that was switched off
            or did not describe a stand-alone instance leaves the GB floor as the only bar. The row is stamped with the time AWS was asked, so a cached answer is written once. */
@@ -186,12 +200,20 @@ public sealed class RdsInstanceMetricsIngestor
             {
                 sizeRows.Add(new PgInstanceMetricsCollector.Row(shape.ObservedUtc, parsed.Identifier, "MaxAllocatedStorage", member.MaxAllocatedStorageGb.Value * BytesPerGb, "bytes"));
             }
+
+            if (isSqlServer)
+            {
+                sizeRows.AddRange(SpeedLimitRows(shape.ObservedUtc, parsed.Identifier, member));
+            }
         }
+
+        /* A SQL Server's shape is read again every 15 minutes, and each new answer is stored, so a resize does not leave free space above the size. */
+        var sizeRefresh = isSqlServer ? TimeSpan.FromSeconds(1) : SizeRowRefresh;
 
         var rows = points
             .Where(p => !stored.TryGetValue((p.MemberId ?? parsed.Identifier, p.MetricName), out var at) || p.TimestampUtc > at)
             .Select(p => new PgInstanceMetricsCollector.Row(p.TimestampUtc, p.MemberId ?? parsed.Identifier, p.MetricName, p.Value, p.Unit))
-            .Concat(sizeRows.Where(r => !stored.TryGetValue((r.SourceId, r.MetricName), out var at) || r.MetricTime - at >= SizeRowRefresh))
+            .Concat(sizeRows.Where(r => !stored.TryGetValue((r.SourceId, r.MetricName), out var at) || r.MetricTime - at >= sizeRefresh))
             .ToList();
 
         if (rows.Count == 0)
@@ -200,14 +222,35 @@ public sealed class RdsInstanceMetricsIngestor
         }
 
         var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-            PgInstanceMetricsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance signal(s)", "CloudWatch GetMetricData",
+            into, _postgres, _logger, serverId, storageName, rows, "instance signal(s)", "CloudWatch GetMetricData",
             cancellationToken));
 
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 
+    /// <summary>
+    /// What the volume is allowed to do (#13242), in the units of the metrics beside it. The gp2 reply has no IOPS, so its baseline is
+    /// computed: 3 per GiB, at least 100 and at most 16,000.
+    /// </summary>
+    internal static IEnumerable<PgInstanceMetricsCollector.Row> SpeedLimitRows(DateTime observedUtc, string identifier, RdsMemberShape member)
+    {
+        if (string.Equals(member.StorageType, "gp2", StringComparison.OrdinalIgnoreCase) && member.AllocatedStorageGb is { } gib)
+        {
+            yield return new PgInstanceMetricsCollector.Row(observedUtc, identifier, "BaselineIOPS", Math.Clamp(3 * gib, 100, 16000), "count");
+        }
+        else if (member.Iops is { } iops)
+        {
+            yield return new PgInstanceMetricsCollector.Row(observedUtc, identifier, "ProvisionedIOPS", iops, "count");
+        }
+
+        if (member.ThroughputMib is { } mib)
+        {
+            yield return new PgInstanceMetricsCollector.Row(observedUtc, identifier, "ProvisionedThroughput", mib * 1024.0 * 1024.0, "bytes_per_second");
+        }
+    }
+
     /// <summary>The newest stored datapoint time of each metric of each source of this server (#12119: a cluster member is its own source).
-    /// With <paramref name="sinceUtc"/> only the rows stored from then on are read, for a caller that has no older point.</summary>
+    /// With <paramref name="sinceUtc"/> older points are not read (#13242).</summary>
     internal static async Task<Dictionary<(string SourceId, string MetricName), DateTime>> GetNewestStoredAsync(
         NpgsqlDataSource postgres, ICollectorSchemaInfo collector, int serverId, CancellationToken cancellationToken, DateTime? sinceUtc = null)
     {
@@ -216,7 +259,7 @@ public sealed class RdsInstanceMetricsIngestor
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
             $"SELECT source_id, metric_name, MAX(metric_time) FROM collect.{collector.TargetTable} WHERE server_id = $1"
-            + (sinceUtc is null ? "" : " AND collection_time >= $2") + " GROUP BY source_id, metric_name", connection);
+            + (sinceUtc is null ? "" : " AND metric_time >= $2 AND collection_time >= $2") + " GROUP BY source_id, metric_name", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
         if (sinceUtc is { } since)

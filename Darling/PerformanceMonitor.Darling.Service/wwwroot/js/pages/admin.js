@@ -458,13 +458,13 @@ export const EDIT_FIELDS = [
      of how the server is reached: the saved password is bound to it, so changing it needs the password again. */
   { key: "query_store_replica", label: "QS replica" },
   { key: "monthly_cost_usd", label: "Monthly Cost ($)" },
-  /* #5452: PostgreSQL only, like port. A blank box keeps the stored role; "Remove AWS role" sends null. The external ID is
+  /* #5452: a target on Amazon RDS or Aurora, of either engine. A blank box keeps the stored role; "Remove AWS role" sends null. The external ID is
      not here: it is write-only, read from its own box at Save, never held in the form's values. */
   { key: "aws_role_arn", label: "AWS role ARN" },
   /* #12299, #13243: the ARM id of an Azure server of either engine, whose subscription the service's darling.json must list. A blank box
      with a stored id removes it (sent as null), because the box shows the stored id and a cleared box means "remove". */
   { key: "azure_resource_id", label: "Azure resource id" },
-  /* #13213: PostgreSQL on Cloud SQL or AlloyDB only. A cleared box over a stored name removes it (sent as null), as the Azure id does. */
+  /* #13213, #13241: a server of either engine on Cloud SQL, or PostgreSQL on AlloyDB. A cleared box over a stored name removes it (sent as null), as the Azure id does. */
   { key: "google_resource_name", label: "Google resource name" },
   /* #12875: PostgreSQL only. A cleared box over stored addresses removes them (sent as null), as the Azure id does. */
   { key: "patroni_urls", label: "Patroni addresses" },
@@ -570,7 +570,7 @@ export function normalizeEdit(values, engine) {
     query_store_replica: postgres ? "" : trim(v.query_store_replica),
     monthly_cost_usd: cost === "" ? 0 : /^(\d+\.?\d*|\.\d+)$/.test(cost) ? Number(cost) : NaN,
     /* A blank box is "no role typed" (null): it keeps the stored role, it never removes it. */
-    aws_role_arn: postgres ? trim(v.aws_role_arn) || null : null,
+    aws_role_arn: trim(v.aws_role_arn) || null,
     azure_resource_id: trim(v.azure_resource_id),
     google_resource_name: trim(v.google_resource_name),
     patroni_urls: postgres ? trim(v.patroni_urls) : "",
@@ -615,19 +615,17 @@ export function validateEdit(original, values, password, externalId) {
   const next = normalizeEdit(values, engine);
   if (!next.host) return "Server name is required.";
   if (isPostgres(engine) && Number.isNaN(next.port)) return "Port must be between 1 and 65535, or blank for the default (5432).";
-  if (isPostgres(engine)) {
-    /* #5452: the AWS role checks, in the service's order: each format, an ID with no role, a role change that would keep the
-       stored ID unseen. Whether the role is on darling.json's list is the service's to say. */
-    const idTyped = asText(externalId).trim();
-    const removeRole = !!values && values.aws_remove_role === true;
-    if (!removeRole && next.aws_role_arn !== null && !validAwsRole(next.aws_role_arn)) return AWS_INVALID_ROLE;
-    if (idTyped !== "" && !AWS_EXTERNAL_ID_PATTERN.test(idTyped)) return AWS_INVALID_EXTERNAL_ID;
-    const effectiveRole = removeRole ? null : next.aws_role_arn !== null ? next.aws_role_arn : was.aws_role_arn;
-    if (idTyped !== "" && effectiveRole === null) return AWS_EXTERNAL_ID_NEEDS_ROLE;
-    const clearingId = !!values && values.aws_clear_external_id === true;
-    if (effectiveRole !== null && effectiveRole !== was.aws_role_arn && !!original && original.aws_external_id_set === true && idTyped === "" && !clearingId) {
-      return AWS_ROLE_CHANGE_NEEDS_EXTERNAL_ID;
-    }
+  /* #5452: the AWS role checks, in the service's order: each format, an ID with no role, a role change that would keep the
+     stored ID unseen. Whether the role is on darling.json's list is the service's to say. */
+  const idTyped = asText(externalId).trim();
+  const removeRole = !!values && values.aws_remove_role === true;
+  if (!removeRole && next.aws_role_arn !== null && !validAwsRole(next.aws_role_arn)) return AWS_INVALID_ROLE;
+  if (idTyped !== "" && !AWS_EXTERNAL_ID_PATTERN.test(idTyped)) return AWS_INVALID_EXTERNAL_ID;
+  const effectiveRole = removeRole ? null : next.aws_role_arn !== null ? next.aws_role_arn : was.aws_role_arn;
+  if (idTyped !== "" && effectiveRole === null) return AWS_EXTERNAL_ID_NEEDS_ROLE;
+  const clearingId = !!values && values.aws_clear_external_id === true;
+  if (effectiveRole !== null && effectiveRole !== was.aws_role_arn && !!original && original.aws_external_id_set === true && idTyped === "" && !clearingId) {
+    return AWS_ROLE_CHANGE_NEEDS_EXTERNAL_ID;
   }
   if (next.auth === "SQL" && !next.username) return "Username is required for SQL Server authentication.";
   if (next.auth === "ServicePrincipal" && !next.username) return "Client (Application) ID is required for service principal authentication.";
@@ -675,18 +673,16 @@ export function buildEditBody(original, values, token, password, externalId) {
   if (postgres && next.patroni_urls !== asText(was.patroni_urls).trim()) {
     body.patroni_urls = next.patroni_urls === "" ? null : next.patroni_urls;
   }
-  if (postgres) {
-    /* #5452: a typed role that differs is sent; a blank box keeps the stored one; "Remove AWS role" sends null, which takes
-       the external ID with it. The external ID: typed text replaces, "Clear external ID" sends null, otherwise it is left out. */
-    const removeRole = !!values && values.aws_remove_role === true;
-    const idTyped = asText(externalId).trim();
-    if (removeRole) {
-      if (was.aws_role_arn !== null) body.aws_role_arn = null;
-    } else {
-      if (next.aws_role_arn !== null && next.aws_role_arn !== was.aws_role_arn) body.aws_role_arn = next.aws_role_arn;
-      if (idTyped !== "") body.aws_external_id = idTyped;
-      else if (!!values && values.aws_clear_external_id === true && !!original && original.aws_external_id_set === true) body.aws_external_id = null;
-    }
+  /* #5452: a typed role that differs is sent; a blank box keeps the stored one; "Remove AWS role" sends null, which takes
+     the external ID with it. The external ID: typed text replaces, "Clear external ID" sends null, otherwise it is left out. */
+  const removeRole = !!values && values.aws_remove_role === true;
+  const idTyped = asText(externalId).trim();
+  if (removeRole) {
+    if (was.aws_role_arn !== null) body.aws_role_arn = null;
+  } else {
+    if (next.aws_role_arn !== null && next.aws_role_arn !== was.aws_role_arn) body.aws_role_arn = next.aws_role_arn;
+    if (idTyped !== "") body.aws_external_id = idTyped;
+    else if (!!values && values.aws_clear_external_id === true && !!original && original.aws_external_id_set === true) body.aws_external_id = null;
   }
   if (!Object.keys(body).length) return null;
   /* A missing token is sent as null, which the service refuses by name, rather than dropped, which would save with no
@@ -1150,6 +1146,13 @@ function formNode(f) {
       ...KEEP_FROM_PASSWORD_MANAGERS,
     }).row,
   ];
+  rows.push(
+    el("h4", { class: "section-title", text: postgres ? "Amazon RDS or Aurora, optional" : "Amazon RDS, optional" }),
+    textRow(f, "aws_role_arn", "AWS role ARN: blank keeps the stored role", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
+    checkRow(f, "aws_remove_role", "Remove AWS role"),
+    externalIdRow,
+    checkRow(f, "aws_clear_external_id", "Clear external ID"),
+  );
   /* #12299: the box buildEditBody reads. A cleared box over a stored id sends null. */
   const azureRows = [
     el("h4", { class: "section-title", text: postgres ? "Azure Database for PostgreSQL or HorizonDB, optional" : "Azure SQL, optional" }),
@@ -1162,16 +1165,9 @@ function formNode(f) {
       ...KEEP_FROM_PASSWORD_MANAGERS,
     }).row,
   ];
-  if (!postgres) rows.push(...azureRows, ...googleRows);
+  rows.push(...azureRows, ...googleRows);
   if (postgres) {
     rows.push(
-      el("h4", { class: "section-title", text: "Amazon RDS or Aurora, optional" }),
-      textRow(f, "aws_role_arn", "AWS role ARN: blank keeps the stored role", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
-      checkRow(f, "aws_remove_role", "Remove AWS role"),
-      externalIdRow,
-      checkRow(f, "aws_clear_external_id", "Clear external ID"),
-      ...azureRows,
-      ...googleRows,
       el("h4", { class: "section-title", text: "Patroni (optional)" }),
       textRow(f, "patroni_urls", "Patroni addresses: blank removes them", { autocomplete: "off", placeholder: "https://pg1:8008, https://pg2:8008", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
     );
