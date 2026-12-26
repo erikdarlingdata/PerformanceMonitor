@@ -321,6 +321,8 @@ public sealed class DarlingMcpTools
                 ReadScope.NoteLeftOutForTime();
             }
 
+            var engineEdition = await NextToolsEngineEditionAsync(postgres, resolved.ServerId, passEnd.Token, cancellationToken);
+
             /* #3691: collection.Attach returns this very object on a clean pass — same object, same
                serializer call, same bytes — and a JsonObject with collection_caveats appended last otherwise. */
             /* #8569: each finding is serialized once, here, so the packer below can measure it and keep going past one that
@@ -372,7 +374,7 @@ public sealed class DarlingMcpTools
                            renders the lever's CARD and FactRanked the root's objects, and this is the third thing
                            a lever owes a reader — the read that acts on it. Lever-carrying findings therefore move
                            bytes here; a finding with no lever is byte-for-byte what it was. */
-                        next_tools = ToolRecommendations.GetForStoryPath(StoryKeys.ForFinding(f)),
+                        next_tools = ToolRecommendations.GetForStoryPath(StoryKeys.ForFinding(f), engineEdition),
                         incident_id = f.IncidentId,
                         co_fired = CoFiredSummary.OtherTitles(advice?.Headline ?? f.RootFactKey, coFiredTitles),
                         advice = advice is null ? null : new
@@ -893,7 +895,7 @@ public sealed class DarlingMcpTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "audit_config"), Description("Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns current values, recommended values, and reasoning. Edition is reported for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). Darling also audits PostgreSQL targets. <<GUIDE>> Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns specific recommendations with current values, recommended values, and reasoning. The payload reports the server's edition for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). For a PostgreSQL target it projects the analysis pass's CONFIG_PG_* setting facts into the same recommendations shape (setting, current_value with unit, suggested_value from host memory and workload or null, status, recommendation), reports engine in place of edition, and renders checkpoint_timeout / max_wal_size / shared_buffers as not_applicable on Aurora, where the engine manages checkpointing and the parameter group, or the capacity on Serverless, sets shared_buffers. A row with status ok only states the setting and its value. Advice appears on the rows that fired, on a row that did not fire but is outside its suggested range (status review, with a suggested_value or the reason a change is blocked), and on the context settings (checkpoint_timeout, wal_compression, work_mem). get_analysis_facts has each setting's full investigation; get_pg_server_config has the raw snapshot.")]
+    [McpServerTool(Name = "audit_config"), Description("Evaluates SQL Server configuration settings against best practices and the server's resources (memory, logical processors, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns current values, recommended values, and reasoning. Edition is reported for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). Darling also audits PostgreSQL targets. <<GUIDE>> Evaluates SQL Server configuration settings against best practices and the server's resources (memory, logical processors, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns specific recommendations with current values, recommended values, and reasoning. The payload reports the server's edition for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). A server with fewer than 8 logical processors (vCores on Azure SQL Database) gets no MAXDOP suggestion: suggested_value is null. For a PostgreSQL target it projects the analysis pass's CONFIG_PG_* setting facts into the same recommendations shape (setting, current_value with unit, suggested_value from host memory and workload or null, status, recommendation), reports engine in place of edition, and renders checkpoint_timeout / max_wal_size / shared_buffers as not_applicable on Aurora, where the engine manages checkpointing and the parameter group, or the capacity on Serverless, sets shared_buffers. A row with status ok only states the setting and its value. Advice appears on the rows that fired, on a row that did not fire but is outside its suggested range (status review, with a suggested_value or the reason a change is blocked), and on the context settings (checkpoint_timeout, wal_compression, work_mem). get_analysis_facts has each setting's full investigation; get_pg_server_config has the raw snapshot.")]
     public static async Task<string> AuditConfig(
         DarlingAnalysisService analysisService,
         NpgsqlDataSource postgres,
@@ -1048,6 +1050,21 @@ public sealed class DarlingMcpTools
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("audit_config", ex);
+        }
+    }
+
+    /// <summary>The edition <c>next_tools</c> is built for (#13347). A read the pass's end stops answers unknown, and the caller's own
+    /// cancellation still leaves the tool.</summary>
+    private static async Task<int> NextToolsEngineEditionAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken passEnd, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await DarlingEngineCapability.EngineEditionAsync(postgres, serverId, passEnd);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return CollectorEngineCapability.UnknownEngineEdition;
         }
     }
 
@@ -2075,7 +2092,7 @@ internal static class ToolRecommendations
     /// rather than splitting the rendered path (item 4), and the levers put their own reads into <c>next_tools</c> (item 5), which
     /// moves bytes on every finding carrying a lever, here a <c>CONFIG_PG_*</c> knob on a PostgreSQL chain.
     /// </summary>
-    public static List<object> GetForStoryPath(StoryKeys keys)
+    public static List<object> GetForStoryPath(StoryKeys keys, int engineEdition = CollectorEngineCapability.UnknownEngineEdition)
     {
         ArgumentNullException.ThrowIfNull(keys);
         var factKeys = keys.All;
@@ -2113,6 +2130,7 @@ internal static class ToolRecommendations
 
             foreach (var rec in recommendations)
             {
+                if (!ToolEngineCapability.CanHaveData(rec.Tool, engineEdition)) continue;
                 if (!seen.Add(rec.Tool)) continue;
 
                 if (rec.SuggestedParams != null && rec.SuggestedParams.Count > 0)
@@ -2137,6 +2155,9 @@ internal static class ToolRecommendations
 
         return result;
     }
+
+    /// <summary>The fact keys this table answers for.</summary>
+    internal static IReadOnlyCollection<string> FactKeys => ByFactKey.Keys;
 
     /// <summary>Every distinct tool name this table's <c>next_tools</c> can name, SQL Server keys only (#3898
     /// D7) — the <c>/core</c> profile's closure computation reads this instead of re-walking <see cref="ByFactKey"/>

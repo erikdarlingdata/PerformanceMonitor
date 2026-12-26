@@ -23,9 +23,9 @@ internal sealed record ConfigAuditGridRow(ConfigRecommendation Source)
     public string Setting => Source.Setting;
     public string Status => Source.Status;
     public int CurrentValue => Source.CurrentValue;
-    public int SuggestedValue => Source.SuggestedValue;
+    public int? SuggestedValue => Source.SuggestedValue;
     public string CurrentText => CurrentValue.ToString("N0", CultureInfo.CurrentCulture);
-    public string SuggestedText => SuggestedValue.ToString("N0", CultureInfo.CurrentCulture);
+    public string SuggestedText => SuggestedValue?.ToString("N0", CultureInfo.CurrentCulture) ?? "—";
     public string Recommendation => Source.Recommendation;
 
     /* The web's statusToSev: warning and review are warnings, ok is healthy. */

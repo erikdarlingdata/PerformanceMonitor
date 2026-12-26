@@ -147,40 +147,68 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// #13313: whether the comparison can read no row from before the baseline's end, and then the oldest row after it, if one is stored.
-    /// Null when the read failed.
+    /// Null when the read failed, or when it cannot tell (#13344).
     /// </summary>
     private async Task<(bool Gone, DateTime? Oldest)?> StoredAfterBaselineAsync(
         int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
+        var statement = "oldest raw or hourly row";
         try
         {
+            if (collectorName == "query_store")
+            {
+                var raw = await OldestStoredAsync("query_store_stats", [], serverId, cancellationToken);
+                if (raw < endUtc)
+                {
+                    return (false, null);
+                }
+
+                var table = await QueryStoreIntervalStartAsync(serverId, startUtc, endUtc, name => statement = name, cancellationToken);
+                if (table.Oldest < endUtc)
+                {
+                    return (false, null);
+                }
+
+                if (!table.NoneBeforeEnd)
+                {
+                    ViewerLogger.Info("Viewer", $"{collectorName} comparison baseline: the rows read do not show whether older ones are stored");
+                    return null;
+                }
+
+                return (true, table.IsStart ? Earlier(raw, table.Oldest) : null);
+            }
+
             var oldest = collectorName switch
             {
                 "query_stats" => await OldestStoredAsync("query_stats", ServerDataStart.QueryStatsHourlyViews, serverId, cancellationToken),
                 "procedure_stats" => await OldestStoredAsync("procedure_stats", ServerDataStart.ProcedureStatsHourlyViews, serverId, cancellationToken),
-                "query_store" => Earlier(
-                    await OldestStoredAsync("query_store_stats", [], serverId, cancellationToken),
-                    await QueryStoreIntervalStartAsync(serverId, startUtc, cancellationToken)),
                 _ => null,
             };
             return oldest < endUtc ? (false, null) : (true, oldest);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ViewerLogger.Warn("Viewer", $"{collectorName} oldest stored row read failed: {ex.Message}");
+            ViewerLogger.Warn("Viewer", $"{collectorName} oldest stored row read failed ({statement}): {ex.Message}");
             return null;
         }
     }
 
-    /// <summary>#13313: the server's oldest row that a comparison from <paramref name="startUtc"/> can read in the Query Store interval table, or
-    /// null when it holds none or raw answers.</summary>
-    private async Task<DateTime?> QueryStoreIntervalStartAsync(int serverId, DateTime startUtc, CancellationToken cancellationToken)
+    /// <summary>
+    /// #13313: the server's oldest row that a comparison from <paramref name="startUtc"/> can read in the Query Store interval table, or null when
+    /// none was found or raw answers. #13344: a few rows are read, so <c>IsStart</c> says that no other row is more than an interval older (more when collection stopped right after the read's start), and
+    /// <c>NoneBeforeEnd</c> that no row but <c>Oldest</c> can lie before <paramref name="endUtc"/>. <paramref name="reading"/> gets the name of
+    /// each statement before it runs.
+    /// </summary>
+    private async Task<(DateTime? Oldest, bool IsStart, bool NoneBeforeEnd)> QueryStoreIntervalStartAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, Action<string> reading, CancellationToken cancellationToken)
     {
+        reading("store schema version");
         if ((_cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken)) is not int version || version < QueryStoreIntervalWideMinSchemaVersion)
         {
-            return null;
+            return (null, true, true);
         }
 
+        reading("Query Store interval table or raw decision");
         var now = DateTime.UtcNow;
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         var plan = await QueryStoreIntervalWide.ResolveReadAsync(
@@ -194,15 +222,22 @@ public sealed partial class ViewerDataService
 
         if (!plan.UseTable)
         {
-            return null;
+            return (null, true, true);
         }
 
+        reading(nameof(QueryStoreIntervalWide.OldestRowFromSql));
         /* The plan's start can be the oldest raw chunk of the whole store, so it says nothing about this server's rows. */
         await using var command = new NpgsqlCommand(QueryStoreIntervalWide.OldestRowFromSql, connection);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(plan.ReadStart, DateTimeKind.Unspecified) });
-        return await command.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? DateTime.SpecifyKind(oldest, DateTimeKind.Utc) : null;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        var belowComplete = reader.GetBoolean(2);
+        return (
+            reader.IsDBNull(0) ? null : DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+            belowComplete || reader.GetBoolean(1),
+            plan.ReadStart >= endUtc || (belowComplete && (reader.IsDBNull(3) || reader.GetDateTime(3) >= endUtc)));
     }
 
     /// <summary>#13253: the start for a baseline too short for the comparison's own start read (<see cref="DataWindowFloor.GetForServerAsync(NpgsqlDataSource, IReadOnlyList{DataWindowFloor.Source}, int, DateTime, DateTime, int, CancellationToken)"/>)

@@ -423,6 +423,13 @@ const scenarios = {
       await flush();
       out.widened = axis();
       out.widenedRefetched = fetches.length - before;
+      /* #13341: the last interval, collected again five minutes after the window's end. */
+      const late = history();
+      late.points[1].collection_time = "2026-03-04T06:35:00";
+      respond(late);
+      body.appendChild(mod.queryStoreHistoryColumn("srv-a", 2).render(row));
+      await flush();
+      out.reached = axis();
     } finally {
       Date.now = realNow;
     }

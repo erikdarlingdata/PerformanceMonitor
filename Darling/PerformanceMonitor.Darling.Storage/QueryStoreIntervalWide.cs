@@ -449,29 +449,87 @@ SELECT
 FROM collect.query_store_interval_wide AS t
 WHERE t.server_id = $1;";
 
-    /// <summary>When one server's oldest row past $2 was collected (#13313), or null without one. A row of an older collection has a first
-    /// execution before that of the first interval's snapshot, so only those rows are read. $1 server_id, $2 <see cref="WideReadPlan.ReadStart"/>.</summary>
+    /// <summary>How many rows each lookup of <see cref="OldestRowFromSql"/> reads.</summary>
+    internal const int OldestRowProbeRows = 25;
+
+    /// <summary>
+    /// When one server's oldest row past $2 was collected (#13313), from three short index lookups (#13344): the first rows that ran after $2,
+    /// the last ones that ran before it, and the last ones of the interval before those. An interval's rows are collected again until it
+    /// ends, so the rows next to $2 are the first ones collected after it. The other columns say what the lookups prove:
+    /// <c>within_interval</c> the row lies at most its own interval's length past $2, <c>below_complete</c> every row that ran up to $2 was read,
+    /// <c>above_through</c> the last first execution read past $2, NULL when all were read. $1 server_id, $2 <see cref="WideReadPlan.ReadStart"/>.
+    /// </summary>
     public static string OldestRowFromSql => $@"
-WITH first_interval AS
+WITH above AS
 (
     SELECT
         t.first_execution_time,
-        t.collection_time
+        t.collection_time,
+        t.interval_start_time_utc,
+        t.interval_end_time_utc
+    FROM collect.query_store_interval_wide AS t
+    WHERE t.server_id = $1
+    AND   t.first_execution_time > $2
+    ORDER BY
+        t.first_execution_time
+    LIMIT {OldestRowProbeRows}
+),
+below AS
+(
+    SELECT
+        t.first_execution_time,
+        t.collection_time,
+        t.interval_start_time_utc,
+        t.interval_end_time_utc
     FROM collect.query_store_interval_wide AS t
     WHERE t.server_id = $1
     AND   t.first_execution_time >= $2 - {PurgeEdgeMarginSql}
-    AND   t.collection_time > $2
+    AND   t.first_execution_time <= $2
     ORDER BY
-        t.first_execution_time
+        t.first_execution_time DESC
+    LIMIT {OldestRowProbeRows}
+),
+interval_before AS
+(
+    SELECT
+        t.first_execution_time,
+        t.collection_time,
+        t.interval_start_time_utc,
+        t.interval_end_time_utc
+    FROM collect.query_store_interval_wide AS t
+    WHERE t.server_id = $1
+    AND   t.first_execution_time >= $2 - {PurgeEdgeMarginSql}
+    AND   t.first_execution_time < (SELECT MIN(b.interval_start_time_utc) FROM below AS b)
+    ORDER BY
+        t.first_execution_time DESC
+    LIMIT {OldestRowProbeRows}
+),
+oldest AS
+(
+    SELECT
+        r.collection_time,
+        r.collection_time <= $2 + (r.interval_end_time_utc - r.interval_start_time_utc) AS within_interval
+    FROM
+    (
+        SELECT * FROM above
+        UNION ALL
+        SELECT * FROM below
+        UNION ALL
+        SELECT * FROM interval_before
+    ) AS r
+    WHERE r.collection_time > $2
+    ORDER BY
+        r.collection_time
     LIMIT 1
 )
 SELECT
-    MIN(w.collection_time)
-FROM collect.query_store_interval_wide AS w
-WHERE w.server_id = $1
-AND   w.first_execution_time >= (SELECT f.first_execution_time FROM first_interval AS f)
-AND   w.first_execution_time <= (SELECT f.collection_time FROM first_interval AS f)
-AND   w.collection_time > $2;";
+    o.collection_time,
+    COALESCE(o.within_interval, FALSE) AS within_interval,
+    (SELECT COUNT(*) FROM below) < {OldestRowProbeRows} AS below_complete,
+    (SELECT MAX(a.first_execution_time) FROM above AS a HAVING COUNT(*) = {OldestRowProbeRows}) AS above_through
+FROM (SELECT 1) AS one
+LEFT JOIN oldest AS o
+  ON TRUE;";
 
     /// <summary>
     /// The table's floor over every server (#7746), standing in for the purge's cutoff for a young server

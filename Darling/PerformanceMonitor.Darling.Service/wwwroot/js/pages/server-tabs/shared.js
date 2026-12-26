@@ -657,11 +657,14 @@ function overlayOf(kind, server, ctx) {
       eligible: (row) => !!(row && row.database_name != null && row.query_id != null),
       key: (row) => row.database_name + "|" + row.query_id + "|" + row.plan_id,
       read: async (row, ranking, signal) => {
-        const res = await readToolWithinKeptHistory("get_query_store_query_history", { server, database_name: row.database_name, query_id: row.query_id, hours: ctx.hours }, signal);
+        const res = await readToolWithinKeptHistory("get_query_store_query_history", { server, database_name: row.database_name, query_id: row.query_id, hours: ctx.hours }, signal, { wholeWindow: true });
         if (res.kind !== "data" || !res.data) return null;
         const all = Array.isArray(res.data.points) ? res.data.points : [];
         const mine = row.plan_id == null ? all : all.filter((p) => p.plan_id === row.plan_id);
-        const points = mine.map((p) => ({ t: timeOf(p.collection_time), v: Number(p.avg_duration_ms) }));
+        /* #13341: the window's last interval can be collected after the window's end, where the strip draws nothing, so its point stands at the end.
+           `wholeWindow` keeps that point under a custom range, and also points before the range's start, which are dropped here. */
+        const { startMs, endMs } = windowOf(ctx);
+        const points = mine.map((p) => ({ t: Math.min(timeOf(p.collection_time), endMs), v: Number(p.avg_duration_ms) })).filter((p) => p.t >= startMs);
         return { points, label: row.database_name + ", query " + row.query_id + (row.plan_id == null ? "" : " plan " + row.plan_id) + " (avg duration ms)" };
       },
     };

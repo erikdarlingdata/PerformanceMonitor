@@ -917,7 +917,7 @@ FROM baseline_winner;";
 
     /// <summary>
     /// The selected Query Store row's execution timeline for the grid to slicer overlay (#683), deduped per interval and placed by
-    /// interval start so it agrees with the bars (#1921). <see cref="GetQueryStoreHistoryAsync"/> is keyed on collection_time and cannot serve it.
+    /// interval start so it agrees with the bars (#1921). <see cref="GetQueryStoreHistoryAsync"/> lists every snapshot at its collection_time and cannot serve it.
     /// </summary>
     public async Task<List<QueryStoreItemTimelinePoint>> GetQueryStoreItemTimelineAsync(
         int serverId, string databaseName, long queryId, long planId,
@@ -1020,7 +1020,9 @@ ORDER BY point_time";
         }
 
     /// <summary>
-    /// Collection-level history for all plans of a Query Store query, so plan switches and regressions are visible over time.
+    /// Collection-level history for all plans of a Query Store query, so plan switches and regressions are visible over time. The window is the
+    /// grid's (<see cref="GetQueryStoreTopQueriesAsync"/>), by interval start, so every snapshot of an interval that starts in it is listed and
+    /// the total is the grid's (#13341).
     /// Not deduped per interval (#1841): it is the raw per-collection list, and a total over it takes
     /// <see cref="QueryStoreHistoryRow.TotalExecutions"/> (#5306), which keeps the latest snapshot of each interval.
     /// runtime_stats_interval_id and replica_role are projected for that dedup and are not shown in the grid.
@@ -1028,9 +1030,11 @@ ORDER BY point_time";
     public async Task<List<QueryStoreHistoryRow>> GetQueryStoreHistoryAsync(int serverId, string databaseName, long queryId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc: null);
+        /* #10959: the grid's floor, a day below the window and lower for a server whose clock runs ahead. */
+        var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, startTime);
 
-        /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", startTime, ReadAsync, CancellationToken.None);
+        /* #7256, #11695: the hot table, and the archive files that can hold a row at or after the floor. */
+        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
 
         async Task<List<QueryStoreHistoryRow>> ReadAsync(string relation)
         {
@@ -1094,8 +1098,11 @@ FROM v_query_store_stats
 WHERE server_id = $1
 AND   database_name = $2
 AND   query_id = $3
-AND   collection_time > $4
-AND   collection_time <= $5
+AND   COALESCE(interval_start_time_utc, collection_time) >= $4
+AND   COALESCE(interval_start_time_utc, collection_time) < $5
+-- Pruning bounds, as the grid's: they drop no row the window keeps.
+AND   collection_time >= $6
+AND   collection_time <= $5 + INTERVAL '30 days'
 ORDER BY collection_time";
 
         command.CommandText = SwapArchiveView(command.CommandText, "query_store_stats", relation);
@@ -1104,6 +1111,7 @@ ORDER BY collection_time";
         command.Parameters.Add(new DuckDBParameter { Value = queryId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
+        command.Parameters.Add(new DuckDBParameter { Value = collectionFloor });
 
         var items = new List<QueryStoreHistoryRow>();
         using var reader = await command.ExecuteReaderAsync();

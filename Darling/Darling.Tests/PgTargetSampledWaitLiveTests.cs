@@ -382,6 +382,85 @@ CROSS JOIN (VALUES ('Lock', 'relation', 1001::bigint), ('IO', 'DataFileRead', 10
         }
     }
 
+    /// <summary>#13336: background workers asleep in Extension / Extension are not a wait load. Real waits beside them fire at their own
+    /// rate, on the sampled and on the exact source.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SleepingBackgroundWorkers_AreNoAnomaly_AndRealWaitsBesideThemFireAtTheirOwnRate(bool exact)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the sampled-wait e2e.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, YoungId, YoungName, MonitoredEngineKind.Postgres, 17, ct);
+            var end = TruncateToMinutes(DateTime.UtcNow).AddMinutes(-1);
+            var windowStart = end.AddHours(-4);
+            var runStart = windowStart.AddHours(-1);
+            var historyStart = PgBaselineProvider.RoundedDay(windowStart).AddHours(-2);
+            await PlantAsync(connection, @"
+INSERT INTO pg_database_stats
+    (collection_id, collection_time, server_id, server_name, database_name,
+     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset)
+SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4, 'appdb', 1000, 10, 100, 9000, 0, 0, 0, NULL
+FROM generate_series(0, $5) AS n", ct, CollectionIdGenerator.Next() + 7_000_000L, runStart, YoungId, YoungName, 300);
+
+            /* Seven workers asleep the whole time (7,000 ms per second), over the bar on their own. */
+            foreach (var (from, minutes) in new[] { (historyStart, 115), (runStart, 300) })
+            {
+                await PlantSeriesAsync(connection, exact, from, minutes, "Extension", "Extension", 7_000, ct);
+                await PlantSeriesAsync(connection, exact, from, minutes, "CPU", "Running", 1_000, ct);
+            }
+
+            var key = exact ? PgTargetFactKeys.AnomalyWaitProfile : PgTargetFactKeys.AnomalySampledWaitProfile;
+            var context = Context(YoungId, YoungName, windowStart, end);
+            var asleep = await new PgTargetAnomalyDetector(postgres, new PgTargetBaselineProvider(postgres)).DetectAnomaliesAsync(context);
+            Assert.DoesNotContain(asleep, f => f.Key == key);
+
+            await PlantSeriesAsync(connection, exact, runStart, 300, "IO", "DataFileRead", 2_000, ct);
+            var baselines = new PgTargetBaselineProvider(postgres);
+            var bucket = await baselines.GetBaselineAsync(YoungId, exact ? MetricNames.PgWaitMsPerSec : MetricNames.PgSampledWaitMsPerSec, windowStart, ct);
+            Assert.True(bucket.SampleCount > 0);
+            var busy = await new PgTargetAnomalyDetector(postgres, baselines).DetectAnomaliesAsync(context);
+            var anomaly = Assert.Single(busy, f => f.Key == key);
+            Assert.Equal(2_000, anomaly.Metadata["current_ms_per_sec"], precision: 3);
+            Assert.Equal(2_000, anomaly.Metadata["mean_ms_per_sec"], precision: 3);
+            Assert.Equal(
+                [PgTargetFactKeys.WaitContributorMetadataPrefix + "IO:DataFileRead"],
+                anomaly.Metadata.Keys.Where(k => k.StartsWith(PgTargetFactKeys.WaitContributorMetadataPrefix, StringComparison.Ordinal)));
+
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+            var read = Assert.Single(facts, f => f.Key == PgTargetFactKeys.WaitKey("IO", "DataFileRead"));
+            Assert.Equal(1.0, read.Metadata[PgTargetScorer.WaitShareOfWaitTimeKey], precision: 9);
+        }
+        finally
+        {
+            await DeleteRowsAsync(connection, ct);
+        }
+    }
+
+    /// <summary>One wait at a steady rate, one collection a cycle: a cumulative sampler series, or the engine's exact deltas.</summary>
+    private static Task PlantSeriesAsync(NpgsqlConnection connection, bool exact, DateTime from, int minutes, string type, string waitEvent, int msPerSecond, CancellationToken ct) =>
+        exact
+            ? PlantAsync(connection, @"
+INSERT INTO pg_wait_stats
+    (collection_id, collection_time, server_id, server_name, wait_type_id, wait_event_id, wait_type, wait_event,
+     waits, wait_time_us, delta_waits, delta_wait_time_us, sample_interval_seconds)
+SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4, length($6), length($7), $6, $7, 1000000, 1000000000000, 10, $8::bigint * 300 * 1000, 300
+FROM generate_series(0, $5, 5) AS n", ct, CollectionIdGenerator.Next() + 8_000_000L, from, YoungId, YoungName, minutes, type, waitEvent, msPerSecond)
+            : PlantAsync(connection, @"
+INSERT INTO pg_wait_sampling
+    (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count, sampled_ms)
+SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4, $6, $7, 0, 1000 + (n / 5) * ($8::bigint * 30 / 1000), 1000, 1, 30000
+FROM generate_series(0, $5, 5) AS n", ct, CollectionIdGenerator.Next() + 8_000_000L, from, YoungId, YoungName, minutes, type, waitEvent, msPerSecond);
+
     private static AnalysisContext Context(int serverId, string serverName, DateTime start, DateTime end) => new()
     {
         ServerId = serverId,

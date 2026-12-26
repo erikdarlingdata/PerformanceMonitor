@@ -72,17 +72,28 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         "ORDER BY collection_time, plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, first_execution_time";
 
     /// <summary>
+    /// The raw reads' window (#13341): the grid's own (<c>DarlingDataReader.QueryStoreTopRawWindowSql</c>), so the history counts the intervals
+    /// the grid counts. An interval belongs to the window it starts in, and is taken whole. A row without a start time is placed by its
+    /// collection time. The <c>collection_time</c> bounds only exclude chunks. $4/$5 window (naive UTC, half-open).
+    /// </summary>
+    private const string HistoryRawWindowSql = $$"""
+        AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $4
+        AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $5
+        AND   collection_time >= $4 - {{QueryStoreClockAhead.CollectionFloorSql}}
+        AND   collection_time <= $5 + {{QueryStoreIntervalWide.CollectionCeilingSql}}
+        """;
+
+    /// <summary>
     /// Deduped per interval (#1841): the collector re-fetches the open interval every cycle, so only the newest snapshot of an interval is kept
     /// (newest collection_time, then largest execution_count). The partition matches <c>DarlingDataReader.QueryStoreTopRawPrefix</c>.
     /// </summary>
-    internal const string HistoryDedupeCte = """
+    private const string HistoryDedupeCte = """
         WITH deduped AS (
             SELECT *, ROW_NUMBER() OVER (PARTITION BY plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
                                          ORDER BY collection_time DESC, execution_count DESC) AS rn
             FROM query_store_stats
             WHERE server_id = $1 AND database_name = $2 AND query_id = $3
-            AND collection_time > $4 AND collection_time <= $5)
-        """;
+        """ + "\n" + HistoryRawWindowSql + ")";
 
     internal const string HistorySql = HistoryDedupeCte + "\n" + """
         SELECT plan_id, collection_time, execution_count,
@@ -95,22 +106,10 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         """ + " " + HistoryOrder;
 
     /// <summary>
-    /// The interval-table read's FROM and WHERE (#5300, #5807, #5523), shared with <c>get_plan_force_precheck</c> (#5632) so a
-    /// second reader of the same table takes the same index-friendly predicates and cannot drift from them.
-    /// </summary>
-    internal static readonly string HistoryTableFromWhere = $$"""
-        FROM query_store_interval_wide
-        WHERE server_id = $1 AND database_name = $2 AND query_id = $3
-        AND collection_time > $4 AND collection_time <= $5
-        AND first_execution_time >= $4 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
-        AND first_execution_time <= $5 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
-        """;
-
-    /// <summary>
     /// <see cref="HistorySql"/> over <c>query_store_interval_wide</c> (#5300), one row per interval. $4 is the gate's <c>ReadStart</c>.
-    /// The <c>first_execution_time</c> floor is the grid's (#4605). The upper bound (#5523,
-    /// <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>) stops an old window walking newer rows, and drops a row only when clock
-    /// skew exceeds the slack. Static readonly: the interval literal derives from a TimeSpan.
+    /// The window is the grid's, by interval start (#13341). The table row is an interval's newest snapshot, also for a past end, and so is the grid's.
+    /// The <c>first_execution_time</c> floor (#4605) and ceiling (#5523) are the grid's too, and drop no row: an interval that starts before $5
+    /// can first execute up to its own length later. Static readonly: the interval literals derive from a TimeSpan.
     /// <para>#5807: the equalities and the <c>first_execution_time</c> range are the key of
     /// <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/>. Keep predicates on the bare column, or the index and pruning
     /// are lost.</para>
@@ -122,107 +121,30 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                first_execution_time, last_execution_time, is_forced_plan,
                CAST(avg_logical_io_reads AS double precision), CAST(avg_logical_io_writes AS double precision), CAST(avg_rowcount AS double precision),
                CAST(avg_query_max_used_memory AS double precision) * 8.0 / 1024.0, CAST(max_dop AS bigint), CAST(force_failure_count AS bigint), last_force_failure_reason
-        """ + "\n" + HistoryTableFromWhere + " " + HistoryOrder;
-
-    /// <summary>
-    /// #11340: <see cref="HistoryTableSql"/> for an <c>as_of</c> end before the table's applied point. The table keeps an interval's newest
-    /// snapshot, so a row collected after the end must not answer. <c>asof_late</c> reads each such interval at its newest raw snapshot in
-    /// $4 to $5.
-    /// Where raw holds none and does not reach the end, the table row stands, marked <c>from_after_end</c>. Where raw reaches the end and
-    /// holds none, the interval is left out, as in the raw read. Same rules as
-    /// <see cref="QueryStoreRegressionBaseline.AsOfLateSetSql"/>, with a raw probe per row, since one query has few late rows. The probe has a literal and a per-row floor (both
-    /// less <c>AsOfProbeClockSlack</c>). The per-row one excludes raw chunks at run time. Both clocks are UTC, so the
-    /// slack is far smaller than the wide gate's. After <see cref="HistoryTableSql"/>'s columns come the interval id,
-    /// the outcome and the flag.
-    /// </summary>
-    internal static readonly string HistoryTableAsOfSql = HistoryTableAsOfSqlFor("""
-        plan_id, collection_time, execution_count,
-               CAST(avg_duration_us AS double precision) / 1000.0,
-               CAST(avg_cpu_time_us AS double precision) / 1000.0,
-               first_execution_time, last_execution_time, is_forced_plan,
-               CAST(avg_logical_io_reads AS double precision), CAST(avg_logical_io_writes AS double precision), CAST(avg_rowcount AS double precision),
-               CAST(avg_query_max_used_memory AS double precision) * 8.0 / 1024.0, CAST(max_dop AS bigint), CAST(force_failure_count AS bigint), last_force_failure_reason, runtime_stats_interval_id, from_after_end
-        """,
-        "avg_logical_io_reads", "avg_logical_io_writes", "avg_rowcount", "avg_query_max_used_memory", "max_dop", "force_failure_count", "last_force_failure_reason");
-
-    /// <summary>
-    /// <see cref="HistoryTableAsOfSql"/> with the select list left to the caller (#13005), as <see cref="HistoryTableFromWhere"/> leaves it for
-    /// the plain table read. <paramref name="moreColumns"/> are the snapshot columns the list names beyond the history's own.
-    /// </summary>
-    internal static string HistoryTableAsOfSqlFor(string selectList, params string[] moreColumns)
-    {
-        var late = string.Concat(moreColumns.Select(c => $"\n                   CASE WHEN r.found THEN r.{c} ELSE w.{c} END AS {c},"));
-        var probe = string.Concat(moreColumns.Select(c => $", s.{c}"));
-        var more = string.Concat(moreColumns.Select(c => $", {c}"));
-        return $$"""
-        WITH asof_late AS MATERIALIZED (
-            SELECT w.plan_id,
-                   CASE WHEN r.found THEN r.collection_time ELSE w.collection_time END AS collection_time,
-                   CASE WHEN r.found THEN r.execution_count ELSE w.execution_count END AS execution_count,
-                   CASE WHEN r.found THEN r.avg_duration_us ELSE w.avg_duration_us END AS avg_duration_us,
-                   CASE WHEN r.found THEN r.avg_cpu_time_us ELSE w.avg_cpu_time_us END AS avg_cpu_time_us,
-                   w.first_execution_time,
-                   CASE WHEN r.found THEN r.last_execution_time ELSE w.last_execution_time END AS last_execution_time,
-                   CASE WHEN r.found THEN r.is_forced_plan ELSE w.is_forced_plan END AS is_forced_plan,{{late}}
-                   w.runtime_stats_interval_id, w.execution_type_desc, w.replica_role,
-                   NOT COALESCE(r.found, FALSE) AS from_after_end
-            FROM query_store_interval_wide AS w
-            CROSS JOIN (
-                SELECT EXISTS (
-                    SELECT 1
-                    FROM query_store_stats AS h
-                    WHERE h.server_id = $1
-                    AND   h.collection_time <= $5
-                    AND   h.collection_time > $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
-                ) AS covers
-            ) AS c
-            LEFT JOIN LATERAL (
-                SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan{{probe}}
-                FROM query_store_stats AS s
-                WHERE s.server_id = w.server_id
-                AND   s.database_name = w.database_name
-                AND   s.query_id = w.query_id
-                AND   s.plan_id = w.plan_id
-                AND   s.runtime_stats_interval_id IS NOT DISTINCT FROM w.runtime_stats_interval_id
-                AND   s.first_execution_time IS NOT DISTINCT FROM w.first_execution_time
-                AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
-                AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
-                AND   s.collection_time > $4
-                AND   s.collection_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
-                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
-                AND   s.collection_time <= $5
-                ORDER BY s.collection_time DESC, s.execution_count DESC
-                LIMIT 1
-            ) AS r ON TRUE
-            WHERE w.server_id = $1 AND w.database_name = $2 AND w.query_id = $3
-            AND   w.collection_time > $5
-            AND   w.first_execution_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
-            AND   w.first_execution_time <= $5 + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
-            AND   (r.found OR (NOT c.covers AND w.first_execution_time <= $5))
-        )
-        SELECT {{selectList}}
-        FROM (
-            SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
-                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role{{more}}, FALSE AS from_after_end
-        """ + "\n" + HistoryTableFromWhere + $$"""
-
-            UNION ALL
-            SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
-                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role{{more}}, from_after_end
-            FROM asof_late
-        ) AS served
+        FROM query_store_interval_wide
+        WHERE server_id = $1 AND database_name = $2 AND query_id = $3
+        AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $4
+        AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $5
+        AND   first_execution_time >= $4 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+        AND   first_execution_time <= $5 + {{QueryStoreIntervalWide.IntervalStartFirstExecMarginSql}}
         """ + " " + HistoryOrder;
-    }
 
     internal readonly record struct HistoryRow(
         long PlanId, DateTime CollectionTime, long ExecutionCount, double? AvgDurationMs, double? AvgCpuMs,
-        DateTime? FirstExecutionTime, DateTime? LastExecutionTime, bool IsForcedPlan, long? IntervalId = null, bool FromAfterEnd = false,
+        DateTime? FirstExecutionTime, DateTime? LastExecutionTime, bool IsForcedPlan,
         double? AvgReads = null, double? AvgWrites = null, double? AvgRows = null, double? AvgMemoryMb = null, long? MaxDop = null,
         long? ForceFailures = null, string? ForceFailureReason = null);
 
-    /// <summary>The intervals of <paramref name="rows"/> that stand on a table row collected after the as-of end.</summary>
-    internal static int CountAsOfAfterEnd(IEnumerable<HistoryRow> rows) =>
-        rows.Where(r => r.FromAfterEnd).Select(r => r.IntervalId).Distinct().Count();
+    /// <summary>
+    /// #13341: the note for a past end that cuts an interval, or null. The interval is counted whole, so when it ran on after
+    /// <paramref name="end"/> its figures include those runs. The grid counts it whole too, except where it reads whole days from its daily
+    /// summary: that read places rows by collection time.
+    /// </summary>
+    internal static string? WholeIntervalNote(IEnumerable<HistoryRow> rows, DateTime end) =>
+        rows.Any(r => r.CollectionTime > end && r.LastExecutionTime > end)
+            ? "The interval that was open at the window's end is counted whole, so its figures include runs after that end. The Query Store ranking counts it "
+                + "the same way, except over a window with a whole UTC day in it, where the two can differ by the intervals at the window's two edges."
+            : null;
 
     internal sealed record PlanTotals(
         long PlanId, long ExecutionCount, double? AvgDurationMs, double TotalDurationMs, double? AvgCpuMs, double TotalCpuMs,
@@ -315,8 +237,6 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDouble(4),
                 reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.IsDBNull(6) ? null : reader.GetDateTime(6),
                 !reader.IsDBNull(7) && reader.GetBoolean(7),
-                reader.FieldCount > 16 && !reader.IsDBNull(15) ? reader.GetInt64(15) : null,
-                reader.FieldCount > 16 && !reader.IsDBNull(16) && reader.GetBoolean(16),
                 reader.IsDBNull(8) ? null : reader.GetDouble(8), reader.IsDBNull(9) ? null : reader.GetDouble(9),
                 reader.IsDBNull(10) ? null : reader.GetDouble(10), reader.IsDBNull(11) ? null : reader.GetDouble(11),
                 reader.IsDBNull(12) ? null : reader.GetInt64(12), reader.IsDBNull(13) ? null : reader.GetInt64(13),
@@ -328,25 +248,26 @@ public sealed class DarlingMcpQueryStoreHistoryTools
 
     /// <summary>
     /// The grid's tier choice (#5300): the pre-check and gate of <c>DarlingDataReader.TryGetQueryStoreTopFromTableAsync</c> in one
-    /// read-only REPEATABLE READ transaction, so decision and read see one snapshot. The window's end is the gate's
-    /// literal end, because before <c>applied_through</c> the table's newest snapshot can sit past it. Null when the
+    /// read-only REPEATABLE READ transaction, so decision and read see one snapshot. The gate gets no literal end, as the grid's
+    /// does not: both take an interval's newest snapshot, also one collected after the end (#13341). Null when the
     /// gate says raw or the read fails, and the failure is thrown when raw holds none of the window (#13010).
     /// Cancellation propagates.
     /// </summary>
     internal static Task<(List<HistoryRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan)?> TryReadFromTableAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, DateTime start, DateTime end, CancellationToken cancellationToken) =>
-        TryReadFromTableAsync(postgres, serverId, databaseName, queryId, start, end, HistoryTableSql, ReadRowsAsync, cancellationToken, HistoryTableAsOfSql);
+        TryReadFromTableAsync(postgres, serverId, databaseName, queryId, start, end, HistoryTableSql, ReadRowsAsync, cancellationToken, wholeIntervals: true);
 
     /// <summary>
     /// The tier choice with the row shape and select list left to the caller (#5632): <c>get_plan_force_precheck</c> reads the same table under the
     /// same gate. <paramref name="tableSql"/> takes $1 to $5 as <see cref="HistoryTableSql"/> does.
-    /// #11340: a caller that passes <paramref name="asOfTableSql"/> handles an end before the applied point itself. Without it such an end reads
-    /// raw, so a later snapshot never enters an as-of answer.
+    /// <paramref name="wholeIntervals"/> is a read that takes an interval's newest snapshot whenever it was collected, as the grid does.
+    /// #11340: any other read's rows must be collected at or before the end. A caller that passes <paramref name="asOfTableSql"/> handles an end
+    /// before the applied point itself. Without it such an end reads raw, so a later snapshot never enters an as-of answer.
     /// </summary>
     internal static async Task<(List<T> Rows, QueryStoreIntervalWide.WideReadPlan Plan)?> TryReadFromTableAsync<T>(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, DateTime start, DateTime end,
         string tableSql, Func<NpgsqlDataReader, CancellationToken, Task<List<T>>> readRows, CancellationToken cancellationToken,
-        string? asOfTableSql = null)
+        string? asOfTableSql = null, bool wholeIntervals = false)
     {
         if (!DarlingDataReader.QueryStoreTopMayReadTable(start, end)) return null;
         var gateDecided = false;
@@ -360,7 +281,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             }
 
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
-                connection, serverId, start, end, end, DarlingDataReader.QueryStoreTopMinWindow,
+                connection, serverId, start, end, wholeIntervals ? null : end, DarlingDataReader.QueryStoreTopMinWindow,
                 McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
                 splitAtLiteralEnd: asOfTableSql is not null, inTransaction: true);
             if (!plan.UseTable)
@@ -393,6 +314,38 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#5300 Query Store history table read", ex);
             return null;
         }
+    }
+
+    /// <summary>
+    /// A raw read of one query over $1 to $5, then <paramref name="more"/>. The grid's clock-skew step (#10959) runs first in the same read-only
+    /// snapshot, so the <c>collection_time</c> floor keeps the rows of a server whose clock runs ahead, as the grid's does.
+    /// </summary>
+    private static async Task<T> ReadRawAsync<T>(
+        NpgsqlDataSource postgres, string sql, int serverId, string databaseName, long queryId, DateTime start, DateTime end, int[] more,
+        Func<NpgsqlDataReader, CancellationToken, Task<T>> read, CancellationToken cancellationToken)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        await using (var readOnly = new NpgsqlCommand(DarlingDataReader.SetTransactionReadOnlySql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
+        {
+            await readOnly.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await QueryStoreClockAhead.ApplyAsync(connection, transaction, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        await using var command = new NpgsqlCommand(sql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(databaseName);
+        command.Parameters.AddWithValue(queryId);
+        /* #1969: the columns are timestamp without time zone; a Utc-kinded bind is refused or shifted. */
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        foreach (var value in more)
+        {
+            command.Parameters.AddWithValue(value);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await read(reader, cancellationToken);
     }
 
     /// <summary>
@@ -448,18 +401,21 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     [McpServerTool(Name = "get_query_store_query_history"), Description(
         "One Query Store query's history, plan by plan: per-plan totals and averages, plus a per-interval series. window_truncated marks a history floor. <<GUIDE>>" +
         "Each plan carries executions, duration, CPU, reads, writes, rows, memory, DOP and force failures. " +
-        "Per-plan averages are execution-weighted (total over executions), so they can differ from get_query_store_top, which averages the interval averages. " +
+        "Per-plan averages are execution-weighted (total over executions), as get_query_store_top's are. " +
         "Outcomes (Regular, Aborted, Exception) and replica roles are combined, execution-weighted, into one value per plan and collection time. " +
         "Reads the raw tier, or the per-interval table (kept 10 days) past raw retention, by get_query_store_top's own rule, so it covers what that grid does; effective_start is where complete history begins. " +
+        "A window takes every interval that starts in it, whole: an interval that began before the window is left out, and the last one counts its runs after as_of too. " +
+        "get_query_store_top does the same, except over a window with a whole UTC day in it (approximate: true), where the two can differ by the intervals at the window's two edges. " +
+        "A point stands at its interval's newest collection_time, so the last one can be after as_of. " +
         "points keeps the newest 150 of the listed plans (points_truncated) and plans the 20 longest by total duration (plans_truncated). " +
         "Every plan of the query forced in its database's newest forced-plan capture is listed (forced_state: WORKING, NOT_EXERCISED, IGNORED, FAILING or UNKNOWN_PLAN_NOT_COLLECTED; get_forced_plans explains the states), even with no executions in the window. " +
         "A force removed in the window is listed too, as forced_state REMOVED, after the standing forces in forced_plans; it does not make is_forced_plan true, which means forced when sampled or standing now. " +
         "A REMOVED entry has runs_read false and null run fields (forced_plan, variant_plans, other_plans, unknown_plans): its runs are not read, so null means not measured, not zero runs. The plans list has the plan's own executions. " +
         "is_forced_plan true with forced_state null: when forced_plans_status is ok, no force is in the capture at all; when it is no_capture_in_window or unavailable, the force state is unknown. " +
-        "With an as_of before the interval table's applied point the table answers for the intervals it collected by then and the raw tier for the rest; truncation_note counts an interval whose snapshot as of that time is no longer kept, which the table answers with its newest snapshot (its figures can include runs after as_of). " +
+        "truncation_note says when the interval that was open at as_of ran on after it. " +
         "Each forced_plans entry also lists variant_plans (plans SQL Server compiled to run the force, which count as the forced plan running) and plan_guide (a plan guide that covers the query), as get_forced_plans does. " +
         "detail=snapshots returns snapshots instead of plans and points: one row per stored snapshot, newest first, with every figure the desktop history grid has, paged by limit and offset. " +
-        "Snapshots are not folded per interval: an interval that was still open appears again with a higher execution_count, told apart by first_execution_time, so never sum execution_count across rows. They are read from the raw tier only.")]
+        "Snapshots are not folded per interval: an interval that was still open appears again with a higher execution_count, told apart by first_execution_time, so never sum execution_count across rows. They are read from the raw tier only, and take the same intervals as the totals, so with a past as_of the list can hold rows collected after as_of.")]
     public static Task<string> GetQueryStoreQueryHistory(
         NpgsqlDataSource postgres,
         [Description("The database_name from get_query_store_top.")] string database_name,
@@ -502,27 +458,13 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                same bound, so a query the grid lists always has its history; anything else reads the raw tier as before. */
             var table = await TryReadFromTableAsync(postgres, resolved.ServerId, database_name, query_id, start, windowEnd, cancellationToken);
             List<HistoryRow> rows;
-            string? asOfNote = null;
             if (table is { } served)
             {
                 rows = served.Rows;
-                /* #11340: an as-of read that took the table through the end and raw after it counts the intervals standing on a later snapshot. */
-                var afterEnd = CountAsOfAfterEnd(rows);
-                /* The regressions read's own wording (singular and plural), so the two reads say it one way. */
-                asOfNote = afterEnd > 0 ? DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(afterEnd) : null;
             }
             else
             {
-                await using var command = postgres.CreateCommand(HistorySql);
-                command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-                command.Parameters.AddWithValue(resolved.ServerId);
-                command.Parameters.AddWithValue(database_name);
-                command.Parameters.AddWithValue(query_id);
-                /* #1969: the columns are timestamp without time zone; a Utc-kinded bind is refused or shifted. */
-                command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-                command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
-                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-                rows = await ReadRowsAsync(reader, cancellationToken);
+                rows = await ReadRawAsync(postgres, HistorySql, resolved.ServerId, database_name, query_id, start, windowEnd, [], ReadRowsAsync, cancellationToken);
                 ReadScope.NoteSource(ReadScope.SourceRaw);
             }
 
@@ -583,7 +525,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 query_id,
                 effective_start = McpHelpers.FormatEffectiveStart(effectiveStart),
                 window_truncated = truncated,
-                truncation_note = asOfNote,
+                truncation_note = WholeIntervalNote(rows, windowEnd),
                 plans = plans.Select(p => new
                 {
                     plan_id = p.PlanId,
@@ -620,9 +562,10 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// <summary>
     /// #12805: the desktop history grid's read (ViewerDataService.QueryStoreHistorySql), newest first and paged. Not folded per interval: an
     /// interval that was still open appears again with a higher execution_count. $1 server_id, $2 database_name, $3 query_id, $4/$5 window
-    /// (naive UTC), $6 limit, $7 offset.
+    /// (naive UTC), $6 limit, $7 offset. The window is the plans answer's (#13341), so the snapshots listed are those of the intervals its totals
+    /// count, the ones collected after the end included.
     /// </summary>
-    internal const string SnapshotSql = """
+    internal const string SnapshotSql = $$"""
         SELECT
             collection_time,
             execution_count,
@@ -680,8 +623,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         WHERE server_id = $1
         AND   database_name = $2
         AND   query_id = $3
-        AND   collection_time > $4
-        AND   collection_time <= $5
+        {{HistoryRawWindowSql}}
         ORDER BY collection_time DESC, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
         LIMIT $6 OFFSET $7
         """;
@@ -691,19 +633,10 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         int limit, int offset, int? responseByteBudget, CancellationToken cancellationToken)
     {
         var rows = new List<Dictionary<string, object?>>();
-        await using (var command = postgres.CreateCommand(SnapshotSql))
+        /* One over the page, so truncated is known and not guessed from a full page. */
+        await ReadRawAsync(postgres, SnapshotSql, serverId, databaseName, queryId, start, windowEnd, [limit + 1, offset], async (reader, ct) =>
         {
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(databaseName);
-            command.Parameters.AddWithValue(queryId);
-            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
-            /* One over the page, so truncated is known and not guessed from a full page. */
-            command.Parameters.AddWithValue(limit + 1);
-            command.Parameters.AddWithValue(offset);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            while (await reader.ReadAsync(ct))
             {
                 var row = new Dictionary<string, object?>(reader.FieldCount + 2);
                 for (var i = 0; i < reader.FieldCount; i++)
@@ -724,7 +657,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 row["total_cpu_ms"] = row["avg_cpu_time_ms"] is double cpu && executions is { } c ? WholeMicroseconds(cpu * c) : null;
                 rows.Add(row);
             }
-        }
+
+            return rows;
+        }, cancellationToken);
 
         ReadScope.NoteSource(ReadScope.SourceRaw);
         var floor = await DarlingDataReader.GetQueryStoreWindowFloorAsync(postgres, serverId, start, windowEnd, cancellationToken);

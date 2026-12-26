@@ -252,7 +252,9 @@ public partial class ServerTab : UserControl
         if (string.IsNullOrEmpty(item.DatabaseName) || item.QueryId == 0) return;
 
         var connStr = _credentialResolver.GetConnectionString(_server);
-        var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, item.PlanId, item.QueryText, GetHoursBack(), connStr, GetPickerZone);
+        /* #13341: a range that ends in the past reaches the history too, so both read the same intervals. */
+        var (hoursBack, fromUtc, toUtc) = GetCurrentWindowUtc();
+        var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, item.PlanId, item.QueryText, hoursBack, connStr, GetPickerZone, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }

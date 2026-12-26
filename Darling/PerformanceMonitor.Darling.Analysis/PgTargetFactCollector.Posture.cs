@@ -63,8 +63,8 @@ public sealed partial class PgTargetFactCollector
     /// <summary>
     /// Posture settings as <see cref="PgTargetSources.PostureSource"/> facts, one per setting, on or off, from
     /// <see cref="PgTargetPostureSql"/>. <c>Value</c> is 1 when <c>off</c> (only <c>off</c> gives up local durability for
-    /// <c>synchronous_commit</c>). <c>managed_by_platform</c> is 1 for <c>fsync</c> or <c>full_page_writes</c> on Aurora, and
-    /// the scorer grades it 0. <c>requires_restart</c> is context <c>postmaster</c>, <c>session_settable</c> is <c>user</c>,
+    /// <c>synchronous_commit</c>). <c>managed_by_platform</c> is 1 for every setting except <c>synchronous_commit</c> on
+    /// Aurora and AlloyDB, and the scorer grades it 0. <c>requires_restart</c> is context <c>postmaster</c>, <c>session_settable</c> is <c>user</c>,
     /// <c>superuser</c> or <c>backend</c>. <c>is_default</c> is <c>source = 'default'</c> (#7409). Age is against the window
     /// end. No row, no fact (#3541).
     /// </summary>
@@ -98,7 +98,8 @@ public sealed partial class PgTargetFactCollector
                     if (key is null) continue;
 
                     var isAurora = MonitoredEngineKind.IsAurora(engineKind);
-                    var managedByPlatform = isAurora && key != PgTargetFactKeys.PostureSynchronousCommit;
+                    var isAlloyDb = MonitoredEngineKind.IsAlloyDb(engineKind);
+                    var managedByPlatform = (isAurora || isAlloyDb) && key != PgTargetFactKeys.PostureSynchronousCommit;
 
                     facts.Add(new Fact
                     {
@@ -110,6 +111,7 @@ public sealed partial class PgTargetFactCollector
                         {
                             ["managed_by_platform"] = managedByPlatform ? 1 : 0,
                             ["is_aurora"] = isAurora ? 1 : 0,
+                            [PgTargetScorer.IsAlloyDbKey] = isAlloyDb ? 1 : 0,
                             ["requires_restart"] = string.Equals(settingContext, "postmaster", StringComparison.Ordinal) ? 1 : 0,
                             ["session_settable"] = settingContext is "user" or "superuser" or "backend" ? 1 : 0,
                             ["pending_restart"] = pendingRestart ? 1 : 0,

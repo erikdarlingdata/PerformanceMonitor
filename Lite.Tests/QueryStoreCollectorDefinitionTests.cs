@@ -1390,9 +1390,9 @@ public sealed class QueryStoreCollectorDefinitionTests
         row[6] = "SELECT 1";                /* query_sql_text */
         row[7] = "0xQH";                    /* query_hash */
         row[8] = 33L;                       /* count_executions */
-        row[9] = 123.7d;                    /* avg_duration: float catalog value -> (long) */
-        row[10] = 456.9f;                   /* min_duration: single -> (long) */
-        row[11] = 789m;                     /* max_duration: decimal -> (long) */
+        row[9] = 123.7d;                    /* avg_duration: float catalog value, rounded */
+        row[10] = 456.9f;                   /* min_duration: single, rounded */
+        row[11] = 789.6m;                   /* max_duration: decimal, rounded */
         row[12] = 42;                       /* avg_cpu_time: int passthrough */
         row[13] = (short)7;                 /* min_cpu_time: short passthrough */
         row[14] = DBNull.Value;             /* max_cpu_time: NULL -> 0 */
@@ -1425,7 +1425,7 @@ public sealed class QueryStoreCollectorDefinitionTests
         Assert.Equal(firstExec.UtcDateTime, writer.Values[4]);      /* datetimeoffset -> UTC DateTime */
         Assert.Equal(124L, writer.Values[10]);                      /* double 123.7 rounded (#13328) */
         Assert.Equal(457L, writer.Values[11]);                      /* float 456.9 rounded */
-        Assert.Equal(789L, writer.Values[12]);
+        Assert.Equal(790L, writer.Values[12]);                      /* decimal 789.6 rounded */
         Assert.Equal(42L, writer.Values[13]);
         Assert.Equal(7L, writer.Values[14]);
         Assert.Equal(0L, writer.Values[15]);                        /* NULL stat -> 0 */

@@ -79,9 +79,8 @@ public sealed class QueryStoreWideUpperBoundLiveTests
         (31, null, W1.AddHours(12).AddMinutes(1), W1.AddMinutes(-3)),           // legacy, one minute past the slack: dropped
     };
 
-    /* The history read places a row by the instant it was collected, in (start, end]: row 3, collected exactly at the end, is in, and
-       row 2, collected exactly at the start, is not. */
-    private static readonly int[] ExpectedHistory = { 1, 3, 4, 5, 9, 10, 12, 13 };
+    /* #13341: the history read places a row by its interval's start, as the grid does, so it holds the grid's rows. */
+    private static readonly int[] ExpectedHistory = { 1, 3, 4, 5, 7, 9, 10, 11, 12, 13 };
     private static readonly int[] ExpectedDaily = { 1, 2, 4, 5, 9, 12 };
     private static readonly DateTime[] ExpectedTrendPoints =
     {
@@ -149,16 +148,8 @@ public sealed class QueryStoreWideUpperBoundLiveTests
         {
             var viaNew = await HistoryPlanIdsAsync(connection, historyNew, q, ct);
             var viaOld = await HistoryPlanIdsAsync(connection, historyOld, q, ct);
-            if (q == 11)
-            {
-                Assert.Empty(viaNew);
-                Assert.Single(viaOld);
-            }
-            else
-            {
-                Assert.Equal(viaOld, viaNew);
-            }
-
+            /* No seeded row is past the start-placed margin, so cutting the bound out changes nothing. */
+            Assert.Equal(viaOld, viaNew);
             Assert.Equal(ExpectedHistory.Contains(q), viaNew.Count == 1);
         }
 

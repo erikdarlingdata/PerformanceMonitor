@@ -212,6 +212,38 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsLiveTests
     }
 
     /// <summary>
+    /// #13341: the window from raw holds the grid's intervals, for an end on an interval border and one in the middle of an interval. The first interval
+    /// starts before the window and is collected in it. The last is collected in part before the end and whole after it.
+    /// </summary>
+    [Fact]
+    public async Task TheRawHistory_CountsTheIntervalsItsGridCounts_AgainstDevPostgres()
+    {
+        await RunAsync(async (connection, viewer, ct) =>
+        {
+            const long QueryId = 7;
+            async Task IntervalAsync(long id, DateTime starts, DateTime collected, long executions, long durationUs) =>
+                await SeedAsync(connection, QueryId, planId: 77, collected, executions, id, starts, replicaRole: null, ct: ct, intervalStart: starts, avgDurationUs: durationUs);
+            await IntervalAsync(9331, T0.AddHours(-5), T0.AddHours(-4).AddMinutes(4), 1000, 900_000);
+            await IntervalAsync(9332, T0.AddHours(-3), T0.AddHours(-3).AddMinutes(50), 40, 100_000);
+            await IntervalAsync(9333, T0.AddHours(-1), T0.AddMinutes(-35), 5, 200_000);
+            await IntervalAsync(9333, T0.AddHours(-1), T0.AddMinutes(5), 60, 300_000);
+
+            foreach (var end in new[] { T0, T0.AddMinutes(-30) })
+            {
+                var rows = await viewer.GetQueryStoreHistoryAsync(ServerId, Db, QueryId, end.AddHours(-4), end, ct);
+                var (gridRows, plan) = await viewer.GetQueryStoreTopQueriesWithReachAsync(ServerId, end.AddHours(-4), end, cancellationToken: ct);
+                Assert.Null(plan);
+                var grid = Assert.Single(gridRows, r => r.DatabaseName == Db && r.QueryId == QueryId);
+
+                Assert.Equal(new long[] { 40, 5, 60 }, rows.Select(r => r.ExecutionCount).ToArray());
+                Assert.Equal(grid.TotalExecutions, ViewerQueryStoreHistoryRow.TotalExecutions(rows));
+                var latest = rows.GroupBy(r => r.RuntimeStatsIntervalId).Select(g => g.Last()).ToList();
+                Assert.Equal(grid.AvgDurationMs, latest.Sum(r => r.TotalDurationMs) / latest.Sum(r => r.ExecutionCount), 6);
+            }
+        });
+    }
+
+    /// <summary>
     /// The viewer's Query Store top read over the seed, for one query: the rows it returns, one per (plan, outcome,
     /// replica role). Raw path only: the window is under the interval table's minimum, which the null plan proves.
     /// </summary>
@@ -263,7 +295,8 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsLiveTests
     /// </summary>
     private static async Task SeedAsync(
         NpgsqlConnection connection, long queryId, long planId, DateTime collectionTime, long executionCount,
-        long? intervalId, DateTime? firstExecutionTime, string? replicaRole, CancellationToken ct)
+        long? intervalId, DateTime? firstExecutionTime, string? replicaRole, CancellationToken ct,
+        DateTime? intervalStart = null, long avgDurationUs = 1000)
     {
         const string sql = @"
 INSERT INTO query_store_stats
@@ -271,8 +304,8 @@ INSERT INTO query_store_stats
      query_id, plan_id, execution_type_desc, replica_role,
      runtime_stats_interval_id, first_execution_time, last_execution_time,
      query_text, query_hash, query_plan_hash, execution_count,
-     avg_cpu_time_us, avg_duration_us, is_forced_plan, force_failure_count)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, false, 0)";
+     avg_cpu_time_us, avg_duration_us, is_forced_plan, force_failure_count, interval_start_time_utc)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, false, 0, $18)";
 
         await using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
@@ -291,7 +324,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         command.Parameters.AddWithValue($"0xPH{planId}");
         command.Parameters.AddWithValue(executionCount);
         command.Parameters.AddWithValue(100L);
-        command.Parameters.AddWithValue(1000L);
+        command.Parameters.AddWithValue(avgDurationUs);
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)intervalStart ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
         await command.ExecuteNonQueryAsync(ct);
     }
 }

@@ -183,6 +183,17 @@ public sealed class TimeSlicerBehaviourTests
         Assert.True(overlay.GetProperty("selected").GetBoolean());
     }
 
+    /// <summary>#13341: the last interval of a past window is collected after its end. Its point stays on the overlay, at the end, also when it is the only one.</summary>
+    [Fact]
+    public void APointCollectedAfterTheWindowsEnd_StaysOnTheQueryStoreOverlay()
+    {
+        var late = Page().GetProperty("lateOverlay");
+        double[] Xs(string server) => late.GetProperty(server).GetProperty("xs").EnumerateArray().Select(x => x.GetDouble()).ToArray();
+        Assert.Equal(new[] { 100 * 4 / 24.0, 100 }, Xs("y"), (a, b) => Math.Abs(a - b) < 0.01);
+        Assert.Equal(new[] { 100.0 }, Xs("z"));
+        Assert.StartsWith("Overlay: ", late.GetProperty("z").GetProperty("note").GetString());
+    }
+
     /// <summary>Reset on the Query Store strip puts the page's range back for the Query Store grid and the Active Queries list and grid.</summary>
     [Fact]
     public void ResetOnTheQueriesTab_RestoresThePageRange()

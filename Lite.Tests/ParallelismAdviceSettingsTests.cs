@@ -27,16 +27,17 @@ public sealed class ParallelismAdviceSettingsTests
 
     private static Fact Config(string key, double value) => new() { Source = "config", Key = key, Value = value };
 
-    private static Fact Hardware(int coresPerSocket) => new()
+    /// <summary>Every processor is its own socket, as many virtual machines show it, so a figure taken from the sockets reads 1.</summary>
+    private static Fact Hardware(int processors) => new()
     {
         Source = "config",
         Key = "SERVER_HARDWARE",
-        Value = coresPerSocket * 2,
+        Value = processors,
         Metadata = new Dictionary<string, double>
         {
-            ["cpu_count"] = coresPerSocket * 2,
-            ["socket_count"] = 2,
-            ["cores_per_socket"] = coresPerSocket,
+            ["cpu_count"] = processors,
+            ["socket_count"] = processors,
+            ["cores_per_socket"] = 1,
         }
     };
 
@@ -60,12 +61,12 @@ public sealed class ParallelismAdviceSettingsTests
     private const string StaticRaise = "raise `cost threshold for parallelism` to 50";
     private const string StaticCap = "cap `MAXDOP` at the logical processors in a single NUMA node";
 
-    /// <summary>CTFP 80 and MAXDOP 4 on 4 cores per socket are past guidance: the CXPACKET card states them and recommends no
+    /// <summary>CTFP 80 and MAXDOP 4 on 8 logical processors are past guidance: the CXPACKET card states them and recommends no
     /// change, and the fixed "raise to 50, cap at 8" sentence is gone.</summary>
     [Fact]
     public void Cxpacket_AtCtfp80Maxdop4_StatesTheSettingsAndRecommendsNoChange()
     {
-        var advice = FactAdvice.Compose("CXPACKET", Facts(Hardware(4), Config("CONFIG_MAXDOP", 4), Config("CONFIG_CTFP", 80)))!;
+        var advice = FactAdvice.Compose("CXPACKET", Facts(Hardware(8), Config("CONFIG_MAXDOP", 4), Config("CONFIG_CTFP", 80)))!;
 
         Assert.Contains("MAXDOP is 4", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("cost threshold for parallelism is 80", advice.Remediation, StringComparison.Ordinal);
@@ -76,14 +77,14 @@ public sealed class ParallelismAdviceSettingsTests
     }
 
     /// <summary>At the shipped defaults (MAXDOP 0, CTFP 5) the CXPACKET card recommends the change from those values, once, with
-    /// the cap read off the server's cores per socket. The static sentence does not repeat it.</summary>
+    /// the cap read off the server's logical processors. The static sentence does not repeat it.</summary>
     [Fact]
     public void Cxpacket_AtDefaults_RecommendsTheChangeFromTheValuesOnce()
     {
-        var advice = FactAdvice.Compose("CXPACKET", Facts(Hardware(4), Config("CONFIG_MAXDOP", 0), Config("CONFIG_CTFP", 5)))!;
+        var advice = FactAdvice.Compose("CXPACKET", Facts(Hardware(8), Config("CONFIG_MAXDOP", 0), Config("CONFIG_CTFP", 5)))!;
 
         Assert.Contains("raise cost threshold for parallelism to 50", advice.Remediation, StringComparison.Ordinal);
-        Assert.Contains("cap MAXDOP at 4", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("cap MAXDOP at 8", advice.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain(StaticRaise, advice.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain(StaticCap, advice.Remediation, StringComparison.Ordinal);
     }
@@ -92,7 +93,7 @@ public sealed class ParallelismAdviceSettingsTests
     [Fact]
     public void Cxpacket_WithoutConfigFacts_KeepsTheStaticText()
     {
-        var advice = FactAdvice.Compose("CXPACKET", Facts(Hardware(4)))!;
+        var advice = FactAdvice.Compose("CXPACKET", Facts(Hardware(8)))!;
 
         Assert.Equal(FactAdvice.GetForFactKey("CXPACKET")!.Remediation, advice.Remediation);
     }
@@ -103,7 +104,7 @@ public sealed class ParallelismAdviceSettingsTests
     public void Sos_WithCxpacketCoFired_AtCtfp80Maxdop4_RecommendsNoSettingChange()
     {
         var advice = FactAdvice.Compose("SOS_SCHEDULER_YIELD",
-            Facts(Sos(), Fired("CXPACKET"), Hardware(4), Config("CONFIG_MAXDOP", 4), Config("CONFIG_CTFP", 80)))!;
+            Facts(Sos(), Fired("CXPACKET"), Hardware(8), Config("CONFIG_MAXDOP", 4), Config("CONFIG_CTFP", 80)))!;
 
         Assert.Contains("CXPACKET co-fired", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("MAXDOP is 4", advice.Remediation, StringComparison.Ordinal);
@@ -113,16 +114,16 @@ public sealed class ParallelismAdviceSettingsTests
     }
 
     /// <summary>The same card at the shipped defaults recommends the change from those values, with the cap read off the
-    /// server's cores per socket rather than a fixed 8.</summary>
+    /// server's logical processors rather than a fixed 8.</summary>
     [Fact]
     public void Sos_WithCxpacketCoFired_AtDefaults_RecommendsTheChangeFromTheValues()
     {
         var advice = FactAdvice.Compose("SOS_SCHEDULER_YIELD",
-            Facts(Sos(), Fired("CXPACKET"), Hardware(4), Config("CONFIG_MAXDOP", 0), Config("CONFIG_CTFP", 5)))!;
+            Facts(Sos(), Fired("CXPACKET"), Hardware(8), Config("CONFIG_MAXDOP", 0), Config("CONFIG_CTFP", 5)))!;
 
         Assert.Contains("MAXDOP is 0", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("raise cost threshold for parallelism to 50", advice.Remediation, StringComparison.Ordinal);
-        Assert.Contains("cap MAXDOP at 4", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("cap MAXDOP at 8", advice.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("no more than 8", advice.Remediation, StringComparison.Ordinal);
     }
 
@@ -137,7 +138,7 @@ public sealed class ParallelismAdviceSettingsTests
         Assert.Contains("no more than 8", advice.Remediation);
     }
 
-    /// <summary>QUERY_HIGH_DOP on a server at guidance (MAXDOP 8, CTFP 50, 8 cores per socket): no cap was recommended, so the card
+    /// <summary>QUERY_HIGH_DOP on a server at guidance (MAXDOP 8, CTFP 50, 8 logical processors): no cap was recommended, so the card
     /// does not refer to "the cap above". It says the settings are within guidance and points at where else the degree comes from.</summary>
     [Fact]
     public void QueryHighDop_AtGuidance_DoesNotReferToACapItDidNotRecommend()
@@ -167,7 +168,7 @@ public sealed class ParallelismAdviceSettingsTests
     [Fact]
     public void Threadpool_AtCtfp80Maxdop4_DoesNotSayRaiseTo50()
     {
-        var advice = FactAdvice.Compose("THREADPOOL", Facts(Hardware(4), Config("CONFIG_MAXDOP", 4), Config("CONFIG_CTFP", 80)))!;
+        var advice = FactAdvice.Compose("THREADPOOL", Facts(Hardware(8), Config("CONFIG_MAXDOP", 4), Config("CONFIG_CTFP", 80)))!;
 
         Assert.Contains("MAXDOP is 4", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("within topology guidance", advice.Remediation, StringComparison.Ordinal);
@@ -177,22 +178,22 @@ public sealed class ParallelismAdviceSettingsTests
         Assert.Contains("Note on the data", advice.Remediation, StringComparison.Ordinal);
     }
 
-    /// <summary>THREADPOOL_PARALLEL with MAXDOP 2 and CTFP 50 on 4 cores per socket: the harder guard would also be 2, so the card
+    /// <summary>THREADPOOL_PARALLEL with MAXDOP 2 and CTFP 50 on 8 logical processors: the harder guard would be 4, so the card
     /// does not say "lowering MAXDOP from 2 to 2". It says MAXDOP is already as low as a harder guard would set it and points at the
     /// threshold and the queries. MAXDOP 1 is the same case: never "from 1 to 2".</summary>
     [Fact]
     public void ThreadpoolParallel_AtMaxdop2Ctfp50_DoesNotSayLoweringFrom2To2()
     {
-        var two = FactAdvice.Compose("THREADPOOL_PARALLEL", Facts(Hardware(4), Config("CONFIG_MAXDOP", 2), Config("CONFIG_CTFP", 50)))!;
+        var two = FactAdvice.Compose("THREADPOOL_PARALLEL", Facts(Hardware(8), Config("CONFIG_MAXDOP", 2), Config("CONFIG_CTFP", 50)))!;
         Assert.Contains("MAXDOP is 2", two.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("lowering MAXDOP from 2 to 2", two.Remediation, StringComparison.Ordinal);
         Assert.Contains("raising cost threshold for parallelism above 50", two.Remediation, StringComparison.Ordinal);
 
-        var one = FactAdvice.Compose("THREADPOOL_PARALLEL", Facts(Hardware(4), Config("CONFIG_MAXDOP", 1), Config("CONFIG_CTFP", 50)))!;
+        var one = FactAdvice.Compose("THREADPOOL_PARALLEL", Facts(Hardware(8), Config("CONFIG_MAXDOP", 1), Config("CONFIG_CTFP", 50)))!;
         Assert.DoesNotContain("lowering MAXDOP from 1 to 2", one.Remediation, StringComparison.Ordinal);
     }
 
-    /// <summary>THREADPOOL_PARALLEL with MAXDOP 8 and CTFP 50 on 8 cores per socket still recommends the harder guard, from 8 to 4.</summary>
+    /// <summary>THREADPOOL_PARALLEL with MAXDOP 8 and CTFP 50 on 8 logical processors still recommends the harder guard, from 8 to 4.</summary>
     [Fact]
     public void ThreadpoolParallel_AtMaxdop8Ctfp50_RecommendsTheHarderGuard()
     {

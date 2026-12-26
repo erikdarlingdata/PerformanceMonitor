@@ -7,6 +7,10 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -38,7 +42,7 @@ public sealed class ViewerOldRangeNotesLiveTests
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        var now = DateTime.UtcNow;
+        var now = LiveClock.NowNotAfterReal();
         return (scratch, connection, new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc));
     }
 
@@ -151,6 +155,85 @@ public sealed class ViewerOldRangeNotesLiveTests
         Assert.Equal((WatchVerdict.Unknown.Kind, null), (verdict.Kind, start));
 
         Assert.Contains($"The {spoken} collector", sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #13344: the oldest day holds many rows collected before the first readable one. The start is right and few rows are read for it. A
+    /// baseline with a readable row that the short lookups miss is not called gone.
+    /// </summary>
+    [Fact]
+    public async Task TheStartOfTheIntervalTable_IsRight_AndReadsFewRowsOfAFullDay()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, now) = await OpenAsync(ct);
+        await using var ownedScratch = scratch;
+        await using var ownedConnection = connection;
+        var readStart = now.AddDays(-7).AddMinutes(10);
+        var floor = readStart - QueryStoreIntervalWide.PurgeEdgeMargin;
+        await RunAsync(connection, $"""
+            INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+            VALUES ({Server}, 's', 's', TRUE, 16, $1, $1)
+            """, ct, now.AddYears(-3));
+        await RunAsync(connection, $"""
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            SELECT row_number() OVER (), {Server}, 's', 'query_store', t, 10, 'SUCCESS', 5 FROM generate_series($1, $2, INTERVAL '15 minutes') AS t
+            """, ct, now.AddDays(-11), now);
+        await RunAsync(connection, $"INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES ({Server}, $1, $2)",
+            ct, now.AddDays(-20), now);
+        /* The table answers a range older than its own rows only where raw is a hypertable whose oldest chunk is newer than them. */
+        Assert.SkipWhen(!scratch.TimescaleEnabled, "The store has no TimescaleDB, so raw has no oldest chunk to compare with.");
+        await RunAsync(connection, "SELECT create_hypertable('collect.query_store_stats', by_range('collection_time', INTERVAL '1 day'), if_not_exists => TRUE)", ct);
+        await RunAsync(connection, $"INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name) VALUES (1, $1, {Other}, 's', 'db')",
+            ct, now.AddDays(-2));
+        await RunAsync(connection, "CREATE INDEX IF NOT EXISTS wide_server_first_exec_test ON collect.query_store_interval_wide (server_id, first_execution_time)", ct);
+        /* Hourly intervals with a row every five seconds, each collected for the last time twelve minutes after its interval ended. The first
+           readable ones are of the interval that ended ten minutes before the start of the read. */
+        Task RowsAsync(DateTime from, DateTime to) => RunAsync(connection, $"""
+            INSERT INTO collect.query_store_interval_wide (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc,
+                first_execution_time, last_execution_time, query_hash, execution_count, runtime_stats_interval_id, interval_start_time_utc, interval_end_time_utc)
+            SELECT date_trunc('hour', t) + INTERVAL '72 minutes', {Server}, 'db', 1, 1, 'Regular', t, t, 'h', 1, 1,
+                date_trunc('hour', t), date_trunc('hour', t) + INTERVAL '1 hour'
+            FROM generate_series($1, $2 - INTERVAL '5 seconds', INTERVAL '5 seconds') AS t
+            """, ct, from, to);
+        await RowsAsync(floor, readStart.AddHours(4));
+        await RunAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        async Task<(WatchKind Kind, DateTime? Start)> JudgeAsync(DateTime from, DateTime to, DateTime? dataStart = null)
+        {
+            var (verdict, start) = await viewer.JudgeEmptyBaselineAsync(Server, "query_store", from, to, Task.FromResult(dataStart), ct);
+            return (verdict.Kind, start);
+        }
+
+        Assert.Equal((WatchKind.NotHeld, readStart.AddMinutes(2)), await JudgeAsync(now.AddDays(-10), now.AddDays(-9)));
+
+        var plan = new List<string>();
+        await using (var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) " + QueryStoreIntervalWide.OldestRowFromSql, connection))
+        {
+            explain.Parameters.AddWithValue(Server);
+            explain.Parameters.AddWithValue(DateTime.SpecifyKind(readStart, DateTimeKind.Unspecified));
+            await using var reader = await explain.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                plan.Add(reader.GetString(0));
+            }
+        }
+
+        var text = string.Join('\n', plan);
+        var removed = Regex.Matches(text, @"Rows Removed by Filter: (\d+)").Sum(m => int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture));
+        var blocks = Regex.Matches(plan.First(line => line.Contains("Buffers:", StringComparison.Ordinal)), @"(?:hit|read)=(\d+)")
+            .Sum(m => int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture));
+        Assert.True(removed < 200 && blocks < 400, $"{removed} rows removed, {blocks} blocks\n{text}");
+
+        /* Collection stopped before the start of the read, but for one older query that was collected in the baseline. */
+        await RunAsync(connection, $"DELETE FROM collect.query_store_interval_wide WHERE server_id = {Server} AND first_execution_time > $1", ct, readStart.AddHours(-2));
+        await RunAsync(connection, $"""
+            UPDATE collect.query_store_interval_wide SET collection_time = $1
+            WHERE server_id = {Server} AND first_execution_time =
+                (SELECT MAX(w.first_execution_time) FROM collect.query_store_interval_wide AS w WHERE w.server_id = {Server} AND w.first_execution_time < $2)
+            """, ct, readStart.AddMinutes(20), readStart.AddHours(-3));
+        var (kind, _) = await JudgeAsync(readStart.AddHours(-12), readStart.AddHours(12), readStart);
+        Assert.NotEqual(WatchKind.NotHeld, kind);
     }
 
     /// <summary>The picker names the hourly history where it starts before raw wait_stats. The charts' own start stays with raw.</summary>

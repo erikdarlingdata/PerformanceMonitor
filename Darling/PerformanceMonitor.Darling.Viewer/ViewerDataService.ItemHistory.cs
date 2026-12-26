@@ -331,20 +331,24 @@ public sealed partial class ViewerDataService
     // ══════════════════════════════ Query Store history ══════════════════════════════
 
     /// <summary>
-    /// Every query_store_stats snapshot for one (database, query_id) over the window, not plan-filtered, so plan switches draw as
-    /// separate series. $1 server_id, $2 database_name, $3 query_id, $4/$5 window (naive UTC). Mirrors Lite.
+    /// Every query_store_stats snapshot of the intervals one (database, query_id) started in the window, not plan-filtered, so plan switches
+    /// draw as separate series. $1 server_id, $2 database_name, $3 query_id, $4/$5 window (naive UTC). Mirrors Lite.
+    /// <para>The window is the grid's (<see cref="QueryStoreTopSql"/>), by interval start in [$4, $5), so the total is the grid's (#13341). A row
+    /// without a start time is placed by its collection time. The <c>collection_time</c> bounds only exclude chunks.</para>
     /// <para>Not deduped per interval (#1841, tier 2): a restatement shows as rows with growing execution_count, told apart by
     /// first_execution_time. A total must take <see cref="ViewerQueryStoreHistoryRow.TotalExecutions"/>, the latest snapshot
     /// of each interval, never a sum of execution_count (#5306). runtime_stats_interval_id and replica_role, not shown in the grid,
     /// are the rest of that identity.</para>
     /// </summary>
-    public const string QueryStoreHistorySql = QueryStoreHistoryColumns + "\n" + """
+    public const string QueryStoreHistorySql = QueryStoreHistoryColumns + "\n" + $$"""
         FROM query_store_stats
         WHERE server_id = $1
         AND   database_name = $2
         AND   query_id = $3
-        AND   collection_time > $4
-        AND   collection_time <= $5
+        AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $4
+        AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $5
+        AND   collection_time >= $4 - {{QueryStoreClockAhead.CollectionFloorSql}}
+        AND   collection_time <= $5 + {{QueryStoreIntervalWide.CollectionCeilingSql}}
         ORDER BY collection_time
         """;
 
@@ -361,7 +365,7 @@ public sealed partial class ViewerDataService
         AND   COALESCE(interval_start_time_utc, collection_time) >= $4
         AND   COALESCE(interval_start_time_utc, collection_time) < $5
         AND   first_execution_time >= $4 - {QueryStoreIntervalWide.PurgeEdgeMarginSql}
-        AND   first_execution_time <= $5 + {QueryStoreIntervalWide.FirstExecUpperSlackSql}
+        AND   first_execution_time <= $5 + {QueryStoreIntervalWide.IntervalStartFirstExecMarginSql}
         ORDER BY collection_time
         """;
 
@@ -450,7 +454,28 @@ public sealed partial class ViewerDataService
             rawStartsAt(rawStart);
         }
 
-        await using var command = _dataSource.CreateCommand(QueryStoreHistorySql);
+        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
+        {
+            await readOnly.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        /* #10959: the grid's step for a server whose clock runs ahead, so the collection_time floor keeps the rows the grid keeps. When the
+           probe fails, the read goes on with the usual floor: only such a server has rows below it. */
+        const string beforeClockProbe = "before_clock_probe";
+        await transaction.SaveAsync(beforeClockProbe, cancellationToken);
+        try
+        {
+            await QueryStoreClockAhead.ApplyAsync(connection, transaction, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        }
+        catch (PostgresException ex)
+        {
+            ViewerLogger.Warn("QueryStore", $"The clock probe of the Query Store history failed: {ex.Message}");
+            await transaction.RollbackAsync(beforeClockProbe, cancellationToken);
+        }
+
+        await using var command = new NpgsqlCommand(QueryStoreHistorySql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         return await ReadQueryStoreHistoryAsync(command, serverId, databaseName, queryId, startUtc, endUtc, cancellationToken);
     }

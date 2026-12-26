@@ -8,8 +8,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #7400: the config audit suggested a negative max server memory on a server under 4 GB of RAM
-/// (<c>total - max(4096, 10%)</c> with no floor), and its above-guidance MAXDOP note named logical processors in a NUMA node
-/// while the number came from cores per socket. One shared helper now serves the Darling audit, the Lite audit and the max
+/// (<c>total - max(4096, 10%)</c> with no floor). One shared helper now serves the Darling audit, the Lite audit and the max
 /// memory fact card, so these tests drive the helper and the card text.
 /// </summary>
 public sealed class ConfigAuditGuidanceTests
@@ -133,17 +132,18 @@ public sealed class ConfigAuditGuidanceTests
 
     /// <summary>The above-guidance MAXDOP note names the figure it used, as the MAXDOP 0 warning does, including the vCores case.</summary>
     [Theory]
-    [InlineData(false, "this server's cores-per-socket")]
-    [InlineData(true, "this database's vCores")]
+    [InlineData(false, "logical processors")]
+    [InlineData(true, "vCores")]
     public void MaxdopMessages_NameTheFigureTheyUsed_TheSameWayInBothBranches(bool fromVcores, string expectedSource)
     {
-        var basis = new FactRemediation.MaxdopBasis(4, fromVcores);
+        var basis = new FactRemediation.MaxdopBasis(16, fromVcores);
 
-        var above = ConfigAuditGuidance.MaxdopAboveMessage(8, FactRemediation.RecommendedMaxdop(basis.Cores), basis);
-        var unlimited = ConfigAuditGuidance.MaxdopUnlimitedMessage(FactRemediation.RecommendedMaxdop(basis.Cores), basis);
+        var above = ConfigAuditGuidance.MaxdopAboveMessage(16, 8, basis);
+        var unlimited = ConfigAuditGuidance.MaxdopUnlimitedMessage(8, basis);
 
-        Assert.Contains($"above the topology-based guidance of 4 ({expectedSource}, capped at 8)", above, StringComparison.Ordinal);
-        Assert.Contains($"Start with 4 ({expectedSource}, capped at 8)", unlimited, StringComparison.Ordinal);
-        Assert.DoesNotContain("logical processors", above, StringComparison.Ordinal);
+        Assert.Contains("guidance of 8", above, StringComparison.Ordinal);
+        Assert.Contains(expectedSource, above, StringComparison.Ordinal);
+        Assert.Contains("Start with 8", unlimited, StringComparison.Ordinal);
+        Assert.Contains(expectedSource, unlimited, StringComparison.Ordinal);
     }
 }

@@ -325,6 +325,72 @@ public sealed class QueryStoreHistoryLivePostgresTests
         }
     }
 
+    /// <summary>
+    /// #13341: raw gives the history the executions and averages of its grid, for an end on an interval border and one in the middle of an interval.
+    /// The first interval starts before the window and is collected in it. The last is collected in part before the end and whole after it.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-30)]
+    public async Task FromRaw_TheHistoryCountsTheIntervalsItsGridCounts(int minutesFromTheBorder)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live history test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterServerAsync(connection, ct);
+            /* The border is where the last interval ends. The window is the four hours up to it, or up to half an interval before it. */
+            var border = Anchor;
+            var end = border.AddMinutes(minutesFromTheBorder);
+            async Task IntervalAsync(long id, DateTime starts, DateTime collected, long executions, double durationUs, long reads) =>
+                await InsertAsync(connection, collected, 4242, 7, id, starts, executions, durationUs, durationUs / 2, ct,
+                    avgReads: reads, intervalStart: starts, lastExecution: collected.AddMinutes(-6));
+            await IntervalAsync(1, border.AddHours(-5), border.AddHours(-4).AddMinutes(4), 1000, 900_000, 9000);
+            await IntervalAsync(2, border.AddHours(-3), border.AddHours(-3).AddMinutes(50), 40, 100_000, 10);
+            await IntervalAsync(3, border.AddHours(-1), border.AddMinutes(-35), 5, 200_000, 20);
+            await IntervalAsync(3, border.AddHours(-1), border.AddMinutes(5), 60, 300_000, 40);
+            /* A row from before interval starts were stored: its collection time places it. */
+            await InsertAsync(connection, border.AddHours(-2), 4242, 7, 4, border.AddHours(-2).AddMinutes(-20), 20, 100_000, 50_000, ct, avgReads: 10);
+
+            var asOf = DateTime.SpecifyKind(end, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+            using var grid = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, hours_back: 4, database_name: Db, as_of: asOf, cancellationToken: ct));
+            Assert.Equal("raw", grid.RootElement.GetProperty("history_source").GetString());
+            var gridRow = Assert.Single(grid.RootElement.GetProperty("queries").EnumerateArray());
+            using var history = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(postgres, Db, 4242, ServerName, 4, asOf, cancellationToken: ct));
+            var plan = Assert.Single(history.RootElement.GetProperty("plans").EnumerateArray());
+            Assert.Equal(120, gridRow.GetProperty("execution_count").GetInt64());
+            Assert.Equal(120, plan.GetProperty("execution_count").GetInt64());
+            foreach (var average in new[] { "avg_duration_ms", "avg_cpu_ms", "avg_logical_reads" })
+            {
+                Assert.Equal(gridRow.GetProperty(average).GetDouble(), plan.GetProperty(average).GetDouble(), 2);
+            }
+
+            /* The series is the totals' own intervals. */
+            Assert.Equal(new long[] { 40, 20, 60 }, history.RootElement.GetProperty("points").EnumerateArray().Select(p => p.GetProperty("execution_count").GetInt64()));
+            /* The last run is a minute before the border: after a mid-interval end only. */
+            Assert.Equal(minutesFromTheBorder < 0, history.RootElement.GetProperty("truncation_note").ValueKind == JsonValueKind.String);
+
+            using var snapshots = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(postgres, Db, 4242, ServerName, 4, asOf, "snapshots", cancellationToken: ct));
+            Assert.Equal(new long[] { 60, 5, 20, 40 }, snapshots.RootElement.GetProperty("snapshots").EnumerateArray().Select(r => r.GetProperty("execution_count").GetInt64()));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task RegisterServerAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(@"
@@ -342,14 +408,14 @@ ON CONFLICT (server_id) DO UPDATE SET server_name = EXCLUDED.server_name, displa
     private static async Task InsertAsync(
         NpgsqlConnection connection, DateTime collectionTime, long queryId, long planId, long intervalId, DateTime firstExecution,
         long executions, double avgDurationUs, double avgCpuUs, System.Threading.CancellationToken ct,
-        string outcome = "Regular", string? replicaRole = null, long? avgReads = null)
+        string outcome = "Regular", string? replicaRole = null, long? avgReads = null, DateTime? intervalStart = null, DateTime? lastExecution = null)
     {
         await using var command = new NpgsqlCommand(@"
 INSERT INTO query_store_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, runtime_stats_interval_id,
      first_execution_time, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us, is_forced_plan,
-     execution_type_desc, replica_role, avg_logical_io_reads)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, FALSE, $13, $14, $15)", connection);
+     execution_type_desc, replica_role, avg_logical_io_reads, interval_start_time_utc)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($17, $9), $10, $11, $12, FALSE, $13, $14, $15, $16)", connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
         command.Parameters.AddWithValue(DateTime.SpecifyKind(collectionTime, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(ServerId);
@@ -365,6 +431,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, FALSE, $13, $14, 
         command.Parameters.AddWithValue(outcome);
         command.Parameters.AddWithValue((object?)replicaRole ?? DBNull.Value);
         command.Parameters.Add(new NpgsqlParameter { Value = (object?)avgReads ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)intervalStart ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)lastExecution ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
         await command.ExecuteNonQueryAsync(ct);
     }
 

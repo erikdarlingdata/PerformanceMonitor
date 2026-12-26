@@ -384,13 +384,52 @@ public sealed class DarlingMcpPgInstanceEventsTools
         /* These have a sentence of their own, so the failure goes beside it. */
         if (anyGood || verdict.Kind is WatchKind.AllClear or WatchKind.PartlyWatched or WatchKind.NotHeld)
         {
-            return (null, $"The newest failed {collectorName} run in this window {ended}. {why}", verdict);
+            return (null, $"The newest failed run of the {collectorName} collector in this window {ended}. {why}", verdict);
         }
 
         return (McpHelpers.Status(
             "unavailable",
-            $"The newest {collectorName} run for {serverName} in this window {ended}, and no run in the window read {log}. "
+            $"The newest run of the {collectorName} collector for {serverName} in this window {ended}, and no run in the window read {log}. "
             + $"An empty list here is NOT '{provider} recorded none'. {why}"), null, verdict);
+    }
+
+    /// <summary>
+    /// #13345: a snapshot read never looks back, so the window's own newest run gives the refusal, also after later runs read well. Null when that run read,
+    /// when the window has no run, or when the log could not be read.
+    /// </summary>
+    internal static async Task<string?> RefusedRunAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var command = postgres.CreateCommand("""
+                SELECT status, error_message
+                FROM collection_log
+                WHERE server_id = $1 AND collector_name = $4 AND collection_time > $2 AND collection_time <= $3
+                ORDER BY collection_time DESC, log_id DESC
+                LIMIT 1
+                """);
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            DarlingMcpReadParameters.AddTimestamp(command, windowStart);
+            DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
+            command.Parameters.Add(new NpgsqlParameter { Value = collectorName });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(1))
+            {
+                return null;
+            }
+
+            var note = reader.GetString(1);
+            var reason = CollectorHealthClassifier.DidNotLookReason(note)
+                ?? (reader.GetString(0) == CollectorRuntimePrecondition.DegradedStatus && !string.IsNullOrWhiteSpace(note) ? note : null);
+            return reason is null ? null : "The last run in this range read nothing: " + reason;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "The runs of {Collector} in the window could not be read.", collectorName);
+            return null;
+        }
     }
 
     /// <summary>The verdict's sentence, then the newest failure (#13326). Null when both are.</summary>
@@ -509,10 +548,12 @@ public sealed class DarlingMcpPgInstanceEventsTools
         }
 
         var verdict = await JudgeAsync(postgres, serverId, "pg_instance_cluster", windowStart, windowEnd, logger, cancellationToken);
+        var unwatched = verdict.Sentence is null ? null
+            : WithFailure(verdict.Sentence, await RefusedRunAsync(postgres, serverId, "pg_instance_cluster", windowStart, windowEnd, logger, cancellationToken));
         return (verdict.Kind == WatchKind.NotHeld
             ? verdict.Sentence
             : PreconditionMessage(await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken))
-                ?? verdict.Sentence, null);
+                ?? unwatched, null);
     }
 
     /// <summary>Why a range with no row is no quiet answer (not watched, every run failed, rows purged), or null when it was watched and is still held (#13135).</summary>

@@ -47,7 +47,13 @@ public sealed class PgConfigAuditTextTests
         new(PgTargetFactKeys.ConfigReservedConnections, PgTargetSources.ConfigSource, 0, null, false),
         new(PgTargetFactKeys.ConfigAutovacuumOff, PgTargetSources.ConfigSource, 0, 1, false),
         new(PgTargetFactKeys.ConfigMaintWorkMem, PgTargetSources.ConfigSource, 64, 64, false,
-            FiredMeta: new() { [PgTargetScorer.MaintWorkMemBacklogRatioKey] = 2.0 }),
+            FiredMeta: new()
+            {
+                [PgTargetScorer.MaintWorkMemBacklogRatioKey] = 2.0,
+                [PgTargetScorer.MaintWorkMemServerMajorKey] = 16,
+                [PgTargetScorer.MaintWorkMemAutovacuumBytesKey] = 64.0 * 1024 * 1024,
+                [PgTargetScorer.MaintWorkMemBacklogDeadTuplesKey] = 20_000_000,
+            }),
         new(PgTargetFactKeys.ConfigWorkMem, PgTargetSources.ConfigSource, 4, null, true),
         new(PgTargetFactKeys.ConfigMemoryOvercommit, PgTargetSources.MemorySource, 0.3, 1.5, false),
         new(PgTargetFactKeys.ConfigAutovacuumDisabled, PgTargetSources.VacuumSource, 0, 5.0, false,

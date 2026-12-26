@@ -126,36 +126,44 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
             cpuCount: 0, hyperthreadRatio: 2, physicalMemoryMb: 65_536, socketCount: 2, coresPerSocket: 4, hadrEnabled: false));
     }
 
-    /// <summary>The recommended MAXDOP on an Azure SQL Database follows its vCores. The host's 32 cores per socket go into the
-    /// fact builder every time, so a fact that carried them would make every row here read 8.</summary>
+    /// <summary>MAXDOP advice on an Azure SQL Database follows its vCores: none under 8, else 8. The host's 32 cores per socket go into
+    /// the fact builder every time, so a fact that carried them would make every row here read 8.</summary>
     [Theory]
-    [InlineData(1, 1)]
-    [InlineData(2, 2)]
-    [InlineData(4, 4)]
+    [InlineData(1, null)]
+    [InlineData(4, null)]
+    [InlineData(7, null)]
     [InlineData(8, 8)]
-    [InlineData(16, 8)]
     [InlineData(80, 8)]
-    public void MaxdopBasis_OnAzureSqlDatabase_FollowsTheVcores_NeverTheHostsCoresPerSocket(int vcores, int expectedMaxdop)
+    public void MaxdopBasis_OnAzureSqlDatabase_FollowsTheVcores_NeverTheHostsCoresPerSocket(int vcores, int? expectedMaxdop)
     {
         var basis = FactRemediation.MaxdopBasisFrom(Facts(HardwareFact(azureSqlDatabase: true, cpuCount: vcores, coresPerSocket: 32)));
 
         Assert.True(basis.FromVcores);
         Assert.Equal(vcores, basis.Cores);
-        Assert.Equal($"({vcores} vCores)", basis.Note);
-        Assert.Equal(expectedMaxdop, FactRemediation.RecommendedMaxdop(basis.Cores));
+        Assert.Contains($"{vcores} vCore", basis.Note, StringComparison.Ordinal);
+        Assert.Equal((long?)expectedMaxdop, FactRemediation.RecommendedMaxdop(basis.Cores));
+        Assert.Equal(expectedMaxdop, Assert.Single(ConfigAudit.Build(
+            Facts(HardwareFact(azureSqlDatabase: true, cpuCount: vcores, coresPerSocket: 32), Config("CONFIG_MAXDOP", 0)), 0)).SuggestedValue);
     }
 
-    [Fact]
-    public void MaxdopBasis_OffAzureSqlDatabase_IsTheCoresPerSocketAsItAlwaysWas()
+    /// <summary>#13337: off an Azure SQL Database MAXDOP advice follows the logical processors SQL Server sees: none under 8, else 8.
+    /// The socket layout does not change it: a virtual machine can show every processor as its own socket.</summary>
+    [Theory]
+    [InlineData(2, 1, null)]
+    [InlineData(4, 32, null)]
+    [InlineData(7, 1, null)]
+    [InlineData(8, 1, 8)]
+    [InlineData(16, 4, 8)]
+    public void Maxdop_OffAzureSqlDatabase_FollowsTheLogicalProcessors(int processors, int coresPerSocket, int? expected)
     {
-        var basis = FactRemediation.MaxdopBasisFrom(Facts(HardwareFact(azureSqlDatabase: false, cpuCount: 16, coresPerSocket: 4)));
+        var facts = Facts(HardwareFact(azureSqlDatabase: false, cpuCount: processors, coresPerSocket: coresPerSocket), Config("CONFIG_MAXDOP", 0));
 
+        var basis = FactRemediation.MaxdopBasisFrom(facts);
         Assert.False(basis.FromVcores);
-        Assert.Equal(4, basis.Cores);
-        Assert.Equal("(cores per socket 4)", basis.Note);
-        Assert.Equal(4, FactRemediation.RecommendedMaxdop(basis.Cores));
-        Assert.Equal(8, FactRemediation.RecommendedMaxdop(FactRemediation.MaxdopBasisFrom(
-            Facts(HardwareFact(azureSqlDatabase: false, cpuCount: 64, coresPerSocket: 32))).Cores));
+        Assert.Equal(processors, basis.Cores);
+        var row = Assert.Single(ConfigAudit.Build(facts, 0));
+        Assert.Equal((0, expected, expected is null ? "ok" : "warning"), (row.CurrentValue, row.SuggestedValue, row.Status));
+        Assert.Equal(expected is not null, FactAdvice.Compose("CONFIG_MAXDOP", facts)!.Remediation.Contains("MAXDOP to 8", StringComparison.Ordinal));
     }
 
     /// <summary>A DTU-model objective or an elastic pool gives the fact builder no vCores, so there is no fact: no basis, no figure
@@ -168,7 +176,7 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         Assert.Equal(0, basis.Cores);
         Assert.False(basis.FromVcores);
         Assert.Equal(string.Empty, basis.Note);
-        Assert.Equal(8, FactRemediation.RecommendedMaxdop(basis.Cores));
+        Assert.Equal(8L, FactRemediation.RecommendedMaxdop(basis.Cores));
 
         var advice = FactAdvice.Compose("CONFIG_MAXDOP", Facts(Config("CONFIG_MAXDOP", 0)))!;
         Assert.Contains("Set MAXDOP to 8", advice.Remediation, StringComparison.Ordinal);
@@ -181,26 +189,26 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
     [Fact]
     public void MaxdopAdvice_OnAzureSqlDatabase_NamesTheVcores_NeverCoresPerSocket_AndTheDatabaseScopedStatement()
     {
-        var hardware = HardwareFact(azureSqlDatabase: true, cpuCount: 4, coresPerSocket: 32);
+        var hardware = HardwareFact(azureSqlDatabase: true, cpuCount: 8, coresPerSocket: 32);
 
         var zero = FactAdvice.Compose("CONFIG_MAXDOP", Facts(hardware, Config("CONFIG_MAXDOP", 0)))!;
-        Assert.Contains("Set MAXDOP to 4", zero.Remediation, StringComparison.Ordinal);
-        Assert.Contains("this database's vCores capped at 8 (4 vCores)", zero.Remediation, StringComparison.Ordinal);
-        Assert.Contains("ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = 4", zero.Remediation, StringComparison.Ordinal);
+        Assert.Contains("Set MAXDOP to 8", zero.Remediation, StringComparison.Ordinal);
+        Assert.Contains("8 vCores", zero.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = 8", zero.Remediation, StringComparison.Ordinal);
 
         var one = FactAdvice.Compose("CONFIG_MAXDOP", Facts(hardware, Config("CONFIG_MAXDOP", 1)))!;
-        Assert.Contains("set MAXDOP to 4 (vCores capped at 8 (4 vCores)) with ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = 4", one.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = 8", one.Remediation, StringComparison.Ordinal);
 
         var above = FactAdvice.Compose("CONFIG_MAXDOP", Facts(hardware, Config("CONFIG_MAXDOP", 16)))!;
-        Assert.Contains("above this database's topology-based guidance of 4", above.Headline, StringComparison.Ordinal);
-        Assert.Contains("Lower MAXDOP from 16 to 4 (vCores capped at 8 (4 vCores)", above.Remediation, StringComparison.Ordinal);
+        Assert.Contains("guidance of 8", above.Headline, StringComparison.Ordinal);
+        Assert.Contains("from 16 to 8", above.Remediation, StringComparison.Ordinal);
 
         var parallel = FactAdvice.Compose("THREADPOOL_PARALLEL", Facts(hardware, Config("CONFIG_MAXDOP", 0), Config("CONFIG_CTFP", 5)))!;
-        Assert.Contains("(4 vCores)", parallel.Remediation, StringComparison.Ordinal);
-        Assert.Contains("cap MAXDOP at 4 (this database's vCores, capped at 8)", parallel.Remediation, StringComparison.Ordinal);
+        Assert.Contains("(8 vCores)", parallel.Remediation, StringComparison.Ordinal);
+        Assert.Contains("cap MAXDOP at 8", parallel.Remediation, StringComparison.Ordinal);
 
         var clause = FactAdvice.Compose("CXPACKET", Facts(hardware, Config("CONFIG_MAXDOP", 0), Config("CONFIG_CTFP", 50)))!;
-        Assert.Contains("cap MAXDOP at 4 (the database's vCores, ≤ 8)", clause.Remediation, StringComparison.Ordinal);
+        Assert.Contains("cap MAXDOP at 8", clause.Remediation, StringComparison.Ordinal);
 
         foreach (var text in new[] { zero.Remediation, one.Remediation, above.Remediation, above.Headline, parallel.Remediation, clause.Remediation })
         {
@@ -210,28 +218,152 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         }
     }
 
-    /// <summary>The same advice off an Azure SQL Database, word for word as it always was.</summary>
+    /// <summary>The same advice off an Azure SQL Database names the logical processors and the instance setting.</summary>
     [Fact]
-    public void MaxdopAdvice_OffAzureSqlDatabase_IsTheLongStandingText()
+    public void MaxdopAdvice_OffAzureSqlDatabase_NamesTheLogicalProcessorsAndTheInstanceSetting()
     {
-        var hardware = HardwareFact(azureSqlDatabase: false, cpuCount: 16, coresPerSocket: 4);
+        var hardware = HardwareFact(azureSqlDatabase: false, cpuCount: 8, coresPerSocket: 1);
 
         var zero = FactAdvice.Compose("CONFIG_MAXDOP", Facts(hardware, Config("CONFIG_MAXDOP", 0)))!;
-        Assert.Contains("MAXDOP to 4", zero.Remediation, StringComparison.Ordinal);
-        Assert.Contains("cores per socket 4", zero.Remediation, StringComparison.Ordinal);
+        Assert.Contains("MAXDOP to 8", zero.Remediation, StringComparison.Ordinal);
+        Assert.Contains("8 logical processors", zero.Remediation, StringComparison.Ordinal);
         Assert.Contains("sp_configure", zero.Remediation, StringComparison.Ordinal);
 
         var one = FactAdvice.Compose("CONFIG_MAXDOP", Facts(hardware, Config("CONFIG_MAXDOP", 1)))!;
-        Assert.Contains("MAXDOP to 4", one.Remediation, StringComparison.Ordinal);
-        Assert.Contains("cores per socket 4", one.Remediation, StringComparison.Ordinal);
+        Assert.Contains("MAXDOP to 8", one.Remediation, StringComparison.Ordinal);
+        Assert.Contains("8 logical processors", one.Remediation, StringComparison.Ordinal);
         Assert.Contains("sp_configure", one.Remediation, StringComparison.Ordinal);
 
         var above = FactAdvice.Compose("CONFIG_MAXDOP", Facts(hardware, Config("CONFIG_MAXDOP", 16)))!;
-        Assert.Contains("guidance of 4", above.Headline, StringComparison.Ordinal);
+        Assert.Contains("guidance of 8", above.Headline, StringComparison.Ordinal);
 
         var parallel = FactAdvice.Compose("THREADPOOL_PARALLEL", Facts(hardware, Config("CONFIG_MAXDOP", 0), Config("CONFIG_CTFP", 5)))!;
         Assert.Contains("cost threshold for parallelism is 5", parallel.Remediation, StringComparison.Ordinal);
-        Assert.Contains("MAXDOP at 4", parallel.Remediation, StringComparison.Ordinal);
+        Assert.Contains("MAXDOP at 8", parallel.Remediation, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13337: with fewer than 8 processors MAXDOP 0 scores nothing, adds nothing to CXPACKET and is left out of every card's
+    /// advice, while a cost threshold of 5 still scores and, off an Azure SQL Database, is still advised. 8 or more, and an unknown count (0), keep the advice.</summary>
+    [Theory]
+    [InlineData(false, 2, false)]
+    [InlineData(false, 4, false)]
+    [InlineData(false, 7, false)]
+    [InlineData(true, 4, false)]
+    [InlineData(false, 8, true)]
+    [InlineData(false, 16, true)]
+    [InlineData(true, 8, true)]
+    [InlineData(false, 0, true)]
+    public void MaxdopZero_IsJudgedOnlyFromEightProcessors(bool azureSqlDatabase, int processors, bool judged)
+    {
+        var maxdop = Config("CONFIG_MAXDOP", 0);
+        var ctfp = Config("CONFIG_CTFP", 5);
+        var cxpacket = new Fact { Source = "waits", Key = "CXPACKET", Value = 0.5 };
+        var sos = new Fact
+        {
+            Source = "waits", Key = "SOS_SCHEDULER_YIELD", Value = 0.5,
+            Metadata = new Dictionary<string, double> { ["wait_time_ms"] = 600_000, ["avg_ms_per_wait"] = 4, ["signal_wait_time_ms"] = 300_000 },
+        };
+        var scored = new List<Fact> { maxdop, ctfp, cxpacket, sos };
+        if (processors > 0)
+            scored.Add(HardwareFact(azureSqlDatabase, processors, coresPerSocket: 8));
+
+        new FactScorer().ScoreAll(scored);
+
+        Assert.Equal(judged, maxdop.Severity > 0);
+        Assert.True(ctfp.Severity > 0);
+        Assert.Equal(judged, Assert.Single(cxpacket.AmplifierResults, a => a.Description.Contains("MAXDOP", StringComparison.Ordinal)).Matched);
+
+        var facts = scored.ToDictionary(f => f.Key);
+        foreach (var key in new[] { "CXPACKET", "THREADPOOL", "THREADPOOL_PARALLEL", "THREADPOOL_MIXED", "SOS_SCHEDULER_YIELD", "QUERY_HIGH_DOP" })
+        {
+            var text = FactAdvice.Compose(key, facts)!.Remediation;
+            Assert.Equal(!azureSqlDatabase, text.Contains("parallelism to 50", StringComparison.Ordinal));
+            Assert.Equal(judged, text.Contains("cap MAXDOP at 8", StringComparison.Ordinal));
+        }
+
+        if (judged)
+            return;
+
+        facts.Remove("CONFIG_MAXDOP");
+        foreach (var threshold in new double?[] { 5, 50, null })
+        {
+            facts.Remove("CONFIG_CTFP");
+            if (threshold is { } value)
+                facts["CONFIG_CTFP"] = Config("CONFIG_CTFP", value);
+            foreach (var key in new[] { "CXPACKET", "THREADPOOL", "THREADPOOL_PARALLEL", "THREADPOOL_MIXED", "SOS_SCHEDULER_YIELD", "CONFIG_CTFP", "RUNNABLE_TASKS", "LATCH_EX", "LATCH_SH" })
+            {
+                if (key == "CONFIG_CTFP" && threshold is null)
+                    continue;
+                var text = FactAdvice.Compose(key, facts)!.Remediation.Replace("over clamping MAXDOP", "", StringComparison.Ordinal);
+                Assert.False(text.Contains("MAXDOP", StringComparison.OrdinalIgnoreCase), key + ": " + text);
+            }
+        }
+    }
+
+    /// <summary>#13343: an Azure SQL Database has no cost threshold for parallelism, so no card names one. From 8 vCores, or with no
+    /// vCore count (0, a DTU or elastic pool database), the cards name the database-scoped MAXDOP. Every other server keeps both.</summary>
+    [Theory]
+    [InlineData(true, 4, false)]
+    [InlineData(true, 8, true)]
+    [InlineData(true, 0, true)]
+    [InlineData(false, 4, false)]
+    [InlineData(false, 16, true)]
+    public void ParallelismCards_NameOnlyTheSettingsTheEngineHas(bool azureSqlDatabase, int processors, bool namesMaxdop)
+    {
+        Fact Wait(string key) => new()
+        {
+            Source = "waits", Key = key, Value = 0.5, Severity = 1,
+            Metadata = new Dictionary<string, double> { ["wait_time_ms"] = 600_000, ["waiting_tasks_count"] = 1_000, ["avg_ms_per_wait"] = 600 },
+        };
+        var highDop = new Fact { Source = "queries", Key = "QUERY_HIGH_DOP", Value = 3, Metadata = new Dictionary<string, double> { ["high_dop_query_count"] = 3 } };
+        var server = new List<Fact> { Config("SERVER_EDITION", azureSqlDatabase ? 5 : 3) };
+        if (processors > 0)
+            server.Add(HardwareFact(azureSqlDatabase, processors, coresPerSocket: 8));
+        var bare = Facts(server.ToArray());
+        var withNumbers = Facts([.. server, Wait("CXPACKET"), Wait("SOS_SCHEDULER_YIELD"), Wait("LATCH_EX"), Wait("LATCH_SH"), highDop]);
+
+        foreach (var facts in new[] { bare, withNumbers })
+        foreach (var key in new[] { "CXPACKET", "THREADPOOL", "THREADPOOL_PARALLEL", "THREADPOOL_MIXED", "THREADPOOL_BLOCKING", "QUERY_HIGH_DOP", "RUNNABLE_TASKS", "LATCH_EX", "LATCH_SH", "SOS_SCHEDULER_YIELD" })
+        {
+            var card = FactAdvice.Compose(key, facts)!;
+            var text = card.Headline + " " + card.Investigation + " " + card.Remediation;
+            Assert.DoesNotContain("  ", text, StringComparison.Ordinal);
+
+            var namesThreshold = text.Contains("cost threshold", StringComparison.OrdinalIgnoreCase) || text.Contains("CTFP", StringComparison.Ordinal);
+            Assert.True(namesThreshold == !azureSqlDatabase || (!azureSqlDatabase && key == "QUERY_HIGH_DOP"), key + ": " + text);
+            if (azureSqlDatabase && key == "QUERY_HIGH_DOP")
+                Assert.DoesNotContain("Resource Governor", text, StringComparison.OrdinalIgnoreCase);
+            if (azureSqlDatabase && key != "THREADPOOL_BLOCKING")
+                Assert.True(namesMaxdop == card.Remediation.Contains("SCOPED CONFIGURATION SET MAXDOP", StringComparison.Ordinal), key + ": " + text);
+        }
+    }
+
+    /// <summary>#13337: a card that gives an sp_configure command also names, once, where Amazon RDS and Google Cloud SQL keep the
+    /// setting. An Azure SQL Database's card names neither.</summary>
+    [Theory]
+    [InlineData("CONFIG_MAXDOP", 0)]
+    [InlineData("CONFIG_MAXDOP", 1)]
+    [InlineData("CONFIG_MAXDOP", 16)]
+    [InlineData("CONFIG_CTFP", 5)]
+    [InlineData("CONFIG_CTFP", 20)]
+    [InlineData("CONFIG_MAX_MEMORY_MB", 2147483647)]
+    [InlineData("CONFIG_MIN_MAX_MEMORY_NARROW", 1)]
+    [InlineData("CONFIG_PRIORITY_BOOST", 1)]
+    [InlineData("CONFIG_LIGHTWEIGHT_POOLING", 1)]
+    public void InstanceSettingCards_NameTheManagedServicesSettingOnce(string key, double value)
+    {
+        var memory = Config("MEMORY_TOTAL_PHYSICAL_MB", 65_536);
+        var server = FactAdvice.Compose(key, Facts(HardwareFact(false, 8, 1), memory, Config(key, value)))!.Remediation;
+        var fixedText = FactAdvice.GetForFactKey(key)!.Remediation;
+
+        foreach (var text in new[] { server, fixedText })
+        {
+            Assert.Equal(2, text.Split("Amazon RDS").Length);
+            Assert.Equal(2, text.Split("Google Cloud SQL").Length);
+        }
+
+        if (key is "CONFIG_MAXDOP" or "CONFIG_CTFP" or "CONFIG_MAX_MEMORY_MB")
+            Assert.DoesNotContain("Amazon RDS", FactAdvice.Compose(key, Facts(HardwareFact(true, 8, 32), memory, Config(key, value)))!.Remediation, StringComparison.Ordinal);
     }
 
     [Fact]

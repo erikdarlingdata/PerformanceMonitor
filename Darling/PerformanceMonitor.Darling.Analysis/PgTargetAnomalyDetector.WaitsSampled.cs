@@ -22,7 +22,7 @@ public sealed partial class PgTargetAnomalyDetector
 {
     /// <summary>
     /// The window's stock SAMPLED all-types wait rate per collection: delta <c>sample_count x profile_period_ms</c> (the reset and
-    /// base rules of <c>DarlingPgWaitSamplingReader.PrevCountSql</c>, #12055, #12233), CPU/Running excluded, over the sampler's
+    /// base rules of <c>DarlingPgWaitSamplingReader.PrevCountSql</c>, #12055, #12233), CPU/Running and the idle <see cref="PgIdleWaits"/> wait excluded, over the sampler's
     /// watched <c>sampled_ms</c> (NULL = the whole interval). Same rows and denominator as the <c>pg_sampled_wait_ms_per_sec</c>
     /// baseline arm and the stock wait read, so peak, mean and bucket share a unit. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
     /// <para><c>exact_collections</c> counts <c>pg_wait_stats</c> collections in the window. Above zero the detector sits out, and
@@ -32,7 +32,7 @@ public sealed partial class PgTargetAnomalyDetector
 WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
 " + PgWaitSamplingLookback.Cte + @",
 series AS (
-    SELECT w.collection_time, w.event_type, w.sample_count, w.profile_period_ms, w.sampled_ms,
+    SELECT w.collection_time, w.event_type, w.event, w.sample_count, w.profile_period_ms, w.sampled_ms,
            " + DarlingPgWaitSamplingReader.PrevCountSql + @" AS prev_count
     FROM pg_wait_sampling AS w
     CROSS JOIN first_snapshot AS f
@@ -46,7 +46,7 @@ per_collection AS (
                CASE WHEN prev_count IS NULL THEN NULL
                     WHEN sample_count < prev_count THEN sample_count
                     ELSE sample_count - prev_count
-               END * profile_period_ms) FILTER (WHERE lower(event_type) IS DISTINCT FROM 'cpu'), 0) AS DOUBLE PRECISION) AS total_wait_ms,
+               END * profile_period_ms) FILTER (WHERE lower(event_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.SampledNotIdleSql + @"), 0) AS DOUBLE PRECISION) AS total_wait_ms,
            extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))) AS interval_sec
     FROM series
     WHERE collection_time >= $2
@@ -84,7 +84,7 @@ FROM rated";
 WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
 " + PgWaitSamplingLookback.Cte + @",
 series AS (
-    SELECT w.collection_time, w.event_type, w.sample_count, w.profile_period_ms, w.sampled_ms,
+    SELECT w.collection_time, w.event_type, w.event, w.sample_count, w.profile_period_ms, w.sampled_ms,
            " + DarlingPgWaitSamplingReader.PrevCountSql + @" AS prev_count
     FROM pg_wait_sampling AS w
     CROSS JOIN first_snapshot AS f
@@ -98,7 +98,7 @@ per_collection AS (
                CASE WHEN prev_count IS NULL THEN NULL
                     WHEN sample_count < prev_count THEN sample_count
                     ELSE sample_count - prev_count
-               END * profile_period_ms) FILTER (WHERE lower(event_type) IS DISTINCT FROM 'cpu'), 0) AS DOUBLE PRECISION) AS total_wait_ms,
+               END * profile_period_ms) FILTER (WHERE lower(event_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.SampledNotIdleSql + @"), 0) AS DOUBLE PRECISION) AS total_wait_ms,
            extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))) AS interval_sec
     FROM series
     WHERE collection_time >= $2
@@ -133,7 +133,7 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>The window's six largest (event_type, event) sampled contributors by estimated time — the same
-    /// per-series reset-aware difference, CPU/Running excluded — named in the anomaly's <c>contrib_Type:event</c>
+    /// per-series reset-aware difference, CPU/Running and the idle Extension wait excluded — named in the anomaly's <c>contrib_Type:event</c>
     /// metadata keys (the value is estimated milliseconds) so the advice leads with them and the reconciler folds
     /// the story onto the dominant wait's own card (<c>PgTargetFactKeys.WaitProfileFamilies</c>).</summary>
     public const string SampledWaitContribWindowSql = @"
@@ -148,6 +148,7 @@ series AS (
     WHERE server_id = $1 AND " + PgWaitSamplingLookback.ScanFrom + @" AND collection_time <= $3
     AND   event_type IS NOT NULL
     AND   lower(event_type) IS DISTINCT FROM 'cpu'
+    AND   " + PgIdleWaits.SampledNotIdleSql + @"
 )
 SELECT event_type, event,
        CAST(SUM(CASE WHEN prev_count IS NULL THEN 0
@@ -330,7 +331,7 @@ LIMIT 6";
                 ["mean_modified_z"] = meanModifiedZ,
                 ["is_new"] = isNew ? 1 : 0,
                 /* #4731: the bucket the peak was judged against was dense and measured zero (IsZeroHistory) rather than
-                   thin. The baseline writes a ZERO sample for every collection whose non-CPU sampled deltas sum to
+                   thin. The baseline writes a ZERO sample for every collection whose counted sampled deltas sum to
                    nothing (SampledWaitBaselineQuery's coalesce(SUM(...), 0)), so an idle hour-of-week is a real bucket
                    of zeros and this arm fires on it as is_new; the composer reads the stamp BEFORE is_new. */
                 ["baseline_zero_history"] = scoredBucket.IsZeroHistory ? 1 : 0,

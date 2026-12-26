@@ -190,6 +190,7 @@ public sealed class McpAnalysisTools
             var (forcePlanStates, forcePlanStateNote) =
                 await analysisService.TryGetForcePlanTargetStatesAsync(resolved.ServerId, findings, cancellationToken);
             tail.Mark("remediation state read");
+            var engineEdition = await analysisService.GetEngineEditionAsync(resolved.ServerId);
 
             /* #3691: collection.Attach returns this very object on a clean pass — same object, same
                serializer call, same bytes — and a JsonObject with collection_caveats appended last otherwise. */
@@ -241,7 +242,7 @@ public sealed class McpAnalysisTools
                            renders the lever's CARD and FactRanked the root's objects, and this is the third thing
                            a lever owes a reader — the read that acts on it. Lever-carrying findings therefore move
                            bytes here; a finding with no lever is byte-for-byte what it was. */
-                        next_tools = ToolRecommendations.GetForStoryPath(StoryKeys.ForFinding(f)),
+                        next_tools = ToolRecommendations.GetForStoryPath(StoryKeys.ForFinding(f), engineEdition),
                         incident_id = f.IncidentId,
                         co_fired = CoFiredSummary.OtherTitles(advice?.Headline ?? f.RootFactKey, coFiredTitles),
                         advice = advice is null ? null : new
@@ -748,7 +749,7 @@ public sealed class McpAnalysisTools
         }
     }
 
-    [McpServerTool(Name = "audit_config"), Description("Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns current values, recommended values, and reasoning. Edition is reported for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). Darling also audits PostgreSQL targets. <<GUIDE>> Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns specific recommendations with current values, recommended values, and reasoning. The payload reports the server's edition for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based).")]
+    [McpServerTool(Name = "audit_config"), Description("Evaluates SQL Server configuration settings against best practices and the server's resources (memory, logical processors, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns current values, recommended values, and reasoning. Edition is reported for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). Darling also audits PostgreSQL targets. <<GUIDE>> Evaluates SQL Server configuration settings against best practices and the server's resources (memory, logical processors, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns specific recommendations with current values, recommended values, and reasoning. The payload reports the server's edition for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). A server with fewer than 8 logical processors (vCores on Azure SQL Database) gets no MAXDOP suggestion: suggested_value is null.")]
     public static async Task<string> AuditConfig(
         AnalysisService analysisService,
         LocalDataService dataService,
@@ -1725,7 +1726,7 @@ internal static class ToolRecommendations
     /// the arrow cannot stop the table from matching (#3859 item 4). Lever reads are appended after the chain's
     /// (see <see cref="StoryKeys.All"/>), so a lever finding gains next_tools entries (#3859 item 5).
     /// </summary>
-    public static List<object> GetForStoryPath(StoryKeys keys)
+    public static List<object> GetForStoryPath(StoryKeys keys, int engineEdition = CollectorEngineCapability.UnknownEngineEdition)
     {
         ArgumentNullException.ThrowIfNull(keys);
         var factKeys = keys.All;
@@ -1758,6 +1759,7 @@ internal static class ToolRecommendations
 
             foreach (var rec in recommendations)
             {
+                if (!ToolEngineCapability.CanHaveData(rec.Tool, engineEdition)) continue;
                 if (!seen.Add(rec.Tool)) continue;
 
                 if (rec.SuggestedParams != null && rec.SuggestedParams.Count > 0)
