@@ -414,7 +414,7 @@ public static class FactAdvice
         "Collection Health around this window corroborates the event, it is not a separate problem.";
 
     /// <summary>
-    /// THREADPOOL_PARALLEL composed with the server's actual MAXDOP, CTFP and cores-per-socket. When both are already
+    /// THREADPOOL_PARALLEL composed with the server's actual MAXDOP, CTFP and logical processors. When both are already
     /// within guidance and the pool still exhausted, the cause is concurrency, so the guard is stated harder.
     /// Static block when neither config fact was collected.
     /// </summary>
@@ -533,16 +533,16 @@ public static class FactAdvice
         var basis = FactRemediation.MaxdopBasisFrom(facts);
         var rec = FactRemediation.RecommendedMaxdop(basis.Cores);
         var coresNote = basis.Cores > 0 ? $" {basis.Note}" : string.Empty;
-        var cappedFrom = basis.FromVcores ? "vCores" : "cores-per-socket";
+        var cappedFrom = basis.FromVcores ? "vCores" : "logical processors";
         /* MAXDOP is an instance option (sp_configure) everywhere except an Azure SQL Database, which has no instance setting for it:
-           there it is the database-scoped MAXDOP, set with ALTER DATABASE SCOPED CONFIGURATION. Only that engine carries vCores
-           instead of cores per socket, so the vCores basis is the one that names the database-scoped statement. */
+           there it is the database-scoped MAXDOP, set with ALTER DATABASE SCOPED CONFIGURATION. Only that engine has the vCores basis. */
         var applySentence = basis.FromVcores
             ? $"An Azure SQL Database has no instance setting for it; set it per database with ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = {rec}, an online change."
-            : "sp_configure + RECONFIGURE is an online metadata change.";
+            : $"sp_configure + RECONFIGURE is an online metadata change. {ManagedServiceSettingNote}";
         var viaClause = basis.FromVcores
             ? $"with ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = {rec}"
             : "via sp_configure + RECONFIGURE";
+        var smallNodeSentence = basis.FromVcores ? string.Empty : $" {FactRemediation.SmallNumaNodeNote}";
 
         string headline, remediation;
         if (maxdop == 0)
@@ -560,9 +560,9 @@ public static class FactAdvice
                     : $" ({schedulers} on this {(basis.FromVcores ? "database" : "server")})";
             headline = $"MAXDOP is 0: a single query can fan out across every scheduler{schedulerNote}";
             remediation =
-                $"Set MAXDOP to {rec}: this {(basis.FromVcores ? "database" : "server")}'s {cappedFrom} capped at 8{coresNote}, the per-NUMA-node " +
-                $"proxy; the SKU is irrelevant to the right value. {applySentence} On hardware with more than 16 logical processors " +
-                "per NUMA node you can raise it by hand. Raise Cost Threshold for Parallelism in the same pass " +
+                $"Set MAXDOP to {rec}: this {(basis.FromVcores ? "database" : "server")}'s {cappedFrom} capped at 8{coresNote}; " +
+                $"the SKU is irrelevant to the right value. {applySentence} On hardware with more than 16 logical processors " +
+                $"per NUMA node you can raise it by hand.{smallNodeSentence} Raise Cost Threshold for Parallelism in the same pass " +
                 "if its companion finding fired.";
         }
         else if (maxdop == 1)
@@ -571,15 +571,16 @@ public static class FactAdvice
             remediation =
                 $"MAXDOP 1 forces every query serial: large analytical queries, index rebuilds, and DBCC run " +
                 $"far slower. Unless this was set deliberately to fix a specific parallelism problem, set MAXDOP " +
-                $"to {rec} ({cappedFrom} capped at 8{coresNote}) {viaClause}, an online change.";
+                $"to {rec} ({cappedFrom} capped at 8{coresNote}) {viaClause}, an online change." +
+                (basis.FromVcores ? string.Empty : $" {ManagedServiceSettingNote}") + smallNodeSentence;
         }
         else
         {
             headline = $"MAXDOP is {maxdop}, above this {(basis.FromVcores ? "database" : "server")}'s topology-based guidance of {rec}";
             remediation =
-                $"Lower MAXDOP from {maxdop} to {rec} ({cappedFrom} capped at 8{coresNote}, the per-NUMA-node " +
-                $"proxy; the SKU is irrelevant). {applySentence} On hardware with more than 16 logical processors per NUMA node a higher value " +
-                "can be justified by hand. Pair it with a sane Cost Threshold for Parallelism if that finding fired.";
+                $"Lower MAXDOP from {maxdop} to {rec} ({cappedFrom} capped at 8{coresNote}; " +
+                $"the SKU is irrelevant). {applySentence} On hardware with more than 16 logical processors per NUMA node a higher value " +
+                $"can be justified by hand.{smallNodeSentence} Pair it with a sane Cost Threshold for Parallelism if that finding fired.";
         }
 
         return fallback with { Headline = headline, Remediation = remediation };
@@ -607,6 +608,8 @@ public static class FactAdvice
             : $"CTFP is {ctfp}. Raise it toward 50 so only genuinely expensive queries go parallel, then tune up if " +
               "CXPACKET persists on large queries. sp_configure + RECONFIGURE is an online change.";
 
+        if (!FactRemediation.MaxdopBasisFrom(facts).FromVcores)
+            remediation += " " + ManagedServiceSettingNote;
         return fallback with { Headline = headline, Remediation = remediation };
     }
 
@@ -627,7 +630,7 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// #7894: MAXDOP and CTFP as collected, the MAXDOP guidance (per-NUMA-node proxy or vCores), and the changes
+    /// #7894: MAXDOP and CTFP as collected, the MAXDOP guidance (from logical processors or vCores), and the changes
     /// guidance asks for. An empty <see cref="Recs"/> with both values read means both are within guidance.
     /// </summary>
     private readonly record struct ParallelismSettings(long? Maxdop, long? Ctfp, FactRemediation.MaxdopBasis Basis, long Rec, IReadOnlyList<string> Recs)
@@ -641,13 +644,13 @@ public static class FactAdvice
         /// <summary>A MAXDOP change is among the recommendations (0 to the cap, or above the cap down to it).</summary>
         public bool CapsMaxdop => Maxdop is 0 || (Maxdop is not null && Maxdop > Rec);
 
-        /// <summary>"This server's MAXDOP is 4 and cost threshold for parallelism is 80 (cores per socket 4)", no full stop.</summary>
+        /// <summary>"This server's MAXDOP is 4 and cost threshold for parallelism is 80 (4 logical processors)", no full stop.</summary>
         public string Statement =>
             "This server's MAXDOP is " + (Maxdop?.ToString() ?? "not readable this window") +
             " and cost threshold for parallelism is " + (Ctfp?.ToString() ?? "not readable this window") +
             (Basis.Cores > 0 ? $" {Basis.Note}" : string.Empty);
 
-        /// <summary>The recommendations joined: "raise cost threshold for parallelism to 50, cap MAXDOP at 4 (the cores-per-socket, ≤ 8)".</summary>
+        /// <summary>The recommendations joined: "raise cost threshold for parallelism to 50, cap MAXDOP at 4 (the server's logical processors, ≤ 8)".</summary>
         public string RecsText => string.Join(", ", Recs);
     }
 
@@ -670,6 +673,10 @@ public static class FactAdvice
 
         return new ParallelismSettings(maxdop, ctfp, basis, rec, recs);
     }
+
+    /// <summary>Where a managed service keeps an instance setting. Once in each card that gives an sp_configure command.</summary>
+    private const string ManagedServiceSettingNote =
+        "On Amazon RDS this is a parameter group setting, and on Google Cloud SQL a database flag.";
 
     /// <summary>The sentence for a window where one setting was read and found within guidance and the other was not readable.</summary>
     private const string OtherSettingByHand =
@@ -3044,7 +3051,8 @@ public static class FactAdvice
             Investigation =
                 $"`max server memory (MB)` is at its ~2 PB default, so SQL Server will grow its buffer pool until the OS is under memory pressure, which can page out SQL's own working set and destabilize the whole host (and any other instances). This server has {total.Value:N0} MB of physical RAM.",
             Remediation =
-                $"Cap max server memory below total RAM, leaving headroom for the OS and the SQL Server thread stacks: a sensible starting point here is ~{suggested:N0} MB ({total.Value:N0} MB total minus {osReserve:N0} MB for the OS), then adjust for anything else on the box. This is intentionally NOT auto-applied: the correct value is workload- and host-specific. Run `sp_configure 'max server memory (MB)', {suggested}` + RECONFIGURE once you've settled on a number."
+                $"Cap max server memory below total RAM, leaving headroom for the OS and the SQL Server thread stacks: a sensible starting point here is ~{suggested:N0} MB ({total.Value:N0} MB total minus {osReserve:N0} MB for the OS), then adjust for anything else on the box. This is intentionally NOT auto-applied: the correct value is workload- and host-specific. Run `sp_configure 'max server memory (MB)', {suggested}` + RECONFIGURE once you've settled on a number." +
+                (FactRemediation.MaxdopBasisFrom(facts).FromVcores ? string.Empty : $" {ManagedServiceSettingNote}")
         };
     }
 
@@ -3211,7 +3219,7 @@ public static class FactAdvice
             Investigation:
                 "`sp_configure 'priority boost'` raises the Windows scheduling priority of SQL Server's threads above normal. Microsoft recommends against it for essentially all servers: it can starve OS threads (network, disk, cluster heartbeat), destabilize the instance, and cause connectivity or failover problems, with no reliable throughput gain. It is almost always a leftover from bad tuning advice rather than a deliberate, measured choice.",
             Remediation:
-                "Disable it: `EXECUTE sp_configure 'priority boost', 0; RECONFIGURE;`, the change takes effect after a SQL Server service restart. There is effectively no workload for which priority boost is the right fix.");
+                "Disable it: `EXECUTE sp_configure 'priority boost', 0; RECONFIGURE;`, the change takes effect after a SQL Server service restart. There is effectively no workload for which priority boost is the right fix. " + ManagedServiceSettingNote);
 
         t["CONFIG_LIGHTWEIGHT_POOLING"] = new AdviceBlock(
             Headline:
@@ -3219,7 +3227,7 @@ public static class FactAdvice
             Investigation:
                 "`sp_configure 'lightweight pooling'` (fiber mode) switches SQL Server to fiber-based scheduling. It disables features that assume thread-based scheduling: most OLEDB providers (linked servers, some CLR, extended stored procedures) fail or misbehave, and its narrow high-end NUMA / context-switch benefit almost never applies. Microsoft recommends leaving it off for essentially all workloads.",
             Remediation:
-                "Disable it: `EXECUTE sp_configure 'lightweight pooling', 0; RECONFIGURE;`, takes effect after a service restart. Only consider re-enabling it under a specific, measured high-end OLTP/NUMA scenario with vendor guidance, and never with linked servers / OLEDB in use.");
+                "Disable it: `EXECUTE sp_configure 'lightweight pooling', 0; RECONFIGURE;`, takes effect after a service restart. Only consider re-enabling it under a specific, measured high-end OLTP/NUMA scenario with vendor guidance, and never with linked servers / OLEDB in use. " + ManagedServiceSettingNote);
 
         t["RESOURCE_SEMAPHORE"] = new AdviceBlock(
             Headline:
@@ -3545,7 +3553,7 @@ public static class FactAdvice
             Investigation:
                 "`max degree of parallelism` at 0 lets one query use all available schedulers, up to a hard limit of 64 processors. On a server with more cores than a single NUMA node, that lets one large query monopolize schedulers and drive up CXPACKET / SOS_SCHEDULER_YIELD; on a small box (a single NUMA node of 8 or fewer logical processors) MAXDOP 0 is within Microsoft's guidance and is far less likely to be the problem. Open Configuration → Server Configuration to see the value alongside the socket/core layout. Note this is the SERVER default: MAXDOP can be overridden per database with `ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = N`, which takes precedence for queries running in that database, so if the parallelism is concentrated in one database, set it there rather than changing the instance default. (The analysis engine scores only the server default today; per-database overrides live in the database scoped configuration.)",
             Remediation:
-                "Set MAXDOP from CPU topology, not edition: the SKU is irrelevant to the right value. Microsoft's guidance keys on logical processors per NUMA node: on a single NUMA node keep MAXDOP at or under the processor count, capped at 8; only on multi-NUMA hardware with more than 16 logical processors per node does it go higher (half the per-node count, max 16). The suggested value is this server's cores-per-socket capped at 8 (cores-per-socket is the NUMA-node proxy, since NUMA node count isn't collected) set with sp_configure + RECONFIGURE, an online metadata change. On a box with more than 16 logical processors per NUMA node you can raise it by hand. Raise Cost Threshold for Parallelism (the companion finding, if it fired) in the same pass.");
+                "Set MAXDOP from CPU topology, not edition: the SKU is irrelevant to the right value. Microsoft's guidance keys on logical processors per NUMA node: on a single NUMA node keep MAXDOP at or under the processor count, capped at 8; only on multi-NUMA hardware with more than 16 logical processors per node does it go higher (half the per-node count, max 16). The suggested value is this server's logical processors capped at 8, set with sp_configure + RECONFIGURE, an online metadata change. " + ManagedServiceSettingNote + " On a box with more than 16 logical processors per NUMA node you can raise it by hand. " + FactRemediation.SmallNumaNodeNote + " Raise Cost Threshold for Parallelism (the companion finding, if it fired) in the same pass.");
 
         t["CONFIG_CTFP"] = new AdviceBlock(
             Headline:
@@ -3553,7 +3561,7 @@ public static class FactAdvice
             Investigation:
                 "`cost threshold for parallelism` is the optimizer-cost cutoff above which a query gets a parallel plan. The shipped default of 5 is from the 1990s: on modern hardware it sends trivial queries parallel, paying thread-coordination overhead (CXPACKET) for no gain.",
             Remediation:
-                "Raise CTFP to 50 as a starting point (then tune up if CXPACKET persists on genuinely large queries). `sp_configure 'cost threshold for parallelism', 50` + RECONFIGURE is an online metadata change. Pair it with a sane MAXDOP (the companion finding).");
+                "Raise CTFP to 50 as a starting point (then tune up if CXPACKET persists on genuinely large queries). `sp_configure 'cost threshold for parallelism', 50` + RECONFIGURE is an online metadata change. Pair it with a sane MAXDOP (the companion finding). " + ManagedServiceSettingNote);
 
         t["CONFIG_MAX_MEMORY_MB"] = new AdviceBlock(
             Headline:
@@ -3561,7 +3569,7 @@ public static class FactAdvice
             Investigation:
                 "`max server memory (MB)` is at its ~2 PB default, so SQL Server will grow its buffer pool until the OS is under memory pressure, which can page out SQL's own working set and destabilize the whole host (and any other instances). Open Server Configuration for the current value and the server's total physical RAM.",
             Remediation:
-                "Cap max server memory below total RAM, leaving headroom for the OS, the SQL Server thread stacks, and anything else on the box (a common starting point is total RAM minus 4 GB for the OS plus ~1 GB per 4 GB beyond 16 GB, but the right number depends on what else runs here). This is intentionally NOT auto-applied: the correct value is workload- and host-specific. Copy the statement, set the value you've chosen, and run `sp_configure 'max server memory (MB)', <your MB>` + RECONFIGURE.");
+                "Cap max server memory below total RAM, leaving headroom for the OS, the SQL Server thread stacks, and anything else on the box (a common starting point is total RAM minus 4 GB for the OS plus ~1 GB per 4 GB beyond 16 GB, but the right number depends on what else runs here). This is intentionally NOT auto-applied: the correct value is workload- and host-specific. Copy the statement, set the value you've chosen, and run `sp_configure 'max server memory (MB)', <your MB>` + RECONFIGURE. " + ManagedServiceSettingNote);
 
         t["CONFIG_MIN_MAX_MEMORY_NARROW"] = new AdviceBlock(
             Headline:
@@ -3569,7 +3577,7 @@ public static class FactAdvice
             Investigation:
                 "`min server memory (MB)` is set within ~20% of `max server memory (MB)`. min server memory is a floor SQL will not release BELOW once reached: pinning it near max means SQL effectively never gives memory back to the OS, which starves other processes and defeats the OS's ability to reclaim under pressure. The finding states the configured min and max.",
             Remediation:
-                "Lower min server memory well below max so SQL can grow into the cap under load but release memory back to the OS when idle (min is best left at the default 0, or a modest floor only if you have a specific reason). This is NOT auto-applied: how low to set it is a workload judgement. Copy the statement, choose your floor, and run `sp_configure 'min server memory (MB)', <your MB>` + RECONFIGURE.");
+                "Lower min server memory well below max so SQL can grow into the cap under load but release memory back to the OS when idle (min is best left at the default 0, or a modest floor only if you have a specific reason). This is NOT auto-applied: how low to set it is a workload judgement. Copy the statement, choose your floor, and run `sp_configure 'min server memory (MB)', <your MB>` + RECONFIGURE. " + ManagedServiceSettingNote);
 
 
         t["CONFIG_IFI_DISABLED"] = new AdviceBlock(

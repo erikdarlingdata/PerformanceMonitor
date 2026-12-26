@@ -27,16 +27,17 @@ public sealed class ParallelismAdviceSettingsTests
 
     private static Fact Config(string key, double value) => new() { Source = "config", Key = key, Value = value };
 
-    private static Fact Hardware(int coresPerSocket) => new()
+    /// <summary>Every processor is its own socket, as many virtual machines show it, so a figure taken from the sockets reads 1.</summary>
+    private static Fact Hardware(int processors) => new()
     {
         Source = "config",
         Key = "SERVER_HARDWARE",
-        Value = coresPerSocket * 2,
+        Value = processors,
         Metadata = new Dictionary<string, double>
         {
-            ["cpu_count"] = coresPerSocket * 2,
-            ["socket_count"] = 2,
-            ["cores_per_socket"] = coresPerSocket,
+            ["cpu_count"] = processors,
+            ["socket_count"] = processors,
+            ["cores_per_socket"] = 1,
         }
     };
 
@@ -60,7 +61,7 @@ public sealed class ParallelismAdviceSettingsTests
     private const string StaticRaise = "raise `cost threshold for parallelism` to 50";
     private const string StaticCap = "cap `MAXDOP` at the logical processors in a single NUMA node";
 
-    /// <summary>CTFP 80 and MAXDOP 4 on 4 cores per socket are past guidance: the CXPACKET card states them and recommends no
+    /// <summary>CTFP 80 and MAXDOP 4 on 4 logical processors are past guidance: the CXPACKET card states them and recommends no
     /// change, and the fixed "raise to 50, cap at 8" sentence is gone.</summary>
     [Fact]
     public void Cxpacket_AtCtfp80Maxdop4_StatesTheSettingsAndRecommendsNoChange()
@@ -76,7 +77,7 @@ public sealed class ParallelismAdviceSettingsTests
     }
 
     /// <summary>At the shipped defaults (MAXDOP 0, CTFP 5) the CXPACKET card recommends the change from those values, once, with
-    /// the cap read off the server's cores per socket. The static sentence does not repeat it.</summary>
+    /// the cap read off the server's logical processors. The static sentence does not repeat it.</summary>
     [Fact]
     public void Cxpacket_AtDefaults_RecommendsTheChangeFromTheValuesOnce()
     {
@@ -113,7 +114,7 @@ public sealed class ParallelismAdviceSettingsTests
     }
 
     /// <summary>The same card at the shipped defaults recommends the change from those values, with the cap read off the
-    /// server's cores per socket rather than a fixed 8.</summary>
+    /// server's logical processors rather than a fixed 8.</summary>
     [Fact]
     public void Sos_WithCxpacketCoFired_AtDefaults_RecommendsTheChangeFromTheValues()
     {
@@ -137,7 +138,7 @@ public sealed class ParallelismAdviceSettingsTests
         Assert.Contains("no more than 8", advice.Remediation);
     }
 
-    /// <summary>QUERY_HIGH_DOP on a server at guidance (MAXDOP 8, CTFP 50, 8 cores per socket): no cap was recommended, so the card
+    /// <summary>QUERY_HIGH_DOP on a server at guidance (MAXDOP 8, CTFP 50, 8 logical processors): no cap was recommended, so the card
     /// does not refer to "the cap above". It says the settings are within guidance and points at where else the degree comes from.</summary>
     [Fact]
     public void QueryHighDop_AtGuidance_DoesNotReferToACapItDidNotRecommend()
@@ -177,7 +178,7 @@ public sealed class ParallelismAdviceSettingsTests
         Assert.Contains("Note on the data", advice.Remediation, StringComparison.Ordinal);
     }
 
-    /// <summary>THREADPOOL_PARALLEL with MAXDOP 2 and CTFP 50 on 4 cores per socket: the harder guard would also be 2, so the card
+    /// <summary>THREADPOOL_PARALLEL with MAXDOP 2 and CTFP 50 on 4 logical processors: the harder guard would also be 2, so the card
     /// does not say "lowering MAXDOP from 2 to 2". It says MAXDOP is already as low as a harder guard would set it and points at the
     /// threshold and the queries. MAXDOP 1 is the same case: never "from 1 to 2".</summary>
     [Fact]
@@ -192,7 +193,7 @@ public sealed class ParallelismAdviceSettingsTests
         Assert.DoesNotContain("lowering MAXDOP from 1 to 2", one.Remediation, StringComparison.Ordinal);
     }
 
-    /// <summary>THREADPOOL_PARALLEL with MAXDOP 8 and CTFP 50 on 8 cores per socket still recommends the harder guard, from 8 to 4.</summary>
+    /// <summary>THREADPOOL_PARALLEL with MAXDOP 8 and CTFP 50 on 8 logical processors still recommends the harder guard, from 8 to 4.</summary>
     [Fact]
     public void ThreadpoolParallel_AtMaxdop8Ctfp50_RecommendsTheHarderGuard()
     {
