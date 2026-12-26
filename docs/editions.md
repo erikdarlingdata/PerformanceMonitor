@@ -32,7 +32,10 @@ All editions include real-time alerts (email + webhooks), charts and graphs, Dar
 | Data storage | DuckDB + Parquet (local) | PostgreSQL + TimescaleDB (bundled on Windows) | SQL Server (on target) |
 | Azure SQL Database | Supported | Supported | Not supported |
 | Azure SQL MI / AWS RDS | Supported | Supported | Supported |
-| PostgreSQL (self-hosted, AWS RDS, Aurora, Azure) | Not supported | Supported | Not supported |
+| Google Cloud SQL for SQL Server | Supported | Supported | Not supported |
+| PostgreSQL 14 to 19, self-hosted (best effort on 10 to 13) | Not supported | Supported | Not supported |
+| PostgreSQL on Amazon RDS, Aurora, Azure Database for PostgreSQL, Azure HorizonDB, Google Cloud SQL, AlloyDB | Not supported | Supported | Not supported |
+| Patroni clusters and PgBouncer, read next to a PostgreSQL target | Not supported | Supported | Not supported |
 | Graphical plan viewer | Built-in, 37-rule PlanAnalyzer | Built-in, 37-rule PlanAnalyzer | Built-in, 37-rule PlanAnalyzer |
 | Standalone plan viewer | Open/paste/drag `.sqlplan` | Open/paste/drag `.sqlplan` | Open/paste/drag `.sqlplan` |
 | Alerts (tray + email + webhooks) | Yes | Email + webhooks (headless) | Yes |

@@ -86,8 +86,8 @@ the kit warns that Azure does not offer them (it intersects with the parameters'
 
 ## What Azure exposes inside the database, and what it does not
 
-- No host CPU or memory figure. `pg_cpu_utilization` is Aurora only (Performance Insights) and `pg_host_stats` needs
-  `system_stats`, which Azure does not offer, so an Azure target has neither. Host CPU, memory, IOPS and storage are
+- No host CPU or memory figure through SQL. `pg_host_stats` needs `system_stats`, which Azure does not offer.
+  `pg_cpu_utilization` reads CPU and memory from Azure Monitor when the server has an Azure resource id. Host CPU, memory, IOPS and storage are
   Azure Monitor metrics (`cpu_percent`, `memory_percent`, `storage_percent`, `read_iops`, `write_iops` and others),
   read through the Azure Resource Manager API, not through SQL.
 - `pg_catalog.pg_postmaster_memory()` returns the postmaster's private and shared writable KB. That is one process, not

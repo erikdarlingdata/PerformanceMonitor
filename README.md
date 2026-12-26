@@ -7,13 +7,24 @@
   <a href="https://github.com/erikdarlingdata/PerformanceMonitor/releases"><img src="https://img.shields.io/github/downloads/erikdarlingdata/PerformanceMonitor/total?style=for-the-badge" alt="Total downloads"></a>
 </p>
 
-Free, open-source monitoring that replaces the tools charging you thousands per server per year. It includes specialized collectors, real-time alerts, and a built-in MCP server for AI analysis. Nothing phones home. Your data stays on your server and your machine.
+Free, open-source monitoring for SQL Server and PostgreSQL. It replaces the tools charging you thousands per server per year. It includes specialized collectors, real-time alerts, and a built-in MCP server for AI analysis. Nothing phones home. Your data stays on your server and your machine.
 
 If you pay for a monitoring tool now, read the comparison for yours.
 
 [Redgate SQL Monitor](https://erikdarling.com/redgate-sql-monitor-renewal-free-alternative/) · [SQL Sentry](https://erikdarling.com/solarwinds-sql-sentry-renewal-free-alternative/) · [SolarWinds DPA](https://erikdarling.com/solarwinds-dpa-renewal-free-alternative/) · [Idera SQL Diagnostic Manager](https://erikdarling.com/idera-sql-diagnostic-manager-renewal-free-alternative/) · [Quest Spotlight](https://erikdarling.com/your-quest-spotlight-on-sql-server-enterprise-renewal-is-coming-up-heres-what-free-looks-like-in-2026/) · [Datadog Database Monitoring](https://erikdarling.com/datadog-database-monitoring-cost-free-alternative/) · [Database Health Monitor](https://erikdarling.com/database-health-monitor-renewal-free-alternative/)
 
-It supports SQL Server 2016 SP2 to 2025. SQL Server 2017 needs CU3 or later. It also supports Azure SQL Managed Instance, AWS RDS for SQL Server, Google Cloud SQL for SQL Server, and Azure SQL Database (Lite and Darling). Darling also monitors PostgreSQL. It supports PostgreSQL 14 to 19, plus Amazon RDS, Aurora and Azure Database for PostgreSQL, and makes a best effort on PostgreSQL 10 to 13. See [Supported PostgreSQL versions](docs/darling/postgresql-targets.md#supported-postgresql-versions).
+Lite and Darling monitor SQL Server, and Darling also monitors PostgreSQL.
+
+| Platform | Lite | Darling |
+|---|---|---|
+| SQL Server 2016 SP2 to 2025 (2017 needs CU3 or later) | Yes | Yes |
+| Azure SQL Database, Azure SQL Managed Instance | Yes | Yes |
+| Amazon RDS for SQL Server, Google Cloud SQL for SQL Server | Yes | Yes |
+| PostgreSQL 14 to 19, self-hosted (best effort on 10 to 13) | No | Yes |
+| PostgreSQL on Amazon RDS, Aurora, Azure Database for PostgreSQL, Azure HorizonDB, Google Cloud SQL, AlloyDB | No | Yes |
+| Patroni clusters and PgBouncer, read next to a PostgreSQL target | No | Yes |
+
+See [Supported PostgreSQL versions](docs/darling/postgresql-targets.md#supported-postgresql-versions).
 
 ![Fleet overview: nine servers at a glance, one flagged Critical with live blocking and deadlocks](Screenshots/fleet-overview.jpg)
 
@@ -89,7 +100,7 @@ One monitored server judges each distributed group, so a link that two servers b
 | [MCP server](docs/mcp-server.md) | Setup, the tool list and the Lite investigation tools for AI analysis |
 | [Authentication](docs/authentication.md) | Authentication types and credential profiles |
 | [Permissions](docs/permissions.md) | Grants for on-premises, Azure, AWS RDS, and Google Cloud SQL. The optional agent remediation login is in [Agent dispatch](docs/darling-agent-dispatch.md#the-remediation-login) |
-| [Platform notes](docs/platform-notes.md) | AWS RDS, Aurora, and Google Cloud SQL configuration |
+| [Platform notes](docs/platform-notes.md) | Configuration for AWS RDS, Aurora, Azure, Google Cloud SQL and AlloyDB |
 | [Performance impact](docs/performance-impact.md) | Load on monitored servers, and local resources for Lite |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems for Lite and Darling |
 | [Building from source](docs/building-from-source.md) | Folder structure and build commands |
