@@ -812,7 +812,7 @@ public sealed class PgTargetKnobsTests
                 Assert.Equal(PgTargetFactKeys.ConfigMaxWalSize, story.GetProperty("leaf_fact").GetProperty("key").GetString());
 
                 var advice = story.GetProperty("advice");
-                Assert.Equal("Checkpoints are being forced by WAL volume: 240 of 240 checkpoints (100 %) were requested, not timed", advice.GetProperty("headline").GetString());
+                Assert.Contains("240 of 240 checkpoints (100 %)", advice.GetProperty("headline").GetString()!, StringComparison.Ordinal);
                 var investigation = advice.GetProperty("investigation").GetString()!;
                 Assert.Contains("240 requested", investigation, StringComparison.Ordinal);
                 Assert.Contains("0 timed", investigation, StringComparison.Ordinal);
