@@ -189,7 +189,7 @@ public partial class ViewerServerTab
         }
         catch (OperationCanceledException)
         {
-            /* The user left the sub-tab, and the next load of it reads the note again. */
+            /* The user left the sub-tab while the load still ran, and the next load of it reads the note again. */
         }
         catch (Exception ex)
         {
@@ -209,6 +209,7 @@ public partial class ViewerServerTab
             return;
         }
 
+        /* Judged by this object and not by the ticket: when a newer load fails before it takes the grid, this comparison stays and keeps its note. */
         var load = _comparisonLoads[comparisonGrid];
         var started = comparison.BaselineDataStart?.Invoke();
         if (ComparisonBaselineNote.HasNoBaselineData(items))
@@ -216,7 +217,7 @@ public partial class ViewerServerTab
             var (verdict, start) = await (QueriesReadsOverride?.EmptyBaseline?.Invoke(comparison.BaselineFrom, comparison.BaselineTo)
                 ?? _dataService.JudgeEmptyBaselineAsync(
                     _server.ServerId, collectorName, comparison.BaselineFrom, comparison.BaselineTo, started, ViewerReadScope.Current));
-            if (!mine.IsNewest || !ReferenceEquals(_comparisonLoads[comparisonGrid], load))
+            if (!ReferenceEquals(_comparisonLoads[comparisonGrid], load))
             {
                 return;
             }
@@ -232,7 +233,7 @@ public partial class ViewerServerTab
         }
 
         var dataStart = await DataStartOrNullAsync(read, "Compare baseline");
-        if (!mine.IsNewest || !ReferenceEquals(_comparisonLoads[comparisonGrid], load))
+        if (!ReferenceEquals(_comparisonLoads[comparisonGrid], load))
         {
             return;
         }

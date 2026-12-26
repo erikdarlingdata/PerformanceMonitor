@@ -164,9 +164,18 @@ public sealed partial class ViewerDataService
                 }
 
                 var table = await QueryStoreIntervalStartAsync(serverId, startUtc, endUtc, name => statement = name, cancellationToken);
-                return table.Oldest < endUtc ? (false, null)
-                    : table.NoneBeforeEnd ? (true, table.IsStart ? Earlier(raw, table.Oldest) : null)
-                    : null;
+                if (table.Oldest < endUtc)
+                {
+                    return (false, null);
+                }
+
+                if (!table.NoneBeforeEnd)
+                {
+                    ViewerLogger.Info("Viewer", $"{collectorName} comparison baseline: the rows read do not show whether older ones are stored");
+                    return null;
+                }
+
+                return (true, table.IsStart ? Earlier(raw, table.Oldest) : null);
             }
 
             var oldest = collectorName switch
@@ -186,7 +195,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// #13313: the server's oldest row that a comparison from <paramref name="startUtc"/> can read in the Query Store interval table, or null when
-    /// none was found or raw answers. #13344: a few rows are read, so <c>IsStart</c> says that no other row is more than an interval older, and
+    /// none was found or raw answers. #13344: a few rows are read, so <c>IsStart</c> says that no other row is more than an interval older (more when collection stopped right after the read's start), and
     /// <c>NoneBeforeEnd</c> that no row but <c>Oldest</c> can lie before <paramref name="endUtc"/>. <paramref name="reading"/> gets the name of
     /// each statement before it runs.
     /// </summary>
