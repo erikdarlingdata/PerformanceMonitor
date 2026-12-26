@@ -122,6 +122,17 @@ public static class DarlingPgIndexGapsReader
         return plain ? n : "\"" + n.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
     }
 
+    /// <summary>PostgreSQL refuses index DDL on a standby, and a standby's own catalogs list the indexes of its primary.</summary>
+    public const string ReplicaNote = "This server is a read replica, so create or drop an index on its primary.";
+
+    /// <summary><see cref="ReplicaNote"/> when the stored role of the server says read replica, else null.</summary>
+    public static async Task<string?> ReadReplicaNoteAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand("SELECT s.is_in_recovery FROM servers AS s WHERE s.server_id = $1");
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true ? ReplicaNote : null;
+    }
+
     /// <summary>
     /// The statement a DBA could run for a finding: <c>CREATE INDEX CONCURRENTLY</c> on the foreign key columns, or <c>DROP INDEX CONCURRENTLY</c>
     /// for an index marked droppable. PostgreSQL refuses CONCURRENTLY on a partitioned table's index (#12137). Null for an index that backs a

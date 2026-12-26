@@ -92,6 +92,26 @@ public sealed class WebPgXminClearedTests
         });
     }
 
+    /// <summary>The server was added inside the range: every panel gives the answer for the part that was watched, and not only the start of the data.</summary>
+    [Fact]
+    public async Task ARangeWhoseDataStartsInside_SaysWhatWasFoundOnEveryPanel()
+    {
+        const string Name = "xmin-late-web";
+        await RunAsync(Name, async (c, ds, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            await WindowFloorLiveHarness.SeedServerAsync(c, Name, end.AddHours(-8), Collector, end.AddHours(-8), 10, end, [Collector], ct);
+            await WindowFloorLiveHarness.SeedRunAsync(c, Name, "pg_server_properties", "SUCCESS", end.AddMinutes(-1), ct);
+
+            var drawn = await DrawAsync(ds, Name, end);
+            foreach (var panel in Panels)
+            {
+                Assert.Contains("Data starts", drawn[panel], StringComparison.Ordinal);
+                Assert.Contains("Nothing was found", drawn[panel], StringComparison.Ordinal);
+            }
+        });
+    }
+
     /// <summary>The holder let go before the collector stopped: the panel says which part was watched, and not that nothing was found in it.</summary>
     [Fact]
     public async Task AHolderThatLetGo_InARangeNotWatchedToItsEnd_IsNotFollowedByNothingFound()

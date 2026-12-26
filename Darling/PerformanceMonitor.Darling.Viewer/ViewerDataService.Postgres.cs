@@ -865,6 +865,10 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgIndexGapsReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, null, cancellationToken);
 
+    /// <summary>The sentence that says where to run an index statement when the server is a read replica, else null.</summary>
+    public Task<string?> GetPgIndexReplicaNoteAsync(int serverId, CancellationToken cancellationToken = default) =>
+        DarlingPgIndexGapsReader.ReadReplicaNoteAsync(_dataSource, serverId, cancellationToken);
+
     /// <summary>The newest stored state of each logical replication subscription in the window, with its apply and sync errors across it (#12101), the same read <c>get_pg_subscriptions</c> serves.</summary>
     public Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> GetPgSubscriptionsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
