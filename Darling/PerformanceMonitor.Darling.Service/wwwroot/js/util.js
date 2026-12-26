@@ -349,15 +349,18 @@ export function claimBlockedBy(res, desc) {
 
 /* For a reply that says its range was not watched and sends no sentence with it (the store could not be asked). */
 const UNWATCHED_TEXT = "It is not known whether this whole range was watched.";
+const DATA_START_LEAD = "Data starts ";
 const CLAIM_LINE_MAX = 110;
 
 /**
  * #12948: the strip for claimBlockedBy()'s text. A long text shows its first sentence, or that sentence up to ", so", and the whole
- * text is behind "More detail". The `watch-claim` class tells renderPanel the window note is already on screen.
+ * text is behind "More detail". The `watch-claim` class tells renderPanel the window note is already on screen. #13292: a text that says only
+ * where the data starts leaves the panel's answer out, so it is said first, and `message` (the read's own) is what "More detail" opens.
  */
-export function claimStrip(text) {
-  const { short, full } = claimLine(text);
-  const strip = plainEmptyStrip({ message: full }, short);
+export function claimStrip(text, message) {
+  const startOnly = text.startsWith(DATA_START_LEAD);
+  const { short, full } = claimLine(startOnly ? "Nothing was found. " + text : text);
+  const strip = plainEmptyStrip({ message: (startOnly && message) || full }, short);
   strip.className += " watch-claim";
   return strip;
 }
@@ -463,7 +466,7 @@ export function noticeStrip(message) {
   const short = shortNote(text);
   if (short !== text) return noticeStripWithDetail(short, message);
   /* A late data start is a routine fact, so it is the quiet caption. */
-  return el("div", { class: "strip notice", role: "status", ...(text.startsWith("Data starts ") ? { "data-quiet": "1" } : {}) }, [text]);
+  return el("div", { class: "strip notice", role: "status", ...(text.startsWith(DATA_START_LEAD) ? { "data-quiet": "1" } : {}) }, [text]);
 }
 
 /**
@@ -901,7 +904,7 @@ function chartStartText(source, picked) {
 
 /** The sentence for data that starts inside the window, from an instant already in the page's clock. */
 function dataStartText(first) {
-  return "Data starts " + first;
+  return DATA_START_LEAD + first;
 }
 
 /**

@@ -152,7 +152,7 @@ public static partial class PgTargetScorer
                 [
                     new AmplifierDefinition
                     {
-                        Description = "PG_CHECKPOINT_PRESSURE co-fires, requested checkpoints dominate: WAL is reaching max_wal_size before checkpoint_timeout",
+                        Description = "PG_CHECKPOINT_PRESSURE co-fires: requested checkpoints dominate",
                         /* unmeasured: KnobCoFireBoost (see the constant) — 0.4 × 1.25 = 0.5, the D5 line. */
                         Boost = KnobCoFireBoost,
                         Predicate = facts => facts.TryGetValue(PgTargetFactKeys.CheckpointPressure, out var pressure) && pressure.BaseSeverity > 0,

@@ -25,7 +25,7 @@ public sealed partial class PgTargetRelationshipGraph
     private partial void BuildWriteEdges()
     {
         AddEdge(PgTargetFactKeys.CheckpointPressure, PgTargetFactKeys.ConfigMaxWalSize, "checkpoint_pressure",
-            "max_wal_size at the shipped default: the ceiling the requested checkpoints are hitting was never sized",
+            "max_wal_size at the shipped default while requested checkpoints dominate",
             facts => facts.TryGetValue(PgTargetFactKeys.ConfigMaxWalSize, out var knob) && knob.BaseSeverity > 0);
 
         /* Lane 5's wait edges into this chain (#3542 step 5). The WAL waits are the SYMPTOM a backend feels of
