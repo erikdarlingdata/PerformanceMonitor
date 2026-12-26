@@ -176,9 +176,31 @@ public partial class ViewerServerTab
     /// #13201: once the read of where the baseline's data starts is done, a baseline held only in part gets its note on the banner and its
     /// held length on the rows (<see cref="ComparisonBaselineNote.StampHeldPart"/>). Call it after the rows are bound: until then, and when
     /// that read fails, the grid and the banner stay as they are. A baseline with no rows says why, and its rows are NEW only when
-    /// it was watched and is held in full (<see cref="ComparisonBaselineNote.NoteEmpty"/>, #13253).
+    /// it was watched and is held in full (<see cref="ComparisonBaselineNote.NoteEmpty"/>, #13253). The load does not wait for it (#13344), so it
+    /// never throws, and it writes nothing once another load or pick has the grid.
     /// </summary>
     private async Task NoteBaselineAsync<T>(
+        ComparisonRead<T> comparison, List<T> items, DataGrid comparisonGrid, TextBlock banner, string collectorName, StripGridReads.Ticket mine)
+        where T : ComparisonItemBase
+    {
+        try
+        {
+            await AddBaselineNoteAsync(comparison, items, comparisonGrid, banner, collectorName, mine);
+        }
+        catch (OperationCanceledException)
+        {
+            /* The user left the sub-tab, and the next load of it reads the note again. */
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Warn("Viewer", $"{collectorName} comparison baseline note failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>The newest baseline note, done once it is on the banner or dropped. Read by tests only.</summary>
+    internal Task BaselineNoteLanded { get; private set; } = Task.CompletedTask;
+
+    private async Task AddBaselineNoteAsync<T>(
         ComparisonRead<T> comparison, List<T> items, DataGrid comparisonGrid, TextBlock banner, string collectorName, StripGridReads.Ticket mine)
         where T : ComparisonItemBase
     {
@@ -191,8 +213,9 @@ public partial class ViewerServerTab
         var started = comparison.BaselineDataStart?.Invoke();
         if (ComparisonBaselineNote.HasNoBaselineData(items))
         {
-            var (verdict, start) = await _dataService.JudgeEmptyBaselineAsync(
-                _server.ServerId, collectorName, comparison.BaselineFrom, comparison.BaselineTo, started, ViewerReadScope.Current);
+            var (verdict, start) = await (QueriesReadsOverride?.EmptyBaseline?.Invoke(comparison.BaselineFrom, comparison.BaselineTo)
+                ?? _dataService.JudgeEmptyBaselineAsync(
+                    _server.ServerId, collectorName, comparison.BaselineFrom, comparison.BaselineTo, started, ViewerReadScope.Current));
             if (!mine.IsNewest || !ReferenceEquals(_comparisonLoads[comparisonGrid], load))
             {
                 return;
@@ -300,7 +323,7 @@ public partial class ViewerServerTab
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
         await WordEmptyComparisonAsync(comparison, QueryStatsComparisonGrid, items, "query_stats", readRaw: !_queryStatsSlicerReadsRollup);
-        await NoteBaselineAsync(comparison, items, QueryStatsComparisonGrid, QueryStatsComparisonBanner, "query_stats", mine);
+        BaselineNoteLanded = NoteBaselineAsync(comparison, items, QueryStatsComparisonGrid, QueryStatsComparisonBanner, "query_stats", mine);
     }
 
     /// <summary>
@@ -390,7 +413,7 @@ public partial class ViewerServerTab
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
         await WordEmptyComparisonAsync(comparison, ProcStatsComparisonGrid, items, "procedure_stats", readRaw: !_procStatsSlicerReadsRollup);
-        await NoteBaselineAsync(comparison, items, ProcStatsComparisonGrid, ProcStatsComparisonBanner, "procedure_stats", mine);
+        BaselineNoteLanded = NoteBaselineAsync(comparison, items, ProcStatsComparisonGrid, ProcStatsComparisonBanner, "procedure_stats", mine);
     }
 
     /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Query Store grid.</summary>
@@ -448,7 +471,7 @@ public partial class ViewerServerTab
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
         await WordEmptyComparisonAsync(comparison, QueryStoreComparisonGrid, items, "query_store", readRaw: _queryStoreSlicerPlan is null);
-        await NoteBaselineAsync(comparison, items, QueryStoreComparisonGrid, QueryStoreComparisonBanner, "query_store", mine);
+        BaselineNoteLanded = NoteBaselineAsync(comparison, items, QueryStoreComparisonGrid, QueryStoreComparisonBanner, "query_store", mine);
     }
 
     /// <summary>

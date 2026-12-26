@@ -371,6 +371,58 @@ public sealed class ViewerOlderAnswerTests
         Assert.Equal(Day.AddDays(2), held.Strip.SelectionStartUtc);
     });
 
+    /// <summary>#13344: the comparison's rows and banner are shown while the start of the stored rows is still read. It is added when it
+    /// arrives, and not once another range was picked.</summary>
+    [Theory]
+    [InlineData("QueryStats")]
+    [InlineData("ProcStats")]
+    [InlineData("QueryStore")]
+    public void TheComparison_DoesNotWaitForTheStartOfTheStoredRows(string grid) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var starts = new List<TaskCompletionSource<(WatchVerdict, DateTime?)>>();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            QueryStatsComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+            ProcStatsComparison = (_, _, _, _) => Task.FromResult(new List<ProcedureStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+            QueryStoreComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+            EmptyBaseline = (_, _) =>
+            {
+                starts.Add(new());
+                return starts[^1].Task;
+            },
+        };
+        tab.SetCompareSelectionWithoutReload(2);
+        var banner = (TextBlock)tab.FindName(grid + "ComparisonBanner");
+        var rows = (DataGrid)tab.FindName(grid + "ComparisonGrid");
+        var picks = new StripGridReads();
+        object? Call(string method, params object?[] arguments) => typeof(ViewerServerTab).GetMethod(method, Private)!.Invoke(tab, arguments);
+        async Task PickAsync(int day)
+        {
+            var apply = (Task)Call($"Apply{grid}ComparisonAsync", Call($"Start{grid}Comparison", Day.AddDays(day), Day.AddDays(day + 1), null), picks.BeginPick())!;
+            await UntilAsync(() => starts.Count == day + 1);
+            await SettleAsync();
+            Assert.True(apply.IsCompletedSuccessfully, "the comparison waits for the start of the stored rows");
+            Assert.Single(rows.Items);
+            Assert.StartsWith("Comparing against baseline", banner.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("gone", banner.Text, StringComparison.Ordinal);
+        }
+
+        await PickAsync(0);
+        var olderNote = tab.BaselineNoteLanded;
+        await PickAsync(1);
+        var shown = banner.Text;
+        starts[0].SetResult((new WatchVerdict(WatchKind.NotHeld, "The older range is gone."), Day));
+        await olderNote;
+        Assert.Equal(shown, banner.Text);
+
+        starts[1].SetResult((new WatchVerdict(WatchKind.NotHeld, "The newer range is gone."), Day));
+        await tab.BaselineNoteLanded;
+        Assert.StartsWith(shown, banner.Text, StringComparison.Ordinal);
+        Assert.Contains("The newer range is gone. Stored rows start at", banner.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("older", banner.Text, StringComparison.Ordinal);
+    });
+
     /// <summary>Both reads are held, so the older one fails while the newer pick waits.</summary>
     [Theory]
     [InlineData("OnActiveQueriesSlicerChanged")]
