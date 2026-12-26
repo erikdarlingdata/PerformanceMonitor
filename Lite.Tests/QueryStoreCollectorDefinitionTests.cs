@@ -1423,8 +1423,8 @@ public sealed class QueryStoreCollectorDefinitionTests
         Assert.Equal("SO", writer.Values[0]);                       /* enumerated item leads the payload */
         Assert.Equal(101L, writer.Values[1]);
         Assert.Equal(firstExec.UtcDateTime, writer.Values[4]);      /* datetimeoffset -> UTC DateTime */
-        Assert.Equal(123L, writer.Values[10]);                      /* double 123.7 truncated */
-        Assert.Equal(456L, writer.Values[11]);                      /* float 456.9 truncated */
+        Assert.Equal(124L, writer.Values[10]);                      /* double 123.7 rounded (#13328) */
+        Assert.Equal(457L, writer.Values[11]);                      /* float 456.9 rounded */
         Assert.Equal(789L, writer.Values[12]);
         Assert.Equal(42L, writer.Values[13]);
         Assert.Equal(7L, writer.Values[14]);
@@ -1439,6 +1439,42 @@ public sealed class QueryStoreCollectorDefinitionTests
         Assert.Equal(new DateTime(2026, 7, 2, 10, 0, 0), writer.Values[55]); /* interval_start_time_utc, no shift applied */
         Assert.Equal(new DateTime(2026, 7, 2, 11, 0, 0), writer.Values[56]); /* interval_end_time_utc (#4765), no shift applied, LAST */
         Assert.Empty(s_deltas.Calls);                               /* incremental snapshot — no deltas */
+    }
+
+    /// <summary>
+    /// #13328: an average is stored as its nearest whole number, so 1.9 reads per execution is 2 and not 1. The minimum
+    /// and maximum beside it are whole in Query Store and stay as they are.
+    /// </summary>
+    [Theory]
+    [InlineData(1.9, 2L)]
+    [InlineData(0.04, 0L)]
+    [InlineData(0.5, 1L)]
+    [InlineData(3.0, 3L)]
+    public async Task ReadItemAsync_AnAverageWithAFraction_IsStoredAsTheNearestWholeNumber(double average, long stored)
+    {
+        var context = MakeContext();
+        var row = MakeReaderRow(101L, "SELECT 1");
+        foreach (var ordinal in new[] { 15, 18, 21, 32, 35 })   /* logical reads, writes, physical reads, rows, physical read operations */
+        {
+            row[ordinal] = average;
+            row[ordinal + 1] = 0L;
+            row[ordinal + 2] = 7L;
+        }
+
+        using var reader = new FakeCollectorDataReader(row);
+        var rows = new System.Collections.Generic.List<QueryStoreCollector.Row>();
+        await QueryStoreCollector.Instance.ReadItemAsync("SO", reader, rows, context, CancellationToken.None);
+
+        var writer = new RecordingCollectorRowWriter();
+        QueryStoreCollector.Instance.WritePayload(Assert.Single(rows), writer, context);
+
+        foreach (var ordinal in new[] { 15, 18, 21, 32, 35 })
+        {
+            /* The payload leads with the database name, so it is one past the reader's ordinal. */
+            Assert.Equal(stored, writer.Values[ordinal + 1]);
+            Assert.Equal(0L, writer.Values[ordinal + 2]);
+            Assert.Equal(7L, writer.Values[ordinal + 3]);
+        }
     }
 
     [Fact]

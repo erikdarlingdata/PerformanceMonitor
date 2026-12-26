@@ -1595,8 +1595,8 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
 
 
     /// <summary>
-    /// Reads a nullable int64, converting float/decimal Query Store values to long: runtime_stats columns are float in
-    /// the catalog but integer-scale.
+    /// Reads a nullable int64. Query Store averages are float with a fraction and the stored columns are bigint, so a
+    /// fraction rounds to the nearest whole number, halves away from zero (#13328). Whole values are unchanged.
     /// </summary>
     private static long ReadNullableInt64(DbDataReader reader, int ordinal)
     {
@@ -1607,9 +1607,9 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
             long l => l,
             int i => i,
             short s => s,
-            decimal d => (long)d,
-            double dbl => (long)dbl,
-            float f => (long)f,
+            decimal d => (long)Math.Round(d, MidpointRounding.AwayFromZero),
+            double dbl => (long)Math.Round(dbl, MidpointRounding.AwayFromZero),
+            float f => (long)Math.Round((double)f, MidpointRounding.AwayFromZero),
             _ => Convert.ToInt64(value, CultureInfo.InvariantCulture)
         };
     }
