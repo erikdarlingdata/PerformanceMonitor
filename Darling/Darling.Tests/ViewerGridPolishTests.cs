@@ -177,11 +177,9 @@ public sealed class ViewerGridPolishTests
                     }
                 }
 
-                var red = Color.FromRgb(0xFF, 0x6B, 0x6B);
-                var green = Color.FromRgb(0x4E, 0xC9, 0xB0);
                 Expect("ExecutionDeltaDisplay", false, normal);
-                Expect("DurationDeltaDisplay", false, red);
-                Expect("CpuDeltaDisplay", false, green);
+                Expect("DurationDeltaDisplay", false, ((SolidColorBrush)Application.Current.FindResource("ComparisonWorseBrush")).Color);
+                Expect("CpuDeltaDisplay", false, ((SolidColorBrush)Application.Current.FindResource("ComparisonBetterBrush")).Color);
                 Expect("ReadsDeltaDisplay", false, muted);
 
                 grid.SelectedItem = row;
