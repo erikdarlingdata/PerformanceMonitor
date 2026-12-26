@@ -75,6 +75,7 @@ internal static class PgConfigAuditRows
     {
         var factsByKey = facts.ToFactLookup();
         var suggestions = PgConfigSizing.Suggest(factsByKey);
+        var pressure = factsByKey.GetValueOrDefault(PgTargetFactKeys.CheckpointPressure);
 
         /* By KEY prefix, not source: the CONFIG_PG_* family lives on three sources. A list, because the per-table
            autovacuum check repeats its key. */
@@ -96,6 +97,9 @@ internal static class PgConfigAuditRows
                 var suggested = suggestion?.Text;
                 /* Out of range with no value: the sentence says what blocks the change. */
                 var hasSuggestion = suggested is not null || suggestion?.OutOfRange == true;
+                /* The shipped default scores above 0. It needs no review when it holds the measured WAL (#13287). */
+                var walFits = fact.Key == PgTargetFactKeys.ConfigMaxWalSize && pressure?.Severity == 0
+                    && PgConfigSizing.MaxWalSizeHoldsMeasuredWal(fact, pressure) == true;
 
                 return new PgConfigRecommendation(
                     Setting: settingName,
@@ -103,6 +107,7 @@ internal static class PgConfigAuditRows
                     CurrentValue: currentValue,
                     Status: notApplicable ? "not_applicable"
                         : fact.Severity >= 0.5 ? "warning"
+                        : walFits ? "ok"
                         : fact.Severity > 0 || hasSuggestion ? "review"
                         : "ok",
                     /* #7447: a severity 0 row with no suggestion states the setting and value only. #13183: some settings on Aurora have their own sentence. */

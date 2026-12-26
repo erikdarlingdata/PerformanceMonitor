@@ -82,6 +82,7 @@ JOIN pg_catalog.pg_operator AS o
   ON o.oid = q.opno
 WHERE q.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
 AND   n.nspname NOT IN ('pg_catalog', 'information_schema')
+" + PgExtensionMembers.TableCIsNotOwned + @"
 GROUP BY n.nspname, c.relname, a.attname, o.oprname, q.queryid
 ORDER BY sum(q.nbfiltered) DESC, sum(q.execution_count) DESC
 LIMIT 500";

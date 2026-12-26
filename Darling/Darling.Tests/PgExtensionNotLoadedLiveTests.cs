@@ -49,11 +49,15 @@ public sealed class PgExtensionNotLoadedLiveTests
         await CreateStandInAsync(scratch.ConnectionString, "pg_qualstats", loaded ? "pg_qualstats.enabled" : null, ct);
         await ExecAsync(scratch.ConnectionString, $"""
             CREATE TABLE public.pm13230_filtered (id integer);
+            CREATE TABLE public.pm13287_extension_owned (id integer);
+            ALTER EXTENSION plpgsql ADD TABLE public.pm13287_extension_owned;
             CREATE FUNCTION public.pg_qualstats() RETURNS TABLE (dbid oid, lrelid oid, lattnum smallint, opno oid, queryid bigint,
                 occurences bigint, execution_count bigint, nbfiltered bigint, mean_err_estimate_ratio double precision)
             LANGUAGE sql AS $$
-                SELECT d.oid, 'public.pm13230_filtered'::regclass::oid, 1::smallint, 96::oid, 42::bigint, 5::bigint, 10::bigint, 9::bigint, 1::double precision
-                FROM pg_catalog.pg_database AS d WHERE d.datname = current_database() AND {(loaded ? "true" : "false")} $$;
+                SELECT d.oid, t.rel::oid, 1::smallint, 96::oid, 42::bigint, 5::bigint, 10::bigint, 9::bigint, 1::double precision
+                FROM pg_catalog.pg_database AS d
+                CROSS JOIN (VALUES ('public.pm13230_filtered'::regclass), ('public.pm13287_extension_owned'::regclass)) AS t (rel)
+                WHERE d.datname = current_database() AND {(loaded ? "true" : "false")} $$;
             """, ct);
 
         await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
@@ -64,6 +68,7 @@ public sealed class PgExtensionNotLoadedLiveTests
 
         if (loaded)
         {
+            /* pg_qualstats answers for two tables. The one that an extension owns gets no row (#13287). */
             Assert.Equal(1, (await runner.RunAsync(PgPredicateStatsCollector.Instance, runtime, ct)).Rows);
             return;
         }
