@@ -186,6 +186,7 @@ public static partial class PgTargetScorer
                never runs (FactScorer skips amplifiers at base 0) — the suppression is one flag read, here. */
             case PgTargetFactKeys.ConfigMaxWalSize:
                 if (fact.Metadata.GetValueOrDefault("not_applicable") > 0) return 0.0;
+                if (fact.Metadata.GetValueOrDefault("holds_measured_wal") > 0) return 0.0;
                 return fact.Value <= MaxWalSizeDefaultMb ? ConfigAdvisoryBase : 0.0;
 
             /* engine-defined: the compiled boot_val, EffectiveCacheSizeDefaultMb. Exactly AT the default —

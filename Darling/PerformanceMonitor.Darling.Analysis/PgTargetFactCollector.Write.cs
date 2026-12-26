@@ -606,6 +606,10 @@ AND   c.name IN ('subtransaction_buffers', 'multixact_member_buffers', 'multixac
                 fact.Metadata["checkpoint_timeout_s"] = timeoutSeconds;
                 fact.Metadata["expected_timed_checkpoints"] = observedSeconds / timeoutSeconds;
             }
+            /* The scorer reads one fact at a time, so the knob carries the answer (#13290). */
+            if ((fact.Value < PgTargetScorer.CheckpointRequestedShareConcerning || total < PgTargetScorer.CheckpointShareMinimumCheckpoints)
+                && PgConfigSizing.MaxWalSizeHoldsMeasuredWal(maxWalSize, fact) == true)
+                maxWalSize.Metadata["holds_measured_wal"] = 1;
         }
 
         /* #7457: an untracked window says WHY, so the advice names the cause that is true of THIS server instead of

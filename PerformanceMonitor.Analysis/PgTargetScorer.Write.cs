@@ -164,7 +164,7 @@ public static partial class PgTargetScorer
                 [
                     new AmplifierDefinition
                     {
-                        Description = "max_wal_size at the shipped default: the checkpoint ceiling was never sized for this WAL rate",
+                        Description = "max_wal_size is at the shipped default",
                         /* unmeasured: CheckpointCauseBoost (see the constant). */
                         Boost = CheckpointCauseBoost,
                         Predicate = facts => facts.TryGetValue(PgTargetFactKeys.ConfigMaxWalSize, out var knob) && knob.BaseSeverity > 0,

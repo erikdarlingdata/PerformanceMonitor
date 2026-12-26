@@ -871,6 +871,13 @@ public sealed class PgTargetKnobsTests
                 Assert.Equal(14, doc.RootElement.GetProperty("total_facts").GetInt32());
             }
 
+            /* 1 MB of WAL a minute fits in 1 GB and every checkpoint is timed, so the default needs no advisory. */
+            for (var minute = 0; minute <= 4 * 60 + 1; minute++)
+                await PlantWriteStatsAsync(connection, QuietServerId, QuietServerName, windowStart.AddMinutes(minute - 1),
+                    requested: 10, timed: 500 + minute / 5, walBytes: 1_000_000_000_000L + minute * 1024L * 1024, ct);
+            using (var doc = JsonDocument.Parse(await DarlingMcpTools.AnalyzeServer(service, postgres, QuietServerName, 4, as_of: asOf)))
+                Assert.Equal(PgTargetFactKeys.ConfigSharedBuffers, Assert.Single(doc.RootElement.GetProperty("findings").EnumerateArray()).GetProperty("root_fact").GetProperty("key").GetString());
+
             bodySucceeded = true;
         }
         finally
