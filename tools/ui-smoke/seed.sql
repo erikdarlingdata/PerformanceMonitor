@@ -709,7 +709,7 @@ CROSS JOIN (VALUES
     (5, 'appdb', 'reporter', 'psql', '10.0.0.31', 'client backend', NULL, NULL, NULL, NULL, NULL, 3400000, 300, NULL))
     AS s(n, db, usr, app, addr, kind, state, wtype, wevent, tag, qid, ms, xmin_age, xid_age);
 
--- pg_xmin_horizon: every 5 minutes for an hour, one row per cause. The idle session of pg_session_states wins.
+-- pg_xmin_horizon: every 5 minutes for an hour, one row per cause. The idle session of pg_session_states wins. The read leaves out a cause at age 0.
 INSERT INTO collect.pg_xmin_horizon (collection_id, collection_time, server_id, server_name, source, xmin_age, holder, detail, is_winner)
 SELECT 62000000 + 100 * x.n + k, :'anchor'::timestamp - make_interval(mins => k * 5), :pgid, :'pgname', x.source, greatest(x.age - k * x.step, 0),
        x.holder, x.detail, x.n = 1

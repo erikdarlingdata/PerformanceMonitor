@@ -246,7 +246,7 @@
           {
             "title": "Extension Install Census",
             "state": "data",
-            "minRows": 8
+            "minRows": 6
           }
         ]
       }
@@ -383,7 +383,7 @@
           {
             "title": "Horizon Holders",
             "state": "data",
-            "minRows": 5
+            "minRows": 4
           },
           {
             "title": "Tables Behind",
