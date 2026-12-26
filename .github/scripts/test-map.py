@@ -34,6 +34,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import struct
 import subprocess
@@ -129,6 +130,12 @@ MAX_OVERFLOW_FILES = 60  # a class that would be a hole may take the files of a 
 # class pins, so a change to it selects the class (#5459 slice 4, the Darling/Lite twin pairs).
 COMMENT_PATH = re.compile(r"(?<![\w./\-])((?:[\w.\-]+/)+[\w\-]+\.[A-Za-z][A-Za-z0-9]{0,7})\b")
 TEST_DIR = re.compile(r"(^|/)[\w.]*Tests?/")
+# A WPF resource address: `pack://application:,,,/<assembly>;component/<path>`, the scheme optional.
+PACK_URI = re.compile(r"([\w.]+);component/([^\"\s<]*)")
+# A repo path with a part put together at run time: `$"Lite/Themes/{name}Theme.xaml"`.
+BUILT_PATH = re.compile(r'\$"([\w.\-]+/[^"\s]*\{[^"\s]*\.(\w+))"')
+MARKUP_SOURCE = re.compile(r'\bSource\s*=\s*"([^"]+\.xaml)"')
+TEST_METHOD = re.compile(r"\[\s*(?:\w*Fact|\w*Theory)\b")
 SKIP_DIRS = ("bin/", "obj/", "node_modules/")
 
 
@@ -410,9 +417,76 @@ def analyze_source(text: str, repo: Repo, own_file: str, own_types: set[str]) ->
                     patterns[f] = None
                     tools += 1
     walks = reads and "AllDirectories" in text
-    return {"patterns": list(patterns), "reads_text": reads, "walks_tree": walks, "tool_hits": tools,
+    built = [p for p in built_path_patterns(text, repo) if p != own_file]
+    return {"patterns": list(dict.fromkeys(list(patterns) + pack_patterns(text, repo) + built)), "reads_text": reads,
+            "walks_tree": walks, "tool_hits": tools,
             # A class that walks directories as text and names no place to walk, or only a bare wildcard, reads the tree.
             "tree": walks and (bare_glob or not patterns)}
+
+
+def pack_patterns(text: str, repo: Repo) -> list[str]:
+    """The markup files a source loads by WPF resource address. Coverage never sees a .xaml file, so this is the only edge
+    from a theme to the tests that draw with it. An interpolated part (`Themes/{name}Theme.xaml`) becomes a wildcard."""
+    found: dict[str, None] = {}
+    for assembly, path in PACK_URI.findall(text):
+        path = re.sub(r"\{[^{}]*\}", "*", path)
+        if "{" in path:  # an expression that holds a quote ends the match early: keep the folder
+            path = path[:path.index("{")].rsplit("/", 1)[0]
+        for project in repo.by_basename.get(assembly + ".csproj", []):
+            folder = project.rsplit("/", 1)[0] + "/" if "/" in project else ""
+            for pat in repo.resolve(folder + path, False):
+                found[pat] = None
+    return list(found)
+
+
+def helper_packs(root: str, repo: Repo, test_dir: str, product: dict[str, list[str]], max_files: int) -> dict[str, list[str]]:
+    """Source file -> the markup it loads for a class that names it: the product files of `product` (a property that hands
+    out the address, `ThemeManager.SharedStylesUri`) and the suite's shared helpers, which pass on what those give them."""
+    out = dict(product)
+    for f in repo.tracked:
+        if f.startswith(test_dir + "/") and f.endswith(".cs"):
+            text = read_text(root, f)
+            if TEST_METHOD.search(text):
+                continue
+            pats = pack_patterns(text, repo)
+            for named in sorted(type_files(text, repo, f, set(TYPE_DECL.findall(text)), max_files)):
+                pats += product.get(named, [])
+            if pats:
+                out[f] = list(dict.fromkeys(pats))
+    return out
+
+
+def markup_links(root: str, repo: Repo) -> dict[str, set[str]]:
+    """Markup file -> every markup file it merges, directly or through another (`<ResourceDictionary Source="..."/>`)."""
+    direct: dict[str, set[str]] = {}
+    for f in repo.tracked:
+        if not f.endswith(".xaml"):
+            continue
+        for source in MARKUP_SOURCE.findall(read_text(root, f)):
+            hits = pack_patterns(source, repo) if ";component/" in source else [posixpath.normpath(posixpath.join(posixpath.dirname(f), source))]
+            direct.setdefault(f, set()).update(h for h in hits if h in repo.tracked_set and h != f)
+    out: dict[str, set[str]] = {}
+    for f in direct:
+        seen: set[str] = set()
+        todo = [f]
+        while todo:
+            for nxt in direct.get(todo.pop(), ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    todo.append(nxt)
+        out[f] = seen
+    return out
+
+
+def built_path_patterns(text: str, repo: Repo) -> list[str]:
+    """The repo files a source names by a path with an interpolated part, as a wildcard under a named top folder."""
+    found: dict[str, None] = {}
+    for path, ext in BUILT_PATH.findall(text):
+        path = re.sub(r"\{[^{}]*\}", "*", path)
+        if "{" not in path and ext in FILE_EXT and path.split("/", 1)[0] in repo.top_dirs:
+            for pat in repo.resolve(path, False):
+                found[pat] = None
+    return list(found)
 
 
 def type_name_files(name: str, repo: Repo, own_file: str, max_files: int) -> set[str]:
@@ -654,6 +728,9 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
     patterns_out: dict[str, "list[str] | str"] = {}
     used: set[str] = set()
     facts = {"suites": {}, "holes": [], "skipped_all": [], "unlisted_contexts": 0}
+    merged_markup = markup_links(root, repo)
+    product_packs = {f: pats for f in repo.tracked if f.endswith(".cs") and not TEST_DIR.search(f)
+                     and (pats := pack_patterns(read_text(root, f), repo))}
     for suite, test_dir in SUITE_DIRS.items():
         parts = shards.get(suite, [])
         if not parts:
@@ -669,6 +746,7 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
                 m["tests"] = max(m["tests"], row["tests"])
                 m["skipped"] = max(m["skipped"], row["skipped"])
                 m["seen"] = m["seen"] or row["seen"]
+        packs = helper_packs(root, repo, test_dir, product_packs, max_ident_files)
         sources: dict[str, dict] = {}  # simple class name -> {own files, ident files, patterns...}
         for rel in repo.tracked:
             if not rel.startswith(test_dir + "/") or not rel.endswith(".cs"):
@@ -695,7 +773,7 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
                 s["overflow"] |= over
                 s["guard"] = s["guard"] or guard
                 s["tree"] = s["tree"] or info["tree"]
-                for pat in info["patterns"]:
+                for pat in info["patterns"] + [p for f in sorted(idents) for p in packs.get(f, ())]:
                     s["patterns"][pat] = None
         entries: dict[str, dict] = {}
         coverage: dict[str, set[str]] = {}
@@ -716,6 +794,7 @@ def build_map(root: str, tracked: list[str], shards: dict[str, list[dict]], sha:
             coverage[cls] = files - set(own)  # what the tests visited, before the files the source names are added
             named[cls] = ident
             files |= ident
+            files |= {x for f in files for x in merged_markup.get(f, ())}
             files -= set(own)
             pats: "list[str] | str" = []
             if src and not src["guard"]:
