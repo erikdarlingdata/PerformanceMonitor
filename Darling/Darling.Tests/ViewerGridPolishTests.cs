@@ -137,7 +137,7 @@ public sealed class ViewerGridPolishTests
 
     /// <summary>
     /// #13312: in each comparison grid a change inside the thresholds has the text color of its cell and a missing one the muted color.
-    /// On a selected row both have the cell's color, readable on the selection. Red and green stay on a change over its threshold.
+    /// A change over its threshold is red or green. On a selected row each has the color of its cell, readable on the selection (#13319).
     /// </summary>
     [Theory]
     [InlineData("DarkTheme")]
@@ -187,8 +187,8 @@ public sealed class ViewerGridPolishTests
                 grid.SelectedItem = row;
                 grid.UpdateLayout();
                 Expect("ExecutionDeltaDisplay", true, null);
-                Expect("DurationDeltaDisplay", true, red);
-                Expect("CpuDeltaDisplay", true, green);
+                Expect("DurationDeltaDisplay", true, null);
+                Expect("CpuDeltaDisplay", true, null);
                 Expect("ReadsDeltaDisplay", true, null);
             }
 
