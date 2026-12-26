@@ -26,6 +26,16 @@ public sealed class ViewerPgIndexCandidateBatchTests
             100, 50d, 0.1, null, null, null, new PgIndexCandidates.Overlap(PgIndexCandidates.OverlapNone, null), null);
 
     [Fact]
+    public void AForeignKeySource_IsShownInWords_AndTheCandidateKeepsItsCode()
+    {
+        var candidate = Candidate("t1") with { Sources = [PgIndexCandidates.SourceForeignKey] };
+        var row = Assert.Single(new PgIndexCandidateSelection([candidate], loginReason: null).Rows);
+
+        Assert.Equal("foreign key", row.Sources);
+        Assert.Equal(["fk"], candidate.Sources);
+    }
+
+    [Fact]
     public void TheEleventhTick_IsDisabledWithItsReason_AndComesBackWhenOneIsCleared()
     {
         var selection = new PgIndexCandidateSelection(Enumerable.Range(1, 12).Select(i => Candidate("t" + i)), loginReason: null);

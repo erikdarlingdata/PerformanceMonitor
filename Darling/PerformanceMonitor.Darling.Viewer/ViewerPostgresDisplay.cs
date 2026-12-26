@@ -800,7 +800,7 @@ internal static class PgDisplay
             /* NULL is "cannot tell" — the blocker's own row had already left pg_stat_activity, so it landed
                on the collector's synthetic backend id and counting it would conflate unrelated incidents. */
             SamplesAsRoot = row.SamplesAsRoot is { } samples
-                ? string.Create(CultureInfo.CurrentCulture, $"{samples:N0} captures")
+                ? string.Create(CultureInfo.CurrentCulture, $"{samples:N0} {(samples == 1 ? "capture" : "captures")}")
                 : "unknown",
             RootQuery = row.RootQuery ?? "",
             WorstVictimQuery = row.WorstVictimQuery ?? "",
@@ -2553,7 +2553,7 @@ internal static class PgDisplay
         public string? BootValue { get; init; }
         public string? Source { get; init; }
         public string? ChangeNeeds { get; init; }
-        public bool PendingRestart { get; init; }
+        public string PendingRestart { get; init; } = "";
         public string? ShortDescription { get; init; }
         public string CollectionTime { get; init; } = "";
         /// <summary>The UTC instant <see cref="CollectionTime"/> is formatted from. The column sorts by it, not by that text.</summary>
@@ -2568,7 +2568,7 @@ internal static class PgDisplay
         BootValue = row.BootValue,
         Source = row.Source,
         ChangeNeeds = ChangeNeeds(row.Context),
-        PendingRestart = row.PendingRestart,
+        PendingRestart = row.PendingRestart ? "Yes" : "No",
         ShortDescription = row.ShortDescription,
         CollectionTime = SnapshotTime(row.CollectionTimeUtc),
         CollectionTimeUtc = row.CollectionTimeUtc,
@@ -2949,7 +2949,7 @@ internal static class PgDisplay
         Recommended = ViewerWording(f.Recommended),
         CostNote = ViewerWording(f.CostNote),
         Remedy = ViewerWording(f.Remedy),
-        PendingRestart = f.PendingRestart ? ViewerWording(f.RestartNote ?? "yes") : string.Empty,
+        PendingRestart = f.PendingRestart ? ViewerWording(f.RestartNote ?? "Yes") : string.Empty,
     };
 
     /// <summary>One relation of the Buffer Usage grid. All rows are one collection, so the time is the same on each.</summary>
@@ -3145,6 +3145,7 @@ internal static class PgDisplay
         public string Size { get; init; } = "";
         /// <summary>The referencing table's size for a foreign key, whose scan is as long as the table.</summary>
         public long? TableBytes { get; init; }
+        public string TableSize { get; init; } = "";
         public long? Scans { get; init; }
         public long? CoveringScans { get; init; }
         /// <summary>Yes when the redundant index backs no constraint and is not the replica identity. Empty for a foreign key.</summary>
@@ -3171,6 +3172,7 @@ internal static class PgDisplay
                     SizeBytes = foreignKey ? null : r.IndexBytes,
                     Size = foreignKey || r.IndexBytes is null ? "" : Bytes(r.IndexBytes.Value),
                     TableBytes = foreignKey ? r.TableBytes : null,
+                    TableSize = foreignKey && r.TableBytes is { } tableBytes ? Bytes(tableBytes) : "",
                     Scans = foreignKey ? null : r.Scans,
                     CoveringScans = foreignKey ? null : r.CoveringScans,
                     CanItGo = foreignKey ? "" : r.Droppable == true ? "Yes" : "No: backs a constraint or the replica identity, or enforces uniqueness the covering index does not",
@@ -3784,7 +3786,7 @@ internal static class PgDisplay
             parts.Add(section.Result.LargeTableNote);
         }
 
-        return string.Join(" ", parts);
+        return string.Join(" ", parts.Where(p => p.Length > 0).Select(p => char.ToUpperInvariant(p[0]) + p[1..]));
     }
 
     private static string DurationText(double seconds) => seconds switch

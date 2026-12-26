@@ -73,7 +73,19 @@ public sealed class ViewerPgSnapshotGridTimeTests
             Assert.Equal(Utc, row.CollectionTimeUtc);
             Assert.Equal("work_mem", row.Name);
             Assert.Equal("reload", row.ChangeNeeds);
+            Assert.Equal("No", row.PendingRestart);
         });
+    }
+
+    [Theory]
+    [InlineData(1L, "1 capture")]
+    [InlineData(2L, "2 captures")]
+    public void ABlockingRoot_CountsItsCaptures(long samples, string expected)
+    {
+        var row = PgDisplay.Chain(new DarlingPgBlockingReader.PgBlockingChainRow(
+            Utc, 1, 10, ["app"], null, null, "active", null, false, 0, 0, 1, 1, 1, 0, null, samples, false, false));
+
+        Assert.Equal((expected, samples), (row.SamplesAsRoot, row.SamplesAsRootSort!.Value));
     }
 
     [Fact]
