@@ -83,9 +83,10 @@ const NONE_LOGGED = "None logged";
 /** The short line of a marker row that found nothing. It claims no more than the read looked at. */
 function quietLine(key, res) {
   const none = key === "autovacuum" ? NONE_LOGGED : "None reported";
+  if (res.hints && res.hints.window_truncated === true) return none + ", but the store does not cover the whole window.";
   /* #13326: the events of a window whose newest reads failed. The failure itself is in the hover. */
-  if ((res.data && res.data.failed_run_note) || (res.hints && res.hints.failed_run_note)) return none + " in this window, but the newest read failed.";
-  return none + (res.hints && res.hints.window_truncated === true ? ", but the store does not cover the whole window." : " in this window.");
+  const failed = (res.data && res.data.failed_run_note) || (res.hints && res.hints.failed_run_note);
+  return none + (failed ? " in this window, but the newest read failed." : " in this window.");
 }
 
 const rowsOf = (res, key) => (res && res.kind === "data" && res.data && Array.isArray(res.data[key]) ? res.data[key] : []);

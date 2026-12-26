@@ -77,6 +77,9 @@ const eventsFailed = [
   eventsRow({ events_status: null, events_note: "The newest run failed.", failed_run_note: "The newest run failed." }),
   mod.buildTimeline({ ...answers, events: { kind: "empty", status: "empty", message: "None.", hints: { failed_run_note: "The newest run failed." }, data: {} } }, window).rows.find((r) => r.key === "events").note,
 ];
+/* A window watched in part: good runs can follow the failure, so the line names the gap. */
+const eventsFailedPart = mod.buildTimeline({ ...answers, events: { kind: "empty", status: "empty", message: "None.",
+  hints: { failed_run_note: "The newest run failed.", window_truncated: true }, data: {} } }, window).rows.find((r) => r.key === "events").note;
 /* #13296: Lock has no entry in a watched bucket and in one that nothing watched, and a standby makes restart points. */
 const sparse = mod.buildTimeline({
   ...answers,
@@ -120,7 +123,7 @@ console.log(JSON.stringify({
   autovacuum: row("autovacuum").markers.map((m) => m.text),
   autovacuumCapNote: row("autovacuum").capNote,
   autovacuumNone: noRuns.note,
-  eventsUnwatched, eventsQuiet, eventsFailed,
+  eventsUnwatched, eventsQuiet, eventsFailed, eventsFailedPart,
   events: { n: row("events").markers.length, note: row("events").note },
   alerts: row("alerts").markers.map((m) => m.text),
   schema: row("schema").markers.map((m) => m.text),
