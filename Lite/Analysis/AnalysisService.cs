@@ -1524,6 +1524,10 @@ AND   collection_time <= $2" : "");
         int serverId, IEnumerable<AnalysisFinding> findings, CancellationToken cancellationToken = default) =>
         ReadForcePlanTargetStatesAsync(_duckDb, serverId, findings, cancellationToken);
 
+    /// <summary>The server's stored engine edition, or unknown when the store has none or the read fails.</summary>
+    internal Task<int> GetEngineEditionAsync(int serverId) =>
+        Mcp.McpEngineCapability.EngineEditionAsync(new LocalDataService(_duckDb), serverId);
+
     /// <summary>
     /// The same read for a caller that holds the store and no analysis service: the Recommendations
     /// cards, through <see cref="FindingStore.TryGetForcePlanTargetStatesAsync"/> (#8542).

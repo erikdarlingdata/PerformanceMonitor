@@ -482,14 +482,38 @@ VALUES ($1, $2, $3, $4, 45, 30, $5, 'email', NULL, $6, FALSE, NULL, NULL)",
             Micros(at), ServerId, ServerName, metric, !muted, muted);
 
     /// <summary>The server's clock row: its newest <c>server_properties</c> row with an offset, and the zone id the engine reports.</summary>
-    private Task InsertServerClockAsync(DateTime collectedAt, int utcOffsetMinutes, string? timeZoneId) =>
+    private Task InsertServerClockAsync(DateTime collectedAt, int utcOffsetMinutes, string? timeZoneId, int engineEdition = 3) =>
         ExecAsync(@"
 INSERT INTO server_properties
     (collection_id, collection_time, server_id, server_name,
      edition, product_version, product_level, engine_edition,
      cpu_count, hyperthread_ratio, physical_memory_mb, utc_offset_minutes, time_zone_id)
-VALUES (-7563201, $1, $2, $3, 'Developer Edition', '16.0.4150.1', 'RTM', 3, 8, 1, 16384, $4, $5)",
-            Micros(collectedAt), ServerId, ServerName, utcOffsetMinutes, (object?)timeZoneId ?? DBNull.Value);
+VALUES (-7563201, $1, $2, $3, 'Developer Edition', '16.0.4150.1', 'RTM', $6, 8, 1, 16384, $4, $5)",
+            Micros(collectedAt), ServerId, ServerName, utcOffsetMinutes, (object?)timeZoneId ?? DBNull.Value, engineEdition);
+
+    /// <summary>#13347: a finding's reads follow the store's engine edition.</summary>
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(3, true)]
+    public async Task TheFindingsReads_FollowTheStoredEngineEdition(int engineEdition, bool namesAuditConfig)
+    {
+        var requestId = Guid.NewGuid();
+        await InsertServerClockAsync(Now.AddHours(-1), utcOffsetMinutes: 0, timeZoneId: null, engineEdition);
+        await InsertRequestAsync(requestId, Now);
+        await InsertLinkAsync(1, requestId, Now);
+        await ExecAsync(@"
+INSERT INTO analysis_findings
+    (finding_id, analysis_time, server_id, server_name, database_name, severity, confidence,
+     category, story_path, story_path_hash, story_text, root_fact_key, fact_count)
+VALUES (1, $1, $2, $3, 'Sales', 0.8, 0.8, 'waits', 'CXPACKET', 'hashE0005', 'story', 'CXPACKET', 1)",
+            Micros(Now.AddMinutes(-5)), ServerId, ServerName);
+
+        var sources = await new DuckDbInvestigationBriefSourceReader(_initializer, () => Now).ReadAsync(requestId, TestContext.Current.CancellationToken);
+
+        var tools = Assert.Single(sources!.Findings).NextTools.Select(t => t.Tool).ToArray();
+        Assert.Contains("get_wait_trend", tools);
+        Assert.Equal(namesAuditConfig, tools.Contains("audit_config"));
+    }
 
     /// <summary>The reader hands the server's own zone to the streak rule: with a stored Eastern clock, an Agent job at 02:00 local
     /// that fired at 06:00 UTC after the spring change of 2026 and at 07:00 UTC before it (03:00 EDT on the Sunday, when the clock

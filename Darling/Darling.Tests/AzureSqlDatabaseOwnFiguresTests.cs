@@ -331,6 +331,8 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
 
             var namesThreshold = text.Contains("cost threshold", StringComparison.OrdinalIgnoreCase) || text.Contains("CTFP", StringComparison.Ordinal);
             Assert.True(namesThreshold == !azureSqlDatabase || (!azureSqlDatabase && key == "QUERY_HIGH_DOP"), key + ": " + text);
+            if (azureSqlDatabase && key == "QUERY_HIGH_DOP")
+                Assert.DoesNotContain("Resource Governor", text, StringComparison.OrdinalIgnoreCase);
             if (azureSqlDatabase && key != "THREADPOOL_BLOCKING")
                 Assert.True(namesMaxdop == card.Remediation.Contains("SCOPED CONFIGURATION SET MAXDOP", StringComparison.Ordinal), key + ": " + text);
         }

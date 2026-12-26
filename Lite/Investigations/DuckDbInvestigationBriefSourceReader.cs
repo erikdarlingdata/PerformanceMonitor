@@ -517,6 +517,8 @@ ORDER BY m.metric_name, f.alert_time DESC";
         var (states, stateNote) = await TryReadForcePlanStatesAsync(
             request.ServerId, groups.Select(g => g.Latest), now, cancellationToken).ConfigureAwait(false);
 
+        var engineEdition = await McpEngineCapability.EngineEditionAsync(new LocalDataService(_duckDb), request.ServerId).ConfigureAwait(false);
+
         var result = new List<InvestigationBriefFinding>(groups.Count);
         foreach (var g in groups)
         {
@@ -534,7 +536,7 @@ ORDER BY m.metric_name, f.alert_time DESC";
                 DateTime.SpecifyKind(f.AnalysisTime, DateTimeKind.Utc),
                 g.Occurrences,
                 Remediation(structured),
-                NextTools(f)));
+                NextTools(f, engineEdition)));
         }
 
         return result;
@@ -585,10 +587,10 @@ ORDER BY m.metric_name, f.alert_time DESC";
                     .ToList());
 
     /// <summary>A finding's recommended reads, from the same table as <c>analyze_server</c>'s <c>next_tools</c>.</summary>
-    internal static IReadOnlyList<InvestigationNextCall> NextTools(AnalysisFinding finding)
+    internal static IReadOnlyList<InvestigationNextCall> NextTools(AnalysisFinding finding, int engineEdition)
     {
         var calls = new List<InvestigationNextCall>();
-        using var document = JsonSerializer.SerializeToDocument(ToolRecommendations.GetForStoryPath(StoryKeys.ForFinding(finding)));
+        using var document = JsonSerializer.SerializeToDocument(ToolRecommendations.GetForStoryPath(StoryKeys.ForFinding(finding), engineEdition));
         foreach (var element in document.RootElement.EnumerateArray())
         {
             var arguments = new Dictionary<string, string>(StringComparer.Ordinal);

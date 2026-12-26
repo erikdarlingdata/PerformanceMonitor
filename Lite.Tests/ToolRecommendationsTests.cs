@@ -47,6 +47,36 @@ public sealed class ToolRecommendationsTests
         return JsonDocument.Parse(json).RootElement.EnumerateArray().Select(e => e.Clone()).ToArray();
     }
 
+    /// <summary>#13347: on an Azure SQL Database no key recommends a tool whose collector never runs there. Another edition
+    /// gets the list an unknown one gets.</summary>
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(3, false)]
+    public void NextTools_NameOnlyToolsWithDataOnTheEngine(int engineEdition, bool azureSqlDatabase)
+    {
+        string Json(string key, int edition) => JsonSerializer.Serialize(ToolRecommendations.GetForStoryPath(StoryKeys.OfPath(key), edition));
+        string[] Tools(string key, int edition) => JsonDocument.Parse(Json(key, edition)).RootElement.EnumerateArray()
+            .Select(e => e.GetProperty("tool").GetString()!).ToArray();
+        string[] withoutData =
+        [
+            "audit_config", "get_server_config", "get_server_config_changes", "get_running_jobs", "get_memory_pressure_events",
+            "get_trace_flag_changes", "get_cpu_scheduler_pressure", "get_health_parser_severe_errors", "get_default_trace_events", "get_ag_health",
+        ];
+
+        Assert.NotEmpty(ToolRecommendations.FactKeys);
+        foreach (var key in ToolRecommendations.FactKeys)
+        {
+            if (azureSqlDatabase)
+                Assert.Empty(Tools(key, engineEdition).Intersect(withoutData));
+            else
+                Assert.Equal(Json(key, 0), Json(key, engineEdition));
+        }
+
+        var parallelism = Tools("CXPACKET", engineEdition);
+        Assert.NotEmpty(parallelism);
+        Assert.Equal(!azureSqlDatabase, parallelism.Contains("audit_config"));
+    }
+
     [Fact]
     public void HadrSyncCommit_HasAnEntry_ThatLeadsWithItsOwnWaitTrend()
     {
