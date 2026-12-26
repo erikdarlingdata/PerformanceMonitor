@@ -52,7 +52,7 @@ public sealed class RdsReadLimitLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.PostgreSql, 17, ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 17, ct);
         await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         var never = new TaskCompletionSource<AWSCredentials>();

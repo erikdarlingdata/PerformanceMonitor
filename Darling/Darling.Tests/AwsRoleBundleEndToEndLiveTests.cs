@@ -81,7 +81,7 @@ public sealed class AwsRoleBundleEndToEndLiveTests
                 verifier: RdsEndpointVerifier.ForTests(enforce: true, loginProbe: (_, _) => Task.FromResult<string?>(null)),
                 roles: cache);
             var thrown = await Record.ExceptionAsync(
-                () => ingestor.IngestAsync(9201, ServerName, Host, "Host=" + Host, new AwsRoleKey(Role, ExternalId), ct));
+                () => ingestor.IngestAsync(9201, ServerName, Host, "Host=" + Host, new AwsRoleKey(Role, ExternalId), cancellationToken: ct));
             var fault = DarlingWorker.AwsRoleConfigurationFault(thrown!);
             Assert.NotNull(fault);
 
