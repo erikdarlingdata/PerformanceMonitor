@@ -847,7 +847,7 @@ WHERE digest = ANY($1)";
             var late = QueryStoreAsOfSplit.LateCte(
                 "v_query_store_stats", "query_store_interval_latest", cols, false, "$1", "$4",
                 "last_execution_time >= $2 AND first_execution_time >= $7 AND ($5::text[] IS NULL OR (database_name = ANY($5::text[]) AND query_id = ANY($6::bigint[])))",
-                "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2 AND s.collection_time >= $7");
+                "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2 AND s.collection_time >= $7 AND ($5::text[] IS NULL OR (s.database_name = ANY($5::text[]) AND s.query_id = ANY($6::bigint[])))");
             var withLate = Required(text, "plan_pairs AS\n(\n    -- #3953: the table twin.", late + ",\nplan_pairs AS\n(\n    -- #3953: the table twin.");
             return Required(withLate,
                 "    FROM query_store_interval_latest\n    WHERE server_id = $1\n    AND   last_execution_time >= $2\n    AND   collection_time >= $7\n    AND   first_execution_time >= $7\n",
@@ -859,7 +859,7 @@ WHERE digest = ANY($1)";
         var lateDays = QueryStoreAsOfSplit.LateCte(
             "v_query_store_stats", "query_store_interval_latest", cols, false, "$1", "$4",
             "last_execution_time >= $2::timestamp AND first_execution_time >= $9::timestamp AND (database_name, query_id) IN (SELECT database_name, query_id FROM offender)",
-            "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2::timestamp AND s.collection_time >= $7::timestamp");
+            "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2::timestamp AND s.collection_time >= $7::timestamp AND (s.database_name, s.query_id) IN (SELECT database_name, query_id FROM offender)");
         var daysWithLate = Required(text, "plan_pairs AS\n(\n    -- #5794: built days", lateDays + ",\nplan_pairs AS\n(\n    -- #5794: built days");
         return Required(daysWithLate,
             "            SELECT q.*\n            FROM query_store_interval_latest AS q\n            WHERE q.server_id = $1::integer\n            AND   q.database_name = o.database_name\n            AND   q.query_id = o.query_id\n            AND   q.last_execution_time >= $2::timestamp\n            AND   q.collection_time >= $7::timestamp\n            AND   q.first_execution_time >= $9::timestamp\n",
