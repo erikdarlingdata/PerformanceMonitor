@@ -220,10 +220,10 @@ public sealed class PgConfigSizingTests
     [InlineData(16, 5_250, 64)]
     [InlineData(16, 400_000_000, 1024)]
     [InlineData(17, 5_250, 64)]
-    public void ASizedMaintenanceWorkMem_KeepsItsValueBesideABacklogItCannotHelp(int major, double deadTuples, double settingMb)
+    public void ASizedMaintenanceWorkMem_KeepsItsValueBesideABacklogItCannotHelp(int major, double deadTuples, double autovacuumMb)
     {
-        var knob = F(PgTargetFactKeys.ConfigMaintWorkMem, settingMb,
-            (PgTargetScorer.MaintWorkMemServerMajorKey, major), (PgTargetScorer.MaintWorkMemAutovacuumBytesKey, settingMb * 1024 * 1024));
+        var knob = F(PgTargetFactKeys.ConfigMaintWorkMem, 64,
+            (PgTargetScorer.MaintWorkMemServerMajorKey, major), (PgTargetScorer.MaintWorkMemAutovacuumBytesKey, autovacuumMb * 1024 * 1024));
         var backlog = F(PgTargetFactKeys.AutovacuumBacklog, 5, (PgTargetScorer.BacklogDeadTuplesKey, deadTuples));
         backlog.Severity = 0.6;
 
