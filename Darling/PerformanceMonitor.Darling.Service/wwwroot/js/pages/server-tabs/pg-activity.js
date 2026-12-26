@@ -669,13 +669,15 @@ export const PG_PREDICATE_COLUMNS = [
 
 /* granted is second, right beside the mode, because an ungranted lock is the entire finding and burying it
    among the counts would make a contended server look like a busy one. */
+const lockRelationText = (r) => r.relation_name || (r.relation_oid != null ? "OID " + r.relation_oid : null);
+
 export const PG_LOCK_STATS_COLUMNS = [
   { key: "mode", label: "Mode" },
   { key: "granted", label: "Granted", format: "bool" },
   { key: "lock_type", label: "Type" },
   { key: "database_name", label: "Database" },
   /* #13294: pg_locks covers every database and pg_class only the connected one, so a lock elsewhere has an OID and no name. */
-  { key: "relation_name", label: "Relation", display: (r) => r.relation_name || (r.relation_oid != null ? "OID " + r.relation_oid : null) },
+  { key: "relation_name", label: "Relation", display: lockRelationText, sortValue: lockRelationText },
   { key: "captures", label: "Captures", format: "int" },
   { key: "max_backends", label: "Max Backends", format: "int" },
   { key: "max_wait_ms", label: "Worst Wait", format: "ms" },

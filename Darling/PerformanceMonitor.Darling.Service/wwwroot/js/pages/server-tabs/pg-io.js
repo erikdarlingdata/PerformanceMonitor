@@ -171,7 +171,7 @@ export function pgBufferScanSkippedText(data) {
   if (skipped !== "skipped_over_cap" && skipped !== "precondition") return null;
   return "The pool is " + fmtBytes(data.pool_buffers_total * 8192) + ", over the " + fmtBytes(data.cap_buffers * 8192) + " limit for listing relations. "
     + (skipped === "precondition"
-      ? "Version 1.4 of the pg_buffercache extension would show how much of it is in use."
+      ? "Version 1.4 of the pg_buffercache extension (PostgreSQL 16) would show how much of it is in use."
       : fmtBytes(data.pool_buffers_used * 8192) + " of it is in use.");
 }
 
