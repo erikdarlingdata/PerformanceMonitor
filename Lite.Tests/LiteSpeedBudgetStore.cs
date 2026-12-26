@@ -275,6 +275,14 @@ internal static class LiteSpeedBudgetStore
         var insertSeconds = (DateTime.UtcNow - insertOpened).TotalSeconds;
         var archiveOpened = DateTime.UtcNow;
 
+        /* The archive passes build day files from the newest-row table, and the rows above went in without it. */
+        using (duckDb.AcquireWriteLock(TimeSpan.FromMinutes(5)))
+        using (var connection = duckDb.CreateConnection())
+        {
+            connection.Open();
+            QueryStoreIntervalNewest.Rebuild(connection);
+        }
+
         var archiveService = new ArchiveService(duckDb, duckDb.ArchivePath);
         /* Hours from now back to the start of the hot window (the newest 6 days). The archived span is the 24 hours before that. */
         var hotHours = (int)Math.Max(1, Math.Floor((DateTime.UtcNow - end.AddDays(-(Days - archivedDays))).TotalHours));
