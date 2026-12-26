@@ -303,7 +303,8 @@ public static class RdsCloudWatchReader
     {
         var limit = nowUtc - BackfillLimit;
         var newest = stored.Where(s => SqlServerSignals.Any(signal => signal.Name == s.Key.MetricName)).Select(s => s.Value).DefaultIfEmpty(limit).Max();
-        var start = newest - Window;
+        /* A clock that was set back leaves stored points after now, and CloudWatch takes no start after the end. */
+        var start = (newest < nowUtc ? newest : nowUtc) - Window;
 
         return start > limit ? start : limit;
     }

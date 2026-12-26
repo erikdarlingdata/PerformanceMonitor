@@ -1171,7 +1171,7 @@ LIMIT 1";
         var (outcome, note) = await Targets.SqlServerRdsRun.RunAsync(server, _awsHost, _awsRoles, readsCloudWatch, ingest, cancellationToken);
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
-        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements, note ?? (outcome.Rows == 0 ? outcome.ReadGapNote ?? nothingNewNote : null));
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements, note ?? outcome.ReadGapNote ?? (outcome.Rows == 0 ? nothingNewNote : null));
     }
 
     private async Task<CollectorRunResult> IngestGoogleEventsAsync(

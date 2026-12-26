@@ -359,6 +359,13 @@ public sealed class SqlServerRdsCloudLiveTests
 
         var start = aws.CloudWatch.Requests[1].StartTime!.Value.ToUniversalTime();
         Assert.InRange(start, stop.AddHours(-1), stop);
+
+        /* The clock is set back to before the newest stored point. */
+        now = stop.AddHours(-2);
+        await run("instance_cloud_metrics", Host, null, ct);
+
+        var afterSetBack = aws.CloudWatch.Requests[2];
+        Assert.True(afterSetBack.StartTime < afterSetBack.EndTime, $"{afterSetBack.StartTime:O} to {afterSetBack.EndTime:O}");
     });
 
     [Fact]
@@ -379,6 +386,8 @@ public sealed class SqlServerRdsCloudLiveTests
             aws.CloudWatch.Series["ReadIOPS"] = periods.Select(at => (at, now - at >= TimeSpan.FromMinutes(5) ? 1.0 : 99.0)).ToList();
             aws.CloudWatch.Series["WriteIOPS"] = periods.Where(at => at.AddMinutes(25) <= now).Select(at => (at, 2.0)).ToList();
 
+            /* The run stores the size again, and a run that stored a row still says that it did not ask. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.instance_cloud_metrics WHERE metric_name = 'AllocatedStorage'");
             await run("instance_cloud_metrics", Host, null, ct);
             asked.Add(aws.CloudWatch.Requests.Count);
             var (status, message) = await LastRunAsync(connection, "instance_cloud_metrics", ct);
