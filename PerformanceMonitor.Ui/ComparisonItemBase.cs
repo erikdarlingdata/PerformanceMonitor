@@ -8,9 +8,24 @@
 
 using System;
 using System.Collections.Generic;
-using System.Windows.Media;
 
 namespace PerformanceMonitor.Ui;
+
+/// <summary>What a change against the baseline says. The cell styles in SharedStyles.xaml pick the color (#13312).</summary>
+public enum ComparisonDeltaState
+{
+    /// <summary>There is no change to show: the baseline is 0 or unknown, as on a new row.</summary>
+    None,
+
+    /// <summary>A change inside the thresholds.</summary>
+    Within,
+
+    /// <summary>A rise over the threshold.</summary>
+    Worse,
+
+    /// <summary>A drop over the threshold.</summary>
+    Better,
+}
 
 public abstract class ComparisonItemBase
 {
@@ -86,28 +101,18 @@ public abstract class ComparisonItemBase
     public int SortGroup => IsNew ? 0 : IsGone ? 2 : 1;
     public double SortableDurationDelta => DurationDeltaPct ?? (IsNew ? double.MaxValue : double.MinValue);
 
-    // Color brushes for delta columns (red = regression, green = improvement)
-    public Brush DurationDeltaBrush => GetDeltaBrush(DurationDeltaPct, 25);
-    public Brush CpuDeltaBrush => GetDeltaBrush(CpuDeltaPct, 25);
-    public Brush ReadsDeltaBrush => GetDeltaBrush(ReadsDeltaPct, 50, 25);
-    public Brush ExecutionDeltaBrush => GetDeltaBrush(ExecutionDeltaPct, 100, 50);
+    // What each change says (a rise over the threshold is worse, a drop over it is better)
+    public ComparisonDeltaState DurationDeltaState => GetDeltaState(DurationDeltaPct, 25);
+    public ComparisonDeltaState CpuDeltaState => GetDeltaState(CpuDeltaPct, 25);
+    public ComparisonDeltaState ReadsDeltaState => GetDeltaState(ReadsDeltaPct, 50, 25);
+    public ComparisonDeltaState ExecutionDeltaState => GetDeltaState(ExecutionDeltaPct, 100, 50);
 
-    private static readonly Brush RedBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B));
-    private static readonly Brush GreenBrush = new SolidColorBrush(Color.FromRgb(0x4E, 0xC9, 0xB0));
-    private static readonly Brush NeutralBrush = Brushes.Transparent;
-
-    static ComparisonItemBase()
+    private static ComparisonDeltaState GetDeltaState(double? delta, double worseThreshold, double betterThreshold = 25)
     {
-        RedBrush.Freeze();
-        GreenBrush.Freeze();
-    }
-
-    private static Brush GetDeltaBrush(double? delta, double redThreshold, double greenThreshold = 25)
-    {
-        if (!delta.HasValue) return NeutralBrush;
-        if (delta.Value > redThreshold) return RedBrush;
-        if (delta.Value < -greenThreshold) return GreenBrush;
-        return NeutralBrush;
+        if (!delta.HasValue) return ComparisonDeltaState.None;
+        if (delta.Value > worseThreshold) return ComparisonDeltaState.Worse;
+        if (delta.Value < -betterThreshold) return ComparisonDeltaState.Better;
+        return ComparisonDeltaState.Within;
     }
 
     private static double? ComputeDelta(double? current, double? baseline)

@@ -271,7 +271,8 @@ public sealed partial class DarlingMcpDataTools
                 /* #5984: a tag that matched nothing is an answer, not a collection miss. */
                 if (tagFilter.Active)
                 {
-                    return await UnwatchedMissAsync(
+                    return await RollupHoldsNoneAsync()
+                    ?? await UnwatchedMissAsync(
                         postgres, resolved.ServerId, resolved.ServerName, "query_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
                             ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken),
@@ -334,18 +335,32 @@ public sealed partial class DarlingMcpDataTools
                     }
                 }
 
-                /* #6226: the collector looked and nothing ran. query_stats stores only what executed since its watermark, so a window in
-                   which it ran successfully and stored no row is a measurement (empty), not a gap (unavailable). Raw tier only, like the
-                   probe above: a window the hourly rollup serves has its own rows, and a run count says nothing about a rollup. After
-                   not_collected, which names an engine that never runs the collector. */
+                /* #6226: query_stats stores only what executed since its watermark, so a window in which it ran successfully and stored no
+                   row is a measurement (empty), not a gap (unavailable). That holds for either tier, as no row was there to roll up (#13308).
+                   After not_collected, which names an engine that never runs the collector. */
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
-                    ?? (hourly ? null : EmptyCollectorRan(
-                        ranFacts ??= await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_stats", requestedStart, now, cancellationToken),
-                        "query_stats", hours_back, "executed statements", databases,
-                        watched: watched = await CollectorWatchReader.JudgeAsync(postgres, resolved.ServerId, null, "query_stats", requestedStart, now, cancellationToken: cancellationToken)))
-                    ?? McpHelpers.Status("unavailable", "No query stats available for the specified time range.");
+                    ?? await FromRunsAsync();
+            }
+
+            async Task<CollectorRunFacts> RanAsync() =>
+                ranFacts ??= await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_stats", requestedStart, now, cancellationToken);
+
+            async Task<string?> RollupHoldsNoneAsync() =>
+                hourly && floor is null ? RollupHoldsNoneAnswer(await RanAsync(), routed.HourlyCeiling, requestedStart, now, "query_stats", "query") : null;
+
+            async Task<string> FromRunsAsync()
+            {
+                watched = await DarlingMcpWindowNotice.JudgeHeldAsync(postgres, resolved.ServerId, "query_stats", requestedStart, now, heldElsewhere: hourly, cancellationToken);
+                return await RollupHoldsNoneAsync()
+                    ?? EmptyCollectorRan(await RanAsync(), "query_stats", hours_back, "executed statements", databases, watched: watched,
+                        storedRowsExplanation: hourly && routed.HourlyCeiling < now
+                            ? $"The hourly rollup is built only to {RollupInstant(routed.HourlyCeiling.Value)}, and nothing after that was read."
+                            : null)
+                    ?? McpHelpers.Status(
+                        "unavailable", "No query stats available for the specified time range.",
+                        watched.IsAllClear ? null : default(McpWindowNotice).Judged(watched, now).AsHints());
             }
 
             /* A floor means raw holds a row at or before the window's end, so nothing of it was purged whole. */
@@ -721,10 +736,20 @@ public sealed partial class DarlingMcpDataTools
                     ? routed.HourlyFirstBucket
                     : await DarlingDataReader.GetProcedureStatsWindowFloorAsync(postgres, resolved.ServerId, requestedStart, now, cancellationToken);
 
+                async Task<CollectorRunFacts> RanAsync() =>
+                    ranFacts ??= await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "procedure_stats", requestedStart, now, cancellationToken);
+
+                /* Before the second run the collector has only a baseline, and the sentence about that is the exact one. */
+                async Task<string?> RollupHoldsNoneAsync() =>
+                    routed.Tier == RetentionTier.Hourly && emptyFloor is null && (await RanAsync()).HasDeltaBaseline
+                        ? RollupHoldsNoneAnswer(await RanAsync(), routed.HourlyCeiling, requestedStart, now, "procedure_stats", "procedure")
+                        : null;
+
                 /* #5984: a tag that matched nothing is an answer, not a collection miss. */
                 if (tagFilter.Active)
                 {
-                    var miss = await UnwatchedMissAsync(
+                    var miss = await RollupHoldsNoneAsync()
+                    ?? await UnwatchedMissAsync(
                         postgres, resolved.ServerId, resolved.ServerName, "procedure_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
                             ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken),
@@ -755,10 +780,8 @@ public sealed partial class DarlingMcpDataTools
                             new { effective_start = (string?)null, window_truncated = true, window_state = "not_held" })
                         /* #5633 item 3: the two-cycles reason is true only while the collector is new. Past two successful runs an
                            empty page means the collector looked and no procedure ran, so say that (shared words, Lite says the same). */
-                        : EmptyProcedureStatsStatus(
-                            ranFacts ??= await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "procedure_stats", requestedStart, now, cancellationToken),
-                            hours_back, leftOut?.Count ?? 0,
-                            await JudgeServedAsync()));
+                        : await RollupHoldsNoneAsync()
+                            ?? EmptyProcedureStatsStatus(await RanAsync(), hours_back, leftOut?.Count ?? 0, await JudgeServedAsync()));
                 /* #7724: the collector's no-run answers (no baseline yet, or no successful run inside the window) are unavailable, which EmptyAsync
                    below leaves alone. For a server that is offline by the SUCCESS-run rule the lead goes in front of them, so "check collection health"
                    is not the first thing an 8-day-offline server's caller reads. An empty or not_collected page is not touched here. */
