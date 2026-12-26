@@ -1,0 +1,61 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>#13324: the FinOps reads keep an average of a fraction of a read, so the grid has its decimals to show.</summary>
+public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
+{
+    private const int ServerId = 13324;
+    private readonly SharedDuckDbFixture _fixture;
+
+    public FinOpsAverageReadsTests(SharedDuckDbFixture fixture)
+    {
+        _fixture = fixture;
+        fixture.ResetData();
+    }
+
+    [Fact]
+    public async Task ExpensiveQueriesAndApplicationConnections_KeepAFractionOfARead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var at = DateTime.UtcNow.AddHours(-1);
+        using (var connection = _fixture.DuckDb.CreateConnection())
+        {
+            await connection.OpenAsync(ct);
+            string[] statements =
+            [
+                $@"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+                       delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, query_text)
+                   VALUES (1, TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss}', {ServerId}, 'S', 'Db', '0x11', '0x11', 16, 1000, 1000, 1, 'SELECT 1')",
+                .. new[] { 0, 1 }.Select(reads => $@"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count,
+                       running_count, sleeping_count, dormant_count, total_cpu_time_ms, total_reads, total_writes, total_logical_reads)
+                   VALUES ({reads + 1}, TIMESTAMP '{at.AddMinutes(reads):yyyy-MM-dd HH:mm:ss}', {ServerId}, 'S', 'App', 1, 0, 1, 0, 1, {reads}, 0, {reads})"),
+            ];
+            foreach (var sql in statements)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                await command.ExecuteNonQueryAsync(ct);
+            }
+        }
+
+        var data = new LocalDataService(_fixture.DuckDb);
+        var query = Assert.Single(await data.GetExpensiveQueriesAsync(ServerId, cancellationToken: ct));
+        var application = Assert.Single(await data.GetApplicationConnectionsAsync(ServerId, ct));
+
+        Assert.Equal(0.0625, Convert.ToDouble(query.AvgReadsPerExec));
+        Assert.Equal((0.5, 0.5), (Convert.ToDouble(application.AvgReads), Convert.ToDouble(application.AvgLogicalReads)));
+    }
+}

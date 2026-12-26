@@ -216,11 +216,11 @@ public class ApplicationConnectionRow
     public int MaxDormant { get; set; }
     public long AvgCpuTimeMs { get; set; }
     public long MaxCpuTimeMs { get; set; }
-    public long AvgReads { get; set; }
+    public double AvgReads { get; set; }
     public long MaxReads { get; set; }
     public long AvgWrites { get; set; }
     public long MaxWrites { get; set; }
-    public long AvgLogicalReads { get; set; }
+    public double AvgLogicalReads { get; set; }
     public long MaxLogicalReads { get; set; }
     public long SampleCount { get; set; }
     public DateTime FirstSeen { get; set; }
@@ -647,7 +647,7 @@ public class ExpensiveQueryRow
     public long TotalCpuMs { get; set; }
     public decimal AvgCpuMsPerExec { get; set; }
     public long TotalReads { get; set; }
-    public decimal AvgReadsPerExec { get; set; }
+    public double AvgReadsPerExec { get; set; }
     public long Executions { get; set; }
     public string QueryPreview { get; set; } = "";
     public string FullQueryText { get; set; } = "";

@@ -215,26 +215,15 @@ public sealed class ViewerGridPolishTests
             }).ToList();
             rows.Add(("QueryStatsGrid", new ViewerQueryStatsRow { TotalExecutions = 16, TotalLogicalReads = 1 }));
             rows.Add(("ProcedureStatsGrid", new ViewerProcedureStatsRow { TotalExecutions = 16, TotalLogicalReads = 1 }));
-            rows.Add(("QueryStoreGrid", new ViewerQueryStoreRow { AvgLogicalReads = 1.0 / 16 }));
+            rows.Add(("QueryStoreGrid", new ViewerQueryStoreRow { AvgLogicalReads = 1.0 / 16, AvgPhysicalReads = 1.0 / 16, AvgNumPhysicalIoReads = 1.0 / 16 }));
             foreach (var (name, row) in rows)
             {
                 var grid = ShowRow(tab, window, name, row);
-                void Expect(string path, string shown, double exact)
-                {
-                    var column = Column(grid, path);
-                    var text = Cell(grid, row, path).Text.Text;
-                    var exported = DataGridExport.GetCellValue(column, row);
-                    var copied = column.OnCopyingCellClipboardContent(row);
-                    if (text != shown || exported != exact.ToString(CultureInfo.InvariantCulture) || !exact.Equals(copied) || column.SortMemberPath != path)
-                    {
-                        found.Add($"{name}.{path}: shows '{text}', exports '{exported}', copies '{copied}', sorts by '{column.SortMemberPath}'");
-                    }
-                }
-
-                Expect(name == "QueryStoreGrid" ? "AvgLogicalReads" : "AvgReads", "0.063", 0.0625);
+                string[] paths = name == "QueryStoreGrid" ? ["AvgLogicalReads", "AvgPhysicalReads", "AvgNumPhysicalIoReads"] : ["AvgReads"];
+                found.AddRange(paths.SelectMany(path => FractionProblems(grid, row, name, path, "0.063", 0.0625)));
                 if (row is ComparisonItemBase)
                 {
-                    Expect("BaselineAvgReads", "0.13", 0.125);
+                    found.AddRange(FractionProblems(grid, row, name, "BaselineAvgReads", "0.13", 0.125));
                 }
             }
 
@@ -242,6 +231,105 @@ public sealed class ViewerGridPolishTests
         });
 
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>
+    /// #13324: the history windows and the FinOps grids show an average of a fraction of a read as the server tab's grids do. The
+    /// content is laid out in a host window, so no history load starts.
+    /// </summary>
+    [Fact]
+    public void AFractionOfARead_ShowsItsDecimals_InTheHistoryWindowsAndOnFinOps()
+    {
+        var problems = StaTestThread.Run(() => WithTheme("DarkTheme", () =>
+        {
+            var data = new ViewerDataService("Host=127.0.0.1;Port=1;Database=darling;Username=darling");
+            var end = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+            var start = end.AddHours(-24);
+            (Window Window, object Row, string[] Paths)[] histories =
+            [
+                (new QueryStatsHistoryWindow(data, 1, "S", "Db", "0x11", "SELECT 1", start, end),
+                    new ViewerQueryStatsHistoryRow { DeltaExecutions = 16, DeltaLogicalReads = 1, DeltaPhysicalReads = 1 }, ["AvgReads", "AvgPhysicalReads"]),
+                (new ProcedureHistoryWindow(data, 1, "Db", "dbo", "usp_Order", start, end),
+                    new ViewerProcedureStatsHistoryRow { DeltaExecutions = 16, DeltaLogicalReads = 1, DeltaPhysicalReads = 1 }, ["AvgReads", "AvgPhysicalReads"]),
+                (new QueryStoreHistoryWindow(data, 1, "S", "Db", 11, 22, "SELECT 1", start, end),
+                    new ViewerQueryStoreHistoryRow { AvgLogicalReads = 1.0 / 16, AvgPhysicalReads = 1.0 / 16, AvgNumPhysicalReads = 1.0 / 16 }, ["AvgLogicalReads", "AvgPhysicalReads", "AvgNumPhysicalReads"]),
+            ];
+            var found = new List<string>();
+            foreach (var (window, row, paths) in histories)
+            {
+                var grid = (DataGrid)window.FindName("HistoryDataGrid");
+                var content = (UIElement)window.Content;
+                window.Content = null;
+                found.AddRange(InHost(content, _ => Fractions(grid, row, window.GetType().Name, paths)));
+                window.Close();
+            }
+
+            var finOps = new FinOpsTab();
+            found.AddRange(InHost(finOps, host =>
+            {
+                List<string> OnFinOps(string name, object row, params string[] paths)
+                {
+                    var grid = (DataGrid)finOps.FindName(name);
+                    StaTestThread.Reveal(grid);
+                    ClippedTextProbe.Settle(host);
+                    return Fractions(grid, row, name, paths);
+                }
+
+                return
+                [
+                    .. OnFinOps("FinOpsExpensiveQueriesDataGrid", WithFraction(new ExpensiveQueryRow(), "AvgReadsPerExec"), "AvgReadsPerExec"),
+                    .. OnFinOps("FinOpsApplicationConnectionsDataGrid", WithFraction(new ApplicationConnectionRow(), "AvgReads", "AvgLogicalReads"), "AvgReads", "AvgLogicalReads"),
+                ];
+            }));
+            return found;
+        }));
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    private static List<string> InHost(UIElement content, Func<Window, List<string>> body)
+    {
+        var host = new Window { Content = content, Width = 1280, Height = 800, Left = 0, Top = 0 };
+        StaTestThread.ShowOffScreen(host);
+        try
+        {
+            ClippedTextProbe.Settle(host);
+            return body(host);
+        }
+        finally
+        {
+            host.Close();
+        }
+    }
+
+    /// <summary>Sets each property to a sixteenth in the property's own type, so one that holds whole numbers loses it here.</summary>
+    private static object WithFraction(object row, params string[] properties)
+    {
+        foreach (var property in properties.Select(p => row.GetType().GetProperty(p)!))
+        {
+            property.SetValue(row, Convert.ChangeType(1.0 / 16, property.PropertyType, CultureInfo.InvariantCulture));
+        }
+
+        return row;
+    }
+
+    private static List<string> Fractions(DataGrid grid, object row, string name, string[] paths)
+    {
+        Fill(grid, row);
+        return paths.SelectMany(path => FractionProblems(grid, row, name, path, "0.063", 0.0625)).ToList();
+    }
+
+    /// <summary>What is wrong with an average reads cell: its text, the exported and copied number, or the sort column.</summary>
+    private static IEnumerable<string> FractionProblems(DataGrid grid, object row, string name, string path, string shown, double exact)
+    {
+        var column = Column(grid, path);
+        var text = Cell(grid, row, path).Text.Text;
+        var exported = DataGridExport.GetCellValue(column, row);
+        var copied = column.OnCopyingCellClipboardContent(row);
+        if (text != shown || exported != exact.ToString(CultureInfo.InvariantCulture) || !exact.Equals(copied) || column.SortMemberPath != path)
+        {
+            yield return $"{name}.{path}: shows '{text}', exports '{exported}', copies '{copied}', sorts by '{column.SortMemberPath}'";
+        }
     }
 
     private static IEnumerable<(string Grid, object Row)> ComparisonRows(
@@ -260,12 +348,17 @@ public sealed class ViewerGridPolishTests
         var grid = (DataGrid)tab.FindName(name);
         StaTestThread.Reveal(grid);
         ClippedTextProbe.Settle(window);
+        Fill(grid, row);
+        return grid;
+    }
+
+    private static void Fill(DataGrid grid, object row)
+    {
         grid.Visibility = Visibility.Visible;
         /* Every cell is built, whether or not its column is scrolled into view. */
         grid.EnableColumnVirtualization = false;
         grid.ItemsSource = new[] { row };
         grid.UpdateLayout();
-        return grid;
     }
 
     private static DataGridTextColumn Column(DataGrid grid, string path) =>
