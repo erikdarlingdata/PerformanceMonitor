@@ -265,6 +265,11 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     [Fact]
     public void AnAzureServer_KeepsEventsAndSignals_AndHidesTheAwsOnlyPanels_WhateverTheEventsStatus()
     {
+        /* #13326: a quiet list whose newest reads failed names the failure on screen, for every provider and in both shapes of the reply. */
+        var failed = Run().GetProperty("eventsFailed").EnumerateArray().Select(p => p.GetProperty("seen").GetString()!).ToList();
+        Assert.Equal(6, failed.Count);
+        Assert.All(failed, seen => Assert.Contains("FAILED-CLASS", seen, StringComparison.Ordinal));
+
         foreach (var name in new[] { "azureSignals", "azureNoSignals" })
         {
             var panels = Run().GetProperty(name);

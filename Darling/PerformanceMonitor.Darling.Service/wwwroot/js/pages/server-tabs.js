@@ -56,7 +56,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, cloudEventsNoteShort, cloudMetricsNoteShort, cloudInstancesNoteShort, cloudMaintenanceNoteShort, cloudMetricsNoteQuiet, cloudInstancesNoteQuiet, cloudMaintenanceNoteQuiet, pgAutovacuumOffText, pgAutovacuumRanEarlierText, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, eventsEmptyText, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, cloudEventsNoteShort, cloudMetricsNoteShort, cloudInstancesNoteShort, cloudMaintenanceNoteShort, cloudMetricsNoteQuiet, cloudInstancesNoteQuiet, cloudMaintenanceNoteQuiet, pgAutovacuumOffText, pgAutovacuumRanEarlierText, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgOnlyCyclesText } from "../pg-grid-text.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
@@ -986,6 +986,7 @@ export const SERVER_TABS = [
           rowsKey: "events",
           columns: PG_INSTANCE_EVENT_COLUMNS,
           emptyText: "No cloud event to show in this window.",
+          emptyTextFrom: eventsEmptyText("No cloud event to show in this window."),
           emptyLine: true,
           statusKey: "events_status",
           noteKey: "events_note",
@@ -1790,6 +1791,7 @@ export const POSTGRES_TABS = [
           rowsKey: "events",
           columns: PG_INSTANCE_EVENT_COLUMNS,
           emptyText: "No control-plane event to show in this window.",
+          emptyTextFrom: eventsEmptyText("No control-plane event to show in this window."),
           noteKey: "events_note",
           statusKey: "events_status",
         },
