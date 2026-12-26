@@ -122,10 +122,12 @@ public sealed partial class ViewerDataService
             return (WatchVerdict.Unknown, null);
         }
 
-        var held = start < endUtc;
+        /* A start inside the baseline can be a run that stored nothing, which holds none of it when every stored row is newer. */
+        var after = start > startUtc && start < endUtc ? await StoredAfterBaselineAsync(serverId, collectorName, startUtc, endUtc, cancellationToken) : null;
+        var held = start < endUtc && after is null;
         var verdict = await JudgeEmptyRangeAsync(
             serverId, collectorName, startUtc, endUtc, readRaw: !held, cancellationToken, PerformanceMonitor.Ui.ComparisonBaselineNote.SpokenCollector(collectorName));
-        return (verdict, held || verdict.Kind != WatchKind.NotHeld ? start : await StoredAfterBaselineAsync(serverId, collectorName, startUtc, endUtc, cancellationToken));
+        return (verdict, verdict.Kind != WatchKind.NotHeld ? start : after ?? await StoredAfterBaselineAsync(serverId, collectorName, startUtc, endUtc, cancellationToken));
     }
 
     /// <summary>

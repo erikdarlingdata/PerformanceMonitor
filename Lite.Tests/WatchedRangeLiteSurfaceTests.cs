@@ -97,10 +97,10 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
 
     /// <summary>#13253: a comparison baseline with no rows says why, and only one that was watched and is held lets a row be NEW.</summary>
     [Theory]
-    [InlineData("query_stats", "query_stats", "query_hash", "delta_execution_count")]
-    [InlineData("procedure_stats", "procedure_stats", "object_name", "delta_execution_count")]
-    [InlineData("query_store", "query_store_stats", "query_id, plan_id, query_hash", "execution_count")]
-    public async Task AnEmptyBaseline_SaysWhy_AndLetsARowBeNewOnlyWhenWatchedAndHeld(string collector, string table, string key, string count)
+    [InlineData("query_stats", "query_stats", "query_hash", "delta_execution_count", QueryWindowRelation.QueryStats)]
+    [InlineData("procedure_stats", "procedure_stats", "object_name", "delta_execution_count", QueryWindowRelation.ProcedureStats)]
+    [InlineData("query_store", "query_store_stats", "query_id, plan_id, query_hash", "execution_count", QueryWindowRelation.QueryStoreStats)]
+    public async Task AnEmptyBaseline_SaysWhy_AndLetsARowBeNewOnlyWhenWatchedAndHeld(string collector, string table, string key, string count, QueryWindowRelation relation)
     {
         await _duckDb.InitializeAsync();
         /* Runs that stored rows over one day, an older run that starts the history, and failed runs over another day. */
@@ -132,10 +132,26 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, $7)", _nextId++, _serverId, ServerName, coll
         added = _end.AddDays(-9);
         await CheckAsync(10, "was added on", collectedNothing: true, isNew: false);
 
+        Task RowAsync(DateTime at) => _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', {(collector == "query_store" ? "1, 1, " : "")}'k', 1)",
+            _nextId++, Naive(at), _serverId, ServerName);
+        async Task<DateTime?> StartAsync()
+        {
+            var service = Service();
+            var (from, to) = (Naive(_end.AddDays(-2)), Naive(_end.AddDays(-1)));
+            var verdict = await service.JudgeWatchedRangeAsync(_serverId, collector, from, to, needsGridRow: true);
+            var floor = await service.GetQueryWindowFloorAsync(relation, _serverId, from, to);
+            return PerformanceMonitor.Ui.ComparisonBaselineNote.StoredFrom(verdict, (from, to), await service.GetEmptyBaselineStartAsync(relation, _serverId, verdict, to, floor));
+        }
+
+        /* #13313: the runs of the day are still logged, and its rows are gone. The start is the first row after it. */
+        Assert.Null(await StartAsync());
+        await RowAsync(_end.AddHours(-6));
+        Assert.Equal(Naive(_end.AddHours(-6)), await StartAsync());
+
         /* The day still holds a row, of another database than the comparison asks for. */
-        await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', {(collector == "query_store" ? "1, 1, " : "")}'k', 1)",
-            _nextId++, Naive(_end.AddDays(-1).AddHours(-6)), _serverId, ServerName);
+        await RowAsync(_end.AddDays(-1).AddHours(-6));
         await CheckAsync(1, "was watched", collectedNothing: false, isNew: true);
+        Assert.Null(await StartAsync());
     }
 
     private static void AssertSentence(string shape, string text)
@@ -350,15 +366,18 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 ((System.Windows.Controls.ComboBox)tab.FindName("CompareToCombo")).SelectedIndex = 1;
                 var banner = (System.Windows.Controls.TextBlock)tab.FindName(name + "ComparisonBanner");
                 await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
-                Assert.Contains("no longer stored", banner.Text, StringComparison.Ordinal);
-                Assert.DoesNotContain(table == "query_store_stats" ? "query_store" : table, banner.Text, StringComparison.Ordinal);
-                Assert.DoesNotContain(first, banner.Text, StringComparison.Ordinal);
+                Check("no longer stored", true);
+                Check(table == "query_store_stats" ? "query_store" : table, false);
+                Check(first, false);
 
                 await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', {value}, 1)",
                     _nextId++, from.AddHours(3), _serverId, ServerName);
                 _seed.Flush();
                 await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
-                Assert.Contains(first, banner.Text, StringComparison.Ordinal);
+                Check(first, true);
+
+                void Check(string text, bool shown) => Assert.True(shown == banner.Text.Contains(text, StringComparison.Ordinal),
+                    $"{name}: the banner {(shown ? "lacks" : "has")} \"{text}\": {banner.Text}");
             }
         });
     }

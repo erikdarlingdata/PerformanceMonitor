@@ -76,7 +76,12 @@ public sealed class ViewerOldRangeNotesLiveTests
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         Task<(WatchVerdict Verdict, DateTime? DataStart)> JudgeAsync((DateTime From, DateTime To) range) =>
-            viewer.JudgeEmptyBaselineAsync(Server, collector, range.From, range.To, Task.FromResult<DateTime?>(null), ct);
+            viewer.JudgeEmptyBaselineAsync(Server, collector, range.From, range.To, collector switch
+            {
+                "query_stats" => viewer.GetQueryStatsWindowFloorAsync(Server, range.From, range.To, ct),
+                "procedure_stats" => viewer.GetProcedureStatsWindowFloorAsync(Server, range.From, range.To, ct),
+                _ => viewer.GetQueryStoreWindowFloorAsync(Server, range.From, range.To, ct),
+            }, ct);
         Task RowAsync(int server, DateTime at) => RunAsync(connection,
             $"INSERT INTO collect.{table} (collection_id, collection_time, server_id, server_name, database_name) VALUES (1, $1, {server}, 's', 'db')", ct, at);
 
@@ -87,6 +92,11 @@ public sealed class ViewerOldRangeNotesLiveTests
 
         await RowAsync(Server, now.AddDays(-2));
         Assert.Equal(now.AddDays(-2), (await JudgeAsync(baseline)).DataStart);
+
+        /* Runs that stored nothing at the end of the baseline do not make its lost rows stored ones. */
+        await RunAsync(connection, "UPDATE collect.collection_log SET rows_collected = 0 WHERE collection_time > $1", ct, baseline.To.AddHours(-1));
+        (verdict, start) = await JudgeAsync(baseline);
+        Assert.Equal((WatchKind.NotHeld, now.AddDays(-2)), (verdict.Kind, start));
 
         /* The run log is kept for a shorter time than this. */
         var ancient = (From: now.AddDays(-800), To: now.AddDays(-799));

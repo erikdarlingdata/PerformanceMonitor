@@ -139,16 +139,9 @@ public partial class ServerTab : UserControl
             _serverId, collectorName, baseline.From, baseline.To, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"), needsGridRow: true,
             spokenName: ComparisonBaselineNote.SpokenCollector(collectorName))));
         var start = await dataStart;
-        if (start is not null || verdict?.Kind != WatchKind.NotHeld)
-        {
-            return (verdict, start);
-        }
-
         try
         {
-            /* A row older than the baseline's end means that the baseline is not wholly gone, so no start is named. */
-            var oldest = await Task.Run(() => _dataService.GetOldestStoredRowAsync(relation, _serverId));
-            return (verdict, oldest >= baseline.To ? oldest : null);
+            return (verdict, await Task.Run(() => _dataService.GetEmptyBaselineStartAsync(relation, _serverId, verdict, baseline.To, start)));
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
         {
