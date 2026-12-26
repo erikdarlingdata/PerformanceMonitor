@@ -144,6 +144,8 @@ public sealed class QueryStoreComparisonHourlyEdgesTests
     [InlineData(1440, 1440, -1, 954, 1014, 1012, 0, 0, "")] // days only: none starts in the hour before midnight
     [InlineData(1440, 1440, -1, -1146, 1014, 1012, -1440, 0, "")] // 36 hours hold one whole day
     [InlineData(60, 1, -1, 954, 1014, 840, 840, 840, "")] // the collector stopped at 14:00: its last interval is not of the picked range
+    [InlineData(60, 1, -1, -426, 1014, 300, -1140, 300, "")] // a day, and the collector stopped inside it
+    [InlineData(60, 1, -1, -426, 1014, -440, -480, -480, "")] // a day, and the collector stopped before it
     [InlineData(0, 0, -1, 954, 1014, 1012, 900, 960, "")] // no length stored: Query Store's default of an hour
     public void AComparedWindow_HoldsFinishedIntervalsOnly(
         int length, int other, int intervalStart, int start, int end, int collected, int expectedStart, int expectedEnd, string leftOut)

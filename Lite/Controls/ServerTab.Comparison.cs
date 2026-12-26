@@ -101,10 +101,11 @@ public partial class ServerTab : UserControl
     /// #13021: what a comparison grid with no row in either period says: an engine gap or nothing collected, else how much of the
     /// current window was watched, else that neither period has a row. The baseline banner stays.
     /// </summary>
-    private async System.Threading.Tasks.Task<string> EmptyComparisonTextAsync(string collectorName, Func<System.Threading.Tasks.Task<WatchVerdict?>> judge)
+    private async System.Threading.Tasks.Task<string> EmptyComparisonTextAsync(
+        string collectorName, Func<System.Threading.Tasks.Task<WatchVerdict?>> judge, string own = ComparisonBaselineNote.NoRowsInEither)
     {
-        var text = EmptyPanelText(collectorName, 0, ComparisonBaselineNote.NoRowsInEither);
-        if (text != ComparisonBaselineNote.NoRowsInEither)
+        var text = EmptyPanelText(collectorName, 0, own);
+        if (text != own)
         {
             return text;
         }
@@ -342,7 +343,7 @@ public partial class ServerTab : UserControl
         if (!finished.HasInterval)
         {
             QueryStoreComparisonGrid.ItemsSource = null;
-            ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, QueryStoreFinishedIntervals.NoInterval, hasRows: false);
+            await ShowEmptyTextAsync(QueryStoreFinishedIntervals.NoInterval);
             return;
         }
 
@@ -369,15 +370,22 @@ public partial class ServerTab : UserControl
         }
         else
         {
-            ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, " ", hasRows: false);
-            var emptyText = await EmptyComparisonTextAsync("query_store", () => JudgeCollectorAsync("query_store", currentStart, currentEnd));
+            await ShowEmptyTextAsync(ComparisonBaselineNote.NoRowsInEither);
             if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
-            ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, emptyText, hasRows: false);
         }
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "query_store", QueryWindowRelation.QueryStoreStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
         NoteBaseline(start, emptyBaseline, items, (currentStart, currentEnd), baselineRange.Value, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
+
+        /* How much of the picked range was watched: the compared window ends where the watching did. */
+        async System.Threading.Tasks.Task ShowEmptyTextAsync(string own)
+        {
+            ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, " ", hasRows: false);
+            var text = await EmptyComparisonTextAsync("query_store", () => JudgeCollectorAsync("query_store", pickedStart, pickedEnd), own);
+            if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
+            ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, text, hasRows: false);
+        }
     }
 
     /// <summary>

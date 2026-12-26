@@ -158,7 +158,8 @@ public partial class ViewerServerTab
     /// #13021: a comparison with no row in either period says how much of the current window was watched, or that neither period has a
     /// row. The note the strip above read for the same window is used again. Call it right after the rows are bound.
     /// </summary>
-    private async Task WordEmptyComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid comparisonGrid, List<T> items, string collectorName, bool readRaw)
+    private async Task WordEmptyComparisonAsync<T>(
+        ComparisonRead<T> comparison, DataGrid comparisonGrid, List<T> items, string collectorName, bool readRaw, string own = ComparisonBaselineNote.NoRowsInEither)
         where T : ComparisonItemBase
     {
         if (items.Count > 0)
@@ -174,7 +175,7 @@ public partial class ViewerServerTab
             : await ReadRangeNoteAsync(collectorName, comparison.CurrentStart, comparison.CurrentEnd, readRaw, timer: null);
         if (ReferenceEquals(_comparisonLoads[comparisonGrid], load))
         {
-            ShowComparisonEmptyText(comparisonGrid, note ?? ComparisonBaselineNote.NoRowsInEither);
+            ShowComparisonEmptyText(comparisonGrid, note ?? own);
         }
     }
 
@@ -465,13 +466,16 @@ public partial class ViewerServerTab
             return;
         }
 
+        /* An empty grid says how much of the picked range was watched: the compared window ends where the watching did. */
+        var picked = comparison;
+        var readRaw = _queryStoreSlicerPlan is null;
         if (comparison.Finished?.Invoke() is { } cut)
         {
             QueryStoreComparisonBanner.Text = FinishedBannerText(cut.Window, cut.Baseline, BannerTime);
             if (!cut.Window.HasInterval)
             {
                 QueryStoreComparisonGrid.ItemsSource = null;
-                ShowComparisonEmptyText(QueryStoreComparisonGrid, QueryStoreFinishedIntervals.NoInterval);
+                await WordEmptyComparisonAsync(picked, QueryStoreComparisonGrid, [], "query_store", readRaw, QueryStoreFinishedIntervals.NoInterval);
                 return;
             }
 
@@ -490,7 +494,7 @@ public partial class ViewerServerTab
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
-        await WordEmptyComparisonAsync(comparison, QueryStoreComparisonGrid, items, "query_store", readRaw: _queryStoreSlicerPlan is null);
+        await WordEmptyComparisonAsync(picked, QueryStoreComparisonGrid, items, "query_store", readRaw);
         await NoteBaselineAsync(comparison, items, QueryStoreComparisonGrid, QueryStoreComparisonBanner, "query_store", mine);
     }
 

@@ -77,7 +77,7 @@ public static class QueryStoreFinishedIntervals
     /// The window for a picked range. It ends at the last interval border at or before both the picked end and
     /// <paramref name="newestCollection"/>, because an interval is known whole only once a collection ran after it ended. The picked length stays.
     /// Databases can have different lengths: the border is one of all of them, so it repeats at their least common multiple, except that one-day
-    /// intervals beside shorter ones are left out. No interval when the border is more than one length before the picked start.
+    /// intervals beside shorter ones are left out. No interval when the border is so far before the picked end that the collector stopped before the range.
     /// </summary>
     /// <param name="start">The picked start.</param>
     /// <param name="end">The picked end.</param>
@@ -122,7 +122,10 @@ public static class QueryStoreFinishedIntervals
 
         var last = newestCollection is { } newest && newest < end ? end.AddTicks(newest.Ticks - end.Ticks) : end;
         var to = Floor(last);
-        if (to < start - length)
+        /* A short range can lie inside the open interval and is compared over the one before it. A longer range whose last whole interval ends
+           before it starts has a collector that stopped. */
+        var behind = length > TimeSpan.FromHours(1) ? length : TimeSpan.FromHours(1);
+        if (to < start - length || (to <= start && to < end - 2 * behind))
         {
             return new Window(to, to, true) { LeftOut = leftOut };
         }
