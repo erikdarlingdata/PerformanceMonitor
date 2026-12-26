@@ -16,7 +16,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// Builds the AWS clients the RDS readers use, for a server with its own AWS role or none (#5452).
-/// <para>No role gets the SDK's default chain. A role gets a client bound to <see cref="AwsRoleCredentialCache.For"/>'s credentials, which
+/// <para>No role gets the SDK's default chain, through <see cref="AwsDefaultChainCredentials"/>. A role gets a client bound to <see cref="AwsRoleCredentialCache.For"/>'s credentials, which
 /// checks the allow list and partition first, so a refused role throws <see cref="AwsRoleAssumeException"/> before any client or AWS
 /// call.</para>
 /// <para>A role is never read with the process credentials. A plain factory (the public <c>Func&lt;string, IAmazonRDS&gt;</c> constructors,
@@ -38,7 +38,7 @@ internal static class AwsRoleClients
         }
 
         return (region, role) => role is null
-            ? new AmazonRDSClient(RegionEndpoint.GetBySystemName(region))
+            ? new AmazonRDSClient(AwsDefaultChainCredentials.For(region), RegionEndpoint.GetBySystemName(region))
             : new AmazonRDSClient(RequireRoles(roles).For(role.Value, region), RegionEndpoint.GetBySystemName(region));
     }
 
@@ -51,7 +51,7 @@ internal static class AwsRoleClients
         }
 
         return (region, role) => role is null
-            ? new AmazonPIClient(RegionEndpoint.GetBySystemName(region))
+            ? new AmazonPIClient(AwsDefaultChainCredentials.For(region), RegionEndpoint.GetBySystemName(region))
             : new AmazonPIClient(RequireRoles(roles).For(role.Value, region), RegionEndpoint.GetBySystemName(region));
     }
 
@@ -64,7 +64,7 @@ internal static class AwsRoleClients
         }
 
         return (region, role) => role is null
-            ? new AmazonCloudWatchClient(RegionEndpoint.GetBySystemName(region))
+            ? new AmazonCloudWatchClient(AwsDefaultChainCredentials.For(region), RegionEndpoint.GetBySystemName(region))
             : new AmazonCloudWatchClient(RequireRoles(roles).For(role.Value, region), RegionEndpoint.GetBySystemName(region));
     }
 

@@ -111,11 +111,22 @@ public sealed class RdsReadLimitLiveTests
 
         var limited = new RdsLogSource(_ => rds, verifier: RdsEndpointVerifier.ForTests(enforce: false)) { DownloadLimit = TimeSpan.Zero };
         limited.CommitResume(first.Value.Resume);
-        await Assert.ThrowsAsync<RdsRunTimeoutException>(() => limited.ReadNewestAsync(Host, ct));
+
+        for (var i = 0; i < 2; i++)
+        {
+            rds.LastMarker = null;
+            await Assert.ThrowsAsync<RdsRunTimeoutException>(() => limited.ReadNewestAsync(Host, ct));
+            Assert.Equal(SilentRds.NextMarker, rds.LastMarker);
+        }
 
         rds.AnswersDownloads = true;
+        rds.LastMarker = null;
         await log.ReadNewestAsync(Host, ct);
         Assert.Equal(SilentRds.NextMarker, rds.LastMarker);
+
+        using var silent = new SilentRds { AnswersCalls = false };
+        var listing = new RdsLogSource(_ => silent, verifier: RdsEndpointVerifier.ForTests(enforce: false)) { CallLimit = TimeSpan.Zero };
+        await Assert.ThrowsAsync<RdsRunTimeoutException>(() => listing.ReadNewestAsync(Host, ct));
     }
 
     private static DarlingCollectorRunner Runner(NpgsqlDataSource store, SilentRds rds, AwsRoleCredentialCache roles)
@@ -163,7 +174,7 @@ public sealed class RdsReadLimitLiveTests
 
         public int Calls { get; private set; }
 
-        public string? LastMarker { get; private set; }
+        public string? LastMarker { get; set; }
 
         private async Task AnswerAsync(bool answers, CancellationToken token)
         {
