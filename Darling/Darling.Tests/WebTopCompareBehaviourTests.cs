@@ -367,6 +367,10 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Single(new[] { Notice("baselineNoReason"), Notice("baselineNoExecutions"), Notice("baselineNoRows") }.Distinct());
         Assert.DoesNotContain(":", Notice("baselineNoReason"), System.StringComparison.Ordinal);
 
+        var pinned = Run().GetProperty("pinnedDetail").GetString()!;
+        Assert.Contains("24 hours", pinned, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("the last", pinned, System.StringComparison.Ordinal);
+
         // #6353: this window being the empty or unread one is said by its own card; the comparison notice would blame the wrong window.
         foreach (var name in new[] { "currentError", "currentEmpty", "bothEmpty" })
         {

@@ -731,6 +731,59 @@ VALUES ($1,$2,$3,$4,'Enterprise Edition (64-bit)','15.0.4322.2','RTM',3,4,16,655
         }
     }
 
+    /// <summary>
+    /// #13305: a quiet hour the hourly rollup serves has no bucket, and the reply names no state. The Compare notice then says what an empty panel says and
+    /// claims no outage: the collector ran through that hour.
+    /// </summary>
+    [Fact]
+    public async Task ComparePage_OverAQuietHourOfTheRollup_SaysWhatAnEmptyPanelSays()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live hourly Compare test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The live hourly Compare test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, WindowStart.AddDays(-30));
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+        /* Statements ran at 01:00 and 05:00, and the collector ran all day. The rollup holds both hours, and raw is gone. */
+        await PlantAsync(connection, ct, WindowStart.AddHours(1), "0xTOPQ1", "usp_HostA", 500_000L, 400_000L, 10L, 3600);
+        await PlantAsync(connection, ct, WindowStart.AddHours(5), "0xTOPQ1", "usp_HostA", 500_000L, 400_000L, 10L, 3600);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowStart.AddDays(1), ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats WHERE server_id = $1", ServerId);
+        for (var minutes = 0; minutes <= 360; minutes += 5)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+                  VALUES ($1, $2, $3, 'query_stats', $4, 120, 'SUCCESS', NULL, 0, 90, 30)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, WindowStart.AddMinutes(minutes));
+        }
+
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (pages, replies) = await TopReadsCollectorRanEmptyLiveTests.ComparePagesAsync(source, ServerName, [("quiet", "queries", "get_top_queries_by_cpu", WindowStart.AddHours(4))], ct);
+
+        /* The raw tier counts the runs and answers "empty", so this reply is the rollup's. */
+        using var reply = System.Text.Json.JsonDocument.Parse(replies["quiet"]);
+        Assert.True(reply.RootElement.GetProperty("status").GetString() == "unavailable", replies["quiet"]);
+        Assert.False(reply.RootElement.GetProperty("hints").TryGetProperty("window_state", out _), replies["quiet"]);
+
+        var page = pages.GetProperty("quiet");
+        var panel = page.GetProperty("panel").GetString()!;
+        Assert.True(page.GetProperty("notice").GetString()!.Contains(panel.TrimEnd('.'), StringComparison.Ordinal), page.ToString());
+        Assert.Contains(panel, page.GetProperty("more").GetString(), StringComparison.Ordinal);
+        Assert.Empty(page.GetProperty("cells").EnumerateArray());
+    }
+
     private static Dictionary<string, (long CpuUs, long Executions)> RollUpByHash(IEnumerable<DarlingDataReader.TopQueryRow> rows)
     {
         var totals = new Dictionary<string, (long CpuUs, long Executions)>(StringComparer.Ordinal);

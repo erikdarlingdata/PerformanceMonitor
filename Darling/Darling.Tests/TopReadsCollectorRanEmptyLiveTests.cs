@@ -437,7 +437,7 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
     }
 
     /// <summary>
-    /// #13305: the web Compare grid over an earlier window the service answers with no rows. The notice, or the text it opens, carries the line an empty panel shows for the same
+    /// #13305: the web Compare grid over an earlier window the service answers with no rows. The notice carries the line an empty panel shows for the same
     /// reply, the page draws no comparison row, and this window's own empty answer gets no notice. The replies come from the web route, whose wrapper names the added date.
     /// </summary>
     [Fact]
@@ -470,44 +470,8 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
                 }
             }
 
-            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
-            {
-                ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
-                WebRootPath = "wwwroot",
-            });
-            builder.WebHost.UseTestServer();
-            builder.Logging.ClearProviders();
-            builder.Services.AddSingleton(postgres);
-            await using var app = builder.Build();
-            FixedJudgeSweep.UseForNextMapAll();
-            DarlingWebEndpoints.MapAll(app, postgres, new CollectorRuntimeState(), new CapturingTestLogger());
-            await app.StartAsync(ct);
-            using var client = app.GetTestClient();
-
-            var cases = new List<object>();
-            foreach (var (kind, read, _) in grids)
-            {
-                foreach (var (state, end, _, _) in states)
-                {
-                    var reply = await client.GetStringAsync(
-                        $"/api/read/{read}?server={ServerName}&hours=1&top=100&with_window_end=true{(kind == "procedures" ? "" : "&by_query=true")}&as_of={Uri.EscapeDataString(end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture))}", ct);
-                    cases.Add(new { name = kind + ": " + state, kind, reply });
-                    cases.Add(new { name = kind + ": " + state + ", this window", kind, reply, side = "now" });
-                }
-            }
-
-            var file = Path.GetTempFileName();
-            JsonElement pages;
-            try
-            {
-                await File.WriteAllTextAsync(file, JsonSerializer.Serialize(cases), ct);
-                pages = WebTopCompareBehaviourTests.RunHarness(file);
-            }
-            finally
-            {
-                File.Delete(file);
-            }
-
+            var pages = (await ComparePagesAsync(postgres, ServerName,
+                grids.SelectMany(g => states.Select(s => (g.Kind + ": " + s.State, g.Kind, g.Read, s.End))), ct)).Pages;
             foreach (var (kind, _, _) in grids)
             {
                 var lines = new List<string>();
@@ -517,8 +481,13 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
                     var panel = page.GetProperty("panel").GetString();
                     var notice = page.GetProperty("notice").GetString();
                     Assert.False(string.IsNullOrEmpty(panel), kind + ": " + state);
-                    Assert.True((notice + page.GetProperty("more").GetString()).Contains(panel!.TrimEnd('.'), StringComparison.Ordinal), $"{kind}, {state}: the notice says '{notice}', an empty panel says '{panel}'");
+                    Assert.True(notice!.Contains(panel!.TrimEnd('.'), StringComparison.Ordinal), $"{kind}, {state}: the notice says '{notice}', an empty panel says '{panel}'");
                     Assert.Empty(page.GetProperty("cells").EnumerateArray());
+                    if (state == "added later")
+                    {
+                        Assert.Equal(2, page.GetProperty("more").GetString()!.Split("server was added").Length);
+                    }
+
                     /* A reply that says only "nothing was collected" does not tell a failed run from none. */
                     if (state != "failed")
                     {
@@ -533,6 +502,50 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
                 Assert.Equal(lines.Count, lines.Distinct(StringComparer.Ordinal).Count());
             }
         });
+    }
+
+    /// <summary>
+    /// #13305: each one hour window's reply from the web route, and the Compare page the harness draws for it: as the earlier window's reply under the case's name,
+    /// and as this window's under the name with ", this window".
+    /// </summary>
+    internal static async Task<(JsonElement Pages, Dictionary<string, string> Replies)> ComparePagesAsync(
+        NpgsqlDataSource postgres, string server, IEnumerable<(string Name, string Kind, string Read, DateTime End)> windows, CancellationToken ct)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
+            WebRootPath = "wwwroot",
+        });
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(postgres);
+        await using var app = builder.Build();
+        FixedJudgeSweep.UseForNextMapAll();
+        DarlingWebEndpoints.MapAll(app, postgres, new CollectorRuntimeState(), new CapturingTestLogger());
+        await app.StartAsync(ct);
+        using var client = app.GetTestClient();
+
+        var cases = new List<object>();
+        var replies = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, kind, read, end) in windows)
+        {
+            var reply = await client.GetStringAsync(
+                $"/api/read/{read}?server={server}&hours=1&top=100&with_window_end=true{(kind == "procedures" ? "" : "&by_query=true")}&as_of={Uri.EscapeDataString(end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture))}", ct);
+            replies[name] = reply;
+            cases.Add(new { name, kind, reply });
+            cases.Add(new { name = name + ", this window", kind, reply, side = "now" });
+        }
+
+        var file = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(file, JsonSerializer.Serialize(cases), ct);
+            return (WebTopCompareBehaviourTests.RunHarness(file), replies);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
     }
 
     private static async Task RunAsync(Func<NpgsqlConnection, NpgsqlDataSource, DateTime, CancellationToken, Task> body)

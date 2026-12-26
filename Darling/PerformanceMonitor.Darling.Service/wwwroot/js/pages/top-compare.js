@@ -36,7 +36,7 @@
  * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
  */
-import { el, mount, noticeStripWithDetail, readToolWithinKeptHistory, windowEndMs, localTime, parseUtc, buildQuery, getActiveDatabaseFilter } from "../util.js";
+import { el, mount, noticeStripWithDetail, readPinWindow, pinnedWindowText, readToolWithinKeptHistory, windowEndMs, localTime, parseUtc, buildQuery, getActiveDatabaseFilter } from "../util.js";
 import { withheldDisplayText } from "../mute-context.js";
 import { plainText, shortEmptyLine, longEmptyLine } from "../plain-text.js";
 
@@ -262,18 +262,21 @@ export function hasExecutions(kind, rows) {
 /**
  * #13305: the notice over the plain grid when the earlier window has nothing to compare: `{ notice, detail }`. An empty answer's reason is the line an
  * empty panel shows for it (plainEmptyStrip), and `detail` is its whole text, null when the notice says it all. An answer with no reason gets the fixed
- * sentence. Top Queries says "nothing was collected" in the window note alone, which a panel draws beside its message, so the note joins the message here.
+ * sentence. A window note the message lacks goes into `detail` only: Top Queries sends one note for a range nobody watched and for a quiet or purged range
+ * of the hourly rollup, so it proves no outage. `win`: the earlier window (readPinWindow), which "in the last 24 hours" would misname.
  */
-function noComparison(res) {
+function noComparison(res, win) {
   const say = (reason) => NO_COMPARISON_DATA + (reason ? ": " + reason.replace(/\.$/, "") : "") + ".";
   if (res && res.kind === "error") return { notice: say(res.message || "the read failed"), detail: null };
   if (!res || res.kind !== "empty" || !res.message) return { notice: say(""), detail: null };
   const hints = res.hints || {};
-  const note = res.status === "unavailable" && hints.window_truncated === true && !hints.effective_start && !(res.data && res.data.collected_through) &&
+  const own = { ...res, message: pinnedWindowText(res.message, win) };
+  /* A `notHeld` answer has its note in the message already. */
+  const note = !res.notHeld && res.status === "unavailable" && hints.window_truncated === true && !hints.effective_start && !(res.data && res.data.collected_through) &&
     typeof hints.truncation_note === "string" ? plainText(hints.truncation_note) : "";
-  const said = note && !res.message.includes(note) ? { ...res, message: res.message + " " + note } : res;
-  const line = shortEmptyLine(said) || longEmptyLine(said) || said.message;
-  return { notice: say(line), detail: line === said.message ? null : said.message };
+  const whole = note && !own.message.includes(note) ? own.message + " " + note : own.message;
+  const line = shortEmptyLine(own) || longEmptyLine(own) || own.message;
+  return { notice: say(line), detail: line === whole ? null : whole };
 }
 
 /**
@@ -289,7 +292,8 @@ export function planComparison(kind, currentRes, baselineRes, more = {}, asked =
      comparison window" would blame the wrong window, so the plain grid is drawn with no notice. */
   const currentHasRows = !!currentRes && currentRes.kind === "data" && rowsOf(currentRes).length > 0;
   if (!baselineRes || baselineRes.kind !== "data" || !hasExecutions(kind, rowsOf(baselineRes))) {
-    return { mode: "plain", ...(currentHasRows ? noComparison(baselineRes) : { notice: null }) };
+    const win = readPinWindow({ as_of: asked.beforeEnd, hours: asked.hours }, baselineRes && baselineRes.keptHours);
+    return { mode: "plain", ...(currentHasRows ? noComparison(baselineRes, win) : { notice: null }) };
   }
   if (!currentRes || currentRes.kind !== "data") return { mode: "plain", notice: null };
   const now = rowsOf(currentRes);

@@ -69,10 +69,12 @@ try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   const tc = await import(pathToFileURL(path.join(scratch, "pages", "top-compare.js")).href);
-  if (process.argv[3]) {
-    console.log(JSON.stringify(await reasons(tc, JSON.parse(fs.readFileSync(process.argv[3], "utf8")))));
-    process.exit(0);
-  }
+  console.log(JSON.stringify(process.argv[3] ? await reasons(tc, JSON.parse(fs.readFileSync(process.argv[3], "utf8"))) : await whole(tc)));
+} finally {
+  fs.rmSync(scratch, { recursive: true, force: true });
+}
+
+async function whole(tc) {
   const DAY = 86400000;
   const end = Date.parse("2026-10-21T12:00:00Z");
   const out = {};
@@ -119,15 +121,16 @@ try {
     currentEmpty: plan({ kind: "empty", message: "x" }, data(baseline)),
     bothEmpty: plan({ kind: "empty", message: "x" }, { kind: "empty", message: "y" }),
   };
+  /* #13305: the text behind "More detail" for a reply that says "in the last 24 hours" of the earlier window. */
+  out.pinnedDetail = tc.planComparison("queries", data(current), { kind: "empty", status: "empty", message: "No delta was measured in the last 24 hours.", hints: { snapshots_in_window: 3, snapshots_with_measured_delta: 0 } },
+    {}, { hours: 24, beforeEnd: "2026-10-20T12:00:00Z" }).detail;
   out.formats = { up: tc.formatDelta(12.34), down: tc.formatDelta(-4), none: tc.formatDelta(null), zeroBase: tc.deltaPct(5, 0) };
   out.lists = await lists(tc, q);
   out.page = await page(tc);
   out.slices = await slices();
   out.live = await liveBars();
   out.pickers = await pickers();
-  console.log(JSON.stringify(out));
-} finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  return out;
 }
 
 /* #13305: the page for each reply of the earlier window, this window having one row: `notice` (the line above the plain grid, null for none), `more` (what
