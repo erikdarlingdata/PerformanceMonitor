@@ -234,7 +234,7 @@ public sealed class McpQueryTools
                 total_physical_reads = r.TotalPhysicalReads,
                 total_rows = r.TotalRows,
                 total_spills = r.TotalSpills,
-                avg_reads = Math.Round(r.AvgReads, 2),
+                avg_reads = TrendPayloads.RoundRate(r.AvgReads, 2),
                 // #2012 stage 2: same annotations as Darling's twin — the host object joins the
                 // grouping key, so proc-hosted INSERT...EXEC callers sharing a hash land in
                 // separate, correctly-labeled rows; null = ad-hoc/prepared text (or pre-upgrade
@@ -456,7 +456,7 @@ public sealed class McpQueryTools
                 /* #2235: same lifetime-extremes flag as the queries tool. Mirrors Darling. */
                 extremes_note = QueryStatExtremes.LifetimeExtremeNote(
                     r.TotalCpuMs, r.MaxCpuMs, r.TotalElapsedMs, r.MaxElapsedMs),
-                avg_reads = Math.Round(r.AvgReads, 2),
+                avg_reads = TrendPayloads.RoundRate(r.AvgReads, 2),
                 total_logical_reads = r.TotalLogicalReads,
                 total_logical_writes = r.TotalLogicalWrites,
                 total_physical_reads = r.TotalPhysicalReads,

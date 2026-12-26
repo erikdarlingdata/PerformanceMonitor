@@ -53,6 +53,18 @@ const out = {};
 /* Item 4: a whole value prints without the decimal, a fractional one keeps its place. */
 out.num1 = [1, 309, 2485, 1.5, 309.04, 0, null, 12.25].map((v) => util.FORMATTERS.num1(v));
 
+/* #13324: an average of reads, and what each shipped average reads column prints for 0.04. */
+out.averageReads = [0.04, 0, 3.456, 12.6, null, 0.0625, 2485.4].map((v) => util.applyFormat("avgreads", v));
+out.averageReadsTicks = [0, 0.2, 5].map((v) => util.applyFormat("avgreads", v, { step: 0.2 }));
+const shared = await imp("pages/server-tabs/shared.js");
+const columnLists = {
+  topQueries: shared.TOP_QUERY_COLUMNS, topProcedures: shared.TOP_PROC_COLUMNS,
+  applications: (await imp("pages/finops/application-connections.js")).COLUMNS, expensive: (await imp("pages/finops/optimization.js")).QUERY_COLUMNS,
+  queryHistory: (await imp("pages/stats-history.js")).QUERY_COLUMNS,
+};
+out.averageReadsColumns = Object.entries(columnLists).flatMap(([list, columns]) =>
+  (columns ?? []).filter((c) => /^avg_.*reads/.test(c.key)).map((c) => list + "." + c.key + " " + util.applyFormat(c.format, 0.04)));
+
 /* Item 10: severity first (CRITICAL, HIGH, MEDIUM, LOW), then the added duration, most first. */
 const regs = [
   { severity: "LOW", additional_duration_ms: 900, query_id: 1 },

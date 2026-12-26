@@ -70,6 +70,22 @@ public sealed class WebDetails7729BehaviourTests
         Assert.Equal(new[] { "1", "309", "2,485", "1.5", "309", "0", "—", "12.3" }, Strings(r.GetProperty("num1")));
     }
 
+    /// <summary>#13324: the average reads columns print a fraction of a read as the desktop's AverageReadsConverter does.</summary>
+    [Fact]
+    public void AnAverageOfAFractionOfARead_PrintsItsDecimals_InEveryColumn()
+    {
+        var r = Run();
+        Assert.Equal(new[] { "0.04", "0", "3.46", "13", "—", "0.063", "2,485" }, Strings(r.GetProperty("averageReads")));
+        Assert.Equal(new[] { "0.0", "0.2", "5.0" }, Strings(r.GetProperty("averageReadsTicks")));
+        Assert.Equal(
+            new[]
+            {
+                "topQueries.avg_reads 0.04", "topProcedures.avg_reads 0.04", "applications.avg_reads 0.04", "applications.avg_logical_reads 0.04",
+                "expensive.avg_reads_per_exec 0.04", "queryHistory.avg_reads 0.04", "queryHistory.avg_physical_reads 0.04",
+            },
+            Strings(r.GetProperty("averageReadsColumns")));
+    }
+
     [Fact]
     public void TheRegressionsGrid_ListsSeverityFirst_ThenTheDurationItAdded()
     {

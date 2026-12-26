@@ -15,7 +15,7 @@ import { gatedEmptyStrip } from "./gate.js";
 
 const HOURS = 24;
 
-const COLUMNS = [
+export const COLUMNS = [
   { key: "application_name", label: "Application" },
   { key: "avg_connections", label: "Avg connections", format: "int" },
   { key: "max_connections", label: "Max connections", format: "int" },
@@ -27,11 +27,11 @@ const COLUMNS = [
   { key: "max_dormant", label: "Max dormant", format: "int" },
   { key: "avg_cpu_time_ms", label: "Avg CPU", format: "ms" },
   { key: "max_cpu_time_ms", label: "Max CPU", format: "ms" },
-  { key: "avg_reads", label: "Avg reads", format: "int" },
+  { key: "avg_reads", label: "Avg reads", format: "avgreads" },
   { key: "max_reads", label: "Max reads", format: "int" },
   { key: "avg_writes", label: "Avg writes", format: "int" },
   { key: "max_writes", label: "Max writes", format: "int" },
-  { key: "avg_logical_reads", label: "Avg logical reads", format: "int" },
+  { key: "avg_logical_reads", label: "Avg logical reads", format: "avgreads" },
   { key: "max_logical_reads", label: "Max logical reads", format: "int" },
   { key: "sample_count", label: "Samples", format: "int" },
   { key: "first_seen_utc", label: "First seen", format: "time" },

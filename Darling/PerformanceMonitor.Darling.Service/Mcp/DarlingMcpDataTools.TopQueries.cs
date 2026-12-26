@@ -420,7 +420,7 @@ public sealed partial class DarlingMcpDataTools
                 total_physical_reads = hourly && !routed.IoRoute ? (long?)null : r.TotalPhysicalReads,
                 total_rows = hourly ? (long?)null : r.TotalRows,
                 total_spills = hourly ? (long?)null : r.TotalSpills,
-                avg_reads = hourly && !routed.IoRoute ? (double?)null : r.TotalExecutions > 0 ? Math.Round((double)r.TotalLogicalReads / r.TotalExecutions, 2) : 0,
+                avg_reads = hourly && !routed.IoRoute ? (double?)null : r.TotalExecutions > 0 ? TrendPayloads.RoundRate((double)r.TotalLogicalReads / r.TotalExecutions, 2) : 0,
                 // #2012 stage 2: the statement's host object joins the GROUPING key, so proc-hosted
                 // INSERT...EXEC callers sharing a hash now land in separate, correctly-labeled rows;
                 // null = ad-hoc/prepared text (literal-collapse behavior unchanged). History rows
@@ -862,7 +862,7 @@ public sealed partial class DarlingMcpDataTools
                 /* #2235: same lifetime-extremes flag as the queries tool. */
                 extremes_note = hourly ? null : QueryStatExtremes.LifetimeExtremeNote(
                     r.TotalCpuUs, r.MaxCpuUs, r.TotalElapsedUs, r.MaxElapsedUs),
-                avg_reads = hourly && !routed.IoRoute ? (double?)null : r.TotalExecutions > 0 ? Math.Round((double)r.TotalLogicalReads / r.TotalExecutions, 2) : 0,
+                avg_reads = hourly && !routed.IoRoute ? (double?)null : r.TotalExecutions > 0 ? TrendPayloads.RoundRate((double)r.TotalLogicalReads / r.TotalExecutions, 2) : 0,
                 total_logical_reads = hourly && !routed.IoRoute ? (long?)null : r.TotalLogicalReads,
                 total_logical_writes = hourly && !routed.IoRoute ? (long?)null : r.TotalLogicalWrites,
                 total_physical_reads = hourly && !routed.IoRoute ? (long?)null : r.TotalPhysicalReads,
