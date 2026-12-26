@@ -876,7 +876,8 @@ export function windowFloorStrip(data, desc, drawn = null) {
       const said = picked ? chartStartText(source, picked) : null;
       return said ? noticeStrip(said) : null;
     }
-    const note = source.truncation_note;
+    /* #13303: readTool writes only the top-level note in the page's clock, so a nested one with its instants is written here. */
+    const note = desc.floorKey && source.data_start_utc ? windowNoteText(source) : source.truncation_note;
     if (typeof note !== "string" || !note.trim()) return null;
     /* #8929: a note written for an MCP caller says "covers effective_hours_back"; this page says the span the reply states. */
     const span = effectiveSpanText(source.effective_hours_back);

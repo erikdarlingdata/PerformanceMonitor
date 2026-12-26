@@ -129,6 +129,26 @@ VALUES ($1, $2, $3, 'instance_cloud_events', $4, 1, $5, 0, $6)",
         Assert.Contains("601", Text(answer, "cluster_note"), StringComparison.Ordinal);
     });
 
+    /// <summary>#13303: Azure and Google are asked for one day on a first read, not for the two weeks that AWS keeps.</summary>
+    [Fact]
+    public Task AFirstReadOfTheAzureLog_StartsTheEventsADayBeforeIt() => WithStoreAsync(isCloudSql: false, null, async (connection, store, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE config.config_monitored_servers SET host = 'orders-sql.database.windows.net', azure_resource_id = $2 WHERE server_id = $1", ServerId,
+            "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.Sql/servers/orders-sql");
+        await SeedAsync(connection, "instance_cloud_events", "instance_cloud_metrics", "instance_cloud_state", "orders", ct);
+        var firstRun = DateTime.UtcNow.AddHours(-3);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(firstRun));
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES (1, $1, $2, 'instance_cloud_events', $3, 1, 'SUCCESS', 1)", ServerId, ServerName, DarlingMcpTestData.Naive(firstRun));
+
+        var tool = await DarlingMcpInstanceEventsTools.GetInstanceEvents(store, ServerName, 168, cancellationToken: ct);
+        using var web = JsonDocument.Parse(await PerformanceMonitor.Darling.Service.WebDataStartNote.AddAsync(store, "get_instance_events", ServerName, 168, null, tool, null, ct));
+        var start = web.RootElement.GetProperty("data_start_utc").GetDateTime().ToUniversalTime();
+        Assert.InRange((firstRun.AddDays(-1) - start).TotalMinutes, -1, 1);
+    });
+
     private static string? Text(JsonElement element, string property) => element.GetProperty(property).GetString();
 
     private static async Task<JsonElement> ReadAsync(NpgsqlDataSource store, CancellationToken ct)

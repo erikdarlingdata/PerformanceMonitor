@@ -351,6 +351,8 @@ const SIGNAL_VALUE_TEXT = {
   milliseconds: (v) => fmtMs(v),
   microseconds: (v) => fmtMs(v == null ? v : v / 1000),
 };
+/* #13303: every IOPS figure is a rate, except Aurora's volume counts, which are totals of five minutes. */
+const isPerSecond = (row) => String(row.unit).toLowerCase() === "count" && /iops$/i.test(row.metric) && !/^Volume/.test(row.metric);
 const signalValueText = (row) => SIGNAL_VALUE_TEXT[String(row.unit).toLowerCase()];
 
 /* #12056: the newest CloudWatch datapoint of each metric the same read carries beside the events. Every row has its own time, because a
@@ -358,7 +360,7 @@ const signalValueText = (row) => SIGNAL_VALUE_TEXT[String(row.unit).toLowerCase(
 export const PG_INSTANCE_SIGNAL_COLUMNS = [
   { key: "metric", label: "Metric" },
   { key: "value", label: "Value", align: "right", display: (row) => (signalValueText(row) ? signalValueText(row)(row.value) : fmtNum(row.value, 2)), sortValue: (row) => row.value },
-  { key: "unit", label: "Unit", small: true, display: (row) => (signalValueText(row) ? "" : row.unit) },
+  { key: "unit", label: "Unit", small: true, display: (row) => (signalValueText(row) ? "" : isPerSecond(row) ? "per second" : row.unit) },
   { key: "metric_time", label: "Reading from", format: "time" },
   { key: "age_minutes", label: "Age (min)", format: "int", small: true },
   { key: "source_id", label: "Instance or cluster" },
@@ -372,8 +374,8 @@ export const PG_INSTANCE_MEMBER_COLUMNS = [
   { key: "state", label: "State", small: true, hideWhenEmpty: true },
   { key: "instance_class", label: "Size", hideWhenEmpty: true },
   { key: "availability", label: "Availability", small: true, hideWhenEmpty: true },
-  { key: "storage_type", label: "Storage type", small: true, hideWhenEmpty: true },
-  { key: "parameter_group_status", label: "Parameter group", small: true, hideWhenEmpty: true },
+  { key: "storage_type", label: "Storage", small: true, hideWhenEmpty: true },
+  { key: "parameter_group_status", label: "Parameters", small: true, hideWhenEmpty: true },
   { key: "pending_reboot", label: "Reboot pending", format: "bool", small: true, hideWhenEmpty: true },
   { key: "observed_time", label: "Read at", format: "time" },
   { key: "observed_age_minutes", label: "Age (min)", format: "int", small: true },

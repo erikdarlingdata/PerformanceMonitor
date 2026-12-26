@@ -9,6 +9,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Text.Json;
 using Xunit;
 using static Darling.Tests.RepoFile;
@@ -334,6 +335,33 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     [InlineData("cloudMetricsNone", "strip notice")]
     public void AMetricsNote_IsQuietOverRows_AndYellowWhenItSaysWhyThereAreNone(string name, string strip)
         => Assert.StartsWith(strip, Run().GetProperty(name).GetProperty("strip").GetString(), StringComparison.Ordinal);
+
+    /// <summary>#13303: one reply, four panels. Each shows the start of its own collector's data, and a panel without one shows none.</summary>
+    [Fact]
+    public void EachCloudPanel_ShowsItsOwnDataStart_AndAnIopsFigureIsPerSecond()
+    {
+        var r = Run();
+        var times = r.GetProperty("startTexts").EnumerateArray().Select(t => t.GetString()!).ToArray();
+        string Text(string title) => r.GetProperty("startPanels").GetProperty(title).GetString()!;
+
+        foreach (var titles in new[]
+        {
+            new[] { "Cloud Instance Events", "Cloud Instance Metrics", "Cloud Instances", "Cloud Maintenance" },
+            new[] { "Instance Events", "Instance Signals", "Cluster Members", "Pending Maintenance" },
+        })
+        {
+            for (var panel = 0; panel < titles.Length; panel++)
+            {
+                for (var start = 0; start < times.Length; start++)
+                {
+                    Assert.Equal(panel == start, Text(titles[panel]).Contains(times[start], StringComparison.Ordinal));
+                }
+            }
+
+            Assert.Equal(2, Text(titles[1]).Split("per second").Length);
+            Assert.Contains("count", Text(titles[1]), StringComparison.Ordinal);
+        }
+    }
 
     [Fact]
     public void AutovacuumWorkers_SayNoneRan_OnlyForAWatchedReadableWindow()

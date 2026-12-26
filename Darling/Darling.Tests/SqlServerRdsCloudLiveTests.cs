@@ -12,6 +12,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.RDS;
@@ -356,6 +357,99 @@ public sealed class SqlServerRdsCloudLiveTests
         var start = aws.CloudWatch.Requests[1].StartTime!.Value.ToUniversalTime();
         Assert.InRange(start, stop.AddHours(-1), stop);
     });
+
+    /// <summary>#13303: the reply as the page gets it. A run that did not ask AWS starts no panel, and each first read starts its own.</summary>
+    [Fact]
+    public Task ACloudPanel_StartsAtItsOwnFirstGoodRead_LessWhatThatReadLookedBack() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await RefusedAsync(connection, fromHours: 60, toHours: 1, createdDaysAgo: 3, ct);
+        var never = await WebAsync(store, 168, ct);
+        Assert.Equal("precondition", never["events_status"]?.GetValue<string>());
+        Assert.Null(never["window_truncated"]);
+        Assert.Null(never["data_start_utc"]);
+        Assert.Null(never["panel_starts"]);
+
+        var run = Runs(store, new FakeAws(), new AwsHostCredentials(_ => Task.CompletedTask));
+        foreach (var collector in s_collectors)
+        {
+            await run(collector, Host, null, ct);
+        }
+
+        var read = await WebAsync(store, 168, ct);
+        Assert.Equal(2, read["events"]!.AsArray().Count);
+        Assert.Null(read["window_truncated"]);
+        AssertStart(read, "instance_signals", hoursAgo: 24);
+        AssertStart(read, "cluster_members", hoursAgo: 0);
+        AssertStart(read, "pending_maintenance", hoursAgo: 0);
+    });
+
+    /// <summary>#13303: the metrics run before the refusals left CloudWatch out because its last answer was new, which is coverage.</summary>
+    [Fact]
+    public Task AServerThatWasRefusedForTwoDays_KeepsTheStartItHadBefore() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await RefusedAsync(connection, fromHours: 48, toHours: 1, createdDaysAgo: 10, ct);
+        foreach (var collector in s_collectors)
+        {
+            await InsertRunAsync(connection, collector, hoursAgo: 60, rows: 0, "CloudWatch was asked less than 15 minutes ago", ct);
+            await InsertRunAsync(connection, collector, hoursAgo: 0, rows: 1, null, ct);
+        }
+
+        var answer = await WebAsync(store, 24, ct);
+        Assert.Null(answer["window_truncated"]);
+        Assert.Null(answer["panel_starts"]);
+    });
+
+    [Fact]
+    public Task AMaintenanceListThatWasNeverRead_HasNoStart_BesideInstancesThatHaveOne() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1",
+            ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-5)));
+        await InsertRunAsync(connection, "instance_cloud_state", hoursAgo: 5, rows: 1, SqlServerRdsRun.NoCredentialsNote, ct);
+        await InsertRunAsync(connection, "instance_cloud_metrics", hoursAgo: 4, rows: 3, SqlServerRdsRun.NoCredentialsNote, ct);
+
+        var answer = await WebAsync(store, 24, ct);
+        Assert.Null(answer["window_truncated"]);
+        AssertStart(answer, "cluster_members", hoursAgo: 5);
+        AssertStart(answer, "instance_signals", hoursAgo: 4);
+        Assert.Null(answer["panel_starts"]!["pending_maintenance"]);
+    });
+
+    private static void AssertStart(JsonObject answer, string panel, double hoursAgo)
+    {
+        var own = answer["panel_starts"]?[panel];
+        Assert.NotNull(own);
+        Assert.True(own["window_truncated"]!.GetValue<bool>());
+        Assert.False(string.IsNullOrEmpty(own["truncation_note"]?.GetValue<string>()));
+        var start = DateTime.Parse(own["data_start_utc"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        var expected = DateTime.UtcNow.AddHours(-hoursAgo);
+        Assert.InRange(start, expected.AddMinutes(-6), expected.AddMinutes(6));
+    }
+
+    /// <summary>The tool's reply with the notes that the web route adds.</summary>
+    private static async Task<JsonObject> WebAsync(NpgsqlDataSource store, int hours, CancellationToken ct)
+    {
+        var tool = await DarlingMcpInstanceEventsTools.GetInstanceEvents(store, ServerName, hours, cancellationToken: ct);
+        return JsonNode.Parse(await WebDataStartNote.AddAsync(store, "get_instance_events", ServerName, hours, null, tool, null, ct))!.AsObject();
+    }
+
+    private static async Task RefusedAsync(NpgsqlConnection connection, int fromHours, int toHours, int createdDaysAgo, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1",
+            ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-createdDaysAgo)));
+        for (var hour = fromHours; hour >= toHours; hour--)
+        {
+            foreach (var collector in s_collectors)
+            {
+                await InsertRunAsync(connection, collector, hour, rows: 0, SqlServerRdsRun.NoCredentialsNote, ct);
+            }
+        }
+    }
+
+    private static Task InsertRunAsync(NpgsqlConnection connection, string collector, int hoursAgo, int rows, string? note, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, duration_ms, rows_collected, error_message)
+            VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 1, $6, NULLIF($7, ''))
+            """, CollectionIdGenerator.Next(), ServerId, ServerName, collector, DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-hoursAgo).AddSeconds(-5)), rows, note ?? "");
 
     [Theory]
     [InlineData(Host, Host)]

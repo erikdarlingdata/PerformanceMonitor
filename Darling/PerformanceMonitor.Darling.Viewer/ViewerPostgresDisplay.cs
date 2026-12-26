@@ -2093,7 +2093,10 @@ internal static class PgDisplay
             : IsMilliseconds ? Microseconds(Value * 1000)
             : Value.ToString("N2", CultureInfo.CurrentCulture);
         /// <summary>Blank when <see cref="ValueText"/> carries its own unit.</summary>
-        public string UnitText => IsBytes || IsByteRate || IsMicroseconds || IsMilliseconds ? "" : Unit;
+        public string UnitText => IsBytes || IsByteRate || IsMicroseconds || IsMilliseconds ? "" : IsPerSecond ? "per second" : Unit;
+        /// <summary>#13303: every IOPS figure is a rate, except Aurora's volume counts, which are totals of five minutes.</summary>
+        private bool IsPerSecond => string.Equals(Unit, "count", StringComparison.OrdinalIgnoreCase)
+            && MetricName.EndsWith("IOPS", StringComparison.OrdinalIgnoreCase) && !MetricName.StartsWith("Volume", StringComparison.Ordinal);
         public string MetricTime { get; init; } = "";
         /// <summary>The UTC instant <see cref="MetricTime"/> is formatted from. The column sorts by it, not by that text.</summary>
         public DateTime MetricTimeUtc { get; init; }

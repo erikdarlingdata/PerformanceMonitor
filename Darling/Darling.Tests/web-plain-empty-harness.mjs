@@ -301,6 +301,21 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   const cloud = (reply, title) => pgPanel("changes", "get_instance_events", reply, title, SERVER_TABS);
   out.pgSignals = await pgPanel("activity", "get_pg_instance_events", { ...full, instance_signals: signal }, "Instance Signals");
   out.cloudMetrics = await cloud({ ...full, instance_signals: signal }, "Cloud Instance Metrics");
+  /* #13303: the events' start is the reply's own, and each other panel reads its own under panel_starts. */
+  const startAt = (utc) => ({ window_truncated: true, effective_start: utc, truncation_note: "partial window: data starts " + utc, data_start_utc: utc,
+    window_start_utc: "2026-12-13T10:00:00Z", window_end_utc: "2026-12-20T10:00:00Z" });
+  const iops = ["ReadIOPS", "VolumeReadIOPs"].map((metric) => ({ ...signal[0], metric, unit: "count" }));
+  const starts = { ...full, instance_signals: iops, ...startAt("2026-12-14T10:00:00Z"),
+    panel_starts: { instance_signals: startAt("2026-12-16T10:00:00Z"), cluster_members: startAt("2026-12-18T10:00:00Z") } };
+  const { localTime } = await import(pathToFileURL(root + "/util.js").href);
+  out.startTexts = ["2026-12-14T10:00:00Z", "2026-12-16T10:00:00Z", "2026-12-18T10:00:00Z"].map((utc) => localTime(utc));
+  out.startPanels = {};
+  for (const [tool, tab, tabs, titles] of [
+    ["get_instance_events", "changes", SERVER_TABS, ["Cloud Instance Events", "Cloud Instance Metrics", "Cloud Instances", "Cloud Maintenance"]],
+    ["get_pg_instance_events", "activity", POSTGRES_TABS, ["Instance Events", "Instance Signals", "Cluster Members", "Pending Maintenance"]],
+  ]) {
+    for (const title of titles) out.startPanels[title] = (await pgPanel(tab, tool, starts, title, tabs)).text;
+  }
   out.cloudMetricsNone = await cloud({ ...full, signals_note: "SIGNALS-REASON ".repeat(8) }, "Cloud Instance Metrics");
   out.cloudQueueNone = await cloud(nothingQueued, "Cloud Maintenance");
   out.cloudQueueAzure = await cloud({ ...refused, pending_note: "Darling reads no maintenance list from Azure." }, "Cloud Maintenance");

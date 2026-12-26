@@ -76,6 +76,11 @@ public sealed class ViewerPgInstanceSignalsGridTests
         Assert.Equal(34_359_738_368d, rows[0].Value);
         Assert.Equal(40.5.ToString("N2", System.Globalization.CultureInfo.CurrentCulture), rows[1].ValueText);
         Assert.Equal("percent", rows[1].UnitText);
+
+        /* #13303: an IOPS figure is a rate. A check of a limit and Aurora's volume totals are counts. */
+        string UnitOf(string metric) => Assert.Single(PgDisplay.InstanceSignalRows(new[] { Signal(metric, 5, s_end, "count") }, s_end)).UnitText;
+        Assert.All(["ReadIOPS", "ProvisionedIOPS", "write_iops"], metric => Assert.Equal("per second", UnitOf(metric)));
+        Assert.All(["VolumeReadIOPs", "InstanceEBSIOPSExceededCheck", "DiskQueueDepth"], metric => Assert.Equal("count", UnitOf(metric)));
     }
 
     [Theory]
