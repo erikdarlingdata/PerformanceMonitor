@@ -338,6 +338,9 @@ public sealed class ChangeWatchPostgresLiveTests
             /* Sleeping background workers (#13336) are in neither figure. */
             await WaitsAsync(h.Connection, change.AddMinutes(-60), 7000, ct, "Extension", "Extension");
             await WaitsAsync(h.Connection, change, 7000, ct, "Extension", "Extension");
+            /* Time on the CPU is not waiting. */
+            await WaitsAsync(h.Connection, change.AddMinutes(-60), 100, ct, "CPU", "CPU");
+            await WaitsAsync(h.Connection, change, 9000, ct, "CPU", "CPU");
             await SamplingAsync(h.Connection, change.AddMinutes(-60), "IO", "DataFileRead", 5000, 1_000, ct);
             await SamplingAsync(h.Connection, change, "IO", "DataFileRead", 5000, 1_000 + 12 * 150_000, ct);
             await h.NewPass().EvaluateDueAsync(ct);

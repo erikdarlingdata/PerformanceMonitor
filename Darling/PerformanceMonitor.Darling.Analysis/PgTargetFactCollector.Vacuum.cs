@@ -23,7 +23,8 @@ public sealed partial class PgTargetFactCollector
     /// Tables whose latest <see cref="PgTargetScorer.BacklogPersistenceSamples"/> ($4) hourly samples are past the
     /// autovacuum trigger line, worst first. <c>autovacuum_count</c> is cumulative, so the caller differences it and a
     /// negative difference is a stats reset. <c>tables_in_backlog</c> is computed before the LIMIT. $1 server, $2/$3
-    /// window, $5 row limit. The <c>const</c> concatenation lets reflection read the finished SQL.
+    /// window, $5 row limit. An insert-arm sample is past the line only when <c>autovacuum_count</c> did not change since the
+    /// table's previous sample (#13335). The <c>const</c> concatenation lets reflection read the finished SQL.
     /// </summary>
     public const string PgTargetAutovacuumBacklogSql = BacklogRunsCte + BacklogProjection + @"
 WHERE l.trailing_samples_past_line >= $4
@@ -329,12 +330,15 @@ WITH samples AS (
         inserts_since_vacuum, insert_vacuum_threshold,
         autovacuum_disabled, total_bytes, last_autovacuum, autovacuum_count,
         (vacuum_threshold > 0 AND dead_tuples > vacuum_threshold)
-            OR (insert_vacuum_threshold > 0 AND inserts_since_vacuum > insert_vacuum_threshold) AS past_line
+            OR (insert_vacuum_threshold > 0 AND inserts_since_vacuum > insert_vacuum_threshold
+                /* A finished vacuum resets the insert count, so a busy table that is over the line again is not behind. */
+                AND COALESCE(autovacuum_count = LAG(autovacuum_count) OVER per_table, true)) AS past_line
     FROM pg_autovacuum_stats
     WHERE server_id = $1
     AND   is_partitioned_parent IS NOT TRUE
     AND   collection_time >= $2
     AND   collection_time <= $3
+    WINDOW per_table AS (PARTITION BY database_name, schema_name, table_name ORDER BY collection_time)
 ),
 marked AS (
     SELECT
@@ -1147,14 +1151,19 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
             if (lastAutovacuum.HasValue)
                 fact.Metadata[PgTargetScorer.BacklogHoursSinceLastAutovacuumKey] = (AsNaive(context.TimeRangeEnd) - lastAutovacuum.Value).TotalHours;
 
-            /* The D5 stamp onto the knob, off the config fact emitted a moment ago (emission order: Config before
+            /* The D5 stamps onto the knob, off the config fact emitted a moment ago (emission order: Config before
                Vacuum) — the same seam PgTargetFactCollector.Database.cs uses to stamp the spill rate onto work_mem.
                CONFIG_PG_MAINT_WORK_MEM's source is pg_config, so its base comes from ScoreConfigFact, which receives
-               one fact and no lookup; the backlog ratio has to be ON the fact for the knob to score anything
+               one fact and no lookup; the backlog and the major version have to be ON the fact for the knob to score anything
                (PgTargetScorer.Config.cs, ScoreConfigMaintWorkMem). Absent (no backlog fact) the knob stays context. */
             var maintWorkMem = facts.Find(f => f.Key == PgTargetFactKeys.ConfigMaintWorkMem);
             if (maintWorkMem is not null)
+            {
                 maintWorkMem.Metadata[PgTargetScorer.MaintWorkMemBacklogRatioKey] = ratio;
+                maintWorkMem.Metadata[PgTargetScorer.MaintWorkMemBacklogDeadTuplesKey] = dead;
+                if (facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion) is { } version)
+                    maintWorkMem.Metadata[PgTargetScorer.MaintWorkMemServerMajorKey] = version.Value;
+            }
 
             /* Ranked (#3691 lane 43): [0] IS the subject — same name, same ratio, same figures under the same
                keys the metadata above uses — then rows two and three in the read's own rank order. The SQL's

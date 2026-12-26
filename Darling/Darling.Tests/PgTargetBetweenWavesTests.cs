@@ -166,6 +166,15 @@ public sealed class PgTargetBetweenWavesTests
 
     /* ───────────────────────── item 10: maintenance_work_mem is evidence-gated, the work_mem shape ───────────────────────── */
 
+    /* PostgreSQL 16 with 64 MB for autovacuum and dead tuples that need 120 MB, so only the ratio decides. */
+    private static void StampMaintWorkMem(Fact fact, double ratio)
+    {
+        fact.Metadata[PgTargetScorer.MaintWorkMemBacklogRatioKey] = ratio;
+        fact.Metadata[PgTargetScorer.MaintWorkMemServerMajorKey] = 16;
+        fact.Metadata[PgTargetScorer.MaintWorkMemAutovacuumBytesKey] = 64.0 * 1024 * 1024;
+        fact.Metadata[PgTargetScorer.MaintWorkMemBacklogDeadTuplesKey] = 20_000_000;
+    }
+
     [Fact]
     public void MaintWorkMem_IsZeroWithoutTheBacklogStamp_AndTheAdvisoryBaseAtOrPastTheTriggerLine()
     {
@@ -173,11 +182,11 @@ public sealed class PgTargetBetweenWavesTests
         Assert.Equal(0.0, PgTargetScorer.ScoreBase(Config(PgTargetFactKeys.ConfigMaintWorkMem, 64)));
 
         var under = Config(PgTargetFactKeys.ConfigMaintWorkMem, 64);
-        under.Metadata[PgTargetScorer.MaintWorkMemBacklogRatioKey] = 0.5;
+        StampMaintWorkMem(under, 0.5);
         Assert.Equal(0.0, PgTargetScorer.ScoreBase(under));
 
         var at = Config(PgTargetFactKeys.ConfigMaintWorkMem, 64);
-        at.Metadata[PgTargetScorer.MaintWorkMemBacklogRatioKey] = 1.0;
+        StampMaintWorkMem(at, 1.0);
         Assert.Equal(PgTargetScorer.ConfigAdvisoryBase, PgTargetScorer.ScoreBase(at));
         /* Engine-defined bar (the table's own trigger line): no unmeasured stamp. */
         Assert.False(at.Metadata.ContainsKey("threshold_lineage"));
@@ -191,14 +200,14 @@ public sealed class PgTargetBetweenWavesTests
         /* Stamped and the backlog fired: 0.4 × (1 + 0.5) = 0.6 — the vacuum chain's edge into the knob now has a
            destination that fired. */
         var lifted = Config(PgTargetFactKeys.ConfigMaintWorkMem, 64);
-        lifted.Metadata[PgTargetScorer.MaintWorkMemBacklogRatioKey] = 5.0;
+        StampMaintWorkMem(lifted, 5.0);
         var backlog = Backlog(5.0, 4);
         new FactScorer().ScoreAll([lifted, backlog]);
         Assert.Equal(0.6, lifted.Severity, precision: 6);
 
         /* Stamped but the backlog did NOT fire (not persistent enough): the base stands alone below the line. */
         var alone = Config(PgTargetFactKeys.ConfigMaintWorkMem, 64);
-        alone.Metadata[PgTargetScorer.MaintWorkMemBacklogRatioKey] = 5.0;
+        StampMaintWorkMem(alone, 5.0);
         var flicker = Backlog(5.0, trailing: 1);
         new FactScorer().ScoreAll([alone, flicker]);
         Assert.Equal(0.0, flicker.BaseSeverity);

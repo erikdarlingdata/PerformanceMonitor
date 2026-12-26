@@ -73,12 +73,12 @@ public sealed partial class ChangeWatchEvaluator
        stored interval on any row falls back to the gap since the previous collection. A row whose own interval began before the window's
        start counts only the part inside the window, and the collection's seconds are clipped to the time since the start, so a collection
        after a long gap, or a returning event whose interval reaches back past the start, does not carry pre-window waits into the window or
-       inflate its coverage. Columns: wait time in ms (positive deltas only, the idle Extension wait left out), seconds covered, collections. */
+       inflate its coverage. Columns: wait time in ms (positive deltas only, CPU time and the idle Extension wait left out), seconds covered, collections. */
     private const string PgWaitStatsSql = $@"
 WITH c AS (
     SELECT collection_time,
-           sum(CASE WHEN delta_wait_time_us > 0 AND {PgIdleWaits.EngineNotIdleSql} THEN delta_wait_time_us ELSE 0 END)::double precision / 1000.0 AS total_wait_ms,
-           sum(CASE WHEN delta_wait_time_us > 0 AND sample_interval_seconds > 0 AND {PgIdleWaits.EngineNotIdleSql}
+           sum(CASE WHEN delta_wait_time_us > 0 AND lower(wait_type) IS DISTINCT FROM 'cpu' AND {PgIdleWaits.EngineNotIdleSql} THEN delta_wait_time_us ELSE 0 END)::double precision / 1000.0 AS total_wait_ms,
+           sum(CASE WHEN delta_wait_time_us > 0 AND sample_interval_seconds > 0 AND lower(wait_type) IS DISTINCT FROM 'cpu' AND {PgIdleWaits.EngineNotIdleSql}
                     THEN delta_wait_time_us::double precision * least(1.0, extract(epoch FROM collection_time - $2)::double precision / NULLIF(sample_interval_seconds, 0))
                END) / 1000.0 AS clipped_wait_ms,
            min(sample_interval_seconds) FILTER (WHERE sample_interval_seconds > 0) AS cadence_seconds,
