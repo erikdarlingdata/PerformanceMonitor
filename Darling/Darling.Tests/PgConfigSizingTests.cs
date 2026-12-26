@@ -98,7 +98,23 @@ public sealed class PgConfigSizingTests
         var got = Suggest(PgTargetFactKeys.ConfigEffectiveCacheSize, F(PgTargetFactKeys.ConfigEffectiveCacheSize, hostGb * 1024 * currentShare), Memory(hostGb),
             F(PgTargetFactKeys.ServerMajorVersion, 17, (PgTargetScorer.IsGoogleKey, 1)))!;
         Assert.Equal(suggests, got.OutOfRange);
-        if (suggests) Assert.InRange(got.Value!.Value, hostGb * 1024 * 0.50, hostGb * 1024 * 0.70);
+        if (suggests) Assert.InRange(got.Value!.Value, hostGb * 1024 * 0.55, hostGb * 1024 * 0.70);
+    }
+
+    /* Google starts a 10 GB instance at 4 GB, which is also PostgreSQL's compiled default, so the finding fires on an accepted value. */
+    [Theory]
+    [InlineData(10, false)]
+    [InlineData(64, true)]
+    public void TheCacheSizeCard_AsksForAChange_OnlyWhenTheSizeIsOutOfRange(double hostGb, bool asks)
+    {
+        var facts = new[]
+        {
+            F(PgTargetFactKeys.ConfigEffectiveCacheSize, 4096), Memory(hostGb),
+            F(PgTargetFactKeys.ServerMajorVersion, 17, (PgTargetScorer.IsGoogleKey, 1)),
+        }.ToDictionary(f => f.Key);
+        var card = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigEffectiveCacheSize, facts)!;
+        Assert.Equal(asks, card.Remediation.Contains("Set effective_cache_size to", StringComparison.Ordinal));
+        Assert.Equal(asks, card.Remediation.Contains("Change it", StringComparison.Ordinal));
     }
 
     /* A size rounded to a whole gigabyte on a small host lands outside the rule's own range: 75 percent of 2 GB would read as 2 GB. */

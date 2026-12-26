@@ -140,6 +140,13 @@ public sealed class WebPgPageTruthsBehaviourTests
     }
 
     [Fact]
+    public void TheBlockingCellOfANotebook_NamesTheLockCycle_OnlyWhenACycleWasTheBlocking()
+    {
+        Assert.Contains("lock cycle", Page.Value.GetProperty("cellByCycle").GetString()!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("lock cycle", Page.Value.GetProperty("cellNone").GetString()!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void ADashInASmallTile_IsDrawnAtTheFullTileSize_AndARealValueKeepsTheSmallSize()
     {
         Assert.Equal("—", Text("blockedNone", "Root state"));

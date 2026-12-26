@@ -181,3 +181,9 @@ export function pgInsightsNotJoinedLine(data) {
   if (!insights || insights.status !== "not_joined") return null;
   return "Performance Insights has waits for this window, listed with their Query IDs under Sampled Waits. The Top Waits here are the sampler's.";
 }
+
+/** Every session of a lock cycle is blocked, so a window with only cycles has blocking and no chain. `where` names the panel that lists them. */
+export function pgOnlyCyclesText(data, where = "in a lock cycle") {
+  return data && data.status === "cycles_only"
+    ? "No chain with a root blocker was sampled. The blocked sessions waited on each other " + where + "." : null;
+}
