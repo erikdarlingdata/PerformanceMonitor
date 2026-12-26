@@ -116,7 +116,7 @@ def class_source(cls, collection=None, guard=False, body=""):
     return "namespace Darling.Tests;\n%spublic class %s { %s }\n" % (attrs, cls, body)
 
 
-def build(missing=None, guard=None, bodies=None, extra=None, whole=False):
+def build(missing=None, guard=None, bodies=None, extra=None, whole=False, ran=None):
     """build_map()'s answer for the fixture, with bootstrap class `missing` left out of the shard (it never ran) or `guard`
     declared a Stage=Guard class."""
     root = tempfile.mkdtemp(prefix="test-map-plumbing-")
@@ -136,6 +136,7 @@ def build(missing=None, guard=None, bodies=None, extra=None, whole=False):
                                                                 (bodies or {}).get(cls, "")))
             put(reader(cls), "namespace Proj { public static class R%s { } }\n" % cls)
             visited = [SETUP, HELPER, reader(cls)] if cls in plain else [reader(cls)]  # LATE visited neither
+            visited = visited + (ran or {}).get(cls, [])
             if cls != missing:
                 rows["Darling.Tests." + cls] = {"files": visited, "seconds": 1.0, "tests": 1, "skipped": 0, "seen": True}
         for rel, text in (extra or {}).items():
@@ -242,6 +243,21 @@ def drawn_with(theme):
 
 check("a dark theme change selects every class that loads it by address, a name put together at run time and a shared "
       "helper included", drawn_with("DarkTheme.xaml"), plain)
+SHARED = "Darling/Proj.Ui/"
+shared_uri = 'static string SharedUri => "pack://application:,,,/Proj.Ui;component/Themes/Shared.xaml";'
+linked = build(whole=True, extra={
+    SHARED + "Proj.Ui.csproj": "<Project />\n", SHARED + "Themes/Shared.xaml": "<R />\n",
+    SHARED + "Themer.cs": "namespace Proj { public static class Themer { public %s } }\n" % shared_uri,
+    VIEWER + "Proj.Viewer.csproj": "<Project />\n", VIEWER + "Win.xaml.cs": "namespace Proj { partial class Win { } }\n",
+    VIEWER + "Win.xaml": '<ResourceDictionary Source="Local.xaml"/>\n',
+    VIEWER + "Local.xaml": '<ResourceDictionary Source="pack://application:,,,/Proj.Ui;component/Themes/Shared.xaml"/>\n',
+    "Darling/Darling.Tests/DrawHost.cs": "namespace Darling.Tests { public static class DrawHost { object U = Themer.SharedUri; } }\n",
+}, bodies={"LiveATests": "object U = Themer.SharedUri;", "LiveBTests": "object H = DrawHost.Load();"}, ran={"LiveCTests": [VIEWER + "Win.xaml.cs"]})
+names = {suite: {c: set() for c in entries} for suite, entries in linked["classes"].items()}
+sel = CS.map_select(linked, [SHARED + "Themes/Shared.xaml"], [], names, event="pull_request", base_ref="dev", max_age_days=None)
+check("a shared stylesheet change selects the class that loads it through a product property, the one that does so through a "
+      "helper, and the one that ran a window whose markup merges it at one remove", (sel["full"], sorted(set(sel["selected"]["darling"]) & set(plain))),
+      (False, plain[:3]))
 check("a light theme change leaves out the class that loads only the dark theme", drawn_with("LightTheme.xaml"), plain[1:])
 
 if failures:
