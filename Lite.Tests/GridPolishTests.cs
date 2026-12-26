@@ -185,6 +185,8 @@ public sealed class GridPolishTests
         SelectTabOf(grid);
         ClippedTextProbe.Settle(window);
         grid.Visibility = Visibility.Visible;
+        /* Every cell is built, whether or not its column is scrolled into view. */
+        grid.EnableColumnVirtualization = false;
         grid.ItemsSource = new[] { row };
         grid.UpdateLayout();
         return grid;
@@ -195,10 +197,7 @@ public sealed class GridPolishTests
 
     private static (TextBlock Text, DataGridCell Cell) Cell(DataGrid grid, object row, string path)
     {
-        var column = Column(grid, path);
-        grid.ScrollIntoView(row, column);
-        grid.UpdateLayout();
-        var text = (TextBlock)column.GetCellContent(row);
+        var text = (TextBlock)Column(grid, path).GetCellContent(row);
         DependencyObject node = text;
         while (node is not DataGridCell)
         {
