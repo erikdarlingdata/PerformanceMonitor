@@ -42,7 +42,7 @@ public sealed class ViewerOldRangeNotesLiveTests
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        var now = DateTime.UtcNow;
+        var now = LiveClock.NowNotAfterReal();
         return (scratch, connection, new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc));
     }
 
