@@ -242,7 +242,10 @@ public sealed class TopRankingNoticeBehaviourTests
     {
         var run = Run("compareBaselineEmpty");
 
-        Assert.Equal(new[] { "No data for the comparison window." }, run.GetProperty("notices").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        /* #13305: the one notice also gives the reply's own reason. */
+        var notice = Assert.Single(run.GetProperty("notices").EnumerateArray()).GetString()!;
+        Assert.StartsWith("No data for the comparison window", notice, StringComparison.Ordinal);
+        Assert.Contains("No rows in this window", notice, StringComparison.Ordinal);
         Assert.True(run.GetProperty("noticeInsideCard").GetBoolean());
         Assert.True(run.GetProperty("noticeBeforeBody").GetBoolean());
     }
