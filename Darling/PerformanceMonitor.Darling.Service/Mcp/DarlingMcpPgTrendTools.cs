@@ -691,7 +691,8 @@ public sealed class DarlingMcpPgTrendTools
                      + (resets > 0
                          ? $"  {CountText.Plural(resets, "interval")} {(resets == 1 ? "spans" : "span")} a statistics RESET - pg_stat_reset_shared('io') or "
                            + "a restart - and report everything since the reset rather than the quiet "
-                           + "interval that clamping the difference at zero would have shown."
+                           + "interval that clamping the difference at zero would have shown. A counter that fell while "
+                           + "stats_reset stood still came back from a saved copy and adds nothing there."
                          : string.Empty),
                 timing_note = timingTracked
                     ? "avg_read_ms and avg_write_ms are measured per-operation latencies: this server has "
@@ -981,7 +982,8 @@ public sealed class DarlingMcpPgTrendTools
                      + (resets > 0
                          ? $"  {CountText.Plural(resets, "interval")} {(resets == 1 ? "spans" : "span")} a statistics RESET - pg_stat_reset(), or a crash "
                            + "restart discarding the statistics - and report everything since the reset "
-                           + "rather than the quiet interval that clamping at zero would have shown."
+                           + "rather than the quiet interval that clamping at zero would have shown. A counter that fell "
+                           + "while stats_reset stood still came back from a saved copy and adds nothing there."
                          : string.Empty),
                 /* #12053: the session fields ride on a point only when include_sessions is true, so a default read is
                    byte-identical to what it was before they existed. The window totals above print either way. */

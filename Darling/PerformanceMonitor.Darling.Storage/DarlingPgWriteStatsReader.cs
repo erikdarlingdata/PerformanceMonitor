@@ -231,13 +231,13 @@ public static class DarlingPgWriteStatsReader
         )
         SELECT
             GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-            CAST(SUM(CASE WHEN reset_here OR (raw_timed < 0 AND NOT stamp_held) THEN num_timed ELSE GREATEST(raw_timed, 0) END) AS bigint) AS checkpoints_timed,
+            CAST(SUM(CASE WHEN reset_here OR (raw_timed < 0 AND NOT stamp_held) THEN num_timed WHEN raw_timed < 0 THEN 0 ELSE raw_timed END) AS bigint) AS checkpoints_timed,
             /* A bucket holding any restart interval has no requested or write figure: SUM would skip a NULL interval and state the rest as the bucket's. */
             CASE WHEN bool_or(restarted_here) THEN NULL
-                 ELSE CAST(SUM(CASE WHEN reset_here OR (raw_requested < 0 AND NOT stamp_held) THEN num_requested ELSE GREATEST(raw_requested, 0) END) AS bigint)
+                 ELSE CAST(SUM(CASE WHEN reset_here OR (raw_requested < 0 AND NOT stamp_held) THEN num_requested WHEN raw_requested < 0 THEN 0 ELSE raw_requested END) AS bigint)
             END AS checkpoints_requested,
             CASE WHEN bool_or(restarted_here) THEN NULL
-                 ELSE CAST(SUM(CASE WHEN reset_here OR (raw_write_ms < 0 AND NOT stamp_held) THEN checkpoint_write_time_ms ELSE GREATEST(raw_write_ms, 0) END) AS double precision)
+                 ELSE CAST(SUM(CASE WHEN reset_here OR (raw_write_ms < 0 AND NOT stamp_held) THEN checkpoint_write_time_ms WHEN raw_write_ms < 0 THEN 0 ELSE raw_write_ms END) AS double precision)
             END AS write_ms,
             bool_or(reset_here OR LEAST(raw_timed, raw_requested, raw_write_ms) < 0) AS counter_reset,
             bool_or(restarted_here) AS restart,
