@@ -776,7 +776,7 @@ FROM generate_series(0, 1) AS k
 CROSS JOIN (VALUES
     (1, 'extension_available', FALSE, NULL, 'auto_explain is preload-only, so the extension list does not name it.'),
     (2, 'library_loaded', TRUE, 'shared_preload_libraries=pg_stat_statements,auto_explain,pg_stat_kcache,pg_qualstats,pg_cron', 'auto_explain is loaded through shared_preload_libraries.'),
-    (3, 'capture_threshold', FALSE, '0', 'auto_explain is capturing EVERY statement, which is the setting to move off. Set auto_explain.log_min_duration to 1000.'),
+    (3, 'capture_threshold', FALSE, '0', 'auto_explain is capturing EVERY statement, which is the setting to move off. Set auto_explain.log_min_duration to 1s.'),
     (4, 'plan_text_setting', TRUE, 'json', 'auto_explain writes plans as JSON, the format the plan capture reads.'),
     (5, 'plan_attribution', FALSE, '%m [%p] ', 'A captured plan has no query id, so it cannot be joined to its statement. Set log_line_prefix to ''%m [%p] %Q ''.'),
     (6, 'message_locale', TRUE, 'C', 'PostgreSQL writes its messages untranslated under this locale.'),
@@ -820,7 +820,7 @@ INSERT INTO collect.pg_index_bloat (collection_id, collection_time, server_id, s
 SELECT 69000000 + 100 * i.n + k, :'anchor'::timestamp - make_interval(hours => k), :pgid, :'pgname', i.db, 'public', i.tbl, i.ix, i.pages * 8192,
        CASE WHEN i.density IS NOT NULL THEN 2 END, CASE WHEN i.density IS NOT NULL THEN i.pages / 200 END,
        CASE WHEN i.density IS NOT NULL THEN i.pages * 99 / 100 END, CASE WHEN i.density IS NOT NULL THEN 0 END,
-       CASE WHEN i.density IS NOT NULL THEN i.pages / 300 END, i.density, CASE WHEN i.density IS NOT NULL THEN 100 - i.density END, i.skipped,
+       CASE WHEN i.density IS NOT NULL THEN i.pages / 300 END, i.density, CASE WHEN i.density IS NOT NULL THEN round((100 - i.density)::numeric, 2) END, i.skipped,
        i.pages, i.live, 90, CASE WHEN i.pct IS NOT NULL THEN 24 END, (i.pages * (100 - i.pct) / 100)::bigint, i.pct,
        (i.pages * 8192 * i.pct / 100)::bigint, i.db = 'appdb'
 FROM generate_series(0, 5) AS k

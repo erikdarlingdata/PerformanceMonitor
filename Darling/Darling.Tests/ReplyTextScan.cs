@@ -33,6 +33,8 @@ internal static partial class ReplyTextScan
         /* PostgreSQL's own values, sent as text: setting values, an error code, a WAL file name, the ids in a deadlock report, and 64-bit sequence values. */
         "setting", "default_value", "old_value", "new_value", "sqlstate", "last_archived_wal", "last_failed_wal", "resources", "graph",
         "last_value", "max_value", "values_remaining",
+        /* A session identifier sent as text, and a statement to run, where a thousands separator is a syntax error. */
+        "backend_id", "sql",
     };
 
     [GeneratedRegex(@"#\d+")]
