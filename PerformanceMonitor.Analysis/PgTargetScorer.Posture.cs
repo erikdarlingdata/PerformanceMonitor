@@ -16,7 +16,7 @@ namespace PerformanceMonitor.Analysis;
 ///
 /// <para>Bands are categorical because these are switches, like <c>CONFIG_PRIORITY_BOOST</c>.</para>
 ///
-/// <para>Aurora owns <c>fsync</c> and <c>full_page_writes</c>, so <c>managed_by_platform = 1</c> grades 0: visible in
+/// <para>Aurora and AlloyDB own <c>fsync</c> and <c>full_page_writes</c>, so <c>managed_by_platform = 1</c> grades 0: visible in
 /// <c>get_analysis_facts</c>, never a card. <c>synchronous_commit</c> keeps its grade there.</para>
 ///
 /// <para>A posture key is not in <c>FactScorer.IsTuningClassKey</c>, so CRITICAL is not capped and can notify.</para>
