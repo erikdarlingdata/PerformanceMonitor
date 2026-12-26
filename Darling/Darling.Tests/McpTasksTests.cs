@@ -49,7 +49,7 @@ public sealed class McpTasksTests
         public async ValueTask DisposeAsync() => await App.DisposeAsync();
     }
 
-    private static async Task<TestHost> StartHostAsync(bool pinContext = false, bool productionOwner = false)
+    private static async Task<TestHost> StartHostAsync(bool pinContext = false, bool productionOwner = false, Action? beforePin = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -113,7 +113,13 @@ public sealed class McpTasksTests
                 new HashSet<string>(StringComparer.Ordinal) { "held", "quick", "probe" },
                 productionOwner ? DarlingMcpTaskContext.CallerOf : CallerOf,
                 pinContext ? DarlingMcpTaskContext.Capture : null,
-                pinContext ? DarlingMcpTaskContext.Pin : null);
+                pinContext
+                    ? (request, captured) =>
+                    {
+                        beforePin?.Invoke();
+                        return DarlingMcpTaskContext.Pin(request, captured);
+                    }
+                    : null);
 
         var app = builder.Build();
         accessor = app.Services.GetRequiredService<IHttpContextAccessor>();
@@ -298,6 +304,31 @@ public sealed class McpTasksTests
         var synchronous = TextOf(await plain.CallToolAsync("probe", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("probe:caller-detail", synchronous);
         Assert.Equal(synchronous, TextOf(Assert.IsType<CompletedTaskResult>(finished)));
+    }
+
+    [Fact]
+    public async Task ATask_RunsAsItsCaller_WhenItsRequestEndsAsTheTaskStarts()
+    {
+        /* #13300: the task gets its request's context from the accessor just as the web host clears that context. */
+        using var answered = new ManualResetEventSlim();
+        IHttpContextAccessor? accessor = null;
+        await using var host = await StartHostAsync(pinContext: true, beforePin: () =>
+        {
+            answered.Wait(Limit);
+            var ended = new DefaultHttpContext();
+            ended.Uninitialize();
+            accessor!.HttpContext = ended;
+        });
+        accessor = host.App.Services.GetRequiredService<IHttpContextAccessor>();
+        SignalsOf(host).Release.TrySetResult();
+        await using var tasks = await ClientAsync(host, "a", withTasks: true, probe: "caller-detail");
+
+        var answer = await tasks.CallToolAsTaskAsync(new CallToolRequestParams { Name = "probe" }, TestContext.Current.CancellationToken);
+        Assert.True(answer.IsTask);
+        answered.Set();
+
+        var finished = await UntilFinishedAsync(tasks, answer.TaskCreated!.TaskId);
+        Assert.Equal("probe:caller-detail", TextOf(Assert.IsType<CompletedTaskResult>(finished)));
     }
 
     [Fact]
