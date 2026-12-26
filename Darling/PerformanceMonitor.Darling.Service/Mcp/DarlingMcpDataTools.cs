@@ -191,7 +191,7 @@ public sealed partial class DarlingMcpDataTools
         var why = ceiling < end
             ? $"The hourly rollup is built only to {RollupInstant(ceiling.Value)}, and it holds nothing of this range so far."
             : firstHour > start
-                ? $"The hourly rollup keeps whole hours, so it was read from {RollupInstant(firstHour)} on, and it holds nothing after that."
+                ? $"The hourly rollup was read from its first whole hour, {RollupInstant(firstHour)}, and holds nothing since."
                 : "The hourly rollup holds no measured row of this range.";
         var stored = ran.RowsCollectedInWindow is { } rows
             ? $"the {collector} collector stored {CountText.Plural(rows, "row")} in it"
