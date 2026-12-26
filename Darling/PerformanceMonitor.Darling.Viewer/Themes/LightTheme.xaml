@@ -115,6 +115,9 @@
     <SolidColorBrush x:Key="DeadlockVictimBrush" Color="#C62828"/>
     <SolidColorBrush x:Key="DeadlockEdgeBrush" Color="#5A6270"/>
     <SolidColorBrush x:Key="ErrorBrush" Color="{StaticResource ErrorColor}"/>
+    <!-- #13345: a change in a comparison grid, at least 4.5 to 1 on a plain and an alternating row. -->
+    <SolidColorBrush x:Key="ComparisonWorseBrush" Color="#B71C1C"/>
+    <SolidColorBrush x:Key="ComparisonBetterBrush" Color="#1B5E20"/>
     <SolidColorBrush x:Key="InfoBrush" Color="{StaticResource InfoColor}"/>
     <!-- Ink for text and glyphs that sit ON a status fill — the Recommendations severity badge, the viewer's
          alert badges (#3609). The same structural answer #3577 gave the accent: a status color has to be dark

@@ -1048,6 +1048,7 @@ public partial class ViewerServerTab
     /// </summary>
     private async Task LoadPgInstanceEventsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
+        PgInstanceEventsDataStartBanner.Visibility = Visibility.Collapsed;
         if (PgCollectorIsGatedOff("pg_instance_events"))
         {
             PgInstanceEventsGrid.ItemsSource = null;
@@ -1057,6 +1058,14 @@ public partial class ViewerServerTab
         {
             var page = await Timed(timer, "PostgreSQL instance events read", _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
             ClientStep(timer, "PostgreSQL instance events grid build", () => PgInstanceEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
+
+            /* #13345: rows say nothing about the time before the first read. An empty grid has its own sentence. */
+            if (page.Rows.Count > 0)
+            {
+                await ShowEventDataStartAsync(PgInstanceEventsDataStartBanner,
+                    Timed(timer, "PostgreSQL instance events data start read", _dataService.GetCloudEventsDataStartAsync(_server.ServerId, isSqlServer: false, startUtc, endUtc)),
+                    "PostgreSQL Instance Events", startUtc, page.Rows.Select(r => (DateTime?)r.EventTimeUtc), PgGridRowLimit);
+            }
 
             var (eventsShort, eventsFull) = PgRangeNote(await PgWatchedAsync("pg_instance_events", page.Rows.Count, startUtc, endUtc, timer),
                 "No control-plane event was stored in this window.",

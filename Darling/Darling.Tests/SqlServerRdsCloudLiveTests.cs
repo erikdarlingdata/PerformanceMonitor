@@ -388,6 +388,8 @@ public sealed class SqlServerRdsCloudLiveTests
         Assert.Null(full.GetProperty("events_status").GetString());
         Assert.Contains("Throttling", full.GetProperty("events_note").GetString(), StringComparison.Ordinal);
         Assert.Contains("Throttling", full.GetProperty("failed_run_note").GetString(), StringComparison.Ordinal);
+        /* #13345: the page says a collector's name in words only where "collector" follows it. */
+        Assert.Contains(Events + " collector", full.GetProperty("failed_run_note").GetString(), StringComparison.Ordinal);
 
         for (var hour = 25; hour >= 0; hour--)
         {
@@ -630,6 +632,18 @@ public sealed class SqlServerRdsCloudLiveTests
         AssertStart(read, "instance_signals", hoursAgo: 24);
         AssertStart(read, "cluster_members", hoursAgo: 0);
         AssertStart(read, "pending_maintenance", hoursAgo: 0);
+
+        /* #13345: the refused hours still name the refusal after a later run read, and the last hours keep their rows. */
+        var past = await ToolAsync(store, ct, 4, DateTime.UtcNow.AddHours(-10));
+        Assert.Contains("No AWS credentials were found", past.GetProperty("cluster_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("No AWS credentials were found", past.GetProperty("pending_note").GetString(), StringComparison.Ordinal);
+        Assert.NotEmpty((await ToolAsync(store, ct)).GetProperty("cluster_members").EnumerateArray());
+
+        /* #13345: a snapshot whose answer AWS gave before the run is where the instances start. The maintenance list keeps the run's time. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.instance_cloud_state SET observed_time = observed_time - interval '2 hours'");
+        var shared = await WebAsync(store, 168, ct);
+        AssertStart(shared, "cluster_members", hoursAgo: 2);
+        AssertStart(shared, "pending_maintenance", hoursAgo: 0);
     });
 
     /// <summary>#13303: the metrics run before the refusals left CloudWatch out because its last answer was new, which is coverage.</summary>

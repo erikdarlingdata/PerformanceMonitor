@@ -4,7 +4,7 @@
     <!--
         #8144: the text styles both apps share, so a title is the same size in Lite and in the Viewer. ThemeManager.Apply merges
         this dictionary after the color theme, so a theme switch keeps it. Every brush is looked up by key at run time
-        and so follows the active theme, except the red and green of a comparison change. Body text stays at 12. Spacing is 4, 8, 12 and 16.
+        and so follows the active theme. Body text stays at 12. Spacing is 4, 8, 12 and 16.
     -->
 
     <!-- The title of a page or a tab. -->
@@ -68,10 +68,10 @@
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Style.Triggers>
             <Trigger Property="Tag" Value="{x:Static ui:ComparisonDeltaState.Worse}">
-                <Setter Property="Foreground" Value="#FF6B6B"/>
+                <Setter Property="Foreground" Value="{DynamicResource ComparisonWorseBrush}"/>
             </Trigger>
             <Trigger Property="Tag" Value="{x:Static ui:ComparisonDeltaState.Better}">
-                <Setter Property="Foreground" Value="#4EC9B0"/>
+                <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
             </Trigger>
             <Trigger Property="Tag" Value="{x:Static ui:ComparisonDeltaState.None}">
                 <Setter Property="Foreground" Value="{DynamicResource ForegroundMutedBrush}"/>

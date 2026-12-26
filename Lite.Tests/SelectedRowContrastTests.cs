@@ -11,6 +11,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Windows;
+using System.Windows.Media;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -56,10 +58,20 @@ public sealed class SelectedRowContrastTests
 
         Assert.True(reading.UnreadableOnSelection.Count == 0, $"{theme}: {reading.UnreadableOnSelection.Count} texts{Environment.NewLine}"
             + string.Join(Environment.NewLine, reading.UnreadableOnSelection));
+        /* #13345: the two colors of a change are the theme's, and readable on a plain and on an alternating row. */
+        var (worse, better) = theme == "DarkTheme" ? ("#FFFF6B6B", "#FF4EC9B0") : ("#FFB71C1C", "#FF1B5E20");
+        var rowColors = StaTestThread.Run(() => WithTheme(theme, () => new[]
+        {
+            (Color)Application.Current!.Resources["BackgroundDarkColor"], (Color)Application.Current!.Resources["AlternatingRowColor"],
+        }));
+        Assert.All(
+            reading.Unselected.Where(t => t.Column is "DurationDeltaDisplay" or "CpuDeltaDisplay" && t.Where.EndsWith("ComparisonGrid", StringComparison.Ordinal)),
+            t => Assert.All(rowColors, row => Assert.True(WcagContrast.Ratio(t.Color!.Value, row) >= WcagContrast.TextMinimum,
+                $"{theme} {t.Where}.{t.Column}: {WcagContrast.Format(WcagContrast.Ratio(t.Color!.Value, row))}")));
         foreach (var (column, color) in new[]
                  {
                      ("StatusDisplay", "#FFF39C12"), ("ProvisioningDisplay", "#FFE74C3C"), ("ImpactScore", "#FF27AE60"), ("HealthDisplay", "#FFE74C3C"),
-                     ("LicenseWarning", "#FFE74C3C"), ("StatusBadge", "#FFFF6B6B"), ("DurationDeltaDisplay", "#FFFF6B6B"), ("CpuDeltaDisplay", "#FF4EC9B0"),
+                     ("LicenseWarning", "#FFE74C3C"), ("StatusBadge", "#FFFF6B6B"), ("DurationDeltaDisplay", worse), ("CpuDeltaDisplay", better),
                  })
         {
             /* Other grids have a column of the same name with no status color. */

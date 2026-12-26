@@ -65,6 +65,23 @@ public static class CloudEventsFirstLook
     }
 
     /// <summary>
+    /// #13345: where the events of a window start, by the rule of the web page and the MCP read (CloudDataStart). Null when no run has read
+    /// for this window. Naive UTC, as the Viewer's windows are.
+    /// </summary>
+    public static async Task<DateTime?> DataStartAsync(
+        NpgsqlDataSource postgres, int serverId, bool isSqlServer, DateTime startUtc, DateTime endUtc, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var name = isSqlServer ? InstanceCloudEventsCollector.Instance.Name : PgInstanceEventsCollector.Instance.Name;
+        var table = isSqlServer ? InstanceCloudEventsCollector.Instance.TargetTable : PgInstanceEventsCollector.Instance.TargetTable;
+        var (isAws, _) = await ProviderAsync(postgres, serverId, isSqlServer, commandTimeoutSeconds, cancellationToken);
+        var back = (await ReadAsync(postgres, serverId, name, isAws, commandTimeoutSeconds, cancellationToken))?.LookBack ?? ShortLook;
+        var starts = await DataWindowFloor.FirstLookStartsAsync(
+            postgres, [new("events", table, back)], serverId, startUtc, endUtc, commandTimeoutSeconds, cancellationToken);
+        return starts.TryGetValue("events", out var start) ? DateTime.SpecifyKind(start, DateTimeKind.Unspecified) : null;
+    }
+
+    /// <summary>
     /// The first good run of <paramref name="collectorName"/> in the log, or null when there is none. <paramref name="isAws"/> is null
     /// when the caller does not know the provider.
     /// <para>The log does not say how far a run asked, and an earlier version asked AWS for one day for a PostgreSQL server, so the
