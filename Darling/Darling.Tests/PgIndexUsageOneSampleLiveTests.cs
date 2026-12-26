@@ -45,6 +45,32 @@ VALUES ($1,$2,$3,$4,'postgres','public','widget',$5, $6, 0,0,0,5000, 1000000, 20
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, index, scans, unique);
     }
 
+    /// <summary>#13286: a clean run that stored nothing is a true negative. With no run in the window the answer stays unavailable.</summary>
+    [Fact]
+    public async Task ACleanRunThatStoredNoIndex_IsEmpty_AndNoRunIsUnavailable()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var storeConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(storeConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(storeConnectionString!, ct);
+        await using var store = new NpgsqlConnection(scratch.ConnectionString);
+        await store.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(store, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await DarlingMcpTestData.RegisterServerAsync(store, ServerId, ServerName, ct);
+
+        using (var never = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(dataSource, ServerName, 24, 25, null, null, ct)))
+            Assert.Equal("unavailable", never.RootElement.GetProperty("status").GetString());
+
+        await DarlingMcpTestData.ExecAsync(store, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+              VALUES ($1, $2, $3, 'pg_index_usage_stats', $4, 12, 'SUCCESS', 0)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-1)));
+        using var ran = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(dataSource, ServerName, 24, 25, null, null, ct));
+        Assert.Equal("empty", ran.RootElement.GetProperty("status").GetString());
+        Assert.False(ran.RootElement.GetProperty("hints").GetProperty("ever_collected").GetBoolean());
+    }
+
     [Fact]
     public async Task OneSampleIsUnknown_TwoSamplesWithNoScansIsZero()
     {

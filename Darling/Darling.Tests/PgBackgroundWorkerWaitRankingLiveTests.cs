@@ -111,6 +111,10 @@ public sealed class PgBackgroundWorkerWaitRankingLiveTests
             var capped = await DarlingPgWaitReader.GetPgWaitStatsAsync(postgres, ServerId, T0, T0.AddHours(1), 2, ct);
 
             Assert.Equal(new[] { "XactSync", "WALWrite" }, capped.Select(r => r.WaitEvent).ToArray());
+
+            /* 200 s of XactSync and 5 s of WALWrite. The hour the worker slept is not in the total. */
+            var page = await DarlingPgWaitReader.GetPgWaitStatsPageAsync(postgres, ServerId, T0, T0.AddHours(1), 20, ct);
+            Assert.Equal(205_000d, page.WindowTotalWaitTimeMs, 3);
         });
     }
 
@@ -126,6 +130,7 @@ public sealed class PgBackgroundWorkerWaitRankingLiveTests
             var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(postgres, ServerId, T0, T0.AddHours(1), 21, ct);
 
             Assert.Equal(new[] { "DataFileRead", "WALWrite", "Extension" }, page.Rows.Select(r => r.Event).ToArray());
+            Assert.Equal(320, page.WindowTotalSamples);
         });
     }
 

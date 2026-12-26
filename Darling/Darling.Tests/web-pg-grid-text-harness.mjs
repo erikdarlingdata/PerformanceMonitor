@@ -52,7 +52,7 @@ if (input.evictions) {
 }
 if (input.contexts) {
   const { PG_SERVER_CONFIG_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-config.js").href);
-  const { PG_LOG_EVENT_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-activity.js").href);
+  const { PG_LOG_EVENT_COLUMNS, PG_CRON_JOB_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-activity.js").href);
   const shown = (columns, key, values) => {
     const at = columns.findIndex((c) => c.key === key);
     const grid = VIZ.table({ rows: values.map((v) => ({ [key]: v })) }, { rowsKey: "rows", title: key, tools: false, columns });
@@ -61,6 +61,13 @@ if (input.contexts) {
   console.log(JSON.stringify({
     changeNeeds: shown(PG_SERVER_CONFIG_COLUMNS, "context", input.contexts),
     families: shown(PG_LOG_EVENT_COLUMNS, "family", input.families),
+    cronActive: shown(PG_CRON_JOB_COLUMNS, "active", [true, false]),
+    cronEnded: (() => {
+      const at = PG_CRON_JOB_COLUMNS.findIndex((c) => c.key === "last_run.ended");
+      const rows = [{ last_run: { ended: "2026-01-05T14:30:07Z" } }];
+      const grid = VIZ.table({ rows }, { rowsKey: "rows", title: "cron", tools: false, columns: PG_CRON_JOB_COLUMNS });
+      return grid.findAll((n) => n.tag === "tr" && n.parent && n.parent.tag === "tbody").map((tr) => tr.children[at].textContent);
+    })(),
   }));
   process.exit(0);
 }

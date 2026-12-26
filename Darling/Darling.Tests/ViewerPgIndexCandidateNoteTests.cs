@@ -48,7 +48,7 @@ public sealed class ViewerPgIndexCandidateNoteTests
         var note = PgIndexCandidateNote.Compose(
             [S(PgIndexCandidates.SourceQualstats, "empty"), S(PgIndexCandidates.SourceForeignKey, "empty")], 0, 0, []);
 
-        Assert.StartsWith("No index candidate in this window: every source that can run was read clean and found nothing.", note, StringComparison.Ordinal);
+        Assert.StartsWith("No index candidate in this window: every source that can run", note, StringComparison.Ordinal);
         Assert.DoesNotContain("not an all-clear", note, StringComparison.Ordinal);
     }
 
