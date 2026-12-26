@@ -22,6 +22,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
+using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -46,7 +47,13 @@ public sealed class ArchiveAnswerComparisonTests
         var ct = TestContext.Current.CancellationToken;
         var root = Path.Combine(Path.GetTempPath(), "pm-archive-compare-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(root);
-        if (OutDir is not null) Directory.CreateDirectory(OutDir);
+        if (OutDir is not null)
+        {
+            Directory.CreateDirectory(OutDir);
+            /* The app log says which path a plan regression read took. */
+            AppLogger.SetMinimumLevel(Microsoft.Extensions.Logging.LogLevel.Debug);
+            AppLogger.Initialize(OutDir);
+        }
 
         /* The archive cut follows the real clock, so the window ends close to now, at a minute between 10 and 50. */
         var now = DateTime.UtcNow;
@@ -77,6 +84,7 @@ public sealed class ArchiveAnswerComparisonTests
                     hosts.Add(await LiteFirstCallBudgetHarness.RunningHost.StartAsync(duck, config, seeded.StorageName));
                 }
 
+                Export(stores[0], end);
                 await CompareAsync(hosts.Select(h => h.Client).ToArray(), stores[0], first!, end, summary, ct);
             }
             finally
@@ -103,6 +111,7 @@ public sealed class ArchiveAnswerComparisonTests
         var findings = new List<Finding>();
         var errors = new List<string>();
         var noData = new List<string>();
+        var volatileNames = new SortedSet<string>(StringComparer.Ordinal);
         int calls = 0, withData = 0;
 
         foreach (var tool in tools)
@@ -130,6 +139,7 @@ public sealed class ArchiveAnswerComparisonTests
                 {
                     var again = await CallAllAsync(clients, tool.Name, args, ct);
                     var volatilePaths = Diff(answers[0], again[0]).Select(d => d.Path).ToHashSet(StringComparer.Ordinal);
+                    foreach (var path in volatilePaths) volatileNames.Add(tool.Name + Regex.Replace(path, @"\[\d+\]", "[]"));
                     for (var i = 1; i < 3; i++)
                     {
                         var repeated = Diff(again[0], again[i]).Select(d => d.Path).ToHashSet(StringComparer.Ordinal);
@@ -140,10 +150,8 @@ public sealed class ArchiveAnswerComparisonTests
                         Save($"{tool.Name}-{calls}-{(i == 1 ? "B" : "C")}.json", argText + "\n" + answers[i]);
                     }
                 }
-                else if (toolData == 1)
-                {
-                    Save($"{tool.Name}-same.json", argText + "\n" + answers[0]);
-                }
+
+                if (Totals.Contains(tool.Name)) Save($"total-{tool.Name}-{calls}.json", argText + "\n" + answers[0]);
 
                 if (queue.Count == 0 && !databaseSetsAdded && database is not null && Has(tool, "database_name") && !args.ContainsKey("database_name"))
                 {
@@ -182,9 +190,39 @@ public sealed class ArchiveAnswerComparisonTests
         }
 
         Save("differences.txt", all.ToString());
+        Save("volatile.txt", string.Join("\n", volatileNames));
+        Save("summary.txt", string.Join("\n", lines));
         Console.WriteLine();
         foreach (var line in lines.Take(58)) Console.WriteLine("KEEP: " + Cut(line, line.StartsWith("no data", StringComparison.Ordinal) ? 1500 : 330));
         Assert.True(withData > 200, $"only {withData} calls answered with data: the comparison proves nothing");
+    }
+
+    /// <summary>The tools whose answers are checked against the rows themselves.</summary>
+    private static readonly HashSet<string> Totals = new(StringComparer.Ordinal)
+    {
+        "get_wait_stats", "get_top_queries_by_cpu", "get_top_procedures_by_cpu", "get_query_store_top", "get_file_io_stats", "get_cpu_utilization", "get_memory_stats",
+        "get_blocking_stats", "get_blocked_process_reports", "get_deadlocks", "get_perfmon_stats", "get_object_usage", "get_daily_summary",
+    };
+
+    /// <summary>Store A's rows of the tables behind <see cref="Totals"/>, one CSV a table, without the long texts.</summary>
+    private static void Export(DuckDbInitializer store, DateTime end)
+    {
+        if (OutDir is null) return;
+        Save("end.txt", Utc(end));
+        using var readLock = store.AcquireReadLock();
+        using var connection = store.CreateConnection();
+        connection.Open();
+        foreach (var table in new[]
+                 {
+                     "wait_stats", "query_stats", "procedure_stats", "query_store_stats", "file_io_stats", "cpu_utilization_stats", "memory_stats", "blocked_process_reports",
+                     "deadlocks", "perfmon_stats", "object_usage_deltas", "object_usage_snapshots",
+                 })
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "COPY (SELECT COLUMNS(c -> NOT regexp_matches(c, '(_xml|_text|_graph)$')) FROM " + table + ") TO '" +
+                                  Path.Combine(OutDir, "rows-" + table + ".csv").Replace('\\', '/') + "' (HEADER, DELIMITER ',')";
+            command.ExecuteNonQuery();
+        }
     }
 
     private static void Save(string name, string text)
