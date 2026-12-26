@@ -129,18 +129,22 @@ const scenarios = {
   },
   /* #12805: the snapshot grid reads once for the open panel's window, a rebuild keeps its rows, and a failed read is not "no data". */
   async snapshots() {
-    respond(history());
+    const plans = history().plans;
+    plans[0].avg_logical_reads = 0.04;
+    respond(history({ plans }));
     const cell = col().render(row);
     cell.byText("History").click();
     await flush();
     respond({ database_name: "Orders", query_id: 42, truncated: false, snapshots: [
-      { collection_time: "2026-03-04T06:00:00", plan_id: 7, execution_count: 20 },
+      { collection_time: "2026-03-04T06:00:00", plan_id: 7, execution_count: 20, avg_logical_reads: 0.04, avg_physical_reads: 0.04, avg_num_physical_reads: 0.04 },
       { collection_time: "2026-03-04T05:00:00", plan_id: 7, execution_count: 10 },
     ] });
     cell.byText("Show snapshots").click();
     await flush();
     out.query = query(1).query;
     out.rows = tables(cell)[1].all((n) => n.tag === "tr").length - 1;
+    /* #13324: the average reads cells of the plan table and of the snapshot grid. */
+    out.fractions = tables(cell).map((t) => t.all((n) => n.tag === "td" && n.textContent === "0.04").length);
     const rebuilt = col().render(row);
     await flush();
     out.fetches = fetches.length;

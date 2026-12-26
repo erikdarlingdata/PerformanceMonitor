@@ -105,6 +105,7 @@ public sealed class QueryStoreHistoryBehaviourTests
         Assert.Equal("snapshots", q.GetProperty("detail").GetString());
         Assert.Equal("24", q.GetProperty("hours").GetString());
         Assert.Equal(2, r.GetProperty("rows").GetInt32());
+        Assert.Equal(new[] { 1, 3 }, r.GetProperty("fractions").EnumerateArray().Select(e => e.GetInt32()));
         Assert.Equal(2, r.GetProperty("fetches").GetInt32());
         Assert.Equal(2, r.GetProperty("rebuiltTables").GetInt32());
         Assert.Equal(1, r.GetProperty("hiddenTables").GetInt32());

@@ -20,8 +20,8 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// </summary>
 public sealed record ApplicationConnectionUsage(
     string ApplicationName, int AvgConnections, int MaxConnections, int AvgRunning, int MaxRunning, int AvgSleeping,
-    int MaxSleeping, int AvgDormant, int MaxDormant, long AvgCpuTimeMs, long MaxCpuTimeMs, long AvgReads, long MaxReads,
-    long AvgWrites, long MaxWrites, long AvgLogicalReads, long MaxLogicalReads, long SampleCount,
+    int MaxSleeping, int AvgDormant, int MaxDormant, long AvgCpuTimeMs, long MaxCpuTimeMs, double AvgReads, long MaxReads,
+    long AvgWrites, long MaxWrites, double AvgLogicalReads, long MaxLogicalReads, long SampleCount,
     DateTime FirstSeenUtc, DateTime LastSeenUtc);
 
 /// <summary>
@@ -48,11 +48,11 @@ SELECT
     MAX(dormant_count) AS max_dormant,
     CAST(AVG(total_cpu_time_ms) AS BIGINT) AS avg_cpu_time_ms,
     MAX(total_cpu_time_ms) AS max_cpu_time_ms,
-    CAST(AVG(total_reads) AS BIGINT) AS avg_reads,
+    CAST(AVG(total_reads) AS DOUBLE PRECISION) AS avg_reads,
     MAX(total_reads) AS max_reads,
     CAST(AVG(total_writes) AS BIGINT) AS avg_writes,
     MAX(total_writes) AS max_writes,
-    CAST(AVG(total_logical_reads) AS BIGINT) AS avg_logical_reads,
+    CAST(AVG(total_logical_reads) AS DOUBLE PRECISION) AS avg_logical_reads,
     MAX(total_logical_reads) AS max_logical_reads,
     COUNT(*) AS sample_count,
     MIN(collection_time) AS first_seen,
@@ -88,11 +88,11 @@ ORDER BY max_connections DESC";
                 MaxDormant: reader.IsDBNull(8) ? 0 : Convert.ToInt32(reader.GetValue(8)),
                 AvgCpuTimeMs: reader.IsDBNull(9) ? 0L : Convert.ToInt64(reader.GetValue(9)),
                 MaxCpuTimeMs: reader.IsDBNull(10) ? 0L : Convert.ToInt64(reader.GetValue(10)),
-                AvgReads: reader.IsDBNull(11) ? 0L : Convert.ToInt64(reader.GetValue(11)),
+                AvgReads: reader.IsDBNull(11) ? 0d : Convert.ToDouble(reader.GetValue(11)),
                 MaxReads: reader.IsDBNull(12) ? 0L : Convert.ToInt64(reader.GetValue(12)),
                 AvgWrites: reader.IsDBNull(13) ? 0L : Convert.ToInt64(reader.GetValue(13)),
                 MaxWrites: reader.IsDBNull(14) ? 0L : Convert.ToInt64(reader.GetValue(14)),
-                AvgLogicalReads: reader.IsDBNull(15) ? 0L : Convert.ToInt64(reader.GetValue(15)),
+                AvgLogicalReads: reader.IsDBNull(15) ? 0d : Convert.ToDouble(reader.GetValue(15)),
                 MaxLogicalReads: reader.IsDBNull(16) ? 0L : Convert.ToInt64(reader.GetValue(16)),
                 SampleCount: reader.IsDBNull(17) ? 0 : Convert.ToInt64(reader.GetValue(17)),
                 FirstSeenUtc: reader.GetDateTime(18),

@@ -73,7 +73,7 @@ public sealed class FinOpsOptimizationViewTests
     private static WaitCategorySummary Wait(string category, long total) => new(category, total, 1, 1m, "W", total);
 
     private static ExpensiveQuery Query(string db, string preview, long cpu) =>
-        new(db, cpu, 1m, 1, 1m, 1, preview, preview, null);
+        new(db, cpu, 1m, 1, 1, 1, preview, preview, null);
 
     [Fact]
     public void OrderWaitCategories_BreaksATieByCategory_FromAReversedInput()
@@ -342,7 +342,7 @@ public sealed class FinOpsOptimizationViewLiveTests
         Assert.Equal(9000L, alpha.GetProperty("total_cpu_ms").GetInt64());
         Assert.Equal(300m, alpha.GetProperty("avg_cpu_ms_per_exec").GetDecimal());
         Assert.Equal(1000L, alpha.GetProperty("total_reads").GetInt64());
-        Assert.Equal(33m, alpha.GetProperty("avg_reads_per_exec").GetDecimal());
+        Assert.Equal(33.33m, alpha.GetProperty("avg_reads_per_exec").GetDecimal());
         Assert.Equal(30L, alpha.GetProperty("executions").GetInt64());
         Assert.Equal("SELECT alpha", alpha.GetProperty("query_preview").GetString());
         Assert.True(alpha.GetProperty("has_plan").GetBoolean());

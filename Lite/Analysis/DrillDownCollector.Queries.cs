@@ -1177,7 +1177,7 @@ CROSS JOIN svr";
             execution_count = row[3] is null ? 0L : Convert.ToInt64(row[3]),
             avg_cpu_ms = row[4] is null ? 0.0 : Math.Round(Convert.ToDouble(row[4]), 2),
             avg_elapsed_ms = row[5] is null ? 0.0 : Math.Round(Convert.ToDouble(row[5]), 2),
-            avg_reads = row[6] is null ? 0.0 : Math.Round(Convert.ToDouble(row[6]), 0),
+            avg_reads = row[6] is null ? 0.0 : TrendPayloads.RoundRate(Convert.ToDouble(row[6]), 2),
             total_cpu_ms = row[7] is null ? 0.0 : Convert.ToDouble(row[7]) / 1000.0,
             total_reads = row[8] is null ? 0L : Convert.ToInt64(row[8]),
             total_spills = row[9] is null ? 0L : Convert.ToInt64(row[9]),

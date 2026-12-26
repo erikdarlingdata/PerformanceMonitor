@@ -188,6 +188,7 @@ public sealed class FinOpsApplicationConnectionsGoldenLiveTests
             case string s: writer.WriteStringValue(s); break;
             case int i: writer.WriteNumberValue(i); break;
             case long l: writer.WriteNumberValue(l); break;
+            case double f: writer.WriteNumberValue(f); break;
             case DateTime d: writer.WriteNumberValue((long)Math.Round((d - anchor).TotalMinutes)); break;
             case System.Collections.IDictionary map:
                 writer.WriteStartObject();

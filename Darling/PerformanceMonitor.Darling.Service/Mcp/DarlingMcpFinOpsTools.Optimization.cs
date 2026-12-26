@@ -134,7 +134,7 @@ public sealed partial class DarlingMcpFinOpsTools
             total_cpu_ms = r.TotalCpuMs,
             avg_cpu_ms_per_exec = FinOpsWireFigures.Clean(r.AvgCpuMsPerExec),
             total_reads = r.TotalReads,
-            avg_reads_per_exec = FinOpsWireFigures.Clean(r.AvgReadsPerExec),
+            avg_reads_per_exec = TrendPayloads.RoundRate(r.AvgReadsPerExec, 2),
             executions = r.Executions,
             /* #5320: judged on the whole statement, then cut to the 200 characters the SQL preview carries. */
             query_preview = McpHelpers.StatementPreview(r.FullQueryText, 200),

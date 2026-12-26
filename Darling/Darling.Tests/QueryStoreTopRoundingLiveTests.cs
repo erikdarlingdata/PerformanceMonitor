@@ -41,7 +41,7 @@ public sealed class QueryStoreTopRoundingLiveTests
         {
             var json = await DarlingMcpDataTools.GetQueryStoreTop(source, ServerName);
             Assert.Empty(McpReplyFloatNoiseLiveTests.NoisyNumbers(json));
-            var row = Assert.Single(JsonNode.Parse(json)!["queries"]!.AsArray())!;
+            var row = Query(json, 42);
             Assert.Equal(7, (long)row["execution_count"]!);
             /* (3 * 1000 + 4 * 1) / 7 microseconds is 429.142857 us, so 0.43 ms: rounded to two places, not 0.4291428571428571. */
             Assert.Equal(0.43, (double)row["avg_duration_ms"]!, 5);
@@ -50,6 +50,10 @@ public sealed class QueryStoreTopRoundingLiveTests
             Assert.Equal(0.57, (double)row["avg_logical_writes"]!, 5);
             Assert.Equal(4.86, (double)row["avg_physical_reads"]!, 5);
             Assert.Equal(1.57, (double)row["avg_rowcount"]!, 5);
+            /* #13324: 1 read in 300 executions keeps two significant digits, not 0. */
+            var small = Query(json, 43);
+            Assert.Equal(0.0033, (double)small["avg_logical_reads"]!, 9);
+            Assert.Equal(0.0033, (double)small["avg_physical_reads"]!, 9);
         });
     }
 
@@ -63,7 +67,7 @@ public sealed class QueryStoreTopRoundingLiveTests
         await WithSeededStoreAsync(async (source, ct) =>
         {
             var json = await DarlingWebEndpoints.BuildReadDispatch()["get_query_store_top"](new DefaultHttpContext(), source, null!);
-            var row = Assert.Single(JsonNode.Parse(json)!["queries"]!.AsArray())!;
+            var row = Query(json, 42);
             Assert.Equal(7, (long)row["execution_count"]!);
             AssertUnrounded(3004 / 7.0 / 1000, (double)row["avg_duration_ms"]!);
             AssertUnrounded(2704 / 7.0 / 1000, (double)row["avg_cpu_ms"]!);
@@ -73,6 +77,9 @@ public sealed class QueryStoreTopRoundingLiveTests
             AssertUnrounded(11 / 7.0, (double)row["avg_rowcount"]!);
         });
     }
+
+    private static JsonNode Query(string json, long queryId) =>
+        Assert.Single(JsonNode.Parse(json)!["queries"]!.AsArray(), q => (long)q!["query_id"]! == queryId)!;
 
     private static void AssertUnrounded(double expected, double actual)
     {
@@ -98,8 +105,11 @@ public sealed class QueryStoreTopRoundingLiveTests
         var now = DateTime.UtcNow;
         var intervals = new[]
         {
-            (Id: 1L, At: now.AddMinutes(-90), Executions: 3L, DurationUs: 1000L, CpuUs: 900L, Reads: 100L, Writes: 0L, Physical: 10L, Rows: 1L),
-            (Id: 2L, At: now.AddMinutes(-30), Executions: 4L, DurationUs: 1L, CpuUs: 1L, Reads: 1L, Writes: 1L, Physical: 1L, Rows: 2L),
+            (Id: 1L, Query: 42L, At: now.AddMinutes(-90), Executions: 3L, DurationUs: 1000L, CpuUs: 900L, Reads: 100L, Writes: 0L, Physical: 10L, Rows: 1L),
+            (Id: 2L, Query: 42L, At: now.AddMinutes(-30), Executions: 4L, DurationUs: 1L, CpuUs: 1L, Reads: 1L, Writes: 1L, Physical: 1L, Rows: 2L),
+            /* A second query: 1 read in 300 executions. */
+            (Id: 1L, Query: 43L, At: now.AddMinutes(-90), Executions: 1L, DurationUs: 1L, CpuUs: 1L, Reads: 1L, Writes: 0L, Physical: 1L, Rows: 1L),
+            (Id: 2L, Query: 43L, At: now.AddMinutes(-30), Executions: 299L, DurationUs: 1L, CpuUs: 1L, Reads: 0L, Writes: 0L, Physical: 0L, Rows: 1L),
         };
         foreach (var i in intervals)
         {
@@ -109,7 +119,7 @@ public sealed class QueryStoreTopRoundingLiveTests
                 INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
                     query_hash, query_plan_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes,
                     avg_physical_io_reads, avg_rowcount, min_dop, max_dop, last_execution_time, runtime_stats_interval_id)
-                VALUES ($1, $2, $3, $4, 'Sales', 42, 7, 'Regular', '0xAB', '0xCD', 'SELECT 1', $5, $6, $7, $8, $9, $10, $11, 1, 4, $2, $12)
+                VALUES ($1, $2, $3, $4, 'Sales', $13, $13, 'Regular', '0x' || $13::text, '0xCD', 'SELECT 1', $5, $6, $7, $8, $9, $10, $11, 1, 4, $2, $12)
                 """, connection);
             command.Parameters.AddWithValue(CollectionIdGenerator.Next());
             command.Parameters.AddWithValue(at);
@@ -123,6 +133,7 @@ public sealed class QueryStoreTopRoundingLiveTests
             command.Parameters.AddWithValue(i.Physical);
             command.Parameters.AddWithValue(i.Rows);
             command.Parameters.AddWithValue(i.Id);
+            command.Parameters.AddWithValue(i.Query);
             await command.ExecuteNonQueryAsync(ct);
         }
 

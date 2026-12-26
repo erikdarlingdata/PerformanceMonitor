@@ -85,14 +85,14 @@ GROUP BY query_hash
 HAVING SUM(delta_execution_count) > 0
 ORDER BY SUM(delta_worker_time) DESC, query_hash";
 
-    /* The pre-#6803 Optimization statement, verbatim. */
+    /* The pre-#6803 Optimization statement, with the reads per execution unrounded as the shipped one has them (#13324). */
     private const string OldExpensiveSql = @"
 SELECT
     database_name,
     SUM(delta_worker_time) / 1000.0 AS total_cpu_ms,
     CAST(SUM(delta_worker_time) / 1000.0 / NULLIF(SUM(delta_execution_count), 0) AS DECIMAL(19,2)) AS avg_cpu_ms,
     SUM(delta_logical_reads) AS total_reads,
-    CAST(SUM(delta_logical_reads) * 1.0 / NULLIF(SUM(delta_execution_count), 0) AS DECIMAL(19,0)) AS avg_reads,
+    CAST(SUM(delta_logical_reads) * 1.0 / NULLIF(SUM(delta_execution_count), 0) AS DOUBLE PRECISION) AS avg_reads,
     SUM(delta_execution_count) AS executions,
     LEFT(query_text, 200) AS query_preview,
     query_text AS full_query_text,
