@@ -262,8 +262,8 @@ export function hasExecutions(kind, rows) {
 /**
  * #13305: the notice over the plain grid when the earlier window has nothing to compare: `{ notice, detail }`. An empty answer's reason is the line an
  * empty panel shows for it (plainEmptyStrip), and `detail` is its whole text, null when the notice says it all. An answer with no reason gets the fixed
- * sentence. A window note the message lacks goes into `detail` only: Top Queries sends one note for a range nobody watched and for a quiet or purged range
- * of the hourly rollup, so it proves no outage. `win`: the earlier window (readPinWindow), which "in the last 24 hours" would misname.
+ * sentence. The note of an answer that names no reason goes into `detail` only: it proves no outage. `win`: the earlier window
+ * (readPinWindow), which "in the last 24 hours" would misname.
  */
 function noComparison(res, win) {
   const say = (reason) => NO_COMPARISON_DATA + (reason ? ": " + reason.replace(/\.$/, "") : "") + ".";

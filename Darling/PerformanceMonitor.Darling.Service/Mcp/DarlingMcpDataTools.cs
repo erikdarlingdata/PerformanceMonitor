@@ -176,6 +176,36 @@ public sealed partial class DarlingMcpDataTools
     }
 
     /// <summary>
+    /// #13308: the answer of an empty top read over a window the hourly rollup served without one bucket, when the collector stored rows
+    /// in it, so nobody can say that nothing ran. Null when no run succeeded or the runs stored no row.
+    /// </summary>
+    private static string? RollupHoldsNoneAnswer(
+        CollectorRunFacts ran, DateTime? ceiling, DateTime start, DateTime end, string collector, string ranked)
+    {
+        if (ran.SuccessfulRunsInWindow is not > 0 || ran.RowsCollectedInWindow == 0)
+        {
+            return null;
+        }
+
+        var firstHour = HourlyWindowEdges.ServedSpan(start, null, end, ceiling).Start;
+        var why = ceiling < end
+            ? $"The hourly rollup is built only to {RollupInstant(ceiling.Value)}, and it holds nothing of this range so far."
+            : firstHour > start
+                ? $"The hourly rollup keeps whole hours, so it was read from {RollupInstant(firstHour)} on, and it holds nothing after that."
+                : "The hourly rollup holds no measured row of this range.";
+        var stored = ran.RowsCollectedInWindow is { } rows
+            ? $"the {collector} collector stored {CountText.Plural(rows, "row")} in it"
+            : $"the {collector} collector ran in it, and its log does not say how many rows it stored";
+        return McpHelpers.Status(
+            "unavailable",
+            $"No {ranked} can be ranked for this window, but this is not a report that nothing ran: {stored}. {why}",
+            (default(McpWindowNotice) with { WindowTruncated = true, WindowState = "not_held", TruncationNote = why }).AsHints());
+    }
+
+    /// <summary>An instant as the watched-range sentences print it, which the web page turns into the viewer's clock.</summary>
+    private static string RollupInstant(DateTime utc) => utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC";
+
+    /// <summary>
     /// #12963: the answer of an empty top read that landed on the raw tier when that tier's rows of the window were stored and purged,
     /// else null. Asked before the filters' own sentences, which would speak for rows nobody read, and returned without the offline
     /// sentence. <paramref name="setup"/> is the read's engine and precondition answer, which still comes first.

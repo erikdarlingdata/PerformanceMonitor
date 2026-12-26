@@ -155,14 +155,18 @@ public sealed class McpQueryTools
                 /* #6226 (Darling's twin): the collector looked and nothing ran. query_stats stores only what executed since its
                    watermark, so a window in which it ran successfully and stored no row is a measurement (empty), not a gap
                    (unavailable). After not_collected, which names an engine that never runs the collector. */
+                WatchVerdict judged;
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "query_stats")
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_stats")
                     ?? EmptyCollectorRan(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "query_stats", hours_back, asOfUtc: windowEnd),
                         "query_stats", hours_back, "executed statements", database_name,
-                        watched: await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_stats", windowEnd.AddHours(-hours_back), windowEnd))
-                    ?? McpHelpers.Status("unavailable", "No query stats available for the specified time range.");
+                        watched: judged = await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_stats", windowEnd.AddHours(-hours_back), windowEnd))
+                    /* #13308: the reason nothing was watched goes in the hints, as in Darling. */
+                    ?? McpHelpers.Status(
+                        "unavailable", "No query stats available for the specified time range.",
+                        judged.IsAllClear ? null : default(McpWindowNotice).Judged(judged, windowEnd).AsHints());
             }
 
             if (rows.Count == 0 && (tagScope.Active || minMaxDop > 0))
