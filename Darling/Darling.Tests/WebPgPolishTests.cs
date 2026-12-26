@@ -64,6 +64,8 @@ public sealed class WebPgPolishTests
         Assert.Equal("AWS refused.", r.GetProperty("cloudMaintenance").GetString());
         Assert.Equal("The role lacks it.", r.GetProperty("cloudMaintenanceRefused").GetString());
         Assert.DoesNotContain("pending_maintenance", r.GetProperty("cloudMaintenanceFailed").GetString(), StringComparison.Ordinal);
+        Assert.All(r.GetProperty("cloudRefusedRange").EnumerateArray(), note =>
+            Assert.EndsWith(" so nothing was watched. The last run in this range read nothing: AWS refused.", note.GetString(), StringComparison.Ordinal));
         /* #13345: no short note shows a collector's internal name. */
         Assert.All(r.GetProperty("cloudShortNotes").EnumerateArray(), note => Assert.DoesNotContain("_", note.GetString(), StringComparison.Ordinal));
     }

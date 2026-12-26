@@ -77,7 +77,7 @@ internal static class CloudDataStart
         var starts = new Dictionary<string, DateTime>(await DataWindowFloor.FirstLookStartsAsync(
             postgres, Looks(isSqlServer, isAws, isAzure, eventsBack), serverId, start, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken), StringComparer.Ordinal);
         /* #13345: the provider's answer is shared, so a row can be read before the run that stored it. */
-        if (starts.TryGetValue(Members, out var members)
+        if (starts.TryGetValue(Members, out var members) && members > start
             && await FirstObservedAsync(postgres, isSqlServer, serverId, cancellationToken) is { } observed && observed < members)
         {
             starts[Members] = observed;

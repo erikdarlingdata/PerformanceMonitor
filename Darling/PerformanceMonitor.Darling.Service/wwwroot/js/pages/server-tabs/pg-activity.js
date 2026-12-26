@@ -415,8 +415,12 @@ export function pgPendingMaintenanceNoteShort(data) {
 }
 
 /* #13241: the short notes of the four cloud panels of a SQL Server. On Google and Azure, cluster_status is "precondition" only when no resource name or id is set.
-   On AWS the first sentence of each list's own note says what is missing. A short note of an empty grid says that there is a reason, and the read's own text is one click away. */
-const noteReason = (note) => plainText(String(note).split(/(?<=\.)\s/)[0]);
+   On AWS the first sentence of each list's own note says what is missing, and a refusal that follows it (#13345) is said too. A short note of an empty grid says that there is a reason, and the read's own text is one click away. */
+const noteReason = (note) => {
+  const [first, ...rest] = String(note).split(/(?<=\.)\s/);
+  const refusal = rest.find((s) => s.startsWith("The last run in this range read nothing:"));
+  return plainText(refusal ? first + " " + refusal : first);
+};
 function cloudEmptyNoteShort(data, note) {
   if (data.provider === "AWS") return note ? noteReason(note) : null;
   if (data.cluster_status === "precondition") {
