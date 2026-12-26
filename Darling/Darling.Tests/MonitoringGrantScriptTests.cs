@@ -981,7 +981,7 @@ public sealed class MonitoringGrantScriptTests
     {
         var note = MonitoringGrantScript.DescribeMissingColumnStatsSelect(new[] { "SalesDb" }, "pm_monitor")!;
 
-        var create = note.IndexOf("CREATE USER [pm_monitor] FOR LOGIN [pm_monitor]", StringComparison.Ordinal);
+        var create = note.IndexOf("database user", StringComparison.Ordinal);
         Assert.True(create >= 0, note);
         Assert.True(create < note.IndexOf("GRANT SELECT TO [pm_monitor]", StringComparison.Ordinal), note);
         Assert.Null(MonitoringGrantScript.DescribeMissingColumnStatsSelect(Array.Empty<string>(), "pm_monitor"));

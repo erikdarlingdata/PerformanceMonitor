@@ -11,12 +11,14 @@
     "mask": ["#statusbar .sb-updated", "#statusbar .sb-build", "#refresh-hint", ".chart-tooltip"]
   },
   "allowList": [],
-  "postgresServers": ["ui-pg"],
+  "postgresServers": ["ui-pg", "ui-cloud-pg"],
   "servers": [
     "ui-sql",
     "ui-pg",
     "ui-long-name-sql-server-production-east-region-cluster-demo-01-primary",
-    "ui-down-sql"
+    "ui-down-sql",
+    "ui-cloud-pg",
+    "ui-cloud-sql"
   ],
   "expectedOffline": [
     "ui-down-sql"
@@ -112,7 +114,7 @@
         "grids": [
           {
             "index": 0,
-            "exactRows": 4
+            "exactRows": 6
           }
         ]
       }
@@ -227,6 +229,24 @@
           {
             "title": "Host CPU and Memory",
             "state": "data"
+          },
+          {
+            "title": "xmin Horizon",
+            "state": "data"
+          },
+          {
+            "title": "Autovacuum Backlog",
+            "state": "data"
+          },
+          {
+            "title": "Extensions",
+            "state": "data",
+            "minRows": 16
+          },
+          {
+            "title": "Extension Install Census",
+            "state": "data",
+            "minRows": 6
           }
         ]
       }
@@ -288,6 +308,36 @@
             "title": "Deadlocks",
             "state": "data",
             "minRows": 1
+          },
+          {
+            "title": "Captured Plans",
+            "state": "data",
+            "minRows": 2
+          },
+          {
+            "title": "Plan Capture Readiness",
+            "state": "data",
+            "minRows": 8
+          },
+          {
+            "title": "Lock Activity (sampled)",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "Predicate Selectivity",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "Column Statistics",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "pg_cron Jobs",
+            "state": "data",
+            "minRows": 4
           }
         ]
       }
@@ -300,7 +350,7 @@
         "panels": [
           {
             "title": "Autovacuum Backlog",
-            "state": "empty"
+            "state": "data"
           },
           {
             "title": "Freeze Floor Tables",
@@ -316,6 +366,32 @@
             "title": "Operation Progress",
             "state": "data",
             "minRows": 3
+          },
+          {
+            "title": "Sessions Holding a Transaction Open",
+            "state": "data"
+          },
+          {
+            "title": "By Session",
+            "state": "data",
+            "minRows": 5
+          },
+          {
+            "title": "What Holds the Horizon",
+            "state": "data"
+          },
+          {
+            "title": "Horizon Holders",
+            "state": "data",
+            "minRows": 4
+          },
+          {
+            "title": "Tables Behind",
+            "state": "data"
+          },
+          {
+            "title": "Recommendations",
+            "state": "data"
           }
         ]
       }
@@ -330,6 +406,11 @@
             "title": "Wait Events",
             "state": "data",
             "minRows": 3
+          },
+          {
+            "title": "OS CPU by Query (pg_stat_kcache)",
+            "state": "data",
+            "minRows": 6
           }
         ]
       }
@@ -351,6 +432,11 @@
           {
             "title": "I/O Trend",
             "state": "data"
+          },
+          {
+            "title": "Buffer Pool Residency",
+            "state": "data",
+            "minRows": 5
           }
         ]
       }
@@ -374,6 +460,11 @@
           {
             "title": "Standby Replay",
             "state": "data"
+          },
+          {
+            "title": "Logical Subscriptions",
+            "state": "data",
+            "minRows": 3
           }
         ]
       }
@@ -386,12 +477,40 @@
         "panels": [
           {
             "title": "By Table",
-            "state": "empty"
+            "state": "data",
+            "minRows": 6
           },
           {
             "title": "Index Gaps",
             "state": "data",
             "minRows": 3
+          },
+          {
+            "title": "Bloat Estimates",
+            "state": "data"
+          },
+          {
+            "title": "Index Usage",
+            "state": "data"
+          },
+          {
+            "title": "By Index",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "Index Bloat (estimated)",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "Index Bloat (only indexes with a figure)",
+            "state": "data",
+            "minRows": 5
+          },
+          {
+            "title": "Index Candidates",
+            "state": "data"
           }
         ]
       }
@@ -458,6 +577,64 @@
       "hash": "#/pg-logs?server=ui-pg",
       "server": "ui-pg",
       "expect": {}
+    },
+    {
+      "name": "ui-cloud-pg-overview",
+      "hash": "#/server/ui-cloud-pg",
+      "server": "ui-cloud-pg",
+      "expect": {
+        "panels": [
+          { "title": "Instance CPU", "state": "data" }
+        ]
+      }
+    },
+    {
+      "name": "ui-cloud-pg-activity",
+      "hash": "#/server/ui-cloud-pg/activity",
+      "server": "ui-cloud-pg",
+      "expect": {
+        "panels": [
+          { "title": "Instance Events", "state": "data", "minRows": 7 },
+          { "title": "Instance Signals", "state": "data", "minRows": 8 },
+          { "title": "Cluster Members", "state": "data", "minRows": 3 },
+          { "title": "Pending Maintenance", "state": "data", "minRows": 2 }
+        ]
+      }
+    },
+    {
+      "name": "ui-cloud-pg-waits",
+      "hash": "#/server/ui-cloud-pg/waits",
+      "server": "ui-cloud-pg",
+      "expect": {
+        "panels": [
+          { "title": "Wait Events", "state": "data", "minRows": 3 }
+        ]
+      }
+    },
+    {
+      "name": "ui-cloud-pg-timeline",
+      "hash": "#/server/ui-cloud-pg/timeline",
+      "server": "ui-cloud-pg",
+      "expect": {
+        "strips": [
+          { "key": "waits", "state": "data" },
+          { "key": "cpu", "state": "data" },
+          { "key": "tps", "state": "data" }
+        ]
+      }
+    },
+    {
+      "name": "ui-cloud-sql-changes",
+      "hash": "#/server/ui-cloud-sql/changes",
+      "server": "ui-cloud-sql",
+      "expect": {
+        "panels": [
+          { "title": "Cloud Instance Events", "state": "data", "minRows": 7 },
+          { "title": "Cloud Instance Metrics", "state": "data", "minRows": 8 },
+          { "title": "Cloud Instances", "state": "data", "minRows": 2 },
+          { "title": "Cloud Maintenance", "state": "data", "minRows": 2 }
+        ]
+      }
     },
     {
       "name": "alerts",

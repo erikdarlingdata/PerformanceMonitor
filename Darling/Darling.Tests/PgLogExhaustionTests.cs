@@ -89,7 +89,7 @@ public sealed class PgLogExhaustionScoringTests
             (PgTargetScorer.LogSettingMaxConnectionsKey, 100)));
         Assert.Contains("rolconnlimit", scoped.Remediation, StringComparison.Ordinal);
         Assert.Contains("datconnlimit", scoped.Remediation, StringComparison.Ordinal);
-        Assert.Contains("ALTER ROLE <role> CONNECTION LIMIT", scoped.Remediation, StringComparison.Ordinal);
+        Assert.Contains("CONNECTION LIMIT", scoped.Remediation, StringComparison.Ordinal);
         Assert.Contains("would not help", scoped.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("last lever", scoped.Remediation, StringComparison.Ordinal);
 

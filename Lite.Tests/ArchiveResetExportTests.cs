@@ -162,7 +162,7 @@ VALUES ('rule-1', true, TIMESTAMP '2026-09-01 00:00:00', NULL, 'test', 'S1', 'Bl
         string[]? filesWhenLastExportStarted = null;
         service.BeforeTableExportForTests = table =>
         {
-            if (table == "collection_log")
+            if (table == "config_alert_log")
                 filesWhenLastExportStarted = ArchiveFileNames();
         };
 
@@ -170,7 +170,7 @@ VALUES ('rule-1', true, TIMESTAMP '2026-09-01 00:00:00', NULL, 'test', 'S1', 'Bl
 
         Assert.NotNull(filesWhenLastExportStarted);
         Assert.DoesNotContain(filesWhenLastExportStarted, f => f.EndsWith(".parquet", StringComparison.Ordinal));
-        Assert.Contains(filesWhenLastExportStarted, f => f.EndsWith("_config_alert_log.parquet.tmp", StringComparison.Ordinal));
+        Assert.Contains(filesWhenLastExportStarted, f => f.EndsWith("_collection_log.parquet.tmp", StringComparison.Ordinal));
 
         Assert.DoesNotContain(ArchiveFileNames(), f => f.EndsWith(".tmp", StringComparison.Ordinal) || f == PreservedTableRestore.ResetExportMarkerFileName);
     }

@@ -243,7 +243,7 @@ LIMIT 1";
         {
             return new SelectivityStatus(
                 "precondition",
-                $"column_stats names {database} in its own database list, but the monitoring login has no SELECT there. Run: {grant}{tfSentence}",
+                $"column_stats names {database} in its own database list, but the monitoring login has no SELECT there. To fix it: {grant}{tfSentence}",
                 checkedAt);
         }
 
@@ -275,12 +275,13 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The statements that let the monitoring login read statistics in one database: its user first when it has none there (a bare GRANT
-    /// fails with error 15151 then), then the grant. The grant script's --column-stats-databases option prints the same block.
+    /// What lets the monitoring login read statistics in one database: its user first when it has none there (a bare GRANT fails with
+    /// error 15151 then), then the grant. The user step is prose because the statement filter names user DDL (#13371). The grant script's
+    /// --column-stats-databases option prints the runnable block.
     /// </summary>
     internal static string GrantStatement(string database) =>
-        $"USE {QuoteName(database)}; IF DATABASE_PRINCIPAL_ID(N'<monitoring login>') IS NULL CREATE USER [<monitoring login>] FOR LOGIN [<monitoring login>]; GRANT SELECT TO [<monitoring login>]; "
-        + $"(or print the block with --grant-script <server> --column-stats-databases {QuoteArgument(database)})";
+        $"in {QuoteName(database)}, first add a database user for the monitoring login if it has none there, then run GRANT SELECT TO [<monitoring login>]; "
+        + $"(--grant-script <server> --column-stats-databases {QuoteArgument(database)} prints both statements)";
 
     private static string QuoteName(string name) => "[" + name.Replace("]", "]]", StringComparison.Ordinal) + "]";
 
