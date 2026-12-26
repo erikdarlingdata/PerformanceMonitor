@@ -628,7 +628,9 @@ public static partial class PgTargetAdvice
             : string.Empty;
         var checkpoint = KnobFact(facts, PgTargetFactKeys.CheckpointPressure);
         var pressure = checkpoint is not null && checkpoint.BaseSeverity > 0
-            ? " Checkpoint pressure co-fired this window: the volume has already reached max_wal_size ahead of the timer; that finding carries the sizing arithmetic."
+            ? PgConfigSizing.MaxWalSizeHoldsMeasuredWal(KnobFact(facts, PgTargetFactKeys.ConfigMaxWalSize), checkpoint) == true
+                ? " Checkpoint pressure co-fired this window, although max_wal_size holds the average WAL rate: that finding names the other causes."
+                : " Checkpoint pressure co-fired this window: the volume has already reached max_wal_size ahead of the timer; that finding carries the sizing arithmetic."
             : " Checkpoints were not yet forced this window: this is the leading edge, before the checkpointer or a slot consumer shows it.";
 
         return block with { Investigation = block.Investigation + against + pressure };

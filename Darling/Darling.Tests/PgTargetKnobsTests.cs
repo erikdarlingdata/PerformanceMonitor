@@ -798,6 +798,13 @@ public sealed class PgTargetKnobsTests
                 Assert.Equal("max_wal_size is 1 GB: the shipped default", maxWal.GetProperty("advice").GetProperty("headline").GetString());
             }
 
+            /* 1 MB of WAL a minute fits in 1 GB and every checkpoint is timed, so the default needs no advisory. */
+            for (var minute = 0; minute <= 4 * 60 + 1; minute++)
+                await PlantWriteStatsAsync(connection, QuietServerId, QuietServerName, windowStart.AddMinutes(minute - 1),
+                    requested: 10, timed: 500 + minute / 5, walBytes: 1_000_000_000_000L + minute * 1024L * 1024, ct);
+            using (var doc = JsonDocument.Parse(await DarlingMcpTools.AnalyzeServer(service, postgres, QuietServerName, 4, as_of: asOf)))
+                Assert.Equal(PgTargetFactKeys.ConfigSharedBuffers, Assert.Single(doc.RootElement.GetProperty("findings").EnumerateArray()).GetProperty("root_fact").GetProperty("key").GetString());
+
             /* ── the churning target: PG_CHECKPOINT_PRESSURE → CONFIG_PG_MAX_WAL_SIZE with the measured numbers. */
             var churn = await DarlingMcpTools.AnalyzeServer(service, postgres, ChurnServerName, 4, as_of: asOf);
             using (var doc = JsonDocument.Parse(churn))
