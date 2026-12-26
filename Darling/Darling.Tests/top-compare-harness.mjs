@@ -6,6 +6,7 @@
    It runs a live read on Active Queries after a failed refresh and while a refresh waits (#13128).
    Last, it refreshes the panels that draw themselves again from a picker of their own, and reports whether a pick reaches the page.
        node top-compare-harness.mjs <path to wwwroot/js>
+   With a second argument, a JSON file of `{ name, kind, reply }`, it only draws the page for each as the earlier window's reply (#13305), see reasons().
    The whole js tree is copied into a scratch folder beside a package.json that marks it as an ES module (#5279). */
 import fs from "node:fs";
 import os from "node:os";
@@ -68,6 +69,10 @@ try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   const tc = await import(pathToFileURL(path.join(scratch, "pages", "top-compare.js")).href);
+  if (process.argv[3]) {
+    console.log(JSON.stringify(await reasons(tc, JSON.parse(fs.readFileSync(process.argv[3], "utf8")))));
+    process.exit(0);
+  }
   const DAY = 86400000;
   const end = Date.parse("2026-10-21T12:00:00Z");
   const out = {};
@@ -107,6 +112,7 @@ try {
     ok: plan(data(current), data(baseline)),
     baselineEmpty: plan(data(current), { kind: "empty", message: "none" }),
     baselineError: plan(data(current), { kind: "error", message: "boom" }),
+    baselineNoReason: plan(data(current), { kind: "empty", message: "" }),
     baselineNoExecutions: plan(data(current), data([q("0xA", "d", 0, 0, 0)])),
     baselineNoRows: plan(data(current), data([])),
     currentError: plan({ kind: "error", message: "x" }, data(baseline)),
@@ -122,6 +128,36 @@ try {
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
+}
+
+/* #13305: the page for each reply of the earlier window, this window having one row: `notice` (the line above the plain grid, null for none), `more` (what
+   its "More detail" opens), `panel` (the line an empty panel draws for the same reply) and `cells` (the drawn cells, none for the plain grid).
+   `side: "now"` gives the reply to this window instead, and the row to the earlier one. */
+async function reasons(tc, cases) {
+  const util = await import(pathToFileURL(path.join(scratch, "util.js")).href);
+  const { VIZ } = await import(pathToFileURL(path.join(scratch, "panels.js")).href);
+  const find = (n, ok, acc = []) => { if (ok(n)) acc.push(n); n.children.forEach((c) => find(c, ok, acc)); return acc; };
+  const out = {};
+  for (const { name, kind, reply, side } of cases) {
+    const row = { database_name: "d", query_hash: "0xA", query_text: "select 1", full_name: "dbo.p", execution_count: 5, avg_elapsed_ms: 1, avg_duration_ms: 1, avg_cpu_ms: 1 };
+    const rows = JSON.stringify({ [kind === "procedures" ? "procedures" : "queries"]: [row], truncated: false, window_truncated: false });
+    const text = typeof reply === "string" ? reply : JSON.stringify(reply);
+    globalThis.fetch = async (url) => ({ status: 200, ok: true, text: async () => (String(url).includes("as_of") === (side !== "now") ? text : rows) });
+    const body = new FakeNode("div");
+    const panel = new FakeNode("div");
+    panel.appendChild(body);
+    const holder = tc.compareCard({ kind, params: { server: "a", hours: 1, top: 100 }, pick: "yesterday", server: "a", endMs: Date.parse("2026-10-21T12:00:00Z"), title: "t",
+      shell: () => ({ panel, body }), viz: VIZ, statement: (s) => new FakeText(s), plain: () => new FakeNode("div") });
+    await turns(25);
+    const strip = find(holder, (n) => /\bstrip notice\b/.test(n.className))[0];
+    const res = await util.readTool("get_top_queries_by_cpu", { server: "a", hours: 1, ...(side === "now" ? {} : { as_of: "2026-10-20T12:00:00Z" }) });
+    const own = res.kind === "empty" && res.message ? util.plainEmptyStrip(res) : null;
+    out[name] = {
+      notice: strip ? strip.children[0].textContent : null, more: strip && strip.children[1] ? strip.children[1].textContent : null,
+      panel: own ? own.children[0].textContent : null, cells: find(holder, (n) => n.tag === "td").map((n) => n.textContent),
+    };
+  }
+  return out;
 }
 
 /* #13190: the drawn grid when a row is missing from one window's list: cells as text, for a list that is whole, cut, or of a window the

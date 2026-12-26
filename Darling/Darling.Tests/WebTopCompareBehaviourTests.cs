@@ -27,11 +27,19 @@ public sealed class WebTopCompareBehaviourTests
 
     private static JsonElement Run() => Harness.Value;
 
-    private static JsonElement RunHarness()
+    private static JsonElement RunHarness() => RunHarness(null);
+
+    /// <summary>The harness's own run, or with <paramref name="repliesFile"/> the page it draws for each reply in that file (#13305).</summary>
+    internal static JsonElement RunHarness(string? repliesFile)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "top-compare-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
+        if (repliesFile is not null)
+        {
+            psi.ArgumentList.Add(repliesFile);
+        }
+
         Process proc;
         try
         {
@@ -345,12 +353,19 @@ public sealed class WebTopCompareBehaviourTests
 
         Assert.Equal("delta", plans.GetProperty("ok").GetProperty("mode").GetString());
         Assert.Equal(6, plans.GetProperty("ok").GetProperty("rows").GetInt32());
-        foreach (var name in new[] { "baselineEmpty", "baselineError", "baselineNoExecutions", "baselineNoRows" })
+        foreach (var name in new[] { "baselineEmpty", "baselineError", "baselineNoReason", "baselineNoExecutions", "baselineNoRows" })
         {
             var plan = plans.GetProperty(name);
             Assert.Equal("plain", plan.GetProperty("mode").GetString());
             Assert.StartsWith("No data for the comparison window", plan.GetProperty("notice").GetString());
         }
+
+        // #13305: a reply that gives a reason, or a failed read, says it. The others have none, so they share the fixed sentence.
+        string Notice(string name) => plans.GetProperty(name).GetProperty("notice").GetString()!;
+        Assert.Contains("none", Notice("baselineEmpty"), System.StringComparison.Ordinal);
+        Assert.Contains("boom", Notice("baselineError"), System.StringComparison.Ordinal);
+        Assert.Single(new[] { Notice("baselineNoReason"), Notice("baselineNoExecutions"), Notice("baselineNoRows") }.Distinct());
+        Assert.DoesNotContain(":", Notice("baselineNoReason"), System.StringComparison.Ordinal);
 
         // #6353: this window being the empty or unread one is said by its own card; the comparison notice would blame the wrong window.
         foreach (var name in new[] { "currentError", "currentEmpty", "bothEmpty" })
