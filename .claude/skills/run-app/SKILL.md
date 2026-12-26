@@ -71,7 +71,7 @@ The Viewer reads the store directly, so it needs no running service.
    ```
 
 3. Build the Viewer in Release.
-4. Close every running Viewer, also one in the tray. If you did not start it, ask first. A second copy hands over to the running one and exits, so you would see the store of the running one.
+4. Close every running Viewer, also one in the tray. If you did not start it, ask first. A second copy hands over to the running one and exits. You then see the store of the running one.
 5. Set `DARLING_CONFIG` to `<new folder>\cfg\darling.json` and start the Viewer from the same shell. Without that variable, the Viewer can open the store of an installed Darling service.
 6. For pictures, close that Viewer and run UiWalk from the same shell. UiWalk starts its own copy. Name the two servers that have data. `tools/ui-smoke-wpf/walk/README.md` says where to get the exe and lists every option:
 
