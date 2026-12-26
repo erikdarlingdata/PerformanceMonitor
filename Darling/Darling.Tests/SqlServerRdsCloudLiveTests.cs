@@ -399,6 +399,25 @@ public sealed class SqlServerRdsCloudLiveTests
             await RowsAsync(connection, PointsSql, ct));
     });
 
+    /// <summary>Three runs without a row read as a collector that stopped, so a shorter schedule leaves out two runs as well.</summary>
+    [Fact]
+    public Task OnAShorterSchedule_CloudWatch_IsStillAskedOnEveryThirdRun() => WithStoreAsync(async (_, store, ct) =>
+    {
+        var aws = new FakeAws();
+        var now = s_noon;
+        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), clock: () => now);
+        var asked = new List<int>();
+
+        for (var i = 0; i < 7; i++)
+        {
+            await run("instance_cloud_metrics", Host, null, ct);
+            asked.Add(aws.CloudWatch.Requests.Count);
+            now = now.AddMinutes(3);
+        }
+
+        Assert.Equal([1, 1, 1, 2, 2, 2, 3], asked);
+    });
+
     [Fact]
     public Task AReadThatFailed_OrWasNotStored_IsAskedAgainOnTheNextRun_AndSoIsTheFirstAfterAStart() => WithStoreAsync(async (connection, store, ct) =>
     {

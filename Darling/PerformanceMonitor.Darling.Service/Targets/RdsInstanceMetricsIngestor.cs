@@ -55,8 +55,12 @@ public sealed class RdsInstanceMetricsIngestor
     /// collector's 5, so the third run after it asks even when it starts early.</summary>
     internal static readonly TimeSpan SqlServerAskAgainAfter = TimeSpan.FromMinutes(12.5);
 
-    /// <summary>When CloudWatch last answered for each SQL Server and its points were stored. Empty after a start, so the first run asks.</summary>
-    private readonly ConcurrentDictionary<(int ServerId, string Host), DateTime> _sqlServerReadAt = new();
+    /// <summary>#13302: how many runs in a row may leave the read out. Three runs without a row read as a collector that stopped
+    /// (<see cref="PerformanceMonitor.Common.CollectorHealthClassifier.ProductiveZeroRunStreak"/>), which matters on a shorter schedule.</summary>
+    private const int MaxLeftOut = 2;
+
+    /// <summary>When CloudWatch last answered for each SQL Server and its points were stored, and the runs left out since. Empty after a start, so the first run asks.</summary>
+    private readonly ConcurrentDictionary<(int ServerId, string Host), (DateTime At, int LeftOut)> _sqlServerReads = new();
 
     public RdsInstanceMetricsIngestor(
         NpgsqlDataSource postgres,
@@ -149,9 +153,14 @@ public sealed class RdsInstanceMetricsIngestor
 
         /* A SQL Server's read returns every point since the newest stored one, so two of three runs leave it out (#13302). A last read in the
            future is a clock that was set back, so it does not count. */
-        var leaveOut = isSqlServer && _sqlServerReadAt.TryGetValue((serverId, host), out var readAt)
-            && now >= readAt && now - readAt < SqlServerAskAgainAfter;
+        var leaveOut = _sqlServerReads.TryGetValue((serverId, host), out var last)
+            && last.LeftOut < MaxLeftOut && now >= last.At && now - last.At < SqlServerAskAgainAfter;
         store.AskedCloudWatch = !leaveOut;
+
+        if (leaveOut)
+        {
+            _sqlServerReads[(serverId, host)] = last with { LeftOut = last.LeftOut + 1 };
+        }
 
         IReadOnlyList<RdsMetricPoint> points;
 
@@ -242,7 +251,7 @@ public sealed class RdsInstanceMetricsIngestor
         /* Only after the points are stored, so a failed write is asked for again on the next run. */
         if (isSqlServer && !leaveOut)
         {
-            _sqlServerReadAt[(serverId, host)] = now;
+            _sqlServerReads[(serverId, host)] = (now, 0);
         }
 
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = leaveOut ? NotAskedNote : null };
@@ -250,7 +259,7 @@ public sealed class RdsInstanceMetricsIngestor
 
     /// <summary>The run log's sentence for a run that left the CloudWatch read out (#13302). It is no did-not-look note: nothing is missing.</summary>
     internal const string NotAskedNote =
-        "CloudWatch was not asked this cycle: it is asked about every 15 minutes, and each read returns every point since the last one";
+        "CloudWatch was not asked this cycle: it is asked on every third run or after about 15 minutes, whichever is first, and each read returns every point since the last one";
 
     /// <summary>
     /// What the volume is allowed to do (#13242), in the units of the metrics beside it. The gp2 reply has no IOPS, so its baseline is
