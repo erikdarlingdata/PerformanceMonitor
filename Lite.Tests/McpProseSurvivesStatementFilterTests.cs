@@ -8,6 +8,7 @@
 
 using System.Linq;
 using Darling.Tests;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -35,6 +36,19 @@ public sealed class McpProseSurvivesStatementFilterTests
             .Select(t => t.Name + " (" + t.Verdict + ")")
             .ToList();
         Assert.True(withheld.Count == 0, "guide tail(s) the statement filter withholds: " + string.Join(", ", withheld));
+    }
+
+    /// <summary>#13371: the missing-grant notes Lite stores and serves. Both still name the server role.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheMissingGrantNotes_AreNotNamed(bool azure)
+    {
+        var note = azure
+            ? new AzureDatabaseGrantMissingException("Sales", "pm", "pm").Message
+            : IdentityCapacityCollector.SkipReasonText(IdentityCapacityCollector.SkipNoViewDefinition)!;
+        Assert.Contains("##MS_DefinitionReader##", note, System.StringComparison.Ordinal);
+        Assert.Same(note, SensitiveStatements.Text(note));
     }
 
     /// <summary>#10822: the shared test judge is a copy of the production check with a longer timeout, and a copy can

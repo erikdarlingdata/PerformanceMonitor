@@ -180,6 +180,21 @@ public sealed class GooglePostgresTargetTests
         Assert.All(facets.Values, f => Assert.DoesNotContain("ALTER SYSTEM SET", f.Detail, StringComparison.Ordinal));
     }
 
+    /// <summary>#13371: the readiness detail for a library loaded per session reads through the statement filter (#4348).</summary>
+    [Fact]
+    public async Task PlanCaptureReadiness_ALibraryLoadedPerSession_IsNotNamedByTheStatementFilter()
+    {
+        var facets = await ReadinessAsync(null, new()
+        {
+            ["shared_preload_libraries"] = "pg_stat_statements", ["session_preload_libraries"] = "auto_explain",
+        });
+        var (satisfied, _, detail) = facets["library_loaded"];
+
+        Assert.True(satisfied);
+        Assert.Contains("session_preload_libraries", detail, StringComparison.Ordinal);
+        Assert.Same(detail, PerformanceMonitor.Common.SensitiveStatements.Text(detail));
+    }
+
     private static async Task<Dictionary<string, (bool Satisfied, string Observed, string Detail)>> ReadinessAsync(string? resourceName, Dictionary<string, string> settings)
     {
         var ct = TestContext.Current.CancellationToken;

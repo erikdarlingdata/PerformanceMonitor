@@ -688,7 +688,7 @@ public static class MonitoringGrantScript
 
     /// <summary>
     /// The warning the connection test adds when the login lacks SELECT in a database listed for column_stats (#8798), or null when
-    /// none is missing. The statement names the database and the grant; the script's <c>--column-stats-databases</c> option prints the whole block.
+    /// none is missing. It names the database, the user step and the grant. The user step is prose because the statement filter names user DDL (#13371). The script's <c>--column-stats-databases</c> option prints the whole block.
     /// </summary>
     public static string? DescribeMissingColumnStatsSelect(IReadOnlyList<string> missingDatabases, string principal)
     {
@@ -698,7 +698,7 @@ public static class MonitoringGrantScript
         }
 
         var lines = missingDatabases.Select(d =>
-            $"SELECT is missing in {Quote(d)} (USE {Quote(d)}; IF DATABASE_PRINCIPAL_ID({Literal(principal)}) IS NULL CREATE USER {Quote(principal)} FOR LOGIN {Quote(principal)}; GRANT SELECT TO {Quote(principal)};)");
+            $"SELECT is missing in {Quote(d)} (add a database user for the login {Quote(principal)} there if it has none, then run GRANT SELECT TO {Quote(principal)}; in that database)");
         return "The column_stats collector is on for databases this login cannot read: " + string.Join("; ", lines)
             + ". Those databases return no column selectivity until it is granted. The --grant-script command with --column-stats-databases prints the full block.";
     }

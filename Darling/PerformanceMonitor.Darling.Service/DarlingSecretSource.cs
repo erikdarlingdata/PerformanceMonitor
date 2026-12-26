@@ -201,7 +201,7 @@ public static class DarlingSecretSource
         if (path.StartsWith(ComposeSecretsMount, StringComparison.Ordinal) && path.Length > ComposeSecretsMount.Length)
         {
             var secret = path[ComposeSecretsMount.Length..];
-            return $"The file is not there: '{path}' is where compose mounts the secret '{secret}'. "
+            return $"The file is not there: '{path}' is where compose mounts the secret named '{secret}'. "
                 + "Compose mounts a secret only when 'docker compose up -d' runs after the secret is listed under the service and under secrets: in docker-compose.yml, "
                 + "and 'docker compose restart' does not mount it.";
         }

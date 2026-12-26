@@ -213,7 +213,7 @@ internal static class PgPlanRules
                 findings.Add(Finding(
                     RuleSpill, severity, node,
                     $"{Label(node)} did not fit in work_mem{used} (sort method {node.SortMethod ?? "unknown"}).{Ms(exclusive)}",
-                    "Give the statement more sort memory: SET work_mem = '<size>' for the session, or ALTER ROLE <role> SET work_mem = '<size>' for the role that runs it. "
+                    "Give the statement more sort memory: SET work_mem = '<size>' for the session, or the same work_mem on the role that runs it (a role-level SET, used from its next session). "
                     + "work_mem applies per sort or hash node per backend, so a high global value multiplies across concurrent queries. Read the current value from pg_server_config first, "
                     + "and size it above the kB written. An index on the sort keys avoids the sort at the cost of a build and write overhead."));
             }
@@ -330,7 +330,7 @@ internal static class PgPlanRules
             RuleJitShare, share >= JitShareCritical ? PlanWarningSeverity.Critical : PlanWarningSeverity.Warning, plan.Root,
             $"JIT compilation took {N(jitMs)} ms of a {N(duration.Value)} ms statement ({(share * 100).ToString("N0", CultureInfo.InvariantCulture)} percent) for {N(plan.Jit.Functions ?? 0)} function(s).",
             "When the statement is not a long analytic scan, raise the JIT cost thresholds so it stops compiling: SET jit_above_cost = <higher>, and jit_inline_above_cost / jit_optimize_above_cost above it, "
-            + "per role with ALTER ROLE <role> SET ... or per database with ALTER DATABASE. SET jit = off turns it off outright and loses the speedup on the large queries it was built for. "
+            + "for one role or one database (a role-level or database-level SET). SET jit = off turns it off outright and loses the speedup on the large queries it was built for. "
             + "No restart is needed for either."));
     }
 
