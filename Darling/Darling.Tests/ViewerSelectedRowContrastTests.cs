@@ -56,6 +56,8 @@ public sealed class ViewerSelectedRowContrastTests
             Assert.NotEmpty(drawn);
             Assert.All(drawn, t => Assert.Equal(color, t.Color?.ToString()));
         }
+
+        Assert.Equal(4, reading.Unselected.Count(t => t.HasHeat));
     }
 
     private static T WithTheme<T>(string theme, Func<T> body)

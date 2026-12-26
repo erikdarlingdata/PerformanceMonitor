@@ -23,7 +23,7 @@ using PerformanceMonitor.Ui;
 /// </summary>
 internal static class SelectedRowProbe
 {
-    internal sealed record Text(string Where, string Column, Color? Color);
+    internal sealed record Text(string Where, string Column, Color? Color, bool HasHeat);
 
     internal sealed record Reading(List<Text> Unselected, List<string> UnreadableOnSelection);
 
@@ -103,7 +103,8 @@ internal static class SelectedRowProbe
         window.Content = grid;
         grid.ItemsSource = new[] { row };
         grid.UpdateLayout();
-        reading.Unselected.AddRange(Texts(grid).Select(t => new Text(where, Label(t.Cell.Column), (t.Block.Foreground as SolidColorBrush)?.Color)));
+        reading.Unselected.AddRange(Texts(grid).Select(t => new Text(where, Label(t.Cell.Column), (t.Block.Foreground as SolidColorBrush)?.Color,
+            (t.Block.Parent as Border)?.Background is SolidColorBrush { Color.A: > 0 })));
 
         grid.SelectedItem = row;
         grid.UpdateLayout();
