@@ -131,6 +131,8 @@ COMMENT_PATH = re.compile(r"(?<![\w./\-])((?:[\w.\-]+/)+[\w\-]+\.[A-Za-z][A-Za-z
 TEST_DIR = re.compile(r"(^|/)[\w.]*Tests?/")
 # A WPF resource address: `pack://application:,,,/<assembly>;component/<path>`, the scheme optional.
 PACK_URI = re.compile(r"([\w.]+);component/([^\"\s<]*)")
+# A repo path with a part put together at run time: `$"Lite/Themes/{name}Theme.xaml"`.
+BUILT_PATH = re.compile(r'\$"([\w.\-]+/[^"\s]*\{[^"\s]*\.(\w+))"')
 TEST_METHOD = re.compile(r"\[\s*(?:\w*Fact|\w*Theory)\b")
 SKIP_DIRS = ("bin/", "obj/", "node_modules/")
 
@@ -413,7 +415,9 @@ def analyze_source(text: str, repo: Repo, own_file: str, own_types: set[str]) ->
                     patterns[f] = None
                     tools += 1
     walks = reads and "AllDirectories" in text
-    return {"patterns": list(dict.fromkeys(list(patterns) + pack_patterns(text, repo))), "reads_text": reads, "walks_tree": walks, "tool_hits": tools,
+    built = [p for p in built_path_patterns(text, repo) if p != own_file]
+    return {"patterns": list(dict.fromkeys(list(patterns) + pack_patterns(text, repo) + built)), "reads_text": reads,
+            "walks_tree": walks, "tool_hits": tools,
             # A class that walks directories as text and names no place to walk, or only a bare wildcard, reads the tree.
             "tree": walks and (bare_glob or not patterns)}
 
@@ -429,6 +433,17 @@ def pack_patterns(text: str, repo: Repo) -> list[str]:
         for project in repo.by_basename.get(assembly + ".csproj", []):
             folder = project.rsplit("/", 1)[0] + "/" if "/" in project else ""
             for pat in repo.resolve(folder + path, False):
+                found[pat] = None
+    return list(found)
+
+
+def built_path_patterns(text: str, repo: Repo) -> list[str]:
+    """The repo files a source names by a path with an interpolated part, as a wildcard under a named top folder."""
+    found: dict[str, None] = {}
+    for path, ext in BUILT_PATH.findall(text):
+        path = re.sub(r"\{[^{}]*\}", "*", path)
+        if "{" not in path and ext in FILE_EXT and path.split("/", 1)[0] in repo.top_dirs:
+            for pat in repo.resolve(path, False):
                 found[pat] = None
     return list(found)
 

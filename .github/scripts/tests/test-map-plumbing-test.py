@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Checks for test-map.py's store-setup plumbing rule (#10401) and its WPF resource addresses (#13358). Run: python -I .github/scripts/tests/test-map-plumbing-test.py
+"""Checks for test-map.py's store-setup plumbing rule (#10401) and its theme edges (#13358).
+Run: python -I .github/scripts/tests/test-map-plumbing-test.py
 
 plumbing_edges() is pure, so the checks feed it a small synthetic suite: a xunit collection whose members all ran the
 store setup (Setup.cs) in their shared fixture, one member whose source names the setup, one that has nothing else to
@@ -223,14 +224,15 @@ in_string = ('static string Open = "/*";\n[Collection("live-postgres")]\npublic 
              'static string Close = "*/";\n')
 check("a slash-star inside a string does not open a comment", TM.class_collections(in_string), {"AfterStringLiveTests": {"live-postgres"}})
 
-# #13358: a theme's only edge to a test is the resource address the test loads it by.
+# #13358: a theme's only edge to a test is the address or path the test loads it by.
 VIEWER = "Darling/Proj.Viewer/"
 uri = "pack://application:,,,/Proj.Viewer;component/Themes/"
 themed = build(whole=True, extra={
     VIEWER + "Proj.Viewer.csproj": "<Project />\n", VIEWER + "Themes/DarkTheme.xaml": "<R />\n", VIEWER + "Themes/LightTheme.xaml": "<R />\n",
     "Darling/Darling.Tests/ThemeHost.cs": 'namespace Darling.Tests { public static class ThemeHost { string U = $"%s{name}Theme.xaml"; } }\n' % uri,
 }, bodies={"LiveATests": 'string U = "%sDarkTheme.xaml";' % uri, "LiveBTests": 'string U = $"%s{name}Theme.xaml";' % uri,
-           "LiveCTests": 'string U = $"%s{(dark ? "Dark" : "Light")}Theme.xaml";' % uri, "LiveDTests": "object H = ThemeHost.Load();"})
+           "LiveCTests": 'string U = $"%s{(dark ? "Dark" : "Light")}Theme.xaml";' % uri, "LiveDTests": "object H = ThemeHost.Load();",
+           "LiveETests": 'string U = $"%sThemes/{name}Theme.xaml";' % VIEWER})
 
 
 def drawn_with(theme):
@@ -239,8 +241,8 @@ def drawn_with(theme):
 
 
 check("a dark theme change selects every class that loads it by address, a name put together at run time and a shared "
-      "helper included", drawn_with("DarkTheme.xaml"), plain[:4])
-check("a light theme change leaves out the class that loads only the dark theme", drawn_with("LightTheme.xaml"), plain[1:4])
+      "helper included", drawn_with("DarkTheme.xaml"), plain)
+check("a light theme change leaves out the class that loads only the dark theme", drawn_with("LightTheme.xaml"), plain[1:])
 
 if failures:
     print("\n".join(failures))
