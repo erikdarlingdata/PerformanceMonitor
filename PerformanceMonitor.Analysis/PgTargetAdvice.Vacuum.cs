@@ -622,12 +622,15 @@ public static partial class PgTargetAdvice
         if (!facts.TryGetValue(PgTargetFactKeys.ConfigMaintWorkMem, out var setting))
             return s_maintWorkMemStatic;
 
+        var suggested = SizingSentence(facts, PgTargetFactKeys.ConfigMaintWorkMem);
         if (setting.Metadata.GetValueOrDefault(PgTargetScorer.MaintWorkMemServerMajorKey) is var major && major > PgTargetScorer.LastMajorWithDeadTupleArray)
         {
             return new AdviceBlock(
                 Headline: $"maintenance_work_mem does not hold autovacuum back on PostgreSQL {major:0}",
                 Investigation: "PostgreSQL 17 and later keep dead-tuple identifiers in a compact store, so the memory limit rarely forces a vacuum to scan the indexes more than once.",
-                Remediation: "Nothing to change for autovacuum. Look at the backlogged table's own settings and at what blocks its vacuum.");
+                Remediation: suggested is null
+                    ? "Nothing to change for autovacuum. Look at the backlogged table's own settings and at what blocks its vacuum."
+                    : suggested + " That helps index builds and manual vacuums. For the autovacuum backlog, look at the table's own settings and at what blocks its vacuum.");
         }
 
         double? limit = setting.Metadata.TryGetValue(PgTargetScorer.MaintWorkMemAutovacuumBytesKey, out var autovacuumBytes) ? autovacuumBytes : null;
@@ -637,15 +640,17 @@ public static partial class PgTargetAdvice
         /* A sized value, or the reason a raise is blocked, replaces the advice to raise autovacuum_work_mem. */
         var block = s_maintWorkMemStatic with
         {
-            Remediation = !ownLimit && SizingSentence(facts, PgTargetFactKeys.ConfigMaintWorkMem) is { } sized
+            Remediation = !ownLimit && suggested is { } sized
                 ? sized + " Autovacuum workers use this setting unless autovacuum_work_mem is set."
                 : Join(s_maintWorkMemStatic.Remediation, NoMemorySentence(facts, PgTargetFactKeys.ConfigMaintWorkMem)),
         };
 
         if (facts.TryGetValue(PgTargetFactKeys.AutovacuumBacklog, out var bl) && bl.Severity > 0)
         {
-            var table = string.IsNullOrEmpty(bl.ObjectName) ? "the backlogged table" : bl.ObjectName;
-            var dead = bl.Metadata.GetValueOrDefault(PgTargetScorer.BacklogDeadTuplesKey);
+            /* The table that needs the most memory, which can differ from the backlog card's own table. */
+            var most = setting.Ranked.Count > 0 ? setting.Ranked[0] : null;
+            var table = most?.ObjectName ?? (string.IsNullOrEmpty(bl.ObjectName) ? "the backlogged table" : bl.ObjectName);
+            var dead = most?.Value ?? bl.Metadata.GetValueOrDefault(PgTargetScorer.BacklogDeadTuplesKey);
             var bytesNeeded = dead * PgTargetScorer.DeadTupleIdBytes;
             var limitText = limit is { } allowed ? $" Autovacuum may use {FmtBytes(allowed)} per worker here." : string.Empty;
             if (limit is { } max && (bytesNeeded <= max || max >= PgTargetScorer.DeadTupleArrayMaxBytes))
@@ -656,9 +661,13 @@ public static partial class PgTargetAdvice
                         ? $"maintenance_work_mem is large enough for {table}'s {Fmt(dead)} dead tuples"
                         : $"{table}'s {Fmt(dead)} dead tuples need more than the 1 GB PostgreSQL 16 and earlier can use",
                     Investigation: $"{table} (PG_AUTOVACUUM_BACKLOG) needs about {FmtBytes(bytesNeeded)} to collect its dead tuples in one index pass on PostgreSQL 16 and earlier.{limitText}",
-                    Remediation: fits
-                        ? "Nothing to change for this setting. More memory does not shorten this vacuum."
-                        : "Do not raise this setting: more memory is not used. Vacuum the table more often, with a lower autovacuum_vacuum_scale_factor on it.");
+                    Remediation: (suggested, fits) switch
+                    {
+                        (null, true) => "Nothing to change for this setting. More memory does not shorten this vacuum.",
+                        (null, false) => "Do not raise this setting: more memory is not used. Vacuum the table more often, with a lower autovacuum_vacuum_scale_factor on it.",
+                        (_, true) => suggested + " That helps index builds and manual vacuums. It does not shorten this autovacuum.",
+                        (_, false) => suggested + " That helps index builds. For this table, vacuum more often, with a lower autovacuum_vacuum_scale_factor on it.",
+                    });
             }
 
             return block with
