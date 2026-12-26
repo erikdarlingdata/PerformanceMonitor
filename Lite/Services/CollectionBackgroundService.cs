@@ -236,6 +236,12 @@ public class CollectionBackgroundService : BackgroundService
         _serverManager = serverManager;
         _scheduleManager = scheduleManager;
         _archiveService = archiveService;
+
+        /* #13367: work the start's repair could not finish leaves reads wrong until a pass resolves it, so the first pass is due at once. */
+        if (archiveService?.HasUnfinishedArchiveWork == true)
+        {
+            _lastArchiveTime = DateTime.MinValue;
+        }
         _retentionService = retentionService;
         _notificationService = notificationService;
         _logger = logger;

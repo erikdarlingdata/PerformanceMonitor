@@ -543,6 +543,8 @@ public partial class MainWindow : Window
             {
                 History = housekeepingHistory
             };
+            /* #13367: before the pages, the collectors and the MCP server read the archive. */
+            await Task.Run(archiveService.RepairUnfinishedWorkAtStartupAsync);
             var retentionService = new RetentionService(App.ArchiveDirectory, new AppLoggerAdapter<RetentionService>())
             {
                 History = housekeepingHistory

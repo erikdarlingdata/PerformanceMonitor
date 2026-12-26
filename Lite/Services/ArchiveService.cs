@@ -290,6 +290,10 @@ public class ArchiveService
         "agent_environment_profiles"
     ];
 
+    /* The alert engine and the Alert History page write this table without the CollectionResetGate, so the reset exports it under the
+       same lock that deletes the database (#13366). */
+    private const string UngatedArchivableTable = "config_alert_log";
+
     /* #12526: the share of the hot store reset point that the object usage sums tables may take, measured in the store's own blocks
        as the reset point is. Past it the reset copies none of them or their catalog. The builder stops at ObjectUsageDaySums.BuilderHeadroom of it (#12536). */
     internal const double ObjectUsageSumsResetShare = 0.2;
@@ -505,6 +509,8 @@ public class ArchiveService
                         catch { /* best effort */ }
                         throw;
                     }
+
+                    await RefreshViewAfterDeleteCoreAsync(table);
                 }
 
                 TryDeletePendingArchive(table);
@@ -640,7 +646,24 @@ public class ArchiveService
         /* unbounded: the reset's recovery waits as long as the reset's own locks do (#5731). */
         using (_duckDb.AcquireWriteLock(unbounded ? null : WriteLockBudget))
         {
-            return await DeleteArchivedRowsCoreAsync(table, timeColumn, cutoff);
+            var deleted = await DeleteArchivedRowsCoreAsync(table, timeColumn, cutoff);
+            await RefreshViewAfterDeleteCoreAsync(table);
+            return deleted;
+        }
+    }
+
+    /* #13367: a table's first file, or its first of a name shape, matches no pattern in its view, so the view is rebuilt before the
+       write lock goes. After the DELETE, because a failed DELETE removes the file, and a pattern that matches nothing fails every read.
+       A failure is only logged: the rows are safely in the file, and the end of the pass rebuilds every view. */
+    private async Task RefreshViewAfterDeleteCoreAsync(string table)
+    {
+        try
+        {
+            await _duckDb.RefreshArchiveViewIfStaleCoreAsync(table);
+        }
+        catch (Exception ex) when (ex is not SimulatedKillException)
+        {
+            _logger?.LogError(ex, "Could not rebuild the archive view of {Table} after archiving it; the end of the pass rebuilds it", table);
         }
     }
 
@@ -763,6 +786,44 @@ public class ArchiveService
         }
 
         return cutoff is null || string.IsNullOrEmpty(fileName) ? null : (cutoff.Value, fileName);
+    }
+
+    /// <summary>
+    /// True when a journal or a reset marker of an archive run that did not finish is in the archive folder (#13367). Until it is
+    /// resolved, reads can count rows twice or miss a merged period.
+    /// </summary>
+    internal bool HasUnfinishedArchiveWork =>
+        Directory.Exists(_archivePath)
+        && (File.Exists(ResetMarkerPath)
+            || Directory.EnumerateFiles(_archivePath, "*" + PendingArchiveSuffix).Any()
+            || Directory.EnumerateFiles(_archivePath, "*" + SwapJournalSuffix).Any());
+
+    /// <summary>
+    /// Finishes what a killed run left, before the first reads of a start (#13367). It exports and merges nothing: the work is deletes,
+    /// renames and one view rebuild. Never throws: what it could not finish makes the first scheduled pass due at once.
+    /// </summary>
+    internal async Task RepairUnfinishedWorkAtStartupAsync()
+    {
+        if (!await s_archiveLock.WaitAsync(TimeSpan.Zero, CancellationToken.None))
+        {
+            return;
+        }
+
+        try
+        {
+            if (!HasUnfinishedArchiveWork) return;
+
+            await RemoveUnfinishedResetExportsAndRefreshViewsAsync();
+            await RecoverInterruptedArchiveWorkAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Could not finish the interrupted archive work at startup; the first archive pass retries");
+        }
+        finally
+        {
+            s_archiveLock.Release();
+        }
     }
 
     /// <summary>
@@ -2513,26 +2574,24 @@ COPY (
             WriteSwapJournal(swap);
         }
 
+        /* The tries are shared by the whole swap, because the caller holds the write lock: many held files cost one wait, not one each. */
         var leftovers = new List<string>();
+        var asidesLeft = 0;
+        var retriesLeft = 4;
         foreach (var input in swap.Inputs)
         {
-            if (!File.Exists(input))
+            if (File.Exists(input) && !TryRemoveFoldedInput(input, ref retriesLeft))
             {
-                continue;
-            }
-            try
-            {
-                File.Delete(input);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger?.LogWarning("Could not delete {File} during compaction; it is kept out of the next merge and deleted later: {Message}",
-                    Path.GetFileName(input), ex.Message);
                 leftovers.Add(input);
+            }
+
+            /* The journal's input line also stands for the file under its set-aside name. */
+            if (File.Exists(input + ReplacedSuffix) && !TryDeleteAside(input + ReplacedSuffix))
+            {
+                asidesLeft++;
             }
         }
 
-        var asidesLeft = 0;
         foreach (var (finalPath, _, replacing) in swap.Outputs)
         {
             var asidePath = finalPath + ReplacedSuffix;
@@ -2540,13 +2599,8 @@ COPY (
             {
                 continue;
             }
-            try
+            if (!TryDeleteAside(asidePath))
             {
-                File.Delete(asidePath);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger?.LogWarning("Could not delete {File} after compaction; it is deleted later: {Message}", Path.GetFileName(asidePath), ex.Message);
                 asidesLeft++;
             }
         }
@@ -2557,6 +2611,54 @@ COPY (
         }
 
         return leftovers;
+    }
+
+    private bool TryDeleteAside(string asidePath)
+    {
+        try
+        {
+            File.Delete(asidePath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger?.LogWarning("Could not delete {File} after compaction; it is deleted later: {Message}", Path.GetFileName(asidePath), ex.Message);
+            return false;
+        }
+    }
+
+    /* #13367: takes an input whose rows are in the outputs out of the view's file pattern: deleted, or renamed when only the delete is
+       refused (a mapped or read-only file). False when neither worked, so its rows are read twice until a later pass. */
+    private bool TryRemoveFoldedInput(string input, ref int retriesLeft)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Delete(input);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                try
+                {
+                    File.Move(input, input + ReplacedSuffix);
+                    return true;
+                }
+                catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
+                {
+                    if (retriesLeft == 0)
+                    {
+                        _logger?.LogWarning("Could not delete {File} during compaction; it is kept out of the next merge and deleted later: {Message}",
+                            Path.GetFileName(input), ex.Message);
+                        return false;
+                    }
+                }
+            }
+
+            retriesLeft--;
+            Thread.Sleep(100 * attempt);
+        }
     }
 
     private static void WriteSwapJournal(CompactionSwap swap)
@@ -3026,6 +3128,39 @@ COPY (
 
             _logger?.LogInformation("Archiving ALL data to Parquet (prefix: {Timestamp}) and resetting database", timestamp);
 
+            /* One table's rows to a .tmp beside the final name. The caller holds the write lock. */
+            async Task ExportForResetAsync(DuckDBConnection connection, string table)
+            {
+                using var countCmd = connection.CreateCommand();
+                countCmd.CommandText = $"SELECT COUNT(*) FROM {table}";
+                var rowCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(CancellationToken.None));
+                if (rowCount == 0) return;
+
+                /* Export all rows to a uniquely-named parquet file.
+                   No merging needed — each reset produces a new file.
+                   Archive views use glob (*_table.parquet) to pick up all files. */
+                var parquetPath = Path.Combine(_archivePath, $"{timestamp}_{table}.parquet")
+                    .Replace("\\", "/");
+                var tempParquetPath = parquetPath + ".tmp";
+
+                /* Tracked BEFORE the COPY runs: DuckDB keeps the partial file when a COPY fails partway
+                   through its query, and DiscardResetAttempt removes every tracked temp. Added after the
+                   COPY, a table whose export threw left its partial file on disk on every attempt, which
+                   the 15-minute backoff repeats up to 96 times a day. */
+                exports.Add((tempParquetPath, parquetPath));
+
+                await WithRaisedCopyMemoryLimit(connection, async () =>
+                {
+                    using var exportCmd = connection.CreateCommand();
+                    /* #9241: through the vh_ view for a table whose query text is kept in a dimension, so the file carries the text on every row. */
+                    exportCmd.CommandText = $"COPY (SELECT * FROM {LiteTextDimensions.HotSource(table)}) TO '{EscapeSqlPath(tempParquetPath)}' ({ParquetCompaction.ArchiveCopyOptions})";
+                    await exportCmd.ExecuteNonQueryAsync();
+                });
+
+                exportedRows += rowCount;
+                _logger?.LogInformation("Archived {Count} rows from {Table}", rowCount, table);
+            }
+
             /* Export everything under the write lock. Each table goes to a .tmp beside its final name, and
                nothing is promoted until every export and every config save has succeeded: a table whose
                export fails (out of memory, a full disk, an I/O error) still has its rows only in the
@@ -3057,35 +3192,9 @@ COPY (
                             break;
                         }
 
-                        /* Check row count */
-                        using var countCmd = connection.CreateCommand();
-                        countCmd.CommandText = $"SELECT COUNT(*) FROM {table}";
-                        var rowCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(CancellationToken.None));
-                        if (rowCount == 0) continue;
+                        if (table == UngatedArchivableTable) continue;
 
-                        /* Export all rows to a uniquely-named parquet file.
-                           No merging needed — each reset produces a new file.
-                           Archive views use glob (*_table.parquet) to pick up all files. */
-                        var parquetPath = Path.Combine(_archivePath, $"{timestamp}_{table}.parquet")
-                            .Replace("\\", "/");
-                        var tempParquetPath = parquetPath + ".tmp";
-
-                        /* Tracked BEFORE the COPY runs: DuckDB keeps the partial file when a COPY fails partway
-                           through its query, and DiscardResetAttempt removes every tracked temp. Added after the
-                           COPY, a table whose export threw left its partial file on disk on every attempt, which
-                           the 15-minute backoff repeats up to 96 times a day. */
-                        exports.Add((tempParquetPath, parquetPath));
-
-                        await WithRaisedCopyMemoryLimit(connection, async () =>
-                        {
-                            using var exportCmd = connection.CreateCommand();
-                            /* #9241: through the vh_ view for a table whose query text is kept in a dimension, so the file carries the text on every row. */
-                            exportCmd.CommandText = $"COPY (SELECT * FROM {LiteTextDimensions.HotSource(table)}) TO '{EscapeSqlPath(tempParquetPath)}' ({ParquetCompaction.ArchiveCopyOptions})";
-                            await exportCmd.ExecuteNonQueryAsync();
-                        });
-
-                        exportedRows += rowCount;
-                        _logger?.LogInformation("Archived {Count} rows from {Table}", rowCount, table);
+                        await ExportForResetAsync(connection, table);
                     }
                     catch (Exception ex)
                     {
@@ -3134,6 +3243,15 @@ COPY (
             {
                 try
                 {
+                    /* #13366: exported here, not with the others, so an alert recorded or dismissed since the first lock is in the file.
+                       The marker is written again before the first promote, because it must name this file too. */
+                    using (var alertConnection = _duckDb.CreateConnection())
+                    {
+                        await alertConnection.OpenAsync(CancellationToken.None);
+                        await ExportForResetAsync(alertConnection, UngatedArchivableTable);
+                    }
+                    File.WriteAllLines(ResetMarkerPath, exports.Select(e => Path.GetFileName(e.FinalPath)));
+
                     foreach (var (tempPath, finalPath) in exports)
                     {
                         MoveWithRetry(tempPath, finalPath);
