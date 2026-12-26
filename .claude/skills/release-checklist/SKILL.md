@@ -293,6 +293,7 @@ The site pages describe the latest release, never dev. Run this once the tag exi
 2. Open two of the new pages (the parent `darling-docs` and one child such as `install`). Check that the first line names `v{version}`, that the links go to sibling pages and not to `.md` files, and that a table and a code block look right.
 3. Add the Darling documentation link to the Feature Docs strip on the landing page (page 13037, slug `free-sql-server-performance-monitoring`; never change that slug). Read the page with `context=edit` first and change only the strip.
 4. Submit the new URLs to IndexNow: `POST /wp-json/rankmath/v1/in/submitUrls` with `{"urls": "<the page URLs, one per line>"}`.
+5. Compare the platform table in `README.md` with the repository description, the repository topics and the product pages on erikdarling.com. Update each one that is behind.
 
 ## Notes
 

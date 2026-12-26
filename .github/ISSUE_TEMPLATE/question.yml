@@ -51,7 +51,7 @@ body:
       label: Additional Context
       description: |
         Anything that might help:
-        - SQL Server version and edition
-        - Are you using Azure SQL DB, Azure MI, or AWS RDS?
+        - SQL Server version and edition, or PostgreSQL version
+        - Is the server on a cloud platform? For SQL Server: Azure SQL Database, Azure SQL Managed Instance, Amazon RDS or Google Cloud SQL. For PostgreSQL: Amazon RDS, Aurora, Azure Database for PostgreSQL, Azure HorizonDB, Google Cloud SQL or AlloyDB.
     validations:
       required: false
