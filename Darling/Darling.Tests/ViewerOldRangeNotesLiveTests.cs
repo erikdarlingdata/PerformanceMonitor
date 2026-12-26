@@ -115,6 +115,30 @@ public sealed class ViewerOldRangeNotesLiveTests
             await RunAsync(connection, $"INSERT INTO collect.{hourly} (server_id, bucket) VALUES ({Other}, $1), ({Server}, $2)", ct, now.AddDays(-7), now.AddDays(-5));
             Assert.Equal(now.AddDays(-5), (await JudgeAsync(baseline)).DataStart);
         }
+        else
+        {
+            /* The interval table serves this range. Without a row of this server in it, the raw row stays the first one. */
+            var recent = (From: now.AddDays(-6), To: now.AddDays(-5));
+            await RunAsync(connection, $"""
+                INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                SELECT 100000 + row_number() OVER (), {Server}, 's{Server}', '{collector}', t, 10, 'SUCCESS', 5 FROM generate_series($1, $2, INTERVAL '15 minutes') AS t
+                """, ct, recent.From, recent.To);
+            await RunAsync(connection, $"INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES ({Server}, $1, $2)",
+                ct, now.AddDays(-20), now);
+            Task IntervalAsync(int server, DateTime at, DateTime firstExecution) => RunAsync(connection, $"""
+                INSERT INTO collect.query_store_interval_wide (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc,
+                    first_execution_time, last_execution_time, query_hash, execution_count, runtime_stats_interval_id)
+                VALUES ($1, {server}, 'db', 1, 1, 'Regular', $2, $1, 'h', 1, 1)
+                """, ct, at, firstExecution);
+            await IntervalAsync(Other, now.AddDays(-4.5), now.AddDays(-4.5).AddMinutes(-10));
+            Assert.Equal(now.AddDays(-2), (await JudgeAsync(recent)).DataStart);
+
+            /* The first row after the range is the one collected first, not the one of the query that ran first. */
+            await IntervalAsync(Server, now.AddDays(-9), now.AddDays(-9).AddMinutes(-10));
+            await IntervalAsync(Server, now.AddDays(-4).AddMinutes(30), now.AddDays(-4).AddMinutes(-10));
+            await IntervalAsync(Server, now.AddDays(-4), now.AddDays(-4).AddMinutes(-5));
+            Assert.Equal(now.AddDays(-4), (await JudgeAsync(recent)).DataStart);
+        }
 
         await RunAsync(connection, "UPDATE collect.servers SET created_date = $1", ct, now.AddDays(-20));
         (verdict, start) = await JudgeAsync(ancient);

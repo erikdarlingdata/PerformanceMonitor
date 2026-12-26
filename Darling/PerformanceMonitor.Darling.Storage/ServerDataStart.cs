@@ -34,11 +34,9 @@ public static class ServerDataStart
     public static IReadOnlyList<string> ProcedureStatsHourlyViews { get; } =
         [TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView];
 
-    /// <summary>
-    /// The oldest row of one server over <paramref name="rawTable"/> (null for none) and those of <paramref name="hourlyViews"/> that
+    /// <summary>The oldest row of one server over <paramref name="rawTable"/> (null for none) and those of <paramref name="hourlyViews"/> that
     /// <paramref name="rollups"/> has, or null when that leaves nothing to read (#13313). Each relation is one ordered read that stops at its
-    /// first row. $1 server_id.
-    /// </summary>
+    /// first row. $1 server_id.</summary>
     public static string? OldestSql(string? rawTable, IEnumerable<string> hourlyViews, RollupAvailability rollups)
     {
         var arms = hourlyViews.Where(rollups.Has).Select(view => (Relation: view, Time: "bucket"));

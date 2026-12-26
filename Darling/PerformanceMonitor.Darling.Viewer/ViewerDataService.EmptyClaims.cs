@@ -172,8 +172,8 @@ public sealed partial class ViewerDataService
         }
     }
 
-    /// <summary>#13313: where a comparison that starts at <paramref name="startUtc"/> can read the Query Store interval table from, or null when
-    /// raw answers it.</summary>
+    /// <summary>#13313: the server's oldest row that a comparison from <paramref name="startUtc"/> can read in the Query Store interval table, or
+    /// null when it holds none or raw answers.</summary>
     private async Task<DateTime?> QueryStoreIntervalStartAsync(int serverId, DateTime startUtc, CancellationToken cancellationToken)
     {
         if ((_cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken)) is not int version || version < QueryStoreIntervalWideMinSchemaVersion)
@@ -187,7 +187,22 @@ public sealed partial class ViewerDataService
             connection, serverId, startUtc, now, now, QueryStoreIntervalWide.GridWideMinWindow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
             logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, splitAtLiteralEnd: true);
         /* The table may hold older rows than raw, so a decision that failed leaves the start unknown. */
-        return plan.DecisionError is { } error ? throw error : plan.UseTable ? plan.ReadStart : null;
+        if (plan.DecisionError is { } error)
+        {
+            throw error;
+        }
+
+        if (!plan.UseTable)
+        {
+            return null;
+        }
+
+        /* The plan's start can be the oldest raw chunk of the whole store, so it says nothing about this server's rows. */
+        await using var command = new NpgsqlCommand(QueryStoreIntervalWide.OldestRowFromSql, connection);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(plan.ReadStart, DateTimeKind.Unspecified) });
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? DateTime.SpecifyKind(oldest, DateTimeKind.Utc) : null;
     }
 
     /// <summary>#13253: the start for a baseline too short for the comparison's own start read (<see cref="DataWindowFloor.GetForServerAsync(NpgsqlDataSource, IReadOnlyList{DataWindowFloor.Source}, int, DateTime, DateTime, int, CancellationToken)"/>)

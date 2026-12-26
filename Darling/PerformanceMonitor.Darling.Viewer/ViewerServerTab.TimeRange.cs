@@ -395,25 +395,21 @@ public partial class ViewerServerTab
         {
             var start = await _dataService.GetServerDataStartAsync(_server.ServerId, _server.IsPostgres);
             DateTime? pickerStart = null;
-            var pickerRead = false;
             try
             {
                 pickerStart = await _dataService.GetPickerDataStartAsync(_server.ServerId, _server.IsPostgres, start);
-                pickerRead = true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                /* The charts keep their start. The note is left out, because an older row may be stored, and the next refresh reads again. */
+                /* The charts keep their start. The note is left out, because an older row may be stored. The next read waits its turn, so a read
+                   that times out does not hold up every refresh. */
                 ViewerLogger.Warn("Viewer", $"the picker's data start read failed: {ex.Message}");
             }
 
             ServerDataStartUtc = start;
             RangePicker.DataStartUtc = pickerStart;
             OverviewLanes.ServerDataStartUtc = start;
-            if (pickerRead)
-            {
-                _serverDataStartReadUtc = DateTime.UtcNow;
-            }
+            _serverDataStartReadUtc = DateTime.UtcNow;
         }
         catch
         {

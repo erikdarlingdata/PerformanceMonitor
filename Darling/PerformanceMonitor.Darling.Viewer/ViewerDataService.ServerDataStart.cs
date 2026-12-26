@@ -36,12 +36,9 @@ public sealed partial class ViewerDataService
         return value is DateTime first ? DateTime.SpecifyKind(first, DateTimeKind.Utc) : null;
     }
 
-    /// <summary>
-    /// The start the time range picker's "Data starts" note names (#13313): <paramref name="dataStart"/>, or the server's first hourly query or
-    /// procedure bucket when that is at least an hour older. A bucket is stamped with the start of its hour, so a closer one can hold the same
-    /// first rows. The hourly history outlives raw <c>wait_stats</c>, but the charts have no rows there, so their axis
-    /// keeps <paramref name="dataStart"/>. A read that fails throws.
-    /// </summary>
+    /// <summary>The start the time range picker's "Data starts" note names (#13313): <paramref name="dataStart"/>, or the server's first hourly query
+    /// or procedure bucket when that is at least an hour older. A bucket is stamped with the start of its hour, so a closer one can hold the same
+    /// first rows. The charts have no rows that old, so they keep <paramref name="dataStart"/>. A read that fails throws.</summary>
     public async Task<DateTime?> GetPickerDataStartAsync(int serverId, bool isPostgres, DateTime? dataStart, CancellationToken cancellationToken = default)
     {
         if (isPostgres)
