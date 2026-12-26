@@ -49,7 +49,10 @@ public sealed class ViewerSelectedRowContrastTests
                      ("LicenseWarning", "#FFE74C3C"), ("StatusBadge", "#FFFF6B6B"), ("DurationDeltaDisplay", "#FFFF6B6B"), ("CpuDeltaDisplay", "#FF4EC9B0"),
                  })
         {
-            var drawn = reading.Unselected.Where(t => t.Column == column).ToList();
+            /* Other grids have a column of the same name with no status color. */
+            var drawn = reading.Unselected
+                .Where(t => t.Column == column && (t.Where.StartsWith("FinOpsTab.", StringComparison.Ordinal) || t.Where.EndsWith("ComparisonGrid", StringComparison.Ordinal)))
+                .ToList();
             Assert.NotEmpty(drawn);
             Assert.All(drawn, t => Assert.Equal(color, t.Color?.ToString()));
         }
