@@ -348,9 +348,11 @@ public sealed class PgInstanceEventsReadLiveTests
         });
     }
 
-    /// <summary>#13303, #13314: the page's reply for a new server. The first read asks AWS for all it keeps and Azure for a day, so the events start before the first run.</summary>
+    /// <summary>#13303, #13314: the page's reply for a new server. The first read asks AWS for all it keeps and Azure for a day, so the events start before the first run.
+    /// An earlier version asked AWS for a day too, so the longer look counts only when the first stored events show it. The watched-range rule agrees.</summary>
     [Theory]
     [InlineData("aurora-postgres", 14 * 24 - 1, 8)]
+    [InlineData("aurora-postgres", 24, 0)]
     [InlineData("azure-postgres", 24, 0)]
     public async Task ANewServersEvents_StartBeforeTheFirstRun_InTheWebReply(string engineKind, int hoursBefore, int windowEndDaysAgo)
     {
@@ -373,6 +375,25 @@ public sealed class PgInstanceEventsReadLiveTests
             Assert.Equal(["restart"], Kinds(web));
             var start = web.GetProperty("data_start_utc").GetDateTime().ToUniversalTime();
             Assert.InRange((firstRun.AddHours(-hoursBefore) - start).TotalMinutes, -1, 1);
+
+            /* A later run starts a day before the newest stored event, so an older event from it does not show how far the first run asked. */
+            await InsertEventAsync(connection, ct, minutesAgo: 40 * 60, "restart", "The instance restarted earlier");
+            var end = asOf is null ? DateTime.UtcNow : DateTime.UtcNow.AddDays(-windowEndDaysAgo);
+            var events = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, Collector, end.AddDays(-7), end, cancellationToken: ct);
+            Assert.Equal(WatchKind.PartlyWatched, events.Kind);
+            Assert.InRange((firstRun.AddHours(-hoursBefore) - events.FromUtc!.Value).TotalMinutes, -1, 1);
+
+            /* A collector whose first run reads nothing from before itself is watched from that run on, and not at all before the server was added. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET collector_name = 'pg_instance_cluster' WHERE server_id = $1", ServerId);
+            var cluster = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, "pg_instance_cluster", end.AddDays(-7), end, cancellationToken: ct);
+            if (asOf is null)
+            {
+                Assert.InRange((firstRun - cluster.FromUtc!.Value).TotalMinutes, -1, 1);
+            }
+            else
+            {
+                Assert.Equal(WatchKind.NotWatched, cluster.Kind);
+            }
         });
     }
 
@@ -403,6 +424,10 @@ public sealed class PgInstanceEventsReadLiveTests
             Assert.Equal("empty", web.GetProperty("status").GetString());
             Assert.False(web.TryGetProperty("events", out _));
             Assert.False(web.TryGetProperty("data_start_utc", out _), web.ToString());
+            using var reply = System.Text.Json.JsonDocument.Parse(tool);
+            var hints = reply.RootElement.GetProperty("hints");
+            Assert.Equal("all_clear", hints.GetProperty("window_state").GetString());
+            Assert.InRange((hints.GetProperty("effective_start").GetDateTime().ToUniversalTime() - now.AddDays(-5)).TotalMinutes, -1, 1);
         });
     }
 

@@ -244,13 +244,31 @@ public static class CollectorWatchReader
             }
         }
 
+        /* The first good run of a cloud events collector asked its provider for a time before itself (#13314). A first run at the log's own
+           edge need not be the first one there was, so it says nothing. */
+        DateTime? firstRun = null;
+        if (range.CanBeBeforeFirstRun && CloudEventsFirstLook.Serves(collectorName)
+            && await CloudEventsFirstLook.ReadAsync(postgres, id, collectorName, isAws: null, StorageCommandDeadlines.McpReadSeconds, cancellationToken) is { } look
+            && look.AtUtc > start && look.ReachedUtc < end
+            && (look.AtUtc > range.LogFromUtc + gap || added > range.LogFromUtc - gap))
+        {
+            firstRun = look.AtUtc;
+            range = range with { FirstLookUtc = look.ReachedUtc };
+        }
+
         /* Runs that stored nothing have no rows to lose, so the floor is asked only when it can change the verdict. */
-        if (range.CanHaveLostRows)
+        if (range.CanHaveLostRows || (firstRun is not null && range.OkRuns == 0))
         {
             /* A run that caught up on the start covers it from the run before, and with no run in the range it lies after the end (#12948). */
-            var heldTo = range.LastOkUtc is null && range.NextOkUtc is { } next ? next : end;
+            var heldTo = firstRun > end ? firstRun.Value + gap : range.LastOkUtc is null && range.NextOkUtc is { } next ? next : end;
             var heldFrom = range.PriorOkUtc is { } prior && prior < start - gap ? prior : start - gap;
             range = range with { HeldFromUtc = await HeldFromAsync(postgres, id, name, collectorName, heldFrom, start, heldTo, range.RowsStored > 0 || range.RefusedRowsStored > 0, cancellationToken) };
+
+            /* What that run read is stored at its own time. While that is held, so is all it reached. */
+            if (range.HeldFromUtc <= firstRun + gap)
+            {
+                range = range with { HeldFromUtc = start };
+            }
         }
 
         return range;

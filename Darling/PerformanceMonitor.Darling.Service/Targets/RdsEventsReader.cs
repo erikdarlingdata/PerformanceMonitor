@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Amazon.RDS;
 using Amazon.RDS.Model;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Targets;
 
@@ -47,7 +48,7 @@ public static class RdsEventsReader
     public const string DescribeEventsAction = "rds:DescribeEvents";
 
     /// <summary>How far back a first read asks when its caller names no other span: the Azure and Google readers, whose lists can be cut (#13314).</summary>
-    public static readonly TimeSpan MaxLookback = TimeSpan.FromDays(1);
+    public static readonly TimeSpan MaxLookback = CloudEventsFirstLook.ShortLook;
 
     /// <summary><c>DescribeEvents</c> keeps 14 days of events and refuses a longer window.</summary>
     public static readonly TimeSpan Retention = TimeSpan.FromDays(14);
