@@ -4878,6 +4878,7 @@
                     <TextBlock Text="Counted since the service started." Margin="0,0,0,4" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgAlertingReadsMessage" Style="{StaticResource EmptyHint}" Visibility="Collapsed"/>
                     <DataGrid x:Name="PgAlertingReadsGrid" Style="{StaticResource DarkGrid}" Margin="0,0,0,8" Visibility="Collapsed" HorizontalScrollBarVisibility="Auto"/>
+                    <TextBlock Text="Collectors" FontWeight="SemiBold" Margin="0,8,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
                 </StackPanel>
                 <DataGrid Grid.Row="2" x:Name="PgCollectorHealthGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="300"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
@@ -4919,8 +4920,11 @@
                 <!-- #2545 the extension axis. Sits under the collector grid because it answers the question
                      that grid raises and cannot: a collector missing for want of an extension is a SETUP
                      step rather than a wall, and this is where the step is named. -->
-                <TextBlock Grid.Row="3" x:Name="PgExtensionsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
-                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <StackPanel Grid.Row="3">
+                    <TextBlock Text="Extensions" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgExtensionsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
                 <Grid Grid.Row="4">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*"/>
@@ -4950,8 +4954,11 @@
                 </DataGrid>
                     <!-- #6388 the Extension Install Census (the web's install_census): one row per extension somebody created
                          anywhere on this server, aggregated, so no row limit above touches it. -->
-                    <TextBlock Grid.Row="1" x:Name="PgExtensionCensusNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
-                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    <StackPanel Grid.Row="1">
+                        <TextBlock Text="Extension Install Census" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                        <TextBlock x:Name="PgExtensionCensusNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    </StackPanel>
                     <DataGrid Grid.Row="2" x:Name="PgExtensionCensusGrid" Style="{StaticResource DarkGrid}" MaxHeight="180"
                               HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                         <DataGrid.Columns>
@@ -4969,7 +4976,8 @@
                      during an incident is asking what moved, not what the server is. The SAME read the web
                      "Configuration Changes" panel and get_pg_server_config_changes call. -->
                 <StackPanel Grid.Row="5">
-                    <TextBlock x:Name="PgConfigChangesNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                    <TextBlock Text="Configuration Changes" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgConfigChangesNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgConfigChangesDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                                Padding="8,4" FontWeight="Bold"
@@ -5078,7 +5086,8 @@
                             </DataGridTextColumn>
                         </DataGrid.Columns>
                     </DataGrid>
-                    <TextBlock x:Name="PgServerConfigNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                    <TextBlock Text="Settings" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgServerConfigNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 </StackPanel>
                 <DataGrid Grid.Row="12" x:Name="PgServerConfigGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="360"
@@ -5133,7 +5142,8 @@
                      to do, this says what it is doing right now. Sourced from AWS Performance Insights
                      rather than a database connection. -->
                 <StackPanel Grid.Row="15">
-                    <TextBlock x:Name="PgCpuNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                    <TextBlock Text="Instance CPU" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgCpuNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgCpuDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                                Padding="8,4" FontWeight="Bold"
@@ -5150,21 +5160,24 @@
                 </DataGrid>
 
                 <!-- #12100 the host of a self-hosted server through the optional system_stats extension: CPU, memory, load and the data directory's free space. -->
-                <TextBlock Grid.Row="17" x:Name="PgHostStatsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
-                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <StackPanel Grid.Row="17">
+                    <TextBlock Text="Host" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgHostStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
                 <DataGrid Grid.Row="18" x:Name="PgHostStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="110" MaxHeight="300"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="160" SortMemberPath="CollectionTimeUtc"/>
                         <DataGridTextColumn Header="CPU busy %" Binding="{Binding CpuBusyPercent, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                         <DataGridTextColumn Header="Memory used %" Binding="{Binding MemoryUsedPercent, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                        <DataGridTextColumn Header="Memory used" Binding="{Binding MemoryUsedBytes, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
-                        <DataGridTextColumn Header="Memory total" Binding="{Binding MemoryTotalBytes, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                        <DataGridTextColumn Header="Memory used" Binding="{Binding MemoryUsed}" SortMemberPath="MemoryUsedBytes" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                        <DataGridTextColumn Header="Memory total" Binding="{Binding MemoryTotal}" SortMemberPath="MemoryTotalBytes" ElementStyle="{StaticResource NumericCell}" Width="140"/>
                         <DataGridTextColumn Header="Load 1m" Binding="{Binding Load1M, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
                         <DataGridTextColumn Header="Load 5m" Binding="{Binding Load5M, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
                         <DataGridTextColumn Header="Load 15m" Binding="{Binding Load15M, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
                         <DataGridTextColumn Header="Data dir mount" Binding="{Binding DataDirMount}" Width="160"/>
-                        <DataGridTextColumn Header="Data dir free" Binding="{Binding DataDirFreeBytes, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                        <DataGridTextColumn Header="Data dir free" Binding="{Binding DataDirFree}" SortMemberPath="DataDirFreeBytes" ElementStyle="{StaticResource NumericCell}" Width="140"/>
                         <DataGridTextColumn Header="Data dir free %" Binding="{Binding DataDirFreePercent, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                     </DataGrid.Columns>
                 </DataGrid>
@@ -5390,7 +5403,8 @@
 
                                  LoadPgActivityAsync is the only caller of LoadPgInstanceEventsAsync. -->
                             <StackPanel Grid.Row="7">
-                                <TextBlock x:Name="PgInstanceEventsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                                <TextBlock Text="Instance Events" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock x:Name="PgInstanceEventsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <TextBlock x:Name="PgInstanceEventsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Padding="8,4" FontWeight="Bold"
@@ -5412,8 +5426,11 @@
                                  collector and its own gate, so a role the events can be read with and the signals cannot leaves the
                                  grid above filled and this one saying why. Every row carries its own time and age, because a metric the
                                  engine stopped publishing keeps its last reading and must not read as current beside fresh neighbours. -->
-                            <TextBlock Grid.Row="9" x:Name="PgInstanceSignalsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <StackPanel Grid.Row="9">
+                                <TextBlock Text="Instance Signals" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock x:Name="PgInstanceSignalsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            </StackPanel>
                             <DataGrid Grid.Row="10" x:Name="PgInstanceSignalsGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                                 <DataGrid.Columns>
@@ -5428,8 +5445,11 @@
                             <!-- #12056 the cluster the instance belongs to: its members with their role and parameter group status, and the
                                  maintenance AWS or Google has queued or offers. The newest snapshot in the window, with the time each member was read. Its
                                  own collector and gate, like the two grids above. -->
-                            <TextBlock Grid.Row="11" x:Name="PgInstanceClusterNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <StackPanel Grid.Row="11">
+                                <TextBlock Text="Cluster Members" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock x:Name="PgInstanceClusterNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            </StackPanel>
                             <DataGrid Grid.Row="12" x:Name="PgInstanceClusterGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                                 <DataGrid.Columns>
@@ -5454,6 +5474,7 @@
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
                             <StackPanel Grid.Row="0">
+                                <TextBlock Text="Lock Activity (sampled)" FontWeight="SemiBold" Margin="0,0,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <TextBlock x:Name="PgLockStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <TextBlock x:Name="PgLockStatsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -5514,6 +5535,7 @@
                                           Foreground="{DynamicResource ForegroundBrush}"
                                           ToolTip="Off: one row per query ID and database. On: one row per statement fingerprint (the first 16 bytes of the sha256 of the normalized text), summed over this server's databases, with the spread between the fastest and slowest database."
                                           Checked="PgTopByStatementCheckBox_Changed" Unchecked="PgTopByStatementCheckBox_Changed"/>
+                                <TextBlock Text="Top Query Shapes" FontWeight="SemiBold" Margin="0,0,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <TextBlock x:Name="PgStatementsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <TextBlock x:Name="PgStatementsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -5708,6 +5730,7 @@
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
                             <StackPanel Grid.Row="0">
+                                <TextBlock Text="Top Functions" FontWeight="SemiBold" Margin="0,0,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <TextBlock Text="Ordered by self time, which leaves out time in called functions." FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <TextBlock x:Name="PgFunctionStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -5772,6 +5795,8 @@
                                         <ComboBoxItem Content="Client"/>
                                     </ComboBox>
                                 </StackPanel>
+                                <TextBlock Text="{Binding SelectedItem.Content, ElementName=PgConnectionGroupByCombo, StringFormat='Connections by {0}'}"
+                                           FontWeight="SemiBold" Margin="0,4,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <TextBlock x:Name="PgConnectionsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <DataGrid x:Name="PgConnectionsGrid" Style="{StaticResource DarkGrid}" MinHeight="150" MaxHeight="300"
@@ -5861,7 +5886,7 @@
                                         <DataGridTextColumn Header="Query ms" Binding="{Binding QueryMs}" SortMemberPath="QueryMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                         <DataGridTextColumn Header="Wait ms" Binding="{Binding WaitMs}" SortMemberPath="WaitMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                         <DataGridTextColumn Header="Received" Binding="{Binding Received}" SortMemberPath="ReceivedSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                                        <DataGridTextColumn Header="Sent" Binding="{Binding Sent}" SortMemberPath="SentSort" ElementStyle="{StaticResource NumericCell}" Width="*"/>
+                                        <DataGridTextColumn Header="Sent" Binding="{Binding Sent}" SortMemberPath="SentSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <TextBlock Text="PgBouncer Clients" FontWeight="SemiBold" Margin="0,12,0,2"/>
@@ -5877,7 +5902,7 @@
                                         <DataGridTextColumn Header="Application" Binding="{Binding Application}" Width="180"/>
                                         <DataGridTextColumn Header="Address" Binding="{Binding Address}" Width="160"/>
                                         <DataGridTextColumn Header="Clients" Binding="{Binding Clients}" SortMemberPath="ClientsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
-                                        <DataGridTextColumn Header="Longest" Binding="{Binding Longest}" SortMemberPath="LongestSort" ElementStyle="{StaticResource NumericCell}" Width="*"/>
+                                        <DataGridTextColumn Header="Longest" Binding="{Binding Longest}" SortMemberPath="LongestSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <TextBlock Text="PgBouncer Console" FontWeight="SemiBold" Margin="0,12,0,2"/>
@@ -6260,6 +6285,7 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <StackPanel Grid.Row="0">
+                    <TextBlock Text="Wait Events" FontWeight="SemiBold" Margin="0,0,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
                     <TextBlock x:Name="PgWaitsNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgWaitStatsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -6274,7 +6300,7 @@
                         <DataGridTextColumn Header="Wait Event" Binding="{Binding WaitEvent}" Width="260"/>
                         <DataGridTextColumn Header="Waits" Binding="{Binding TotalWaits}" SortMemberPath="TotalWaitsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                         <DataGridTextColumn Header="Total Wait (ms)" Binding="{Binding TotalWaitTimeMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
-                        <DataGridTextColumn Header="Avg Wait (ms)" Binding="{Binding AvgWaitTimeMs, StringFormat=N3}" ElementStyle="{StaticResource NumericCell}" Width="*"/>
+                        <DataGridTextColumn Header="Avg Wait (ms)" Binding="{Binding AvgWaitTimeMs, StringFormat=N3}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
                     </DataGrid.Columns>
                 </DataGrid></ui:ViewportBox>
                 <!-- #2603. A SIBLING of the panel above rather than a replacement: that one reads
@@ -6283,7 +6309,8 @@
                      PostgreSQL that loads the module. On most servers exactly one of the two has
                      rows, and which one it is says which instrument the server offers. -->
                 <StackPanel Grid.Row="2">
-                    <TextBlock x:Name="PgWaitSamplingNote" FontSize="12" Margin="0,12,0,8" TextWrapping="Wrap"
+                    <TextBlock Text="Sampled Waits (pg_wait_sampling)" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgWaitSamplingNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgWaitSamplingDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                                Padding="8,4" FontWeight="Bold"
@@ -6362,6 +6389,7 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <StackPanel Grid.Row="0">
+                    <TextBlock Text="By Backend, Object and Context" FontWeight="SemiBold" Margin="0,0,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
                     <TextBlock x:Name="PgIoNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgIoStatsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -6410,7 +6438,8 @@
                      metric somewhere to carry its own note, which matters here because several are NULL for
                      a version reason rather than an absence-of-activity reason. -->
                 <StackPanel Grid.Row="2">
-                    <TextBlock x:Name="PgWriteStatsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                    <TextBlock Text="Checkpoints and WAL" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgWriteStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgWriteStatsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                                Padding="8,4" FontWeight="Bold"
@@ -6436,8 +6465,11 @@
                 <!-- #2544 buffer pool contents. Third end of the same subject as the two grids above:
                      pg_stat_io says who issued an I/O, the write panel says whether the server kept up, and
                      this says what the memory is actually holding. -->
-                <TextBlock Grid.Row="4" x:Name="PgBufferUsageNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
-                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <StackPanel Grid.Row="4">
+                    <TextBlock Text="Buffer Pool Residency" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgBufferUsageNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
                 <ui:ViewportBox Grid.Row="5" Fraction="0.28" MinHeight="180"><DataGrid x:Name="PgBufferUsageGrid" Style="{StaticResource DarkGrid}"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
@@ -6453,7 +6485,7 @@
                              memory it is not earning. -->
                         <DataGridTextColumn Header="Avg Usage" Binding="{Binding AvgUsageCount, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                         <DataGridTextColumn Header="Pool Used" Binding="{Binding PoolBuffersUsed}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                        <DataGridTextColumn Header="Pool Total" Binding="{Binding PoolBuffersTotal}" ElementStyle="{StaticResource NumericCell}" Width="*"/>
+                        <DataGridTextColumn Header="Pool Total" Binding="{Binding PoolBuffersTotal}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                         <!-- One collection for every row; a column rather than a label keeps this grid's time
                              where every other snapshot grid has it. -->
                         <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
@@ -6495,7 +6527,7 @@
                             <DataGridTextColumn Header="Role" Binding="{Binding Role}" Width="120"/>
                             <DataGridTextColumn Header="State" Binding="{Binding State}" Width="140"/>
                             <DataGridTextColumn Header="Lag" Binding="{Binding Lag}" SortMemberPath="LagSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                            <DataGridTextColumn Header="Timeline" Binding="{Binding Timeline}" ElementStyle="{StaticResource NumericCell}" Width="*"/>
+                            <DataGridTextColumn Header="Timeline" Binding="{Binding Timeline}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                         </DataGrid.Columns>
                     </DataGrid>
                     <TextBlock Text="Promotions - one row per switchover or failover" FontWeight="SemiBold" Margin="0,10,0,2"/>
@@ -6505,7 +6537,7 @@
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Time" Binding="{Binding Time}" SortMemberPath="TimeUtc" Width="180"/>
                             <DataGridTextColumn Header="New leader" Binding="{Binding NewLeader}" Width="200"/>
-                            <DataGridTextColumn Header="Timeline ended" Binding="{Binding Timeline}" ElementStyle="{StaticResource NumericCell}" Width="*"/>
+                            <DataGridTextColumn Header="Timeline ended" Binding="{Binding Timeline}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </StackPanel>
@@ -6519,8 +6551,11 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" x:Name="PgReplicationNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
-                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <StackPanel Grid.Row="0">
+                    <TextBlock Text="Slots" FontWeight="SemiBold" Margin="0,0,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgReplicationNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
                 <DataGrid Grid.Row="1" x:Name="PgReplicationSlotsGrid" Style="{StaticResource DarkGrid}"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.RowStyle>
@@ -6578,7 +6613,8 @@
                      rides beside the latest value because a replica that drifts far behind and recovers
                      looks perfect in any single sample. -->
                 <StackPanel Grid.Row="2">
-                    <TextBlock x:Name="PgReplicationStatsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                    <TextBlock Text="Connected Replicas" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgReplicationStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgReplicationStatsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                                Padding="8,4" FontWeight="Bold"
@@ -6812,8 +6848,11 @@
                      its keep, and is it wasting space doing it. Ranked by reclaimable BYTES, never by a
                      percentage. The Exact Measurement column carries the pgstatindex call this panel used
                      to be built on. -->
-                <TextBlock Grid.Row="7" x:Name="PgIndexBloatNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
-                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <StackPanel Grid.Row="7">
+                    <TextBlock Text="Index Bloat (estimated)" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgIndexBloatNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
                 <DataGrid Grid.Row="8" x:Name="PgIndexBloatGrid" Style="{StaticResource DarkGrid}" MinHeight="220" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
@@ -6932,7 +6971,7 @@
                             <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="180"/>
                             <DataGridTextColumn Header="Columns" Binding="{Binding Columns}" Width="160"/>
                             <DataGridTextColumn Header="Overlap" Binding="{Binding Overlap}" Width="260"/>
-                            <DataGridTextColumn Header="Sources" Binding="{Binding Sources}" Width="110"/>
+                            <DataGridTextColumn Header="Sources" Binding="{Binding Sources}" Width="160"/>
                             <DataGridTextColumn Header="Statements" Binding="{Binding StatementCount}" SortMemberPath="StatementCountValue" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                             <DataGridTextColumn Header="Rows Filtered" Binding="{Binding RowsFiltered}" SortMemberPath="RowsFilteredValue" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                             <DataGridTemplateColumn Header="Create statement" Width="*" MinWidth="240">
@@ -7122,7 +7161,7 @@
                         <DataGridTextColumn Header="Columns" Binding="{Binding Columns}" Width="160"/>
                         <DataGridTextColumn Header="Covered By / References" Binding="{Binding CoveredBy}" Width="200"/>
                         <DataGridTextColumn Header="Size" Binding="{Binding Size}" SortMemberPath="SizeBytes" ElementStyle="{StaticResource NumericCell}" Width="90"/>
-                        <DataGridTextColumn Header="Table Size" Binding="{Binding TableBytes, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Table Size" Binding="{Binding TableSize}" SortMemberPath="TableBytes" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                         <DataGridTextColumn Header="Scans" Binding="{Binding Scans, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                         <DataGridTextColumn Header="Covering Scans" Binding="{Binding CoveringScans, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                         <DataGridTextColumn Header="Can It Go?" Binding="{Binding CanItGo}" Width="140"/>
