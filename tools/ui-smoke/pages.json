@@ -8,10 +8,17 @@
     "postgresServers: the seeded servers that are PostgreSQL (#8730). Each page of one is opened as the browser's second visit (smoke.mjs), so the page starts no SQL Server reads that its fleet card then cancels. Keep it equal to the engine postgres entries of darling.ui-smoke.json (UiSmokeConfigTests checks)."
   ],
   "screenshotDefaults": {
-    "mask": ["#statusbar .sb-updated", "#statusbar .sb-build", "#refresh-hint", ".chart-tooltip"]
+    "mask": [
+      "#statusbar .sb-updated",
+      "#statusbar .sb-build",
+      "#refresh-hint",
+      ".chart-tooltip"
+    ]
   },
   "allowList": [],
-  "postgresServers": ["ui-pg"],
+  "postgresServers": [
+    "ui-pg"
+  ],
   "servers": [
     "ui-sql",
     "ui-pg",
@@ -24,16 +31,28 @@
   "pages": [
     {
       "name": "fleet",
-      "layoutExempt": [{ "check": "width-unused", "reason": "the fleet server cards are capped at 460 px and start at the left on purpose (#2772, #7402), and the summary strip is a compact block, so a fleet of a few servers cannot fill a 2560 px row" }],
+      "layoutExempt": [
+        {
+          "check": "width-unused",
+          "reason": "the fleet server cards are capped at 460 px and start at the left on purpose (#2772, #7402), and the summary strip is a compact block, so a fleet of a few servers cannot fill a 2560 px row"
+        }
+      ],
       "hash": "#/fleet",
-      "screenshot": { "mask": [".meta", ".row:has-text(\"ui-down-sql\") .reason"] },
+      "screenshot": {
+        "mask": [
+          ".meta",
+          ".row:has-text(\"ui-down-sql\") .reason"
+        ]
+      },
       "nav": "fleet",
       "heading": "Fleet Overview"
     },
     {
       "name": "ui-sql-overview",
       "hash": "#/server/ui-sql",
-      "screenshot": { "mask": [] },
+      "screenshot": {
+        "mask": []
+      },
       "server": "ui-sql",
       "expect": {
         "panels": [
@@ -51,8 +70,14 @@
           }
         ],
         "strips": [
-          { "key": "cpu", "state": "data" },
-          { "key": "memory", "state": "data" }
+          {
+            "key": "cpu",
+            "state": "data"
+          },
+          {
+            "key": "memory",
+            "state": "data"
+          }
         ]
       }
     },
@@ -91,7 +116,11 @@
     {
       "name": "ui-sql-queries",
       "hash": "#/server/ui-sql/queries",
-      "screenshot": { "mask": ["[data-title=\"Query Duration Trend\"] :is(svg, canvas)"] },
+      "screenshot": {
+        "mask": [
+          "[data-title=\"Query Duration Trend\"] :is(svg, canvas)"
+        ]
+      },
       "server": "ui-sql",
       "expect": {
         "panels": [
@@ -106,7 +135,9 @@
     {
       "name": "admin-servers",
       "hash": "#/admin/servers",
-      "screenshot": { "mask": [] },
+      "screenshot": {
+        "mask": []
+      },
       "nav": "admin",
       "expect": {
         "grids": [
@@ -227,6 +258,24 @@
           {
             "title": "Host CPU and Memory",
             "state": "data"
+          },
+          {
+            "title": "xmin Horizon",
+            "state": "data"
+          },
+          {
+            "title": "Autovacuum Backlog",
+            "state": "data"
+          },
+          {
+            "title": "Extensions",
+            "state": "data",
+            "minRows": 16
+          },
+          {
+            "title": "Extension Install Census",
+            "state": "data",
+            "minRows": 8
           }
         ]
       }
@@ -288,6 +337,36 @@
             "title": "Deadlocks",
             "state": "data",
             "minRows": 1
+          },
+          {
+            "title": "Captured Plans",
+            "state": "data",
+            "minRows": 2
+          },
+          {
+            "title": "Plan Capture Readiness",
+            "state": "data",
+            "minRows": 8
+          },
+          {
+            "title": "Lock Activity (sampled)",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "Predicate Selectivity",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "Column Statistics",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "pg_cron Jobs",
+            "state": "data",
+            "minRows": 4
           }
         ]
       }
@@ -298,10 +377,6 @@
       "server": "ui-pg",
       "expect": {
         "panels": [
-          {
-            "title": "Autovacuum Backlog",
-            "state": "empty"
-          },
           {
             "title": "Freeze Floor Tables",
             "state": "data",
@@ -316,6 +391,36 @@
             "title": "Operation Progress",
             "state": "data",
             "minRows": 3
+          },
+          {
+            "title": "Sessions Holding a Transaction Open",
+            "state": "data"
+          },
+          {
+            "title": "By Session",
+            "state": "data",
+            "minRows": 5
+          },
+          {
+            "title": "What Holds the Horizon",
+            "state": "data"
+          },
+          {
+            "title": "Horizon Holders",
+            "state": "data",
+            "minRows": 5
+          },
+          {
+            "title": "Autovacuum Backlog",
+            "state": "data"
+          },
+          {
+            "title": "Tables Behind",
+            "state": "data"
+          },
+          {
+            "title": "Recommendations",
+            "state": "data"
           }
         ]
       }
@@ -330,6 +435,11 @@
             "title": "Wait Events",
             "state": "data",
             "minRows": 3
+          },
+          {
+            "title": "OS CPU by Query (pg_stat_kcache)",
+            "state": "data",
+            "minRows": 6
           }
         ]
       }
@@ -351,6 +461,11 @@
           {
             "title": "I/O Trend",
             "state": "data"
+          },
+          {
+            "title": "Buffer Pool Residency",
+            "state": "data",
+            "minRows": 5
           }
         ]
       }
@@ -374,6 +489,11 @@
           {
             "title": "Standby Replay",
             "state": "data"
+          },
+          {
+            "title": "Logical Subscriptions",
+            "state": "data",
+            "minRows": 3
           }
         ]
       }
@@ -385,13 +505,41 @@
       "expect": {
         "panels": [
           {
-            "title": "By Table",
-            "state": "empty"
-          },
-          {
             "title": "Index Gaps",
             "state": "data",
             "minRows": 3
+          },
+          {
+            "title": "Bloat Estimates",
+            "state": "data"
+          },
+          {
+            "title": "By Table",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "Index Usage",
+            "state": "data"
+          },
+          {
+            "title": "By Index",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "Index Bloat (estimated)",
+            "state": "data",
+            "minRows": 6
+          },
+          {
+            "title": "Index Bloat (only indexes with a figure)",
+            "state": "data",
+            "minRows": 5
+          },
+          {
+            "title": "Index Candidates",
+            "state": "data"
           }
         ]
       }
@@ -539,7 +687,10 @@
       "heading": "Availability Groups",
       "expect": {
         "grids": [
-          { "index": 0, "exactRows": 4 }
+          {
+            "index": 0,
+            "exactRows": 4
+          }
         ]
       }
     },
@@ -549,20 +700,75 @@
       "heading": "Triage",
       "expect": {
         "panels": [
-          { "panel": "get_top_queries_by_cpu", "state": "data", "minRows": 10 },
-          { "panel": "get_top_procedures_by_cpu", "state": "empty" },
-          { "panel": "get_cpu_scheduler_pressure", "state": "empty" }
+          {
+            "panel": "get_top_queries_by_cpu",
+            "state": "data",
+            "minRows": 10
+          },
+          {
+            "panel": "get_top_procedures_by_cpu",
+            "state": "empty"
+          },
+          {
+            "panel": "get_cpu_scheduler_pressure",
+            "state": "empty"
+          }
         ]
       }
     },
-    { "name": "long-name-overview", "hash": "#/server/ui-long-name-sql-server-production-east-region-cluster-demo-01-primary", "server": "ui-long-name-sql-server-production-east-region-cluster-demo-01-primary", "expect": {} },
-    { "name": "ui-sql-iotrends", "hash": "#/server/ui-sql/iotrends", "server": "ui-sql", "expect": {} },
-    { "name": "finops-recommendations", "hash": "#/finops/ui-sql/recommendations", "nav": "finops", "expect": {} },
-    { "name": "investigations", "hash": "#/investigations", "nav": "investigations", "expect": {} },
-    { "name": "proposals", "hash": "#/proposals", "nav": "proposals", "expect": {} },
-    { "name": "known-patterns", "hash": "#/known-patterns", "nav": "known-patterns", "expect": {} },
-    { "name": "manage-query-tags", "hash": "#/manage-query-tags", "nav": "manage-query-tags", "expect": {} },
-    { "name": "query-tag-usage", "hash": "#/query-tag-usage", "nav": "query-tag-usage", "expect": {} },
-    { "name": "store-health", "hash": "#/store-health", "nav": "store-health", "expect": {} }
+    {
+      "name": "long-name-overview",
+      "hash": "#/server/ui-long-name-sql-server-production-east-region-cluster-demo-01-primary",
+      "server": "ui-long-name-sql-server-production-east-region-cluster-demo-01-primary",
+      "expect": {}
+    },
+    {
+      "name": "ui-sql-iotrends",
+      "hash": "#/server/ui-sql/iotrends",
+      "server": "ui-sql",
+      "expect": {}
+    },
+    {
+      "name": "finops-recommendations",
+      "hash": "#/finops/ui-sql/recommendations",
+      "nav": "finops",
+      "expect": {}
+    },
+    {
+      "name": "investigations",
+      "hash": "#/investigations",
+      "nav": "investigations",
+      "expect": {}
+    },
+    {
+      "name": "proposals",
+      "hash": "#/proposals",
+      "nav": "proposals",
+      "expect": {}
+    },
+    {
+      "name": "known-patterns",
+      "hash": "#/known-patterns",
+      "nav": "known-patterns",
+      "expect": {}
+    },
+    {
+      "name": "manage-query-tags",
+      "hash": "#/manage-query-tags",
+      "nav": "manage-query-tags",
+      "expect": {}
+    },
+    {
+      "name": "query-tag-usage",
+      "hash": "#/query-tag-usage",
+      "nav": "query-tag-usage",
+      "expect": {}
+    },
+    {
+      "name": "store-health",
+      "hash": "#/store-health",
+      "nav": "store-health",
+      "expect": {}
+    }
   ]
 }
