@@ -17,7 +17,7 @@
  * was read for (hours and the custom range), and a rebuild under a different window reads it again. Every string is
  * drawn through el() as text.
  */
-import { el, readTool, replyStrip, fmtMs, fmtInt, fmtRate, localTime, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, windowNoteText } from "../util.js";
+import { el, readTool, replyStrip, fmtMs, fmtInt, fmtRate, localTime, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, windowNoteText, parseUtc } from "../util.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "../charts.js";
 import { planSourceCell, releasePlanCells } from "./plan-viewer.js";
 import { dockPanelUnderRow, undockPanel } from "../plan-row.js";
@@ -320,10 +320,13 @@ function chartFor(key, data, hours, axis, metric) {
     point["p" + p.plan_id] = metricValue(p, metric);
   }
   const points = [...byTime.values()];
+  /* #13341: the window's last interval is counted whole and stands at its last collection, which can be after the window's end. The axis reaches it. */
+  const last = points.length ? parseUtc(points[points.length - 1].collection_time) : null;
+  const reach = axis && last && +last > axis.windowEnd ? { ...axis, windowEnd: +last } : axis;
   const series = data.plans.map((p, i) => ({ key: "p" + p.plan_id, label: "Plan " + p.plan_id, color: SERIES_COLORS[i % SERIES_COLORS.length] }));
   const formatValue = metric.unit === "ms" ? fmtMs : (v, o) => (o && o.step > 0 ? fmtInt(v, o) : fmtRate(v));
   return zoomableLineChart(
-    { points, xKey: "collection_time", series, formatValue, sizeUnit: metric.unit === "ms" ? "ms" : null, ...(axis || {}) },
+    { points, xKey: "collection_time", series, formatValue, sizeUnit: metric.unit === "ms" ? "ms" : null, ...(reach || {}) },
     "qs-history|" + key,
     chartZoomScope(hours)
   );

@@ -117,8 +117,9 @@ public partial class ServerTab : UserControl
         if (!DataGridRowHit.IsOnRow(e.OriginalSource)) return;
         if (QueryStoreRegressionsGrid.SelectedItem is not QueryStoreRegressionRow item || item.QueryId == 0) return;
 
+        var (hoursBack, fromUtc, toUtc) = GetCurrentWindowUtc();
         var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, 0,
-            item.QueryTextSample, GetHoursBack(), _credentialResolver.GetConnectionString(_server), GetPickerZone);
+            item.QueryTextSample, hoursBack, _credentialResolver.GetConnectionString(_server), GetPickerZone, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }

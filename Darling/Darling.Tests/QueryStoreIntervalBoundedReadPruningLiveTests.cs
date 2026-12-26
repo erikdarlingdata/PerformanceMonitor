@@ -240,7 +240,7 @@ public sealed class QueryStoreIntervalBoundedReadPruningLiveTests
             new ReadCase(
                 "MCP query history table read", DarlingMcpQueryStoreHistoryTools.HistoryTableSql, "integer, text, bigint, timestamp, timestamp",
                 $"1, 'db', 7, {f}, {t}",
-                new[] { new Bounds(from - purge, to + slack) }),
+                new[] { new Bounds(from - purge, to + QueryStoreIntervalWide.IntervalStartFirstExecMargin) }),
             /* The top-daily build reads one collection day with the same floor and a one-hour skew slack above. */
             new ReadCase(
                 "top-daily build", QueryStoreTopDaily.BuildDaySql, "integer, date", $"1, '{Lit(day)}'::date",

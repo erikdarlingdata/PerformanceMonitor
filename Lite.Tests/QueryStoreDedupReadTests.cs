@@ -965,6 +965,36 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(QueryStoreHistoryRow.TotalExecutions(rows), top.TotalExecutions);
     }
 
+    /// <summary>
+    /// #13341: the history of a past range holds the grid's intervals, for an end on an interval border and one in the middle of an interval. The first
+    /// interval starts before the range and is collected in it. The last is collected in part before the end and whole after it.
+    /// </summary>
+    [Fact]
+    public async Task HistoryRead_CountsTheIntervalsItsGridCounts()
+    {
+        const long QueryId = 9;
+        var border = BucketStart.AddHours(-1);
+        async Task IntervalAsync(long id, DateTime starts, DateTime collected, long executions, long durationUs) =>
+            await SeedAsync(collected, QueryId, planId: 99, starts, executions, avgCpuUs: 100, avgDurationUs: durationUs, avgReads: 1, queryHash: "0xHASH_W",
+                intervalId: id, intervalStart: starts);
+        await IntervalAsync(9321, border.AddHours(-5), border.AddHours(-4).AddMinutes(4), 1000, 900_000);
+        await IntervalAsync(9322, border.AddHours(-3), border.AddHours(-3).AddMinutes(50), 40, 100_000);
+        await IntervalAsync(9323, border.AddHours(-1), border.AddMinutes(-35), 5, 200_000);
+        await IntervalAsync(9323, border.AddHours(-1), border.AddMinutes(5), 60, 300_000);
+
+        var service = new LocalDataService(_duckDb);
+        foreach (var end in new[] { border, border.AddMinutes(-30) })
+        {
+            var rows = await service.GetQueryStoreHistoryAsync(ServerId, Db, QueryId, fromDate: end.AddHours(-4), toDate: end);
+            var grid = Assert.Single(await service.GetQueryStoreTopQueriesAsync(ServerId, fromDate: end.AddHours(-4), toDate: end), r => r.QueryId == QueryId);
+
+            Assert.Equal(new long[] { 40, 5, 60 }, rows.Select(r => r.ExecutionCount).ToArray());
+            Assert.Equal(grid.TotalExecutions, QueryStoreHistoryRow.TotalExecutions(rows));
+            var latest = rows.GroupBy(r => r.RuntimeStatsIntervalId).Select(g => g.Last()).ToList();
+            Assert.Equal(grid.AvgDurationMs, latest.Sum(r => r.TotalDurationMs) / latest.Sum(r => r.ExecutionCount), precision: 6);
+        }
+    }
+
     [Fact]
     public async Task HistoryRead_CarriesTheReplicaRole_SoTheTotalCountsEachReplicasWork()
     {
