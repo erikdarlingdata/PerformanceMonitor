@@ -142,7 +142,7 @@ VALUES (101, 'ui-sql', '127.0.0.1,1', 'integrated', TRUE, now() AT TIME ZONE 'UT
         Assert.Equal(3 * 360, await CountAsync("collect.pg_wait_stats", pg));
         Assert.Equal(6 * 36, await CountAsync("collect.pg_statement_stats", pg));
         Assert.Equal(6, await CountAsync("collect.pg_statement_text", pg));
-        Assert.Equal((3 * 72) + 7, await CountAsync("collect.collection_log", pg));
+        Assert.Equal((3 * 72) + 7 + 1923, await CountAsync("collect.collection_log", pg));
         Assert.Equal(360 * 5, await CountAsync("collect.pg_connection_stats", pg));
         Assert.Equal(10, await CountAsync("collect.pg_server_config", pg));
         Assert.Equal(61 * 2, await CountAsync("collect.pg_database_size_stats", pg));
@@ -167,6 +167,23 @@ VALUES (101, 'ui-sql', '127.0.0.1,1', 'integrated', TRUE, now() AT TIME ZONE 'UT
         Assert.Equal(3 + 41, await CountAsync("collect.pg_log_events", pg));
         Assert.Equal(8, await CountAsync("collect.pg_schema_changes", pg));
         Assert.Equal(11, await CountAsync("collect.pg_security_checks", pg));
+        Assert.Equal(12 * 6, await CountAsync("collect.pg_lock_stats", pg));
+        Assert.Equal(12 * 5, await CountAsync("collect.pg_session_states", pg));
+        Assert.Equal(12 * 5, await CountAsync("collect.pg_xmin_horizon", pg));
+        Assert.Equal(36 * 6, await CountAsync("collect.pg_kernel_stats", pg));
+        Assert.Equal(12 * 6, await CountAsync("collect.pg_predicate_stats", pg));
+        Assert.Equal(6 * 6, await CountAsync("collect.pg_autovacuum_stats", pg));
+        Assert.Equal(2 * 8, await CountAsync("collect.pg_plan_capture_readiness", pg));
+        Assert.Equal(4, await CountAsync("collect.pg_plan_capture", pg));
+        Assert.Equal(6 * 6, await CountAsync("collect.pg_table_bloat_stats", pg));
+        Assert.Equal(6 * 6, await CountAsync("collect.pg_index_bloat", pg));
+        Assert.Equal(6 * 6, await CountAsync("collect.pg_index_usage_stats", pg));
+        Assert.Equal(2 * 6, await CountAsync("collect.pg_column_stats", pg));
+        Assert.Equal(12 * 5, await CountAsync("collect.pg_buffer_usage", pg));
+        Assert.Equal(2 * 2 * 8, await CountAsync("collect.pg_extension_availability", pg));
+        Assert.Equal(12 * 3, await CountAsync("collect.pg_subscription_stats", pg));
+        Assert.Equal(36 * 8, await CountAsync("collect.pg_slru_stats", pg));
+        Assert.Equal(5 + 8 + 4, await CountAsync("collect.pg_cron_job_runs", pg));
 
         /* #13365: the two cloud servers. The stored flags decide whether the pages and the Viewer show their cloud panels. */
         Assert.Equal(6, await CountAsync("collect.servers", "TRUE"));
