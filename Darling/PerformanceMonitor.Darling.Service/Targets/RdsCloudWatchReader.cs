@@ -296,14 +296,14 @@ public static class RdsCloudWatchReader
     }
 
     /// <summary>
-    /// Where a SQL Server's read starts (#13242): the usual window, or after a stop one window before the newest stored point, because some
-    /// metrics arrive later than others. Never more than <see cref="BackfillLimit"/> back, which is also the first read's start.
+    /// Where a SQL Server's read starts (#13242): one window before the newest stored point, because some metrics arrive later than others and
+    /// the last read was 15 minutes ago or more (#13302). Never more than <see cref="BackfillLimit"/> back, which is also the first read's start.
     /// </summary>
     internal static DateTime SqlServerStart(IReadOnlyDictionary<(string SourceId, string MetricName), DateTime> stored, DateTime nowUtc)
     {
         var limit = nowUtc - BackfillLimit;
         var newest = stored.Where(s => SqlServerSignals.Any(signal => signal.Name == s.Key.MetricName)).Select(s => s.Value).DefaultIfEmpty(limit).Max();
-        var start = newest < nowUtc - Window ? newest - Window : nowUtc - Window;
+        var start = newest - Window;
 
         return start > limit ? start : limit;
     }

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -49,6 +50,13 @@ public sealed class RdsInstanceMetricsIngestor
 
     /// <summary>The clock the read's window ends at. Null is the process clock. A test sets it so a window is a stated time.</summary>
     internal Func<DateTime>? UtcNow { get; init; }
+
+    /// <summary>#13302: how long after a stored CloudWatch answer a SQL Server's next one is asked for. It is 15 minutes less half of the
+    /// collector's 5, so the third run after it asks even when it starts early.</summary>
+    internal static readonly TimeSpan SqlServerAskAgainAfter = TimeSpan.FromMinutes(12.5);
+
+    /// <summary>When CloudWatch last answered for each SQL Server and its points were stored. Empty after a start, so the first run asks.</summary>
+    private readonly ConcurrentDictionary<(int ServerId, string Host), DateTime> _sqlServerReadAt = new();
 
     public RdsInstanceMetricsIngestor(
         NpgsqlDataSource postgres,
@@ -139,7 +147,11 @@ public sealed class RdsInstanceMetricsIngestor
             ? await store.TimeAsync(() => GetNewestStoredAsync(_postgres, into, serverId, cancellationToken))
             : null;
 
-        store.AskedCloudWatch = true;
+        /* A SQL Server's read returns every point since the newest stored one, so two of three runs leave it out (#13302). A last read in the
+           future is a clock that was set back, so it does not count. */
+        var leaveOut = isSqlServer && _sqlServerReadAt.TryGetValue((serverId, host), out var readAt)
+            && now >= readAt && now - readAt < SqlServerAskAgainAfter;
+        store.AskedCloudWatch = !leaveOut;
 
         IReadOnlyList<RdsMetricPoint> points;
 
@@ -161,7 +173,9 @@ public sealed class RdsInstanceMetricsIngestor
                 .Select(name => stored?.TryGetValue((parsed.Identifier, name), out var at) == true ? at : (DateTime?)null)
                 .Aggregate((a, b) => a is null || b is null ? null : a < b ? a : b);
 
-            points = isSqlServer
+            points = leaveOut
+                ? []
+                : isSqlServer
                 ? await RdsCloudWatchReader.ReadSqlServerAsync(cloudWatch, parsed.Identifier, now, cancellationToken, RdsCloudWatchReader.SqlServerStart(stored!, now))
                 : await RdsCloudWatchReader.ReadNewestAsync(
                     cloudWatch, isCluster, parsed.Identifier, now, cancellationToken, members, readers, volumeStoredUntil);
@@ -176,12 +190,17 @@ public sealed class RdsInstanceMetricsIngestor
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning(
-                "CloudWatch signals unavailable for {Server}: {Message} - signal capture is skipped for this target this cycle, every other collector is unaffected.",
-                storageName, ex.Message);
+            var refused = RdsControlPlaneUnavailableException.IsRefusal(ex);
 
-            throw new RdsControlPlaneUnavailableException(
-                ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), RdsCloudWatchReader.RequiredActions, ex);
+            /* A refusal is in the run log on every run, so it is no warning here (#13302). */
+            if (!refused)
+            {
+                _logger?.LogWarning(
+                    "CloudWatch signals unavailable for {Server}: {Message} - signal capture is skipped for this target this cycle, every other collector is unaffected.",
+                    storageName, ex.Message);
+            }
+
+            throw new RdsControlPlaneUnavailableException(ex.Message, refused, RdsCloudWatchReader.RequiredActions, ex);
         }
 
         stored ??= await store.TimeAsync(() => GetNewestStoredAsync(_postgres, into, serverId, cancellationToken));
@@ -216,17 +235,22 @@ public sealed class RdsInstanceMetricsIngestor
             .Concat(sizeRows.Where(r => !stored.TryGetValue((r.SourceId, r.MetricName), out var at) || r.MetricTime - at >= sizeRefresh))
             .ToList();
 
-        if (rows.Count == 0)
-        {
-            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
-        }
-
-        var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
+        var written = rows.Count == 0 ? 0 : await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
             into, _postgres, _logger, serverId, storageName, rows, "instance signal(s)", "CloudWatch GetMetricData",
             cancellationToken));
 
-        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
+        /* Only after the points are stored, so a failed write is asked for again on the next run. */
+        if (isSqlServer && !leaveOut)
+        {
+            _sqlServerReadAt[(serverId, host)] = now;
+        }
+
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = leaveOut ? NotAskedNote : null };
     }
+
+    /// <summary>The run log's sentence for a run that left the CloudWatch read out (#13302). It is no did-not-look note: nothing is missing.</summary>
+    internal const string NotAskedNote =
+        "CloudWatch was not asked this cycle: it is asked about every 15 minutes, and each read returns every point since the last one";
 
     /// <summary>
     /// What the volume is allowed to do (#13242), in the units of the metrics beside it. The gp2 reply has no IOPS, so its baseline is

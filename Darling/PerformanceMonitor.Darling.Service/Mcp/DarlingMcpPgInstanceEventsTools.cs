@@ -472,7 +472,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             ?? await SignalsPreconditionAsync(postgres, serverId, serverName, cancellationToken)
             ?? await UnwatchedSentenceAsync(postgres, serverId, "pg_instance_metrics", windowStart, windowEnd, logger, cancellationToken);
 
-    internal static string SignalsNote(int signalCount, string? reason, string source, string? valueNote = null)
+    internal static string SignalsNote(int signalCount, string? reason, string source, string? valueNote = null, int everyMinutes = 5)
     {
         if (signalCount > 0)
         {
@@ -481,7 +481,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
         }
 
         return reason
-            ?? $"No {source} signal datapoint was stored in the window. The collector reads {source} every 5 minutes (get_collection_health shows its last run).";
+            ?? $"No {source} signal datapoint was stored in the window. The collector reads {source} every {everyMinutes} minutes (get_collection_health shows its last run).";
     }
 
     /// <summary>The message of the signals collector's own engine answer or stored precondition (a refused <c>cloudwatch:GetMetricData</c>), or null when neither applies.</summary>
