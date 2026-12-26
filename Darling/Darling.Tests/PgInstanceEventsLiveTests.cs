@@ -429,7 +429,7 @@ public sealed class PgInstanceEventsLiveTests
     private static async Task<(string Status, string Message)> ReadRunAsync(NpgsqlConnection connection, string collector, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(
-            "SELECT status, error_message FROM collection_log WHERE server_id = $1 AND collector_name = $2", connection);
+            "SELECT status, error_message FROM collection_log WHERE server_id = $1 AND collector_name = $2 ORDER BY collection_time DESC, log_id DESC LIMIT 1", connection);
         command.Parameters.AddWithValue(ServerId);
         command.Parameters.AddWithValue(collector);
         await using var reader = await command.ExecuteReaderAsync(ct);
