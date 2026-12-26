@@ -157,7 +157,8 @@ export function buildTimeline(reads, window) {
     label: name, color: CLASS_COLORS[i],
     points: toTimed(loadPoints, "collection_time", (p) => {
       const c = (p.classes || []).find((x) => x.wait_class === name);
-      return c ? c.wait_ms_per_second : null;
+      /* The read leaves out a class with no wait in the bucket. A null total means nothing watched it. */
+      return c ? c.wait_ms_per_second : p.total_wait_ms_per_second != null ? 0 : null;
     }),
   }));
 
@@ -177,6 +178,9 @@ export function buildTimeline(reads, window) {
     strip("checkpoints", "Checkpoints", "per bucket", reads.checkpoints, "checkpoints", [
       { label: "Timed", color: "#9aa5b1", points: toTimed(checkpointRows, "collection_time", (r) => r.checkpoints_timed) },
       { label: "Requested", color: "#ef5350", points: toTimed(checkpointRows, "collection_time", (r) => r.checkpoints_requested) },
+      /* Only a standby makes restart points, so a primary gets no flat third line. */
+      ...(checkpointRows.some((r) => r.restartpoints > 0)
+        ? [{ label: "Restart points", color: "#81c784", points: toTimed(checkpointRows, "collection_time", (r) => r.restartpoints) }] : []),
     ]),
   ];
 

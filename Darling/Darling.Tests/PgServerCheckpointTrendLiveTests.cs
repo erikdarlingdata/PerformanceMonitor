@@ -171,6 +171,45 @@ VALUES ($1, $2, $3, $4, $5, $6, $5, $7, $8, $9)",
         });
     }
 
+    /// <summary>
+    /// #13296: a standby completes one restart point a minute and no checkpoint. Its counter falls once with the stamp unmoved, which counts nothing.
+    /// The trend and the window total both carry them, and the total carries the other two PostgreSQL 18 columns.
+    /// </summary>
+    [Fact]
+    public async Task AStandbysRestartPoints_AreInTheTrendAndInTheWindowTotal()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            async Task Seed(int minute, long done)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_write_stats
+    (collection_id, collection_time, server_id, server_name, num_timed, num_requested, num_done, slru_written, restartpoints_timed, restartpoints_req, restartpoints_done,
+     checkpoint_write_time_ms, checkpointer_stats_reset, postmaster_start_time)
+VALUES ($1, $2, $3, $4, 0, 0, 0, $5, $5 + 2, 3, $5, 100, $6, $6)",
+                    CollectionIdGenerator.Next(), new DateTime(2026, 3, 4, 10, minute, 0), ServerId, ServerName, done, new DateTime(2026, 3, 1));
+            }
+
+            await Seed(0, 40);
+            await Seed(1, 41);
+            await Seed(2, 42);
+            await Seed(6, 30);
+            await Seed(7, 31);
+
+            var trend = Root(await DarlingMcpPgTrendTools.GetPgCheckpointTrend(postgres, ServerName, 2, AsOf, bucket_minutes: 5));
+            Assert.Equal(new[] { 2L, 1L }, trend.GetProperty("points").EnumerateArray().Select(p => p.GetProperty("restartpoints").GetInt64()));
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_write_stats WHERE server_id = $1 AND collection_time > $2", ServerId, new DateTime(2026, 3, 4, 10, 5, 0));
+            var total = Root(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, ServerName, 2, AsOf));
+            Assert.Equal(0, total.GetProperty("checkpoints_timed").GetInt64());
+            Assert.Equal(2, total.GetProperty("restartpoints_timed").GetInt64());
+            Assert.Equal(0, total.GetProperty("restartpoints_requested").GetInt64());
+            Assert.Equal(2, total.GetProperty("restartpoints_done").GetInt64());
+            Assert.Equal(0, total.GetProperty("checkpoints_done").GetInt64());
+            Assert.Equal(2, total.GetProperty("slru_written_checkpoint").GetInt64());
+        });
+    }
+
     /// <summary>A server whose checkpointer rows all sit before the window answers unavailable, one sample answers empty (too early), never ok with no points.</summary>
     [Fact]
     public async Task CheckpointTrend_NoSamplesInTheWindow_IsUnavailable_AndOneSampleIsEmpty()

@@ -78,7 +78,9 @@ internal static class PgTimelineModel
             .ToList();
         var waits = totals.Select((x, i) => new Series(x.Name, s_classColors[i], Timed(
             reads.Waits.Rows, b => b.BucketStartUtc,
-            b => b.Classes.FirstOrDefault(c => c.WaitClass == x.Name)?.WaitMsPerSecond))).ToList();
+            /* The read leaves out a class with no wait in the bucket. A null total means nothing watched it. */
+            b => b.Classes.FirstOrDefault(c => c.WaitClass == x.Name) is { } found ? found.WaitMsPerSecond
+                : b.TotalWaitMsPerSecond is null ? (double?)null : 0))).ToList();
 
         var server = reads.Server.Rows;
         var checkpoints = reads.Checkpoints.Rows;
@@ -95,6 +97,9 @@ internal static class PgTimelineModel
             [
                 new("Timed", "#9aa5b1", Timed(checkpoints, p => p.CollectionTimeUtc, p => p.CheckpointsTimed)),
                 new("Requested", "#ef5350", Timed(checkpoints, p => p.CollectionTimeUtc, p => p.CheckpointsRequested)),
+                /* Only a standby makes restart points, so a primary gets no flat third line. */
+                .. checkpoints.Any(p => p.Restartpoints > 0)
+                    ? new Series[] { new("Restart points", "#81c784", Timed(checkpoints, p => p.CollectionTimeUtc, p => p.Restartpoints)) } : [],
             ]),
         };
 

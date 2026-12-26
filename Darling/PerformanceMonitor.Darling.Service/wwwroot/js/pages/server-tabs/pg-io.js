@@ -143,6 +143,7 @@ export const PG_WRITE_STATS = [
   { key: "checkpoints_timed", label: "Timed", format: "int" },
   { key: "checkpoints_requested", label: "Requested", format: "int" },
   { key: "pct_checkpoints_requested", label: "% Requested", format: "num1" },
+  { key: "restartpoints_done", label: "Restart points", format: "int", hint: "What a standby makes in place of a checkpoint. PostgreSQL 17 and later. Zero on a primary." },
   { key: "checkpoint_write_time_ms", label: "Checkpoint write", format: "ms" },
   { key: "buffers_written_checkpoint", label: "Buffers (checkpoint)", format: "int" },
   { key: "buffers_clean", label: "Buffers (bgwriter)", format: "int" },

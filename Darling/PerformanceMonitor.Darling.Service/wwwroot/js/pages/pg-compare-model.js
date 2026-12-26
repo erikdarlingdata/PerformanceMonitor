@@ -281,6 +281,7 @@ const ioGaps = (e, l) => [
 const WRITE_FIELDS = [
   ["Timed checkpoints", "checkpoints_timed"],
   ["Requested checkpoints", "checkpoints_requested"],
+  ["Restart points", "restartpoints_done"],
   ["Checkpoint write time", "checkpoint_write_time_ms", fmtMs],
   ["Checkpoint sync time", "checkpoint_sync_time_ms", fmtMs],
   ["Checkpoint buffers", "buffers_written_checkpoint"],
@@ -297,7 +298,9 @@ const auroraNote = (e, l) => l.data.checkpoint_note || e.data.checkpoint_note ||
 const noWal = (d) => typeof d.wal_availability === "string" && d.wal_availability.startsWith("not_collected");
 const walReason = (e, l) => String((noWal(l.data) ? l : e).data.wal_availability).replace(/^not_collected:?\s*/, "");
 
-const drawnFields = (e, l) => (auroraNote(e, l) ? WRITE_FIELDS.filter(([, f]) => !CHECKPOINT_FIELDS.has(f)) : WRITE_FIELDS);
+/* Only a standby makes restart points. */
+const madeRestartpoints = (e, l) => e.data.restartpoints_done > 0 || l.data.restartpoints_done > 0;
+const drawnFields = (e, l) => WRITE_FIELDS.filter(([, f]) => (f === "restartpoints_done" ? madeRestartpoints(e, l) : !(auroraNote(e, l) && CHECKPOINT_FIELDS.has(f))));
 
 function writeRows(e, l) {
   return measureRows(drawnFields(e, l).map(([label, f, format]) => ({ label, from: num(e.data[f]), to: num(l.data[f]), format, total: true })), e, l);
@@ -329,7 +332,7 @@ function quietWrites(e, l) {
   if (!e.ok || !l.ok) return null;
   const zero = (...fields) => fields.every((f) => e.data[f] === 0 && l.data[f] === 0);
   if (auroraNote(e, l)) return zero("buffers_clean") ? "No buffers written by the background writer were recorded in either period." : null;
-  return zero("checkpoints_timed", "checkpoints_requested") ? "No checkpoint was recorded in either period." : null;
+  return zero("checkpoints_timed", "checkpoints_requested") && !madeRestartpoints(e, l) ? "No checkpoint was recorded in either period." : null;
 }
 
 /* The most runs get_pg_autovacuum_workers returns in longest_runs. */

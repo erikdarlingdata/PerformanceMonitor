@@ -218,6 +218,8 @@ public static class DarlingPgWriteStatsReader
                 checkpoint_write_time_ms,
                 num_timed                - LAG(num_timed)                OVER series AS raw_timed,
                 num_requested            - LAG(num_requested)            OVER series AS raw_requested,
+                restartpoints_done,
+                restartpoints_done       - LAG(restartpoints_done)       OVER series AS raw_restartpoints,
                 checkpoint_write_time_ms - LAG(checkpoint_write_time_ms) OVER series AS raw_write_ms,
                 /* A row with no stamp, or a row before it with none (the first row too), is no evidence of a reset. */
                 coalesce(checkpointer_stats_reset <> LAG(checkpointer_stats_reset) OVER series, false) AS reset_here,
@@ -239,9 +241,10 @@ public static class DarlingPgWriteStatsReader
             CASE WHEN bool_or(restarted_here) THEN NULL
                  ELSE CAST(SUM(CASE WHEN reset_here OR (raw_write_ms < 0 AND NOT stamp_held) THEN checkpoint_write_time_ms WHEN raw_write_ms < 0 THEN 0 ELSE raw_write_ms END) AS double precision)
             END AS write_ms,
-            bool_or(reset_here OR LEAST(raw_timed, raw_requested, raw_write_ms) < 0) AS counter_reset,
+            bool_or(reset_here OR LEAST(raw_timed, raw_requested, raw_write_ms, raw_restartpoints) < 0) AS counter_reset,
             bool_or(restarted_here) AS restart,
-            COUNT(*) AS intervals
+            COUNT(*) AS intervals,
+            CAST(SUM(CASE WHEN reset_here OR (raw_restartpoints < 0 AND NOT stamp_held) THEN restartpoints_done WHEN raw_restartpoints < 0 THEN 0 ELSE raw_restartpoints END) AS bigint) AS restartpoints
         FROM sampled
         WHERE interval_seconds IS NOT NULL
         GROUP BY 1
@@ -251,7 +254,7 @@ public static class DarlingPgWriteStatsReader
     /// <summary>One bucket of <see cref="PgCheckpointTrendSql"/>.</summary>
     public sealed record PgCheckpointTrendPoint(
         DateTime CollectionTimeUtc, long? CheckpointsTimed, long? CheckpointsRequested, double? WriteMs,
-        bool CounterReset, bool Restart, long Intervals);
+        bool CounterReset, bool Restart, long Intervals, long? Restartpoints = null);
 
     /// <summary>#12276: the checkpoint trend, one point per bucket (empty when fewer than two samples fall in the window).</summary>
     public static async Task<List<PgCheckpointTrendPoint>> GetPgCheckpointTrendAsync(
@@ -277,7 +280,8 @@ public static class DarlingPgWriteStatsReader
                 reader.IsDBNull(3) ? (double?)null : reader.GetDouble(3),
                 !reader.IsDBNull(4) && reader.GetBoolean(4),
                 !reader.IsDBNull(5) && reader.GetBoolean(5),
-                reader.GetInt64(6)));
+                reader.GetInt64(6),
+                reader.IsDBNull(7) ? (long?)null : reader.GetInt64(7)));
         }
 
         return points;
