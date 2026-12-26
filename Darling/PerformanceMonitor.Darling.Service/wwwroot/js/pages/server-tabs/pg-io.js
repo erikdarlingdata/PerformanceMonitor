@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { fmtBytes, trendSubject } from "../../util.js";
+import { fmtBytes, fmtNum, localTime, trendSubject } from "../../util.js";
 
 
 /* `total_reads` / `total_read_time_ms` are the WINDOW's (#3613); the combination count is the PAGE's and is
@@ -155,6 +155,67 @@ export const PG_WRITE_STATS = [
      render blank: the shutdown checkpoint is counted as requested and its own write work lands in the same counters. */
   { key: "postmaster_restarted", label: "Restarted in window", format: "bool", small: true },
 ];
+
+/* #13379: the panel's one line for a status with no rows to show. The Viewer holds the same words (PgSlruText.EmptyLine). */
+const PG_SLRU_EMPTY_LINES = {
+  not_collected: "SLRU cache counters need PostgreSQL 13 or later, so this server has none.",
+  no_change: "No SLRU cache counter moved while this window was collected.",
+  no_sample_yet: "No SLRU cache figures yet, because a change needs two collections.",
+};
+
+const pgSlruPartial = (data) => (data.slru || []).some((r) => r.counter_reset === true || r.interval_left_out === true);
+
+function pgSlruShortNote(data) {
+  if (!data) return null;
+  const empty = PG_SLRU_EMPTY_LINES[data.slru_status];
+  if (empty) return empty;
+  if (pgSlruPartial(data)) return "A counter reset or a missed collection is left out, so these figures can be low.";
+  return data.slru_engine_note ? "Aurora keeps almost nothing in these counters, so a quiet cache here says little." : null;
+}
+
+/* The read's own text behind the short line, without the status word it starts with and with the time in place of its field name. */
+function pgSlruFullNote(data) {
+  if (!pgSlruShortNote(data)) return null;
+  const note = String(data.slru_note || "").replace(/^(not_collected|no_change|no_sample_yet): /, "");
+  const dated = data.slru_observed_from ? note.replaceAll("slru_observed_from", localTime(data.slru_observed_from)) : note;
+  return [dated, data.slru_engine_note].filter(Boolean).join(" ");
+}
+
+const pgSlruTooFew = (r) => r.read_pct != null && r.meets_block_floor === false;
+
+/** The SLRU Caches panel of get_pg_write_stats (#13379). Its rows are drawn only when the read says a counter moved, so zeros never stand in for a missing sample. */
+export const PG_SLRU_PANEL = {
+  title: "SLRU Caches",
+  subtitle: "",
+  viz: "table",
+  rowsKey: "slru",
+  span: 2,
+  rowsFrom: (data) => (data.slru_status === "ok" ? data.slru || [] : []),
+  noteFrom: pgSlruFullNote,
+  noteShort: pgSlruShortNote,
+  noteQuiet: true,
+  noteForEmpty: true,
+  /* The reply's data start is the checkpoint counters', which another collector stores. */
+  windowNote: false,
+  emptyText: "No SLRU cache figures in this window.",
+  columns: [
+    { key: "name", label: "Cache" },
+    { key: "blocks_hit", label: "Hit", format: "int" },
+    { key: "blocks_read", label: "Read", format: "int" },
+    {
+      key: "read_pct",
+      label: "Read %",
+      format: "num1",
+      hint: "Blocks read from disk as a share of hit plus read. Under 10,000 blocks is too few to judge.",
+      display: (r) => (pgSlruTooFew(r) ? "too few to judge" : r.read_pct == null ? "--" : fmtNum(r.read_pct, 1)),
+      sortValue: (r) => (pgSlruTooFew(r) ? null : r.read_pct),
+    },
+    { key: "blocks_zeroed", label: "Zeroed", format: "int" },
+    { key: "blocks_written", label: "Written", format: "int" },
+    { key: "flushes", label: "Flushes", format: "int" },
+    { key: "old_segment_removals", label: "Old Segments Removed", format: "int" },
+  ],
+};
 
 /* The catalog's one-letter relation kind (pg_class.relkind), in words. A letter not listed here is shown as it came. */
 const PG_RELATION_KIND_WORDS = {
