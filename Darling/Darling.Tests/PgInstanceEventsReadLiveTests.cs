@@ -461,6 +461,74 @@ public sealed class PgInstanceEventsReadLiveTests
         });
     }
 
+    /// <summary>#13326: a window with refused runs gives the Viewer's verdict in both shapes of the reply, and says what the provider answered for the part that no
+    /// read reached. A first read of AWS asks for two weeks and one of Azure for a day.</summary>
+    [Theory]
+    [InlineData("aurora-postgres", 48, 24, true, false, WatchKind.AllClear)]
+    [InlineData("aurora-postgres", 13 * 24, 48, true, false, WatchKind.PartlyWatched)]
+    [InlineData("aurora-postgres", 16 * 24, 24, true, false, WatchKind.EveryRunFailed)]
+    [InlineData("aurora-postgres", 48, 24, true, true, WatchKind.PartlyWatched)]
+    [InlineData("aurora-postgres", 48, 24, false, false, WatchKind.EveryRunFailed)]
+    [InlineData("azure-postgres", 2, 12, true, false, WatchKind.AllClear)]
+    [InlineData("azure-postgres", 12, 24, true, false, WatchKind.PartlyWatched)]
+    [InlineData("azure-postgres", 48, 24, true, false, WatchKind.EveryRunFailed)]
+    public async Task AWindowWithRefusedRuns_IsJudgedByTheReadThatCameLater(
+        string engineKind, int endHoursAgo, int hours, bool readLater, bool oneGoodRunInside, WatchKind expected)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            const string Reason = "Grant the read right to the role.";
+            var now = DateTime.UtcNow;
+            var end = DarlingMcpTestData.TruncateToSeconds(now.AddHours(-endHoursAgo));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET engine_kind = $2, created_date = $3 WHERE server_id = $1", ServerId, engineKind, DarlingMcpTestData.Naive(now.AddDays(-20)));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO config.config_monitored_servers (server_id, name, host, is_enabled, azure_resource_id) VALUES ($1, $2, 'events.example.com', TRUE, $3)",
+                ServerId, ServerName, "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/group/providers/Microsoft.DBforPostgreSQL/flexibleServers/events");
+            /* The server answers its other collectors all the time. */
+            await InsertRunsAsync("pg_database_stats", "SUCCESS", null);
+            await InsertRunsAsync(Collector, "PERMISSIONS", Reason);
+            if (oneGoodRunInside)
+            {
+                await InsertRunAtAsync(connection, ct, end.AddHours(-hours / 2));
+            }
+
+            if (readLater)
+            {
+                await InsertRunAtAsync(connection, ct, now);
+            }
+
+            var verdict = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, Collector, end.AddHours(-hours), end, cancellationToken: ct);
+            Assert.Equal(expected, verdict.Kind);
+            await AssertAnswerAsync();
+
+            await InsertRunsAsync("pg_instance_metrics", "SUCCESS", null);
+            await InsertRunsAsync("pg_instance_cluster", "SUCCESS", null);
+            await AssertAnswerAsync();
+
+            Task InsertRunsAsync(string collector, string status, string? message) => DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected, error_message)
+                SELECT $1 + row_number() OVER (), $2, $3, $4, $5 - make_interval(mins => m.ago), $6, 0, NULLIF($7, '')
+                FROM generate_series(15, 19 * 24 * 60, 15) AS m(ago)
+                """, CollectionIdGenerator.Next(), ServerId, ServerName, collector, DarlingMcpTestData.Naive(now), status, message ?? "");
+
+            async Task AssertAnswerAsync()
+            {
+                var answer = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(
+                    postgres, ServerName, hours, as_of: end.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture), cancellationToken: ct));
+                var full = answer.TryGetProperty("events_status", out var eventsStatus);
+                var word = full ? eventsStatus.GetString() ?? "empty" : answer.GetProperty("status").GetString();
+                var text = answer.GetProperty(full ? "events_note" : "message").GetString() ?? "";
+                Assert.Equal(!readLater ? "precondition" : expected == WatchKind.EveryRunFailed ? "unavailable" : "empty", word);
+                Assert.Equal(expected != WatchKind.AllClear, text.Contains(Reason, StringComparison.Ordinal));
+                Assert.Equal(expected == WatchKind.PartlyWatched, text.Contains(verdict.Sentence ?? "no sentence", StringComparison.Ordinal));
+            }
+        });
+    }
+
     private static Task InsertRunAtAsync(NpgsqlConnection connection, CancellationToken ct, DateTime atUtc) =>
         DarlingMcpTestData.ExecAsync(
             connection, ct,
@@ -503,6 +571,7 @@ public sealed class PgInstanceEventsReadLiveTests
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_instance_events WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_instance_metrics WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config.config_monitored_servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
     }
 }

@@ -90,6 +90,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             string? eventsNote = null;
             string? eventsStatus = null;
             string? gateStatus = null;
+            string? failedNote = null;
             var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, resolved.ServerId, cancellationToken);
             var isAzure = MonitoredEngineKind.IsAzurePostgres(engineKind);
             var isGoogle = MonitoredEngineKind.IsGooglePostgres(engineKind);
@@ -101,7 +102,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             if (page.Rows.Count == 0)
             {
                 /* Capability first (a stock PostgreSQL target has no control plane), then what the collector's own last run recorded
-                   (a refused DescribeEvents is stored as PERMISSIONS with the missing action), then a run that failed, then the quiet answer. */
+                   (a refused DescribeEvents is stored as PERMISSIONS with the missing action), then runs that failed in a window no read covered, then the quiet answer. */
                 var missingId = await DarlingPgRdsOnlyStatus.AzureResourceIdMissingAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, cancellationToken, "restarts and changes are not read from the Azure Activity Log")
                     ?? await DarlingPgRdsOnlyStatus.GoogleResourceNameMissingAsync(
@@ -111,8 +112,12 @@ public sealed class DarlingMcpPgInstanceEventsTools
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
-                    ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, cancellationToken)
-                    ?? await FailedRunStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", windowStart, windowEnd, provider, log, cancellationToken);
+                    ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, cancellationToken);
+                if (gateStatus is null)
+                {
+                    (gateStatus, failedNote) = await FailedRunsAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", windowStart, windowEnd, provider, log, logger, cancellationToken);
+                }
 
                 /* Asked before the other collectors, so a target with no control plane costs none of their reads (#13135).
                    An Azure or Google server's answer goes on, so it says why each list is empty. */
@@ -141,7 +146,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 else if (!nothingElse)
                 {
                     var verdict = await JudgeAsync(postgres, resolved.ServerId, "pg_instance_events", windowStart, windowEnd, logger, cancellationToken);
-                    eventsNote = verdict.Sentence;
+                    eventsNote = verdict.Kind == WatchKind.PartlyWatched && failedNote is not null ? $"{verdict.Sentence} {failedNote}" : verdict.Sentence;
                     eventsStatus = verdict.Sentence is null ? null : verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable";
                 }
                 else
@@ -157,7 +162,8 @@ public sealed class DarlingMcpPgInstanceEventsTools
                             factual: $"No control-plane event{(kindFilter is null ? string.Empty : $" of kind '{kindFilter}'")} was stored for "
                             + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: $". {char.ToUpperInvariant(log[0])}{log[1..]} recorded none, "
-                            + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run)."),
+                            + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run).",
+                            tail: failedNote is null ? string.Empty : " " + failedNote),
                         read.AsHints());
                     var answer = await DarlingServerOfflineNote.EmptyAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, windowEnd, own, cancellationToken, windowStart);
@@ -297,20 +303,35 @@ public sealed class DarlingMcpPgInstanceEventsTools
             opt_in_status = a.OptInStatus,
         });
 
-    /// <summary>The <c>unavailable</c> answer when the collector never succeeded in the window or its newest run ended in
-    /// ERROR (#12056), else null, so a failed run does not read as 'AWS recorded none'. Names the error class, never AWS's
-    /// message text. A window with no run is not judged here.</summary>
-    internal static async Task<string?> FailedRunStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, DateTime windowStart, DateTime windowEnd, string provider, string log, CancellationToken cancellationToken)
+    /// <summary>
+    /// What the window's failed runs say about an empty list (#12056, #13326), so that a failed run does not read as 'AWS recorded none'. <c>Status</c> is the
+    /// <c>unavailable</c> answer when no read covered any of the window. <c>Failure</c> is the newest failure when the window was watched only in part. Both are null
+    /// when no run failed or a read, a later one too, covered the window: <see cref="CollectorWatchReader"/> decides that, as it does for the Viewer.
+    /// An error is named by its class, never by AWS's text.
+    /// </summary>
+    internal static async Task<(string? Status, string? Failure)> FailedRunsAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, DateTime windowStart, DateTime windowEnd, string provider, string log,
+        ILogger? logger, CancellationToken cancellationToken)
     {
+        string status;
+        string? storedMessage;
+        DateTime observed;
+        bool anyGood;
+
         try
         {
-            await using var command = postgres.CreateCommand(
-                @"SELECT status, error_message, collection_time, bool_or(status = 'SUCCESS') OVER () AS any_success
-                  FROM collection_log
-                  WHERE server_id = $1 AND collector_name = $4 AND collection_time >= $2 AND collection_time <= $3
-                  ORDER BY collection_time DESC, log_id DESC
-                  LIMIT 1");
+            await using var command = postgres.CreateCommand($"""
+                SELECT status, error_message, collection_time, any_good
+                FROM (
+                    SELECT status, error_message, collection_time, log_id, {CollectorWatchRules.GoodRunPredicateSql} AS good,
+                           bool_or({CollectorWatchRules.GoodRunPredicateSql}) OVER () AS any_good
+                    FROM collection_log
+                    WHERE server_id = $1 AND collector_name = $4 AND collection_time > $2 AND collection_time <= $3
+                ) AS runs
+                WHERE NOT good
+                ORDER BY collection_time DESC, log_id DESC
+                LIMIT 1
+                """);
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
             DarlingMcpReadParameters.AddTimestamp(command, windowStart);
@@ -320,34 +341,44 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
             if (!await reader.ReadAsync(cancellationToken))
             {
-                return null;
+                return (null, null);
             }
 
-            var status = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
-            var errorMessage = reader.IsDBNull(1) ? null : reader.GetString(1);
-            var observed = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
-            var anySuccess = !reader.IsDBNull(3) && reader.GetBoolean(3);
-
-            var newestFailed = string.Equals(status, "ERROR", StringComparison.OrdinalIgnoreCase);
-
-            if (!newestFailed && anySuccess)
-            {
-                return null;
-            }
-
-            var errorClass = RdsControlPlaneUnavailableException.ClassOfStoredMessage(errorMessage);
-
-            return McpHelpers.Status(
-                "unavailable",
-                $"The newest {collectorName} run for {serverName} in this window ended as {(string.IsNullOrEmpty(status) ? "an unknown status" : status)} "
-                + $"at {McpHelpers.FormatUtcInstant(observed)} (error class {errorClass}), "
-                + $"{(anySuccess ? "after an earlier success" : "and no run in the window succeeded")}, so nothing was read from {log}. "
-                + $"An empty list here is NOT '{provider} recorded none'. get_collection_log names the failure.");
+            status = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
+            storedMessage = reader.IsDBNull(1) ? null : reader.GetString(1);
+            observed = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
+            anyGood = !reader.IsDBNull(3) && reader.GetBoolean(3);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return null;
+            return (null, null);
         }
+
+        /* A refusal and a run that did not look store a sentence that says what to grant or set. */
+        var notLooked = CollectorHealthClassifier.DidNotLookReason(storedMessage);
+        var reason = notLooked ?? (status == CollectorRuntimePrecondition.DegradedStatus && !string.IsNullOrWhiteSpace(storedMessage) ? storedMessage : null);
+        var ended = notLooked is not null
+            ? $"read nothing at {McpHelpers.FormatUtcInstant(observed)}"
+            : $"ended as {(status.Length == 0 ? "an unknown status" : status)} at {McpHelpers.FormatUtcInstant(observed)}"
+                + (reason is null ? $" (error class {RdsControlPlaneUnavailableException.ClassOfStoredMessage(storedMessage)})" : string.Empty);
+        var why = reason ?? "get_collection_log names the failure.";
+
+        var verdict = await JudgeAsync(postgres, serverId, collectorName, windowStart, windowEnd, logger, cancellationToken);
+        if (verdict.Kind == WatchKind.PartlyWatched)
+        {
+            return (null, $"The newest failed {collectorName} run in this window {ended}. {why}");
+        }
+
+        /* Rows that are no longer stored have their own sentence, as has a range that could not be judged beside a good run. */
+        if (anyGood || verdict.Kind is WatchKind.AllClear or WatchKind.NotHeld)
+        {
+            return (null, null);
+        }
+
+        return (McpHelpers.Status(
+            "unavailable",
+            $"The newest {collectorName} run for {serverName} in this window {ended}, and no run in the window succeeded, so nothing was read from {log}. "
+            + $"An empty list here is NOT '{provider} recorded none'. {why}"), null);
     }
 
     /// <summary>AWS's parameter group status for a member that waits for a reboot (#12056). Matched on the stored text, so the flag is as fresh as the status.</summary>

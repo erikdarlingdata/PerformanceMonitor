@@ -117,6 +117,7 @@ public sealed class DarlingMcpInstanceEventsTools
             string? eventsNote = null;
             string? eventsStatus = null;
             string? gateStatus = null;
+            string? failedNote = null;
             McpWindowNotice? emptyNotice = null;
 
             if (page.Rows.Count == 0)
@@ -148,9 +149,12 @@ public sealed class DarlingMcpInstanceEventsTools
             {
                 gateStatus ??= (missingEvents is null ? null : McpHelpers.Status("precondition", missingEvents))
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", cancellationToken)
-                    ?? await Shared.FailedRunStatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", windowStart, windowEnd, source.Provider, source.EventLog, cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", cancellationToken);
+                if (gateStatus is null)
+                {
+                    (gateStatus, failedNote) = await Shared.FailedRunsAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", windowStart, windowEnd, source.Provider, source.EventLog, logger, cancellationToken);
+                }
             }
 
             var signalsReason = signals.Count > 0 ? null
@@ -173,7 +177,7 @@ public sealed class DarlingMcpInstanceEventsTools
                 else if (!nothingElse)
                 {
                     var verdict = await Shared.JudgeAsync(postgres, resolved.ServerId, "instance_cloud_events", windowStart, windowEnd, logger, cancellationToken);
-                    eventsNote = verdict.Sentence;
+                    eventsNote = verdict.Kind == WatchKind.PartlyWatched && failedNote is not null ? $"{verdict.Sentence} {failedNote}" : verdict.Sentence;
                     eventsStatus = verdict.Sentence is null ? null : verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable";
                 }
                 else
@@ -189,7 +193,8 @@ public sealed class DarlingMcpInstanceEventsTools
                             factual: $"No cloud event{(kindFilter is null ? string.Empty : $" of kind '{kindFilter}'")} was stored for "
                             + $"{resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: $". {eventLogStart} recorded none, "
-                            + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run)."),
+                            + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run).",
+                            tail: failedNote is null ? string.Empty : " " + failedNote),
                         read.AsHints());
                     var answer = await DarlingServerOfflineNote.EmptyAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, windowEnd, own, cancellationToken, windowStart);
