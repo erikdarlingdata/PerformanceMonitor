@@ -8,10 +8,10 @@
 --     caller sets it (-v anchor=...; run-ui-smoke.ps1 does, so the screenshot step knows it, #5744). Nothing is dated.
 --   * Every count is fixed: the same rows on every run, whatever the minute.
 --   * The targets are the servers the config registers: "ui-sql" (SQL Server), "ui-pg" (PostgreSQL), a long-name SQL
---     Server (#7479) and "ui-down-sql" (#7590), all at an
+--     Server (#7479), "ui-down-sql" (#7590), "ui-cloud-pg" (Aurora PostgreSQL) and "ui-cloud-sql" (SQL Server on Amazon RDS), all at an
 --     address nothing listens on, so the service never collects and never overwrites what is seeded here. It does store each
---     failed connect on the registry row (connect_down_since and two more columns, #7590), which would turn the first three
---     cards Offline and overwrite the fourth's error: a trigger at the end of this file keeps those three columns as seeded.
+--     failed connect on the registry row (connect_down_since and two more columns, #7590), which would turn every other
+--     card Offline and overwrite the error of ui-down-sql: a trigger at the end of this file keeps those three columns as seeded.
 --   * To cover another table, add one more section below, in the same shape, and name what it feeds. Keep the
 --     collection_id / log_id ranges apart (the ranges are listed in each section) so rows never collide.
 --
@@ -30,6 +30,7 @@
 -- Seeded (the long-name SQL Server): collection_log 1 (cpu_utilization_stats at the anchor, #7569), so its card reads stale
 --   like the other two and not Offline
 --   plus (#8841) cpu_scheduler_stats 1 (24 runnable tasks) and identity_capacity 1 scan (an int identity at 82 percent used), for the fleet card's Threads reason and Identity capacity tile
+-- Seeded (#13365, the two cloud servers): 7 events, 8 metrics x 2 and 2 hourly snapshots each, under a short CPU history, for the panels fed by the provider
 
 \set ON_ERROR_STOP on
 -- The anchor, as UTC text. Set by the caller (-v anchor='2026-01-01 12:00:00'), else taken once here, from the store's clock.
@@ -675,6 +676,295 @@ SELECT 44000000 + h.timeline, :'anchor'::timestamp, :pgid, :'pgname', '730000000
        'no recovery target specified', :'anchor'::timestamp - make_interval(days => 4 - h.timeline), h.leader
 FROM (VALUES (1, 'pg-node-2'), (2, ''), (3, 'pg-node-1')) AS h(timeline, leader);
 
+-- PostgreSQL panels, first block (#13365). Ids ride 60000000 to 76999999, one million per table, and the log rows ride 77000000.
+-- pg_lock_stats: every 5 minutes for an hour. One session waits over 3 minutes behind an ungranted lock.
+INSERT INTO collect.pg_lock_stats (collection_id, collection_time, server_id, server_name, database_name, lock_type, mode, granted, relation_oid,
+    relation_name, backend_count, oldest_wait_ms)
+SELECT 60000000 + 100 * l.n + k, :'anchor'::timestamp - make_interval(mins => k * 5), :pgid, :'pgname', l.db, l.type, l.mode, l.granted, l.oid,
+       l.rel, l.backends, l.wait_ms
+FROM generate_series(0, 11) AS k
+CROSS JOIN (VALUES
+    (1, 'appdb', 'relation', 'AccessExclusiveLock', FALSE, 16501::bigint, 'public.orders', 4::bigint, 185000::float8),
+    (2, 'appdb', 'transactionid', 'ShareLock', FALSE, NULL, NULL, 2, 4200),
+    (3, 'appdb', 'relation', 'RowExclusiveLock', TRUE, 16501, 'public.orders', 38, NULL),
+    (4, 'appdb', 'relation', 'ShareUpdateExclusiveLock', TRUE, 16500, 'public.customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', 1, NULL),
+    (5, 'analytics', 'relation', 'AccessShareLock', TRUE, 16502, 'public.events', 12, NULL),
+    (6, 'analytics', 'advisory', 'ExclusiveLock', TRUE, NULL, NULL, 1, NULL))
+    AS l(n, db, type, mode, granted, oid, rel, backends, wait_ms);
+
+-- pg_session_states: every 5 minutes for an hour. Session 1 is idle in a transaction and holds the horizon.
+INSERT INTO collect.pg_session_states (collection_id, collection_time, server_id, server_name, backend_id, pid, database_name, username,
+    application_name, client_addr, backend_type, state, wait_event_type, wait_event, command_tag, query_id, state_duration_ms, xact_duration_ms,
+    query_duration_ms, backend_duration_ms, xmin_age, xid_age, horizon_age, is_idle_in_transaction, is_horizon_holder, state_is_redacted,
+    total_sessions, active_sessions, idle_in_transaction_sessions, reportable_sessions)
+SELECT 61000000 + 100 * s.n + k, :'anchor'::timestamp - make_interval(mins => k * 5), :pgid, :'pgname', 6200 + s.n, 6200 + s.n, s.db, s.usr,
+       s.app, s.addr, s.kind, s.state, s.wtype, s.wevent, s.tag, s.qid, s.ms - k * 300000, s.ms - k * 300000, s.ms - k * 300000, 86400000,
+       s.xmin_age, s.xid_age, s.xmin_age, s.n = 1, s.n = 1, s.n = 5, 46, 9, 1, 5
+FROM generate_series(0, 11) AS k
+CROSS JOIN (VALUES
+    (1, 'appdb', 'app_rw', 'orders-api', '10.0.0.11', 'client backend', 'idle in transaction', 'Client', 'ClientRead', 'UPDATE', 2::bigint, 9000000::bigint, 1850000::bigint, 1850000::bigint),
+    (2, 'analytics', 'etl', 'nightly_revenue_recognition_and_customer_segmentation_loader_worker_07', '10.0.0.20', 'client backend', 'active', 'IO', 'DataFileRead', 'SELECT', 5, 5400000, 920000, NULL),
+    (3, 'appdb', 'app_rw', 'billing', '10.0.0.13', 'client backend', 'active', 'Lock', 'transactionid', 'UPDATE', 2, 3700000, 1200, 1200),
+    (4, 'appdb', NULL, '', NULL, 'autovacuum worker', 'active', NULL, NULL, 'VACUUM', NULL, 3600000, 0, NULL),
+    (5, 'appdb', 'reporter', 'psql', '10.0.0.31', 'client backend', NULL, NULL, NULL, NULL, NULL, 3400000, 300, NULL))
+    AS s(n, db, usr, app, addr, kind, state, wtype, wevent, tag, qid, ms, xmin_age, xid_age);
+
+-- pg_xmin_horizon: every 5 minutes for an hour, one row per cause. The idle session of pg_session_states wins. The read leaves out a cause at age 0.
+INSERT INTO collect.pg_xmin_horizon (collection_id, collection_time, server_id, server_name, source, xmin_age, holder, detail, is_winner)
+SELECT 62000000 + 100 * x.n + k, :'anchor'::timestamp - make_interval(mins => k * 5), :pgid, :'pgname', x.source, greatest(x.age - k * x.step, 0),
+       x.holder, x.detail, x.n = 1
+FROM generate_series(0, 11) AS k
+CROSS JOIN (VALUES
+    (1, 'session', 1850000::bigint, 60000, '6201', 'user=app_rw application=orders-api state=idle in transaction'),
+    (2, 'replication_slot_catalog', 250000, 5000, 'retired_reporting_subscription_slot_that_nobody_dropped_after_the_migration', 'slot_type=logical active=false'),
+    (3, 'prepared_transaction', 90000, 5000, 'order-export-2041', NULL),
+    (4, 'replication_slot', 45, 0, 'standby_a_slot', 'slot_type=physical active=true'),
+    (5, 'standby_feedback', 0, 0, 'standby-a', 'state=streaming')) AS x(n, source, age, step, holder, detail);
+
+-- pg_kernel_stats: cumulative counters every 10 minutes for the six statements of pg_statement_text. Statement 4 has no byte counts.
+INSERT INTO collect.pg_kernel_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, exec_user_time_ms,
+    exec_system_time_ms, plan_cpu_time_ms, exec_read_bytes, exec_write_bytes, minor_faults, major_faults, stats_since)
+SELECT 63000000 + 1000 * q.n + c, :'anchor'::timestamp - make_interval(mins => c * 10), :pgid, :'pgname', q.db, q.n, (36 - c) * q.user_ms,
+       (36 - c) * q.sys_ms, (36 - c) * 2, (36 - c) * q.read_bytes, (36 - c) * q.write_bytes, (36 - c) * 400, (36 - c) * q.faults,
+       :'anchor'::timestamp - interval '30 days'
+FROM generate_series(0, 35) AS c
+CROSS JOIN (VALUES
+    (1, 'appdb', 1900::float8, 210::float8, 1048576::bigint, 0::bigint, 0::bigint),
+    (2, 'appdb', 1500, 420, 8388608, 41943040, 0),
+    (3, 'appdb', 8800, 900, 53687091200, 0, 12),
+    (4, 'appdb', 900, 380, NULL, NULL, 0),
+    (5, 'analytics', 9900, 700, 8589934592, 134217728, 3),
+    (6, 'analytics', 6100, 1500, 4294967296, 2147483648, 1)) AS q(n, db, user_ms, sys_ms, read_bytes, write_bytes, faults);
+
+-- pg_predicate_stats: every 5 minutes for an hour. No index of pg_index_usage_stats covers orders.customer_id.
+INSERT INTO collect.pg_predicate_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name,
+    operator, query_id, sample_count, rows_evaluated, rows_filtered, worst_estimate_error_ratio, sample_rate)
+SELECT 64000000 + 100 * p.n + k, :'anchor'::timestamp - make_interval(mins => k * 5), :pgid, :'pgname', p.db, 'public', p.tbl, p.col, p.op, p.qid,
+       p.samples * (12 - k), p.evaluated * (12 - k), p.filtered * (12 - k), p.ratio, 0.01
+FROM generate_series(0, 11) AS k
+CROSS JOIN (VALUES
+    (1, 'appdb', 'orders', 'customer_id', '=', 1::bigint, 800::bigint, 4000000000::bigint, 3999200000::bigint, 420.5::float8),
+    (2, 'appdb', 'orders', 'id', '=', 2, 1200, 1200, 0, 1),
+    (3, 'analytics', 'events', 'created_at', '>=', 5, 90, 90000000, 61000000, 14.2),
+    (4, 'appdb', 'customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', 'original_adjustment_reason_code_before_the_fiscal_year_migration', '=', 3, 40, 2400000, 2100000, NULL),
+    (5, 'appdb', 'order_lines', 'product_id', '=', 3, 40, 800000, 640000, 3.1),
+    (6, 'appdb', 'orders', 'status', '<>', 3, 40, 500000, 25000, 1.4))
+    AS p(n, db, tbl, col, op, qid, samples, evaluated, filtered, ratio);
+
+-- pg_autovacuum_stats: hourly for 6 hours. orders is far past its threshold, events only gets inserts, and user_sessions has autovacuum off.
+INSERT INTO collect.pg_autovacuum_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name,
+    live_tuples, dead_tuples, mods_since_analyze, inserts_since_vacuum, vacuum_threshold, insert_vacuum_threshold, analyze_threshold,
+    autovacuum_disabled, total_bytes, last_vacuum, last_autovacuum, last_analyze, last_autoanalyze, vacuum_count, autovacuum_count, analyze_count,
+    autoanalyze_count, is_partitioned_parent)
+SELECT 65000000 + 100 * t.n + k, :'anchor'::timestamp - make_interval(hours => k), :pgid, :'pgname', t.db, 'public', t.tbl, t.live,
+       t.dead - k * t.dead / 20, t.mods, t.ins - k * t.ins / 20, 50 + t.live / 5, 1000 + t.live / 5, 50 + t.live / 10, t.off, t.bytes, NULL,
+       :'anchor'::timestamp - make_interval(hours => t.vac_h), NULL, :'anchor'::timestamp - make_interval(hours => t.ana_h), 0, t.vacs, 0, t.vacs * 2, FALSE
+FROM generate_series(0, 5) AS k
+CROSS JOIN (VALUES
+    (1, 'appdb', 'orders', 12000000::bigint, 9600000::bigint, 7100000::bigint, 400000::bigint, FALSE, 21474836480::bigint, 216, 190, 41::bigint),
+    (2, 'analytics', 'events', 900000000, 0, 310000000, 310000000, FALSE, 412316860416, NULL, 700, 0),
+    (3, 'appdb', 'user_sessions', 500000, 2100000, 2600000, 90000, TRUE, 1610612736, NULL, NULL, 0),
+    (4, 'appdb', 'customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', 40000000, 7900000, 300000, 12000, FALSE, 64424509440, 90, 80, 6),
+    (5, 'appdb', 'customers', 250000, 1200, 900, 300, FALSE, 134217728, 3, 3, 212),
+    (6, 'appdb', 'feature_flags', 0, 0, 0, 0, FALSE, 8192, NULL, NULL, 0))
+    AS t(n, db, tbl, live, dead, mods, ins, off, bytes, vac_h, ana_h, vacs);
+
+-- pg_plan_capture_readiness: two hourly checks of the eight facets. The threshold and the query id facets need work.
+INSERT INTO collect.pg_plan_capture_readiness (collection_id, collection_time, server_id, server_name, facet, is_satisfied, observed, detail)
+SELECT 66000000 + 100 * f.n + k, :'anchor'::timestamp - make_interval(hours => k), :pgid, :'pgname', f.facet, f.ok, f.observed, f.detail
+FROM generate_series(0, 1) AS k
+CROSS JOIN (VALUES
+    (1, 'extension_available', FALSE, NULL, 'auto_explain is preload-only, so the extension list does not name it.'),
+    (2, 'library_loaded', TRUE, 'shared_preload_libraries=pg_stat_statements,auto_explain,pg_stat_kcache,pg_qualstats,pg_cron', 'auto_explain is loaded through shared_preload_libraries.'),
+    (3, 'capture_threshold', FALSE, '0', 'auto_explain is capturing EVERY statement, which is the setting to move off. Set auto_explain.log_min_duration to 1s.'),
+    (4, 'plan_text_setting', TRUE, 'json', 'auto_explain writes plans as JSON, the format the plan capture reads.'),
+    (5, 'plan_attribution', FALSE, '%m [%p] ', 'A captured plan has no query id, so it cannot be joined to its statement. Set log_line_prefix to ''%m [%p] %Q ''.'),
+    (6, 'message_locale', TRUE, 'C', 'PostgreSQL writes its messages untranslated under this locale.'),
+    (7, 'log_line_prefix_readable', TRUE, '%m [%p] ', 'log_line_prefix starts with a timestamp and carries the process id in brackets.'),
+    (8, 'log_capture', TRUE, 'logging_collector=on', 'The server log is readable.')) AS f(n, facet, ok, observed, detail);
+
+-- pg_plan_capture: one plan of statement 1 captured three times, and one plan with no query id.
+INSERT INTO collect.pg_plan_capture (collection_id, collection_time, server_id, server_name, query_id, plan_hash, duration_ms, node_count,
+    top_node_type, plan_json)
+SELECT 67000000 + p.n, :'anchor'::timestamp - make_interval(mins => p.back), :pgid, :'pgname', p.qid, p.hash, p.ms, p.nodes, p.top, p.plan
+FROM (VALUES
+    (1, 15, 1::bigint, 'a1b2c3d4e5f60718', 8450.5::float8, 2, 'Limit', '{"Plan": {"Node Type": "Limit", "Startup Cost": 0.0, "Total Cost": 2510.4, "Plan Rows": 100, "Plan Width": 16, "Actual Rows": 100, "Actual Loops": 1, "Plans": [{"Node Type": "Seq Scan", "Parent Relationship": "Outer", "Relation Name": "orders", "Alias": "orders", "Startup Cost": 0.0, "Total Cost": 310220.0, "Plan Rows": 12, "Plan Width": 16, "Actual Rows": 5046, "Actual Loops": 1, "Filter": "(customer_id = $1)"}]}}'),
+    (2, 45, 1, 'a1b2c3d4e5f60718', 7900, 2, 'Limit', NULL),
+    (3, 95, 1, 'a1b2c3d4e5f60718', 9120, 2, 'Limit', NULL),
+    (4, 70, NULL, '0f1e2d3c4b5a6978', 1201, 1, 'Seq Scan', '{"Plan": {"Node Type": "Seq Scan", "Relation Name": "events", "Alias": "events", "Startup Cost": 0.0, "Total Cost": 990.0, "Plan Rows": 1000, "Plan Width": 8}}'))
+    AS p(n, back, qid, hash, ms, nodes, top, plan);
+
+-- pg_table_bloat_stats: hourly for 6 hours. daily_sales has no statistics, so it has no estimate.
+INSERT INTO collect.pg_table_bloat_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, heap_bytes,
+    heap_pages, toast_bytes, index_bytes, live_tuples, dead_tuples, mods_since_analyze, last_analyzed, estimated_tuple_bytes, estimated_heap_pages,
+    fillfactor, bloat_bytes_estimate, bloat_pct_estimate, estimate_unavailable, alignment_bytes, pgstattuple_available, seq_scan, seq_tup_read,
+    idx_scan, idx_tup_fetch, n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd)
+SELECT 68000000 + 100 * t.n + k, :'anchor'::timestamp - make_interval(hours => k), :pgid, :'pgname', t.db, 'public', t.tbl, t.pages * 8192, t.pages,
+       t.toast, t.ix, t.live, t.dead, t.dead, CASE WHEN t.pct IS NOT NULL THEN :'anchor'::timestamp - interval '2 days' END,
+       CASE WHEN t.pct IS NOT NULL THEN 120 END, (t.pages * (100 - t.pct) / 100)::bigint, 100, (t.pages * 8192 * t.pct / 100)::bigint, t.pct,
+       t.pct IS NULL, 8, t.db = 'appdb', (6 - k) * 50, (6 - k) * t.live, (6 - k) * t.scans, (6 - k) * t.scans * 3, (6 - k) * 9000, (6 - k) * 40000,
+       (6 - k) * 100, (6 - k) * 11000
+FROM generate_series(0, 5) AS k
+CROSS JOIN (VALUES
+    (1, 'appdb', 'orders', 2097152::bigint, 0::bigint, 4294967296::bigint, 12000000::bigint, 9600000::bigint, 200000::bigint, 61.50::numeric),
+    (2, 'analytics', 'events', 41943040, 0, 68719476736, 900000000, 0, 9000, 0.00),
+    (3, 'appdb', 'customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', 6291456, 1073741824, 12884901888, 40000000, 7900000, 300, 22.75),
+    (4, 'appdb', 'user_sessions', 131072, 536870912, 268435456, 500000, 2100000, 70000, 84.10),
+    (5, 'appdb', 'customers', 8192, 0, 67108864, 250000, 1200, 95000, 3.20),
+    (6, 'analytics', 'daily_sales', 4096, 0, 0, 80000, 0, 0, NULL)) AS t(n, db, tbl, pages, toast, ix, live, dead, scans, pct);
+
+-- pg_index_bloat: hourly for 6 hours. Two measured indexes, three estimated ones and one that was skipped.
+INSERT INTO collect.pg_index_bloat (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, index_name,
+    index_bytes, tree_level, internal_pages, leaf_pages, empty_pages, deleted_pages, avg_leaf_density, leaf_fragmentation, skipped_reason,
+    index_pages, table_rows, fillfactor, est_tuple_bytes, est_leaf_pages, est_bloat_pct, est_reclaimable_bytes, pgstattuple_available)
+SELECT 69000000 + 100 * i.n + k, :'anchor'::timestamp - make_interval(hours => k), :pgid, :'pgname', i.db, 'public', i.tbl, i.ix, i.pages * 8192,
+       CASE WHEN i.density IS NOT NULL THEN 2 END, CASE WHEN i.density IS NOT NULL THEN i.pages / 200 END,
+       CASE WHEN i.density IS NOT NULL THEN i.pages * 99 / 100 END, CASE WHEN i.density IS NOT NULL THEN 0 END,
+       CASE WHEN i.density IS NOT NULL THEN i.pages / 300 END, i.density, CASE WHEN i.density IS NOT NULL THEN round((100 - i.density)::numeric, 2) END, i.skipped,
+       i.pages, i.live, 90, CASE WHEN i.pct IS NOT NULL THEN 24 END, (i.pages * (100 - i.pct) / 100)::bigint, i.pct,
+       (i.pages * 8192 * i.pct / 100)::bigint, i.db = 'appdb'
+FROM generate_series(0, 5) AS k
+CROSS JOIN (VALUES
+    (1, 'appdb', 'orders', 'orders_status_idx', 131072::bigint, 12000000::bigint, 31.5::float8, NULL::float8, NULL::text),
+    (2, 'appdb', 'orders', 'orders_pkey', 98304, 12000000, 89.9, NULL, NULL),
+    (3, 'appdb', 'customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', 'customer_order_line_adjustment_history_archive_reason_code_idx', 524288, 40000000, NULL, 47.2, NULL),
+    (4, 'appdb', 'order_lines', 'order_lines_order_id_product_id_key', 65536, 30000000, NULL, 12.0, NULL),
+    (5, 'analytics', 'events', 'events_pkey', 4194304, 900000000, NULL, 0, NULL),
+    (6, 'analytics', 'events', 'events_payload_idx', 2097152, 900000000, NULL, NULL, 'not a btree index')) AS i(n, db, tbl, ix, pages, live, density, pct, skipped);
+
+-- pg_index_usage_stats: hourly for 6 hours. One index is never scanned, one is invalid, and one backs a constraint.
+INSERT INTO collect.pg_index_usage_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, index_name,
+    index_scans, tuples_read, tuples_fetched, blocks_read, blocks_hit, index_bytes, table_bytes, is_unique, is_primary_key, is_valid, is_ready,
+    is_replica_identity, is_partial, is_expression, supports_constraint, index_method, column_count, index_definition, last_scan, stats_reset, is_attached)
+SELECT 70000000 + 100 * i.n + k, :'anchor'::timestamp - make_interval(hours => k), :pgid, :'pgname', i.db, 'public', i.tbl, i.ix,
+       (6 - k) * i.scans, (6 - k) * i.scans * 4, (6 - k) * i.scans * 3, (6 - k) * i.scans / 50, (6 - k) * i.scans * 5, i.bytes, i.tbytes,
+       i.uniq, i.pk, i.valid, TRUE, FALSE, FALSE, FALSE, i.cons, i.method, i.cols, i.def,
+       CASE WHEN i.scans > 0 THEN :'anchor'::timestamp - make_interval(hours => k, mins => 1) END, :'anchor'::timestamp - interval '30 days', FALSE
+FROM generate_series(0, 5) AS k
+CROSS JOIN (VALUES
+    (1, 'appdb', 'orders', 'orders_pkey', 900000::bigint, 805306368::bigint, 17179869184::bigint, TRUE, TRUE, TRUE, TRUE, 'btree', 1, 'CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)'),
+    (2, 'appdb', 'orders', 'orders_status_idx', 0, 1073741824, 17179869184, FALSE, FALSE, TRUE, FALSE, 'btree', 1, 'CREATE INDEX orders_status_idx ON public.orders USING btree (status)'),
+    (3, 'appdb', 'orders', 'orders_created_at_idx_ccnew', 0, 402653184, 17179869184, FALSE, FALSE, FALSE, FALSE, 'btree', 1, 'CREATE INDEX orders_created_at_idx_ccnew ON public.orders USING btree (created_at)'),
+    (4, 'appdb', 'order_lines', 'order_lines_order_id_product_id_key', 0, 536870912, 6442450944, TRUE, FALSE, TRUE, TRUE, 'btree', 2, 'CREATE UNIQUE INDEX order_lines_order_id_product_id_key ON public.order_lines USING btree (order_id, product_id)'),
+    (5, 'appdb', 'customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', 'customer_order_line_adjustment_history_archive_reason_code_idx', 12, 4294967296, 51539607552, FALSE, FALSE, TRUE, FALSE, 'btree', 1, 'CREATE INDEX customer_order_line_adjustment_history_archive_reason_code_idx ON public.customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month USING btree (reason_code)'),
+    (6, 'analytics', 'events', 'events_payload_idx', 40, 17179869184, 343597383680, FALSE, FALSE, TRUE, FALSE, 'gin', 1, 'CREATE INDEX events_payload_idx ON public.events USING gin (payload)'))
+    AS i(n, db, tbl, ix, scans, bytes, tbytes, uniq, pk, valid, cons, method, cols, def);
+
+-- pg_column_stats: two hourly captures. orders.status is skewed, and payload has no ordering.
+INSERT INTO collect.pg_column_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name,
+    n_distinct, null_frac, avg_width, correlation, top_value_frequency, common_value_count)
+SELECT 71000000 + 100 * s.n + k, :'anchor'::timestamp - make_interval(hours => k), :pgid, :'pgname', s.db, 'public', s.tbl, s.col, s.nd, s.nulls,
+       s.width, s.corr, s.top, s.common
+FROM generate_series(0, 1) AS k
+CROSS JOIN (VALUES
+    (1, 'appdb', 'orders', 'status', 5::float8, 0::float8, 9, 0.31::float8, 0.968::float8, 5),
+    (2, 'appdb', 'orders', 'id', -1, 0, 8, 1, NULL, 0),
+    (3, 'appdb', 'orders', 'customer_id', 248000, 0, 8, 0.002, 0.0012, 100),
+    (4, 'analytics', 'events', 'payload', -0.42, 0.11, 812, NULL, 0.0004, 12),
+    (5, 'appdb', 'customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', 'original_adjustment_reason_code_before_the_fiscal_year_migration', 14, 0.93, 4, -0.08, 0.041, 14),
+    (6, 'analytics', 'events', 'created_at', 2147483647, 0, 8, 0.999, 0.0001, 100)) AS s(n, db, tbl, col, nd, nulls, width, corr, top, common);
+
+-- pg_buffer_usage: every 5 minutes for an hour. An 8 GB pool of 1048576 buffers, with no free ones.
+INSERT INTO collect.pg_buffer_usage (collection_id, collection_time, server_id, server_name, database_name, relation_name, relation_kind, buffers,
+    dirty_buffers, avg_usage_count, pool_buffers_total, pool_buffers_used)
+SELECT 72000000 + 100 * b.n + k, :'anchor'::timestamp - make_interval(mins => k * 5), :pgid, :'pgname', b.db, b.rel, b.kind, b.buffers, b.dirty,
+       b.usage, 1048576, 1048576
+FROM generate_series(0, 11) AS k
+CROSS JOIN (VALUES
+    (1, 'appdb', 'public.orders', 'table', 612000::bigint, 401000::bigint, 4.8::float8),
+    (2, 'appdb', 'public.customer_order_line_adjustment_history_archive_partitioned_by_fiscal_month', 'table', 190000, 1200, 1.2),
+    (3, 'analytics', 'public.events', 'table', 121000, 0, 0.6),
+    (4, 'appdb', 'public.orders_pkey', 'index', 84000, 3100, 5),
+    (5, NULL, 'pg_catalog.pg_authid', 'table', 12, 0, 3.5)) AS b(n, db, rel, kind, buffers, dirty, usage);
+
+-- pg_extension_availability: two hourly captures, eight extensions in each of two databases.
+INSERT INTO collect.pg_extension_availability (collection_id, collection_time, server_id, server_name, database_name, extension_name, state,
+    installed_version, default_version, is_monitoring_relevant, comment)
+SELECT 73000000 + 100 * e.n + 10 * d.n + k, :'anchor'::timestamp - make_interval(hours => k), :pgid, :'pgname', d.db, e.name,
+       CASE WHEN d.n = 2 AND e.state = 'installed' AND e.n > 1 THEN 'available' ELSE e.state END,
+       CASE WHEN d.n = 2 AND e.state = 'installed' AND e.n > 1 THEN NULL ELSE e.ver END, e.dflt, TRUE, e.comment
+FROM generate_series(0, 1) AS k
+CROSS JOIN (VALUES (1, 'appdb'), (2, 'analytics')) AS d(n, db)
+CROSS JOIN (VALUES
+    (1, 'pg_stat_statements', 'installed', '1.10', '1.10', 'Per-statement execution counters.'),
+    (2, 'pgstattuple', 'installed', '1.5', '1.5', 'Exact heap and index bloat.'),
+    (3, 'pg_buffercache', 'installed', '1.4', '1.4', 'What is resident in shared buffers, by relation.'),
+    (4, 'pg_stat_kcache', 'outdated', '2.2.1', '2.3.0', 'Real OS CPU and disk per query, on top of pg_stat_statements.'),
+    (5, 'pg_qualstats', 'installed', '2.1.1', '2.1.1', 'Predicate statistics.'),
+    (6, 'hypopg', 'absent', NULL, NULL, 'Hypothetical indexes, for testing an index without building it.'),
+    (7, 'pg_trgm', 'available', NULL, '1.6', NULL),
+    (8, 'pg_cron', 'installed', '1.6', '1.6', 'In-database scheduling.')) AS e(n, name, state, ver, dflt, comment);
+
+-- pg_subscription_stats: every 5 minutes for an hour. One healthy, one that keeps failing to apply, and one disabled.
+INSERT INTO collect.pg_subscription_stats (collection_id, collection_time, server_id, server_name, subscription_name, database_name, enabled,
+    apply_pid, sync_worker_count, received_lsn, latest_end_lsn, last_msg_receipt_time, latest_end_time, lag_seconds, apply_error_count,
+    sync_error_count, stats_reset)
+SELECT 74000000 + 100 * s.n + k, t.at, :pgid, :'pgname', s.name, s.db, s.enabled, s.pid, 0, s.lsn, s.lsn,
+       t.at - make_interval(secs => s.lag), t.at - make_interval(secs => s.lag), s.lag, greatest(s.errors - k * 6, 0), 0,
+       :'anchor'::timestamp - interval '30 days'
+FROM generate_series(0, 11) AS k
+CROSS JOIN LATERAL (SELECT :'anchor'::timestamp - make_interval(mins => k * 5) AS at) AS t
+CROSS JOIN (VALUES
+    (1, 'orders_from_primary', 'appdb', TRUE, 7101::bigint, '3A/5F0012C8', 2::float8, 0::bigint),
+    (2, 'billing_ledger_changes_from_the_legacy_accounting_cluster_for_month_end', 'appdb', TRUE, 7102, '12/0000A120', 5400, 384),
+    (3, 'reference_data', 'analytics', FALSE, NULL, NULL, NULL, 0)) AS s(n, name, db, enabled, pid, lsn, lag, errors);
+
+-- pg_slru_stats: cumulative counters every 10 minutes for 6 hours. Subtrans reads from disk most.
+INSERT INTO collect.pg_slru_stats (collection_id, collection_time, server_id, server_name, name, blks_zeroed, blks_hit, blks_read, blks_written,
+    blks_exists, flushes, truncates, stats_reset, postmaster_start_time)
+SELECT 75000000 + 1000 * s.n + c, :'anchor'::timestamp - make_interval(mins => c * 10), :pgid, :'pgname', s.name, (36 - c) * s.zeroed,
+       (36 - c) * s.hit, (36 - c) * s.read, (36 - c) * s.written, 0, (36 - c), (36 - c) / 12, :'anchor'::timestamp - interval '30 days',
+       :'anchor'::timestamp - interval '30 days'
+FROM generate_series(0, 35) AS c
+CROSS JOIN (VALUES
+    (1, 'Subtrans', 40::bigint, 90000000000::bigint, 1200000::bigint, 900::bigint), (2, 'Xact', 2, 4000000, 300, 120),
+    (3, 'MultiXactMember', 6, 800000, 45000, 700), (4, 'MultiXactOffset', 1, 600000, 9000, 200), (5, 'CommitTs', 0, 0, 0, 0),
+    (6, 'Notify', 0, 0, 0, 0), (7, 'Serial', 0, 0, 0, 0), (8, 'other', 0, 0, 0, 0)) AS s(n, name, zeroed, hit, read, written);
+
+-- pg_cron_job_runs: the job list 4 hours back (a marker row and four jobs) and the finished runs since. The table never holds an
+-- unfinished run, so job 3 (still in its first run) has none. The last run of job 2 failed.
+INSERT INTO collect.pg_cron_job_runs (collection_id, collection_time, server_id, server_name, database_name, job_id, job_name, schedule,
+    job_database, job_username, active)
+SELECT 76000000 + j.n, :'anchor'::timestamp - interval '4 hours', :pgid, :'pgname', 'appdb', j.id, j.name, j.schedule, j.db, j.usr, j.active
+FROM (VALUES
+    (0, NULL::bigint, NULL, NULL, NULL, NULL, NULL::boolean),
+    (1, 1, 'refresh-daily-sales', '*/30 * * * *', 'analytics', 'etl', TRUE),
+    (2, 2, 'purge-user-sessions', '0 * * * *', 'appdb', 'app_rw', TRUE),
+    (3, 3, 'rebuild_customer_order_line_adjustment_history_archive_summary_by_region', '0 3 * * *', 'appdb', 'app_rw', TRUE),
+    (4, 4, NULL, '0 0 1 * *', 'appdb', 'reporter', FALSE)) AS j(n, id, name, schedule, db, usr, active);
+
+INSERT INTO collect.pg_cron_job_runs (collection_id, collection_time, server_id, server_name, database_name, job_id, job_name, schedule,
+    job_database, job_username, active, run_id, status, return_message, start_time, end_time)
+SELECT 76001000 + 100 * j.id + r, e.at + interval '1 minute', :pgid, :'pgname', 'appdb', j.id, j.name, j.schedule, j.db, j.usr, TRUE, j.id * 100 - r,
+       CASE WHEN j.id = 2 AND r = 0 THEN 'failed' ELSE 'succeeded' END,
+       CASE WHEN j.id = 2 AND r = 0 THEN 'ERROR:  canceling statement due to lock timeout' ELSE '1 row' END, e.at - make_interval(secs => j.secs), e.at
+FROM (VALUES (1::bigint, 'refresh-daily-sales', '*/30 * * * *', 'analytics', 'etl', 30, 95, 8), (2, 'purge-user-sessions', '0 * * * *', 'appdb', 'app_rw', 60, 0, 4))
+    AS j(id, name, schedule, db, usr, every, secs, runs)
+CROSS JOIN LATERAL generate_series(0, j.runs - 1) AS r
+CROSS JOIN LATERAL (SELECT :'anchor'::timestamp - make_interval(mins => 5 + r * j.every) AS at) AS e;
+
+-- collection_log for every ui-pg collector that has rows and no log row above. A reader calls a row current when it is newer than the
+-- collector's second newest run, so each log time is the time of a capture. log_id 77000000 + 1000 * collector + k.
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT 77000000 + 1000 * cl.n + k, :pgid, :'pgname', cl.name, :'anchor'::timestamp - make_interval(mins => cl.back + k * cl.every), 80 + cl.n, 'SUCCESS', cl.row_count
+FROM (VALUES
+    (1, 'pg_lock_stats', 5, 12, 0, 6), (2, 'pg_session_states', 5, 12, 0, 5), (3, 'pg_xmin_horizon', 5, 12, 0, 5),
+    (4, 'pg_kernel_stats', 10, 36, 0, 6), (5, 'pg_predicate_stats', 5, 12, 0, 6), (6, 'pg_autovacuum_stats', 60, 6, 0, 6),
+    (7, 'pg_plan_capture_readiness', 60, 2, 0, 8), (8, 'pg_plan_capture', 5, 20, 0, 0), (9, 'pg_table_bloat_stats', 60, 6, 0, 6),
+    (10, 'pg_index_bloat', 60, 6, 0, 6), (11, 'pg_index_usage_stats', 60, 6, 0, 6), (12, 'pg_column_stats', 60, 2, 0, 6),
+    (13, 'pg_buffer_usage', 5, 12, 0, 5), (14, 'pg_extension_availability', 60, 2, 0, 16), (15, 'pg_subscription_stats', 5, 12, 0, 3),
+    (16, 'pg_slru_stats', 10, 36, 0, 8), (17, 'pg_cron_job_runs', 5, 48, 0, 0),
+    (18, 'pg_connection_stats', 1, 360, 0, 5), (19, 'pg_server_config', 1500, 2, 60, 5), (20, 'pg_database_size_stats', 1440, 7, 10, 2),
+    (21, 'pg_host_stats', 10, 36, 0, 1), (22, 'pg_cpu_utilization', 1, 360, 0, 1), (23, 'pg_wait_sampling', 5, 72, 0, 2),
+    (24, 'pg_function_stats', 10, 36, 0, 3), (25, 'pg_replication_slots', 10, 36, 0, 3), (26, 'pg_replication_stats', 5, 72, 0, 3),
+    (27, 'pg_standby_stats', 5, 72, 0, 1), (28, 'pg_autovacuum_workers', 5, 72, 0, 2), (29, 'pg_disk_usage', 5, 72, 0, 1),
+    (30, 'pg_sequence_capacity', 1440, 2, 0, 3), (31, 'pg_wraparound_stats', 1440, 7, 10, 2), (32, 'pg_wraparound_tables', 60, 1, 5, 3),
+    (33, 'pg_write_stats', 5, 72, 0, 1), (34, 'pg_io_stats', 10, 36, 0, 3), (35, 'pg_deadlocks', 5, 72, 0, 0), (36, 'pg_log_events', 5, 72, 0, 1),
+    (37, 'pg_schema_changes', 5, 72, 0, 0), (38, 'pg_security_checks', 60, 1, 10, 11), (39, 'pg_patroni_cluster', 5, 1, 0, 3),
+    (40, 'pg_patroni_history', 5, 1, 0, 3), (41, 'pg_pgbouncer_pools', 5, 73, 0, 4), (42, 'pg_pgbouncer_stats', 5, 73, 0, 2),
+    (43, 'pg_pgbouncer_clients', 5, 1, 0, 5)) AS cl(n, name, every, runs, back, row_count)
+CROSS JOIN LATERAL generate_series(0, cl.runs - 1) AS k;
+
 -- PgBouncer (#12844): one address with a console and three pools (one with clients waiting, one paused) every 5 minutes for 6 hours,
 -- two databases with rising counters, and one snapshot of five client groups.
 INSERT INTO collect.pg_pgbouncer_pools (collection_id, collection_time, server_id, server_name, pgbouncer_address, is_total, console_status,
@@ -710,6 +1000,180 @@ FROM (VALUES
     (5, TRUE, NULL, NULL, NULL, NULL, NULL, 6, 0))
     AS c(n, other, state, db, usr, app, addr, clients, wait_us);
 
+-- ---------------------------------------------------------------------------------------------------------------
+-- ui-cloud-pg (#13365): an Aurora PostgreSQL cluster, for the panels fed by the cloud provider. Ids ride 70000000 and up.
+-- ---------------------------------------------------------------------------------------------------------------
+SELECT server_id AS cpgid, host AS cpgname
+FROM config.config_monitored_servers
+WHERE name = 'ui-cloud-pg'
+\gset
+
+INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, engine_kind, postgres_major_version, is_aws_rds, created_date, modified_date)
+VALUES (:cpgid, :'cpgname', 'ui-cloud-pg', TRUE, 'aurora-postgres', 16, TRUE,
+        (:'anchor'::timestamp) - interval '7 days', :'anchor'::timestamp)
+ON CONFLICT (server_id) DO UPDATE SET
+    server_name = EXCLUDED.server_name, display_name = EXCLUDED.display_name, is_enabled = TRUE,
+    engine_kind = 'aurora-postgres', postgres_major_version = 16, is_aws_rds = TRUE, modified_date = EXCLUDED.modified_date;
+
+INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback,
+    blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset, numbackends)
+SELECT 70000000 + 1000 * d.n + m.m, m.t, :cpgid, :'cpgname', d.db,
+       (360 - m.m) * d.commits, (360 - m.m) * d.rollbacks, (360 - m.m) * d.reads, (360 - m.m) * d.hits,
+       (360 - m.m) / 30, (360 - m.m) * 4096, 0,
+       (:'anchor'::timestamp) - interval '30 days', d.backends + (m.m % 3)
+FROM ui_minutes m
+CROSS JOIN (VALUES (1, 'appdb', 2400, 6, 300, 60000, 40), (2, 'analytics', 90, 0, 5000, 9000, 4)) AS d(n, db, commits, rollbacks, reads, hits, backends);
+
+INSERT INTO collect.pg_wait_stats (collection_id, collection_time, server_id, server_name, wait_type_id, wait_event_id, wait_type, wait_event,
+    waits, wait_time_us, delta_waits, delta_wait_time_us, sample_interval_seconds)
+SELECT 71000000 + 1000 * w.n + m.m, m.t, :cpgid, :'cpgname', w.n, w.n * 10, w.wait_type, w.wait_event,
+       (360 - m.m) * w.waits, (360 - m.m) * w.us, w.waits, w.us, 60
+FROM ui_minutes m
+CROSS JOIN (VALUES (1, 'IO', 'XactSync', 900, 2500000), (2, 'IO', 'DataFileRead', 300, 1100000), (3, 'LWLock', 'buffer_content', 40, 90000))
+    AS w(n, wait_type, wait_event, waits, us);
+
+-- Instance CPU: one a minute, with a 20 minute peak at 97 percent an hour back. The capacity follows the CPU, up to the 16 ACU maximum.
+INSERT INTO collect.pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent,
+    acu_utilization_percent, serverless_capacity_acu, max_configured_acu)
+SELECT 72000000 + m.m, m.t, :cpgid, :'cpgname', m.t, c.cpu, c.cpu, 16 * c.cpu / 100, 16
+FROM ui_minutes m
+CROSS JOIN LATERAL (SELECT CASE WHEN m.m BETWEEN 60 AND 79 THEN 97 ELSE 25 + (m.m % 20) END::float8 AS cpu) AS c;
+
+INSERT INTO collect.pg_instance_events (collection_id, collection_time, server_id, server_name, event_time, source_type, source_id, event_kind,
+    categories, message)
+SELECT 73000000 + e.n, :'anchor'::timestamp - make_interval(mins => e.back - 2), :cpgid, :'cpgname', :'anchor'::timestamp - make_interval(mins => e.back),
+       e.stype, e.sid, e.kind, e.categories, e.message
+FROM (VALUES
+    (1, 75, 'db-cluster', 'orders-cluster', 'failover', 'failover', 'Started cross AZ failover to DB instance: orders-writer'),
+    (2, 74, 'db-instance', 'orders-reader-a', 'restart', 'availability', 'DB instance restarted'),
+    (3, 73, 'db-cluster', 'orders-cluster', 'failover', 'failover', 'Completed failover to DB instance: orders-writer'),
+    (4, 130, 'db-instance', 'orders-reporting-reader-for-the-finance-month-end-close-jobs', 'low_storage', 'low storage',
+        'The free storage capacity for DB instance orders-reporting-reader-for-the-finance-month-end-close-jobs is low at 2% of the provisioned local storage. Sorts, hash joins and temporary tables that do not fit in memory are written there, and a statement that needs more than what is left fails. Move the instance to a larger class or lower work_mem use.'),
+    (5, 200, 'db-instance', 'orders-writer', 'parameter_change', 'configuration change', 'Updated to use DBParameterGroup orders-pg16'),
+    (6, 260, 'db-cluster', 'orders-cluster', 'maintenance', 'maintenance', 'Database cluster engine version upgrade is available'),
+    (7, 330, 'db-cluster', 'orders-cluster', 'other', NULL, 'Automated cluster snapshot created'))
+    AS e(n, back, stype, sid, kind, categories, message);
+
+-- Two datapoints of each metric. The read shows the newer one, and the newest ReplicaLag reading is 3 hours old.
+INSERT INTO collect.pg_instance_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit)
+SELECT 74000000 + 100 * k + s.n, :'anchor'::timestamp - make_interval(mins => s.back + k * 5), :cpgid, :'cpgname',
+       :'anchor'::timestamp - make_interval(mins => s.back + k * 5 + 1), s.sid, s.metric, s.value, s.unit
+FROM generate_series(0, 1) AS k
+CROSS JOIN (VALUES
+    (1, 0, 'orders-writer', 'FreeLocalStorage', 64424509440::float8, 'bytes'),
+    (2, 0, 'orders-reporting-reader-for-the-finance-month-end-close-jobs', 'FreeLocalStorage', 734003200, 'bytes'),
+    (3, 0, 'orders-writer', 'ServerlessDatabaseCapacity', 6.5, 'ACU'),
+    (4, 0, 'orders-reader-a', 'AuroraReplicaLag', 18.4, 'milliseconds'),
+    (5, 0, 'orders-cluster', 'AuroraReplicaLagMaximum', 45210, 'milliseconds'),
+    (6, 0, 'orders-cluster', 'VolumeReadIOPs', 9876543210, 'count'),
+    (7, 0, 'orders-reader-a', 'DatabaseConnections', 0, 'count'),
+    (8, 180, 'orders-reader-a', 'CPUUtilization', 3.25, 'percent')) AS s(n, back, sid, metric, value, unit);
+
+-- Two hourly snapshots. The read takes the newest whole one.
+INSERT INTO collect.pg_instance_cluster (collection_id, collection_time, server_id, server_name, row_kind, item_id, role, parameter_group_status,
+    observed_time, instance_class, storage_type, min_acu, max_acu)
+SELECT 75000000 + 100 * k + c.n, :'anchor'::timestamp - make_interval(hours => k), :cpgid, :'cpgname', 'member', c.item, c.role, c.params,
+       :'anchor'::timestamp - make_interval(hours => k, mins => 12), c.class, c.storage, c.min_acu, c.max_acu
+FROM generate_series(0, 1) AS k
+CROSS JOIN (VALUES
+    (1, 'orders-writer', 'writer', 'in-sync', 'db.serverless', 'aurora', 2::float8, 16::float8),
+    (2, 'orders-reader-a', 'reader', 'pending-reboot', 'db.r6g.large', 'aurora', NULL, NULL),
+    (3, 'orders-reporting-reader-for-the-finance-month-end-close-jobs', 'reader', NULL, NULL, NULL, NULL, NULL))
+    AS c(n, item, role, params, class, storage, min_acu, max_acu);
+
+INSERT INTO collect.pg_instance_cluster (collection_id, collection_time, server_id, server_name, row_kind, item_id, action, description,
+    current_apply_date, auto_applied_after_date, opt_in_status)
+SELECT 75000050 + 100 * k + c.n, :'anchor'::timestamp - make_interval(hours => k), :cpgid, :'cpgname', 'maintenance', c.item, c.action, c.descr,
+       :'anchor'::timestamp + c.applies, :'anchor'::timestamp + c.auto, c.opt
+FROM generate_series(0, 1) AS k
+CROSS JOIN (VALUES
+    (1, 'orders-cluster', 'system-update', 'New Operating System update is available', interval '2 days', interval '9 days', 'next-maintenance'),
+    (2, 'orders-writer', 'ca-certificate-rotation', 'Rotate the CA certificate of the instance', NULL, NULL, NULL))
+    AS c(n, item, action, descr, applies, auto, opt);
+
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT 76000000 + 1000 * cl.n + k, :cpgid, :'cpgname', cl.name,
+       :'anchor'::timestamp - make_interval(mins => k * 5), 90 + k, 'SUCCESS', cl.rows_collected
+FROM generate_series(0, 71) AS k
+CROSS JOIN (VALUES (1, 'pg_database_stats', 2), (2, 'pg_wait_stats', 3), (3, 'pg_cpu_utilization', 5), (4, 'pg_instance_events', 0),
+    (5, 'pg_instance_metrics', 8), (6, 'pg_instance_cluster', 5)) AS cl(n, name, rows_collected)
+WHERE cl.n <> 6 OR k % 12 = 0;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- ui-cloud-sql (#13365): a SQL Server on Amazon RDS, for the cloud panels of the changes tab. Ids ride 80000000 and up.
+-- ---------------------------------------------------------------------------------------------------------------
+SELECT server_id AS csid, host AS csname
+FROM config.config_monitored_servers
+WHERE name = 'ui-cloud-sql'
+\gset
+
+INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, engine_kind, is_aws_rds,
+    is_aws_rds_web_or_express, is_cloud_sql, created_date, modified_date)
+VALUES (:csid, :'csname', 'ui-cloud-sql', TRUE, 2, 16, 'sqlserver', TRUE, FALSE, FALSE,
+        (:'anchor'::timestamp) - interval '7 days', :'anchor'::timestamp)
+ON CONFLICT (server_id) DO UPDATE SET
+    server_name = EXCLUDED.server_name, display_name = EXCLUDED.display_name, is_enabled = TRUE,
+    sql_engine_edition = 2, sql_major_version = 16, engine_kind = 'sqlserver', is_aws_rds = TRUE, is_aws_rds_web_or_express = FALSE,
+    is_cloud_sql = FALSE, modified_date = EXCLUDED.modified_date;
+
+INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time_utc)
+SELECT 80000000 + m, t, :csid, :'csname', t, 35 + (m % 25), 2 + (m % 3), t
+FROM ui_minutes;
+
+INSERT INTO collect.instance_cloud_events (collection_id, collection_time, server_id, server_name, event_time, source_type, source_id, event_kind,
+    categories, message)
+SELECT 81000000 + e.n, :'anchor'::timestamp - make_interval(mins => e.back - 2), :csid, :'csname', :'anchor'::timestamp - make_interval(mins => e.back),
+       'db-instance', 'billing-sql', e.kind, e.categories, e.message
+FROM (VALUES
+    (1, 45, 'failover', 'failover', 'Multi-AZ instance failover completed'),
+    (2, 46, 'restart', 'availability', 'DB instance restarted'),
+    (3, 47, 'failover', 'failover', 'Multi-AZ instance failover started'),
+    (4, 120, 'low_storage', 'low storage', 'The free storage capacity for DB instance billing-sql is low at 4% of the provisioned storage [Provisioned Storage: 500 GB, Free Storage: 20 GB]. Increase the provisioned storage, or turn on storage autoscaling, so that the instance does not stop accepting writes when the volume is full. New backups can fail before that point.'),
+    (5, 210, 'parameter_change', 'configuration change', 'Updated parameter max degree of parallelism to 8 with apply method immediate'),
+    (6, 300, 'maintenance', 'maintenance', 'Offline maintenance of the instance is scheduled'),
+    (7, 340, 'other', NULL, 'Finished DB Instance backup')) AS e(n, back, kind, categories, message);
+
+INSERT INTO collect.instance_cloud_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit)
+SELECT 82000000 + 100 * k + s.n, :'anchor'::timestamp - make_interval(mins => s.back + k * 5), :csid, :'csname',
+       :'anchor'::timestamp - make_interval(mins => s.back + k * 5 + 1), 'billing-sql', s.metric, s.value, s.unit
+FROM generate_series(0, 1) AS k
+CROSS JOIN (VALUES
+    (1, 0, 'FreeStorageSpace', 21474836480::float8, 'bytes'),
+    (2, 0, 'ReadIOPS', 2875.5, 'count'),
+    (3, 0, 'WriteThroughput', 131072000, 'bytes_per_second'),
+    (4, 0, 'WriteLatency', 48.7, 'milliseconds'),
+    (5, 0, 'DiskQueueDepth', 0, 'count'),
+    (6, 0, 'FreeableMemory', 1099511627776, 'bytes'),
+    (7, 0, 'BurstBalance', 3, 'percent'),
+    (8, 180, 'CPUCreditBalance', 144, 'count')) AS s(n, back, metric, value, unit);
+
+INSERT INTO collect.instance_cloud_state (collection_id, collection_time, server_id, server_name, row_kind, item_id, role, parameter_group_status,
+    observed_time, instance_class, storage_type)
+SELECT 83000000 + 100 * k + c.n, :'anchor'::timestamp - make_interval(hours => k), :csid, :'csname', 'member', c.item, c.role, c.params,
+       :'anchor'::timestamp - make_interval(hours => k, mins => 12), c.class, c.storage
+FROM generate_series(0, 1) AS k
+CROSS JOIN (VALUES
+    (1, 'billing-sql', 'instance', 'pending-reboot', 'db.m6i.xlarge', 'gp3'),
+    (2, 'billing-sql-read-replica-for-the-finance-month-end-close-reports', 'replica', NULL, NULL, NULL))
+    AS c(n, item, role, params, class, storage);
+
+INSERT INTO collect.instance_cloud_state (collection_id, collection_time, server_id, server_name, row_kind, item_id, action, description,
+    current_apply_date, auto_applied_after_date, opt_in_status)
+SELECT 83000050 + 100 * k + c.n, :'anchor'::timestamp - make_interval(hours => k), :csid, :'csname', 'maintenance', 'billing-sql', c.action, c.descr,
+       :'anchor'::timestamp + c.applies, :'anchor'::timestamp + c.auto, c.opt
+FROM generate_series(0, 1) AS k
+CROSS JOIN (VALUES
+    (1, 'db-upgrade', 'A required minor version upgrade is available', interval '1 day', interval '5 days', 'immediate'),
+    (2, 'system-update', 'New Operating System update is available', NULL, NULL, NULL)) AS c(n, action, descr, applies, auto, opt);
+
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT 84000000 + 1000 * cl.n + k, :csid, :'csname', cl.name,
+       :'anchor'::timestamp - make_interval(mins => k * 5), 90 + k, 'SUCCESS', cl.rows_collected
+FROM generate_series(0, 71) AS k
+CROSS JOIN (VALUES (1, 'cpu_utilization_stats', 5), (2, 'instance_cloud_events', 0), (3, 'instance_cloud_metrics', 8),
+    (4, 'instance_cloud_state', 4)) AS cl(n, name, rows_collected)
+WHERE cl.n <> 4 OR k % 12 = 0;
+
 -- A running store has planner statistics from autovacuum. Without them a read over rows loaded a moment ago can time out.
 ANALYZE collect.pg_connection_stats,
     collect.pg_server_config,
@@ -738,12 +1202,36 @@ ANALYZE collect.pg_connection_stats,
     collect.pg_security_checks,
     collect.pg_patroni_cluster,
     collect.pg_patroni_history,
+    collect.pg_lock_stats,
+    collect.pg_session_states,
+    collect.pg_xmin_horizon,
+    collect.pg_kernel_stats,
+    collect.pg_predicate_stats,
+    collect.pg_autovacuum_stats,
+    collect.pg_plan_capture_readiness,
+    collect.pg_plan_capture,
+    collect.pg_table_bloat_stats,
+    collect.pg_index_bloat,
+    collect.pg_index_usage_stats,
+    collect.pg_column_stats,
+    collect.pg_buffer_usage,
+    collect.pg_extension_availability,
+    collect.pg_subscription_stats,
+    collect.pg_slru_stats,
+    collect.pg_cron_job_runs,
     collect.pg_pgbouncer_pools,
     collect.pg_pgbouncer_stats,
-    collect.pg_pgbouncer_clients;
+    collect.pg_pgbouncer_clients,
+    collect.pg_wait_stats,
+    collect.pg_instance_events,
+    collect.pg_instance_metrics,
+    collect.pg_instance_cluster,
+    collect.instance_cloud_events,
+    collect.instance_cloud_metrics,
+    collect.instance_cloud_state;
 
 -- Keep the three connect-state columns as seeded (#7590). The service retries each unreachable server on a backoff of 1 to 4 minutes and writes the failure
--- onto the registry row every time: the first three servers would turn Offline in the middle of the run and ui-down-sql's error and retry time would move.
+-- onto the registry row every time: every other server would turn Offline in the middle of the run and ui-down-sql's error and retry time would move.
 -- The trigger is part of the throwaway store only, and runs after the inserts above, so those still land.
 CREATE OR REPLACE FUNCTION collect.ui_smoke_freeze_connect_state() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

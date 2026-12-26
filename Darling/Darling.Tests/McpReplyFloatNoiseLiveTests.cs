@@ -193,7 +193,9 @@ INSERT INTO config.config_monitored_servers (server_id, name, host, auth, is_ena
 VALUES (101, 'ui-sql', '127.0.0.1,1', 'integrated', TRUE, now() AT TIME ZONE 'UTC', 'sqlserver'),
        (102, 'ui-pg',  '127.0.0.1',   'sql',        TRUE, now() AT TIME ZONE 'UTC', 'postgres'),
        (103, 'ui-long-name-sql-server-production-east-region-cluster-demo-01-primary', '127.0.0.2,1', 'integrated', TRUE, now() AT TIME ZONE 'UTC', 'sqlserver'),
-       (104, 'ui-down-sql', '127.0.0.3,1', 'integrated', TRUE, now() AT TIME ZONE 'UTC', 'sqlserver')"))
+       (104, 'ui-down-sql', '127.0.0.3,1', 'integrated', TRUE, now() AT TIME ZONE 'UTC', 'sqlserver'),
+       (105, 'ui-cloud-pg', '127.0.0.4', 'sql', TRUE, now() AT TIME ZONE 'UTC', 'postgres'),
+       (106, 'ui-cloud-sql', '127.0.0.5,1', 'integrated', TRUE, now() AT TIME ZONE 'UTC', 'sqlserver')"))
         {
             await command.ExecuteNonQueryAsync(ct);
         }
