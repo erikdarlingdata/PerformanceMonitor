@@ -341,6 +341,17 @@ public partial class LocalDataService
             : own;
     }
 
+    /// <summary>The time of one server's oldest stored row, hot or archived, or null when it has none (#13313).</summary>
+    public async Task<DateTime?> GetOldestStoredRowAsync(QueryWindowRelation relation, int serverId, CancellationToken cancellationToken = default)
+    {
+        using var slot = await WaitForArchiveSlotAsync(timer: null, cancellationToken);
+        using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT MIN({QueryWindowRelationTimeColumn(relation)}) FROM {QueryWindowRelationView(relation)} WHERE server_id = $1";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
+    }
+
     /// <summary>One relation's own probe, which <see cref="GetQueryWindowFloorAsync"/> documents. Each call opens and releases its
     /// own connection, so the two answers of a grid fed by two collectors never nest the non-recursive read lock.</summary>
     private async Task<DateTime?> GetOwnQueryWindowFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock, DateTime? rowsNotBeforeUtc = null, CancellationToken cancellationToken = default)

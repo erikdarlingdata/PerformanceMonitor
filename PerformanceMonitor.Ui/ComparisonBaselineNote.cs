@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Common.QueryTags;
 
 namespace PerformanceMonitor.Ui;
 
@@ -28,16 +29,75 @@ public static class ComparisonBaselineNote
     /// <summary>
     /// #13021: shows <paramref name="text"/> over an empty comparison grid, or hides it when null. The strip above writes its own
     /// sentence into <paramref name="stripMessage"/>, in the same cell and at any time, so that one is not drawn while this one stands
-    /// or while the grid has rows (<paramref name="hasRows"/>). Over rows, <paramref name="stripNote"/> above the grid carries it instead.
+    /// or while the grid has rows (<paramref name="hasRows"/>). Over rows, <paramref name="stripNote"/> above the grid carries it instead,
+    /// when it <see cref="StripSentenceStands"/> over <paramref name="rangeHasRows"/>.
     /// </summary>
     public static void ShowEmpty(System.Windows.Controls.TextBlock message, System.Windows.Controls.TextBlock stripMessage,
-        System.Windows.Controls.Border stripNote, string? text, bool hasRows)
+        System.Windows.Controls.Border stripNote, string? text, bool hasRows, bool rangeHasRows = false)
     {
         message.Text = text ?? "";
         message.Visibility = text is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
         stripMessage.Opacity = text is null && !hasRows ? 1 : 0;
-        stripNote.Visibility = hasRows ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        if (!hasRows)
+        {
+            stripNote.Visibility = System.Windows.Visibility.Collapsed;
+            return;
+        }
+
+        /* A binding, because the strip can write its sentence after the rows are bound. */
+        stripNote.SetBinding(System.Windows.UIElement.VisibilityProperty, new System.Windows.Data.Binding(nameof(stripMessage.Text))
+        {
+            Source = stripMessage,
+            Converter = new StripNoteVisibility(rangeHasRows),
+        });
     }
+
+    /// <summary>#13313: the same rule for the plain grid, whose cell the strip's sentence is drawn in: over rows only a failed strip read shows.
+    /// Call it after <see cref="ShowEmpty"/>.</summary>
+    public static void HideStripSentenceOverRows(System.Windows.Controls.TextBlock stripMessage, System.Windows.Controls.ItemsControl grid)
+    {
+        var opacity = new System.Windows.Data.MultiBinding { Converter = new StripMessageOpacity() };
+        opacity.Bindings.Add(new System.Windows.Data.Binding(nameof(stripMessage.Text)) { Source = stripMessage });
+        opacity.Bindings.Add(new System.Windows.Data.Binding(nameof(grid.HasItems)) { Source = grid });
+        stripMessage.SetBinding(System.Windows.UIElement.OpacityProperty, opacity);
+    }
+
+    private sealed class StripMessageOpacity : System.Windows.Data.IMultiValueConverter
+    {
+        public object Convert(object[] values, Type targetType, object parameter, System.Globalization.CultureInfo culture) =>
+            StripSentenceStands(values[0] as string, values[1] is true) ? 1.0 : 0.0;
+
+        public object[] ConvertBack(object value, Type[] targetTypes, object parameter, System.Globalization.CultureInfo culture) => throw new NotSupportedException();
+    }
+
+    /// <summary>What a strip says when its read failed.</summary>
+    public const string StripNotLoaded = "The time-range chart did not load.";
+
+    /// <summary>
+    /// #13313: whether the strip's sentence may stand above a comparison grid with rows. The strip can be empty while the grid reads rows from
+    /// the hourly history, so with a row in the current range only a failed strip read is still true.
+    /// </summary>
+    public static bool StripSentenceStands(string? sentence, bool rangeHasRows) => !rangeHasRows || sentence == StripNotLoaded;
+
+    /// <summary>#13313: whether any row of the comparison ran in the current range. The others ran only in the baseline.</summary>
+    public static bool RangeHasRows(IEnumerable<ComparisonItemBase> items) => items.Any(i => i.ExecutionCount > 0);
+
+    private sealed class StripNoteVisibility(bool rangeHasRows) : System.Windows.Data.IValueConverter
+    {
+        public object Convert(object value, Type targetType, object parameter, System.Globalization.CultureInfo culture) =>
+            StripSentenceStands(value as string, rangeHasRows) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+
+        public object ConvertBack(object value, Type targetType, object parameter, System.Globalization.CultureInfo culture) => throw new NotSupportedException();
+    }
+
+    /// <summary>#13313: the words for the collector behind a comparison grid, for the banner's sentences.</summary>
+    public static string SpokenCollector(string collectorName) => collectorName switch
+    {
+        "query_stats" => QueryTagSourceWords.For("plan_cache"),
+        "procedure_stats" => QueryTagSourceWords.For("procedures"),
+        "query_store" => QueryTagSourceWords.For("query_store"),
+        _ => collectorName,
+    };
 
     /// <summary>True when no item has any baseline executions (an empty list included).</summary>
     public static bool HasNoBaselineData(IEnumerable<ComparisonItemBase> items) =>
@@ -57,26 +117,41 @@ public static class ComparisonBaselineNote
     }
 
     /// <summary>#13253: the banner note for a baseline with no rows. Marks the rows NEW when <see cref="NewStands"/>.</summary>
-    public static string NoteEmpty(IReadOnlyCollection<ComparisonItemBase> items, WatchVerdict verdict, string? heldFrom = null)
+    public static string NoteEmpty(IReadOnlyCollection<ComparisonItemBase> items, WatchVerdict verdict, string? heldFrom = null, string? storedFrom = null)
     {
         SetBaselineUnknown(items, !NewStands(verdict, heldFrom));
-        return EmptyBaseline(verdict, heldFrom);
+        return EmptyBaseline(verdict, heldFrom, storedFrom);
     }
+
+    /// <summary><see cref="NoteEmpty(IReadOnlyCollection{ComparisonItemBase}, WatchVerdict, string?, string?)"/> for a baseline whose source
+    /// starts at <paramref name="dataStart"/>: inside the baseline (<see cref="HeldFrom"/>) or after it (<see cref="StoredFrom"/>).</summary>
+    public static string NoteEmpty(IReadOnlyCollection<ComparisonItemBase> items, WatchVerdict verdict, (DateTime From, DateTime To) baseline,
+        DateTime? dataStart, Func<DateTime?, DateTime, bool> isTruncated, Func<DateTime, string> format) =>
+        NoteEmpty(items, verdict,
+            HeldFrom(true, baseline, dataStart, isTruncated) is { } heldFrom ? format(heldFrom) : null,
+            StoredFrom(verdict, baseline, dataStart) is { } storedFrom ? format(storedFrom) : null);
+
+    /// <summary>#13313: where the stored rows start, for a baseline that ended before them. Null for any other baseline, or when the start is
+    /// not known.</summary>
+    public static DateTime? StoredFrom(WatchVerdict verdict, (DateTime From, DateTime To) baseline, DateTime? dataStart) =>
+        verdict.Kind == WatchKind.NotHeld && dataStart >= baseline.To ? dataStart : null;
 
     /// <summary>#13253: for a baseline with no rows, whether the whole of it was watched and is still stored.</summary>
     public static bool NewStands(WatchVerdict verdict, string? heldFrom) => verdict.IsAllClear && heldFrom is null;
 
     /// <summary>
     /// #13253: why the baseline has no rows. <paramref name="heldFrom"/> is where the stored rows start inside the baseline, when only a
-    /// part of it is held and <paramref name="verdict"/> comes from the runs alone.
+    /// part of it is held and <paramref name="verdict"/> comes from the runs alone. <paramref name="storedFrom"/> is where they start after a
+    /// baseline that is wholly gone (<see cref="StoredFrom"/>).
     /// </summary>
-    public static string EmptyBaseline(WatchVerdict verdict, string? heldFrom) => verdict.Kind switch
+    public static string EmptyBaseline(WatchVerdict verdict, string? heldFrom, string? storedFrom = null) => verdict.Kind switch
     {
         WatchKind.AllClear when heldFrom is not null =>
             $" - baseline data starts at {heldFrom} and has no rows for this comparison, so there is nothing to compare against",
         WatchKind.AllClear => " - that period was watched and has no rows for this comparison, so there is nothing to compare against",
         WatchKind.NotWatched or WatchKind.EveryRunFailed => $"{NoBaselineData}. Baseline period: {verdict.Sentence}",
-        _ => $" - this comparison has no baseline rows, so there is nothing to compare against. Baseline period: {verdict.Sentence}",
+        _ => $" - this comparison has no baseline rows, so there is nothing to compare against. Baseline period: {verdict.Sentence}"
+            + (storedFrom is null ? "" : $" Stored rows start at {storedFrom}."),
     };
 
     private static void SetBaselineUnknown(IEnumerable<ComparisonItemBase> items, bool unknown)

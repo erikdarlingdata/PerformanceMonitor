@@ -137,14 +137,20 @@ public static class CollectorWatchReader
     /// <param name="overRows">True for a banner above rows, which must not say nothing was found.</param>
     /// <param name="onFailure">Told of a failed read, for the caller's log.</param>
     /// <param name="heldElsewhere">True when a rollup, which keeps rows the raw table lost, was read: the runs alone decide.</param>
+    /// <param name="spokenName">The collector's name in the sentences (#13313). Null: <paramref name="collectorName"/>.</param>
     public static async Task<WatchVerdict> JudgeAsync(
         NpgsqlDataSource postgres, int? serverId, string? serverName, string collectorName, DateTime startUtc, DateTime endUtc,
         Func<DateTime, string>? formatTime = null, bool overRows = false, Action<Exception>? onFailure = null,
-        bool heldElsewhere = false, CancellationToken cancellationToken = default)
+        bool heldElsewhere = false, string? spokenName = null, CancellationToken cancellationToken = default)
     {
         try
         {
             var range = await ReadAsync(postgres, serverId, serverName, collectorName, startUtc, endUtc, cancellationToken);
+            if (spokenName is not null && range is not null)
+            {
+                range = range with { CollectorName = spokenName };
+            }
+
             if (heldElsewhere && range is not null)
             {
                 range = range with { HeldFromUtc = range.StartUtc };

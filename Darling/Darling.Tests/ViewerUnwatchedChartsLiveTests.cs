@@ -265,6 +265,21 @@ public sealed class ViewerUnwatchedChartsLiveTests
                 }
             }
 
+            /* #13313: rows in the range itself: the strip's sentence about an empty range shows nowhere. */
+            tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+            {
+                QueryStatsComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+                ProcStatsComparison = (_, _, _, _) => Task.FromResult(new List<ProcedureStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+                QueryStoreComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+            };
+            tab.SetCompareSelectionWithoutReload(1);
+            await (Task)Call(tab, load, end.AddHours(-24), end, null)!;
+            await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+            if (stripMessage.Opacity != 0 || note.Visibility != Visibility.Collapsed)
+            {
+                problems.Add($"{id} {name} over rows of the range: opacity {stripMessage.Opacity}, note {note.Visibility}: {noteText.Text}");
+            }
+
             tab.QueriesReadsOverride = null;
         }
     }

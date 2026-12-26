@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -34,4 +35,32 @@ public sealed partial class ViewerDataService
         var value = await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken));
         return value is DateTime first ? DateTime.SpecifyKind(first, DateTimeKind.Utc) : null;
     }
+
+    /// <summary>
+    /// The start the time range picker's "Data starts" note names (#13313): <paramref name="dataStart"/>, or the server's first hourly query or
+    /// procedure row when that is older. The hourly history outlives raw <c>wait_stats</c>, but the charts have no rows there, so their axis
+    /// keeps <paramref name="dataStart"/>. A read that fails throws.
+    /// </summary>
+    public async Task<DateTime?> GetPickerDataStartAsync(int serverId, bool isPostgres, DateTime? dataStart, CancellationToken cancellationToken = default) =>
+        isPostgres
+            ? dataStart
+            : Earlier(dataStart, await OldestStoredAsync(
+                null, [.. ServerDataStart.QueryStatsHourlyViews, .. ServerDataStart.ProcedureStatsHourlyViews], serverId, cancellationToken));
+
+    /// <summary>One server's oldest row over a raw table and the hourly rollups the store has (<see cref="ServerDataStart.OldestSql"/>), as UTC.</summary>
+    private async Task<DateTime?> OldestStoredAsync(string? rawTable, IEnumerable<string> hourlyViews, int serverId, CancellationToken cancellationToken)
+    {
+        var token = ViewerReadScope.Effective(cancellationToken);
+        if (ServerDataStart.OldestSql(rawTable, hourlyViews, await TimescaleSupport.DetectRollupsAsync(_dataSource, token)) is not { } sql)
+        {
+            return null;
+        }
+
+        await using var command = _dataSource.CreateCommand(sql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        return await command.ExecuteScalarAsync(token) is DateTime oldest ? DateTime.SpecifyKind(oldest, DateTimeKind.Utc) : null;
+    }
+
+    private static DateTime? Earlier(DateTime? a, DateTime? b) => a is null || b < a ? b : a;
 }

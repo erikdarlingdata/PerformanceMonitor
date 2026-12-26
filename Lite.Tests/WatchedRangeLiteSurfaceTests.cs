@@ -318,6 +318,51 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
         });
     }
 
+    /// <summary>#13313: the banner of a comparison whose baseline rows are gone names the first stored row, and no time when none is stored.</summary>
+    [Fact]
+    public async Task AComparisonWhoseBaselineIsGone_NamesTheFirstStoredRow()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var from = Naive(_end.AddHours(-24));
+        foreach (var collector in new[] { "query_stats", "procedure_stats", "query_store" })
+        {
+            for (var minutes = 0; minutes <= 24 * 60; minutes += 15)
+            {
+                await _seed.ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName, collector, from.AddMinutes(-minutes));
+            }
+        }
+
+        _seed.Flush();
+        WithTab(async tab =>
+        {
+            var zone = (TimeZoneInfo)typeof(ServerTab).GetMethod("GetPickerZone", Private)!.Invoke(tab, null)!;
+            var first = PerformanceMonitor.Ui.DisplayZone.Format(from.AddHours(3), zone, "yyyy-MM-dd HH:mm:ss");
+            foreach (var (subTab, name, table, key, count, value) in new[]
+            {
+                (2, "QueryStats", "query_stats", "query_hash", "delta_execution_count", "'k'"),
+                (3, "ProcStats", "procedure_stats", "object_name", "delta_execution_count", "'k'"),
+                (4, "QueryStore", "query_store_stats", "query_id, plan_id, query_hash", "execution_count", "1, 1, 'k'"),
+            })
+            {
+                ((System.Windows.Controls.TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = subTab;
+                ((System.Windows.Controls.ComboBox)tab.FindName("CompareToCombo")).SelectedIndex = 1;
+                var banner = (System.Windows.Controls.TextBlock)tab.FindName(name + "ComparisonBanner");
+                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                Assert.Contains("no longer stored", banner.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain(table == "query_store_stats" ? "query_store" : table, banner.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain(first, banner.Text, StringComparison.Ordinal);
+
+                await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', {value}, 1)",
+                    _nextId++, from.AddHours(3), _serverId, ServerName);
+                _seed.Flush();
+                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                Assert.Contains(first, banner.Text, StringComparison.Ordinal);
+            }
+        });
+    }
+
     /// <summary>
     /// Every empty strip, grid and panel of the server tab gives its all-clear only for a range watched to its end. A watched range read
     /// after a stopped one gets the surface's own text back, and no banner repeats the sentence.
@@ -420,6 +465,9 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
                 var row = Assert.IsAssignableFrom<PerformanceMonitor.Ui.ComparisonItemBase>(
                     Assert.Single(Find<System.Windows.Controls.DataGrid>(name + "ComparisonGrid").ItemsSource.Cast<object>()));
                 Assert.Equal("", row.StatusBadge);
+                /* #13313: the range has a row, so the strip's sentence about an empty range is not above it. */
+                await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+                Assert.Equal(System.Windows.Visibility.Collapsed, note.Visibility);
                 Assert.Contains("Baseline period: ", Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Text, StringComparison.Ordinal);
                 await _seed.ExecuteAsync($"UPDATE {table} SET collection_time = $1 WHERE server_id = $2", from.AddHours(-6), _serverId);
                 _seed.Flush();

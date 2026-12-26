@@ -94,17 +94,18 @@ public sealed partial class ViewerDataService
 
     /// <summary>The verdict behind <see cref="EmptyRangeClaimAsync"/>.</summary>
     private Task<WatchVerdict> JudgeEmptyRangeAsync(
-        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken) =>
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken, string? spokenName = null) =>
         CollectorWatchReader.JudgeAsync(
             _dataSource, serverId, null, collectorName, startUtc, endUtc,
             at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
             onFailure: ex => ViewerLogger.Warn("Viewer", $"{collectorName} watched range read failed: {ex.Message}"),
-            heldElsewhere: !readRaw, cancellationToken: cancellationToken);
+            heldElsewhere: !readRaw, spokenName: spokenName, cancellationToken: cancellationToken);
 
     /// <summary>
     /// #13253: the verdict on a comparison baseline that came back with no rows, and where the data of its source starts.
     /// <paramref name="dataStart"/> is the read the comparison started (#13201). A source that holds a part of the baseline is judged on
-    /// the runs alone. One that holds none of it is judged as raw rows are, so rows that aged out are named as gone.
+    /// the runs alone. One that holds none of it is judged as raw rows are, so rows that aged out are named as gone, and the start is then the
+    /// oldest row stored after the baseline (#13313).
     /// </summary>
     internal async Task<(WatchVerdict Verdict, DateTime? DataStart)> JudgeEmptyBaselineAsync(
         int serverId, string collectorName, DateTime startUtc, DateTime endUtc, Task<DateTime?>? dataStart, CancellationToken cancellationToken = default)
@@ -121,7 +122,55 @@ public sealed partial class ViewerDataService
             return (WatchVerdict.Unknown, null);
         }
 
-        return (await JudgeEmptyRangeAsync(serverId, collectorName, startUtc, endUtc, readRaw: !(start < endUtc), cancellationToken), start);
+        var held = start < endUtc;
+        var verdict = await JudgeEmptyRangeAsync(
+            serverId, collectorName, startUtc, endUtc, readRaw: !held, cancellationToken, PerformanceMonitor.Ui.ComparisonBaselineNote.SpokenCollector(collectorName));
+        return (verdict, held || verdict.Kind != WatchKind.NotHeld ? start : await StoredAfterBaselineAsync(serverId, collectorName, startUtc, endUtc, cancellationToken));
+    }
+
+    /// <summary>
+    /// #13313: the oldest row the comparison can read, for a baseline that ended before it. Null when none is stored, the read failed, or a
+    /// row is older than the baseline's end, because the baseline is then not wholly gone.
+    /// </summary>
+    private async Task<DateTime?> StoredAfterBaselineAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var oldest = collectorName switch
+            {
+                "query_stats" => await OldestStoredAsync("query_stats", ServerDataStart.QueryStatsHourlyViews, serverId, cancellationToken),
+                "procedure_stats" => await OldestStoredAsync("procedure_stats", ServerDataStart.ProcedureStatsHourlyViews, serverId, cancellationToken),
+                "query_store" => Earlier(
+                    await OldestStoredAsync("query_store_stats", [], serverId, cancellationToken),
+                    await QueryStoreIntervalStartAsync(serverId, startUtc, cancellationToken)),
+                _ => null,
+            };
+            return oldest >= endUtc ? oldest : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Viewer", $"{collectorName} oldest stored row read failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>#13313: where a comparison that starts at <paramref name="startUtc"/> can read the Query Store interval table from, or null when
+    /// raw answers it.</summary>
+    private async Task<DateTime?> QueryStoreIntervalStartAsync(int serverId, DateTime startUtc, CancellationToken cancellationToken)
+    {
+        if ((_cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken)) is not int version || version < QueryStoreIntervalWideMinSchemaVersion)
+        {
+            return null;
+        }
+
+        var now = DateTime.UtcNow;
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        var plan = await QueryStoreIntervalWide.ResolveReadAsync(
+            connection, serverId, startUtc, now, now, QueryStoreIntervalWide.GridWideMinWindow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+            logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, splitAtLiteralEnd: true);
+        /* The table may hold older rows than raw, so a decision that failed leaves the start unknown. */
+        return plan.DecisionError is { } error ? throw error : plan.UseTable ? plan.ReadStart : null;
     }
 
     /// <summary>#13253: the start for a baseline too short for the comparison's own start read (<see cref="DataWindowFloor.GetForServerAsync(NpgsqlDataSource, IReadOnlyList{DataWindowFloor.Source}, int, DateTime, DateTime, int, CancellationToken)"/>)

@@ -361,8 +361,9 @@ public partial class ViewerServerTab
 
     private DateTime? _serverDataStartUtc;
 
-    /// <summary>When the server was first collected (#7386), the start the charts' X axis may not go before, and what the picker's
-    /// "Data starts" note names: the note previews whatever range a reader types, so it takes the server's oldest row, not the
+    /// <summary>When the server was first collected (#7386), the start the charts' X axis may not go before. The picker's
+    /// "Data starts" note names it too, or an older hourly row (<see cref="ViewerDataService.GetPickerDataStartAsync"/>, #13313): the note
+    /// previews whatever range a reader types, so it takes the server's oldest row, not the
     /// floor a surface's window probe found (a probe is bounded to the window it was asked about, which for a covered window
     /// is the window's own start). Null until the first read, or when the server has no row yet, and then the note is hidden.</summary>
     internal DateTime? ServerDataStartUtc
@@ -392,9 +393,27 @@ public partial class ViewerServerTab
 
         try
         {
-            ServerDataStartUtc = await _dataService.GetServerDataStartAsync(_server.ServerId, _server.IsPostgres);
-            _serverDataStartReadUtc = DateTime.UtcNow;
-            OverviewLanes.ServerDataStartUtc = ServerDataStartUtc;
+            var start = await _dataService.GetServerDataStartAsync(_server.ServerId, _server.IsPostgres);
+            DateTime? pickerStart = null;
+            var pickerRead = false;
+            try
+            {
+                pickerStart = await _dataService.GetPickerDataStartAsync(_server.ServerId, _server.IsPostgres, start);
+                pickerRead = true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                /* The charts keep their start. The note is left out, because an older row may be stored, and the next refresh reads again. */
+                ViewerLogger.Warn("Viewer", $"the picker's data start read failed: {ex.Message}");
+            }
+
+            ServerDataStartUtc = start;
+            RangePicker.DataStartUtc = pickerStart;
+            OverviewLanes.ServerDataStartUtc = start;
+            if (pickerRead)
+            {
+                _serverDataStartReadUtc = DateTime.UtcNow;
+            }
         }
         catch
         {

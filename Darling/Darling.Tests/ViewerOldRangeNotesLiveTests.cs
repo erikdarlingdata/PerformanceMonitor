@@ -1,0 +1,141 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#13313: what the Viewer says about a range older than part of the history.</summary>
+/* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
+public sealed class ViewerOldRangeNotesLiveTests
+{
+    private const int Server = 9401;
+    private const int Other = 9402;
+
+    /* The hourly rollups are continuous aggregates. A plain table of the same name is enough for a read of the oldest bucket. */
+    private const string HourlyTables = """
+        CREATE TABLE collect.query_stats_hourly (server_id int NOT NULL, bucket timestamp NOT NULL);
+        CREATE TABLE collect.procedure_stats_io_hourly (server_id int NOT NULL, bucket timestamp NOT NULL);
+        """;
+
+    private static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection, DateTime Now)> OpenAsync(CancellationToken ct)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live old-range notes.");
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var now = DateTime.UtcNow;
+        return (scratch, connection, new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc));
+    }
+
+    private static async Task RunAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params DateTime[] times)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var time in times)
+        {
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(time, DateTimeKind.Unspecified));
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>A baseline whose rows are gone gets the time of the first row stored after it, raw or hourly, and never another server's.</summary>
+    [Theory]
+    [InlineData("query_stats", "query_stats", "query stats", "query_stats_hourly")]
+    [InlineData("procedure_stats", "procedure_stats", "procedure stats", "procedure_stats_io_hourly")]
+    [InlineData("query_store", "query_store_stats", "Query Store", null)]
+    public async Task ABaselineThatIsGone_IsJudgedWithTheFirstStoredRow(string collector, string table, string spoken, string? hourly)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, now) = await OpenAsync(ct);
+        await using var ownedScratch = scratch;
+        await using var ownedConnection = connection;
+        var baseline = (From: now.AddDays(-10), To: now.AddDays(-9));
+        await RunAsync(connection, $"""
+            INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+            SELECT id, 's' || id, 's' || id, TRUE, 16, $1, $1 FROM unnest(ARRAY[{Server}, {Other}]) AS id
+            """, ct, now.AddYears(-3));
+        await RunAsync(connection, $"""
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            SELECT row_number() OVER (), {Server}, 's{Server}', '{collector}', t, 10, 'SUCCESS', 5 FROM generate_series($1, $2, INTERVAL '15 minutes') AS t
+            """, ct, baseline.From, baseline.To);
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        Task<(WatchVerdict Verdict, DateTime? DataStart)> JudgeAsync((DateTime From, DateTime To) range) =>
+            viewer.JudgeEmptyBaselineAsync(Server, collector, range.From, range.To, Task.FromResult<DateTime?>(null), ct);
+        Task RowAsync(int server, DateTime at) => RunAsync(connection,
+            $"INSERT INTO collect.{table} (collection_id, collection_time, server_id, server_name, database_name) VALUES (1, $1, {server}, 's', 'db')", ct, at);
+
+        await RowAsync(Other, now.AddDays(-7));
+        var (verdict, start) = await JudgeAsync(baseline);
+        Assert.Equal((WatchKind.NotHeld, null), (verdict.Kind, start));
+        var sentence = verdict.Sentence;
+
+        await RowAsync(Server, now.AddDays(-2));
+        Assert.Equal(now.AddDays(-2), (await JudgeAsync(baseline)).DataStart);
+
+        /* The run log is kept for a shorter time than this. */
+        var ancient = (From: now.AddDays(-800), To: now.AddDays(-799));
+        (verdict, start) = await JudgeAsync(ancient);
+        Assert.Equal((WatchKind.NotHeld, now.AddDays(-2)), (verdict.Kind, start));
+
+        if (hourly is not null)
+        {
+            await RunAsync(connection, HourlyTables, ct);
+            await RunAsync(connection, $"INSERT INTO collect.{hourly} (server_id, bucket) VALUES ({Other}, $1), ({Server}, $2)", ct, now.AddDays(-7), now.AddDays(-5));
+            Assert.Equal(now.AddDays(-5), (await JudgeAsync(baseline)).DataStart);
+        }
+
+        await RunAsync(connection, "UPDATE collect.servers SET created_date = $1", ct, now.AddDays(-20));
+        (verdict, start) = await JudgeAsync(ancient);
+        Assert.Equal((WatchKind.NotWatched, null), (verdict.Kind, start));
+
+        Assert.Contains($"The {spoken} collector", sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>The picker names the hourly history where it starts before raw wait_stats. The charts' own start stays with raw.</summary>
+    [Fact]
+    public async Task ThePickersStart_IsTheOlderOfRawAndHourly()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, now) = await OpenAsync(ct);
+        await using var ownedScratch = scratch;
+        await using var ownedConnection = connection;
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        async Task<(DateTime? Charts, DateTime? Picker)> StartsAsync()
+        {
+            var charts = await viewer.GetServerDataStartAsync(Server, isPostgres: false, ct);
+            return (charts, await viewer.GetPickerDataStartAsync(Server, isPostgres: false, charts, ct));
+        }
+
+        Assert.Equal((null, null), await StartsAsync());
+        var raw = now.AddDays(-30);
+        await RunAsync(connection,
+            $"INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_wait_time_ms) VALUES (1, $1, {Server}, 's', 'W', 1)", ct, raw);
+        Assert.Equal((raw, raw), await StartsAsync());
+
+        await RunAsync(connection, HourlyTables, ct);
+        await RunAsync(connection, $"INSERT INTO collect.query_stats_hourly (server_id, bucket) VALUES ({Other}, $1), ({Server}, $2)", ct, now.AddDays(-80), now.AddDays(-5));
+        Assert.Equal((raw, raw), await StartsAsync());
+
+        await RunAsync(connection, $"INSERT INTO collect.procedure_stats_io_hourly (server_id, bucket) VALUES ({Server}, $1)", ct, now.AddDays(-60));
+        Assert.Equal((raw, now.AddDays(-60)), await StartsAsync());
+
+        await RunAsync(connection, "DELETE FROM collect.wait_stats", ct);
+        Assert.Equal((null, now.AddDays(-60)), await StartsAsync());
+    }
+}
