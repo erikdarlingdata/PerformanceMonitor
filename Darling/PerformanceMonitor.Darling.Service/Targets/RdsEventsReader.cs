@@ -97,17 +97,19 @@ public static class RdsEventsReader
     /// <param name="memberInstanceIds">Aurora cluster instances (#12056): AWS reports restart, low storage and patch events against
     /// the instance, so each member is asked by its own id.</param>
     /// <param name="firstLookback">How far back a first read asks, when it is not a day.</param>
+    /// <param name="onCut">Told the note for the run's log when a source held more pages than one read follows (#13326).</param>
     /// <returns>Every event from <see cref="StartFor"/> to <paramref name="nowUtc"/>, oldest first. The caller skips what is
     /// stored.</returns>
     public static async Task<IReadOnlyList<RdsInstanceEvent>> ReadAsync(
         IAmazonRDS rds, bool isCluster, string sourceId, DateTime? sinceUtc, DateTime nowUtc, CancellationToken cancellationToken,
-        IReadOnlyList<string>? memberInstanceIds = null, TimeSpan? firstLookback = null)
+        IReadOnlyList<string>? memberInstanceIds = null, TimeSpan? firstLookback = null, Action<string>? onCut = null)
     {
         ArgumentNullException.ThrowIfNull(rds);
         ArgumentException.ThrowIfNullOrEmpty(sourceId);
 
         var start = StartFor(sinceUtc, nowUtc, firstLookback);
         var found = new List<RdsInstanceEvent>();
+        var cut = new List<string>();
 
         var sources = new List<(string Id, bool Cluster)> { (sourceId, isCluster) };
 
@@ -162,6 +164,11 @@ public static class RdsEventsReader
                         break;
                     }
                 }
+
+                if (!string.IsNullOrEmpty(marker))
+                {
+                    cut.Add(id);
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -170,6 +177,11 @@ public static class RdsEventsReader
 
             throw new RdsControlPlaneUnavailableException(
                 refused ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", ex), refused, s_requiredActions, ex);
+        }
+
+        if (cut.Count > 0)
+        {
+            onCut?.Invoke($"RDS DescribeEvents held more than {MaxPages} pages for {string.Join(", ", cut)}, so part of this window can be missing");
         }
 
         /* A call that is repeated or a window that overlaps its watermark reports an event twice: one row per time, source and

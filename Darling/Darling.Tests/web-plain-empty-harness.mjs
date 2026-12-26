@@ -278,7 +278,9 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
     const panel = nodes.flatMap((n) => n.findAll((x) => x.attrs["data-title"] === title))[0];
     const body = panel.findAll((x) => String(x.className).includes("panel-body"))[0];
     const strips = body.findAll((x) => /^strip /.test(String(x.className)));
-    return { text: body.textContent, strip: strips.length ? strips[0].className : "", stripText: strips.length ? strips[0].textContent : "", strips: strips.length };
+    /* What is on screen before "More detail" is opened. */
+    const seen = (n) => (n.tag === "details" ? "" : n._text + n.children.map(seen).join(""));
+    return { text: body.textContent, seen: seen(body), strip: strips.length ? strips[0].className : "", stripText: strips.length ? strips[0].textContent : "", strips: strips.length };
   };
   const cluster = (members, maintenance, pendingNote) => ({
     events_returned: 0, events_status: null, events_note: null, events: [], instance_signals: [], signals_note: "SIGNALS-REASON",
@@ -299,6 +301,16 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   out.dbChangesCut = await changes(true);
   out.dbChangesWatched = await changes(false);
   const cloud = (reply, title) => pgPanel("changes", "get_instance_events", reply, title, SERVER_TABS);
+  /* #13326: a quiet window whose newest reads failed, as the full and as the short reply. */
+  const failure = "The newest failed run in this window ended as ERROR (error class FAILED-CLASS). get_collection_log names the failure.";
+  const failedFull = { ...full, instance_signals: signal, events_note: failure, failed_run_note: failure };
+  const failedShort = { status: "empty", message: "No event was stored for example in the last 6 hours. None was recorded. " + failure,
+    hints: { window_truncated: false, window_state: "all_clear", failed_run_note: failure } };
+  out.eventsFailed = [];
+  for (const reply of [failedFull, failedShort]) {
+    out.eventsFailed.push(await pgPanel("activity", "get_pg_instance_events", reply, "Instance Events"));
+    for (const provider of ["AWS", "Azure"]) out.eventsFailed.push(await cloud({ ...reply, provider }, "Cloud Instance Events"));
+  }
   out.pgSignals = await pgPanel("activity", "get_pg_instance_events", { ...full, instance_signals: signal }, "Instance Signals");
   out.cloudMetrics = await cloud({ ...full, instance_signals: signal }, "Cloud Instance Metrics");
   /* #13303: the events' start is the reply's own, and each other panel reads its own under panel_starts. */

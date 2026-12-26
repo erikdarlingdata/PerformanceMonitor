@@ -349,6 +349,103 @@ public sealed class SqlServerRdsCloudLiveTests
     });
 
     [Fact]
+    public Task EventsThatThePageLimitCut_AreNotedOnTheRun_AndNoReaderCallsItStopped() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        var aws = new FakeAws();
+        aws.Rds.Marker = "more";
+        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask));
+
+        for (var i = 0; i < 2; i++)
+        {
+            await run("instance_cloud_events", Host, null, ct);
+            var (status, message) = await LastRunAsync(connection, "instance_cloud_events", ct);
+            Assert.Equal("SUCCESS", status);
+            Assert.Contains("solo", message, StringComparison.Ordinal);
+
+            var answer = await ToolAsync(store, ct);
+            Assert.Equal(2, answer.GetProperty("events").GetArrayLength());
+            Assert.Null(answer.GetProperty("events_note").GetString());
+        }
+
+        Assert.Equal(["2"], await RowsAsync(connection, $"SELECT count(*)::text FROM collect.collection_log WHERE {CollectorWatchRules.GoodRunPredicateSql}", ct));
+    });
+
+    /// <summary>#13326: the rule calls a day watched when its last good run is an hour old. The failure since then is named until a run has made up for it.</summary>
+    [Fact]
+    public Task AFailureAfterTheLastGoodRun_StaysBesideTheQuietAnswer_UntilARunReadsAgain() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        const string Events = "instance_cloud_events";
+        var throttle = new AmazonServiceException("Rate exceeded", (Exception?)null, ErrorType.Sender, "Throttling", "req-1", HttpStatusCode.BadRequest);
+        for (var hour = 25; hour >= 0; hour--)
+        {
+            await InsertRunAsync(connection, "wait_stats", hour, rows: 1, null, ct);
+            await (hour > 0
+                ? InsertRunAsync(connection, Events, hour, rows: 0, null, ct)
+                : InsertRunAsync(connection, Events, hour, rows: 0, RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", throttle), ct, "ERROR"));
+        }
+
+        var full = await ToolAsync(store, ct);
+        Assert.Null(full.GetProperty("events_status").GetString());
+        Assert.Contains("Throttling", full.GetProperty("events_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Throttling", full.GetProperty("failed_run_note").GetString(), StringComparison.Ordinal);
+
+        for (var hour = 25; hour >= 0; hour--)
+        {
+            await InsertRunAsync(connection, "instance_cloud_metrics", hour, rows: 0, null, ct);
+            await InsertRunAsync(connection, "instance_cloud_state", hour, rows: 0, null, ct);
+        }
+
+        var brief = await ToolAsync(store, ct);
+        Assert.Equal("empty", brief.GetProperty("status").GetString());
+        Assert.Contains("Throttling", brief.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Throttling", brief.GetProperty("hints").GetProperty("failed_run_note").GetString(), StringComparison.Ordinal);
+
+        await InsertRunAsync(connection, Events, hoursAgo: 0, rows: 0, null, ct);
+        Assert.DoesNotContain("Throttling", (await ToolAsync(store, ct)).ToString(), StringComparison.Ordinal);
+    });
+
+    /// <summary>#13326: a window of refused runs gives the Viewer's verdict, and says what AWS answered for the part that no read reached.</summary>
+    [Theory]
+    [InlineData("PERMISSIONS", 2, 24, true, WatchKind.AllClear)]
+    [InlineData("ERROR", 2, 24, true, WatchKind.AllClear)]
+    [InlineData("SUCCESS", 2, 24, true, WatchKind.AllClear)]
+    [InlineData("PERMISSIONS", 13, 48, true, WatchKind.PartlyWatched)]
+    [InlineData("SUCCESS", 13, 48, true, WatchKind.PartlyWatched)]
+    [InlineData("PERMISSIONS", 16, 24, true, WatchKind.EveryRunFailed)]
+    [InlineData("SUCCESS", 16, 24, true, WatchKind.EveryRunFailed)]
+    [InlineData("PERMISSIONS", 2, 24, false, WatchKind.EveryRunFailed)]
+    [InlineData("SUCCESS", 2, 24, false, WatchKind.EveryRunFailed)]
+    public Task AWindowOfRefusedRuns_IsJudgedByTheReadThatCameLater(string status, int endDaysAgo, int hours, bool readLater, WatchKind expected) => WithStoreAsync(async (connection, store, ct) =>
+    {
+        const string Events = "instance_cloud_events";
+        var now = DateTime.UtcNow;
+        /* "SUCCESS" is a run that did not look: the service has no AWS credentials. */
+        var note = status == "SUCCESS" ? SqlServerRdsRun.NoCredentialsNote : "Grant rds:DescribeEvents to the role.";
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(now.AddDays(-20)));
+        await DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected, error_message)
+            SELECT $1 + row_number() OVER (), $2, $3, c.name, $4 - make_interval(mins => m.ago), CASE WHEN c.name = $5 THEN $6 ELSE 'SUCCESS' END, 0, CASE WHEN c.name = $5 THEN $7 END
+            FROM unnest(ARRAY[$5, 'wait_stats']) AS c(name) CROSS JOIN generate_series(30, 19 * 24 * 60, 30) AS m(ago)
+            """, CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now), Events, status, note);
+        if (readLater)
+        {
+            await InsertRunAsync(connection, Events, hoursAgo: 0, rows: 0, null, ct);
+        }
+
+        var end = DarlingMcpTestData.TruncateToSeconds(now.AddDays(-endDaysAgo));
+        var verdict = await CollectorWatchReader.JudgeAsync(store, ServerId, null, Events, end.AddHours(-hours), end, cancellationToken: ct);
+        Assert.Equal(expected, verdict.Kind);
+
+        var answer = await ToolAsync(store, ct, hours, end);
+        var word = answer.GetProperty("events_status").GetString();
+        var text = answer.GetProperty("events_note").GetString() ?? "";
+        var reason = status == "SUCCESS" ? "No AWS credentials were found" : "rds:DescribeEvents";
+        Assert.Equal(expected == WatchKind.AllClear ? null : !readLater ? "precondition" : expected == WatchKind.PartlyWatched ? "empty" : "unavailable", word);
+        Assert.Equal(expected != WatchKind.AllClear, text.Contains(reason, StringComparison.Ordinal));
+        Assert.Equal(expected == WatchKind.PartlyWatched, text.Contains(verdict.Sentence ?? "no sentence", StringComparison.Ordinal));
+    });
+
+    [Fact]
     public Task AfterAStop_TheMetricsAreReadFromTheNewestStoredPoint() => WithStoreAsync(async (_, store, ct) =>
     {
         var aws = new FakeAws();
@@ -666,6 +763,9 @@ public sealed class SqlServerRdsCloudLiveTests
 
         public Exception? Fault { get; set; }
 
+        /// <summary>Set: every page of events says that another one follows.</summary>
+        public string? Marker { get; set; }
+
         public Exception? MaintenanceFault { get; set; }
 
         public int Calls { get; private set; }
@@ -688,6 +788,7 @@ public sealed class SqlServerRdsCloudLiveTests
                 ? throw Fault
                 : Task.FromResult(new DescribeEventsResponse
                 {
+                    Marker = Marker,
                     Events = Events.Where(e => e.At >= request.StartTime).Select(e => new Event
                     {
                         Date = e.At, Message = e.Message, EventCategories = [e.Category], SourceIdentifier = "solo", SourceType = SourceType.DbInstance,

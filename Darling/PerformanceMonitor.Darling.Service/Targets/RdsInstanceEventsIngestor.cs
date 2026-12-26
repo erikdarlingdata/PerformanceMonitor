@@ -91,6 +91,7 @@ public sealed class RdsInstanceEventsIngestor
 
         store ??= new RdsStorePhase(StoreClock);
         IReadOnlyList<RdsInstanceEvent> events;
+        string? cutNote = null;
 
         try
         {
@@ -112,7 +113,7 @@ public sealed class RdsInstanceEventsIngestor
             /* With nothing stored, the read takes all that AWS keeps: runs before it can have been refused for days (#13242, #13314). */
             var firstLookback = CollectorWatchRules.MaxCatchup(into.Name);
 
-            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members, firstLookback);
+            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members, firstLookback, note => cutNote = note);
 
             if (events.Count > 0)
             {
@@ -148,7 +149,7 @@ public sealed class RdsInstanceEventsIngestor
 
         if (events.Count == 0)
         {
-            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
+            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs, ReadGapNote = cutNote };
         }
 
         var rows = events
@@ -159,7 +160,7 @@ public sealed class RdsInstanceEventsIngestor
             into, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "RDS DescribeEvents",
             cancellationToken));
 
-        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = cutNote };
     }
 
     /// <summary>The stored spelling of an event kind. Stable text, so a stored row stays readable if the enum is reordered.</summary>

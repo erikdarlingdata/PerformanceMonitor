@@ -98,6 +98,8 @@ public sealed class PgTimelinePageTests
         /* #13135: an answer with the signals beside an empty event list says why the list is empty. */
         Assert.Equal("The collector did not run in this range.", r.GetProperty("eventsUnwatched").GetString());
         Assert.Equal("None reported in this window.", r.GetProperty("eventsQuiet").GetString());
+        Assert.All(Strings(r.GetProperty("eventsFailed")), note => Assert.Contains("failed", note, System.StringComparison.Ordinal));
+        Assert.DoesNotContain("failed", r.GetProperty("eventsFailedPart").GetString(), System.StringComparison.Ordinal);
     }
 
     /// <summary>#13296: a class with no wait in a watched bucket reads 0 there, and only a server that made restart points gets a line for them.</summary>

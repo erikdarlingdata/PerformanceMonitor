@@ -1120,8 +1120,10 @@ LIMIT 1";
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
+        var note = RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote);
+
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
-            RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote));
+            outcome.ReadGapNote is { } cut ? EnumeratedCollectorDriver.MergeNotes(note, cut) : note);
     }
 
     /// <summary>The operations of a SQL Server on Google Cloud SQL (#13241), the Azure Activity Log of an Azure SQL target (#13243) or the RDS events of one on Amazon RDS (#13242).</summary>
