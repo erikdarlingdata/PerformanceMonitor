@@ -72,6 +72,20 @@ const eventsRow = (body) => mod.buildTimeline({ ...answers, events: data({ event
   .rows.find((r) => r.key === "events").note;
 const eventsUnwatched = eventsRow({ events_status: "unavailable", events_note: "The collector did not run in this range." });
 const eventsQuiet = eventsRow({ events_status: null, events_note: "No control-plane event was stored." });
+/* #13296: Lock has no entry in a watched bucket and in one that nothing watched, and a standby makes restart points. */
+const sparse = mod.buildTimeline({
+  ...answers,
+  waits: data({ points: [
+    ...answers.waits.data.points,
+    { collection_time: T(10), total_wait_ms_per_second: 4, classes: [{ wait_class: "IO", wait_ms_per_second: 4 }] },
+    { collection_time: T(15), total_wait_ms_per_second: null, classes: [] },
+  ] }),
+  checkpoints: data({ points: [
+    { collection_time: T(0), checkpoints_timed: 0, checkpoints_requested: 0, restartpoints: 0, restart: false },
+    { collection_time: T(5), checkpoints_timed: 0, checkpoints_requested: 0, restartpoints: 2, restart: false },
+  ] }),
+}, window);
+const lines = (m, k) => m.strips.find((s) => s.key === k).series.map((s) => ({ label: s.label, values: s.points.map((p) => p.v) }));
 const strip = (k) => model.strips.find((s) => s.key === k);
 const row = (k) => model.rows.find((r) => r.key === k);
 
@@ -88,6 +102,7 @@ console.log(JSON.stringify({
   stripKeys: model.strips.map((s) => s.key),
   rowKeys: model.rows.map((r) => r.key),
   wait: { labels: strip("waits").series.map((s) => s.label), points: strip("waits").series[0].points.length, note: strip("waits").note },
+  sparseWaits: lines(sparse, "waits"), standby: lines(sparse, "checkpoints"), primary: lines(model, "checkpoints").map((s) => s.label),
   cpu: { points: strip("cpu").series[0].points.length, note: strip("cpu").note, status: strip("cpu").status },
   tps: strip("tps").series[0].points.map((p) => p.v),
   temp: strip("temp").series[0].points.map((p) => p.v),

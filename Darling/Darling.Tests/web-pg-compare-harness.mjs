@@ -160,6 +160,8 @@ if (scenario === "periods") {
   const checkpointerReset = { ...aurora, checkpoints_timed: null, counter_reset: true };
   out.auroraReset = show("writes", held(checkpointerReset), held(aurora));
   out.stock = show("writes", held(writes), held(writes));
+  const standby = { ...writes, checkpoints_timed: 0, checkpoints_requested: 0, restartpoints_done: 6 };
+  out.standby = show("writes", held(standby), held(standby));
   out.restarted = show("writes", held(writes), held({ ...writes, checkpoints_requested: null, postmaster_restarted: true }));
   const counted = { databases: [{ xact_commit: 5, tup_returned: 4, tup_fetched: 3, tup_inserted: 2, tup_updated: 1, tup_deleted: 1 }] };
   out.uncounted = show("activity", held({ databases: [{ xact_commit: 5, tup_returned: null }] }), held(counted));
