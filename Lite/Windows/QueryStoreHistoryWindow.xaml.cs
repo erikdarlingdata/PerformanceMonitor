@@ -29,6 +29,9 @@ public partial class QueryStoreHistoryWindow : Window
     private readonly long _queryId;
     private readonly long _planId;
     private readonly int _hoursBack;
+    /// <summary>The range the grid was read over when it is not hours back from now (naive UTC), else null.</summary>
+    private readonly DateTime? _fromUtc;
+    private readonly DateTime? _toUtc;
     private readonly string? _connectionString;
     private readonly string _queryText;
     /// <summary>The zone the tab shows times in: the tick labels and the hover read it each time they draw, and the summary reads it when the history loads.</summary>
@@ -41,7 +44,7 @@ public partial class QueryStoreHistoryWindow : Window
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
 
-    public QueryStoreHistoryWindow(LocalDataService dataService, int serverId, string serverName, string databaseName, long queryId, long planId, string queryText, int hoursBack, string? connectionString, Func<TimeZoneInfo> displayZone)
+    public QueryStoreHistoryWindow(LocalDataService dataService, int serverId, string serverName, string databaseName, long queryId, long planId, string queryText, int hoursBack, string? connectionString, Func<TimeZoneInfo> displayZone, DateTime? fromUtc = null, DateTime? toUtc = null)
     {
         InitializeComponent();
         /* Opens taller than a 768 screen's work area, so cap it to the work area of the monitor it is on the way the Add Server
@@ -54,6 +57,8 @@ public partial class QueryStoreHistoryWindow : Window
         _queryId = queryId;
         _planId = planId;
         _hoursBack = hoursBack;
+        _fromUtc = fromUtc;
+        _toUtc = toUtc;
         _connectionString = connectionString;
         _displayZone = displayZone;
         _queryText = queryText;
@@ -85,7 +90,7 @@ public partial class QueryStoreHistoryWindow : Window
         try
         {
             /* #5457: off the UI thread: the read takes the store read lock, which an archive or compaction pass can hold. */
-            _historyData = await System.Threading.Tasks.Task.Run(() => _dataService.GetQueryStoreHistoryAsync(_serverId, _databaseName, _queryId, _hoursBack));
+            _historyData = await System.Threading.Tasks.Task.Run(() => _dataService.GetQueryStoreHistoryAsync(_serverId, _databaseName, _queryId, _hoursBack, _fromUtc, _toUtc));
             /* #4766: the grid words each row's times in this window's own zone, as the chart and the summary below do,
                not in whichever server's tab is selected when the row is drawn (this window stays open after another
                tab is selected). Set before the rows reach the grid. */
@@ -116,7 +121,7 @@ public partial class QueryStoreHistoryWindow : Window
             {
                 /* #13021: a range the collector did not watch says so. */
                 var emptyZone = _displayZone();
-                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _hoursBack, null, null, emptyZone))
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _hoursBack, _fromUtc, _toUtc, emptyZone))
                     ?? "No history data found for this query in this window.");
             }
 

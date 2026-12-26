@@ -82,6 +82,7 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
     {
         ["get_query_store_aborts"] = ByIntervalStart,
         ["get_query_store_duration_trend"] = ByIntervalStart,
+        ["get_query_store_query_history"] = ByIntervalStart,
         ["get_query_store_top"] = ByIntervalStart,
     };
 

@@ -154,7 +154,8 @@ public sealed class QueryStoreIntervalWideFirstExecFloorTests
         Assert.DoesNotContain(slack, ViewerDataService.QueryStoreTopSql, StringComparison.Ordinal);
 
         var history = DarlingMcpQueryStoreHistoryTools.HistoryTableSql;
-        Assert.Single(Regex.Matches(history, Regex.Escape("first_execution_time <= $5 + " + slack)));
+        /* #13341: placed by the interval's start, as the grid. */
+        Assert.Single(Regex.Matches(history, Regex.Escape("first_execution_time <= $5 + " + QueryStoreIntervalWide.IntervalStartFirstExecMarginSql)));
         Assert.True(history.IndexOf("first_execution_time >= $4 - ", StringComparison.Ordinal) < history.IndexOf("first_execution_time <= $5 + ", StringComparison.Ordinal));
         Assert.DoesNotContain(slack, DarlingMcpQueryStoreHistoryTools.HistorySql, StringComparison.Ordinal);
     }

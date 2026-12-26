@@ -99,6 +99,9 @@ public sealed class QueryStoreHistoryPanelStateTests
         var widened = r.GetProperty("widened");
         Assert.Equal(end + hour / 2, widened.GetProperty("end").GetInt64());
         Assert.Equal(end + hour / 2 - 6 * hour, widened.GetProperty("start").GetInt64());
+
+        // #13341: the window's last interval stands at its last collection, five minutes after the window's end here, and the axis reaches it.
+        Assert.Equal(end + hour / 2 + hour / 12, r.GetProperty("reached").GetProperty("end").GetInt64());
     }
 
     /// <summary>Two grid rows of one query each have a History panel open. The chart takes its id from the panel's own key, so a

@@ -75,20 +75,117 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         last_execution_time, is_forced_plan, force_failure_count, last_force_failure_reason, plan_forcing_type, query_plan_hash
         """;
 
-    /// <summary>The raw tier: the history tool's own dedupe (#1841), then the columns this read folds.</summary>
-    internal static readonly string RawPlanRowsSql =
-        DarlingMcpQueryStoreHistoryTools.HistoryDedupeCte + "\n" + "SELECT " + s_planColumns + "\nFROM deduped WHERE rn = 1 "
+    /// <summary>
+    /// The raw tier: the newest snapshot per interval (#1841) of the rows collected in the window, then the columns this read folds. The verdict is
+    /// about the plan at <c>as_of</c>, so a row collected after it never answers here. The history and the grid count whole intervals instead (#13341).
+    /// </summary>
+    internal static readonly string RawPlanRowsSql = """
+        WITH deduped AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+                                         ORDER BY collection_time DESC, execution_count DESC) AS rn
+            FROM query_store_stats
+            WHERE server_id = $1 AND database_name = $2 AND query_id = $3
+            AND collection_time > $4 AND collection_time <= $5)
+        """ + "\n" + "SELECT " + s_planColumns + "\nFROM deduped WHERE rn = 1 "
         + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
 
-    /// <summary>The interval table: the history tool's own FROM and WHERE (one row per interval identity, #5300).</summary>
-    internal static readonly string TablePlanRowsSql =
-        "SELECT " + s_planColumns + "\n" + DarlingMcpQueryStoreHistoryTools.HistoryTableFromWhere + " " + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
+    /// <summary>
+    /// The interval-table read's FROM and WHERE, by collection time as <see cref="RawPlanRowsSql"/>. Predicates stay on the bare columns, for
+    /// <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/> and partition pruning (#5807, #5523).
+    /// </summary>
+    private static readonly string CollectedTableFromWhere = $$"""
+        FROM query_store_interval_wide
+        WHERE server_id = $1 AND database_name = $2 AND query_id = $3
+        AND collection_time > $4 AND collection_time <= $5
+        AND first_execution_time >= $4 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+        AND first_execution_time <= $5 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+        """;
 
-    /// <summary>#13005: <see cref="TablePlanRowsSql"/> for an <c>as_of</c> before the table's applied point: the history tool's own as-of read, so an interval
+    /// <summary>The interval table, one row per interval identity (#5300).</summary>
+    internal static readonly string TablePlanRowsSql =
+        "SELECT " + s_planColumns + "\n" + CollectedTableFromWhere + " " + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
+
+    /// <summary>#13005: <see cref="TablePlanRowsSql"/> for an <c>as_of</c> before the table's applied point, so an interval
     /// collected again after <c>as_of</c> answers with its snapshot as of then, or is marked where raw no longer holds that.</summary>
-    internal static readonly string TablePlanRowsAsOfSql = DarlingMcpQueryStoreHistoryTools.HistoryTableAsOfSqlFor(
+    internal static readonly string TablePlanRowsAsOfSql = CollectedTableAsOfSqlFor(
         s_planColumns + ", runtime_stats_interval_id, from_after_end",
         "avg_rowcount", "force_failure_count", "last_force_failure_reason", "plan_forcing_type", "query_plan_hash");
+
+    /// <summary>
+    /// #11340: the interval-table read for an <c>as_of</c> end before the table's applied point. The table keeps an interval's newest
+    /// snapshot, so a row collected after the end must not answer. <c>asof_late</c> reads each such interval at its newest raw snapshot in
+    /// $4 to $5.
+    /// Where raw holds none and does not reach the end, the table row stands, marked <c>from_after_end</c>. Where raw reaches the end and
+    /// holds none, the interval is left out, as in the raw read. Same rules as
+    /// <see cref="QueryStoreRegressionBaseline.AsOfLateSetSql"/>, with a raw probe per row, since one query has few late rows. The probe has a literal and a per-row floor (both
+    /// less <c>AsOfProbeClockSlack</c>). The per-row one excludes raw chunks at run time. Both clocks are UTC, so the
+    /// slack is far smaller than the wide gate's. <paramref name="moreColumns"/> are the snapshot columns <paramref name="selectList"/>
+    /// names beyond the CTE's own.
+    /// </summary>
+    private static string CollectedTableAsOfSqlFor(string selectList, params string[] moreColumns)
+    {
+        var late = string.Concat(moreColumns.Select(c => $"\n                   CASE WHEN r.found THEN r.{c} ELSE w.{c} END AS {c},"));
+        var probe = string.Concat(moreColumns.Select(c => $", s.{c}"));
+        var more = string.Concat(moreColumns.Select(c => $", {c}"));
+        return $$"""
+        WITH asof_late AS MATERIALIZED (
+            SELECT w.plan_id,
+                   CASE WHEN r.found THEN r.collection_time ELSE w.collection_time END AS collection_time,
+                   CASE WHEN r.found THEN r.execution_count ELSE w.execution_count END AS execution_count,
+                   CASE WHEN r.found THEN r.avg_duration_us ELSE w.avg_duration_us END AS avg_duration_us,
+                   CASE WHEN r.found THEN r.avg_cpu_time_us ELSE w.avg_cpu_time_us END AS avg_cpu_time_us,
+                   w.first_execution_time,
+                   CASE WHEN r.found THEN r.last_execution_time ELSE w.last_execution_time END AS last_execution_time,
+                   CASE WHEN r.found THEN r.is_forced_plan ELSE w.is_forced_plan END AS is_forced_plan,{{late}}
+                   w.runtime_stats_interval_id, w.execution_type_desc, w.replica_role,
+                   NOT COALESCE(r.found, FALSE) AS from_after_end
+            FROM query_store_interval_wide AS w
+            CROSS JOIN (
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM query_store_stats AS h
+                    WHERE h.server_id = $1
+                    AND   h.collection_time <= $5
+                    AND   h.collection_time > $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+                ) AS covers
+            ) AS c
+            LEFT JOIN LATERAL (
+                SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan{{probe}}
+                FROM query_store_stats AS s
+                WHERE s.server_id = w.server_id
+                AND   s.database_name = w.database_name
+                AND   s.query_id = w.query_id
+                AND   s.plan_id = w.plan_id
+                AND   s.runtime_stats_interval_id IS NOT DISTINCT FROM w.runtime_stats_interval_id
+                AND   s.first_execution_time IS NOT DISTINCT FROM w.first_execution_time
+                AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
+                AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
+                AND   s.collection_time > $4
+                AND   s.collection_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   s.collection_time <= $5
+                ORDER BY s.collection_time DESC, s.execution_count DESC
+                LIMIT 1
+            ) AS r ON TRUE
+            WHERE w.server_id = $1 AND w.database_name = $2 AND w.query_id = $3
+            AND   w.collection_time > $5
+            AND   w.first_execution_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   w.first_execution_time <= $5 + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+            AND   (r.found OR (NOT c.covers AND w.first_execution_time <= $5))
+        )
+        SELECT {{selectList}}
+        FROM (
+            SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role{{more}}, FALSE AS from_after_end
+        """ + "\n" + CollectedTableFromWhere + $$"""
+
+            UNION ALL
+            SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role{{more}}, from_after_end
+            FROM asof_late
+        ) AS served
+        """ + " " + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
+    }
 
     /// <summary>$1 server, $2 database, $3 query, $4 window start, $5 window end. The statement text, the text dimension first and the newest inline text second, as the grid resolves it.</summary>
     internal const string QueryTextSql = """
