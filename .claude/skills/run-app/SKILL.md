@@ -71,8 +71,9 @@ The Viewer reads the store directly, so it needs no running service.
    ```
 
 3. Build the Viewer in Release.
-4. Set `DARLING_CONFIG` to `<new folder>\cfg\darling.json` and start the Viewer from the same shell. Without that variable, the Viewer can open the store of an installed Darling service.
-5. For pictures, walk it with UiWalk and name the two servers that have data. `tools/ui-smoke-wpf/walk/README.md` says where to get the exe and lists every option:
+4. Close every running Viewer, also one in the tray. If you did not start it, ask first. A second copy hands over to the running one and exits, so you would see the store of the running one.
+5. Set `DARLING_CONFIG` to `<new folder>\cfg\darling.json` and start the Viewer from the same shell. Without that variable, the Viewer can open the store of an installed Darling service.
+6. For pictures, close that Viewer and run UiWalk from the same shell. UiWalk starts its own copy. Name the two servers that have data. `tools/ui-smoke-wpf/walk/README.md` says where to get the exe and lists every option:
 
    ```
    UiWalk.exe --app viewer --exe <Viewer exe> --servers ui-sql,ui-pg --tabs "Queries" --out <new folder>
@@ -80,7 +81,7 @@ The Viewer reads the store directly, so it needs no running service.
 
 ## Lite
 
-Run Lite in CI, or on a throwaway machine. Nothing moves its data folder or its server list. On a machine where someone uses Lite, a run changes their data. The seed refuses a data folder that already exists.
+Run Lite in CI, or on a throwaway machine. Nothing moves its data folder or its server list. On a machine where someone uses Lite, a run changes their data. The seed refuses a data folder that already exists, except when the `CI` variable is set.
 
 ## The test data
 
