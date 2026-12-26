@@ -190,9 +190,7 @@ public sealed class McpAnalysisTools
             var (forcePlanStates, forcePlanStateNote) =
                 await analysisService.TryGetForcePlanTargetStatesAsync(resolved.ServerId, findings, cancellationToken);
             tail.Mark("remediation state read");
-            var engineEdition = findings.Count == 0
-                ? CollectorEngineCapability.UnknownEngineEdition
-                : await analysisService.GetEngineEditionAsync(resolved.ServerId);
+            var engineEdition = await analysisService.GetEngineEditionAsync(resolved.ServerId);
 
             /* #3691: collection.Attach returns this very object on a clean pass — same object, same
                serializer call, same bytes — and a JsonObject with collection_caveats appended last otherwise. */

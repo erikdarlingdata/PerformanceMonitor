@@ -321,9 +321,7 @@ public sealed class DarlingMcpTools
                 ReadScope.NoteLeftOutForTime();
             }
 
-            var engineEdition = findings.Count == 0
-                ? CollectorEngineCapability.UnknownEngineEdition
-                : await NextToolsEngineEditionAsync(postgres, resolved.ServerId, passEnd.Token, cancellationToken);
+            var engineEdition = await NextToolsEngineEditionAsync(postgres, resolved.ServerId, passEnd.Token, cancellationToken);
 
             /* #3691: collection.Attach returns this very object on a clean pass — same object, same
                serializer call, same bytes — and a JsonObject with collection_caveats appended last otherwise. */
