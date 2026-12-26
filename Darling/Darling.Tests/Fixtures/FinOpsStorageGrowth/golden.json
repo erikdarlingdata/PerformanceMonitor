@@ -166,7 +166,7 @@
       {
         "ObjectKey": "dbo.Lines",
         "Day": "anchor-1d",
-        "ReservedMb": 190
+        "ReservedMb": 100
       },
       {
         "ObjectKey": "dbo.NewTable",
@@ -186,7 +186,7 @@
       {
         "ObjectKey": "dbo.Orders",
         "Day": "anchor-1d",
-        "ReservedMb": 317
+        "ReservedMb": 167
       },
       {
         "ObjectKey": "dbo.TiedOne",
@@ -201,7 +201,7 @@
       {
         "ObjectKey": "dbo.TiedOne",
         "Day": "anchor-1d",
-        "ReservedMb": 40
+        "ReservedMb": 20
       }
     ],
     "indexDetailOrders": [
