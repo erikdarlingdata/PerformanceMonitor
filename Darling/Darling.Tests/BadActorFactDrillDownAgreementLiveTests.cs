@@ -44,7 +44,7 @@ public sealed class BadActorFactDrillDownAgreementLiveTests
 
     private const long Executions = 1_000L;
     private const long CompletedCpuUs = 500_000_000L;
-    private const long CompletedReads = 100_000_000L;
+    private const long CompletedReads = 100_000_040L;
     private const long ZeroExecutionCpuUs = 300_000_000L;
     private const long ZeroExecutionReads = 50_000_000L;
 
@@ -209,13 +209,13 @@ VALUES
         Assert.Equal(fact.DatabaseName, drillDown.GetProperty("database").GetString());
         Assert.Equal((long)fact.Metadata["execution_count"], drillDown.GetProperty("execution_count").GetInt64());
         Assert.Equal(fact.Metadata["avg_cpu_ms"], drillDown.GetProperty("avg_cpu_ms").GetDouble(), 2);
-        Assert.Equal(fact.Metadata["avg_reads"], drillDown.GetProperty("avg_reads").GetDouble(), 0);
+        Assert.Equal(fact.Metadata["avg_reads"], drillDown.GetProperty("avg_reads").GetDouble(), 2);
         Assert.Equal(fact.Metadata["total_cpu_us"] / 1000.0, drillDown.GetProperty("total_cpu_ms").GetDouble(), 3);
         Assert.Equal((long)fact.Metadata["total_reads"], drillDown.GetProperty("total_reads").GetInt64());
 
         /* And the drill-down's own figures are the window's whole work. */
         Assert.Equal(ExpectedAvgCpuMs, drillDown.GetProperty("avg_cpu_ms").GetDouble(), 2);
-        Assert.Equal(ExpectedAvgReads, drillDown.GetProperty("avg_reads").GetDouble(), 0);
+        Assert.Equal(ExpectedAvgReads, drillDown.GetProperty("avg_reads").GetDouble(), 2);
     });
 
     [Fact]

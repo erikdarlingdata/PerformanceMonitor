@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -2857,6 +2858,12 @@ public static class FactAdvice
     /// <summary>...and under this many reads. Past either, a frequent query is expensive each time as well.</summary>
     internal const double BadActorCheapEachMaxReads = 10_000;
 
+    /// <summary>An average of reads as the grids print it: a whole number from 10 up, two decimals from 1, two significant digits below 1.</summary>
+    private static string AverageReadsText(double reads) =>
+        reads >= 10 || reads == Math.Floor(reads) ? $"{reads:N0}"
+        : reads >= 1 ? $"{reads:N2}"
+        : $"{TrendPayloads.RoundRate(reads, 2):0.###############}";
+
     private static AdviceBlock ComposeBadActor(string key, IReadOnlyDictionary<string, Fact> facts)
     {
         var fallback = _byKey["BAD_ACTOR"];
@@ -2874,7 +2881,7 @@ public static class FactAdvice
         if (cpu > 0)
             inv.Append($", averaging {cpu:#,##0.#} ms CPU");
         if (reads > 0)
-            inv.Append($" and {reads:N0} reads each");
+            inv.Append($" and {AverageReadsText(reads)} reads each");
         inv.Append(". ");
         var frequent = exec >= 1000;
         /* #8572: "individually cheap" is a claim about one execution, so it is chosen from the per-execution cost and not from the count alone. A

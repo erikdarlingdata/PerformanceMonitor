@@ -51,7 +51,7 @@ public sealed class FinOpsApplicationConnectionsViewTests
         Assert.Contains("truncated", tail, StringComparison.Ordinal);
         Assert.Contains("read 0 until the session collector has filled them", tail, StringComparison.Ordinal);
         Assert.Contains("A program with no name is listed with an empty application_name", tail, StringComparison.Ordinal);
-        Assert.Contains("Averages are whole numbers", tail, StringComparison.Ordinal);
+        Assert.Contains("Averages are whole numbers, except avg_reads and avg_logical_reads (2 decimals, and below 1 two significant digits).", tail, StringComparison.Ordinal);
         Assert.Contains("hours_back is honoured and defaults to 24", tail, StringComparison.Ordinal);
         Assert.Contains("a limit other than 10 is refused", tail, StringComparison.Ordinal);
         Assert.Contains("Times are UTC and end in Z", tail, StringComparison.Ordinal);

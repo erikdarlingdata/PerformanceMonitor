@@ -234,7 +234,7 @@ public sealed class McpQueryTools
                 total_physical_reads = r.TotalPhysicalReads,
                 total_rows = r.TotalRows,
                 total_spills = r.TotalSpills,
-                avg_reads = Math.Round(r.AvgReads, 2),
+                avg_reads = TrendPayloads.RoundRate(r.AvgReads, 2),
                 // #2012 stage 2: same annotations as Darling's twin — the host object joins the
                 // grouping key, so proc-hosted INSERT...EXEC callers sharing a hash land in
                 // separate, correctly-labeled rows; null = ad-hoc/prepared text (or pre-upgrade
@@ -456,7 +456,7 @@ public sealed class McpQueryTools
                 /* #2235: same lifetime-extremes flag as the queries tool. Mirrors Darling. */
                 extremes_note = QueryStatExtremes.LifetimeExtremeNote(
                     r.TotalCpuMs, r.MaxCpuMs, r.TotalElapsedMs, r.MaxElapsedMs),
-                avg_reads = Math.Round(r.AvgReads, 2),
+                avg_reads = TrendPayloads.RoundRate(r.AvgReads, 2),
                 total_logical_reads = r.TotalLogicalReads,
                 total_logical_writes = r.TotalLogicalWrites,
                 total_physical_reads = r.TotalPhysicalReads,
@@ -732,9 +732,9 @@ public sealed class McpQueryTools
                 execution_count = r.TotalExecutions,
                 avg_duration_ms = Math.Round(r.AvgDurationMs, 2), // #8902: two places, as get_top_queries_by_cpu writes it
                 avg_cpu_ms = Math.Round(r.AvgCpuTimeMs, 2),
-                avg_logical_reads = Math.Round(r.AvgLogicalReads, 2),
+                avg_logical_reads = TrendPayloads.RoundRate(r.AvgLogicalReads, 2),
                 avg_logical_writes = Math.Round(r.AvgLogicalWrites, 2),
-                avg_physical_reads = Math.Round(r.AvgPhysicalReads, 2),
+                avg_physical_reads = TrendPayloads.RoundRate(r.AvgPhysicalReads, 2),
                 avg_rowcount = Math.Round(r.AvgRowcount, 2),
                 last_execution_time = McpHelpers.FormatUtcInstant(r.LastExecutionTime),
                 query_text = full_text ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, QueryTextPreviewLength),

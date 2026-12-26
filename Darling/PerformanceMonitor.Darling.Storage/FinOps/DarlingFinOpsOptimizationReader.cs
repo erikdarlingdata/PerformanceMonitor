@@ -32,7 +32,7 @@ public sealed record WaitCategorySummary(
 
 /// <summary>One of the most expensive statements by total CPU over the window.</summary>
 public sealed record ExpensiveQuery(
-    string DatabaseName, long TotalCpuMs, decimal AvgCpuMsPerExec, long TotalReads, decimal AvgReadsPerExec,
+    string DatabaseName, long TotalCpuMs, decimal AvgCpuMsPerExec, long TotalReads, double AvgReadsPerExec,
     long Executions, string QueryPreview, string FullQueryText, string? QueryPlanXml, string? QueryHash = null);
 
 /// <summary>
@@ -539,7 +539,7 @@ SELECT
     t.cpu / 1000.0 AS total_cpu_ms,
     CAST(t.cpu / 1000.0 / NULLIF(t.executions, 0) AS DECIMAL(19,2)) AS avg_cpu_ms,
     t.reads AS total_reads,
-    CAST(t.reads * 1.0 / NULLIF(t.executions, 0) AS DECIMAL(19,0)) AS avg_reads,
+    CAST(t.reads * 1.0 / NULLIF(t.executions, 0) AS DOUBLE PRECISION) AS avg_reads,
     t.executions,
     LEFT(t.query_text, 200) AS query_preview,
     t.query_text AS full_query_text,
@@ -651,7 +651,7 @@ SELECT
     t.cpu / 1000.0 AS total_cpu_ms,
     CAST(t.cpu / 1000.0 / NULLIF(t.executions, 0) AS DECIMAL(19,2)) AS avg_cpu_ms,
     t.reads AS total_reads,
-    CAST(t.reads * 1.0 / NULLIF(t.executions, 0) AS DECIMAL(19,0)) AS avg_reads,
+    CAST(t.reads * 1.0 / NULLIF(t.executions, 0) AS DOUBLE PRECISION) AS avg_reads,
     t.executions,
     LEFT(tx.query_text, 200) AS query_preview,
     tx.query_text AS full_query_text,
@@ -710,7 +710,7 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_hash";
                 reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1)),
                 reader.IsDBNull(2) ? 0m : Convert.ToDecimal(reader.GetValue(2)),
                 reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3)),
-                reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
+                reader.IsDBNull(4) ? 0d : Convert.ToDouble(reader.GetValue(4)),
                 reader.IsDBNull(5) ? 0 : Convert.ToInt64(reader.GetValue(5)),
                 reader.IsDBNull(6) ? "" : reader.GetString(6),
                 reader.IsDBNull(7) ? "" : reader.GetString(7),

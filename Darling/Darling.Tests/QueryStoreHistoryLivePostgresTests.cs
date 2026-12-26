@@ -292,13 +292,13 @@ public sealed class QueryStoreHistoryLivePostgresTests
             await RegisterServerAsync(connection, ct);
             var at = Anchor.AddMinutes(10);
             /* Plan 7: 1000 Regular runs at 5 ms and 2 Aborted (timeout) runs at 30 s, one interval, one instant. */
-            await InsertAsync(connection, at, 4242, 7, 1, Anchor, 1000, 5_000, 2_000, ct, outcome: "Regular");
-            await InsertAsync(connection, at, 4242, 7, 1, Anchor, 2, 30_000_000, 30_000_000, ct, outcome: "Aborted");
+            await InsertAsync(connection, at, 4242, 7, 1, Anchor, 1000, 5_000, 2_000, ct, outcome: "Regular", avgReads: 0);
+            await InsertAsync(connection, at, 4242, 7, 1, Anchor, 2, 30_000_000, 30_000_000, ct, outcome: "Aborted", avgReads: 1);
             /* Plan 9: two replicas, one instant. */
             await InsertAsync(connection, at, 4242, 9, 2, Anchor, 10, 100_000, 10_000, ct, replicaRole: "primary");
             await InsertAsync(connection, at, 4242, 9, 2, Anchor, 30, 200_000, 30_000, ct, replicaRole: "secondary");
             /* A later instant of plan 7, a lone row. */
-            await InsertAsync(connection, Anchor.AddMinutes(25), 4242, 7, 3, Anchor.AddMinutes(15), 40, 6_000, 2_000, ct);
+            await InsertAsync(connection, Anchor.AddMinutes(25), 4242, 7, 3, Anchor.AddMinutes(15), 40, 6_000, 2_000, ct, avgReads: 0);
 
             using var doc = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(
                 postgres, Db, 4242, ServerName, hours_back: 12, as_of: End.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct));
@@ -313,6 +313,8 @@ public sealed class QueryStoreHistoryLivePostgresTests
             /* The plan table folds the same rows, so a point and its plan's row agree about what was combined. */
             var plan7 = doc.RootElement.GetProperty("plans")[0];
             Assert.Equal(1042, plan7.GetProperty("execution_count").GetInt64());
+            /* #13324: 2 reads in 1042 executions is 0.00192, sent with two significant digits. */
+            Assert.Equal(0.0019, plan7.GetProperty("avg_logical_reads").GetDouble(), 9);
 
             bodySucceeded = true;
         }
@@ -340,14 +342,14 @@ ON CONFLICT (server_id) DO UPDATE SET server_name = EXCLUDED.server_name, displa
     private static async Task InsertAsync(
         NpgsqlConnection connection, DateTime collectionTime, long queryId, long planId, long intervalId, DateTime firstExecution,
         long executions, double avgDurationUs, double avgCpuUs, System.Threading.CancellationToken ct,
-        string outcome = "Regular", string? replicaRole = null)
+        string outcome = "Regular", string? replicaRole = null, long? avgReads = null)
     {
         await using var command = new NpgsqlCommand(@"
 INSERT INTO query_store_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, runtime_stats_interval_id,
      first_execution_time, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us, is_forced_plan,
-     execution_type_desc, replica_role)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, FALSE, $13, $14)", connection);
+     execution_type_desc, replica_role, avg_logical_io_reads)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, FALSE, $13, $14, $15)", connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
         command.Parameters.AddWithValue(DateTime.SpecifyKind(collectionTime, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(ServerId);
@@ -362,6 +364,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, FALSE, $13, $14)"
         command.Parameters.AddWithValue(avgCpuUs);
         command.Parameters.AddWithValue(outcome);
         command.Parameters.AddWithValue((object?)replicaRole ?? DBNull.Value);
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)avgReads ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
         await command.ExecuteNonQueryAsync(ct);
     }
 

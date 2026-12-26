@@ -167,7 +167,7 @@ function chartFor(kind, key, data, hours, axis, metric) {
 const col = (key, label, format = "int") => ({ key, label, format });
 
 /* #12805: the per-point grid under the chart, with the viewer's column names for what the read carries. The rarer figures sit at the right. */
-const QUERY_COLUMNS = [
+export const QUERY_COLUMNS = [
   col("collection_time", "Collection Time", "time"),
   col("execution_count", "Exec Delta"),
   col("cpu_ms", "CPU Delta (ms)", "num2"),
@@ -175,13 +175,13 @@ const QUERY_COLUMNS = [
   col("avg_cpu_ms", "Avg CPU (ms)", "num2"),
   col("avg_elapsed_ms", "Avg Duration (ms)", "num2"),
   col("logical_reads", "Logical Reads"),
-  col("avg_reads", "Avg Reads", "num1"),
+  col("avg_reads", "Avg Reads", "avgreads"),
   col("rows", "Rows"),
   col("avg_rows", "Avg Rows", "num1"),
   col("logical_writes", "Writes"),
   col("avg_writes", "Avg Writes", "num1"),
   col("physical_reads", "Physical Reads"),
-  col("avg_physical_reads", "Avg Phys Reads", "num1"),
+  col("avg_physical_reads", "Avg Phys Reads", "avgreads"),
   col("spills", "Spilled Pages"),
   col("min_dop", "Min DOP"),
   col("max_dop", "Max DOP"),

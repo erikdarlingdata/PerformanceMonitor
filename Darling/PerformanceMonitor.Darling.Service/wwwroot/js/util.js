@@ -1447,6 +1447,14 @@ export function fmtNum(v, d = 1) {
   const n = Number(v);
   return isFinite(n) ? n.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }) : "—";
 }
+/* #13324: an average of reads per execution as the desktop's AverageReadsConverter shows it: no decimals from 10 up, two from 1 up, and below 1 two
+   significant digits, so a fraction of a read never reads 0. A whole number is plain, and an axis tick keeps the places its step needs. */
+export function fmtAverageReads(v, o) {
+  if (v == null || !isFinite(Number(v))) return "—";
+  const n = Number(v);
+  if (stepOf(o) != null || Math.abs(n) >= 10 || Number.isInteger(n)) return fmtInt(n, o);
+  return Math.abs(n) >= 1 ? fmtNum(n, 2) : fmtRate(n);
+}
 /* A per-hour rate to one decimal place, for the text beside the count it was made from. A positive rate that one
    decimal place would write as zero reads "<0.1", so a count that happened never sits beside a rate of none (#8532).
    Every other rate reads as fmtNum writes it, and a true 0 reads 0.0. */
@@ -1674,6 +1682,7 @@ export const FORMATTERS = {
     return fmtNum(v, stepOf(o) == null && isFinite(n) && Number(n.toFixed(1)) % 1 === 0 ? 0 : axisPlaces(o, 1));
   },
   num2: (v, o) => fmtNum(v, axisPlaces(o, 2)),
+  avgreads: fmtAverageReads,
   rate: fmtRate,
   pct: fmtPct,
   ms: fmtMs,

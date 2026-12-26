@@ -229,6 +229,7 @@ public sealed class FinOpsOptimizationGoldenLiveTests
             case bool b: writer.WriteBooleanValue(b); break;
             case int i: writer.WriteNumberValue(i); break;
             case long l: writer.WriteNumberValue(l); break;
+            case double f: writer.WriteNumberValue(f); break;
             case decimal m: writer.WriteNumberValue(m); break;
             case DateTime t:
                 var offset = t - anchor;

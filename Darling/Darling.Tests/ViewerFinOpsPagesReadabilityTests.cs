@@ -425,8 +425,8 @@ public sealed class ViewerFinOpsPagesReadabilityTests
 
     private static List<ExpensiveQueryRow> ExpensiveQueries() =>
     [
-        new() { DatabaseName = "tenant_a", QueryPreview = "SELECT o.OrderId, o.Total FROM dbo.Orders AS o WHERE o.CustomerId = @c ORDER BY o.Placed DESC", FullQueryText = "SELECT ...", TotalCpuMs = 1_234_567, AvgCpuMsPerExec = 12.34m, TotalReads = 9_876_543, AvgReadsPerExec = 98.7m, Executions = 100_000, MonthlyCostShare = 123.45m },
-        new() { DatabaseName = "tenant_b", QueryPreview = "UPDATE dbo.Inventory SET OnHand = OnHand - @q WHERE Sku = @s", FullQueryText = "UPDATE ...", TotalCpuMs = 234_567, AvgCpuMsPerExec = 2.3m, TotalReads = 876_543, AvgReadsPerExec = 8.7m, Executions = 100_000, MonthlyCostShare = 23.45m },
+        new() { DatabaseName = "tenant_a", QueryPreview = "SELECT o.OrderId, o.Total FROM dbo.Orders AS o WHERE o.CustomerId = @c ORDER BY o.Placed DESC", FullQueryText = "SELECT ...", TotalCpuMs = 1_234_567, AvgCpuMsPerExec = 12.34m, TotalReads = 9_876_543, AvgReadsPerExec = 99, Executions = 100_000, MonthlyCostShare = 123.45m },
+        new() { DatabaseName = "tenant_b", QueryPreview = "UPDATE dbo.Inventory SET OnHand = OnHand - @q WHERE Sku = @s", FullQueryText = "UPDATE ...", TotalCpuMs = 234_567, AvgCpuMsPerExec = 2.3m, TotalReads = 876_543, AvgReadsPerExec = 9, Executions = 100_000, MonthlyCostShare = 23.45m },
     ];
 
     /// <summary>Every header of a bound column that has no name, or whose name is cut or ends past the grid's right edge.</summary>
