@@ -235,7 +235,7 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         var parallel = FactAdvice.Compose("THREADPOOL_PARALLEL", Facts(hardware, Config("CONFIG_MAXDOP", 0), Config("CONFIG_CTFP", 5)))!;
         Assert.Contains("cost threshold for parallelism is 5", parallel.Remediation);
         Assert.Contains("8 logical processors", parallel.Remediation);
-        Assert.Contains("cap MAXDOP at 4", parallel.Remediation);
+        Assert.Contains("cap MAXDOP at 8", parallel.Remediation);
     }
 
     [Fact]
@@ -551,11 +551,11 @@ public sealed class AzureSqlDatabaseOwnFiguresReadTests : IClassFixture<SharedDu
         Assert.DoesNotContain(facts.Values, f => f.Metadata.ContainsKey("physical_memory_mb"));
         Assert.DoesNotContain(facts.Values, f => f.Metadata.ContainsKey("cores_per_socket"));
 
-        /* The recommended MAXDOP read off the collected fact follows the 4 vCores, not the 32 cores per socket stored beside them. */
+        /* MAXDOP advice read off the collected fact follows the 4 vCores (none under 8), not the 32 cores per socket stored beside them. */
         var basis = FactRemediation.MaxdopBasisFrom(facts);
         Assert.True(basis.FromVcores);
         Assert.Equal(4, basis.Cores);
-        Assert.Equal(4, FactRemediation.RecommendedMaxdop(basis.Cores));
+        Assert.Null(FactRemediation.RecommendedMaxdop(basis.Cores));
     }
 
     [Fact]
