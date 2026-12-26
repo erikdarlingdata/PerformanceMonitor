@@ -136,12 +136,14 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         long? ForceFailures = null, string? ForceFailureReason = null);
 
     /// <summary>
-    /// #13341: the note for a past end that cuts an interval, or null. The interval is counted whole, as the grid counts it, so when it ran
-    /// on after <paramref name="end"/> its figures include those runs.
+    /// #13341: the note for a past end that cuts an interval, or null. The interval is counted whole, so when it ran on after
+    /// <paramref name="end"/> its figures include those runs. The grid counts it whole too, except where it reads whole days from its daily
+    /// summary: that read places rows by collection time.
     /// </summary>
     internal static string? WholeIntervalNote(IEnumerable<HistoryRow> rows, DateTime end) =>
         rows.Any(r => r.CollectionTime > end && r.LastExecutionTime > end)
-            ? "The interval that was open at as_of is counted whole, as get_query_store_top counts it, so its figures include runs after as_of."
+            ? "The interval that was open at as_of is counted whole, so its figures include runs after as_of. get_query_store_top counts it the same way, "
+                + "except over a window with a whole UTC day in it (approximate: true), where the two can differ by the intervals at the window's two edges."
             : null;
 
     internal sealed record PlanTotals(
@@ -402,17 +404,18 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         "Per-plan averages are execution-weighted (total over executions), as get_query_store_top's are. " +
         "Outcomes (Regular, Aborted, Exception) and replica roles are combined, execution-weighted, into one value per plan and collection time. " +
         "Reads the raw tier, or the per-interval table (kept 10 days) past raw retention, by get_query_store_top's own rule, so it covers what that grid does; effective_start is where complete history begins. " +
-        "A window takes every interval that starts in it, whole, exactly as get_query_store_top does: an interval that began before the window is left out, and the last one counts its runs after as_of too. " +
+        "A window takes every interval that starts in it, whole: an interval that began before the window is left out, and the last one counts its runs after as_of too. " +
+        "get_query_store_top does the same, except over a window with a whole UTC day in it (approximate: true), where the two can differ by the intervals at the window's two edges. " +
         "A point stands at its interval's newest collection_time, so the last one can be after as_of. " +
         "points keeps the newest 150 of the listed plans (points_truncated) and plans the 20 longest by total duration (plans_truncated). " +
         "Every plan of the query forced in its database's newest forced-plan capture is listed (forced_state: WORKING, NOT_EXERCISED, IGNORED, FAILING or UNKNOWN_PLAN_NOT_COLLECTED; get_forced_plans explains the states), even with no executions in the window. " +
         "A force removed in the window is listed too, as forced_state REMOVED, after the standing forces in forced_plans; it does not make is_forced_plan true, which means forced when sampled or standing now. " +
         "A REMOVED entry has runs_read false and null run fields (forced_plan, variant_plans, other_plans, unknown_plans): its runs are not read, so null means not measured, not zero runs. The plans list has the plan's own executions. " +
         "is_forced_plan true with forced_state null: when forced_plans_status is ok, no force is in the capture at all; when it is no_capture_in_window or unavailable, the force state is unknown. " +
-        "With an as_of before the interval table's applied point the table answers for the intervals it collected by then and the raw tier for the rest; truncation_note counts an interval whose snapshot as of that time is no longer kept, which the table answers with its newest snapshot (its figures can include runs after as_of). " +
+        "truncation_note says when the interval that was open at as_of ran on after it. " +
         "Each forced_plans entry also lists variant_plans (plans SQL Server compiled to run the force, which count as the forced plan running) and plan_guide (a plan guide that covers the query), as get_forced_plans does. " +
         "detail=snapshots returns snapshots instead of plans and points: one row per stored snapshot, newest first, with every figure the desktop history grid has, paged by limit and offset. " +
-        "Snapshots are not folded per interval: an interval that was still open appears again with a higher execution_count, told apart by first_execution_time, so never sum execution_count across rows. They are read from the raw tier only.")]
+        "Snapshots are not folded per interval: an interval that was still open appears again with a higher execution_count, told apart by first_execution_time, so never sum execution_count across rows. They are read from the raw tier only, and take the same intervals as the totals, so with a past as_of the list can hold rows collected after as_of.")]
     public static Task<string> GetQueryStoreQueryHistory(
         NpgsqlDataSource postgres,
         [Description("The database_name from get_query_store_top.")] string database_name,
