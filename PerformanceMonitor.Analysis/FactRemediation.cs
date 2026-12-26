@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -167,6 +168,14 @@ public static class FactRemediation
             ? new MaxdopBasis((int)processors, FromVcores: false)
             : default;
     }
+
+    /// <summary>
+    /// True for an Azure SQL Database, which has no cost threshold for parallelism. The engine edition covers a DTU or elastic
+    /// pool database, which has no vCore count and so no SERVER_HARDWARE fact.
+    /// </summary>
+    public static bool IsAzureSqlDatabase(IReadOnlyDictionary<string, Fact> facts) =>
+        MaxdopBasisFrom(facts).FromVcores ||
+        (facts.TryGetValue("SERVER_EDITION", out var edition) && (int)edition.Value == ServerHardwareScope.AzureSqlDatabaseEngineEdition);
 
     /// <summary>
     /// The fraction of max server memory at or above which min server memory is "pinned near max" (min &gt;= 80% of max),
