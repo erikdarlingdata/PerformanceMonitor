@@ -3,8 +3,8 @@
                     xmlns:ui="clr-namespace:PerformanceMonitor.Ui">
     <!--
         #8144: the text styles both apps share, so a title is the same size in Lite and in the Viewer. ThemeManager.Apply merges
-        this dictionary after the color theme, so a theme switch keeps it. It holds no colors of its own: every brush is looked up
-        by key at run time and so follows the active theme. Body text stays at 12. Spacing is 4, 8, 12 and 16.
+        this dictionary after the color theme, so a theme switch keeps it. Every brush is looked up by key at run time
+        and so follows the active theme, except the red and green of a comparison change. Body text stays at 12. Spacing is 4, 8, 12 and 16.
     -->
 
     <!-- The title of a page or a tab. -->
@@ -45,6 +45,41 @@
         <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
         <Setter Property="LineHeight" Value="16"/>
         <Setter Property="MaxHeight" Value="80"/>
+    </Style>
+
+    <!-- #13312: a change in a comparison grid. Tag holds its ComparisonDeltaState. A change inside the thresholds sets no color, so it
+         takes the cell's own, which each app's cell style keeps readable on a selected row. A missing change is muted until its row is selected. -->
+    <Style x:Key="ComparisonDeltaCell" TargetType="TextBlock">
+        <Setter Property="HorizontalAlignment" Value="Right"/>
+        <Setter Property="Padding" Value="0,0,5,0"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Style.Triggers>
+            <Trigger Property="Tag" Value="{x:Static ui:ComparisonDeltaState.Worse}">
+                <Setter Property="Foreground" Value="#FF6B6B"/>
+            </Trigger>
+            <Trigger Property="Tag" Value="{x:Static ui:ComparisonDeltaState.Better}">
+                <Setter Property="Foreground" Value="#4EC9B0"/>
+            </Trigger>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="{x:Static ui:ComparisonDeltaState.None}"/>
+                    <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow, AncestorLevel=1}, FallbackValue=False}" Value="False"/>
+                </MultiDataTrigger.Conditions>
+                <Setter Property="Foreground" Value="{DynamicResource ForegroundMutedBrush}"/>
+            </MultiDataTrigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="ExecutionDeltaCell" TargetType="TextBlock" BasedOn="{StaticResource ComparisonDeltaCell}">
+        <Setter Property="Tag" Value="{Binding ExecutionDeltaState}"/>
+    </Style>
+    <Style x:Key="DurationDeltaCell" TargetType="TextBlock" BasedOn="{StaticResource ComparisonDeltaCell}">
+        <Setter Property="Tag" Value="{Binding DurationDeltaState}"/>
+    </Style>
+    <Style x:Key="CpuDeltaCell" TargetType="TextBlock" BasedOn="{StaticResource ComparisonDeltaCell}">
+        <Setter Property="Tag" Value="{Binding CpuDeltaState}"/>
+    </Style>
+    <Style x:Key="ReadsDeltaCell" TargetType="TextBlock" BasedOn="{StaticResource ComparisonDeltaCell}">
+        <Setter Property="Tag" Value="{Binding ReadsDeltaState}"/>
     </Style>
 
     <!-- The one centered sentence a surface shows when it has nothing to draw. Collapsed until the host turns it on. -->
