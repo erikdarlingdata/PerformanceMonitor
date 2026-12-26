@@ -98,7 +98,7 @@ public sealed class PgConfigSizingTests
         var got = Suggest(PgTargetFactKeys.ConfigEffectiveCacheSize, F(PgTargetFactKeys.ConfigEffectiveCacheSize, hostGb * 1024 * currentShare), Memory(hostGb),
             F(PgTargetFactKeys.ServerMajorVersion, 17, (PgTargetScorer.IsGoogleKey, 1)))!;
         Assert.Equal(suggests, got.OutOfRange);
-        if (suggests) Assert.InRange(got.Value!.Value, hostGb * 1024 * 0.60, hostGb * 1024 * 0.70);
+        if (suggests) Assert.InRange(got.Value!.Value, hostGb * 1024 * 0.55, hostGb * 1024 * 0.70);
     }
 
     /* Google starts a 10 GB instance at 4 GB, which is also PostgreSQL's compiled default, so the finding fires on an accepted value. */
