@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -55,9 +56,18 @@ public partial class ViewerServerTab
 
     private async Task LoadCloudEventsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
+        CloudEventsDataStartBanner.Visibility = Visibility.Collapsed;
         var page = await Timed(timer, "Cloud instance events read",
             _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit, isSqlServer: true));
         ClientStep(timer, "Cloud instance events grid build", () => CloudEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
+
+        /* #13345: rows say nothing about the time before the first read. An empty grid has its own sentence. */
+        if (page.Rows.Count > 0)
+        {
+            await ShowEventDataStartAsync(CloudEventsDataStartBanner,
+                Timed(timer, "Cloud instance events data start read", _dataService.GetCloudEventsDataStartAsync(_server.ServerId, isSqlServer: true, startUtc, endUtc)),
+                "Cloud Instance Events", startUtc, page.Rows.Select(r => (DateTime?)r.EventTimeUtc), PgGridRowLimit);
+        }
 
         var stopped = page.Rows.Count > 0 ? await CloudNoteOrNullAsync(_dataService.GetCloudEventsStoppedReasonAsync(_server, endUtc), "instance_cloud_events") : null;
         ShowNote(CloudEventsNote, stopped is not null

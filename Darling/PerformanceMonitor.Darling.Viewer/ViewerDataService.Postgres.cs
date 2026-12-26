@@ -634,6 +634,12 @@ LIMIT 1";
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)
             : Task.FromResult<DateTime?>(null);
 
+    /// <summary>#13345: where the cloud events of a window start (<see cref="CloudEventsFirstLook.DataStartAsync"/>).</summary>
+    public Task<DateTime?> GetCloudEventsDataStartAsync(
+        int serverId, bool isSqlServer, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        CloudEventsFirstLook.DataStartAsync(_dataSource, serverId, isSqlServer, startUtc, endUtc,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+
     /// <summary>#12948: whether <paramref name="collectorName"/> watched the range, so an empty panel can say what was watched.</summary>
     internal Task<WatchVerdict> JudgePgWatchedAsync(string collectorName, int serverId, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
         CollectorWatchReader.JudgeAsync(_dataSource, serverId, null, collectorName, startUtc, endUtc, formatTime,

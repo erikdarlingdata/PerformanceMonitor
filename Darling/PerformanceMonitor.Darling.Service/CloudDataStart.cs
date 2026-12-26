@@ -74,8 +74,30 @@ internal static class CloudDataStart
         var isSqlServer = tool == Read;
         var (isAws, isAzure) = await CloudEventsFirstLook.ProviderAsync(postgres, serverId, isSqlServer, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
         var eventsBack = await EventsBackAsync(postgres, isSqlServer, isAws, serverId, cancellationToken);
-        return await DataWindowFloor.FirstLookStartsAsync(
-            postgres, Looks(isSqlServer, isAws, isAzure, eventsBack), serverId, start, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+        var starts = new Dictionary<string, DateTime>(await DataWindowFloor.FirstLookStartsAsync(
+            postgres, Looks(isSqlServer, isAws, isAzure, eventsBack), serverId, start, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken), StringComparer.Ordinal);
+        /* #13345: the provider's answer is shared, so a row can be read before the run that stored it. */
+        if (starts.TryGetValue(Members, out var members) && members > start
+            && await FirstObservedAsync(postgres, isSqlServer, serverId, cancellationToken) is { } observed && observed < members)
+        {
+            starts[Members] = observed;
+        }
+
+        return starts;
+    }
+
+    /// <summary>When the provider was asked for the oldest stored snapshot, or null when none is stored.</summary>
+    private static async Task<DateTime?> FirstObservedAsync(NpgsqlDataSource postgres, bool isSqlServer, int serverId, CancellationToken cancellationToken)
+    {
+        /* The names come from the collector definitions, never from a caller. */
+        var table = "collect." + (isSqlServer ? InstanceCloudStateCollector.Instance.TargetTable : PgInstanceClusterCollector.Instance.TargetTable);
+        await using var command = postgres.CreateCommand($"""
+            SELECT MIN(observed_time) FROM {table}
+            WHERE server_id = $1 AND collection_time = (SELECT collection_time FROM {table} WHERE server_id = $1 ORDER BY collection_time LIMIT 1)
+            """);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;
     }
 
     /// <summary>The events' start for the tool's own keys. Without a good run it is the coverage probe's answer, because the tool must not call such a window covered.</summary>

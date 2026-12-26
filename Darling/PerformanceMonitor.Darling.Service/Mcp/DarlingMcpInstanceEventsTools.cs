@@ -347,9 +347,11 @@ public sealed class DarlingMcpInstanceEventsTools
         }
 
         var verdict = await Shared.JudgeAsync(postgres, serverId, "instance_cloud_state", windowStart, windowEnd, logger, cancellationToken);
+        var unwatched = verdict.Sentence is null ? null
+            : Shared.WithFailure(verdict.Sentence, await Shared.RefusedRunAsync(postgres, serverId, "instance_cloud_state", windowStart, windowEnd, logger, cancellationToken));
         return (verdict.Kind == WatchKind.NotHeld
             ? verdict.Sentence
             : Shared.PreconditionMessage(await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "instance_cloud_state", cancellationToken))
-                ?? verdict.Sentence, null);
+                ?? unwatched, null);
     }
 }

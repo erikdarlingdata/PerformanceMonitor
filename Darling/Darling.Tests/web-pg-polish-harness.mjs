@@ -126,5 +126,17 @@ console.log(JSON.stringify({
   cloudReading: activity.cloudEventsNoteShort({ provider: "AWS", events: [{}], events_note: null }),
   cloudMaintenance: activity.cloudMaintenanceNoteShort({ provider: "AWS", pending_maintenance: [], pending_note: "pending_maintenance is NOT read. AWS refused. Grant it." }),
   cloudMaintenanceRefused: activity.cloudMaintenanceNoteShort({ provider: "AWS", pending_maintenance: [], pending_note: "pending_maintenance is NOT read: the run that stored this snapshot ended as PERMISSIONS at 2026-12-25T10:00:00Z. The role lacks it. AWS said: no." }),
+  /* #13345: a refused past range, after a later run read well. */
+  cloudRefusedRange: [["cloudInstancesNoteShort", "cluster_members", "cluster_note"], ["cloudMaintenanceNoteShort", "pending_maintenance", "pending_note"]].map(([short, rows, note]) =>
+    activity[short]({ provider: "AWS", [rows]: [], [note]: "The instance_cloud_state collector ran 4 times in this range and no run finished its read, so nothing was watched. The last run in this range read nothing: AWS refused. Grant it." })),
+  /* #13345: the short notes of the four cloud panels and of the events panels, for ranges that were not watched. */
+  cloudShortNotes: [
+    ...[["cloudEventsNoteShort", "events", "events_note", "instance_cloud_events"], ["cloudMetricsNoteShort", "instance_signals", "signals_note", "instance_cloud_metrics"],
+      ["cloudInstancesNoteShort", "cluster_members", "cluster_note", "instance_cloud_state"]].map(([short, rows, note, collector]) =>
+      activity[short]({ provider: "AWS", [rows]: [], [note]: "The " + collector + " collector did not run in this range, so nothing was watched." })),
+    activity.cloudMaintenanceNoteShort({ provider: "AWS", pending_maintenance: [], pending_note: "The instance_cloud_state collector did not run in this range, so nothing was watched." }),
+    activity.cloudEventsNoteShort({ provider: "AWS", events: [], events_note: null, failed_run_note: "The newest failed run of the pg_instance_events collector in this window ended as ERROR." }),
+    activity.eventsEmptyText("None.")({ hints: { failed_run_note: "The newest failed run of the pg_instance_events collector in this window ended as ERROR." } }),
+  ],
   cloudMaintenanceFailed: activity.cloudMaintenanceNoteShort({ provider: "AWS", pending_maintenance: [], pending_note: "pending_maintenance is NOT read: the run that stored this snapshot ended as ERROR at 2026-12-25T10:00:00Z (error class Throttling). An empty list here is not 'nothing is queued'." }),
 }));

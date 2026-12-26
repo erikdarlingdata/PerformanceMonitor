@@ -223,6 +223,36 @@ VALUES (2, $2, $3, 'pg_instance_cluster', $1, 12, $4, 0, '')", DarlingMcpTestDat
             });
     }
 
+    /// <summary>#13345: a grid with events says since when they were read, only when that is after the range's start.</summary>
+    [Fact]
+    public async Task AnEventGridWithRows_SaysSinceWhenEventsWereRead()
+    {
+        var now = DateTime.UtcNow;
+        var end = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute));
+        foreach (var (hours, says) in new[] { (168, true), (24, false) })
+        {
+            await LoadAsync(MonitoredEngineKind.AuroraPostgres, ["LoadPgInstanceEventsAsync"], end.AddHours(-hours), end,
+                async (connection, ct) =>
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1",
+                        ServerId, DarlingMcpTestData.Naive(end.AddDays(-30)));
+                    /* The first read, two hours ago, asked AWS for one day back. */
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES (1, $2, $3, 'pg_instance_events', $1, 12, 'SUCCESS', 1)", DarlingMcpTestData.Naive(end.AddHours(-2)), ServerId, ServerName);
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO collect.pg_instance_events (collection_id, collection_time, server_id, server_name, event_time, source_type, source_id, event_kind, categories, message)
+VALUES (1, $1, $2, $3, $4, 'db-instance', 'solo', 'restart', 'test', 'restarted')",
+                        DarlingMcpTestData.Naive(end.AddHours(-2)), ServerId, ServerName, DarlingMcpTestData.Naive(end.AddHours(-3)));
+                },
+                note =>
+                {
+                    Assert.StartsWith("  Showing 1 of 1 events", note("PgInstanceEventsNote").Text, StringComparison.Ordinal);
+                    Assert.Equal(says, note("PgInstanceEventsDataStartBanner").Text.StartsWith("Showing since", StringComparison.Ordinal));
+                });
+        }
+    }
+
     private static async Task LoadAsync(
         string engineKind, string[] loads, DateTime start, DateTime end, Func<NpgsqlConnection, CancellationToken, Task> seed, Action<Func<string, (string Text, string Hover)>> check)
     {

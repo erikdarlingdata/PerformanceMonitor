@@ -105,6 +105,9 @@
     <SolidColorBrush x:Key="DeadlockVictimBrush" Color="#FF5C5C"/>
     <SolidColorBrush x:Key="DeadlockEdgeBrush" Color="#8B93A1"/>
     <SolidColorBrush x:Key="ErrorBrush" Color="{StaticResource ErrorColor}"/>
+    <!-- #13345: a change in a comparison grid, at least 4.5 to 1 on a plain and an alternating row. -->
+    <SolidColorBrush x:Key="ComparisonWorseBrush" Color="#FF6B6B"/>
+    <SolidColorBrush x:Key="ComparisonBetterBrush" Color="#4EC9B0"/>
     <SolidColorBrush x:Key="InfoBrush" Color="{StaticResource InfoColor}"/>
     <!-- Ink for text and glyphs that sit ON a status fill — the Recommendations severity badge, the viewer's
          alert badges (#3609). Dark's status tones are Material 300, light on purpose, so the ink is the
