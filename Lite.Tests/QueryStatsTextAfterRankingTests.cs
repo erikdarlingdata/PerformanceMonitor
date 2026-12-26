@@ -26,7 +26,7 @@ namespace Lite.Tests;
 /// window over every archived row with <c>query_text</c> carried through it, so the read's memory grew with the archive and a
 /// three-day archive of wide text ran out of memory at Lite's 1 GB limit, with a 24 hour window, alone. Both reads now rank on
 /// the narrow columns and take the text in one aggregate over the read's own window, for the ranked groups only.
-/// <para>Three kinds of pin, per read. PARITY: the pre-#5381 statement, kept verbatim below as a test-only oracle, and the new
+/// <para>Three kinds of pin, per read. PARITY: the pre-#5381 statement, kept below as a test-only oracle (it averages logical reads, #13316), and the new
 /// statement return every column of every row alike on a seeded hot + parquet store. MEMORY: on a small synthetic archive of
 /// wide high-entropy text with the memory limit set low, the oracle fails with out of memory and the new statement passes.
 /// PLAN: every parquet scan of <c>query_stats</c> in the new statements carries the window's <c>collection_time</c> filter.</para>
@@ -247,7 +247,7 @@ current_period AS (
            SUM(ps.delta_execution_count) AS exec_count,
            SUM(ps.delta_elapsed_time)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
            SUM(ps.delta_worker_time)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-           SUM(ps.delta_physical_reads)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
+           SUM(ps.delta_logical_reads)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
            MAX(ps.sql_handle) AS sql_handle
     FROM top_procs tp
     INNER JOIN v_procedure_stats ps
@@ -264,7 +264,7 @@ baseline_period AS (
            SUM(ps.delta_execution_count) AS exec_count,
            SUM(ps.delta_elapsed_time)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
            SUM(ps.delta_worker_time)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-           SUM(ps.delta_physical_reads)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
+           SUM(ps.delta_logical_reads)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
            MAX(ps.sql_handle) AS sql_handle
     FROM top_procs tp
     INNER JOIN v_procedure_stats ps
@@ -410,8 +410,8 @@ VALUES ($1, $2, $3, 'TestSrv', $4, $5, $6, $7, $2, 10, $8, $8, 1, $9, $10)",
         await ExecAsync(@"
 INSERT INTO procedure_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type, sql_handle,
-     delta_execution_count, delta_elapsed_time, delta_worker_time, delta_physical_reads)
-VALUES ($1, $2, $3, 'TestSrv', $4, $5, $6, 'P', $7, $8, $9, $9, 5)",
+     delta_execution_count, delta_elapsed_time, delta_worker_time, delta_logical_reads, delta_physical_reads)
+VALUES ($1, $2, $3, 'TestSrv', $4, $5, $6, 'P', $7, $8, $9, $9, 700, 5)",
             _nextId++, collected, ServerId, db, schema, name, handle, execs, cpu);
     }
 
@@ -671,6 +671,30 @@ COPY (
         Assert.Equal("g1 newest text (hot)", narrowTexts["ProcG1"]);
         Assert.Equal("g7 newest text", narrowTexts["ProcG7"]);
         Assert.Null(narrowTexts["ProcNone"]);
+    }
+
+    /// <summary>#13316: both comparisons average logical reads, as the plain grids do. Current: 700 logical and 5 physical reads over 50 executions.</summary>
+    [Fact]
+    public async Task Comparisons_AverageLogicalReads()
+    {
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        foreach (var (at, executions) in new[] { (now.AddHours(-3), 50L), (now.AddHours(-27), 100L) })
+        {
+            await InsertProcedureStatsAsync(at, "Db1", "dbo", "ProcReads", "0xR", executions, 5_000);
+            await ExecAsync(@"
+INSERT INTO query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text,
+     delta_execution_count, delta_elapsed_time, delta_worker_time, delta_logical_reads, delta_physical_reads)
+VALUES ($1, $2, $3, 'TestSrv', 'Db1', '0xREADS', 'SELECT reads', $4, 5000, 5000, 700, 5)",
+                _nextId++, at, ServerId, executions);
+        }
+
+        var service = new LocalDataService(_duckDb);
+        var query = Assert.Single(await service.GetQueryStatsComparisonAsync(ServerId, now.AddHours(-24), now, now.AddHours(-48), now.AddHours(-24)));
+        var procedure = Assert.Single(await service.GetProcedureStatsComparisonAsync(ServerId, now.AddHours(-24), now, now.AddHours(-48), now.AddHours(-24)));
+
+        Assert.Equal((14.0, 7.0), (query.AvgReads, query.BaselineAvgReads));
+        Assert.Equal((14.0, 7.0), (procedure.AvgReads, procedure.BaselineAvgReads));
     }
 
     [Fact]

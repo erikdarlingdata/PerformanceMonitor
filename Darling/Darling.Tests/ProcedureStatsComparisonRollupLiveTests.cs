@@ -89,6 +89,49 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
             Assert.NotEqual(expected, await RawAsync(connection, Current, Baseline, ct));
         });
 
+    /// <summary>#13316: the average reads are logical, as in the plain grid, in the raw statement and the hourly one. Read by column: a comparison row needs Windows.</summary>
+    [Fact]
+    public Task Comparison_AveragesLogicalReads_FromRawRowsAndFromTheRollup() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await SeedAsync(connection, ct);
+            await RefreshAsync(connection, Hour.AddHours(-32), ct);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var current = await viewer.PlanProcedureStatsComparisonWindowAsync(Current.Start, Current.End, ct);
+            var baseline = await viewer.PlanProcedureStatsComparisonWindowAsync(Baseline.Start, Baseline.End, ct);
+            Assert.True(current.UsesRollup && baseline.UsesRollup);
+
+            /* Each row of these two holds 40 logical reads, 6 physical reads and 3000 executions. */
+            foreach (var (sql, whole) in new[]
+            {
+                (ViewerDataService.ProcedureStatsComparisonSql, Array.Empty<DateTime>()),
+                (ViewerDataService.BuildProcedureStatsComparisonSql(current, baseline), [current.Whole!.Value.Start, current.Whole.Value.End, baseline.Whole!.Value.Start, baseline.Whole.Value.End]),
+            })
+            {
+                await using var command = new NpgsqlCommand(sql, connection);
+                ViewerDataService.AddComparisonParameters(command, ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End);
+                command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
+                foreach (var edge in whole)
+                {
+                    command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, edge);
+                }
+
+                var reads = new Dictionary<string, (object Current, object Baseline)>(StringComparer.Ordinal);
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    if (reader["object_name"] is "usp_new" or "usp_gone")
+                    {
+                        reads.Add((string)reader["object_name"], (reader["avg_reads"], reader["baseline_avg_reads"]));
+                    }
+                }
+
+                Assert.Equal(40.0 / 3000, Assert.IsType<double>(reads["usp_new"].Current), 9);
+                Assert.Equal(40.0 / 3000, Assert.IsType<double>(reads["usp_gone"].Baseline), 9);
+            }
+        });
+
     [Fact]
     public Task Comparison_WhenTheBaselinesRawRowsAreGone_StillAnswersItFromTheRollup() =>
         WithStoreAsync(async (scratch, connection, ct) =>
