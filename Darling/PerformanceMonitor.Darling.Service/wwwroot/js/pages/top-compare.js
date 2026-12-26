@@ -36,8 +36,9 @@
  * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
  */
-import { el, mount, noticeStrip, readToolWithinKeptHistory, windowEndMs, localTime, parseUtc, buildQuery, getActiveDatabaseFilter } from "../util.js";
+import { el, mount, noticeStripWithDetail, readPinWindow, pinnedWindowText, readToolWithinKeptHistory, windowEndMs, localTime, parseUtc, buildQuery, getActiveDatabaseFilter } from "../util.js";
 import { withheldDisplayText } from "../mute-context.js";
+import { plainText, shortEmptyLine, longEmptyLine } from "../plain-text.js";
 
 const DAY_MS = 86400000;
 
@@ -259,10 +260,30 @@ export function hasExecutions(kind, rows) {
 }
 
 /**
+ * #13305: the notice over the plain grid when the earlier window has nothing to compare: `{ notice, detail }`. An empty answer's reason is the line an
+ * empty panel shows for it (plainEmptyStrip), and `detail` is its whole text, null when the notice says it all. An answer with no reason gets the fixed
+ * sentence. A window note the message lacks goes into `detail` only: Top Queries sends one note for a range nobody watched and for a quiet or purged range
+ * of the hourly rollup, so it proves no outage. `win`: the earlier window (readPinWindow), which "in the last 24 hours" would misname.
+ */
+function noComparison(res, win) {
+  const say = (reason) => NO_COMPARISON_DATA + (reason ? ": " + reason.replace(/\.$/, "") : "") + ".";
+  if (res && res.kind === "error") return { notice: say(res.message || "the read failed"), detail: null };
+  if (!res || res.kind !== "empty" || !res.message) return { notice: say(""), detail: null };
+  const hints = res.hints || {};
+  const own = { ...res, message: pinnedWindowText(res.message, win) };
+  /* A `notHeld` answer has its note in the message already. */
+  const note = !res.notHeld && res.status === "unavailable" && hints.window_truncated === true && !hints.effective_start && !(res.data && res.data.collected_through) &&
+    typeof hints.truncation_note === "string" ? plainText(hints.truncation_note) : "";
+  const whole = note && !own.message.includes(note) ? own.message + " " + note : own.message;
+  const line = shortEmptyLine(own) || longEmptyLine(own) || own.message;
+  return { notice: say(line), detail: line === whole ? null : whole };
+}
+
+/**
  * What to draw for the two answers. `{ mode: "delta", rows, note }` (`note`: what the lists leave out, "" for two whole lists) when
- * both reads answered with rows and the earlier window ran something. Otherwise `{ mode: "plain", notice }`: the plain grid under a
- * sentence saying why there is no comparison. The earlier window's answer being empty or an error is "no data for the comparison
- * window", never every row NEW. `more`: what the second reads answered, `{ now, before }`, each null or measureKeys' answer. `asked`: the
+ * both reads answered with rows and the earlier window ran something. Otherwise `{ mode: "plain", notice, detail }`: the plain grid under a
+ * sentence saying why there is no comparison (noComparison). The earlier window's answer being empty or an error is "no data for the comparison
+ * window" with the answer's reason, never every row NEW. `more`: what the second reads answered, `{ now, before }`, each null or measureKeys' answer. `asked`: the
  * windows asked for, `{ hours, nowEnd, beforeEnd }`, the ends for a reply that names none.
  */
 export function planComparison(kind, currentRes, baselineRes, more = {}, asked = {}) {
@@ -271,8 +292,8 @@ export function planComparison(kind, currentRes, baselineRes, more = {}, asked =
      comparison window" would blame the wrong window, so the plain grid is drawn with no notice. */
   const currentHasRows = !!currentRes && currentRes.kind === "data" && rowsOf(currentRes).length > 0;
   if (!baselineRes || baselineRes.kind !== "data" || !hasExecutions(kind, rowsOf(baselineRes))) {
-    const why = baselineRes && baselineRes.kind === "error" ? ": " + (baselineRes.message || "the read failed") : "";
-    return { mode: "plain", notice: currentHasRows ? NO_COMPARISON_DATA + why + "." : null };
+    const win = readPinWindow({ as_of: asked.beforeEnd, hours: asked.hours }, baselineRes && baselineRes.keptHours);
+    return { mode: "plain", ...(currentHasRows ? noComparison(baselineRes, win) : { notice: null }) };
   }
   if (!currentRes || currentRes.kind !== "data") return { mode: "plain", notice: null };
   const now = rowsOf(currentRes);
@@ -375,25 +396,27 @@ const pctCell = (key, sevKey) => ({
 function deltaColumns(kind, statement) {
   const k = KINDS[kind];
   const col = (c, label) => ({ ...c, label });
+  /* #13305: every heading wraps and the text columns are narrow, so the last change column ends inside the 1,108 px box of a 1440 px window. */
   return [
     {
       key: "status",
       label: "Status",
       render: (r) => (r.status ? el("span", { class: "badge band-" + (r.status === "NEW" ? "Warning" : r.status === "GONE" ? "Offline" : "Unknown"), text: r.status }) : document.createTextNode("")),
       sortValue: (r) => r._group,
+      cellClass: () => "compare-status",
     },
-    { key: "database_name", label: "Database", name: true },
-    { key: "name", label: k.nameLabel, valueList: false, ...(kind === "procedures" ? {} : { wrap: true, render: (r) => statement(r.name), copyValue: (r) => withheldDisplayText(r.name) }) },
+    { key: "database_name", label: "Database", name: true, cellClass: () => "compare-db" },
+    { key: "name", label: k.nameLabel, valueList: false, cellClass: () => "compare-name", ...(kind === "procedures" ? { name: true } : { wrap: true, render: (r) => statement(r.name), copyValue: (r) => withheldDisplayText(r.name) }) },
     { key: "execution_count", label: "Execs", format: "int" },
     { key: "baseline_execution_count", label: "Before Execs", format: "int" },
     col(pctCell("execution_delta_pct", "execution_delta_sev"), "Execs Δ"),
     { key: "avg_duration_ms", label: "Avg Duration", format: "ms" },
-    { key: "baseline_avg_duration_ms", label: "Before Avg Duration", format: "ms", wrapHead: true },
+    { key: "baseline_avg_duration_ms", label: "Before Avg Duration", format: "ms" },
     col(pctCell("duration_delta_pct", "duration_delta_sev"), "Duration Δ"),
     { key: "avg_cpu_ms", label: "Avg CPU", format: "ms" },
-    { key: "baseline_avg_cpu_ms", label: "Before Avg CPU", format: "ms", wrapHead: true },
+    { key: "baseline_avg_cpu_ms", label: "Before Avg CPU", format: "ms" },
     col(pctCell("cpu_delta_pct", "cpu_delta_sev"), "CPU Δ"),
-  ];
+  ].map((c) => ({ ...c, wrapHead: true }));
 }
 
 /**
@@ -436,12 +459,13 @@ export function compareCard(o) {
         for (const c of Array.from(n.children || [])) { const f = bodyOf(c); if (f) return f; }
         return null;
       };
-      const inner = plan.notice ? bodyOf(card) : null;
+      const strip = plan.notice ? noticeStripWithDetail(plan.notice, plan.detail) : null;
+      const inner = strip ? bodyOf(card) : null;
       if (inner && inner.parentNode) {
-        inner.parentNode.insertBefore(noticeStrip(plan.notice), inner);
+        inner.parentNode.insertBefore(strip, inner);
         mount(holder, [card]);
       } else {
-        mount(holder, plan.notice ? [noticeStrip(plan.notice), card] : [card]);
+        mount(holder, strip ? [strip, card] : [card]);
       }
       return;
     }
