@@ -96,6 +96,38 @@ public sealed class StorageGrowthNewTableCutLiveTests
         Assert.DoesNotContain(seriesTables, t => t.StartsWith("Shrink", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task ATableMissingFromADaysLastSnapshot_HasNoValueThatDay()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live storage growth test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        var day1 = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        var day2 = day1.AddDays(1);
+        await using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(c, ct);
+            await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
+
+            /* Only Outside, which the top-1 cut leaves out, is in day 1's last snapshot. */
+            await SeedAsync(c, "Returns", day1.AddHours(3), 40m, ct);
+            await SeedAsync(c, "Outside", day1.AddHours(3), 10m, ct);
+            await SeedAsync(c, "Outside", day1.AddHours(15), 10m, ct);
+            await SeedAsync(c, "Returns", day2.AddHours(3), 90m, ct);
+            await SeedAsync(c, "Outside", day2.AddHours(3), 10m, ct);
+        }
+
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (_, samples) = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(
+            ds, ServerId, "cutdb", day1, 30, 1, 30, ct);
+
+        var sample = Assert.Single(samples);
+        Assert.Equal(("dbo.Returns", day2, 90d), (sample.ObjectKey, sample.Day, sample.ReservedMb));
+    }
+
     private static Task SeedAsync(NpgsqlConnection c, string table, DateTime at, decimal? reservedMb, CancellationToken ct) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, user_seeks, user_scans, user_lookups, user_updates)

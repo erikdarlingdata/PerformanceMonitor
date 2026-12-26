@@ -205,6 +205,27 @@ public class IndexObjectStatsTests : IClassFixture<SharedDuckDbFixture>, IDispos
     }
 
     [Fact]
+    public async Task ObjectGrowthHeatmap_ADayWithTwoSnapshots_ShowsTheLastOne()
+    {
+        var day2 = DateTime.UtcNow.Date.AddDays(-2);
+        var day1 = day2.AddDays(-1);
+        await InsertObjectStat(day1.AddHours(3), "AppDb", 100, 1, "dbo", "Lines", "PK_Lines", 60m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(day1.AddHours(3), "AppDb", 100, 2, "dbo", "Lines", "IX_Lines", 30m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(day1.AddHours(3), "AppDb", 200, 1, "dbo", "Returns", "PK_Returns", 40m, 1_000, 0, 0, 0, 0, 0, 0);
+        // Returns is missing from the last snapshot of day 1.
+        await InsertObjectStat(day1.AddHours(15), "AppDb", 100, 1, "dbo", "Lines", "PK_Lines", 70m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(day1.AddHours(15), "AppDb", 100, 2, "dbo", "Lines", "IX_Lines", 30m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(day2.AddHours(3), "AppDb", 100, 1, "dbo", "Lines", "PK_Lines", 120m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(day2.AddHours(3), "AppDb", 200, 1, "dbo", "Returns", "PK_Returns", 45m, 1_000, 0, 0, 0, 0, 0, 0);
+
+        var (_, samples) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "AppDb", daysBack: 30, topN: 20);
+
+        Assert.Equal(
+            [("dbo.Lines", day1, 100d), ("dbo.Lines", day2, 120d), ("dbo.Returns", day2, 45d)],
+            samples.Select(s => (s.ObjectKey, s.Day, s.ReservedMb)).ToArray());
+    }
+
+    [Fact]
     public async Task ObjectIndexDetail_ReturnsPerIndexRowsForObject()
     {
         await SeedScenarioAsync();

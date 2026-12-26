@@ -445,7 +445,7 @@ ORDER BY lower(database_name), database_name";
 
     /// <summary>
     /// The object-growth heatmap drill (#1138): top-N objects in one database by reserved-MB growth, then their daily series
-    /// for those only. Days are counted in <paramref name="dayZone"/> (<see cref="DisplayDays"/>, UTC when null) so the
+    /// for those only. A day shows its last snapshot, so a table missing from that one has no value that day (#13332). Days are counted in <paramref name="dayZone"/> (<see cref="DisplayDays"/>, UTC when null) so the
     /// columns match the page's clock.
     /// </summary>
     public async Task<(List<ObjectSizeGrowthRow> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
@@ -581,20 +581,32 @@ ranked AS (
 ),
 days(day, start_utc, end_utc) AS (
     VALUES {DayBucketValues(DisplayDays(windowStart, daysEnd, dayZone))}
+),
+/* One row per snapshot and ranked table, and one row (NULL names) for all other tables, which keeps every snapshot of the database visible in one pass (#13332). */
+per_snapshot AS (
+    SELECT ios.collection_time, r.schema_name, r.table_name, SUM(ios.reserved_mb) AS reserved_mb
+    FROM v_index_object_stats ios
+    LEFT JOIN ranked r ON r.schema_name = ios.schema_name AND r.table_name = ios.table_name
+    WHERE ios.server_id = $1 AND ios.database_name = $2 AND ios.collection_time >= $3
+    GROUP BY ios.collection_time, r.schema_name, r.table_name
+),
+/* A size is a stock, so a day shows its last snapshot and never a sum over snapshots. */
+per_day AS (
+    SELECT d.day, p.collection_time, p.schema_name, p.table_name, p.reserved_mb,
+        MAX(p.collection_time) OVER (PARTITION BY d.day) AS last_time
+    FROM per_snapshot p
+    JOIN days d
+      ON p.collection_time >= d.start_utc
+     AND p.collection_time < d.end_utc
 )
 SELECT
-    ios.schema_name,
-    ios.table_name,
-    d.day AS the_day,
-    SUM(ios.reserved_mb) AS reserved_mb
-FROM v_index_object_stats ios
-JOIN ranked r ON r.schema_name = ios.schema_name AND r.table_name = ios.table_name
-JOIN days d
-  ON ios.collection_time >= d.start_utc
- AND ios.collection_time < d.end_utc
-WHERE ios.server_id = $1 AND ios.database_name = $2 AND ios.collection_time >= $3
-GROUP BY ios.schema_name, ios.table_name, d.day
-ORDER BY ios.schema_name, ios.table_name, the_day";
+    schema_name,
+    table_name,
+    day AS the_day,
+    reserved_mb
+FROM per_day
+WHERE collection_time = last_time AND table_name IS NOT NULL
+ORDER BY schema_name, table_name, the_day";
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = windowStart });

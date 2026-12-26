@@ -387,7 +387,7 @@ LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table
 ORDER BY growth_mb DESC NULLS LAST, l.schema_name, l.table_name
 LIMIT $5";
 
-    /// <summary>Daily reserved-MB series for the ranked top-N objects (heatmap). $1 server_id, $2 database, $3 window start, $4 latest instant, $5 earliest instant, $6 topN — the two instants come from <see cref="ObjectGrowthBoundsSql"/> — $7 the days' labels (date[]), $8 their starts and $9 their ends (timestamp[], naive UTC, half-open): one element per <see cref="DayBucket"/>. Each sample lands in the day whose range holds it, so a column is a day of the caller's calendar: UTC, or the selected time display's.</summary>
+    /// <summary>Daily reserved-MB series for the ranked top-N objects (heatmap). $1 server_id, $2 database, $3 window start, $4 latest instant, $5 earliest instant, $6 topN — the two instants come from <see cref="ObjectGrowthBoundsSql"/> — $7 the days' labels (date[]), $8 their starts and $9 their ends (timestamp[], naive UTC, half-open): one element per <see cref="DayBucket"/>. Each snapshot lands in the day whose range holds it, and a day shows its last snapshot of the database, so a table missing from that one has no value that day (#13332). A column is a day of the caller's calendar: UTC, or the selected time display's.</summary>
     public const string ObjectGrowthSeriesSql = @"
 WITH latest AS (
     SELECT schema_name, table_name, SUM(reserved_mb) AS cur_reserved_mb
@@ -412,20 +412,32 @@ ranked AS (
 days AS (
     SELECT day, start_utc, end_utc
     FROM unnest($7::date[], $8::timestamp[], $9::timestamp[]) AS d(day, start_utc, end_utc)
+),
+/* One row per snapshot and ranked table, and one row (NULL names) for all other tables, which keeps every snapshot of the database visible in one pass (#13332). */
+per_snapshot AS (
+    SELECT ios.collection_time, r.schema_name, r.table_name, SUM(ios.reserved_mb) AS reserved_mb
+    FROM v_index_object_stats ios
+    LEFT JOIN ranked r ON r.schema_name = ios.schema_name AND r.table_name = ios.table_name
+    WHERE ios.server_id = $1 AND ios.database_name = $2 AND ios.collection_time >= $3
+    GROUP BY ios.collection_time, r.schema_name, r.table_name
+),
+/* A size is a stock, so a day shows its last snapshot and never a sum over snapshots. */
+per_day AS (
+    SELECT d.day, p.collection_time, p.schema_name, p.table_name, p.reserved_mb,
+        MAX(p.collection_time) OVER (PARTITION BY d.day) AS last_time
+    FROM per_snapshot p
+    JOIN days d
+      ON p.collection_time >= d.start_utc
+     AND p.collection_time < d.end_utc
 )
 SELECT
-    ios.schema_name,
-    ios.table_name,
-    d.day AS the_day,
-    SUM(ios.reserved_mb) AS reserved_mb
-FROM v_index_object_stats ios
-JOIN ranked r ON r.schema_name = ios.schema_name AND r.table_name = ios.table_name
-JOIN days d
-  ON ios.collection_time >= d.start_utc
- AND ios.collection_time < d.end_utc
-WHERE ios.server_id = $1 AND ios.database_name = $2 AND ios.collection_time >= $3
-GROUP BY ios.schema_name, ios.table_name, d.day
-ORDER BY ios.schema_name, ios.table_name, the_day";
+    schema_name,
+    table_name,
+    day AS the_day,
+    reserved_mb
+FROM per_day
+WHERE collection_time = last_time AND table_name IS NOT NULL
+ORDER BY schema_name, table_name, the_day";
 
     /// <summary>
     /// Object-growth heatmap data for one database (#1138 §3A), with samples bucketed by UTC day, the day a caller with no display (such as the MCP tools) names:
