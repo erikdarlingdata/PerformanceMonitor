@@ -134,73 +134,92 @@ public partial class DuckDbInitializer
 
         foreach (var table in ArchivableTables)
         {
-            var hasParquetFiles = false;
-            /* The hot rows of the table: its vh_ view when a text column is diverted (#9241), else the table itself. */
-            var hot = LiteTextDimensions.HotSource(table);
-
-            /* #12967: an archive file held for a moment (a virus scanner, a backup) fails a build and can be read right after it, so the
-               build gets a second try before the archived rows are given up. */
-            Exception? failure = null;
-            for (var attempt = 1; attempt <= 2; attempt++)
-            {
-                try
-                {
-                    var parquetGlobs = ArchiveParquetGlobs(table);
-                    hasParquetFiles = parquetGlobs.Count > 0;
-                    var source = hasParquetFiles ? ParquetSourceSql(parquetGlobs) : "";
-
-                    await BuildViewAsync(connection, table, hasParquetFiles
-                        ? ArchiveViewSql(table, hot, source)
-                        : TableOnlyViewSql(table, hot));
-                    _viewSources[table] = source;
-                    failure = null;
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    _viewSources.TryRemove(table, out _);
-                    failure = ex;
-                }
-
-                if (hasParquetFiles && await TryCreateViewOverReadableFilesAsync(connection, table, hot))
-                {
-                    failure = null;
-                    break;
-                }
-            }
-
-            if (failure is null) continue;
-
-            /* Schema mismatch between hot table and old parquet — fall back to table-only view */
-            _logger?.LogWarning(failure, "Failed to create archive view for {Table}, using table-only view", table);
-            try
-            {
-                try
-                {
-                    /* #12596: the same hot relation as the normal view, so the current rows keep the text a vh_ view resolves. */
-                    await CreateTableOnlyViewAsync(connection, table, hot);
-                }
-                catch (Exception hotEx) when (hot != table)
-                {
-                    /* The vh_ view could not be built (logged above): the table's inline text is all there is. */
-                    _logger?.LogDebug(hotEx, "Could not build v_{Table} over {Source}", table, hot);
-                    await CreateTableOnlyViewAsync(connection, table, table);
-                }
-
-                if (hasParquetFiles)
-                {
-                    _logger?.LogWarning(
-                        "Archive view v_{Table} was built table-only while parquet files exist for it: archived rows are invisible to queries and to the collectors' watermark fallback until the view is rebuilt",
-                        table);
-                }
-            }
-            catch (Exception fallbackEx)
-            {
-                _logger?.LogError(fallbackEx, "Failed to create fallback view for {Table}", table);
-            }
+            await BuildTableViewAsync(connection, table);
         }
 
         _logger?.LogDebug("Archive views created/refreshed for {Count} tables", ArchivableTables.Length);
+    }
+
+    /// <summary>
+    /// Rebuilds the <c>v_</c> view of one table when it does not read the files the table has now (#13367): its first archive file, or the
+    /// first of a name shape. For a caller that holds the write lock and has just added a file or removed the rows a file covers.
+    /// </summary>
+    internal async Task RefreshArchiveViewIfStaleCoreAsync(string table)
+    {
+        if (ArchiveViewReads(table, ArchiveParquetGlobs(table))) return;
+
+        using var connection = CreateConnection();
+        await connection.OpenAsync();
+        await BuildTableViewAsync(connection, table);
+        BumpArchiveViewGeneration();
+    }
+
+    private async Task BuildTableViewAsync(DuckDBConnection connection, string table)
+    {
+        var hasParquetFiles = false;
+        /* The hot rows of the table: its vh_ view when a text column is diverted (#9241), else the table itself. */
+        var hot = LiteTextDimensions.HotSource(table);
+
+        /* #12967: an archive file held for a moment (a virus scanner, a backup) fails a build and can be read right after it, so the
+           build gets a second try before the archived rows are given up. */
+        Exception? failure = null;
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            try
+            {
+                var parquetGlobs = ArchiveParquetGlobs(table);
+                hasParquetFiles = parquetGlobs.Count > 0;
+                var source = hasParquetFiles ? ParquetSourceSql(parquetGlobs) : "";
+
+                await BuildViewAsync(connection, table, hasParquetFiles
+                    ? ArchiveViewSql(table, hot, source)
+                    : TableOnlyViewSql(table, hot));
+                _viewSources[table] = source;
+                failure = null;
+                break;
+            }
+            catch (Exception ex)
+            {
+                _viewSources.TryRemove(table, out _);
+                failure = ex;
+            }
+
+            if (hasParquetFiles && await TryCreateViewOverReadableFilesAsync(connection, table, hot))
+            {
+                failure = null;
+                break;
+            }
+        }
+
+        if (failure is null) return;
+
+        /* Schema mismatch between hot table and old parquet — fall back to table-only view */
+        _logger?.LogWarning(failure, "Failed to create archive view for {Table}, using table-only view", table);
+        try
+        {
+            try
+            {
+                /* #12596: the same hot relation as the normal view, so the current rows keep the text a vh_ view resolves. */
+                await CreateTableOnlyViewAsync(connection, table, hot);
+            }
+            catch (Exception hotEx) when (hot != table)
+            {
+                /* The vh_ view could not be built (logged above): the table's inline text is all there is. */
+                _logger?.LogDebug(hotEx, "Could not build v_{Table} over {Source}", table, hot);
+                await CreateTableOnlyViewAsync(connection, table, table);
+            }
+
+            if (hasParquetFiles)
+            {
+                _logger?.LogWarning(
+                    "Archive view v_{Table} was built table-only while parquet files exist for it: archived rows are invisible to queries and to the collectors' watermark fallback until the view is rebuilt",
+                    table);
+            }
+        }
+        catch (Exception fallbackEx)
+        {
+            _logger?.LogError(fallbackEx, "Failed to create fallback view for {Table}", table);
+        }
     }
 
     private async Task BuildViewAsync(DuckDBConnection connection, string table, string sql)
