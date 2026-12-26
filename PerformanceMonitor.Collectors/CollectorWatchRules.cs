@@ -63,9 +63,10 @@ public static class CollectorWatchRules
         CollectorCatalog.Find(collectorName) is { WatermarkColumn: not null };
 
     /// <summary>How far back that run reads at most, or null for no limit. query_store clamps its watermark, and AWS keeps
-    /// 14 days of RDS events, less an hour so that a read never asks for what has just aged out (#13242).</summary>
+    /// 14 days of RDS events, less an hour so that a read never asks for what has just aged out (#13242). The Azure and Google event reads stop there too.</summary>
     public static TimeSpan? MaxCatchup(string collectorName) =>
         string.Equals(collectorName, QueryStoreCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? WatermarkPolicy.MaxCatchup
-        : string.Equals(collectorName, InstanceCloudEventsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? TimeSpan.FromDays(14) - TimeSpan.FromHours(1)
+        : string.Equals(collectorName, InstanceCloudEventsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(collectorName, PgInstanceEventsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? TimeSpan.FromDays(14) - TimeSpan.FromHours(1)
         : null;
 }

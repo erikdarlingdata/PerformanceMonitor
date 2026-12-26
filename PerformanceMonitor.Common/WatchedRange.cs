@@ -148,6 +148,8 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 /// <param name="FreshHoleCount">The holes of <paramref name="HoleCount"/> that end at a fresh run.</param>
 /// <param name="FreshHoleFromUtc">The start of the longest one that ends at a fresh run.</param>
 /// <param name="FreshHoleToUtc">Its end.</param>
+/// <param name="FirstLookUtc">Where the collector's first good run ever started to read, when that run came after the start of the range and
+/// reached into it (#13314). Null for a collector whose first run reads nothing from before itself.</param>
 public sealed record WatchedRange(
     string CollectorName,
     DateTime StartUtc,
@@ -177,7 +179,8 @@ public sealed record WatchedRange(
     long FreshHoleCount = 0,
     DateTime? FreshHoleFromUtc = null,
     DateTime? FreshHoleToUtc = null,
-    long RefusedRowsStored = 0)
+    long RefusedRowsStored = 0,
+    DateTime? FirstLookUtc = null)
 {
     /// <summary>With fewer good runs than this the median says nothing about the collector's pace.</summary>
     private const int RunsForTypical = 4;
@@ -196,6 +199,9 @@ public sealed record WatchedRange(
 
     /// <summary>The first good run that can have caught up on the start.</summary>
     public DateTime? FirstCatchUpUtc => FirstOkUtc ?? NextOkUtc;
+
+    /// <summary>No good run covers the start, so the collector's first run ever can be the one that read it (#13314).</summary>
+    public bool CanBeBeforeFirstRun => OkRuns == 0 || FirstOkUtc > StartUtc + StartGap;
 
     /// <summary>The first good run is late, or comes only after the range, but can have stored what happened since the one before the
     /// range, so the reader fills <see cref="PriorOkUtc"/> (#12948). A fresh run cannot have (#13020).</summary>
@@ -236,7 +242,9 @@ public sealed record WatchedRange(
         var lastOk = LastOkUtc ?? (startCaughtUp ? PriorOkUtc : null);
         var endCaughtUp = lastOk is { } stopped && NextOkUtc is { } next && !NextOkFresh && next <= EndUtc + gap
             && CaughtUp(stopped > StartUtc ? stopped : StartUtc, next);
-        var ends = endCaughtUp || lastOk >= EndUtc - gap;
+        /* The first run ever came after the range and read back into it (#13314). */
+        var readLater = FirstLookUtc is not null && OkRuns == 0;
+        var ends = readLater || endCaughtUp || lastOk >= EndUtc - gap;
 
         /* The end is clipped to now, so only a range that starts later ends before its start. */
         if (EndUtc < StartUtc)
@@ -245,7 +253,7 @@ public sealed record WatchedRange(
         }
 
         /* A good run in the range proves it was watched, whatever the registration says (a server removed and added again). */
-        if (OkRuns == 0 && ServerAddedUtc is { } added && EndUtc <= added)
+        if (OkRuns == 0 && !readLater && ServerAddedUtc is { } added && EndUtc <= added)
         {
             return new(WatchKind.NotWatched, AddedAfterRange(time(added)));
         }
@@ -262,7 +270,7 @@ public sealed record WatchedRange(
         }
 
         /* Failed runs in the range outweigh a good one before it, unless a later run caught up (#12948). */
-        if (OkRuns == 0 && !(OtherRuns > 0 ? endCaughtUp : ends))
+        if (OkRuns == 0 && !readLater && !(OtherRuns > 0 ? endCaughtUp : ends))
         {
             /* Each such run finished and logged SUCCESS, so the reason is the setting and not the read (#12948). */
             if (LostRuns > 0 && LastOtherStatus == "SUCCESS" && CollectorName == "blocked_process_report")
@@ -288,7 +296,8 @@ public sealed record WatchedRange(
             return new(WatchKind.NotHeld, notStored);
         }
 
-        var from = !startCaughtUp && FirstOkUtc is { } first && first > StartUtc ? first : StartUtc;
+        var from = FirstLookUtc is { } look ? (look > StartUtc ? look : StartUtc)
+            : !startCaughtUp && FirstOkUtc is { } first && first > StartUtc ? first : StartUtc;
         if (!storedNothing && HeldFromUtc is { } held && held > from)
         {
             from = held;

@@ -348,9 +348,13 @@ public sealed class PgInstanceEventsReadLiveTests
         });
     }
 
-    /// <summary>#13303: the page's reply for a new server. The first read asks AWS for a day, so the events start before the first run.</summary>
-    [Fact]
-    public async Task ANewServersEvents_StartADayBeforeTheFirstRun_InTheWebReply()
+    /// <summary>#13303, #13314: the page's reply for a new server. The first read asks AWS for all it keeps and Azure for a day, so the events start before the first run.
+    /// An earlier version asked AWS for a day too, so the longer look counts only when the first stored events show it. The watched-range rule agrees.</summary>
+    [Theory]
+    [InlineData("aurora-postgres", 14 * 24 - 1, 8)]
+    [InlineData("aurora-postgres", 24, 0)]
+    [InlineData("azure-postgres", 24, 0)]
+    public async Task ANewServersEvents_StartBeforeTheFirstRun_InTheWebReply(string engineKind, int hoursBefore, int windowEndDaysAgo)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
@@ -359,15 +363,101 @@ public sealed class PgInstanceEventsReadLiveTests
         {
             var firstRun = DateTime.UtcNow.AddHours(-1);
             await DarlingMcpTestData.ExecAsync(connection, ct,
-                "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(firstRun));
+                "UPDATE servers SET engine_kind = $3, created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(firstRun), engineKind);
             await InsertRunAtAsync(connection, ct, firstRun);
-            await InsertEventAsync(connection, ct, minutesAgo: 10 * 60, "restart", "The instance restarted");
+            await InsertEventAsync(connection, ct, minutesAgo: (windowEndDaysAgo * 24 + 10) * 60, "restart", "The instance restarted");
 
-            var tool = await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 168, cancellationToken: ct);
-            var web = Parse(await PerformanceMonitor.Darling.Service.WebDataStartNote.AddAsync(postgres, "get_pg_instance_events", ServerName, 168, null, tool, null, ct));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE collect.pg_instance_events SET collection_time = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(firstRun));
+
+            /* A window is a week at most, so the one that holds a start two weeks back ends in the past. */
+            var asOf = windowEndDaysAgo == 0 ? null
+                : DateTime.UtcNow.AddDays(-windowEndDaysAgo).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            var tool = await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 168, as_of: asOf, cancellationToken: ct);
+            var web = Parse(await PerformanceMonitor.Darling.Service.WebDataStartNote.AddAsync(postgres, "get_pg_instance_events", ServerName, 168, asOf, tool, null, ct));
             Assert.Equal(["restart"], Kinds(web));
             var start = web.GetProperty("data_start_utc").GetDateTime().ToUniversalTime();
-            Assert.InRange((firstRun.AddDays(-1) - start).TotalMinutes, -1, 1);
+            Assert.InRange((firstRun.AddHours(-hoursBefore) - start).TotalMinutes, -1, 1);
+
+            /* A later run starts a day before the newest stored event, so an older event from it does not show how far the first run asked. */
+            await InsertEventAsync(connection, ct, minutesAgo: 40 * 60, "restart", "The instance restarted earlier");
+            var end = asOf is null ? DateTime.UtcNow : DateTime.UtcNow.AddDays(-windowEndDaysAgo);
+            var events = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, Collector, end.AddDays(-7), end, cancellationToken: ct);
+            Assert.Equal(WatchKind.PartlyWatched, events.Kind);
+            Assert.InRange((firstRun.AddHours(-hoursBefore) - events.FromUtc!.Value).TotalMinutes, -1, 1);
+
+            /* A collector whose first run reads nothing from before itself is watched from that run on, and not at all before the server was added. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET collector_name = 'pg_instance_cluster' WHERE server_id = $1", ServerId);
+            var cluster = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, "pg_instance_cluster", end.AddDays(-7), end, cancellationToken: ct);
+            if (asOf is null)
+            {
+                Assert.InRange((firstRun - cluster.FromUtc!.Value).TotalMinutes, -1, 1);
+            }
+            else
+            {
+                Assert.Equal(WatchKind.NotWatched, cluster.Kind);
+            }
+        });
+    }
+
+    /// <summary>#13314: the short reply of a quiet server does not name its provider. AWS was asked for the whole window, so the page gives no later start.</summary>
+    [Fact]
+    public async Task AQuietRdsServersShortReply_HasNoStart_WhenTheFirstReadReachedBehindTheWindow()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(now.AddDays(-6)));
+            /* The other two collectors ran through the five days. The events were refused until an hour ago. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message)
+                SELECT $1 + row_number() OVER (), $2, $3, c.name, $4 - make_interval(mins => m.ago),
+                    CASE WHEN c.name = $5 AND m.ago > 60 THEN 'PERMISSIONS' ELSE 'SUCCESS' END,
+                    CASE WHEN c.name = $5 AND m.ago > 60 THEN 'rds:DescribeEvents is missing' END
+                FROM unnest(ARRAY[$5, 'pg_instance_metrics', 'pg_instance_cluster']) AS c(name)
+                CROSS JOIN generate_series(1, 5 * 24 * 60 + 61, 15) AS m(ago)
+                """, CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now), Collector);
+
+            var tool = await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 5 * 24, cancellationToken: ct);
+            var web = Parse(await PerformanceMonitor.Darling.Service.WebDataStartNote.AddAsync(postgres, "get_pg_instance_events", ServerName, 5 * 24, null, tool, null, ct));
+            Assert.Equal("empty", web.GetProperty("status").GetString());
+            Assert.False(web.TryGetProperty("events", out _));
+            Assert.False(web.TryGetProperty("data_start_utc", out _), web.ToString());
+            using var reply = System.Text.Json.JsonDocument.Parse(tool);
+            var hints = reply.RootElement.GetProperty("hints");
+            Assert.Equal("all_clear", hints.GetProperty("window_state").GetString());
+            Assert.InRange((hints.GetProperty("effective_start").GetDateTime().ToUniversalTime() - now.AddDays(-5)).TotalMinutes, -1, 1);
+        });
+    }
+
+    /// <summary>#13314: an earlier version asked for a day and found nothing. The run five days later that stored an old event asked for two weeks
+    /// before itself, so nothing older than that was looked at.</summary>
+    [Fact]
+    public async Task AnOldEventStoredDaysAfterTheFirstRun_ShowsTheLookOfItsOwnRun_NotOfTheFirst()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(now.AddDays(-5)));
+            await InsertRunAtAsync(connection, ct, now.AddDays(-5));
+            await InsertRunAtAsync(connection, ct, now);
+            await InsertEventAsync(connection, ct, minutesAgo: 7 * 24 * 60, "failover", "A failover completed");
+            var asked = now.AddDays(-14).AddHours(1);
+
+            var before = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, Collector, asked.AddDays(-4), asked.AddHours(-2), cancellationToken: ct);
+            Assert.Equal(WatchKind.NotWatched, before.Kind);
+
+            var over = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, Collector, asked.AddDays(-1), asked.AddDays(5), cancellationToken: ct);
+            Assert.Equal(WatchKind.PartlyWatched, over.Kind);
+            Assert.InRange((asked - over.FromUtc!.Value).TotalMinutes, -1, 1);
         });
     }
 

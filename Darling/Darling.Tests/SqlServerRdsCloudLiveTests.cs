@@ -291,11 +291,14 @@ public sealed class SqlServerRdsCloudLiveTests
         var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask));
 
         await run("instance_cloud_state", Host, null, ct);
+        var before = await ToolAsync(store, ct, hoursBack: 168);
+        Assert.NotNull(before.GetProperty("events_status").GetString());
         await run("instance_cloud_events", Host, null, ct);
         var quiet = await ToolAsync(store, ct, hoursBack: 168);
         Assert.Equal(0, quiet.GetProperty("events").GetArrayLength());
-        Assert.NotNull(quiet.GetProperty("events_status").GetString());
-        Assert.NotNull(quiet.GetProperty("events_note").GetString());
+        /* The first good read asked AWS for the whole week (#13314). */
+        Assert.Null(quiet.GetProperty("events_status").GetString());
+        Assert.Null(quiet.GetProperty("events_note").GetString());
 
         aws.Rds.Events.Add((DateTime.UtcNow.AddDays(-3), "Multi-AZ instance failover completed", "failover"));
         await run("instance_cloud_events", Host, null, ct);
@@ -595,7 +598,7 @@ public sealed class SqlServerRdsCloudLiveTests
 
         var end = DateTime.UtcNow;
         async Task<DateTime> EventsStartAsync() =>
-            (await CloudDataStart.ReadAsync(store, CloudDataStart.Read, "AWS", ServerId, end.AddDays(-90), end, ct))[CloudDataStart.Events];
+            (await CloudDataStart.ReadAsync(store, CloudDataStart.Read, ServerId, end.AddDays(-90), end, ct))[CloudDataStart.Events];
 
         var firstRead = end.AddDays(-2).Add(-CollectorWatchRules.MaxCatchup("instance_cloud_events")!.Value);
         Assert.InRange(await EventsStartAsync(), firstRead.AddMinutes(-6), firstRead.AddMinutes(6));

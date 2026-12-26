@@ -1012,7 +1012,7 @@ internal static class WebDataStartNote
             var unnoted = result;
             if (CloudDataStart.Serves(tool))
             {
-                var starts = await CloudDataStart.ReadAsync(postgres, tool, TextOf(payload, "provider"), probe.ServerId, windowStart, windowEnd, cancellationToken);
+                var starts = await CloudDataStart.ReadAsync(postgres, tool, probe.ServerId, windowStart, windowEnd, cancellationToken);
                 dataStart = starts.TryGetValue(CloudDataStart.Events, out var events) ? events : null;
                 if (AddPanelStarts(payload, starts, windowStart, windowEnd))
                 {
