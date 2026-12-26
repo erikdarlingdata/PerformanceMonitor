@@ -17,7 +17,8 @@ namespace PerformanceMonitor.Analysis;
 /// side leaves (<see cref="AnalysisFinding.SideLeafKeys"/>), read together by <see cref="All"/>.
 /// <para>Typed so no consumer splits the rendered <see cref="AnalysisFinding.StoryPath"/> to recover the chain.</para>
 /// <para>Neither list has an <c>analysis_findings</c> column: the finding stores copy them off the story, and they are empty on
-/// read back. That is safe because the consumers (drill-down collectors, <c>next_tools</c>) run on the write path.</para>
+/// read back. The drill-down collectors and <c>next_tools</c> run on the write path. A reader of stored findings uses
+/// <see cref="ForStoredFinding"/>.</para>
 /// </summary>
 public sealed class StoryKeys
 {
@@ -51,6 +52,21 @@ public sealed class StoryKeys
     {
         ArgumentNullException.ThrowIfNull(finding);
         return new StoryKeys(finding.PathKeys, finding.SideLeafKeys);
+    }
+
+    /// <summary>
+    /// The keys of a finding read back from the store: the rendered path split when it has as many segments as the finding has facts,
+    /// else the root alone (a key can contain the arrow, and a pileup's path ends in a statement hash). Levers are not stored.
+    /// </summary>
+    public static StoryKeys ForStoredFinding(AnalysisFinding finding)
+    {
+        ArgumentNullException.ThrowIfNull(finding);
+        if (finding.PathKeys.Count > 0)
+            return ForFinding(finding);
+        var segments = finding.StoryPath.Split(" \u2192 ", StringSplitOptions.None);
+        if (segments.Length == finding.FactCount && string.Equals(segments[0], finding.RootFactKey, StringComparison.Ordinal))
+            return OfPath(segments);
+        return string.IsNullOrEmpty(finding.RootFactKey) ? None : OfPath(finding.RootFactKey);
     }
 
     /// <summary>

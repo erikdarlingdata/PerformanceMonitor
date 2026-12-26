@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Text.Json;
 using ModelContextProtocol.Server;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Darling.Service.Investigations;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
@@ -55,6 +56,21 @@ public sealed class NextToolsForAdviceKeysTests
     {
         var json = JsonSerializer.Serialize(ToolRecommendations.GetForStoryPath(StoryKeys.OfPath(factKey)));
         return JsonDocument.Parse(json).RootElement.EnumerateArray().Select(e => e.GetProperty("tool").GetString()!).ToArray();
+    }
+
+    /// <summary>#13347: a finding read back from the store has only its rendered path, and an investigation still suggests the reads
+    /// of its facts. A path with more segments than facts (a statement hash at its end) suggests the root's.</summary>
+    [Theory]
+    [InlineData("CXPACKET \u2192 SOS_SCHEDULER_YIELD", 2, 3, true, true)]
+    [InlineData("CXPACKET \u2192 SOS_SCHEDULER_YIELD", 2, 5, true, false)]
+    [InlineData("CXPACKET \u2192 0123456789ABCDEF", 1, 3, false, true)]
+    public void InvestigationNextTools_ComeFromAStoredFinding(string storyPath, int factCount, int engineEdition, bool secondKey, bool audit)
+    {
+        var stored = new AnalysisFinding { RootFactKey = "CXPACKET", StoryPath = storyPath, FactCount = factCount };
+        var tools = PgInvestigationBriefSourceReader.NextTools(stored, engineEdition).Select(c => c.Tool).ToList();
+        Assert.Contains("get_wait_trend", tools);
+        Assert.Equal(secondKey, tools.Contains("get_perfmon_trend"));
+        Assert.Equal(audit, tools.Contains("audit_config"));
     }
 
     /// <summary>#13347: on an Azure SQL Database no key recommends a tool whose collector never runs there. Another edition

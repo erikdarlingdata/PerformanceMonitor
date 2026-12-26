@@ -590,7 +590,7 @@ ORDER BY m.metric_name, f.alert_time DESC";
     internal static IReadOnlyList<InvestigationNextCall> NextTools(AnalysisFinding finding, int engineEdition)
     {
         var calls = new List<InvestigationNextCall>();
-        using var document = JsonSerializer.SerializeToDocument(ToolRecommendations.GetForStoryPath(StoryKeys.ForFinding(finding), engineEdition));
+        using var document = JsonSerializer.SerializeToDocument(ToolRecommendations.GetForStoryPath(StoryKeys.ForStoredFinding(finding), engineEdition));
         foreach (var element in document.RootElement.EnumerateArray())
         {
             var arguments = new Dictionary<string, string>(StringComparer.Ordinal);
