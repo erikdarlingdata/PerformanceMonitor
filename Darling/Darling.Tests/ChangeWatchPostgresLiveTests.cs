@@ -62,14 +62,14 @@ public sealed class ChangeWatchPostgresLiveTests
         }, ct);
 
     /// <summary>One wait row a minute over (start, start + 60 minutes], each holding <paramref name="msPerSecond"/> of wait time per second.</summary>
-    private static async Task WaitsAsync(NpgsqlConnection c, DateTime start, double msPerSecond, CancellationToken ct)
+    private static async Task WaitsAsync(NpgsqlConnection c, DateTime start, double msPerSecond, CancellationToken ct, string waitType = "IO", string waitEvent = "DataFileRead")
     {
         for (var minute = 1; minute <= 60; minute++)
         {
             await SeedAsync(c, "pg_wait_stats", new Dictionary<string, object>
             {
                 ["server_id"] = PgServerId, ["server_name"] = PgServerName, ["collection_time"] = Naive(start.AddMinutes(minute)),
-                ["wait_type"] = "IO", ["wait_event"] = "DataFileRead", ["delta_waits"] = 100L, ["delta_wait_time_us"] = (long)(msPerSecond * 60 * 1000), ["sample_interval_seconds"] = 60,
+                ["wait_type"] = waitType, ["wait_event"] = waitEvent, ["delta_waits"] = 100L, ["delta_wait_time_us"] = (long)(msPerSecond * 60 * 1000), ["sample_interval_seconds"] = 60,
             }, ct);
         }
     }
@@ -335,6 +335,9 @@ public sealed class ChangeWatchPostgresLiveTests
 
             await WaitsAsync(h.Connection, change.AddMinutes(-60), 100, ct);
             await WaitsAsync(h.Connection, change, 1000, ct);
+            /* Sleeping background workers (#13336) are in neither figure. */
+            await WaitsAsync(h.Connection, change.AddMinutes(-60), 7000, ct, "Extension", "Extension");
+            await WaitsAsync(h.Connection, change, 7000, ct, "Extension", "Extension");
             await SamplingAsync(h.Connection, change.AddMinutes(-60), "IO", "DataFileRead", 5000, 1_000, ct);
             await SamplingAsync(h.Connection, change, "IO", "DataFileRead", 5000, 1_000 + 12 * 150_000, ct);
             await h.NewPass().EvaluateDueAsync(ct);
@@ -366,6 +369,9 @@ public sealed class ChangeWatchPostgresLiveTests
             await SamplingAsync(h.Connection, change, "IO", "DataFileRead", 1000, 1_000 + 12 * 3_000, ct);
             await SamplingAsync(h.Connection, change.AddMinutes(-60), "CPU", "CPU", 3000, 0, ct);
             await SamplingAsync(h.Connection, change, "CPU", "CPU", 3000, 12 * 90_000, ct);
+            /* Sleeping background workers (#13336) are not waiting either. */
+            await SamplingAsync(h.Connection, change.AddMinutes(-60), "Extension", "Extension", 3000, 0, ct);
+            await SamplingAsync(h.Connection, change, "Extension", "Extension", 3000, 12 * 90_000, ct);
             await h.NewPass().EvaluateDueAsync(ct);
 
             var json = await ResultAsync(h.Connection, ct);

@@ -14,7 +14,7 @@ public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
     /// <c>pg_sampled_wait_ms_per_sec</c>: stock PostgreSQL's sampled wait rate per collection, <c>Δsample_count ×
-    /// profile_period_ms</c> over all series but CPU/Running, over the watched time. It matches
+    /// profile_period_ms</c> over all series but CPU/Running and the idle <see cref="PgIdleWaits"/> wait, over the watched time. It matches
     /// <c>PgTargetFactCollector.PgWaitSamplingSql</c> and <c>PgTargetAnomalyDetector.SampledWaitRateWindowSql</c>. It is never
     /// pooled with <c>pg_wait_ms_per_sec</c>: sample counts and measured microseconds differ in noise (#3689).
     /// <para>Watched time is <c>coalesce(sampled_ms / 1000, LAG interval)</c>, never a guessed constant. <c>sampled_ms</c> (V133)
@@ -31,7 +31,7 @@ public sealed partial class PgTargetBaselineProvider
 WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
 " + PgWaitSamplingLookback.Cte + @",
 series AS (
-    SELECT w.collection_time, w.event_type, w.sample_count, w.profile_period_ms, w.sampled_ms,
+    SELECT w.collection_time, w.event_type, w.event, w.sample_count, w.profile_period_ms, w.sampled_ms,
            " + DarlingPgWaitSamplingReader.PrevCountSql + @" AS prev_count
     FROM pg_wait_sampling AS w
     CROSS JOIN first_snapshot AS f
@@ -45,7 +45,7 @@ per_collection AS (
                CASE WHEN prev_count IS NULL THEN NULL
                     WHEN sample_count < prev_count THEN sample_count
                     ELSE sample_count - prev_count
-               END * profile_period_ms) FILTER (WHERE lower(event_type) IS DISTINCT FROM 'cpu'), 0) AS DOUBLE PRECISION) AS total_wait_ms,
+               END * profile_period_ms) FILTER (WHERE lower(event_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.SampledNotIdleSql + @"), 0) AS DOUBLE PRECISION) AS total_wait_ms,
            extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))) AS interval_sec
     FROM series
     WHERE collection_time >= $2

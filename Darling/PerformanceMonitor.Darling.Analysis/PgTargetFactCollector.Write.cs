@@ -242,7 +242,7 @@ AND   c.collection_time = (
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
-AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_target', 'checkpoint_flush_after', 'bgwriter_flush_after')";
+AND   c.name IN ('wal_buffers', 'shared_buffers', 'track_wal_io_timing', 'checkpoint_completion_target', 'checkpoint_flush_after', 'bgwriter_flush_after')";
 
     /// <summary>
     /// <c>PG_WAL_BUFFERS_FULL</c> and <c>PG_BACKEND_FSYNC</c> (#12136), emitted only when the counter rose with two samples.
@@ -320,6 +320,8 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
 
             if (snapshotAgeMinutes is { } fullSnapshotAge) fact.Metadata["snapshot_age_minutes"] = fullSnapshotAge;
             fact.Metadata["wal_buffers_bytes"] = walBuffersBytes!.Value;
+            if (settings.TryGetValue("shared_buffers", out var shared) && PgSettingValue.ToBytes(shared.Setting, shared.Unit) is { } sharedBytes && sharedBytes > 0)
+                fact.Metadata["shared_buffers_bytes"] = sharedBytes;
             bool? timingOn = settings.TryGetValue("track_wal_io_timing", out var track) && track.Setting is { } trackText
                 ? string.Equals(trackText, "on", StringComparison.OrdinalIgnoreCase) : null;
 

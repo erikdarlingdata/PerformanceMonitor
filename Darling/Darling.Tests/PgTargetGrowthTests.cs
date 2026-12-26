@@ -329,7 +329,7 @@ public sealed class PgTargetGrowthTests
         Assert.Equal("Instance growth spiked to 3 GB a day: 6 times its usual variation above its normal level for this time of week", block.Headline);
         Assert.Contains("The window's mean rate was 2.5 GB a day, over 3 hourly samples.", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("this baseline is thin by construction (about four samples per hour-of-week bucket over 30 days) and will lean on its magnitude floor of 256 MB a day for months: it graded at tier 1 (0 = full hour-of-week, 1 = hour only, 2 = flat).", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("PG_DATABASE_GROWTH names appdb at 5 GB over the fortnight, over the line, so this rate is a trend accelerating.", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PG_DATABASE_GROWTH names appdb at 5 GB over 14 days, over the line, so this rate is a trend accelerating.", block.Investigation, StringComparison.Ordinal);
 
         /* Low-quality bucket: the first-occurrence rendering, no sigma. */
         var young = Anomaly(3 * GiB, sigma: 0, lowQuality: true);
@@ -389,6 +389,26 @@ public sealed class PgTargetGrowthTests
         /* The retention floor, by collector name; the family is the twentieth read. */
         Assert.Contains("pg_database_size_stats", DarlingRetentionHorizons.BaselineServingRawCollectors);
         Assert.Equal(20, CollectionCaveats.CountFamilies(typeof(PgTargetFactCollector)));
+    }
+
+    /// <summary>#13336: a store younger than the lookback states the days between its samples, for the database and for the total.</summary>
+    [Fact]
+    public void AShortHistory_StatesTheMeasuredSpan_NotTheLookback()
+    {
+        const long gb = 1024L * 1024 * 1024;
+        foreach (var total in new (long, long)?[] { null, (100 * gb, 140 * gb) })
+        {
+            var fact = Growth(("appdb", 100 * gb, 138 * gb), total, spanHours: 120);
+            foreach (var severity in new[] { 0.0, 0.6 })
+            {
+                fact.BaseSeverity = severity;
+                fact.Metadata[PgTargetScorer.GrowthGradedSubjectKey] = total is null ? 0 : PgTargetScorer.GrowthSubjectInstance;
+                var block = PgTargetAdvice.Compose(PgTargetFactKeys.DatabaseGrowth, new Dictionary<string, Fact> { [fact.Key] = fact })!;
+                Assert.DoesNotContain("14 days", block.Headline, StringComparison.Ordinal);
+                Assert.Contains("5 days", block.Headline, StringComparison.Ordinal);
+                Assert.DoesNotContain("fortnight", block.Investigation, StringComparison.Ordinal);
+            }
+        }
     }
 
     /* ── fixtures ── */
