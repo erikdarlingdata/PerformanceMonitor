@@ -3131,6 +3131,8 @@ COPY (
             /* One table's rows to a .tmp beside the final name. The caller holds the write lock. */
             async Task ExportForResetAsync(DuckDBConnection connection, string table)
             {
+                BeforeTableExportForTests?.Invoke(table);
+
                 using var countCmd = connection.CreateCommand();
                 countCmd.CommandText = $"SELECT COUNT(*) FROM {table}";
                 var rowCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(CancellationToken.None));
@@ -3178,8 +3180,6 @@ COPY (
                 {
                     try
                     {
-                        BeforeTableExportForTests?.Invoke(table);
-
                         /* #5731: a journal that survives the (unbounded) recovery above is one it could not finish: an
                            earlier export's promoted file already holds this table's rows. Exporting the table again
                            would put them in a second archive file, and every v_<table> read would count them twice;
