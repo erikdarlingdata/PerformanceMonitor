@@ -126,6 +126,7 @@ VALUES ($1,$2,$3,$4,$2,'lifecycle','LOG',$5,$6)",
                 (100, 10, 1_000, null),
                 (101, 10, 1_100, t0.AddDays(-2)),     // the row before has no stamp: a difference, not a reset
                 (105, 11, 1_300, t0.AddSeconds(90)),  // reset, and every counter climbed past its old value
+                (104, 12, 1_250, t0.AddSeconds(90)),  // restored from a saved copy: two counters fell under the same stamp (#13294)
             };
             for (var i = 0; i < rows.Length; i++)
             {
@@ -139,7 +140,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$5,$7,$8,$9)",
             var point = Assert.Single(doc.RootElement.GetProperty("points").EnumerateArray().ToList());
 
             Assert.Equal(106, point.GetProperty("checkpoints_timed").GetInt64());
-            Assert.Equal(11, point.GetProperty("checkpoints_requested").GetInt64());
+            Assert.Equal(12, point.GetProperty("checkpoints_requested").GetInt64());
             Assert.Equal(1_400.0, point.GetProperty("write_ms").GetDouble(), 1);
             Assert.True(point.GetProperty("counter_reset").GetBoolean());
         });
@@ -281,6 +282,61 @@ VALUES ($1,$2,$3,$4,'client backend','relation',$5,$6,8192,$7,$8)",
             Assert.Equal(600, total.GetProperty("xact_commit").GetInt64());
             Assert.Equal(100, total.GetProperty("temp_bytes").GetInt64());
             Assert.True(total.GetProperty("counter_reset").GetBoolean());
+        });
+    }
+
+    /* #13294: AlloyDB brings its counters back from a saved copy at a restart. Some fall, others are past their old value, and the
+       stamp stays. With no stamp on either row the same fall is a crash restart, and the new values count whole. */
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DatabaseAndServerTrend_AFallWithTheSameStamp_IsARestoredCopyAndNotGrowth(bool stamped)
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
+            DateTime? stamp = stamped ? t0.AddDays(-2) : null;
+            await SeedDatabaseAsync(connection, ct, t0, "app", 71_000, 66_000_000, 294_000_000, stamp, 500);
+            await SeedDatabaseAsync(connection, ct, t0.AddMinutes(1), "app", 71_600, 66_000_000, 292_000_000, stamp, 490);
+
+            using var database = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(
+                postgres, ServerName, "app", 1, "2026-03-04T10:30:00Z", bucket_minutes: 1, include_sessions: true, cancellationToken: ct));
+            var point = Assert.Single(database.RootElement.GetProperty("points").EnumerateArray().ToArray());
+            Assert.Equal((stamped ? 600 : 71_600) / 60.0, point.GetProperty("transactions_per_second").GetDouble(), 1);
+            Assert.Equal(stamped ? 0 : 66_000_000, point.GetProperty("temp_bytes").GetInt64());
+            Assert.Equal(stamped ? 0 : 490, point.GetProperty("sessions").GetInt64());
+            Assert.True(point.GetProperty("counter_reset").GetBoolean());
+
+            using var server = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgServerTrend(
+                postgres, ServerName, 1, "2026-03-04T10:30:00Z", bucket_minutes: 1, cancellationToken: ct));
+            var total = Assert.Single(server.RootElement.GetProperty("points").EnumerateArray().ToArray());
+            Assert.Equal(stamped ? 600 : 71_600, total.GetProperty("xact_commit").GetInt64());
+            Assert.Equal(stamped ? 0 : 66_000_000, total.GetProperty("temp_bytes").GetInt64());
+        });
+    }
+
+    [Theory]
+    [InlineData(true, 0.0)]
+    [InlineData(false, 150.0)]
+    public async Task IoTrend_AFallWithTheSameStamp_IsARestoredCopyAndNotGrowth(bool stamped, double readsPerSecond)
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
+            foreach (var (minute, reads) in new[] { (0, 9_600L), (1, 9_000L) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, op_bytes, read_bytes, stats_reset)
+VALUES ($1,$2,$3,$4,'client backend','relation','normal',$5,8192,$5,$6)",
+                    CollectionIdGenerator.Next(), t0.AddMinutes(minute), ServerId, ServerName, reads, stamped ? t0.AddDays(-2) : DBNull.Value);
+            }
+
+            using var doc = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgIoTrend(
+                postgres, ServerName, "client backend", "normal", 1, "2026-03-04T10:30:00Z", bucket_minutes: 1, cancellationToken: ct));
+            var point = Assert.Single(doc.RootElement.GetProperty("points").EnumerateArray().ToArray());
+            Assert.Equal(readsPerSecond, point.GetProperty("reads_per_second").GetDouble(), 1);
+            Assert.Equal(readsPerSecond, point.GetProperty("read_bytes_per_second").GetDouble(), 1);
+            Assert.True(point.GetProperty("counter_reset").GetBoolean());
         });
     }
 

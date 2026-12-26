@@ -195,6 +195,27 @@ CROSS JOIN LATERAL (SELECT m % 15 = 0 AS filled) AS f", ct, Server, Name, Start,
         });
     }
 
+    /* #13294: the counters fall at minute 40 under the same stats_reset, as AlloyDB's do at a restart. */
+    [Fact]
+    public async Task DroppedSessions_AFallWithTheSameStamp_AddsNothing()
+    {
+        await RunAsync(async (postgres, connection, ct) =>
+        {
+            await ExecAsync(connection, @"
+INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, tup_returned,
+    sessions, sessions_abandoned, sessions_fatal, sessions_killed, stats_reset)
+SELECT m, $3 + m * interval '1 minute', $1, $2, 'appdb', v.n, 0, v.n, v.n, 0, 0, v.n, $3 - interval '2 days'
+FROM generate_series(0, 59) AS m
+CROSS JOIN LATERAL (SELECT CASE WHEN m < 40 THEN 1000 ELSE 900 END + m AS n) AS v", ct, Server, Name, Start);
+
+            var dropped = Assert.Single(await new PgTargetFactCollector(postgres).CollectFactsAsync(Context()), f => f.Key == PgTargetFactKeys.SessionsDropped);
+
+            /* 59 intervals of one, less the one the restart hid. */
+            Assert.Equal(58.0, dropped.Value);
+            Assert.Equal(58.0, dropped.Metadata["sessions"]);
+        });
+    }
+
     [Fact]
     public async Task DroppedSessions_WithNoNewSession_ShowNoPercentage()
     {

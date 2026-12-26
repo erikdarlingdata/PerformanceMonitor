@@ -61,7 +61,7 @@ import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs
 import { pgOnlyCyclesText } from "../pg-grid-text.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { pgSecurityNotReadShort, PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
-import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
+import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, pgBufferScanSkippedText, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
 import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_PATRONI_PANELS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
 import { pgBouncerSpecs, pgBouncerIntro } from "./server-tabs/pg-bouncer.js";
@@ -2132,7 +2132,8 @@ export const POSTGRES_TABS = [
         "relations",
         PG_BUFFER_USAGE_COLUMNS,
         "what is cached now, read counts are not shown",
-        "No buffer pool contents recorded. This needs the pg_buffercache extension in the database the collector connects to."
+        "No buffer pool contents recorded. This needs the pg_buffercache extension in the database the collector connects to.",
+        2, null, null, null, null, null, null, false, null, false, { noRowsFrom: pgBufferScanSkippedText }
       ),
       /* stat, not table: this read answers with ONE object describing the whole window, not a row set. */
       stat(

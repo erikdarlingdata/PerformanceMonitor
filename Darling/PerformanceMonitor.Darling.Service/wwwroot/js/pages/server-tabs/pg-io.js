@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { trendSubject } from "../../util.js";
+import { fmtBytes, trendSubject } from "../../util.js";
 
 
 /* `total_reads` / `total_read_time_ms` are the WINDOW's (#3613); the combination count is the PAGE's and is
@@ -163,6 +163,16 @@ export function pgRelationKindWord(kind) {
   if (kind == null || kind === "") return "—";
   const k = String(kind).trim();
   return PG_RELATION_KIND_WORDS[k] || k;
+}
+
+/** Why a snapshot lists no relation (#13294): the pool was over the scan limit, so only its totals were read. */
+export function pgBufferScanSkippedText(data) {
+  const skipped = data && data.relation_breakdown;
+  if (skipped !== "skipped_over_cap" && skipped !== "precondition") return null;
+  return "The pool is " + fmtBytes(data.pool_buffers_total * 8192) + ", over the " + fmtBytes(data.cap_buffers * 8192) + " limit for listing relations. "
+    + (skipped === "precondition"
+      ? "Version 1.4 of the pg_buffercache extension (PostgreSQL 16) would show how much of it is in use."
+      : fmtBytes(data.pool_buffers_used * 8192) + " of it is in use.");
 }
 
 export const PG_BUFFER_USAGE_COLUMNS = [
