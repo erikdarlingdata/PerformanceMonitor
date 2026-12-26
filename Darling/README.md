@@ -1,6 +1,6 @@
 # Performance Monitor Darling — Headless Edition
 
-Darling is the headless, centralized edition of Performance Monitor: a 24/7 service (a Windows service, or Linux with systemd or Docker Compose) that collects from your SQL Servers into a central PostgreSQL (optionally TimescaleDB) store, plus a detached desktop viewer that reads that store. No desktop app has to stay open for collection to happen, and every viewer seat reads the same central data.
+Darling is the headless, centralized edition of Performance Monitor: a 24/7 service (a Windows service, or Linux with systemd or Docker Compose) that collects from your SQL Servers and PostgreSQL servers into a central PostgreSQL (optionally TimescaleDB) store, plus a detached desktop viewer that reads that store. No desktop app has to stay open for collection to happen, and every viewer seat reads the same central data.
 
 **Running an install day to day?** [Running Darling day to day](../docs/darling/admin.md) has the steps to add or remove a server, change a password, rotate a token, pause collection, upgrade and uninstall.
 

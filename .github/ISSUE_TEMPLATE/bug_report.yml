@@ -113,6 +113,6 @@ body:
       description: |
         Anything else that might help:
         - Did this work before? If so, what changed?
-        - Are you monitoring Azure SQL DB, Azure MI, or AWS RDS?
+        - Is the server on a cloud platform? For SQL Server: Azure SQL Database, Azure SQL Managed Instance, Amazon RDS or Google Cloud SQL. For PostgreSQL: Amazon RDS, Aurora, Azure Database for PostgreSQL, Azure HorizonDB, Google Cloud SQL or AlloyDB.
     validations:
       required: false
