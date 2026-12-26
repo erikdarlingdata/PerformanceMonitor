@@ -185,8 +185,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $5, $7, $8, $9)",
                 await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_write_stats
     (collection_id, collection_time, server_id, server_name, num_timed, num_requested, num_done, slru_written, restartpoints_timed, restartpoints_req, restartpoints_done,
-     checkpoint_write_time_ms, checkpointer_stats_reset, postmaster_start_time)
-VALUES ($1, $2, $3, $4, 0, 0, 0, $5, $5 + 2, 3, $5, 100, $6, $6)",
+     checkpoint_write_time_ms, checkpointer_stats_reset, wal_bytes, wal_stats_reset, postmaster_start_time)
+VALUES ($1, $2, $3, $4, 0, 0, 0, $5, $5 + 2, 3, $5, 100, $6, $5 * 1000, $6, $6)",
                     CollectionIdGenerator.Next(), new DateTime(2026, 3, 4, 10, minute, 0), ServerId, ServerName, done, new DateTime(2026, 3, 1));
             }
 
@@ -199,14 +199,14 @@ VALUES ($1, $2, $3, $4, 0, 0, 0, $5, $5 + 2, 3, $5, 100, $6, $6)",
             var trend = Root(await DarlingMcpPgTrendTools.GetPgCheckpointTrend(postgres, ServerName, 2, AsOf, bucket_minutes: 5));
             Assert.Equal(new[] { 2L, 1L }, trend.GetProperty("points").EnumerateArray().Select(p => p.GetProperty("restartpoints").GetInt64()));
 
-            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_write_stats WHERE server_id = $1 AND collection_time > $2", ServerId, new DateTime(2026, 3, 4, 10, 5, 0));
             var total = Root(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, ServerName, 2, AsOf));
             Assert.Equal(0, total.GetProperty("checkpoints_timed").GetInt64());
-            Assert.Equal(2, total.GetProperty("restartpoints_timed").GetInt64());
+            Assert.Equal(3, total.GetProperty("restartpoints_timed").GetInt64());
             Assert.Equal(0, total.GetProperty("restartpoints_requested").GetInt64());
-            Assert.Equal(2, total.GetProperty("restartpoints_done").GetInt64());
+            Assert.Equal(3, total.GetProperty("restartpoints_done").GetInt64());
+            Assert.Equal(3_000, total.GetProperty("wal_bytes").GetDecimal());
             Assert.Equal(0, total.GetProperty("checkpoints_done").GetInt64());
-            Assert.Equal(2, total.GetProperty("slru_written_checkpoint").GetInt64());
+            Assert.Equal(3, total.GetProperty("slru_written_checkpoint").GetInt64());
         });
     }
 

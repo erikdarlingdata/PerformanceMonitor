@@ -291,7 +291,7 @@ const WRITE_FIELDS = [
   ["WAL full page images", "wal_fpi"],
 ];
 
-const CHECKPOINT_FIELDS = new Set(["checkpoints_timed", "checkpoints_requested", "checkpoint_write_time_ms", "checkpoint_sync_time_ms", "buffers_written_checkpoint"]);
+const CHECKPOINT_FIELDS = new Set(["checkpoints_timed", "checkpoints_requested", "restartpoints_done", "checkpoint_write_time_ms", "checkpoint_sync_time_ms", "buffers_written_checkpoint"]);
 
 /* Only an Aurora reply has a checkpoint_note: its checkpoint figures say nothing about the write load. */
 const auroraNote = (e, l) => l.data.checkpoint_note || e.data.checkpoint_note || null;
@@ -300,7 +300,7 @@ const walReason = (e, l) => String((noWal(l.data) ? l : e).data.wal_availability
 
 /* Only a standby makes restart points. */
 const madeRestartpoints = (e, l) => e.data.restartpoints_done > 0 || l.data.restartpoints_done > 0;
-const drawnFields = (e, l) => WRITE_FIELDS.filter(([, f]) => (f === "restartpoints_done" ? madeRestartpoints(e, l) : !(auroraNote(e, l) && CHECKPOINT_FIELDS.has(f))));
+const drawnFields = (e, l) => WRITE_FIELDS.filter(([, f]) => !(auroraNote(e, l) && CHECKPOINT_FIELDS.has(f)) && (f !== "restartpoints_done" || madeRestartpoints(e, l)));
 
 function writeRows(e, l) {
   return measureRows(drawnFields(e, l).map(([label, f, format]) => ({ label, from: num(e.data[f]), to: num(l.data[f]), format, total: true })), e, l);
