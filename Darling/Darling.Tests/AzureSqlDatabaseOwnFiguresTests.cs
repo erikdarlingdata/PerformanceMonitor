@@ -243,7 +243,7 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
     }
 
     /// <summary>#13337: with fewer than 8 processors MAXDOP 0 scores nothing, adds nothing to CXPACKET and is left out of every card's
-    /// advice, while a cost threshold of 5 still scores and is still advised. 8 or more, and an unknown count (0), keep the advice.</summary>
+    /// advice, while a cost threshold of 5 still scores and, off an Azure SQL Database, is still advised. 8 or more, and an unknown count (0), keep the advice.</summary>
     [Theory]
     [InlineData(false, 2, false)]
     [InlineData(false, 4, false)]
@@ -277,7 +277,7 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         foreach (var key in new[] { "CXPACKET", "THREADPOOL", "THREADPOOL_PARALLEL", "THREADPOOL_MIXED", "SOS_SCHEDULER_YIELD", "QUERY_HIGH_DOP" })
         {
             var text = FactAdvice.Compose(key, facts)!.Remediation;
-            Assert.Contains("parallelism to 50", text, StringComparison.Ordinal);
+            Assert.Equal(!azureSqlDatabase, text.Contains("parallelism to 50", StringComparison.Ordinal));
             Assert.Equal(judged, text.Contains("cap MAXDOP at 8", StringComparison.Ordinal));
         }
 
@@ -297,6 +297,42 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
                 var text = FactAdvice.Compose(key, facts)!.Remediation.Replace("over clamping MAXDOP", "", StringComparison.Ordinal);
                 Assert.False(text.Contains("MAXDOP", StringComparison.OrdinalIgnoreCase), key + ": " + text);
             }
+        }
+    }
+
+    /// <summary>#13343: an Azure SQL Database has no cost threshold for parallelism, so no card names one. From 8 vCores, or with no
+    /// vCore count (0, a DTU or elastic pool database), the cards name the database-scoped MAXDOP. Every other server keeps both.</summary>
+    [Theory]
+    [InlineData(true, 4, false)]
+    [InlineData(true, 8, true)]
+    [InlineData(true, 0, true)]
+    [InlineData(false, 4, false)]
+    [InlineData(false, 16, true)]
+    public void ParallelismCards_NameOnlyTheSettingsTheEngineHas(bool azureSqlDatabase, int processors, bool namesMaxdop)
+    {
+        Fact Wait(string key) => new()
+        {
+            Source = "waits", Key = key, Value = 0.5, Severity = 1,
+            Metadata = new Dictionary<string, double> { ["wait_time_ms"] = 600_000, ["waiting_tasks_count"] = 1_000, ["avg_ms_per_wait"] = 600 },
+        };
+        var highDop = new Fact { Source = "queries", Key = "QUERY_HIGH_DOP", Value = 3, Metadata = new Dictionary<string, double> { ["high_dop_query_count"] = 3 } };
+        var server = new List<Fact> { Config("SERVER_EDITION", azureSqlDatabase ? 5 : 3) };
+        if (processors > 0)
+            server.Add(HardwareFact(azureSqlDatabase, processors, coresPerSocket: 8));
+        var bare = Facts(server.ToArray());
+        var withNumbers = Facts([.. server, Wait("CXPACKET"), Wait("SOS_SCHEDULER_YIELD"), Wait("LATCH_EX"), Wait("LATCH_SH"), highDop]);
+
+        foreach (var facts in new[] { bare, withNumbers })
+        foreach (var key in new[] { "CXPACKET", "THREADPOOL", "THREADPOOL_PARALLEL", "THREADPOOL_MIXED", "THREADPOOL_BLOCKING", "QUERY_HIGH_DOP", "RUNNABLE_TASKS", "LATCH_EX", "LATCH_SH", "SOS_SCHEDULER_YIELD" })
+        {
+            var card = FactAdvice.Compose(key, facts)!;
+            var text = card.Headline + " " + card.Investigation + " " + card.Remediation;
+            Assert.DoesNotContain("  ", text, StringComparison.Ordinal);
+
+            var namesThreshold = text.Contains("cost threshold", StringComparison.OrdinalIgnoreCase) || text.Contains("CTFP", StringComparison.Ordinal);
+            Assert.True(namesThreshold == !azureSqlDatabase || (!azureSqlDatabase && key == "QUERY_HIGH_DOP"), key + ": " + text);
+            if (azureSqlDatabase && key != "THREADPOOL_BLOCKING")
+                Assert.True(namesMaxdop == card.Remediation.Contains("SCOPED CONFIGURATION SET MAXDOP", StringComparison.Ordinal), key + ": " + text);
         }
     }
 
