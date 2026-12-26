@@ -72,6 +72,11 @@ const eventsRow = (body) => mod.buildTimeline({ ...answers, events: data({ event
   .rows.find((r) => r.key === "events").note;
 const eventsUnwatched = eventsRow({ events_status: "unavailable", events_note: "The collector did not run in this range." });
 const eventsQuiet = eventsRow({ events_status: null, events_note: "No control-plane event was stored." });
+/* #13326: quiet by the rule, with failed runs at the window's end, in both shapes of the reply. */
+const eventsFailed = [
+  eventsRow({ events_status: null, events_note: "The newest run failed.", failed_run_note: "The newest run failed." }),
+  mod.buildTimeline({ ...answers, events: { kind: "empty", status: "empty", message: "None.", hints: { failed_run_note: "The newest run failed." }, data: {} } }, window).rows.find((r) => r.key === "events").note,
+];
 /* #13296: Lock has no entry in a watched bucket and in one that nothing watched, and a standby makes restart points. */
 const sparse = mod.buildTimeline({
   ...answers,
@@ -115,7 +120,7 @@ console.log(JSON.stringify({
   autovacuum: row("autovacuum").markers.map((m) => m.text),
   autovacuumCapNote: row("autovacuum").capNote,
   autovacuumNone: noRuns.note,
-  eventsUnwatched, eventsQuiet,
+  eventsUnwatched, eventsQuiet, eventsFailed,
   events: { n: row("events").markers.length, note: row("events").note },
   alerts: row("alerts").markers.map((m) => m.text),
   schema: row("schema").markers.map((m) => m.text),

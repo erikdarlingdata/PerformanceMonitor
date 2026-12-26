@@ -118,6 +118,7 @@ public sealed class DarlingMcpInstanceEventsTools
             string? eventsStatus = null;
             string? gateStatus = null;
             string? failedNote = null;
+            WatchVerdict? judged = null;
             McpWindowNotice? emptyNotice = null;
 
             if (page.Rows.Count == 0)
@@ -152,7 +153,7 @@ public sealed class DarlingMcpInstanceEventsTools
                         postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", cancellationToken);
                 if (gateStatus is null)
                 {
-                    (gateStatus, failedNote) = await Shared.FailedRunsAsync(
+                    (gateStatus, failedNote, judged) = await Shared.FailedRunsAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", windowStart, windowEnd, source.Provider, source.EventLog, logger, cancellationToken);
                 }
             }
@@ -176,8 +177,8 @@ public sealed class DarlingMcpInstanceEventsTools
                 }
                 else if (!nothingElse)
                 {
-                    var verdict = await Shared.JudgeAsync(postgres, resolved.ServerId, "instance_cloud_events", windowStart, windowEnd, logger, cancellationToken);
-                    eventsNote = verdict.Kind == WatchKind.PartlyWatched && failedNote is not null ? $"{verdict.Sentence} {failedNote}" : verdict.Sentence;
+                    var verdict = judged ?? await Shared.JudgeAsync(postgres, resolved.ServerId, "instance_cloud_events", windowStart, windowEnd, logger, cancellationToken);
+                    eventsNote = Shared.WithFailure(verdict.Sentence, failedNote);
                     eventsStatus = verdict.Sentence is null ? null : verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable";
                 }
                 else
@@ -185,7 +186,7 @@ public sealed class DarlingMcpInstanceEventsTools
                     var read = await DarlingMcpWindowNotice.ReadEventAsync(
                         () => CloudDataStart.ProbeEventsAsync(postgres, isSqlServer: true, isAws, resolved.ServerId, resolved.ServerName, windowStart, windowEnd, cancellationToken),
                         null, windowStart, windowEnd, "instance_cloud_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                        watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "instance_cloud_events", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
+                        watched: judged is not null ? () => Task.FromResult(judged) : DarlingMcpWindowNotice.WatchedByTable(postgres, "instance_cloud_events", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
                     emptyNotice = read;
                     var own = McpHelpers.Status(
                         "empty",
@@ -195,7 +196,7 @@ public sealed class DarlingMcpInstanceEventsTools
                             coveredClaim: $". {eventLogStart} recorded none, "
                             + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run).",
                             tail: failedNote is null ? string.Empty : " " + failedNote),
-                        read.AsHints());
+                        Shared.HintsWithFailure(read, failedNote));
                     var answer = await DarlingServerOfflineNote.EmptyAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, windowEnd, own, cancellationToken, windowStart);
                     if ((signalsReason ?? clusterReason) is null)
@@ -204,8 +205,9 @@ public sealed class DarlingMcpInstanceEventsTools
                     }
 
                     /* An offline server's answer replaces the events' own and is the reason for every list. */
-                    eventsNote = Shared.PreconditionMessage(answer);
-                    signalsReason = answer != McpHelpers.WatchedStatus(own) ? eventsNote : signalsReason;
+                    var offline = answer != McpHelpers.WatchedStatus(own);
+                    eventsNote = failedNote is not null && !offline && read.WindowState == "all_clear" ? failedNote : Shared.PreconditionMessage(answer);
+                    signalsReason = offline ? eventsNote : signalsReason;
                     eventsStatus = read.WindowState is null or "all_clear" ? null : Shared.StatusWord(answer);
                 }
             }
@@ -240,6 +242,7 @@ public sealed class DarlingMcpInstanceEventsTools
                 note = source.Note,
                 events_status = eventsStatus,
                 events_note = eventsNote,
+                failed_run_note = failedNote,
                 events = Shared.EventRows(rows),
                 instance_signals = Shared.SignalRows(signals, windowEnd),
                 signals_note = Shared.SignalsNote(signals.Count, signalsReason, source.MetricSource, source.ValueNote, everyMinutes: isAws ? 15 : 5),

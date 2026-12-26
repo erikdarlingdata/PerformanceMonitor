@@ -145,6 +145,27 @@ public sealed class PgInstanceEventsReadLiveTests
             Assert.Contains("Throttling", message, StringComparison.Ordinal);
             Assert.DoesNotContain("111111111111", message, StringComparison.Ordinal);
             Assert.DoesNotContain("healthy answer", message, StringComparison.Ordinal);
+
+            /* #13326: good runs until an hour ago are near enough for the rule to call the day watched, and the failure since then is still named. */
+            await InsertWatchedDayAsync(connection, ct, Collector, "pg_database_stats");
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "DELETE FROM collection_log WHERE server_id = $1 AND collector_name = $2 AND status = 'SUCCESS' AND collection_time > $3",
+                ServerId, Collector, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-60)));
+            var full = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Null(full.GetProperty("events_status").GetString());
+            Assert.Contains("Throttling", full.GetProperty("events_note").GetString(), StringComparison.Ordinal);
+            Assert.StartsWith(full.GetProperty("failed_run_note").GetString()!, full.GetProperty("events_note").GetString(), StringComparison.Ordinal);
+
+            await InsertWatchedDayAsync(connection, ct, "pg_instance_metrics", "pg_instance_cluster");
+            var brief = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal("empty", brief.GetProperty("status").GetString());
+            Assert.Contains("Throttling", brief.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal("all_clear", brief.GetProperty("hints").GetProperty("window_state").GetString());
+            Assert.Contains("Throttling", brief.GetProperty("hints").GetProperty("failed_run_note").GetString(), StringComparison.Ordinal);
+
+            await InsertRunAtAsync(connection, ct, DateTime.UtcNow);
+            var caughtUp = await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct);
+            Assert.DoesNotContain("Throttling", caughtUp, StringComparison.Ordinal);
         });
     }
 

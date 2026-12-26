@@ -370,6 +370,40 @@ public sealed class SqlServerRdsCloudLiveTests
         Assert.Equal(["2"], await RowsAsync(connection, $"SELECT count(*)::text FROM collect.collection_log WHERE {CollectorWatchRules.GoodRunPredicateSql}", ct));
     });
 
+    /// <summary>#13326: the rule calls a day watched when its last good run is an hour old. The failure since then is named until a run has made up for it.</summary>
+    [Fact]
+    public Task AFailureAfterTheLastGoodRun_StaysBesideTheQuietAnswer_UntilARunReadsAgain() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        const string Events = "instance_cloud_events";
+        var throttle = new AmazonServiceException("Rate exceeded", (Exception?)null, ErrorType.Sender, "Throttling", "req-1", HttpStatusCode.BadRequest);
+        for (var hour = 25; hour >= 0; hour--)
+        {
+            await InsertRunAsync(connection, "wait_stats", hour, rows: 1, null, ct);
+            await (hour > 0
+                ? InsertRunAsync(connection, Events, hour, rows: 0, null, ct)
+                : InsertRunAsync(connection, Events, hour, rows: 0, RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", throttle), ct, "ERROR"));
+        }
+
+        var full = await ToolAsync(store, ct);
+        Assert.Null(full.GetProperty("events_status").GetString());
+        Assert.Contains("Throttling", full.GetProperty("events_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Throttling", full.GetProperty("failed_run_note").GetString(), StringComparison.Ordinal);
+
+        for (var hour = 25; hour >= 0; hour--)
+        {
+            await InsertRunAsync(connection, "instance_cloud_metrics", hour, rows: 0, null, ct);
+            await InsertRunAsync(connection, "instance_cloud_state", hour, rows: 0, null, ct);
+        }
+
+        var brief = await ToolAsync(store, ct);
+        Assert.Equal("empty", brief.GetProperty("status").GetString());
+        Assert.Contains("Throttling", brief.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Throttling", brief.GetProperty("hints").GetProperty("failed_run_note").GetString(), StringComparison.Ordinal);
+
+        await InsertRunAsync(connection, Events, hoursAgo: 0, rows: 0, null, ct);
+        Assert.DoesNotContain("Throttling", (await ToolAsync(store, ct)).ToString(), StringComparison.Ordinal);
+    });
+
     /// <summary>#13326: a window of refused runs gives the Viewer's verdict, and says what AWS answered for the part that no read reached.</summary>
     [Theory]
     [InlineData("PERMISSIONS", 2, 24, true, WatchKind.AllClear)]

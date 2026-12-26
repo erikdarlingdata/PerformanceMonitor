@@ -432,8 +432,14 @@ const cloudNoteShort = (rowsKey, noteKey, overRows) => (data) => {
 /* Over rows, the events note is there only when the collector no longer reads the provider's list, so the page shows it there too. */
 export const cloudEventsNoteShort = (data) => {
   if (!data || !Array.isArray(data.events)) return null;
-  if (data.events.length === 0) return cloudEmptyNoteShort(data, data.events_note);
+  /* #13326: a quiet window whose newest reads failed says so for every provider. */
+  if (data.events.length === 0) return !data.events_status && data.failed_run_note ? noteReason(data.failed_run_note) : cloudEmptyNoteShort(data, data.events_note);
   return data.events_note ? noteReason(data.events_note) : null;
+};
+/** #13326: the events panel's empty sentence for a short reply, with the newest failed read after it. Null keeps the panel's own. */
+export const eventsEmptyText = (own) => (data) => {
+  const failed = data && data.hints && data.hints.failed_run_note;
+  return failed ? own + " " + plainText(noteReason(failed)) : null;
 };
 export const cloudMetricsNoteShort = cloudNoteShort("instance_signals", "signals_note", "Each row is the newest reading of one metric, with its own time.");
 export const cloudInstancesNoteShort = cloudNoteShort("cluster_members", "cluster_note", "The newest snapshot of the instances.");

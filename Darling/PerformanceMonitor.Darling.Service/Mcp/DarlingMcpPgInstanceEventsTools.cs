@@ -91,6 +91,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             string? eventsStatus = null;
             string? gateStatus = null;
             string? failedNote = null;
+            WatchVerdict? judged = null;
             var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, resolved.ServerId, cancellationToken);
             var isAzure = MonitoredEngineKind.IsAzurePostgres(engineKind);
             var isGoogle = MonitoredEngineKind.IsGooglePostgres(engineKind);
@@ -115,7 +116,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, cancellationToken);
                 if (gateStatus is null)
                 {
-                    (gateStatus, failedNote) = await FailedRunsAsync(
+                    (gateStatus, failedNote, judged) = await FailedRunsAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", windowStart, windowEnd, provider, log, logger, cancellationToken);
                 }
 
@@ -145,8 +146,8 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 }
                 else if (!nothingElse)
                 {
-                    var verdict = await JudgeAsync(postgres, resolved.ServerId, "pg_instance_events", windowStart, windowEnd, logger, cancellationToken);
-                    eventsNote = verdict.Kind == WatchKind.PartlyWatched && failedNote is not null ? $"{verdict.Sentence} {failedNote}" : verdict.Sentence;
+                    var verdict = judged ?? await JudgeAsync(postgres, resolved.ServerId, "pg_instance_events", windowStart, windowEnd, logger, cancellationToken);
+                    eventsNote = WithFailure(verdict.Sentence, failedNote);
                     eventsStatus = verdict.Sentence is null ? null : verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable";
                 }
                 else
@@ -154,7 +155,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     var read = await DarlingMcpWindowNotice.ReadEventAsync(
                         () => CloudDataStart.ProbeEventsAsync(postgres, isSqlServer: false, isAws, resolved.ServerId, resolved.ServerName, windowStart, windowEnd, cancellationToken),
                         null, windowStart, windowEnd, "pg_instance_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                        watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
+                        watched: judged is not null ? () => Task.FromResult(judged) : DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_instance_events", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
                     emptyNotice = read;
                     var own = McpHelpers.Status(
                         "empty",
@@ -164,7 +165,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                             coveredClaim: $". {char.ToUpperInvariant(log[0])}{log[1..]} recorded none, "
                             + "which is the healthy answer, or the collector has not read the window yet (get_collection_health shows its last run).",
                             tail: failedNote is null ? string.Empty : " " + failedNote),
-                        read.AsHints());
+                        HintsWithFailure(read, failedNote));
                     var answer = await DarlingServerOfflineNote.EmptyAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, windowEnd, own, cancellationToken, windowStart);
                     /* An offline server's answer replaces the events' own and is the reason for every list. */
@@ -175,7 +176,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                         return answer;
                     }
 
-                    eventsNote = PreconditionMessage(answer);
+                    eventsNote = failedNote is not null && !offline && read.WindowState == "all_clear" ? failedNote : PreconditionMessage(answer);
                     signalsReason = offline ? eventsNote : signalsReason;
                     eventsStatus = read.WindowState is null or "all_clear" ? null : StatusWord(answer);
                 }
@@ -218,6 +219,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                      + "last run succeeded: a role without rds:DescribeEvents answers precondition, not an empty list.",
                 events_status = eventsStatus,
                 events_note = eventsNote,
+                failed_run_note = failedNote,
                 events = EventRows(rows),
                 instance_signals = SignalRows(signals, windowEnd),
                 signals_note = SignalsNote(signals.Count, signalsReason, isAzure ? "Azure Monitor" : isGoogle ? "Google Cloud Monitoring" : "CloudWatch"),
@@ -304,24 +306,29 @@ public sealed class DarlingMcpPgInstanceEventsTools
         });
 
     /// <summary>
-    /// What the window's failed runs say about an empty list (#12056, #13326), so that a failed run does not read as 'AWS recorded none'. <c>Status</c> is the
-    /// <c>unavailable</c> answer when no read covered any of the window. <c>Failure</c> is the newest failure when the window was watched only in part. Both are null
-    /// when no run failed or a read, a later one too, covered the window: <see cref="CollectorWatchReader"/> decides that, as it does for the Viewer.
-    /// An error is named by its class, never by AWS's text.
+    /// What the window's failed runs say about an empty list (#12056, #13326), so that a failed run does not read as 'AWS recorded none'. <c>Verdict</c> is
+    /// <see cref="CollectorWatchReader"/>'s, the one the Viewer shows, or null when no run failed. <c>Status</c> is the <c>unavailable</c> answer when no read covered
+    /// any of the window. <c>Failure</c> is the newest failure, to stand beside any other verdict. It is null only when the window was covered and a good run came after
+    /// the failure. An error is named by its class, never by AWS's text.
     /// </summary>
-    internal static async Task<(string? Status, string? Failure)> FailedRunsAsync(
+    internal static async Task<(string? Status, string? Failure, WatchVerdict? Verdict)> FailedRunsAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, DateTime windowStart, DateTime windowEnd, string provider, string log,
         ILogger? logger, CancellationToken cancellationToken)
     {
         string status;
         string? storedMessage;
         DateTime observed;
-        bool anyGood;
+        bool anyGood, goodAfter;
 
         try
         {
             await using var command = postgres.CreateCommand($"""
-                SELECT status, error_message, collection_time, any_good
+                SELECT status, error_message, collection_time, any_good,
+                       EXISTS (
+                           SELECT 1
+                           FROM collection_log
+                           WHERE server_id = $1 AND collector_name = $4 AND collection_time > runs.collection_time AND {CollectorWatchRules.GoodRunPredicateSql}
+                       )
                 FROM (
                     SELECT status, error_message, collection_time, log_id, {CollectorWatchRules.GoodRunPredicateSql} AS good,
                            bool_or({CollectorWatchRules.GoodRunPredicateSql}) OVER () AS any_good
@@ -341,17 +348,19 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
             if (!await reader.ReadAsync(cancellationToken))
             {
-                return (null, null);
+                return (null, null, null);
             }
 
             status = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
             storedMessage = reader.IsDBNull(1) ? null : reader.GetString(1);
             observed = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
             anyGood = !reader.IsDBNull(3) && reader.GetBoolean(3);
+            goodAfter = reader.GetBoolean(4);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return (null, null);
+            logger?.LogWarning(ex, "The failed runs of {Collector} could not be read.", collectorName);
+            return (null, null, null);
         }
 
         /* A refusal and a run that did not look store a sentence that says what to grant or set. */
@@ -364,21 +373,41 @@ public sealed class DarlingMcpPgInstanceEventsTools
         var why = reason ?? "get_collection_log names the failure.";
 
         var verdict = await JudgeAsync(postgres, serverId, collectorName, windowStart, windowEnd, logger, cancellationToken);
-        if (verdict.Kind == WatchKind.PartlyWatched)
+
+        /* The judge allows a gap at the window's end, so a covered window can end in failures that no read has made up for yet. */
+        if (verdict.IsAllClear && goodAfter)
         {
-            return (null, $"The newest failed {collectorName} run in this window {ended}. {why}");
+            return (null, null, verdict);
         }
 
-        /* Rows that are no longer stored have their own sentence, as has a range that could not be judged beside a good run. */
-        if (anyGood || verdict.Kind is WatchKind.AllClear or WatchKind.NotHeld)
+        /* These have a sentence of their own, so the failure goes beside it. */
+        if (anyGood || verdict.Kind is WatchKind.AllClear or WatchKind.PartlyWatched or WatchKind.NotHeld)
         {
-            return (null, null);
+            return (null, $"The newest failed {collectorName} run in this window {ended}. {why}", verdict);
         }
 
         return (McpHelpers.Status(
             "unavailable",
-            $"The newest {collectorName} run for {serverName} in this window {ended}, and no run in the window succeeded, so nothing was read from {log}. "
-            + $"An empty list here is NOT '{provider} recorded none'. {why}"), null);
+            $"The newest {collectorName} run for {serverName} in this window {ended}, and no run in the window read {log}. "
+            + $"An empty list here is NOT '{provider} recorded none'. {why}"), null, verdict);
+    }
+
+    /// <summary>The verdict's sentence, then the newest failure (#13326). Null when both are.</summary>
+    internal static string? WithFailure(string? sentence, string? failure) =>
+        sentence is null || failure is null ? sentence ?? failure : $"{sentence} {failure}";
+
+    /// <summary>An empty answer's hints with <c>failed_run_note</c>, which the web page shows beside its quiet sentence (#13326).</summary>
+    internal static object? HintsWithFailure(McpWindowNotice notice, string? failure)
+    {
+        if (failure is null)
+        {
+            return notice.AsHints();
+        }
+
+        var hints = new Dictionary<string, object?>();
+        notice.AddTo(hints);
+        hints["failed_run_note"] = failure;
+        return hints;
     }
 
     /// <summary>AWS's parameter group status for a member that waits for a reboot (#12056). Matched on the stored text, so the flag is as fresh as the status.</summary>
