@@ -11,10 +11,10 @@ using System.Collections.Generic;
 
 namespace PerformanceMonitor.Ui;
 
-/// <summary>What a change against the baseline says. The cell styles in SharedStyles.xaml pick the color, so it follows the theme (#13312).</summary>
+/// <summary>What a change against the baseline says. The cell styles in SharedStyles.xaml pick the color (#13312).</summary>
 public enum ComparisonDeltaState
 {
-    /// <summary>There is no change to show: the row is new or gone, or the baseline is 0 or unknown.</summary>
+    /// <summary>There is no change to show: the baseline is 0 or unknown, as on a new row.</summary>
     None,
 
     /// <summary>A change inside the thresholds.</summary>

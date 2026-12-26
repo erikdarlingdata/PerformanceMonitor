@@ -480,7 +480,7 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
     /// <summary>
     /// #8187: a lane's value at the precision its magnitude needs, the same for every series count: a whole number plain, ten and
     /// over to one decimal, one and over to two, under one to its two leading significant digits. The chart hover keeps its own
-    /// copy of the rule so neither surface changes with the other.
+    /// copy of the rule so neither surface changes with the other. <see cref="AverageReadsConverter"/> uses it below ten.
     /// </summary>
     internal static string FormatLaneValue(double value, CultureInfo? culture = null)
     {
