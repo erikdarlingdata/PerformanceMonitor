@@ -946,6 +946,7 @@ public partial class ViewerServerTab
         }
 
         ClientStep(timer, "PostgreSQL top queries grid build", () => PgTopQueriesGrid.ItemsSource = statementsTask.Result.Rows.Select(PgDisplay.Statement).ToList());
+        KeepRowsRange(PgTopQueriesGrid, startUtc, endUtc);
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgStatementsNote, statementsNote);
         /* #12050: one of the two grids is drawn. The empty note of the grouped one says why when per-query rows exist and none has a fingerprint. */
         PgTopQueriesGrid.Visibility = byStatement ? Visibility.Collapsed : Visibility.Visible;
@@ -1491,6 +1492,7 @@ public partial class ViewerServerTab
         if (view.FromInsights)
         {
             ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitInsightsGrid.ItemsSource = view.InsightsRows);
+            KeepRowsRange(PgWaitInsightsGrid, startUtc, endUtc);
             PgWaitSamplingGrid.ItemsSource = null;
             ShowWaitSamplingSource(fromInsights: true);
             ShowNote(PgWaitSamplingNote, new PanelNoteText(PgDisplay.WaitInsightsSummary(view.InsightsRows.Count, view.InsightsTotalSessionSeconds), null));
@@ -1507,6 +1509,7 @@ public partial class ViewerServerTab
         var waitMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_wait_sampling", 5));
 
         ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitSamplingGrid.ItemsSource = PgDisplay.WaitSamplingRows(rows));
+        KeepRowsRange(PgWaitSamplingGrid, startUtc, endUtc);
 
         var reset = rows.Any(r => r.CounterReset);
         /* #13412: the two instruments count differently, so the grid starts at the last switch. */
@@ -1565,6 +1568,7 @@ public partial class ViewerServerTab
         readFanOut.Release();
 
         ClientStep(timer, "PostgreSQL kernel stats grid build", () => PgKernelStatsGrid.ItemsSource = rows.Select(PgDisplay.KernelStat).ToList());
+        KeepRowsRange(PgKernelStatsGrid, startUtc, endUtc);
         UpdateTruncationBanner(PgKernelStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Kernel Stats"), startUtc);
 
         var reset = rows.Any(r => r.CounterReset);
@@ -1598,6 +1602,7 @@ public partial class ViewerServerTab
         var rows = await Timed(timer, "PostgreSQL predicate stats read", _dataService.GetPgPredicateStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
 
         ClientStep(timer, "PostgreSQL predicate stats grid build", () => PgPredicateStatsGrid.ItemsSource = rows.Select(PgDisplay.PredicateStat).ToList());
+        KeepRowsRange(PgPredicateStatsGrid, startUtc, endUtc);
 
         var sampled = rows.Count == 0 ? 1.0 : rows[0].SampleRate;
         var misestimated = rows.Count(r => r.WorstEstimateErrorRatio >= 10);
@@ -1640,6 +1645,7 @@ public partial class ViewerServerTab
         readFanOut.Release();
 
         ClientStep(timer, "PostgreSQL captured plans grid build", () => PgCapturedPlansGrid.ItemsSource = rows.Select(PgDisplay.CapturedPlan).ToList());
+        KeepRowsRange(PgCapturedPlansGrid, startUtc, endUtc);
         UpdateTruncationBanner(PgCapturedPlansDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Captured Plans"), startUtc);
 
         var orphans = rows.Count(r => r.QueryId == 0);

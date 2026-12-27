@@ -294,6 +294,7 @@ public partial class ViewerServerTab
             if (mine.TakeGrid())
             {
                 _queryStatsFilterMgr!.UpdateData(rows);
+                KeepRowsRange(QueryStatsGrid, startUtc, endUtc);
                 _queryStatsRowCount = rows.Count;
             }
 
@@ -448,6 +449,7 @@ public partial class ViewerServerTab
             if (mine.TakeGrid())
             {
                 _procStatsFilterMgr!.UpdateData(rows);
+                KeepRowsRange(ProcedureStatsGrid, startUtc, endUtc);
             }
 
             SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
@@ -536,6 +538,7 @@ public partial class ViewerServerTab
             {
                 ClearQueryStoreNotLoadedText();
                 _queryStoreFilterMgr!.UpdateData(rows);
+                KeepRowsRange(QueryStoreGrid, startUtc, endUtc);
             }
 
             SetDefaultSortIfNone(QueryStoreGrid, "TotalDurationMs", ListSortDirection.Descending);
@@ -853,6 +856,7 @@ public partial class ViewerServerTab
         }
 
         ShowQueryStoreRegressionsRows(read);
+        KeepRowsRange(QueryStoreRegressionsGrid, startUtc, endUtc);
         await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc, gridNamesStart);
         AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
         AddQueryStoreRegressionsAfterEndNote(QueryStoreRegressionsTruncationBanner, read);
@@ -1206,6 +1210,7 @@ public partial class ViewerServerTab
             }
 
             _queryStatsFilterMgr!.UpdateData(rows);
+            KeepRowsRange(QueryStatsGrid, e.ReadStartUtc, e.EndUtc);
             UpdateQueryStatsEmptyMessage(rows.Count);
             var floor = await DataStartOrNullAsync(floorTask, "Query Stats");
             if (!mine.IsNewest)
@@ -1285,6 +1290,7 @@ public partial class ViewerServerTab
             }
 
             _procStatsFilterMgr!.UpdateData(rows);
+            KeepRowsRange(ProcedureStatsGrid, e.ReadStartUtc, e.EndUtc);
             var floor = await DataStartOrNullAsync(floorTask, "Procedure Stats");
             if (!mine.IsNewest)
             {
@@ -1399,6 +1405,7 @@ public partial class ViewerServerTab
 
             ClearQueryStoreNotLoadedText();
             _queryStoreFilterMgr!.UpdateData(rows);
+            KeepRowsRange(QueryStoreGrid, e.StartUtc, e.EndUtc);
             var floor = await DataStartOrNullAsync(floorTask, "Query Store");
             if (!mine.IsNewest)
             {
