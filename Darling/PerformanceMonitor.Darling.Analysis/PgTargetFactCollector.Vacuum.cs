@@ -23,11 +23,12 @@ public sealed partial class PgTargetFactCollector
     /// Tables whose latest <see cref="PgTargetScorer.BacklogPersistenceSamples"/> ($4) hourly samples are past the
     /// autovacuum trigger line, worst first. <c>autovacuum_count</c> is cumulative, so the caller differences it and a
     /// negative difference is a stats reset. <c>tables_in_backlog</c> is computed before the LIMIT. $1 server, $2/$3
-    /// window, $5 row limit. An insert-arm sample is past the line only when <c>autovacuum_count</c> did not change since the
-    /// table's previous sample (#13335). The <c>const</c> concatenation lets reflection read the finished SQL.
+    /// window, $5 row limit. An insert-arm sample is past the line only when neither vacuum count changed since the
+    /// table's previous sample (#13335), and a table missing from its database's newest capture is left out (#13467). The <c>const</c> concatenation lets reflection read the finished SQL.
     /// </summary>
     public const string PgTargetAutovacuumBacklogSql = BacklogRunsCte + BacklogProjection + @"
 WHERE l.trailing_samples_past_line >= $4
+AND   l.collection_time = l.database_newest
 ORDER BY
     l.autovacuum_disabled DESC,
     backlog_ratio DESC NULLS LAST,
@@ -41,6 +42,7 @@ LIMIT $5";
     public const string PgTargetAutovacuumDisabledSql = BacklogRunsCte + BacklogProjection + @"
 WHERE l.autovacuum_disabled
 AND   l.trailing_samples_past_line >= $4
+AND   l.collection_time = l.database_newest
 ORDER BY
     backlog_ratio DESC NULLS LAST,
     GREATEST(l.dead_tuples, l.inserts_since_vacuum) DESC
@@ -65,12 +67,14 @@ WITH raw AS (
         -- The collector always stores a line, so on collected samples only autovacuum off makes it silent.
         COALESCE(analyze_threshold IS NULL OR analyze_threshold < 0 OR autovacuum_disabled, FALSE) AS line_silent,
         MAX(GREATEST(last_analyze, last_autoanalyze)) OVER (
-            PARTITION BY database_name, schema_name, table_name
+            PARTITION BY database_name, schema_name, table_name, (is_partitioned_parent IS TRUE)
             ORDER BY collection_time
-            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_stamp
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_stamp,
+        is_partitioned_parent,
+        -- A capture can hold only a partitioned parent, so parents count as captures and are left out after it.
+        MAX(collection_time) OVER (PARTITION BY database_name) AS database_newest
     FROM pg_autovacuum_stats
     WHERE server_id = $1
-    AND   is_partitioned_parent IS NOT TRUE
     AND   collection_time >= $2
     AND   collection_time <= $3
 ),
@@ -103,13 +107,14 @@ samples AS (
         FROM raw AS r
         LEFT JOIN resets AS rs
             ON rs.database_name IS NOT DISTINCT FROM r.database_name
+        WHERE r.is_partitioned_parent IS NOT TRUE
     ) AS n
 ),
 captures AS (
     SELECT
         database_name, collection_time,
         LAG(collection_time) OVER (PARTITION BY database_name ORDER BY collection_time) AS prev_capture_time
-    FROM (SELECT DISTINCT database_name, collection_time FROM samples) AS d
+    FROM (SELECT DISTINCT database_name, collection_time FROM raw) AS d
 ),
 stepped AS (
     SELECT
@@ -139,12 +144,9 @@ marked AS (
                  OR (s.analyzed_at IS NOT NULL AND s.analyzed_at > COALESCE(s.prev_analyzed_at, '-infinity'::timestamp))),
             FALSE) AS run_break,
         COUNT(*) OVER per_table AS samples_in_window,
-        MAX(CASE WHEN NOT (s.past_line OR s.never_stale) THEN s.collection_time END) OVER per_table AS last_clear_time,
-        MAX(s.collection_time) OVER per_db AS database_newest
+        MAX(CASE WHEN NOT (s.past_line OR s.never_stale) THEN s.collection_time END) OVER per_table AS last_clear_time
     FROM stepped AS s
-    WINDOW
-        per_table AS (PARTITION BY s.database_name, s.schema_name, s.table_name),
-        per_db AS (PARTITION BY s.database_name)
+    WINDOW per_table AS (PARTITION BY s.database_name, s.schema_name, s.table_name)
 ),
 broken AS (
     SELECT
@@ -332,13 +334,17 @@ WITH samples AS (
         (vacuum_threshold > 0 AND dead_tuples > vacuum_threshold) AS dead_past_line,
         /* A finished vacuum resets the insert count, so a busy table that is over the line again is not behind. */
         (insert_vacuum_threshold > 0 AND inserts_since_vacuum > insert_vacuum_threshold
-            AND COALESCE(autovacuum_count = LAG(autovacuum_count) OVER per_table, true)) AS insert_past_line
+            AND COALESCE(autovacuum_count = LAG(autovacuum_count) OVER per_table, true)
+            AND COALESCE(vacuum_count = LAG(vacuum_count) OVER per_table, true)) AS insert_past_line,
+        is_partitioned_parent,
+        /* The collector stores no row for a table without pending work, so a table that the newest capture of its database does not hold has no backlog.
+           A capture can hold only a partitioned parent, so parents count here and are left out after it. */
+        MAX(collection_time) OVER (PARTITION BY database_name) AS database_newest
     FROM pg_autovacuum_stats
     WHERE server_id = $1
-    AND   is_partitioned_parent IS NOT TRUE
     AND   collection_time >= $2
     AND   collection_time <= $3
-    WINDOW per_table AS (PARTITION BY database_name, schema_name, table_name ORDER BY collection_time)
+    WINDOW per_table AS (PARTITION BY database_name, schema_name, table_name, (is_partitioned_parent IS TRUE) ORDER BY collection_time)
 ),
 marked AS (
     SELECT
@@ -347,6 +353,7 @@ marked AS (
         COUNT(*) OVER per_table AS samples_in_window,
         MAX(CASE WHEN NOT (dead_past_line OR insert_past_line) THEN collection_time END) OVER per_table AS last_clear_time
     FROM samples AS s
+    WHERE s.is_partitioned_parent IS NOT TRUE
     WINDOW per_table AS (PARTITION BY database_name, schema_name, table_name)
 ),
 runs AS (
@@ -804,6 +811,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
                     ServerId = context.ServerId,
                     DatabaseName = databaseName,
                     ObjectName = rowName,
+                    Relation = PgRelationName.From(schema, table),
                     Metadata =
                     {
                         [PgTargetScorer.BacklogRatioKey] = ratio,
@@ -914,6 +922,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
                     ServerId = context.ServerId,
                     DatabaseName = databaseName,
                     ObjectName = rowName,
+                    Relation = PgRelationName.From(schema, table),
                     Metadata =
                     {
                         [PgTargetScorer.StaleStatsRatioKey] = ratio,
@@ -1008,6 +1017,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
                     ServerId = context.ServerId,
                     DatabaseName = databaseName,
                     ObjectName = rowName,
+                    Relation = PgRelationName.From(schema, table),
                     Metadata =
                     {
                         [PgTargetScorer.StaleStatsRatioKey] = ratio,
@@ -1107,6 +1117,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
                 ServerId = context.ServerId,
                 DatabaseName = databaseName,
                 ObjectName = string.IsNullOrEmpty(table) ? null : string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}",
+                Relation = PgRelationName.From(schema, table),
                 Metadata =
                 {
                     [PgTargetScorer.BacklogRatioKey] = ratio,

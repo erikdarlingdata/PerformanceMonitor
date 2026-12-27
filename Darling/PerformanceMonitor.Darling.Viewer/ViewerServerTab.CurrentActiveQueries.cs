@@ -7,9 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Windows;
-using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -29,6 +29,32 @@ public partial class ViewerServerTab
         "Read-only viewer: the live fetch queues a request for the service in the MONITORING STORE, which a "
         + "read-only seat can't write to. Nothing is sent to or written on the monitored server. Reconnect "
         + "with a read-write store profile to fetch live active queries.";
+
+    /* The last finished read, kept whole so a later change of the database filter filters it again (#13644). */
+    private (List<ViewerQuerySnapshotRow> Rows, bool IncludeMonitor, string Stamp)? _liveActiveRead;
+    private string? _liveActiveLine;
+
+    /// <summary>Binds the kept read under the filter of now. The status changes only while it still shows the line of that read.</summary>
+    private void ReapplyDatabaseFilterToLiveRows()
+    {
+        if (_liveActiveRead is not null)
+        {
+            var ownsStatus = CurrentActiveQueriesStatus.Text == _liveActiveLine;
+            var line = DrawLiveActiveRead();
+            if (ownsStatus)
+            {
+                CurrentActiveQueriesStatus.Text = line;
+            }
+        }
+    }
+
+    private string DrawLiveActiveRead()
+    {
+        var read = _liveActiveRead!.Value;
+        var (shown, line) = ViewerDataService.CurrentActiveQueriesView(read.Rows, read.IncludeMonitor, SelectedDatabaseFilter, read.Stamp);
+        PerformanceMonitor.Ui.DataGridSort.ReplaceItems(CurrentActiveQueriesGrid, shown);
+        return _liveActiveLine = line;
+    }
 
     /// <summary>Refresh button — fires the live fetch (never auto-fires; a live server hit is explicit).</summary>
     private async void RefreshCurrentActiveQueries_Click(object sender, RoutedEventArgs e)
@@ -54,14 +80,9 @@ public partial class ViewerServerTab
             {
                 case ActiveQueriesLiveStatus.Fetched:
                     /* #7573: follows the Active Queries page's Monitor statements switch (left out by default). */
-                    var includeMonitor = ActiveQueriesIncludeMonitor;
-                    var shown = ViewerDataService.LeaveOutMonitorRows(result.Rows, includeMonitor);
-                    CurrentActiveQueriesGrid.ItemsSource = shown;
                     var stamp = ViewerTimeHelper.FormatForDisplay(DateTime.UtcNow, "yyyy-MM-dd HH:mm:ss");
-                    var leftOut = !includeMonitor && shown.Count < result.Rows.Count ? " The monitor's own statements are left out." : "";
-                    CurrentActiveQueriesStatus.Text = (shown.Count == 0
-                        ? $"No user requests running as of {stamp}."
-                        : $"{CountText.Plural(shown.Count, "running request")} as of {stamp}.") + leftOut;
+                    _liveActiveRead = (result.Rows, ActiveQueriesIncludeMonitor, stamp);
+                    CurrentActiveQueriesStatus.Text = DrawLiveActiveRead();
                     break;
 
                 case ActiveQueriesLiveStatus.TimedOut:

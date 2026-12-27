@@ -80,6 +80,8 @@ SELECT
     CAST(count(*) FILTER (WHERE c.class = 'too_many_connections' AND c.message LIKE 'too many connections for %') AS bigint) AS scoped_events,
     CAST(count(*) FILTER (WHERE c.class = 'too_many_connections'
                           AND (c.message LIKE 'sorry, too many clients already%' OR c.message LIKE 'remaining connection slots are reserved%')) AS bigint) AS server_wide_events,
+    CAST(count(*) FILTER (WHERE c.class = 'out_of_memory' AND c.message LIKE 'out of shared memory%') AS bigint) AS shared_memory_events,
+    CAST(count(*) FILTER (WHERE c.class = 'out_of_memory' AND c.message LIKE 'out of memory%') AS bigint) AS backend_memory_events,
     CAST(count(c.client_address) AS bigint)                 AS events_with_address,
     CAST(count(DISTINCT c.client_address) AS bigint)        AS addresses
 FROM classified AS c
@@ -122,7 +124,7 @@ AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
 AND   coalesce(c.source, '') NOT IN ('user', 'database', 'database user')
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
-AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multiplier', 'maintenance_work_mem', 'max_connections', 'superuser_reserved_connections', 'reserved_connections')";
+AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multiplier', 'maintenance_work_mem', 'max_connections', 'max_locks_per_transaction', 'superuser_reserved_connections', 'reserved_connections')";
 
     /// <summary>The class names the SQL returns, mapped to the fact key each one scores under.</summary>
     private static readonly (string Class, string Key)[] s_logExhaustionClasses =
@@ -156,7 +158,7 @@ AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multipl
     /// </summary>
     private async Task AddLogExhaustionFactsAsync(AnalysisContext context, List<Fact> facts)
     {
-        var rows = new Dictionary<string, (long Events, DateTime? First, DateTime? Last, long TextMatched, long MaxPerMinute, long Scoped, long ServerWide, long WithAddress, long Addresses)>();
+        var rows = new Dictionary<string, (long Events, DateTime? First, DateTime? Last, long TextMatched, long MaxPerMinute, long Scoped, long ServerWide, long SharedMemory, long BackendMemory, long WithAddress, long Addresses)>();
         long logRows = 0, errorRowsWithoutState = 0, errorRowsWithState = 0;
         string? lcMessages = null;
         var settings = new Dictionary<string, double>();
@@ -182,7 +184,9 @@ AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multipl
                         ToInt64(reader.GetValue(6)),
                         ToInt64(reader.GetValue(7)),
                         ToInt64(reader.GetValue(8)),
-                        ToInt64(reader.GetValue(9)));
+                        ToInt64(reader.GetValue(9)),
+                        ToInt64(reader.GetValue(10)),
+                        ToInt64(reader.GetValue(11)));
                 }
             }
 
@@ -294,6 +298,13 @@ AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multipl
                 fact.Metadata["server_wide_events"] = row.ServerWide;
             }
 
+            /* #13464: 53200 is a full shared lock table AND a backend that got no memory. The HINT is not stored, so the message tells them apart. */
+            if (key == PgTargetFactKeys.PgLogOutOfMemory)
+            {
+                fact.Metadata[PgTargetScorer.LogSharedMemoryEventsKey] = row.SharedMemory;
+                fact.Metadata[PgTargetScorer.LogBackendMemoryEventsKey] = row.BackendMemory;
+            }
+
             if (key == PgTargetFactKeys.PgLogAuthBurst)
             {
                 fact.Metadata[PgTargetScorer.LogAuthMaxPerMinuteKey] = row.MaxPerMinute;
@@ -308,6 +319,7 @@ AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multipl
                 (PgTargetScorer.LogSettingHashMemMultiplierKey, "hash_mem_multiplier"),
                 (PgTargetScorer.LogSettingMaintenanceWorkMemKbKey, "maintenance_work_mem"),
                 (PgTargetScorer.LogSettingMaxConnectionsKey, "max_connections"),
+                (PgTargetScorer.LogSettingMaxLocksPerTransactionKey, "max_locks_per_transaction"),
                 (PgTargetScorer.LogSettingReservedConnectionsKey, "superuser_reserved_connections"),
                 (PgTargetScorer.LogSettingReservedConnectionsPg16Key, "reserved_connections"),
             })

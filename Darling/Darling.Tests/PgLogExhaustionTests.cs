@@ -109,7 +109,10 @@ public sealed class PgLogExhaustionScoringTests
 
         var disk = Advise(Make(PgTargetFactKeys.PgLogDiskFull, 3, seen.Append((PgTargetScorer.LogSettingTempFileLimitKbKey, -1)).ToArray()));
         Assert.Contains("get_pg_host_stats", disk.Remediation, StringComparison.Ordinal);
+        Assert.Contains("Never delete files from pg_wal", disk.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("move old WAL", disk.Remediation, StringComparison.Ordinal);
         Assert.Contains("ALTER SYSTEM SET temp_file_limit", disk.Remediation, StringComparison.Ordinal);
+        Assert.InRange(disk.Remediation.IndexOf("size it under the free space", StringComparison.Ordinal), 0, disk.Remediation.IndexOf("ALTER SYSTEM SET temp_file_limit", StringComparison.Ordinal));
         Assert.Contains("first at 2026-09-21", disk.Headline, StringComparison.Ordinal);
 
         var diskLimited = Advise(Make(PgTargetFactKeys.PgLogDiskFull, 3, (PgTargetScorer.LogSettingTempFileLimitKbKey, 52428800)));
@@ -340,6 +343,47 @@ public sealed class PgLogExhaustionFactLiveTests
             await PlantAsync(connection, start.AddHours(2), "42P01", "ERROR", "Relation existiert nicht", "o1", ct);
             var afterFacts = (await CollectAsync(postgres, start, end)).Where(f => f.Key.StartsWith("PG_LOG_", StringComparison.Ordinal)).ToList();
             Assert.Equal(PgTargetFactKeys.PgLogForkFailed, Assert.Single(afterFacts).Key);
+            ok = true;
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(cs, ok, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13464: 53200 is a full lock table or a backend without memory. The stored message decides, and a message that does not say leaves both.</summary>
+    [Theory]
+    [InlineData("out of shared memory", true, false)]
+    [InlineData("out of memory", false, true)]
+    [InlineData("Speicher aufgebraucht", true, true)]
+    [InlineData(null, true, true)]
+    public async Task AFullLockTable_AndALackOfMemory_GetTheirOwnAdvice(string? message, bool locks, bool memory)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, postgres, cs) = await OpenAsync(ct);
+        await using var _ = postgres;
+        var ok = false;
+        try
+        {
+            var end = LiveClock.AnchoredEnd();
+            var start = end.AddHours(-6);
+            await PlantSettingAsync(connection, end.AddMinutes(-5), "max_locks_per_transaction", "64", ct);
+            await PlantAsync(connection, start.AddHours(1), "53200", "ERROR", message, "m1", ct);
+
+            var fact = Assert.Single(await CollectAsync(postgres, start, end), f => f.Key == PgTargetFactKeys.PgLogOutOfMemory);
+            var advice = PgTargetAdvice.Compose(fact.Key, new Dictionary<string, Fact> { [fact.Key] = fact })!;
+            Assert.Equal(locks, advice.Remediation.Contains("ALTER SYSTEM SET max_locks_per_transaction = 128;", StringComparison.Ordinal));
+            Assert.Equal(memory, advice.Remediation.Contains("Lower work_mem", StringComparison.Ordinal));
+            /* The check that picks the setting comes before the command (#13627). */
+            if (locks)
+            {
+                var check = advice.Remediation.IndexOf("max_pred_locks_per_transaction", StringComparison.Ordinal);
+                Assert.InRange(check, 0, advice.Remediation.IndexOf("ALTER SYSTEM SET max_locks_per_transaction", StringComparison.Ordinal));
+            }
+            Assert.Equal(locks && memory, advice.Investigation.Contains("HINT", StringComparison.Ordinal));
+            /* The split reads the message, so it does depend on the language. */
+            Assert.Equal(locks && memory, !advice.Investigation.Contains("language does not matter", StringComparison.Ordinal));
             ok = true;
         }
         finally

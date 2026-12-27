@@ -164,6 +164,16 @@ public partial class ServerTab : UserControl
             () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, baseline.From, baseline.To)),
             $"[{_server.DisplayName}] {relation} baseline", baseline.From, baseline.To);
 
+    /// <summary>#13437: <see cref="StartBaselineDataStart"/> for whole Query Store intervals: where the first counted one starts.</summary>
+    private async Task<DateTime?> StartQueryStoreCountedFrom(
+        QueryStoreFinishedIntervals.Window window, (DateTime From, DateTime To) baseline, System.Collections.Generic.IReadOnlyList<string>? databases)
+    {
+        var floor = await StartBaselineDataStart(QueryWindowRelation.QueryStoreStats, baseline);
+        return await ProbeWindowFloorOrNullAsync(
+            () => Task.Run(() => _dataService.GetQueryStoreCountedFromAsync(_serverId, floor, baseline.From, window, databases)),
+            $"[{_server.DisplayName}] {QueryWindowRelation.QueryStoreStats} baseline intervals", baseline.From, baseline.To);
+    }
+
     /// <summary>
     /// #13201: a baseline held only in part gets its note on the banner and its held length on the rows
     /// (<see cref="ComparisonBaselineNote.StampHeldPart"/>). One with no rows says why, and its rows are NEW only when it was watched and is
@@ -172,14 +182,14 @@ public partial class ServerTab : UserControl
     /// </summary>
     private void NoteBaseline(
         DateTime? start, WatchVerdict? emptyBaseline, System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, (DateTime From, DateTime To) current,
-        (DateTime From, DateTime To) baseline, DataGrid grid, TextBlock banner)
+        (DateTime From, DateTime To) baseline, DataGrid grid, TextBlock banner, bool wholeIntervals = false)
     {
         var zone = GetPickerZone();
         string Format(DateTime time) => DisplayZone.Format(time, zone, BaselineTimeFormat);
         static bool IsTruncated(DateTime? floor, DateTime from) => McpQueryTools.IsWindowTruncated(floor, from);
         var note = emptyBaseline is { } verdict
             ? ComparisonBaselineNote.NoteEmpty(items, verdict, baseline, start, IsTruncated, Format)
-            : ComparisonBaselineNote.StampHeldPart(items, current, baseline, start, IsTruncated, Format);
+            : ComparisonBaselineNote.StampHeldPart(items, current, baseline, start, IsTruncated, Format, wholeIntervals);
         if (note is not null)
         {
             banner.Text += note;
@@ -334,7 +344,8 @@ public partial class ServerTab : UserControl
         /* #13342: both windows hold finished intervals only, so the border is read before the rows. */
         var pick = CompareToCombo.SelectedIndex;
         var (pickedStart, pickedEnd, databases) = (currentStart, currentEnd, SelectedDatabaseFilter);
-        var finished = await Task.Run(() => _dataService.ResolveFinishedQueryStoreWindowAsync(_serverId, pickedStart, pickedEnd, databases));
+        var shiftDays = (currentStart - baselineRange.Value.From).Days;
+        var finished = await Task.Run(() => _dataService.ResolveFinishedQueryStoreWindowAsync(_serverId, pickedStart, pickedEnd, databases, shiftDays));
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
 
         (currentStart, currentEnd) = (finished.Start, finished.End);
@@ -343,19 +354,15 @@ public partial class ServerTab : UserControl
         if (!finished.HasInterval)
         {
             QueryStoreComparisonGrid.ItemsSource = null;
-            await ShowEmptyTextAsync(QueryStoreFinishedIntervals.NoInterval);
+            await ShowEmptyTextAsync(finished.NoIntervalText);
             return;
         }
 
-        var read = Task.Run(() => _dataService.GetQueryStoreComparisonAsync(
-            _serverId, currentStart, currentEnd,
-            baselineRange.Value.From, baselineRange.Value.To, databases));
-        var dataStart = StartBaselineDataStart(QueryWindowRelation.QueryStoreStats, baselineRange.Value);
-        var items = finished.Compared(await read, item => item.DatabaseName);
+        var read = Task.Run(() => _dataService.GetFinishedQueryStoreComparisonAsync(
+            _serverId, finished, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases));
+        var dataStart = StartQueryStoreCountedFrom(finished, baselineRange.Value, databases);
+        var items = await read;
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
-
-        /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */
-        ComparisonItemBase.StampWindows(items, currentStart, currentEnd, baselineRange.Value.From, baselineRange.Value.To);
 
         var sorted = items
             .OrderBy(x => x.SortGroup)
@@ -376,7 +383,7 @@ public partial class ServerTab : UserControl
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "query_store", QueryWindowRelation.QueryStoreStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
-        NoteBaseline(start, emptyBaseline, items, (currentStart, currentEnd), baselineRange.Value, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
+        NoteBaseline(start, emptyBaseline, items, (currentStart, currentEnd), baselineRange.Value, QueryStoreComparisonGrid, QueryStoreComparisonBanner, wholeIntervals: true);
 
         /* How much of the picked range was watched: the compared window ends where the watching did. */
         async System.Threading.Tasks.Task ShowEmptyTextAsync(string own)

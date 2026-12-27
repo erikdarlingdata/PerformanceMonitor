@@ -44,6 +44,10 @@ public sealed class FailedSendBackoff
     public static bool EveryChannelFailed(AlertDelivery? delivery) =>
         delivery is { Sent: false, SendError: not null };
 
+    /// <summary>True when the notification cooldown held the send and no channel received it (#13544).</summary>
+    public static bool HeldByCooldown(AlertDelivery? delivery) =>
+        delivery is { Sent: false, Channel: AlertDelivery.ChannelThrottled };
+
     /// <summary>
     /// The one delivery a Per-event split reports (#4822), from the N it sent: the first that reached a channel
     /// (<see cref="AlertDelivery.Sent"/>), so the alert is not sent again. Otherwise the first for which

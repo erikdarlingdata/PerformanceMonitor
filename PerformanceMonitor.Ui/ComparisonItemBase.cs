@@ -51,6 +51,9 @@ public abstract class ComparisonItemBase
     public double WindowHours { get; set; }
     public double BaselineWindowHours { get; set; }
 
+    /// <summary>#13437: where the baseline this row was read over ends, null when not stamped. A database can have a window of its own.</summary>
+    internal DateTime? BaselineWindowEnd { get; private set; }
+
     /// <summary>The column tooltip for Exec Delta (#11995).</summary>
     public const string ExecutionDeltaToolTip =
         "Change in executions between the window and the baseline. When the baseline is shorter than the window "
@@ -68,6 +71,21 @@ public abstract class ComparisonItemBase
         {
             item.WindowHours = hours;
             item.BaselineWindowHours = baselineHours;
+            item.BaselineWindowEnd = baselineEnd;
+        }
+    }
+
+    /// <summary>#13437: the baseline is held from <paramref name="heldFrom"/> on: each row's length runs from there to the end of its own baseline.</summary>
+    internal static void StampHeldFrom(IEnumerable<ComparisonItemBase> items, (DateTime From, DateTime To) current, (DateTime From, DateTime To) baseline, DateTime heldFrom)
+    {
+        foreach (var item in items)
+        {
+            if (item.BaselineWindowEnd is null)
+            {
+                StampWindows([item], current.From, current.To, baseline.From, baseline.To);
+            }
+
+            item.BaselineWindowHours = Math.Max(0, (item.BaselineWindowEnd!.Value - heldFrom).TotalHours);
         }
     }
 

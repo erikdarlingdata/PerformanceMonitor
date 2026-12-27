@@ -99,6 +99,33 @@ public sealed class FinOpsRecommendationsReadsLiveTests
         Assert.False(await DarlingFinOpsRecommendationsReader.HasQueryStatsCoverageAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdC, TimeoutSeconds, ct));
     }
 
+    /// <summary>#13588: the span runs from the first to the last sample with reads, the samples that the sample count counts.</summary>
+    [Fact]
+    public async Task ASampleWithWritesOnly_DoesNotStretchTheStorageTierSpan()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddDays(-5), "Sales", 0, 0, 300, 1);
+            await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-6), "Sales", 800, 1, 0, 0);
+            await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-4), "Sales", 800, 1, 0, 0);
+            await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-1), "Sales", 0, 0, 300, 1);
+        }
+
+        var row = Assert.Single(await DarlingFinOpsRecommendationsReader.GetStorageTierIoAsync(
+            dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdA, now.AddDays(-7), TimeoutSeconds, ct));
+
+        Assert.Equal((2L, 600L), (row.WindowSamples, row.TotalWrites));
+        Assert.Equal(TimeSpan.FromHours(2), row.LastSample!.Value - row.FirstSample!.Value);
+    }
+
     /// <summary>#13487: the writes of a log file that nobody reads count, and the limit of 1,000 reads is still one for the whole database.</summary>
     [Fact]
     public async Task SlowWritesOfAFileThatIsNeverRead_CountInTheStorageTierRead()
@@ -315,6 +342,118 @@ VALUES ($1, $2, $3, $4, $5,
         FALSE, FALSE)",
             CollectionIdGenerator.Next(), at, FinOpsRecommendationsGoldenLiveTests.ServerIdA, FinOpsRecommendationsGoldenLiveTests.ServerNameA, db,
             encrypted.HasValue ? encrypted.Value : (object)DBNull.Value);
+
+    /// <summary>#13588: a database that the newest capture does not list was not checked, so no saving is named. The databases that the capture
+    /// never lists (the system databases, the monitor's own and the excluded ones) do not hold the advice back.</summary>
+    [Fact]
+    public async Task EditionAdvice_NamesNoSaving_WhileACurrentDatabaseIsMissingFromTheCapture()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct, DateTime.UtcNow);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var idA = FinOpsRecommendationsGoldenLiveTests.ServerIdA;
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM database_config WHERE server_id = $1", idA);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM database_states WHERE server_id = $1", idA);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', ARRAY['scratch_*'])",
+            idA, FinOpsRecommendationsGoldenLiveTests.ServerNameA);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await InsertConfigAsync(connection, ct, now.AddDays(-2), "tempdb", false);
+        await InsertConfigAsync(connection, ct, now.AddDays(-2), "Sales", false);
+
+        async Task StatesAsync(DateTime at, params string[] databases)
+        {
+            foreach (var database in databases)
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,9,'ONLINE',FALSE)",
+                    CollectionIdGenerator.Next(), at, idA, FinOpsRecommendationsGoldenLiveTests.ServerNameA, database);
+        }
+
+        async Task<FinOpsRecommendation> LicensingAsync() =>
+            Assert.Single(await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct),
+                r => r.Category == "Licensing");
+
+        string[] listed = ["master", "model", "msdb", "tempdb", "PerformanceMonitor", "scratch_1", "Sales"];
+        await StatesAsync(now.AddMinutes(-20), listed);
+        Assert.Equal(400m, (await LicensingAsync()).EstMonthlySavings);
+
+        await StatesAsync(now.AddMinutes(-10), [.. listed, "NewDb"]);
+        var notChecked = await LicensingAsync();
+        Assert.Null(notChecked.EstMonthlySavings);
+        Assert.Contains("NewDb", notChecked.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("scratch_1", notChecked.Detail, StringComparison.Ordinal);
+    }
+
+    /* #13610: the captured row belongs to the dropped database of that name, so its encryption flag says nothing about the new one. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EditionAdvice_CountsADatabaseCreatedAgainSinceTheCapture_AsNotChecked(bool droppedOneWasEncrypted)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct, DateTime.UtcNow);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var idA = FinOpsRecommendationsGoldenLiveTests.ServerIdA;
+        foreach (var table in new[] { "database_config", "database_states", "collect.database_protection" })
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM {table} WHERE server_id = $1", idA);
+
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var captured = now.AddDays(-2);
+        await InsertConfigAsync(connection, ct, captured, "Sales", false);
+        await InsertConfigAsync(connection, ct, captured, "Orders", false);
+
+        async Task ProtectionAsync(DateTime at, string database, DateTime? created) =>
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.database_protection (collection_id, collection_time, server_id, server_name, database_name, create_date) VALUES ($1,$2,$3,$4,$5,$6)",
+                CollectionIdGenerator.Next(), at, idA, FinOpsRecommendationsGoldenLiveTests.ServerNameA, database, created);
+
+        async Task<FinOpsRecommendation> LicensingAsync() =>
+            Assert.Single(await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct),
+                r => r.Category == "Licensing");
+
+        /* An older database and one with no known create time both stay checked. */
+        await ProtectionAsync(now.AddHours(-2), "Sales", captured.AddHours(-1));
+        await ProtectionAsync(now.AddHours(-2), "Orders", null);
+        Assert.Equal(400m, (await LicensingAsync()).EstMonthlySavings);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE database_config SET is_encrypted = $2 WHERE server_id = $1 AND database_name = 'Orders'", idA, droppedOneWasEncrypted);
+        await ProtectionAsync(now.AddHours(-1), "Sales", captured.AddHours(-1));
+        await ProtectionAsync(now.AddHours(-1), "Orders", captured.AddHours(1));
+
+        /* The answer is the same with no list of current databases and with one. */
+        foreach (var listed in new[] { false, true })
+        {
+            if (listed)
+            {
+                foreach (var database in new[] { "Sales", "Orders" })
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,9,'ONLINE',FALSE)",
+                        CollectionIdGenerator.Next(), now.AddMinutes(-10), idA, FinOpsRecommendationsGoldenLiveTests.ServerNameA, database);
+            }
+
+            var notChecked = await LicensingAsync();
+            Assert.Null(notChecked.EstMonthlySavings);
+            Assert.Equal("Low", notChecked.Severity);
+            Assert.Contains("Orders", notChecked.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("Sales", notChecked.Detail, StringComparison.Ordinal);
+        }
+    }
 
     /* #13429: server A is Enterprise before 2019, where TDE decides. No configuration capture is not the same as no TDE. */
     [Fact]

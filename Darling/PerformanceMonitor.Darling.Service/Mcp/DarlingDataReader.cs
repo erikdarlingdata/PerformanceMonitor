@@ -1527,6 +1527,9 @@ internal sealed class CollectorHealth
     /// </summary>
     internal int? EffectiveFrequencyMinutes { get; set; }
 
+    /// <summary>#13511: the schedule has the collector switched off on this server, so the sweep figures leave it out.</summary>
+    internal bool SwitchedOff { get; set; }
+
     /// <summary>
     /// #9101: the success count the ladder reads (<see cref="CollectorHealthClassifier.SuccessCountForLadder"/>): zero when the
     /// window's successes all stored nothing and every run since is EXTENSION_MISSING, else <see cref="SuccessCount"/>.

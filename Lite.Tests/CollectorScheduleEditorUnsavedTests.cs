@@ -155,6 +155,25 @@ public sealed class CollectorScheduleEditorUnsavedTests
         });
     }
 
+    [Theory]
+    [InlineData(MessageBoxResult.Yes)]
+    [InlineData(MessageBoxResult.No)]
+    public void ApplyingTheDefaultToAll_WithUnsavedEdits_AsksOnce_AndNoServerKeepsItsOwnSchedule(MessageBoxResult answer)
+    {
+        OnShownWindow(forServer: true, h =>
+        {
+            Type(h, "wait_stats", "Every (min)", "9");
+            h.Answer = answer;
+            h.Window.AskYesNo = (_, _, _) => MessageBoxResult.Yes;
+
+            h.Window.ApplyDefaultToAllButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+            Assert.Equal(1, h.Asked);
+            Assert.False(h.Schedules.HasServerOverride(ServerId));
+            Assert.True(h.Window.UseDefaultCheckBox.IsChecked);
+        });
+    }
+
     [Fact]
     public void Closing_WithUnsavedEdits_AsksFirst()
     {

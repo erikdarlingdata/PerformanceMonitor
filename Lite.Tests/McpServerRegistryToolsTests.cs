@@ -319,6 +319,12 @@ public sealed class McpServerRegistryToolsTests : IDisposable
         Assert.Equal("<password>", previous.GetProperty("password").GetString());
         Assert.DoesNotContain(Secret, root.GetProperty("undo").GetString()!, StringComparison.Ordinal);
         Assert.Contains("password", root.GetProperty("undo").GetString()!, StringComparison.Ordinal);
+
+        var literals = Parse(McpDataDetailMasker.ForAnswer(McpDataDetail.MaskLiterals).Answer(answer));
+        Assert.Equal(root.GetProperty("undo").GetString(), literals.GetProperty("undo").GetString());
+        var metadata = Parse(McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(answer));
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, metadata.GetProperty("undo").ValueKind);
+        Assert.Equal(root.GetProperty("undo_note").GetString() + " " + McpDataDetailMasker.UndoLeftOut, metadata.GetProperty("undo_note").GetString());
     }
 
     [Theory]

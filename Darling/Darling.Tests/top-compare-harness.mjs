@@ -166,7 +166,7 @@ async function finished(tc) {
       moved: await draw("querystore", (days) => (days === "0" ? reply(88, end) : reply(88, before))),
       onBorder: await draw("querystore", (days) => (days === "0" ? reply(88, "2026-10-21T16:54:00Z") : reply(88, "2026-10-20T16:54:00Z"))),
       /* The earlier window's read saw a collection this window's read did not. */
-      raced: await draw("querystore", (days) => (days === "0" ? reply(88, end) : days === "1" ? reply(44, "2026-10-20T17:00:00Z") : reply(88, before))),
+      raced: await draw("querystore", (days, asOf) => (days === "0" ? reply(88, end) : Date.parse(asOf) === Date.parse(before) ? reply(88, before) : reply(44, "2026-10-20T17:00:00Z"))),
       none: await draw("querystore", () => ({ status: "empty", message: "No interval has finished.", hints: { no_finished_interval: true } })),
       emptyUpToThere: await draw("querystore", (days) => (days === "0" ? { status: "empty", message: "Nothing ran.", hints: { compared_through: end } } : reply(88, before))),
       filteredEmpty: await draw("querystore", (days) => (days === "0" ? { status: "empty", message: "Nothing ran.", hints: { compared_through: end } } : reply(88, before)), { tag: "t" }),
@@ -177,6 +177,28 @@ async function finished(tc) {
         const day = { ...half.queries[0], database_name: "day", execution_count: days === "0" ? 10 : 20 };
         return { ...half, queries: [day, ...half.queries], left_out_databases: ["day"], left_out_note: "One is left out." };
       }),
+      /* Collection began inside the earlier window: 3 of its 4 hours count, and the store's first row is 1 hour later than the first of them. */
+      began: await draw("querystore", (days) => (days === "0" ? reply(88, end)
+        : { ...reply(66, before), window_truncated: true, effective_start: "2026-10-20T14:03:00Z", counted_from: "2026-10-20T13:00:00Z" }), { hours: 4 }),
+      /* The windows are 24 of the picked 36 hours, and the row's database was read over an earlier window that is held for 12 of them. */
+      shorter: await draw("querystore", (days) => {
+        const half = { ...reply(days === "0" ? 88 : 44, days === "0" ? end : before), compared_hours: 24 };
+        return days === "0" ? half : { ...half, queries: [{ ...half.queries[0], compared_hours: 12 }] };
+      }, { hours: 36 }),
+      shorterStart: localTime("2026-10-19T16:00:00Z"),
+      /* The earlier window has no data of the second database, and this window has rows of it. */
+      noDataBefore: await draw("querystore", (days) => {
+        const half = reply(88, days === "0" ? end : before);
+        return days === "0" ? { ...half, queries: [{ ...half.queries[0], database_name: "off" }, ...half.queries] }
+          : { ...half, left_out_databases: ["off"], no_data_note: "One has no data." };
+      }),
+      othersNoDataBefore: await draw("querystore", (days) => {
+        const half = reply(88, days === "0" ? end : before);
+        return days === "0" ? { ...half, queries: [{ ...half.queries[0], database_name: "off" }, ...half.queries] }
+          : { ...half, compared_databases: ["d"], no_data_note: "One has no data." };
+      }),
+      failedNow: await draw("querystore", (days) => (days === "0" ? { status: "error", message: "timed out." } : reply(88, before))),
+      failedBefore: await draw("querystore", (days) => (days === "0" ? reply(88, end) : { status: "error", message: "timed out." })),
       leftOutOnly: await draw("querystore", (days) => ({ ...reply(88, days === "0" ? end : before), left_out_databases: ["d"], left_out_note: "One is left out." })),
       planCache: await draw("queries", () => reply(88, end)),
     };

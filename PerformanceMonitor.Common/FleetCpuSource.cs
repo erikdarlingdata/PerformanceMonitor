@@ -35,7 +35,7 @@ public enum FleetCpuSource
     /// <summary>AWS Performance Insights' <c>os.cpuUtilization.total.avg</c> (#2719), with no per-process split. It is percent of
     /// the currently allocated capacity, so this arm bands on <c>acu_utilization_percent</c>
     /// (<see cref="FleetCpuProvenance.CpuBandInputPercent"/>).
-    /// <para>Aurora and plain RDS PostgreSQL both produce one (#12274). Plain RDS has no ACU figure and bands on the reading
+    /// <para>Aurora and plain RDS PostgreSQL both produce one (#12274). Plain RDS and provisioned Aurora have no ACU figure and band on the reading
     /// (<see cref="FleetCpuProvenance.CapacityInputPercent"/>).</para></summary>
     PerformanceInsights,
 
@@ -197,20 +197,30 @@ public static class FleetCpuProvenance
             : totalNonIdleCpuPercent;
 
     /// <summary>
-    /// The capacity percentage a Performance Insights reading bands on (#12274). Aurora keeps its ACU figure. Plain RDS has none
-    /// and fixed capacity, so its CPU is the saturation figure. A Performance Insights reading on a non-Aurora target is plain RDS,
-    /// since self-hosted never has one.
+    /// The one rule for "known to be provisioned" that the High CPU alert, both fleet cards and the analysis share (#13481): no stored
+    /// capacity figure in the last 7 days. An Aurora target also needs an hour of history, since a Serverless one just added has no
+    /// capacity figure yet.
+    /// </summary>
+    /// <param name="isAurora">Whether the store says the target is Aurora PostgreSQL.</param>
+    /// <param name="hasCapacityHistory">Whether a stored row of the last 7 days carries a capacity figure.</param>
+    /// <param name="hasHourOfHistory">Whether the stored rows go back at least an hour.</param>
+    public static bool IsKnownProvisioned(bool isAurora, bool hasCapacityHistory, bool hasHourOfHistory) =>
+        !hasCapacityHistory && (!isAurora || hasHourOfHistory);
+
+    /// <summary>
+    /// The capacity percentage a Performance Insights reading bands on (#12274). Aurora Serverless keeps its ACU figure. Plain RDS and
+    /// provisioned Aurora have none and fixed capacity, so their CPU is the saturation figure.
     /// </summary>
     /// <param name="acuUtilizationPercent">The stored ACU percent, or null.</param>
     /// <param name="instanceCpuPercent">The reading's instance CPU percent.</param>
     /// <param name="source">The card's CPU source.</param>
-    /// <param name="isAurora">Whether the store says the target is Aurora PostgreSQL.</param>
+    /// <param name="knownProvisioned"><see cref="IsKnownProvisioned"/>'s answer for the target.</param>
     public static double? CapacityInputPercent(
         double? acuUtilizationPercent,
         double? instanceCpuPercent,
         FleetCpuSource source,
-        bool isAurora) =>
-        source is FleetCpuSource.PerformanceInsights or FleetCpuSource.AzureMonitor or FleetCpuSource.GoogleMonitoring && !isAurora && !acuUtilizationPercent.HasValue
+        bool knownProvisioned) =>
+        source is FleetCpuSource.PerformanceInsights or FleetCpuSource.AzureMonitor or FleetCpuSource.GoogleMonitoring && knownProvisioned && !acuUtilizationPercent.HasValue
             ? instanceCpuPercent
             : acuUtilizationPercent;
 
