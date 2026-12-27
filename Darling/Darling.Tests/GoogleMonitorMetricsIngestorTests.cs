@@ -130,6 +130,7 @@ public sealed class GoogleMonitorMetricsIngestorTests : IDisposable
         var cluster = Assert.Single(handler.Urls, u => u.Contains("alloydb.googleapis.com/Cluster", StringComparison.Ordinal));
         Assert.Contains("cluster/storage/usage", cluster, StringComparison.Ordinal);
         Assert.DoesNotContain("instance_id", cluster, StringComparison.Ordinal);
+        Assert.All(handler.Urls, u => Assert.Contains("resource.labels.project_id=\"orders-project\"", u, StringComparison.Ordinal));
     });
 
     [Fact]

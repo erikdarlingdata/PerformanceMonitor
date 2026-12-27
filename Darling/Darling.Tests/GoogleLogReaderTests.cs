@@ -258,6 +258,90 @@ public sealed class GoogleLogReaderTests
         }
     }
 
+    /// <summary>#13383: a fake log that answers a read from its position, and always says there is more after the entries it sends.</summary>
+    private static GoogleCloudClientTests.FakeHandler Burst(int entriesOfARead, (DateTime Time, string Text)[] log)
+    {
+        GoogleCloudClientTests.FakeHandler? handler = null;
+        return handler = new GoogleCloudClientTests.FakeHandler(_ =>
+        {
+            using var body = JsonDocument.Parse(handler!.Bodies[^1]);
+            if (!body.RootElement.TryGetProperty("pageToken", out _))
+            {
+                var filter = body.RootElement.GetProperty("filter").GetString()!;
+                var start = filter.IndexOf("timestamp>\"", StringComparison.Ordinal) + "timestamp>\"".Length;
+                var after = DateTime.Parse(filter[start..filter.IndexOf('"', start)], CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal);
+                var left = log.Where(line => line.Time > after).Take(entriesOfARead).ToList();
+                return GoogleCloudClientTests.Json(Page(left, "more"));
+            }
+
+            return GoogleCloudClientTests.Json(Page([], "more"));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AShortBurstThatFillsTheRead_LeavesItsLastRecordForTheNextRun(bool plans)
+    {
+        var second = At.AddSeconds(2);
+        (DateTime Time, string Text)[] log = plans
+            ?
+            [
+                Plan(At.AddSeconds(1), 41, "{\n  \"Query Text\": \"SELECT 1\"\n}"),
+                Plan(second, 42, "{"),
+                (second.AddMilliseconds(1), "  \"Query Text\": \"SELECT 2\""),
+                (second.AddMilliseconds(2), "}"),
+            ]
+            :
+            [
+                Line(false, At.AddSeconds(1), 41, 1, "ERROR:  first"),
+                Line(false, second, 42, 1, "ERROR:  second"),
+                Line(false, second, 42, 2, "DETAIL:  its detail", filedAfter: 0.001),
+                Line(false, second, 42, 3, "STATEMENT:  SELECT 2", filedAfter: 0.002),
+            ];
+        var part = plans ? GoogleLogPart.Plans : GoogleLogPart.Records;
+
+        var first = await Read(Burst(3, log), part, position: At);
+        var next = await Read(Burst(3, log), part, position: first.ReadTo);
+
+        Assert.Equal((41, 0), (Assert.Single(first.Entries).Pid, first.UnreadablePlans));
+        var held = Assert.Single(next.Entries);
+        Assert.Equal((42, 0), (held.Pid, next.UnreadablePlans));
+        if (plans)
+        {
+            Assert.EndsWith("}", held.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(("its detail", "SELECT 2"), (held.Detail, held.Statement));
+        }
+    }
+
+    [Fact]
+    public async Task ARecordThatFillsEveryRead_IsStoredInPart_AndTheReadsMoveOn()
+    {
+        var log = new[]
+        {
+            Line(false, At.AddSeconds(1), 42, 1, "ERROR:  long"),
+            Line(false, At.AddSeconds(1), 42, 2, "DETAIL:  its detail", filedAfter: 0.001),
+            Line(false, At.AddSeconds(1), 42, 3, "STATEMENT:  SELECT 2", filedAfter: 0.002),
+            Line(false, At.AddSeconds(3), 43, 1, "ERROR:  after it"),
+        };
+        var position = At;
+        var stored = new List<PgLogEntry>();
+        for (var run = 0; run < 5; run++)
+        {
+            var read = await Read(Burst(2, log), GoogleLogPart.Records, position: position);
+            Assert.True(read.ReadTo >= position);
+            Assert.NotNull(read.Note);
+            stored.AddRange(read.Entries);
+            position = read.ReadTo;
+        }
+
+        Assert.Equal(new[] { 42, 43 }, stored.Select(entry => entry.Pid));
+        Assert.Equal("its detail", stored[0].Detail);
+    }
+
     [Fact]
     public async Task ARefusal_NamesTheRole_AndNeverTheToken()
     {
