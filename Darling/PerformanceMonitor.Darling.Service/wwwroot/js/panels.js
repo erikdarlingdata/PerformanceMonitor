@@ -1946,6 +1946,9 @@ function vizLine(data, desc) {
     annotations,
     gapSeamMs: seam ? seam.getTime() : null,
     bucketMs: fillBucketMs != null ? fillBucketMs : bucketMs,
+    /* #13805: `watchedKey` says the rows are single events and names the reply's list of stretches a collector looked at. A reply without the
+       list (an older service, too few runs, a failed read) draws the events alone. */
+    watched: desc.watchedKey ? coveredRanges(getPath(data, desc.watchedKey)) || [] : null,
     formatValue,
     clampMax,
     /* A count chart's ticks are whole numbers: on a small domain a fractional step (0.2, 0.5) prints through the

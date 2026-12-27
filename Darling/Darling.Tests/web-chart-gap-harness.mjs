@@ -387,6 +387,47 @@ out.realFull = realDrawn([40, 80, 120], [spanOf(0, 360)]);
 /* the longest window the tools accept, 720 hours, covered end to end in minute buckets with three events: 43,200 points in ONE run, no dot. The fill once
    stopped at 20,000 buckets and left the rest as dots. */
 out.realLongWindow = realDrawn([-40000, -20000, -100], [spanOf(-43200, 360)], 720);
+
+/* #13805: the two severity panels of the Blocking tab, built from SERVER_TABS and answered in get_blocking_stats' shape. Minutes 0 to 360 are the window.
+   Each panel gives its first series: the lines as [minute, value above 0] pairs, the dots' minutes, and the values the hover names over a quiet minute. */
+const severityPage = async (blocking, deadlocks, ranges) => {
+  const window = { state: "all_clear", note: null, ...(ranges === undefined ? {} : { watched_ranges: ranges }) };
+  const stats = {
+    source: "blocked-process-report",
+    windows: { blocking: window, deadlocks: window },
+    blocking_duration: blocking.map((m, i) => ({ time: iso(T0 + m * MIN) + "Z", event_count: 1, total_duration_ms: 1000 * (i + 1), max_duration_ms: 500, avg_duration_ms: 500 })),
+    deadlock_severity: deadlocks.map((m) => ({ time: iso(T0 + m * MIN) + "Z", victim_count: 1, total_wait_ms: 4000, max_wait_ms: 3000, avg_wait_ms: 2000 })),
+  };
+  globalThis.fetch = async (url) => ({ status: 200, ok: true, text: async () => JSON.stringify(String(url).includes("/get_blocking_stats") ? stats : { status: "empty", message: "none" }) });
+  const host = new FakeNode("main");
+  util.mount(host, tabs.SERVER_TABS.find((t) => t.id === "blocking").build("srv-a", { hours: 6, label: "last 6 hours", startMs: T0, endMs: T0 + 360 * MIN, rangeKey: "preset:6" }));
+  await flush();
+  const read = (title) => {
+    const panel = allNodes(host).find((n) => n.attrs["data-title"] === title);
+    const root = find(panel, (n) => n.tag === "svg" && cls(n) === "plot-svg")[0];
+    const overlay = find(root, (n) => n.tag === "rect" && n.attrs.fill === "transparent")[0];
+    const left = Number(overlay.attrs.x);
+    const width = Number(overlay.attrs.width);
+    const bottom = Number(overlay.attrs.y) + Number(overlay.attrs.height);
+    const minute = (x) => Math.round(((Number(x) - left) / width) * 3600) / 10;
+    const lines = find(root, (n) => n.tag === "polyline" && cls(n).includes("series-line"));
+    const color = find(root, (n) => n.tag === "path" || n.tag === "polyline")[0]?.attrs.stroke;
+    const dots = find(root, (n) => n.tag === "path" && n.attrs.stroke === color).flatMap((n) => [...n.attrs.d.matchAll(/M([-\d.]+),/g)].map((m) => minute(m[1])));
+    const viewW = Number(root.attrs.viewBox.split(" ")[2]);
+    overlay.listeners.mousemove[0]({ clientX: ((left + width * 0.35) / viewW) * 1000, clientY: 50 });
+    return {
+      lines: lines.filter((n) => n.attrs.stroke === color).map((n) => n.attrs.points.split(" ").map((p) => p.split(",")).map(([x, y]) => [minute(x), bottom - Number(y) > 1 ? 1 : 0])),
+      dots,
+      hover: find(panel, (n) => cls(n) === "t-val").map((n) => n.textContent),
+    };
+  };
+  return { blocking: read("Blocking Severity"), deadlocks: read("Deadlock Severity") };
+};
+const watchedHole = [spanOf(0, 120), spanOf(210, 360)];
+out.severityWatched = await severityPage([60, 150, 240], [240], watchedHole);
+out.severityEdges = await severityPage([-0.5, 359], [359], [spanOf(0, 360)]);
+out.severityUnknown = await severityPage([60, 150, 240], [240], null);
+out.severityOldService = await severityPage([60, 150, 240], [240], undefined);
 Date.now = realNow;
 
 fs.rmSync(scratch, { recursive: true, force: true });

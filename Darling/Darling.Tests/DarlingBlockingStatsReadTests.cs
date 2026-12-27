@@ -314,6 +314,75 @@ public sealed class DarlingBlockingStatsReadTests
             Assert.False(root.TryGetProperty("truncation_note", out _));
         });
 
+    /* ── #13805: the stretches each series' collector looked at. ── */
+
+    private static Task SeedRunsAsync(NpgsqlConnection c, string w, string collector, DateTime from, DateTime to, int stepMinutes) =>
+        DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), $1, $2, $3, t, 12, 'SUCCESS', 0
+FROM generate_series($4::timestamp, $5::timestamp, make_interval(mins => $6)) AS t",
+            ServerIdHelper.GetDeterministicHashCode(WindowName(w)), WindowName(w), collector, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), stepMinutes);
+
+    /// <summary>The series' watched stretches as minutes before <paramref name="end"/>, or null when the answer says nothing tells.</summary>
+    private static string? Watched(JsonElement root, string series, DateTime end)
+    {
+        var ranges = root.GetProperty("windows").GetProperty(series).GetProperty("watched_ranges");
+        double Back(JsonElement range, string name) => (DarlingMcpTestData.Naive(end) - DarlingMcpTestData.Naive(range.GetProperty(name).GetDateTime().ToUniversalTime())).TotalMinutes;
+        return ranges.ValueKind == JsonValueKind.Null
+            ? null
+            : string.Join(' ', ranges.EnumerateArray().Select(r => FormattableString.Invariant($"{Back(r, "start"):0}-{Back(r, "end"):0}")));
+    }
+
+    /// <summary>
+    /// A gap is judged by the runs around it: 40 minutes without a run is one among runs a minute apart, and 30 minutes is none among runs 30 minutes apart
+    /// in the same window. Failed runs in it do not look. The snapshots do not watch a series the reports answered, and two runs tell nothing.
+    /// </summary>
+    [Fact]
+    public async Task EachSeriesNamesTheStretchesItsCollectorWatched_AgainstDevPostgres() =>
+        await RunWindowAsync("watched", async (c, ds, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            await SeedWindowAsync(c, "watched", end, end.AddDays(-2));
+            await SeedRunsAsync(c, "watched", "blocked_process_report", end.AddMinutes(-600), end.AddMinutes(-300), 30);
+            await SeedRunsAsync(c, "watched", "blocked_process_report", end.AddMinutes(-299), end.AddMinutes(-200), 1);
+            await WindowFloorLiveHarness.SeedRunAsync(c, WindowName("watched"), "blocked_process_report", "ERROR", end.AddMinutes(-180), ct);
+            await SeedRunsAsync(c, "watched", "blocked_process_report", end.AddMinutes(-160), end.AddMinutes(-2), 1);
+            await SeedRunsAsync(c, "watched", "dmv_blocking_snapshot", end.AddMinutes(-600), end, 1);
+            await SeedRunsAsync(c, "watched", "deadlocks", end.AddMinutes(-20), end.AddMinutes(-10), 10);
+            await SeedBprAsync(c, "watched", end.AddMinutes(-100), end.AddMinutes(-99));
+            await SeedDeadlockWindowAsync(c, "watched", end.AddMinutes(-15), end.AddMinutes(-10));
+
+            var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "watched", 10, end));
+            Assert.Equal("600-200 160-0", Watched(root, "blocking", end));
+            Assert.Null(Watched(root, "deadlocks", end));
+            Assert.Equal(1, root.GetProperty("blocking_duration").GetArrayLength());
+        });
+
+    /// <summary>A series the DMV snapshots answered was watched while either blocking collector ran. A collector that started late or stopped leaves the edge out.</summary>
+    [Fact]
+    public async Task ASnapshotSeries_WasWatchedByEitherCollector_AgainstDevPostgres() =>
+        await RunWindowAsync("either", async (c, ds, end) =>
+        {
+            await SeedWindowAsync(c, "either", end, end.AddDays(-2));
+            await SeedRunsAsync(c, "either", "blocked_process_report", end.AddMinutes(-300), end.AddMinutes(-200), 5);
+            await SeedRunsAsync(c, "either", "dmv_blocking_snapshot", end.AddMinutes(-220), end.AddMinutes(-60), 1);
+            await SeedDmvAsync(c, "either", end.AddMinutes(-100), end.AddMinutes(-100));
+
+            var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "either", 10, end));
+            Assert.Equal("DMV snapshot", root.GetProperty("source").GetString());
+            Assert.Equal("300-60", Watched(root, "blocking", end));
+            Assert.Null(Watched(root, "deadlocks", end));
+        });
+
+    /// <summary>A failed read of the runs says that nothing tells, and does not fail the answer around it.</summary>
+    [Fact]
+    public async Task AFailedReadOfTheRuns_TellsNothing()
+    {
+        await using var gone = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Database=x;Timeout=2");
+        var end = new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Null(await DarlingWatchedRunReader.TryReadAsync(gone, 1, end.AddHours(-1), end, null, TestContext.Current.CancellationToken, "deadlocks"));
+    }
+
     private static DateTime MinutesAgo(int minutes) =>
         DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-minutes));
 

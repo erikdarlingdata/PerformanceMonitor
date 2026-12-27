@@ -169,7 +169,7 @@ public sealed partial class DarlingMcpDataTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). get_blocking_trend and get_deadlock_trend count incidents; this is how BAD they were. Ten one-second blocks and one ten-minute block are the same count and are not the same problem, which is the distinction this read exists to make. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). get_blocking_trend and get_deadlock_trend count incidents; this is how BAD they were. Ten one-second blocks and one ten-minute block are the same count and are not the same problem, which is the distinction this read exists to make. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters. The windows key holds each series' watched_ranges, the stretches its collector looked at: a minute in one with no row had no event. It is null when the series has no rows or too few runs tell." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetBlockingStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -284,7 +284,12 @@ public sealed partial class DarlingMcpDataTools
             /* #12948: a series without rows is a zero only where its own collector was watched. */
             var windows = BlockingStatsWindows(
                 await WatchVerdictAsync(postgres, resolved.ServerName, start, end, blocking.Count > 0, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot"),
-                await WatchVerdictAsync(postgres, resolved.ServerName, start, end, deadlocks.Count > 0, logger, cancellationToken, "deadlocks"));
+                await WatchVerdictAsync(postgres, resolved.ServerName, start, end, deadlocks.Count > 0, logger, cancellationToken, "deadlocks"),
+                /* #13805: the snapshots watch the blocking series only when they answered it, because the reports leave them out. */
+                blocking.Count == 0 ? null : await DarlingWatchedRunReader.TryReadAsync(
+                    postgres, resolved.ServerId, start, end, logger, cancellationToken,
+                    blocking.Exists(b => b.Source == "DMV snapshot") ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]),
+                deadlocks.Count == 0 ? null : await DarlingWatchedRunReader.TryReadAsync(postgres, resolved.ServerId, start, end, logger, cancellationToken, "deadlocks"));
 
             var json = JsonSerializer.Serialize(new
             {
@@ -384,9 +389,14 @@ public sealed partial class DarlingMcpDataTools
     private static bool NothingLooked(WatchVerdict verdict) => verdict.State is "not_watched" or "every_run_failed";
 
     /// <summary>The state of each half of get_blocking_stats, so a zero of one that did not run is not read as a zero (#12948).</summary>
-    private static object BlockingStatsWindows(WatchVerdict blocking, WatchVerdict deadlocks) => new
+    private static object BlockingStatsWindows(
+        WatchVerdict blocking, WatchVerdict deadlocks,
+        List<DarlingBlockingTrendReader.CoveredRange>? blockingWatched = null, List<DarlingBlockingTrendReader.CoveredRange>? deadlocksWatched = null) => new
     {
-        blocking = new { state = blocking.State, note = blocking.Sentence },
-        deadlocks = new { state = deadlocks.State, note = deadlocks.Sentence },
+        blocking = new { state = blocking.State, note = blocking.Sentence, watched_ranges = RangesJson(blockingWatched) },
+        deadlocks = new { state = deadlocks.State, note = deadlocks.Sentence, watched_ranges = RangesJson(deadlocksWatched) },
     };
+
+    private static IEnumerable<object>? RangesJson(List<DarlingBlockingTrendReader.CoveredRange>? ranges) =>
+        ranges is null ? null : DarlingMcpBlockingTools.CoveredJson(ranges);
 }

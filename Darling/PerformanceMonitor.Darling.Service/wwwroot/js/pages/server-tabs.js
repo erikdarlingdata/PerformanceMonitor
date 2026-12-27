@@ -469,6 +469,7 @@ export const SERVER_TABS = [
           sourceKey: "source",
           rowsKey: "blocking_duration",
           windowKey: "windows.blocking",
+          watchedKey: "windows.blocking.watched_ranges",
           xKey: "time",
           series: BLOCKING_SEVERITY_SERIES,
           emptyText:
@@ -481,6 +482,7 @@ export const SERVER_TABS = [
           atTimeItem: "deadlocks",
           rowsKey: "deadlock_severity",
           windowKey: "windows.deadlocks",
+          watchedKey: "windows.deadlocks.watched_ranges",
           xKey: "time",
           series: DEADLOCK_SEVERITY_SERIES,
           /* A deadlock stored with no graph has no wait time, so this panel can be empty while the Deadlocks grid has rows. */

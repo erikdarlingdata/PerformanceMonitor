@@ -446,6 +446,48 @@ public sealed class WebChartGapBehaviourTests
     }
 
     /// <summary>
+    /// #13805: Blocking Severity and Deadlock Severity through the page's own wiring, over minutes 0 to 360 with minutes 120 to 210 not watched. The
+    /// line is at 0 where the collector looked, rises only at an event, and stops where nobody looked. An event there is a dot of its own.
+    /// </summary>
+    [Fact]
+    public void TheSeverityPanels_DrawZeroWhereTheCollectorLooked_AndNothingWhereNobodyDid()
+    {
+        var watched = Run().GetProperty("severityWatched");
+        Assert.Equal(new[] { "0:0 59.9:0 60:1 60.1:0 120:0", "210:0 239.9:0 240:1 240.1:0 360:0" }, Lines(watched.GetProperty("blocking")));
+        Assert.Equal(new[] { 60d, 150d, 240d }, Dots(watched.GetProperty("blocking")));
+        Assert.Equal(new[] { "0:0 120:0", "210:0 239.9:0 240:1 240.1:0 360:0" }, Lines(watched.GetProperty("deadlocks")));
+        Assert.Equal(new[] { 240d }, Dots(watched.GetProperty("deadlocks")));
+
+        /* The bucket the window starts in is drawn at the axis start, and one in the last minute keeps its place. */
+        var edges = Run().GetProperty("severityEdges");
+        Assert.Equal(new[] { "0:0 0:0 0:1 0.1:0 358.9:0 359:1 359.1:0 360:0" }, Lines(edges.GetProperty("blocking")));
+        Assert.Equal(new[] { 0d, 359d }, Dots(edges.GetProperty("blocking")));
+        Assert.Equal(new[] { "0:0 358.9:0 359:1 359.1:0 360:0" }, Lines(edges.GetProperty("deadlocks")));
+
+        /* Minute 126 is quiet: the hover names the nearest event, never a 0. */
+        Assert.Equal(new[] { "2,000", "500" }, watched.GetProperty("blocking").GetProperty("hover").EnumerateArray().Select(e => e.GetString()).ToArray());
+    }
+
+    /// <summary>#13805: with no list of watched stretches (too few runs, a failed read, an older service) the events stand alone.</summary>
+    [Fact]
+    public void TheSeverityPanels_DrawTheEventsAlone_WhenNothingTellsWhatWasWatched()
+    {
+        foreach (var scenario in new[] { "severityUnknown", "severityOldService" })
+        {
+            var answer = Run().GetProperty(scenario);
+            Assert.Empty(Lines(answer.GetProperty("blocking")));
+            Assert.Equal(new[] { 60d, 150d, 240d }, Dots(answer.GetProperty("blocking")));
+            Assert.Empty(Lines(answer.GetProperty("deadlocks")));
+            Assert.Equal(new[] { 240d }, Dots(answer.GetProperty("deadlocks")));
+        }
+    }
+
+    private static string[] Lines(JsonElement panel) =>
+        panel.GetProperty("lines").EnumerateArray().Select(l => string.Join(' ', l.EnumerateArray().Select(p => p[0].GetRawText() + ":" + p[1].GetRawText()))).ToArray();
+
+    private static double[] Dots(JsonElement panel) => panel.GetProperty("dots").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+
+    /// <summary>
     /// #7544: <c>Number(null)</c> is 0,which made a row with no figure a sample at zero (one dot, and "Whole range" over grids with no rows).
     /// A strip row with no figure is no sample. The step a strip is judged by is its own, else the reply's bucket, else the series' own cadence.
     /// </summary>
