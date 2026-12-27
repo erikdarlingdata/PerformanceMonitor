@@ -214,6 +214,43 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
     });
 
     [Fact]
+    public Task APastTimeAnswersTheClusterOfThatTime() => WithStoreAsync(async (postgres, connection) =>
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await StoreSnapshotAsync(postgres);
+        await RunAsync(connection, "ERROR", "Patroni did not answer. address 1: HTTP 503.");
+        var past = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddHours(-2));
+        foreach (var (kind, member) in new[] { ("cluster", null), ("member", "pg9") })
+        {
+            await DarlingMcpTestData.ExecAsync(
+                connection, ct,
+                @"INSERT INTO collect.pg_patroni_cluster (collection_id, collection_time, server_id, server_name, scope, system_identifier, row_kind, paused, member_name, role, state)
+                  VALUES ($1, $2, $3, $4, 'orders', $5, $6, FALSE, $7, $8, 'running')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(past), ServerId, ServerName, FakePatroni.Identifier, kind,
+                (object?)member ?? DBNull.Value, member is null ? DBNull.Value : "replica");
+        }
+
+        async Task<JsonElement> AtAsync(DateTime? at)
+        {
+            var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestAborted = ct };
+            var query = Microsoft.AspNetCore.Http.QueryString.Create("server_name", ServerName);
+            context.Request.QueryString = at is { } time ? query.Add("as_of", time.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture)) : query;
+            var json = await PerformanceMonitor.Darling.Service.DarlingWebEndpoints.BuildReadDispatch()["get_pg_patroni"](context, postgres, null!);
+            return JsonDocument.Parse(json).RootElement.Clone();
+        }
+
+        var old = await AtAsync(past.AddMinutes(1));
+        Assert.Equal("pg9", Assert.Single(old.GetProperty("members").EnumerateArray()).GetProperty("name").GetString());
+        Assert.Equal(JsonValueKind.Null, old.GetProperty("leader").ValueKind);
+        Assert.False(old.GetProperty("stale").GetBoolean());
+        Assert.False(old.TryGetProperty("last_error", out var error) && error.ValueKind != JsonValueKind.Null);
+
+        Assert.True((await AtAsync(past.AddMinutes(30))).GetProperty("stale").GetBoolean());
+        Assert.Equal("unavailable", (await AtAsync(past.AddMinutes(-1))).GetProperty("status").GetString());
+        Assert.Equal("pg1", (await AtAsync(null)).GetProperty("leader").GetString());
+    });
+
+    [Fact]
     public Task AStoredSnapshotAnswersAndTurnsStale() => WithStoreAsync(async (postgres, connection) =>
     {
         await StoreSnapshotAsync(postgres);

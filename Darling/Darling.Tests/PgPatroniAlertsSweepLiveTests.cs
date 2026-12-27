@@ -32,6 +32,7 @@ public sealed class PgPatroniAlertsSweepLiveTests
     private const string ServerName = "patroni-sweep";
     private const int ServerId = 912876;
     private const int LowerServerId = 912875;
+    private const int HigherServerId = 912877;
     private const string Scope = "main";
 
     private sealed class Harness
@@ -101,6 +102,7 @@ VALUES ($1, $2, $3, 'patroni', $4, '7000000000000000001', $5, FALSE, $6, $7, $8)
         await PgMigrations.MigrateAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, LowerServerId, "patroni-lower", ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, HigherServerId, "patroni-higher", ct);
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
         using var endpoint = new CapturingWebhookEndpoint();
 
@@ -262,6 +264,38 @@ VALUES ($1, $2, $3, 'patroni', $4, '7000000000000000001', $5, FALSE, $6, $7, $8)
             Assert.Equal(1, await h.RowsAsync(NoLeader));
             await h.ObserveAsync(now, Replica);
             Assert.Equal(2, await h.RowsAsync(NoLeader));
+        });
+    }
+
+    [Fact]
+    public async Task OpenAlert_ClosesOnce_WhenAHigherServerTakesOver_AndExactlyOneServerOwnsTheCluster()
+    {
+        await RunAsync(async h =>
+        {
+            var adapter = new DarlingPostgresAlertReadAdapter(h.Source);
+            async Task<(bool Own, bool Higher)> ReleasedAsync() => (
+                (await adapter.GetPatroniAsync(ServerId, _ => 1, h.Ct)).RaisedElsewhere,
+                (await adapter.GetPatroniAsync(HigherServerId, _ => 1, h.Ct)).RaisedElsewhere);
+
+            var now = Now();
+            await h.ObserveAsync(now.AddMinutes(-2), Replica);
+            await h.ObserveAsync(now.AddMinutes(-1), Replica);
+            Assert.Equal(1, await h.RowsAsync(NoLeader));
+
+            await h.LetPassAsync(30);
+            await h.SnapshotAsync(HigherServerId, now.AddMinutes(-1), Replica);
+            Assert.Equal((true, false), await ReleasedAsync());
+            await h.Sweep();
+            await h.Sweep();
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.PatroniNoLeaderClearedTitle));
+
+            /* Both are fresh again: the lower id takes the cluster back and pages after two collections. */
+            await h.SnapshotAsync(HigherServerId, now, Replica);
+            await h.ObserveAsync(now.AddSeconds(-30), Replica);
+            await h.ObserveAsync(now, Replica);
+            Assert.Equal((false, true), await ReleasedAsync());
+            Assert.Equal(2, await h.RowsAsync(NoLeader));
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.PatroniNoLeaderClearedTitle));
         });
     }
 
