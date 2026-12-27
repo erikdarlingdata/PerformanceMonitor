@@ -389,10 +389,12 @@ SELECT server_id FROM servers WHERE server_id IS NOT NULL", connection) { Comman
     /// #5825: an open alert's delivered fire rows, so its clear can go where the fire went after a service restart emptied the deliverer's
     /// memory. "Open" is after the alert's last resolution row (stored under its title), under any title the alert closes with
     /// (<see cref="AlertClosingTitles.For"/>), so a cleared episode is never cleared twice. Delivered is <c>alert_sent</c>, not muted, not a
-    /// digest. The first-fire time comes from every row in the episode, before the row cap. Seeks <c>idx_config_alert_log_time</c> for both halves.
+    /// digest. A resolution row that names a subject closes that subject's fires only (#13440).
+    /// The first-fire time comes from every row in the episode, before the row cap. Seeks <c>idx_config_alert_log_time</c> for both halves.
     /// </summary>
     public async Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
-        string serverKey, string metricName, string resolutionTitle, CancellationToken cancellationToken = default)
+        string serverKey, string metricName, string resolutionTitle, string? subject = null,
+        DateTime? firedBeforeUtc = null, CancellationToken cancellationToken = default)
     {
         /* Same identity scope as the cooldown seeds (#3456): a key that is not a server id has no per-server rows. */
         var sid = AlertHistoryServerIdentity.SeedScope(serverKey);
@@ -401,6 +403,8 @@ SELECT server_id FROM servers WHERE server_id IS NOT NULL", connection) { Comman
             return null;
         }
 
+        const string subjectMember = "\"" + PerformanceMonitor.Alerting.AlertResolutionRecords.ResolvesSubjectMember + "\":";
+        const string firedMember = "\"" + PerformanceMonitor.Alerting.AlertResolutionRecords.FiredSubjectMember + "\":";
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, cancellationToken);
         using var command = new NpgsqlCommand(@"
 SELECT alert_time, current_value, detail_text, context_json, MIN(alert_time) OVER () AS first_fired
@@ -408,9 +412,11 @@ FROM config_alert_log
 WHERE server_id = $1
 AND   metric_name = $2
 AND   alert_sent
-AND   NOT muted" + DigestExclusionFilter + @"
+AND   NOT muted" + DigestExclusionFilter + (subject is null ? "" : "\nAND   (strpos(COALESCE(context_json, ''), $7) = 0 OR strpos(context_json, $8) > 0)")
+            + (firedBeforeUtc is null ? "" : subject is null ? "\nAND   alert_time < $7" : "\nAND   alert_time < $9") + @"
 AND   alert_time > COALESCE(
-          (SELECT MAX(r.alert_time) FROM config_alert_log AS r WHERE r.server_id = $1 AND r.metric_name = ANY($3)),
+          (SELECT MAX(r.alert_time) FROM config_alert_log AS r WHERE r.server_id = $1 AND r.metric_name = ANY($3)
+           AND (strpos(COALESCE(r.context_json, ''), $5) = 0 OR strpos(r.context_json, $6) > 0)),
           '-infinity'::timestamp)
 ORDER BY alert_time DESC
 LIMIT $4", connection) { CommandTimeout = _commandTimeoutSeconds };
@@ -418,6 +424,25 @@ LIMIT $4", connection) { CommandTimeout = _commandTimeoutSeconds };
         command.Parameters.AddWithValue(metricName);
         command.Parameters.AddWithValue(AlertClosingTitles.For(metricName, resolutionTitle));
         command.Parameters.AddWithValue(OpenDeliveredFireRowCap);
+        command.Parameters.AddWithValue(subjectMember);
+        /* A clear with no subject is closed only by rows that name none: no stored value follows the member as a bare null. */
+        var subjectJson = System.Text.Json.JsonSerializer.Serialize(subject);
+        command.Parameters.AddWithValue(subjectMember + subjectJson);
+        if (subject is not null)
+        {
+            /* A fire row with no subject was written by a version that stored none, and any subject's clear takes it. */
+            command.Parameters.AddWithValue(firedMember);
+            command.Parameters.AddWithValue(firedMember + subjectJson);
+        }
+
+        if (firedBeforeUtc is { } before)
+        {
+            command.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(before, DateTimeKind.Unspecified),
+            });
+        }
+
         var rows = new System.Collections.Generic.List<DeliveredFireRow>();
         DateTime? firstFired = null;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

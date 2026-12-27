@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
@@ -497,6 +498,174 @@ public sealed class ViewerOlderAnswerTests
         await UntilAsync(() => statuses.Count > 0);
         await SettleAsync();
         Assert.Single(statuses);
+    });
+
+    private static ViewerServerTab PostgresTab(string? engineKind = MonitoredEngineKind.Postgres) =>
+        new(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineKind: engineKind)) { SlowLoadSink = _ => { } };
+
+    private static object? Field(ViewerServerTab tab, string name) => typeof(ViewerServerTab).GetField(name, Private)!.GetValue(tab);
+
+    private static ViewerDataService.PgTrend<DarlingPgTrendReader.PgDatabaseTrendPoint> DatabaseTrend(string subject) =>
+        new(subject, 5, [.. Enumerable.Range(1, 2).Select(hour => new DarlingPgTrendReader.PgDatabaseTrendPoint(Day.AddHours(hour), 1, 0, 0, 1, 1, 1, 50, 0, 0, 0, 0, false))]);
+
+    private static ViewerDataService.PgTrend<DarlingPgTrendReader.PgQueryDurationTrendPoint> DurationTrend(string subject) =>
+        new(subject, 5, [.. Enumerable.Range(1, 2).Select(hour => new DarlingPgTrendReader.PgQueryDurationTrendPoint(Day.AddHours(hour), 1, 1, 1, 1))]);
+
+    private static int LinesIn(DependencyObject root) =>
+        root is ScottPlot.WPF.WpfPlot chart
+            ? chart.Plot.GetPlottables().OfType<ScottPlot.Plottables.Scatter>().Count()
+            : LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().Sum(LinesIn);
+
+    /// <summary>#13525: the first filter's read fails after the second filter's read answered.</summary>
+    [Fact]
+    public void AnOlderLogFiltersFailure_LeavesTheNewerFiltersAnswer() => RunThemed(async () =>
+    {
+        var tab = PostgresTab();
+        var reads = new List<TaskCompletionSource<DarlingPgLogEventReader.PgLogEventsPage>>();
+        tab.PgLogEventsReadOverride = _ =>
+        {
+            reads.Add(new());
+            return reads[^1].Task;
+        };
+        tab.PgWatchedReadOverride = _ => Task.FromResult(new WatchVerdict(WatchKind.NotWatched, "The newer answer."));
+        Task Reload() => (Task)typeof(ViewerServerTab).GetMethod("ReloadPgLogEventsAsync", Private)!.Invoke(tab, null)!;
+
+        var older = Reload();
+        var newer = Reload();
+        reads[1].SetResult(new([], 0));
+        await newer;
+        var answered = tab.PgLogEventsNote.Text;
+        reads[0].SetException(new InvalidOperationException("older"));
+        await older;
+        Assert.Contains("The newer answer.", answered, StringComparison.Ordinal);
+        Assert.Equal(answered, tab.PgLogEventsNote.Text);
+
+        /* The newest read's own failure is shown. */
+        var last = Reload();
+        reads[2].SetException(new InvalidOperationException("last"));
+        await last;
+        Assert.NotEqual(answered, tab.PgLogEventsNote.Text);
+    });
+
+    /// <summary>#13525: "By statement" reads the Activity tab again, and a newer range ends that load as it ends a refresh.</summary>
+    [Fact]
+    public void AByStatementLoad_DrawsNothing_OnceANewerRangeIsPicked() => RunThemed(async () =>
+    {
+        var tab = PostgresTab();
+        TaskCompletionSource<ViewerDataService.PgTrend<DarlingPgTrendReader.PgDatabaseTrendPoint>>? held = null;
+        var subject = "first";
+        var hold = false;
+        tab.PgDatabaseTrendReadOverride = _ => hold ? (held = new()).Task : Task.FromResult(DatabaseTrend(subject));
+        var window = new Window { Content = tab, Width = 1600, Height = 900 };
+        StaTestThread.ShowOffScreen(window);
+        try
+        {
+            tab.InnerTabs.SelectedIndex = ViewerServerTab.PgActivityInnerTabIndex;
+            await UntilAsync(() => tab.PgDatabaseTrendNote.Text.Contains("first", StringComparison.Ordinal) && Field(tab, "_refreshInFlight") is false);
+
+            hold = true;
+            tab.PgTopByStatementCheckBox.IsChecked = true;
+            await UntilAsync(() => held is not null);
+
+            hold = false;
+            subject = "newer";
+            tab.SetToolbarWindowUtc(Day, Day.AddHours(3));
+            typeof(ViewerServerTab).GetMethod("RangePicker_RangeChanged", Private)!.Invoke(tab, [null, new TimeRangeChangedEventArgs(tab.HeldRange, tab.RangePicker.Resolve()!)]);
+            await UntilAsync(() => tab.PgDatabaseTrendNote.Text.Contains("newer", StringComparison.Ordinal));
+
+            held!.SetResult(DatabaseTrend("older"));
+            await SettleAsync();
+            Assert.Contains("newer", tab.PgDatabaseTrendNote.Text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>#13525: the check's answer is about the range it was started in.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnIndexCheck_ShowsItsAnswer_OnlyWhileItsRangeIsPicked(bool pickAnother) => RunThemed(async () =>
+    {
+        var tab = PostgresTab();
+        var selection = new PgIndexCandidateSelection([new PgIndexCandidates.Candidate("app", "public", "t1", ["id"], "CREATE INDEX CONCURRENTLY ON public.t1 (id)",
+            [PgIndexCandidates.SourceQualstats], [new PgIndexCandidates.QueryServed(1, 1)], 100, 50d, 0.1, null, null, null,
+            new PgIndexCandidates.Overlap(PgIndexCandidates.OverlapNone, null), null)], loginReason: null);
+        selection.Rows[0].IsChecked = true;
+        typeof(ViewerServerTab).GetField("_pgCandidateSelection", Private)!.SetValue(tab, selection);
+        var held = new TaskCompletionSource<CommandResult?>();
+        tab.PgCandidateCheckOverride = () => held.Task;
+
+        typeof(ViewerServerTab).GetMethod("PgCheckSelected_Click", Private)!.Invoke(tab, [null, new RoutedEventArgs()]);
+        if (pickAnother)
+        {
+            tab.SetToolbarWindowUtc(Day, Day.AddHours(3));
+        }
+
+        held.SetResult(new CommandResult("failed", "the-answer", null));
+        await UntilAsync(() => Field(tab, "_pgCandidateCheckRunning") is false);
+        Assert.Equal(!pickAnother, tab.PgIndexCandidateResultsNote.Text.Contains("the-answer", StringComparison.Ordinal));
+    });
+
+    /// <summary>#13525: one of the two trends fails for a new range. The other is drawn, and the failed one keeps no line of the old range.</summary>
+    [Fact]
+    public void ATrendThatFails_IsCleared_AndTheOtherOneIsDrawn() => RunThemed(async () =>
+    {
+        var tab = PostgresTab();
+        tab.PgDatabaseTrendReadOverride = _ => Task.FromResult(DatabaseTrend("first"));
+        tab.PgQueryDurationTrendReadOverride = _ => Task.FromResult(DurationTrend("first"));
+        await tab.LoadInnerTabAsync(ViewerServerTab.PgActivityInnerTabIndex, new ViewerLoadTimer(0));
+        Assert.True(LinesIn(tab.PgDatabaseTrendHost) > 0);
+        Assert.True(LinesIn(tab.PgQueryDurationTrendHost) > 0);
+
+        tab.PgDatabaseTrendReadOverride = _ => Task.FromResult(DatabaseTrend("second"));
+        tab.PgQueryDurationTrendReadOverride = _ => Task.FromException<ViewerDataService.PgTrend<DarlingPgTrendReader.PgQueryDurationTrendPoint>>(new InvalidOperationException("boom"));
+        await tab.LoadInnerTabAsync(ViewerServerTab.PgActivityInnerTabIndex, new ViewerLoadTimer(0));
+        Assert.Contains("second", tab.PgDatabaseTrendNote.Text, StringComparison.Ordinal);
+        Assert.True(LinesIn(tab.PgDatabaseTrendHost) > 0);
+        Assert.Equal(0, LinesIn(tab.PgQueryDurationTrendHost));
+    });
+
+    /// <summary>#13528: the connections list is cut at its limit, and the note names the number of all groups.</summary>
+    [Fact]
+    public void ACutConnectionsList_NamesTheNumberOfAllGroups() => RunThemed(async () =>
+    {
+        var tab = PostgresTab();
+        long total = 40;
+        tab.PgConnectionGroupsReadOverride = _ => Task.FromResult<(DarlingPgConnectionStatsReader.PgConnectionTotals?, List<DarlingPgConnectionStatsReader.PgConnectionGroup>)>(
+            (null, [.. Enumerable.Range(0, 25).Select(n => new DarlingPgConnectionStatsReader.PgConnectionGroup("g" + n, 1, 0, 0, null, 1, Day, total))]));
+        Task Load() => (Task)typeof(ViewerServerTab).GetMethod("LoadPgConnectionGroupsAsync", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!;
+
+        await Load();
+        Assert.Contains("40", tab.PgConnectionsNote.Text, StringComparison.Ordinal);
+        total = 25;
+        await Load();
+        Assert.Equal(string.Empty, tab.PgConnectionsNote.Text);
+    });
+
+    /// <summary>#13530: a tab opened before the engine was known gets the PostgreSQL pages when it is, and keeps its range. A later record moves nothing.</summary>
+    [Fact]
+    public void ATabWhoseEngineBecomesKnown_GetsItsPagesOnce_AndKeepsItsRange() => RunThemed(() =>
+    {
+        var tab = PostgresTab(engineKind: null);
+        tab.SetToolbarWindowUtc(Day, Day.AddHours(3));
+        var range = tab.HeldRange;
+        Visibility PageAt(int index) => ((TabItem)tab.InnerTabs.Items[index]).Visibility;
+        Assert.Equal(Visibility.Collapsed, PageAt(ViewerServerTab.PgActivityInnerTabIndex));
+
+        var known = new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineKind: MonitoredEngineKind.Postgres);
+        tab.UpdateServer(known);
+        Assert.Equal(Visibility.Visible, PageAt(ViewerServerTab.PgActivityInnerTabIndex));
+        Assert.Equal(Visibility.Collapsed, PageAt(0));
+        Assert.Equal(ViewerPostgresTabs.FirstInnerTabIndex, tab.InnerTabs.SelectedIndex);
+        Assert.Equal(range, tab.HeldRange);
+
+        tab.InnerTabs.SelectedIndex = ViewerServerTab.PgActivityInnerTabIndex;
+        tab.UpdateServer(known);
+        Assert.Equal(ViewerServerTab.PgActivityInnerTabIndex, tab.InnerTabs.SelectedIndex);
+        return Task.CompletedTask;
     });
 
     /// <summary>#13135: the connections grid has two reads, the groups and then why it is empty. All of them are held.</summary>

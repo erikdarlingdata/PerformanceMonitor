@@ -82,6 +82,13 @@ function heldOf(res, period) {
   const d = res.data;
   if (d.window_truncated !== true) {
     if (res.keptHours) return { partial: true, from: null, hours: null };
+    /* #13455: a gap at the period's start that is too short for the window note. The web read names the first sample after it. */
+    const late = parseUtc(d.first_sample_utc);
+    if (late && period) {
+      const ends = parseUtc(d.window_end || d.window_end_utc);
+      const held = ((ends ? ends.getTime() : period.endMs) - late.getTime()) / HOUR;
+      return { partial: true, from: late.toISOString(), hours: held > 0 ? held : null };
+    }
     const first = parseUtc(d.window_start);
     const last = parseUtc(d.window_end);
     const sampled = first && last ? (last.getTime() - first.getTime()) / HOUR : 0;
@@ -272,8 +279,10 @@ function activityGaps(e, l) {
 
 /* Without the collected setting the reply infers io_timing_tracked from the rows, so nothing is said of the setting then. */
 const timingGuessed = (d) => String(d.io_timing_source || "").startsWith("inferred");
+const timingChanged = (d) => (d.io_timing_changes || []).length > 0 || d.io_timing_part_only === true;
 const ioGaps = (e, l) => [
-  sideNote(e, l, (d) => d.io_timing_tracked === false && !timingGuessed(d), "Read time was not measured. It needs track_io_timing."),
+  sideNote(e, l, timingChanged, "track_io_timing changed, so read time covers only a part and is left out."),
+  sideNote(e, l, (d) => d.io_timing_tracked === false && !timingGuessed(d) && !timingChanged(d), "Read time was not measured. It needs track_io_timing."),
   sideNote(e, l, (d) => d.io_timing_tracked === false && timingGuessed(d), "No read time was recorded."),
   sideNote(e, l, (d) => d.write_counters_tracked_anywhere === false, "Writes were not counted."),
 ].filter(Boolean).map((text) => ({ text, quiet: true }));

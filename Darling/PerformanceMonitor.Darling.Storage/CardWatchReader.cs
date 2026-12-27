@@ -163,7 +163,11 @@ public static class CardWatchReader
                 var b = Verdict(day, second);
                 watches[day] = new DailySummaryWatch(
                     a is not null && b is not null ? WatchVerdict.Either(a, b) : a ?? b,
-                    Verdict(day, "deadlocks"));
+                    Verdict(day, "deadlocks"))
+                {
+                    BlockingReports = Verdict(day, "blocked_process_report"),
+                    BlockingSnapshots = Verdict(day, "dmv_blocking_snapshot"),
+                };
             }
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))

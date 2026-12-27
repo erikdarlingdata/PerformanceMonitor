@@ -214,6 +214,58 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
     });
 
     [Fact]
+    public Task APastTimeAnswersTheClusterOfThatTime() => WithStoreAsync(async (postgres, connection) =>
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await StoreSnapshotAsync(postgres);
+        await RunAsync(connection, "ERROR", "Patroni did not answer. address 1: HTTP 503.");
+        var past = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddHours(-2));
+        foreach (var (kind, member) in new[] { ("cluster", null), ("member", "pg9") })
+        {
+            await DarlingMcpTestData.ExecAsync(
+                connection, ct,
+                @"INSERT INTO collect.pg_patroni_cluster (collection_id, collection_time, server_id, server_name, scope, system_identifier, row_kind, paused, member_name, role, state)
+                  VALUES ($1, $2, $3, $4, 'orders', $5, $6, FALSE, $7, $8, 'running')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(past), ServerId, ServerName, FakePatroni.Identifier, kind,
+                (object?)member ?? DBNull.Value, member is null ? DBNull.Value : "replica");
+        }
+
+        /* Timeline 2 has no event time and is stored in time, 3 happened in time, 4 happened after, 5 has no event time and is stored after. */
+        foreach (var (timeline, stored, happened) in new (long, DateTime, DateTime?)[]
+        {
+            (2, past, null), (3, past.AddMinutes(10), past), (4, past, past.AddMinutes(10)), (5, past.AddMinutes(10), null),
+        })
+        {
+            await DarlingMcpTestData.ExecAsync(
+                connection, ct,
+                @"INSERT INTO collect.pg_patroni_history (collection_id, collection_time, server_id, server_name, system_identifier, timeline, lsn, event_time)
+                  VALUES ($1, $2, $3, $4, $5, $6, $6 * 100, $7)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(stored), ServerId, ServerName, FakePatroni.Identifier, timeline,
+                happened is { } time ? DarlingMcpTestData.Naive(time) : DBNull.Value);
+        }
+
+        async Task<JsonElement> AtAsync(DateTime? at)
+        {
+            var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestAborted = ct };
+            var query = Microsoft.AspNetCore.Http.QueryString.Create("server_name", ServerName);
+            context.Request.QueryString = at is { } time ? query.Add("as_of", time.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture)) : query;
+            var json = await PerformanceMonitor.Darling.Service.DarlingWebEndpoints.BuildReadDispatch()["get_pg_patroni"](context, postgres, null!);
+            return JsonDocument.Parse(json).RootElement.Clone();
+        }
+
+        var old = await AtAsync(past.AddMinutes(1));
+        Assert.Equal("pg9", Assert.Single(old.GetProperty("members").EnumerateArray()).GetProperty("name").GetString());
+        Assert.Equal(JsonValueKind.Null, old.GetProperty("leader").ValueKind);
+        Assert.Equal([3L, 2L, 1L], old.GetProperty("promotions").EnumerateArray().Select(p => p.GetProperty("timeline").GetInt64()));
+        Assert.False(old.GetProperty("stale").GetBoolean());
+        Assert.False(old.TryGetProperty("last_error", out var error) && error.ValueKind != JsonValueKind.Null);
+
+        Assert.True((await AtAsync(past.AddMinutes(30))).GetProperty("stale").GetBoolean());
+        Assert.Equal("unavailable", (await AtAsync(past.AddMinutes(-1))).GetProperty("status").GetString());
+        Assert.Equal("pg1", (await AtAsync(null)).GetProperty("leader").GetString());
+    });
+
+    [Fact]
     public Task AStoredSnapshotAnswersAndTurnsStale() => WithStoreAsync(async (postgres, connection) =>
     {
         await StoreSnapshotAsync(postgres);
@@ -285,7 +337,7 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         foreach (var (stored, truncated) in new[] { (4, true), (3, false) })
         {
             await StoreTimelinesAsync(connection, ServerId, stored);
-            using var answer = JsonDocument.Parse(await DarlingMcpPgPatroniTools.GetPgPatroni(postgres, ServerName, 3, TestContext.Current.CancellationToken));
+            using var answer = JsonDocument.Parse(await DarlingMcpPgPatroniTools.GetPgPatroni(postgres, ServerName, 3, cancellationToken: TestContext.Current.CancellationToken));
 
             Assert.Equal(3, answer.RootElement.GetProperty("promotions").GetArrayLength());
             Assert.Equal(stored, answer.RootElement.GetProperty("promotions")[0].GetProperty("timeline").GetInt64());

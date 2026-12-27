@@ -8,11 +8,11 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -114,13 +114,8 @@ public static class DarlingPgIndexGapsReader
         return rows;
     }
 
-    /// <summary>A name as a PostgreSQL identifier, quoted when it is not plain lowercase, so a suggested statement runs as written.</summary>
-    public static string QuoteIdentifier(string? name)
-    {
-        var n = name ?? "";
-        var plain = n.Length > 0 && (char.IsAsciiLetterLower(n[0]) || n[0] == '_') && n.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '_');
-        return plain ? n : "\"" + n.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
-    }
+    /// <summary>A name for a suggested statement, by the shared rule <see cref="PgCommandName.Quote"/>.</summary>
+    public static string QuoteIdentifier(string? name) => PgCommandName.Quote(name);
 
     /// <summary>PostgreSQL refuses index DDL on a standby, and a standby's own catalogs list the indexes of its primary.</summary>
     public const string ReplicaNote = "This server is a read replica, so create or drop an index on its primary.";

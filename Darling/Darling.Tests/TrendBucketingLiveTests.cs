@@ -266,6 +266,9 @@ public sealed class TrendBucketingLiveTests
         {
             var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
             var times = new[] { t0, t0.AddSeconds(60), t0.AddSeconds(150), t0.AddSeconds(240), t0.AddSeconds(1_200) };
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting) VALUES (1, $1, $2, $3, 'track_io_timing', 'on')",
+                t0.AddHours(-1), ServerId, ServerName);
 
             /* Cumulative counters, as the collector stores them. relation: +600/+90/+900/+10 reads at 1, 1, 2 and
                2 ms each; temp relation: +60 reads in the first interval, at 1 ms. */

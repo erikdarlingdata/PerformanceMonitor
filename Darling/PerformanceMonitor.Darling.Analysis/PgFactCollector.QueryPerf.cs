@@ -825,8 +825,12 @@ WITH ";
         + "        UNION ALL\n        SELECT " + string.Join(", ", s_planRegressionLateColumns) + "\n        FROM late\n    ) AS q\n"
         + PlanRegressionTableTail + PlanRegressionSuffix;
 
-    /// <summary>The caveat read's first half (#11347): whether raw holds a snapshot in the margin before the window's end ($1 server, $2 end).</summary>
-    internal static readonly string PlanRegressionRawReachesTheEndSql = "SELECT " + QueryStoreAsOfSplit.ReachesTheEnd("v_query_store_stats", "$1", "$2");
+    /// <summary>The caveat read's first half (#11347): raw's floor, NULL where raw does not reach the window's end ($1 server, $2 end).</summary>
+    internal static readonly string PlanRegressionRawFloorSql = QueryStoreAsOfSplit.RawFloor("v_query_store_stats", "$1", "$2");
+
+    /// <summary><see cref="PlanRegressionLateRowsSql"/> where raw reaches the end but its floor is near it (#13435). Same parameters.</summary>
+    internal static readonly string PlanRegressionLateRowsNearFloorSql = QueryStoreAsOfSplit.LateRowsExistNearFloor(
+        "v_query_store_stats", "query_store_interval_latest", "$1", "$3", "last_execution_time >= $2 AND first_execution_time >= $4", "s.execution_type_desc = 'Regular'");
 
     /// <summary>The caveat read's second half (#11347): whether the table holds a row stored after the window's end that the late set carries ($1 server, $2 window start, $3 end, $4 first-execution bound).</summary>
     internal static readonly string PlanRegressionLateRowsSql = QueryStoreAsOfSplit.LateRowsExist(
@@ -1418,34 +1422,38 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     /// run only then). Best effort: a timeout or transient error logs it, a shutdown's abandonment is not swallowed.
     /// </summary>
     private async Task RecordLateSnapshotCaveatAsync(
-        NpgsqlConnection connection, AnalysisContext context, string reachSql, string lateSql, DateTime windowStart, DateTime? firstBound, string read)
+        NpgsqlConnection connection, AnalysisContext context, string floorSql, string lateSql, string nearFloorSql, DateTime windowStart, DateTime? firstBound, string read)
     {
         try
         {
             var end = AsNaive(context.TimeRangeEnd);
-            bool reaches;
-            await using (var reach = new NpgsqlCommand(reachSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
+            DateTime? rawFloor;
+            await using (var reach = new NpgsqlCommand(floorSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
             {
                 reach.Parameters.AddWithValue(context.ServerId);
                 reach.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
-                reaches = (bool)(await reach.ExecuteScalarAsync(context.CancellationToken))!;
+                rawFloor = await reach.ExecuteScalarAsync(context.CancellationToken) as DateTime?;
             }
 
-            if (reaches)
+            /* A late row's interval began after the end less the margin, so raw that starts before that lost no snapshot of it (#13435). */
+            if (rawFloor <= end - QueryStoreIntervalWide.PurgeEdgeMargin - 2 * QueryStoreIntervalWide.AsOfProbeClockSlack)
                 return;
 
-            await using var late = new NpgsqlCommand(lateSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            await using var late = new NpgsqlCommand(rawFloor is null ? lateSql : nearFloorSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             late.Parameters.AddWithValue(context.ServerId);
             late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, windowStart);
             late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
             if (firstBound is { } bound)
                 late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, bound);
 
+            /* The fact's own read leaves these databases out, so their late rows are not counted (#5558). */
+            PgSecondaryReplicaScope.Apply(late, context, "PLAN_REGRESSION", "database_name");
+
             if ((bool)(await late.ExecuteScalarAsync(context.CancellationToken))!)
             {
                 context.RecordCollectionCaveat(
                     CollectionFailure.FamilyOf(nameof(CollectPlanRegressionFactsAsync)), read,
-                    "Some intervals were counted from a snapshot stored after the window's end, because raw Query Store history no longer reaches the end.");
+                    "Some intervals were counted from a snapshot stored after the window's end, because raw Query Store history no longer holds the one from before it.");
             }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -1776,7 +1784,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             if (anchored && readsTable)
             {
                 await RecordLateSnapshotCaveatAsync(
-                    connection, context, PlanRegressionRawReachesTheEndSql, PlanRegressionLateRowsSql,
+                    connection, context, PlanRegressionRawFloorSql, PlanRegressionLateRowsSql, PlanRegressionLateRowsNearFloorSql,
                     readsDays ? windowFloor : rawWindowStart, readsDays ? liveFloor : collectionBound, nameof(CollectPlanRegressionFactsAsync));
             }
 

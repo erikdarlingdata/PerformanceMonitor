@@ -638,6 +638,10 @@ FROM
     internal static string BuildAgentStatusSql(bool scopedToServer)
     {
         var serverFilter = scopedToServer ? "WHERE a.server_id = $1" : string.Empty;
+        /* #13514: the fleet roll-up counts only monitored servers, not a removed or disabled one's last stored status. */
+        var registry = scopedToServer
+            ? "LEFT JOIN servers AS reg ON reg.server_id = a.server_id"
+            : "JOIN servers AS reg ON reg.server_id = a.server_id AND reg.is_enabled";
 
         return $@"
 WITH latest AS (
@@ -650,7 +654,7 @@ WITH latest AS (
         a.next_scheduled_run AS next_scheduled_run_local,
         ROW_NUMBER() OVER (PARTITION BY a.server_id ORDER BY a.collection_time DESC) AS rn
     FROM agent_status AS a
-    LEFT JOIN servers AS reg ON reg.server_id = a.server_id
+    {registry}
     {serverFilter}
 )
 SELECT
@@ -686,6 +690,7 @@ ORDER BY server_name";
                 AgentStatusDesc = reader.IsDBNull(3) ? null : reader.GetString(3),
                 AgentStartupDesc = reader.IsDBNull(4) ? null : reader.GetString(4),
                 NextScheduledRunUtc = reader.IsDBNull(5) ? null : ClockFor(clocks, serverId).ToUtc(reader.GetDateTime(5)),
+                Clock = ClockFor(clocks, serverId),
             });
         }
 
@@ -706,6 +711,9 @@ public sealed class ViewerAgentStatusRow
     public string? AgentStartupDesc { get; init; }
     public DateTime? NextScheduledRunUtc { get; init; }
 
+    /// <summary>This row's own server's clock (#13514): Server Time shows the next run on it, not on the open tab's.</summary>
+    public ServerClock? Clock { get; init; }
+
     public string StatusDisplay => AgentRunning ? "Running" : (AgentStatusDesc ?? "Stopped");
 
     /// <summary>
@@ -713,6 +721,7 @@ public sealed class ViewerAgentStatusRow
     /// autumn hour it was, so this never takes the UTC offset that <see cref="ViewerTimeHelper.FormatForDisplay(DateTime, string)"/> adds.
     /// </summary>
     public string NextScheduledRunLocal => NextScheduledRunUtc is { } t
-        ? ViewerTimeHelper.ForDisplay(t).ToString("yyyy-MM-dd HH:mm:ss")
+        ? ViewerTimeHelper.ConvertToDisplay(t, ViewerTimeHelper.CurrentDisplayMode, Clock ?? ViewerTimeHelper.ActiveServerClock)
+            .ToString("yyyy-MM-dd HH:mm:ss")
         : "None scheduled";
 }

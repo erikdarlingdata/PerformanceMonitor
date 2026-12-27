@@ -454,6 +454,45 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
             await ReadLateSetAsync(store, ct));
     }
 
+    /// <summary>
+    /// #13435: raw kept nothing up to the end but one snapshot two minutes before it, of another database or of another query in the same one.
+    /// It proves nothing about the intervals begun before it, so each stands on its table row and the read counts them.
+    /// </summary>
+    [Theory]
+    [InlineData(OtherDb)]
+    [InlineData(Db)]
+    public async Task TheLateSet_WithRawStartingJustBeforeTheEnd_KeepsEveryRowOnItsTableRow(string survivor)
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13435 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAsync(baseCs!, ct, extraLate: true);
+
+        /* Query 30 has one old interval and no late row, so its raw rows can play the snapshot that is left. */
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(store.Connection,
+            "DELETE FROM collect.query_store_stats WHERE server_id = @server_id AND collection_time <= @cutoff AND query_id <> 30", store.AsOf, ct);
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(store.Connection,
+            $"UPDATE collect.query_store_stats SET database_name = '{survivor}', collection_time = @cutoff WHERE server_id = @server_id AND query_id = 30",
+            store.AsOf.AddMinutes(-2), ct);
+
+        Assert.Equal(
+            [
+                "qsAsOf|10|Aborted|3|True",
+                "qsAsOf|10|Regular|18|True",
+                "qsAsOf|11|Regular|21|True",
+                "qsAsOf|12|Regular|21|True",
+                "qsAsOf|20|Regular|12|True",
+                "qsOther|13|Regular|24|True",
+            ],
+            await ReadLateSetAsync(store, ct));
+
+        /* Filtered to the first database: queries 10 and 20 share an interval, 11 and 12 have one each. */
+        var served = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            store.Postgres, ServerId, store.Start, store.AsOf, DatabaseFilter.One(Db), 50, store.BaselineStart, null, ct);
+        Assert.Equal(ReadScope.SourceIntervalTable, served.Source);
+        Assert.Equal(3, served.AsOfAfterEnd);
+    }
+
     /// <summary>Two or more intervals take the plural form, with no "(s)".</summary>
     [Fact]
     public void TheNoteForSeveralIntervals_IsThePluralSentence()

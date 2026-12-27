@@ -151,6 +151,49 @@ public sealed class MuteRuleRecurrenceLiveTests
         });
     }
 
+    /// <summary>#13439: a digest rule and a repeating rule are no silence of the server, and an open repeating mute is its own fact.</summary>
+    [Fact]
+    public async Task TheFleetStatement_TellsASilenceFromADigestRuleAndARepeatingMute()
+    {
+        await RunAsync(async (dataSource, connection, ct) =>
+        {
+            async Task Exec(string sql)
+            {
+                await using var command = new NpgsqlCommand(sql, connection);
+                await command.ExecuteNonQueryAsync(ct);
+            }
+
+            await Exec($"SET search_path TO {PgSchemaGenerator.SearchPath}");
+            foreach (var id in new[] { 1, 2, 3 })
+            {
+                await Exec($@"INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+VALUES ({id}, 'srv-{id}', 'srv-{id}', TRUE, 15, now(), now())");
+            }
+
+            /* Server 1: digest only. Server 2: two repeating halves of the day, so one is open at any time. Server 3: a plain silence. */
+            await Exec(@"INSERT INTO config.config_mute_rules (id, enabled, created_at_utc, server_id, server_name, action, recur_start_time, recur_end_time, recur_time_zone) VALUES
+('digest', TRUE, now() AT TIME ZONE 'UTC', 1, 'srv-1', 'digest', NULL, NULL, NULL),
+('digest-am', TRUE, now() AT TIME ZONE 'UTC', 1, 'srv-1', 'digest', '00:00', '12:00', 'UTC'),
+('digest-pm', TRUE, now() AT TIME ZONE 'UTC', 1, 'srv-1', 'digest', '12:00', '00:00', 'UTC'),
+('am', TRUE, now() AT TIME ZONE 'UTC', 2, 'srv-2', 'mute', '00:00', '12:00', 'UTC'),
+('pm', TRUE, now() AT TIME ZONE 'UTC', 2, 'srv-2', 'mute', '12:00', '00:00', 'UTC'),
+('plain', TRUE, now() AT TIME ZONE 'UTC', 3, 'srv-3', 'mute', NULL, NULL, NULL)");
+
+            await using var fleet = new NpgsqlCommand(DarlingFleetReader.FleetServersSql, connection);
+            await using var reader = await fleet.ExecuteReaderAsync(ct);
+            var silenced = new List<int>();
+            var repeating = new List<int>();
+            while (await reader.ReadAsync(ct))
+            {
+                if (reader.GetBoolean(reader.GetOrdinal("is_silenced"))) silenced.Add(reader.GetInt32(0));
+                if (reader.GetValue(reader.FieldCount - 1) is true) repeating.Add(reader.GetInt32(0));
+            }
+
+            Assert.Equal(new[] { 3 }, silenced);
+            Assert.Equal(new[] { 2 }, repeating);
+        });
+    }
+
     /* A zone the store's tzdata lacks, typed straight into the table past every write check. The names stand for the two ways it happens:
        an IANA zone newer than the store's tzdata, and a Windows id the host could not map to an IANA one. */
     private static readonly string[] UnknownZones =

@@ -72,7 +72,9 @@ public static partial class DarlingWebEndpoints
         }
 
         Task<IResult> WriteAsync(HttpContext context, string route, string[] tables, string[] keys, Func<JsonObject, Task<(int Status, JsonObject Body)>> write) =>
-            WriteEditorAsync(context, route, logger, SeatRefusal(context), refusedSentence, () => HoldsAsync(context, tables), keys, write);
+            WriteEditorAsync(context, route, logger, SeatRefusal(context), refusedSentence, () => HoldsAsync(context, tables), keys, async body =>
+                await PartialNameRefusalAsync(WebAdminArm.SourceFor(adminArm, context, postgres), Text(body, "server_name"), context.RequestAborted)
+                    ?? await write(body));
 
         void LogWrite(HttpContext context, string route, string? server, string what, string columns) =>
             logger.LogInformation("Web editor write {Route}: {Server}, {What}, changed {Columns}, by {Editor}",
@@ -81,8 +83,12 @@ public static partial class DarlingWebEndpoints
         app.MapGet("/api/database-states", async (HttpContext context) =>
         {
             return await AnswerEditorAsync(context, "/api/database-states", logger, async () =>
-                await WithAccessAsync(context, StateTables, ToolAnswer(await DarlingMcpDatabaseStateTools.ReadExpectationsAsync(
-                    postgres, context.Request.Query["server_name"].ToString(), null, int.MaxValue, context.RequestAborted))));
+            {
+                var server = context.Request.Query["server_name"].ToString();
+                return await PartialNameRefusalAsync(postgres, server, context.RequestAborted)
+                    ?? await WithAccessAsync(context, StateTables, ToolAnswer(await DarlingMcpDatabaseStateTools.ReadExpectationsAsync(
+                        postgres, server, null, int.MaxValue, context.RequestAborted)));
+            });
         });
 
         app.MapPut("/api/database-states", async (HttpContext context) =>
@@ -127,6 +133,11 @@ public static partial class DarlingWebEndpoints
             return await AnswerEditorAsync(context, "/api/collector-schedules", logger, async () =>
             {
                 var server = context.Request.Query["server_name"].ToString();
+                if (await PartialNameRefusalAsync(postgres, server, context.RequestAborted) is { } refusal)
+                {
+                    return refusal;
+                }
+
                 using var scopeError = new System.IO.StringWriter();
                 var scope = await DarlingCliCommands.ResolveCollectorScopeAsync(postgres, string.IsNullOrWhiteSpace(server) ? null : server, scopeError);
                 if (scope.FailureExitCode == DarlingCliCommands.CollectorToggleExitCode.StoreUnavailable)
@@ -206,6 +217,18 @@ public static partial class DarlingWebEndpoints
     private const int MaxScheduleChanges = 1000;
     private static readonly string[] ScheduleTables = ["config.config_collector_schedules", "config.config_collector_run_times"];
     private static readonly string[] StateTables = ["config.database_state_expected"];
+
+    /* The page sends full names. A part of one is refused, so the edits of a server that is gone cannot reach a server whose name contains it (#13423). */
+    private static async Task<(int Status, JsonObject Body)?> PartialNameRefusalAsync(NpgsqlDataSource source, string? server, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(server))
+        {
+            return null;
+        }
+
+        var (_, error) = await DarlingServerResolver.ResolveLinkAsync(source, server, ct);
+        return error is null ? null : ToolAnswer(error);
+    }
 
     /* Whether the login can change every table: column grants count for INSERT and UPDATE. */
     private static async Task<bool> HoldsEditorGrantsAsync(NpgsqlDataSource postgres, string[] tables, CancellationToken ct)
@@ -335,12 +358,18 @@ public static partial class DarlingWebEndpoints
             refusedSentence);
     }
 
-    /// <summary>Every collector as the scope runs it: this server's value, else the all-servers one, else the built-in default.
+    /// <summary>Every collector as the scope runs it, by <see cref="CollectorScheduleResolver"/>, the service's own rule (#13424).
     /// Days kept are the all-servers value only, which is the one the purge reads. <c>databases_inherited</c> is false for a server
     /// with its own list, an empty one included, and <c>shared_databases</c> is the all-servers list.</summary>
     internal static JsonObject EffectiveSchedules(
         IReadOnlyList<DarlingCliCommands.CollectorScheduleReadbackRow> rows, IReadOnlyList<DarlingCliCommands.CollectorRunTimeReadbackRow> times, int? serverId)
     {
+        /* The all-servers scope resolves over the all-servers rows alone, so the server id asked for matches no row. */
+        var fleetRows = CollectorScheduleResolver.MergeRunTimes(
+            rows.Where(r => r.ServerId is null).Select(ToOverride).ToList(),
+            times.Where(t => t.ServerId is null).Select(ToRunTime).ToList());
+        var scopeRows = serverId is null ? fleetRows : CollectorScheduleResolver.MergeRunTimes(
+            rows.Select(ToOverride).ToList(), times.Select(ToRunTime).ToList());
         var list = new JsonArray();
         foreach (var (name, def) in CollectorScheduleDefaults.All.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
@@ -348,15 +377,16 @@ public static partial class DarlingWebEndpoints
             var own = serverId is null ? null : rows.FirstOrDefault(r => r.ServerId == serverId && string.Equals(r.CollectorName, name, StringComparison.OrdinalIgnoreCase));
             var fleetTime = times.FirstOrDefault(r => r.ServerId is null && string.Equals(r.CollectorName, name, StringComparison.OrdinalIgnoreCase));
             var ownTime = serverId is null ? null : times.FirstOrDefault(r => r.ServerId == serverId && string.Equals(r.CollectorName, name, StringComparison.OrdinalIgnoreCase));
-            var minute = (ownTime ?? fleetTime)?.RunAtMinute;
+            var runs = CollectorScheduleResolver.ResolveSchedule(name, serverId ?? 0, scopeRows);
+            var stored = CollectorScheduleResolver.ValidRunAt(ownTime?.RunAtMinute) ?? CollectorScheduleResolver.ValidRunAt(fleetTime?.RunAtMinute);
             var databases = own?.Databases ?? fleet?.Databases;
             list.Add(new JsonObject
             {
                 ["collector"] = name,
-                ["enabled"] = own?.Enabled ?? fleet?.Enabled ?? def.DefaultEnabled,
-                ["frequency_minutes"] = own?.FrequencyMinutes ?? fleet?.FrequencyMinutes ?? def.FrequencyMinutes,
-                ["run_at"] = minute is int m and >= 0 ? CollectorRunTime.Format(m) : minute is null ? "" : "none",
-                ["retention_days"] = fleet?.RetentionDays ?? def.RetentionDays,
+                ["enabled"] = runs.Enabled,
+                ["frequency_minutes"] = runs.FrequencyMinutes,
+                ["run_at"] = runs.RunAtMinute is int m ? CollectorRunTime.Format(m) : stored < 0 ? "none" : "",
+                ["retention_days"] = CollectorScheduleResolver.ResolveSchedule(name, serverId ?? 0, fleetRows).RetentionDays,
                 ["default_retention_days"] = def.RetentionDays,
                 ["databases"] = databases is null ? "" : string.Join(", ", databases),
                 ["databases_inherited"] = serverId is not null && own?.Databases is null,
@@ -366,6 +396,11 @@ public static partial class DarlingWebEndpoints
         }
 
         return new JsonObject { ["collectors"] = list };
+
+        static ScheduleOverride ToOverride(DarlingCliCommands.CollectorScheduleReadbackRow r) =>
+            new(r.ServerId, r.CollectorName, r.FrequencyMinutes, r.RetentionDays, r.Enabled, r.Databases);
+
+        static RunTimeOverride ToRunTime(DarlingCliCommands.CollectorRunTimeReadbackRow r) => new(r.ServerId, r.CollectorName, r.RunAtMinute);
     }
 
     /* One tool call per changed cell, in order, stopping at the first refusal. The writes before it stand, and the answer says how many. */

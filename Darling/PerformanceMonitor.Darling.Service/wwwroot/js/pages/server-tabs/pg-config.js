@@ -161,10 +161,10 @@ function securityItem(check, i) {
   return "line " + i.line + " " + i.type + " " + who + (i.address ? " from " + i.address : "");
 }
 
-/** Warning and review: what it means, the first 3 items and how many more, then the fix (#13184). Else the stored reason, and nothing for ok. */
+/** Warning and review: what it means, the first 3 items and how many more, then the fix (#13184). Else the stored reason, and for ok what it leaves open. */
 export function pgSecurityDetails(r) {
   if (r.state === "not_visible" || r.state === "not_applicable") return r.reason || "";
-  if (r.state !== "warning" && r.state !== "review") return "";
+  if (r.state !== "warning" && r.state !== "review") return r.when_ok || "";
   const shown = (r.items || []).slice(0, 3);
   const more = (r.item_count || 0) - shown.length;
   const found = shown.map((i) => securityItem(r.check_name, i)).join(", ") + (more > 0 ? " and " + more + " more" : "");

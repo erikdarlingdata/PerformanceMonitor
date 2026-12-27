@@ -301,7 +301,7 @@ public static partial class DarlingWebEndpoints
             ["get_pg_cron_jobs"] = (c, pg, an) => DarlingMcpPgCronTools.GetPgCronJobs(pg, Server(c), Hours(c, 24), QueryBool(c, "failed_only", false), Rows(c, "limit", 100), AsOf(c), c.RequestAborted),
             ["get_pg_index_gaps"] = (c, pg, an) => DarlingMcpPgIndexGapsTools.GetPgIndexGaps(pg, Server(c), Hours(c, 48), Str(c, "database_name"), Str(c, "kind"), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_top_functions"] = (c, pg, an) => DarlingMcpPgFunctionTools.GetPgTopFunctions(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), Str(c, "order"), Str(c, "database_name"), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_patroni"] = (c, pg, an) => DarlingMcpPgPatroniTools.GetPgPatroni(pg, Server(c), Rows(c, "limit", 20), c.RequestAborted),
+            ["get_pg_patroni"] = (c, pg, an) => DarlingMcpPgPatroniTools.GetPgPatroni(pg, Server(c), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_bouncer"] = (c, pg, an) => DarlingMcpPgBouncerTools.GetPgBouncer(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_security_checks"] = (c, pg, an) => DarlingMcpPgSecurityTools.GetPgSecurityChecks(pg, Server(c), c.RequestAborted),
             ["get_pg_index_candidates"] = (c, pg, an) => DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(pg, Server(c), Hours(c, DarlingMcpPgIndexCandidateTools.DefaultHoursBack), Str(c, "database_name"), Rows(c, "limit", DarlingMcpPgIndexCandidateTools.DefaultListed), AsOf(c), DarlingPgIndexCandidateReader.MaxPredicates, c.RequestAborted),
@@ -354,7 +354,7 @@ public static partial class DarlingWebEndpoints
                 : UnparseableParam("bucket_minutes"),
             ["get_pg_standby_stats"] = (c, pg, an) => DarlingMcpPgStandbyStatsTools.GetPgStandbyStats(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_replication_stats"] = (c, pg, an) => DarlingMcpPgReplicationStatsTools.GetPgReplicationStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_blocking"] = (c, pg, an) => DarlingMcpPgBlockingTools.GetPgBlocking(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_pg_blocking"] = (c, pg, an) => DarlingMcpPgBlockingTools.GetPgBlocking(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), QueryBool(c, "one_per_root", false), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             /* #12276: the web-only PostgreSQL blocking tree of one capture. A captured_at that is missing or unreadable is refused, never defaulted. */
             ["get_pg_blocking_tree"] = (c, pg, an) => !RequireText(c, "captured_at", out var pgTreeCapturedAt)
                 ? MissingParam("captured_at")

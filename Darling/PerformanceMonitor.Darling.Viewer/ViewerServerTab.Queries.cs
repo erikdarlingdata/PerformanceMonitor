@@ -602,7 +602,7 @@ public partial class ViewerServerTab
     /// </summary>
     internal static void UpdateTruncationBanner(TextBlock banner, DateTime? floor, DateTime requestedStartUtc, string? tierSuffix = null,
         HourlyServed? hourly = null, QueryStoreIntervalWide.WideReadPlan? widePlan = null, QueryStoreIntervalWide.WideReadPlan? slicerPlan = null,
-        DateTime? rangeEndUtc = null)
+        DateTime? rangeEndUtc = null, TimeZoneInfo? zone = null)
     {
         static string StartsAt(QueryStoreIntervalWide.WideReadPlan plan) =>
             $"it starts {BannerTime(plan.ReadStart)}{QueryStoreIntervalWide.BannerReason(plan.StartBound)}";
@@ -710,7 +710,10 @@ public partial class ViewerServerTab
         var truncated = RawWindowFloor.IsTruncated(floor, requestedStartUtc);
         /* #8549: raw served the grid and the interval table served the slicer (the grid's gate said raw, the slicer's
            said the table). A cut table start is the slicer's, named beside the grid's unless it is the same instant. */
-        var gridSince = truncated ? BannerTime(RawWindowFloor.EffectiveStart(floor, requestedStartUtc)) : null;
+        /* #13514: a list that is not on the open tab's clock passes its own zone. */
+        var gridSince = !truncated ? null
+            : zone is null ? BannerTime(RawWindowFloor.EffectiveStart(floor, requestedStartUtc))
+            : PerformanceMonitor.Ui.DisplayZone.Format(RawWindowFloor.EffectiveStart(floor, requestedStartUtc), zone, "yyyy-MM-dd HH:mm:ss");
         var tableSlicerSince = RawWindowFloor.IsTruncated(slicerTableStart, requestedStartUtc)
             ? BannerTime(RawWindowFloor.EffectiveStart(slicerTableStart, requestedStartUtc))
             : null;
@@ -1155,6 +1158,12 @@ public partial class ViewerServerTab
     private async Task LoadQueryStatsSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again, ViewerLoadTimer? timer = null)
     {
         var data = await ReadSlicerWithOneRetryAsync("Queries > Top Queries by Duration", read, again);
+        if (!mine.OwnsStrip)
+        {
+            return;
+        }
+
+        var runs = await StripRunsAsync("query_stats", startUtc, endUtc, data?.Count ?? 0, timer);
         /* #13019: a newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -1176,7 +1185,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             await ShowEmptyStripWatchedAsync(QueryStatsSlicer, "No query statistics in this window.", "query_stats", startUtc, endUtc, readRaw: !_queryStatsSlicerReadsRollup, timer);
         else
-            QueryStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            QueryStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
         UpdateQueryStatsEmptyMessage();
     }
 
@@ -1236,6 +1245,12 @@ public partial class ViewerServerTab
     private async Task LoadProcStatsSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again, ViewerLoadTimer? timer = null)
     {
         var data = await ReadSlicerWithOneRetryAsync("Queries > Top Procedures by Duration", read, again);
+        if (!mine.OwnsStrip)
+        {
+            return;
+        }
+
+        var runs = await StripRunsAsync("procedure_stats", startUtc, endUtc, data?.Count ?? 0, timer);
         /* #13019: a newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -1255,7 +1270,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             await ShowEmptyStripWatchedAsync(ProcStatsSlicer, "No procedure statistics in this window.", "procedure_stats", startUtc, endUtc, readRaw: !_procStatsSlicerReadsRollup, timer);
         else
-            ProcStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            ProcStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
     }
 
     private async void OnProcStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
@@ -1315,6 +1330,7 @@ public partial class ViewerServerTab
     private async Task LoadQueryStoreSlicerAsync(DateTime startUtc, DateTime endUtc, Task<(List<TimeSliceBucket> Buckets, QueryStoreIntervalWide.WideReadPlan? Plan)> read, ViewerLoadTimer? timer = null)
     {
         var (data, plan) = await read;
+        var runs = await StripRunsAsync("query_store", startUtc, endUtc, data.Count, timer);
         _queryStoreSlicerData = data;
         _queryStoreSlicerMetric = "TotalElapsed";
         foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
@@ -1325,7 +1341,7 @@ public partial class ViewerServerTab
                 async () => await ReadRangeNoteAsync("query_store", startUtc, endUtc, readRaw: plan is null, timer) ?? QueryStoreEmptyWindowText);
         }
         else
-            QueryStoreSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            QueryStoreSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>

@@ -326,6 +326,43 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Equal("sent", row.ResolutionOutcome);
     }
 
+    /// <summary>#13440: two subjects of one metric each open an incident. The clear of one resolves only its own, under every key
+    /// it was sent with (a rename changes the key), and a clear with no subject resolves every incident still open.</summary>
+    [Fact]
+    public async Task TheClearOfOneSubject_LeavesTheOtherSubjectsIncidentOpen()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string metric = "PgBouncer Clients Waiting";
+        var pagerDuty = new List<string>();
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        var rig = Rig.Build(config, pagerDuty);
+        AlertOutcome Fire(string subject, string server = "old-name") => new(
+            ServerKey, Server, metric, "5", "1",
+            Context: new AlertContext { Incidents = new List<AlertIncident> { new($"{server}/{subject}", new[] { subject }) } },
+            DetailText: null, NumericCurrentValue: 5, NumericThresholdValue: 1, Muted: false, Severity: null)
+        {
+            Subject = subject,
+        };
+        AlertResolution Clear(string? subject) => new(ServerKey, Server, metric, "PgBouncer Clear", "no client is waiting", subject);
+        List<string> Resolved() => pagerDuty.Select(p => JsonDocument.Parse(p).RootElement)
+            .Where(e => e.GetProperty("event_action").GetString() == "resolve")
+            .Select(e => e.GetProperty("dedup_key").GetString()!).ToList();
+
+        foreach (var subject in new[] { "pool-a", "pool-b", "pool-c" })
+        {
+            await rig.Deliverer.DeliverAsync(Fire(subject), ct);
+        }
+
+        await rig.Deliverer.DeliverAsync(Fire("pool-a", "new-name"), ct);
+        await rig.Deliverer.DeliverResolutionAsync(Clear("pool-a"), cancellationToken: ct);
+        Assert.Equal(new[] { "new-name/pool-a", "old-name/pool-a" }, Resolved().Order());
+
+        await rig.Deliverer.DeliverResolutionAsync(Clear(null), cancellationToken: ct);
+        Assert.Equal(new[] { "new-name/pool-a", "old-name/pool-a", "old-name/pool-b", "old-name/pool-c" }, Resolved().Order());
+    }
+
     /// <summary>With <c>pagerduty_auto_resolve</c> off, PagerDuty behaves as today: the fire triggers, the clear posts
     /// nothing, whatever the other channels' settings say, and the row stays <c>none</c>.</summary>
     [Fact]
@@ -430,7 +467,7 @@ public sealed class AlertResolutionDeliveryTests
             };
             Rig? rig = null;
             var deliverer = new DarlingAlertDeliverer(
-                settings, history, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => rig!.Now);
+                settings, history, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => rig?.Now ?? FiredAt);
             rig = new Rig { Deliverer = deliverer, History = history };
             return rig;
         }

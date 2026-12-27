@@ -60,6 +60,9 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     /// <summary>The longest gap the sentence names, zero when it names none (#13018).</summary>
     public TimeSpan LongestGap { get; init; }
 
+    /// <summary>What <see cref="WatchedRange.LostSentence"/> says about this range, also part of <see cref="Sentence"/>, or null (#13524).</summary>
+    public string? LostNote { get; init; }
+
     /// <summary>All the gaps together, zero when the sentence names none (#13522).</summary>
     public TimeSpan UnwatchedGaps { get; init; }
 
@@ -118,6 +121,11 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     private static TimeSpan Watched(WatchVerdict v) => v is { FromUtc: { } from, ToUtc: { } to } ? to - from : TimeSpan.Zero;
 }
 
+/// <summary>Source time that no run read and none will, because the next good run came later than it looks back (#13524).</summary>
+/// <param name="FromUtc">The last good run before it, or null when the run history no longer holds one.</param>
+/// <param name="ToUtc">Where the next good run started to read.</param>
+public readonly record struct LostSpan(DateTime? FromUtc, DateTime ToUtc);
+
 /// <summary>
 /// What <c>collection_log</c> says about one collector over one range (#12948). Both products fill it, and
 /// <see cref="Judge"/> is the one rule and the one set of sentences.
@@ -157,6 +165,7 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 /// <param name="FirstLookUtc">Where the collector's first good run ever started to read, when that run came after the start of the range and
 /// reached into it (#13314). Null for a collector whose first run reads nothing from before itself.</param>
 /// <param name="PartReadUtc">The newest run that covers the range and left a part of its source unread (#13386), else null.</param>
+/// <param name="Lost">The times that touch the range and can no longer be read (#13524), or null when that was not asked.</param>
 /// <param name="HoleTotal">The length of the holes of <paramref name="HoleCount"/> together (#13522).</param>
 /// <param name="FreshHoleTotal">The length of the holes of <paramref name="FreshHoleCount"/> together.</param>
 public sealed record WatchedRange(
@@ -191,6 +200,7 @@ public sealed record WatchedRange(
     long RefusedRowsStored = 0,
     DateTime? FirstLookUtc = null,
     DateTime? PartReadUtc = null,
+    IReadOnlyList<LostSpan>? Lost = null,
     TimeSpan HoleTotal = default,
     TimeSpan FreshHoleTotal = default)
 {
@@ -245,6 +255,16 @@ public sealed record WatchedRange(
     /// <summary>What a run that left a part of the events unread says about its range, on every surface (#13386).</summary>
     public static string PartReadSentence(string time) => $"A part of the events was not read at {time}, so some can be missing.";
 
+    /// <summary>What events that no run can read any more say about a range, on every surface (#13524). Null for none.</summary>
+    public static string? LostSentence(IReadOnlyList<LostSpan>? lost, Func<DateTime, string> time)
+    {
+        var known = (lost ?? []).Where(l => l.FromUtc is not null).Select(l => $"from {time(l.FromUtc!.Value)} to {time(l.ToUtc)}").ToList();
+        var open = (lost ?? []).Where(l => l.FromUtc is null).Select(l => $"Events before {time(l.ToUtc)} may be missing, because the run history holds no earlier run that read them.");
+        var sentences = known.Count == 0 ? open
+            : open.Prepend($"Events {string.Join(" and ", known)} were never read and will not be, because the collector read nothing for longer than it can look back.");
+        return string.Join(" ", sentences) is { Length: > 0 } text ? text : null;
+    }
+
     /// <summary>
     /// The verdict, first match wins. <paramref name="formatTime"/> writes a UTC instant for the screen (null: UTC, as the MCP
     /// texts do). <paramref name="overRows"/> is for a banner above rows, which must not say nothing was found.
@@ -253,6 +273,19 @@ public sealed record WatchedRange(
     {
         var time = formatTime ?? DefaultTime;
         var verdict = JudgeRuns(time, overRows);
+        if (LostSentence(Lost, time) is { } lost)
+        {
+            var inPart = verdict.Kind is WatchKind.AllClear or WatchKind.PartlyWatched;
+            verdict = verdict with
+            {
+                Kind = inPart ? WatchKind.PartlyWatched : verdict.Kind,
+                Sentence = verdict.Sentence is null ? lost : $"{lost} {verdict.Sentence}",
+                LostNote = lost,
+                ReadInPart = inPart,
+                OnlyOlderPartUnknown = false,
+            };
+        }
+
         if (PartReadUtc is not { } partRead || verdict.Kind is not (WatchKind.AllClear or WatchKind.PartlyWatched))
         {
             return verdict;

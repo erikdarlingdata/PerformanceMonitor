@@ -76,13 +76,32 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>The I/O trend plus the two facts the web's payload applies before it shows latency and bytes:
-    /// whether the server times I/O (<c>track_io_timing</c>, from its collected setting, else whether any interval
-    /// shows time) and whether the byte rates are measured or estimated. A zero latency with timing off is a fact
-    /// about the configuration, not the disk, so the chart draws no latency line then.</summary>
+    /// what the settings history says of <c>track_io_timing</c> over the points (#13450) and whether the byte rates are measured or
+    /// estimated. The read leaves a latency null wherever the server was not timing I/O, so the chart draws no line there.</summary>
     public sealed record PgIoTrend(
         string? Subject, int BucketMinutes, IReadOnlyList<DarlingPgTrendReader.PgIoTrendPoint> Points,
-        bool TimingTracked, bool BytesShown, bool WriteCountersTracked = true)
+        DarlingPgIoTiming.Summary Timing, bool BytesShown, bool WriteCountersTracked = true)
     {
+        /// <summary>The note's sentence on read latency: the setting when it held for the whole range, else when it changed or is not known.</summary>
+        public string LatencyNote(Func<DateTime, string> formatTime)
+        {
+            var unknown = Timing.UnknownSentence(formatTime);
+            var drawn = Points.Any(p => p.AvgReadMs is not null);
+            var blank = drawn || (Timing.Known && !Timing.EverOn) ? null
+                : Points.Any(p => p.Reads > 0)
+                    ? "No read here has a recorded time that counts. WAL I/O follows track_wal_io_timing, not track_io_timing."
+                    : "There were no reads, so avg read ms is blank.";
+            var note = Timing.ChangeSentence(formatTime) is { } change
+                ? change + " Data file read latency is drawn only where it was on."
+                : !Timing.Known || (Timing.On && !drawn) ? null
+                : Timing.On ? "Avg read ms is measured, because track_io_timing is on."
+                : !drawn ? "Avg read ms is blank because track_io_timing is off."
+                : unknown is null ? "Avg read ms is of WAL only, which track_wal_io_timing times, because track_io_timing is off."
+                : "Data file read latency is blank where track_io_timing is off.";
+            return string.Join(" ", new[] { note, blank, unknown is null ? null : unknown + " Avg read ms is drawn there only where a time was recorded." }
+                .Where(t => t is not null));
+        }
+
         /// <summary>The write rate to plot for <paramref name="point"/>. Null when the server has no write counters
         /// (Amazon Aurora: backends do not write data files, the reader coalesces the NULL side to 0), exactly as
         /// the web's <c>get_pg_io_trend</c> nulls <c>writes_per_second</c> on <c>write_counters_tracked</c> false,
@@ -102,22 +121,21 @@ public sealed partial class ViewerDataService
             _dataSource, serverId, startUtc, endUtc, null, null, fromEndpoints, cancellationToken);
         if (dominant is null)
         {
-            return new(null, bucketMinutes, Array.Empty<DarlingPgTrendReader.PgIoTrendPoint>(), false, false);
+            return new(null, bucketMinutes, Array.Empty<DarlingPgTrendReader.PgIoTrendPoint>(), DarlingPgIoTiming.Summary.Unknown, false);
         }
 
+        var timing = await DarlingPgIoTiming.ReadAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
         var points = await DarlingPgTrendReader.GetIoTrendAsync(
-            _dataSource, serverId, dominant.Value.BackendType, dominant.Value.Context, startUtc, endUtc, bucketMinutes, cancellationToken);
+            _dataSource, serverId, dominant.Value.BackendType, dominant.Value.Context, startUtc, endUtc, bucketMinutes, timing, cancellationToken);
         if (points.Count == 0)
         {
-            return new(null, bucketMinutes, points, false, false);
+            return new(null, bucketMinutes, points, DarlingPgIoTiming.Summary.Unknown, false);
         }
 
-        var timingSetting = await DarlingPgTrendReader.GetIoTimingTrackedAsync(_dataSource, serverId, endUtc, cancellationToken);
-        var timingObserved = points.Any(p => p.ReadTimeMs > 0 || p.WriteTimeMs > 0);
         var bytesMeasured = points.Any(p => p.BytesMeasured);
         var bytesShown = bytesMeasured || points.Any(p => p.BytesEstimable);
         return new($"{dominant.Value.BackendType} / {dominant.Value.Context}", bucketMinutes, points,
-            timingSetting ?? timingObserved, bytesShown, points.Any(p => p.WriteCountersTracked));
+            timing.Over(points[0].CoveredFromUtc ?? startUtc, points[^1].CoveredToUtc ?? endUtc), bytesShown, points.Any(p => p.WriteCountersTracked));
     }
 
     /// <summary>The server-wide wait load by class of the Timeline tab (#12805), the read behind <c>get_pg_wait_load_trend</c>.</summary>

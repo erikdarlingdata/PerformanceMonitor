@@ -199,11 +199,13 @@ public sealed class GenericWebhookStatusDedupTests
         }
 
         public Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
-            string serverKey, string metricName, string resolutionTitle, CancellationToken cancellationToken = default)
+            string serverKey, string metricName, string resolutionTitle, string? subject = null,
+            DateTime? firedBeforeUtc = null, CancellationToken cancellationToken = default)
         {
             var lastClear = _rows.FindLastIndex(r => r.Record.ServerId == serverKey && r.Record.MetricName == resolutionTitle);
             var open = _rows.Skip(lastClear + 1)
-                .Where(r => r.Record.ServerId == serverKey && r.Record.MetricName == metricName && r.Record.AlertSent && !r.Record.Muted)
+                .Where(r => r.Record.ServerId == serverKey && r.Record.MetricName == metricName && r.Record.AlertSent && !r.Record.Muted
+                    && (firedBeforeUtc is null || r.At < firedBeforeUtc))
                 .Reverse()
                 .ToList();
             return Task.FromResult(open.Count == 0

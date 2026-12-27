@@ -2112,9 +2112,13 @@ public partial class SettingsWindow : Window
         GenericSigningKeyShownPanel.Visibility = Visibility.Collapsed;
     }
 
+    /* A key is shown once, so the window stays open from the click until it is on the screen (#13503). */
+    private bool _makingKey;
+
     private async void GenericSigningKeyButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null)
+        /* Save closes the window, so a key is not made while one runs, and Save is off while the key is made. */
+        if (_dataService is null || !SaveButton.IsEnabled)
         {
             return;
         }
@@ -2137,6 +2141,9 @@ public partial class SettingsWindow : Window
         }
 
         GenericSigningKeyButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
+        GenericSigningKeyStatusText.Text = "Making the key…";
+        _makingKey = true;
         try
         {
             var key = await ViewerPasswordKey.GetSealKeyAsync(_dataService, this);
@@ -2171,6 +2178,8 @@ public partial class SettingsWindow : Window
         }
         finally
         {
+            _makingKey = false;
+            SaveButton.IsEnabled = true;
             await RefreshGenericSigningKeyAsync();
         }
     }
@@ -2693,6 +2702,9 @@ public partial class SettingsWindow : Window
 
     // ── Save / Close ──
 
+    /// <summary>Stands in for Save's store writes in a test. Answers whether they succeeded.</summary>
+    internal Func<Task<bool>>? StoreWriteOverride { get; set; }
+
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         var errors = new SettingsValidationErrors();
@@ -2787,14 +2799,14 @@ public partial class SettingsWindow : Window
         /* Write the operator config to the control-plane store (the service reloads on the config_version bump). */
         if (_dataService is not null)
         {
-            try
+            async Task<bool> WriteToStoreAsync()
             {
                 var sealRefusal = await SealSmtpPasswordAsync(notifyRow);
                 if (sealRefusal is not null)
                 {
                     SmtpStatusText.Text = sealRefusal;
                     MessageBox.Show(sealRefusal, "SMTP password not saved", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return;
+                    return false;
                 }
 
                 await SealWebhookValuesAsync(notifyRow);
@@ -2810,6 +2822,18 @@ public partial class SettingsWindow : Window
                     MessageBox.Show(
                         ViewerWebhookSealing.RouteValuesNeedEnteringAgainText,
                         "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+
+                return true;
+            }
+
+            /* One save at a time: a second click would write the same rows again and end a window that is already closed. */
+            SaveButton.IsEnabled = false;
+            try
+            {
+                if (!await (StoreWriteOverride is { } write ? write() : WriteToStoreAsync()))
+                {
+                    return;
                 }
             }
             catch (ViewerReadOnlyException ex)
@@ -2836,6 +2860,15 @@ public partial class SettingsWindow : Window
                     "Settings", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
+            finally
+            {
+                SaveButton.IsEnabled = true;
+            }
+        }
+
+        if (this.IsGone())
+        {
+            return;
         }
 
         DialogResult = true;
@@ -2845,7 +2878,7 @@ public partial class SettingsWindow : Window
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
         /* Revert the live theme preview when closing without saving (the X button is handled in OnClosing). */
-        if (!_themeSaved)
+        if (!_themeSaved && !_makingKey)
         {
             ThemeManager.Apply(_originalTheme);
         }
@@ -2854,6 +2887,12 @@ public partial class SettingsWindow : Window
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        if (_makingKey)
+        {
+            e.Cancel = true;
+            return;
+        }
+
         RememberSelectedTab();
 
         /* Catches the title-bar X / Esc: an unsaved theme preview reverts to what was active on open. */
