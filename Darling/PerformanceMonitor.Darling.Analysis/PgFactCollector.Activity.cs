@@ -177,7 +177,7 @@ SELECT
     MAX(total_elapsed_time_ms) AS max_elapsed_ms,
     COUNT(CASE WHEN dop > 1 THEN 1 END) AS parallel_count,
     MAX(dop) AS max_dop,
-    COUNT(DISTINCT session_id) AS distinct_sessions,
+    COUNT(DISTINCT ({SnapshotSessionScope.OfRowUnqualified}, session_id)) FILTER (WHERE session_id IS NOT NULL) AS distinct_sessions,
     {FactCollectorHelpers.PageLatchUpDatabaseColumns}
 FROM query_snapshots
 WHERE server_id = $1
