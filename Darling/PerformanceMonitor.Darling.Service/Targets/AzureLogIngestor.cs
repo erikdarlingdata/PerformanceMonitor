@@ -342,12 +342,12 @@ internal sealed class AzureLogIngestor
         var notes = new List<string>();
         if (skippedBytes > 0)
         {
-            notes.Add(string.Create(CultureInfo.InvariantCulture, $"{Math.Max(skippedBytes / 1048576.0, 0.1):0.0} MB of the server log were not read, because one run reads at most {MaxBytesPerRun / 1048576} MB"));
+            notes.Add(string.Create(CultureInfo.InvariantCulture, $"{Math.Max(skippedBytes / 1048576.0, 0.1):0.0} {PgServerLogTail.AzureLogSkippedNoteWords} {MaxBytesPerRun / 1048576} MB"));
         }
 
         if (unreadableLines > 0)
         {
-            notes.Add(string.Create(CultureInfo.InvariantCulture, $"{unreadableLines} line(s) of the server log could not be read. A log_line_prefix other than Azure's default needs a time (%m or %t) and [%p]"));
+            notes.Add(string.Create(CultureInfo.InvariantCulture, $"{unreadableLines} {PgServerLogTail.AzureLogUnreadableNoteWords}. A log_line_prefix other than Azure's default needs a time (%m or %t) and [%p]"));
         }
 
         return notes.Count == 0 ? null : string.Join(". ", notes);

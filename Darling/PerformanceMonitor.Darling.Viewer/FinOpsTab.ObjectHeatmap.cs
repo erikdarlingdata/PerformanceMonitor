@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using PerformanceMonitor.Common;
@@ -29,6 +30,9 @@ public partial class FinOpsTab
     private enum FinOpsStorageDrillLevel { Parent, Objects, Indexes }
 
     private FinOpsStorageDrillLevel _finopsStorageLevel = FinOpsStorageDrillLevel.Parent;
+
+    /* One count text for each drill level. The label on screen is bound to the text of the level it shows. */
+    private readonly TextBlock[] _finopsStorageCounts = [.. Enum.GetValues<FinOpsStorageDrillLevel>().Select(_ => new TextBlock())];
     private string _finopsObjDrillDb = "";
     private string _finopsObjDrillSchema = "";
     private string _finopsObjDrillTable = "";
@@ -83,7 +87,7 @@ public partial class FinOpsTab
         {
             _finopsStorageGrowthFilterMgr!.UpdateData(data);
             FinOpsNoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            FinOpsStorageGrowthCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
+            FinOpsStorageCount(FinOpsStorageDrillLevel.Parent).Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
 
             /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets no
                empty column. */
@@ -92,13 +96,36 @@ public partial class FinOpsTab
         });
     }
 
+    /// <summary>A server change: back to the databases, with no count and no kept rows of the server before.</summary>
+    private void ResetFinOpsStorageDrill()
+    {
+        foreach (var level in Enum.GetValues<FinOpsStorageDrillLevel>())
+        {
+            FinOpsStorageCount(level).Text = "";
+        }
+
+        foreach (var grid in new[] { FinOpsStorageGrowthDataGrid, FinOpsObjectGrowthDetailGrid, FinOpsObjectIndexDetailGrid })
+        {
+            ReadParts[grid].Forget();
+        }
+
+        ShowFinOpsStorageView(FinOpsStorageDrillLevel.Parent);
+    }
+
     /// <summary>Refresh button — reloads whichever drill level is showing (mirrors Lite's RefreshStorageGrowth_Click).</summary>
     private async void FinOpsRefreshStorageGrowth_Click(object sender, RoutedEventArgs e)
         => await RunFinOpsLoad(LoadFinOpsStorageGrowthActiveAsync);
 
+    private TextBlock FinOpsStorageCount(FinOpsStorageDrillLevel level) => _finopsStorageCounts[(int)level];
+
+    private void BindFinOpsStorageCount(FinOpsStorageDrillLevel level) =>
+        FinOpsStorageGrowthCountIndicator.SetBinding(TextBlock.TextProperty,
+            new Binding(nameof(TextBlock.Text)) { Source = FinOpsStorageCount(level), Mode = BindingMode.TwoWay });
+
     private void ShowFinOpsStorageView(FinOpsStorageDrillLevel level)
     {
         _finopsStorageLevel = level;
+        BindFinOpsStorageCount(level);
         FinOpsStorageParentView.Visibility = level == FinOpsStorageDrillLevel.Parent ? Visibility.Visible : Visibility.Collapsed;
         FinOpsStorageObjectView.Visibility = level == FinOpsStorageDrillLevel.Objects ? Visibility.Visible : Visibility.Collapsed;
         FinOpsStorageIndexView.Visibility = level == FinOpsStorageDrillLevel.Indexes ? Visibility.Visible : Visibility.Collapsed;
@@ -180,7 +207,7 @@ public partial class FinOpsTab
         var (objects, samples) = await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days));
 
         ViewerServerTab.ClientStep(timer, "object growth grid and heatmap", () => BindFinOpsObjectGrowth(databaseName, objects, samples));
-        FinOpsStorageGrowthCountIndicator.Text = objects.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(objects.Count, "object") : "";
+        FinOpsStorageCount(FinOpsStorageDrillLevel.Objects).Text = objects.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(objects.Count, "object") : "";
         MarkShown(FinOpsObjectGrowthDetailGrid, server);
     }
 
@@ -221,7 +248,7 @@ public partial class FinOpsTab
         ViewerServerTab.ClientStep(timer, "index detail bind", () =>
         {
             FinOpsObjectIndexDetailGrid.ItemsSource = data;
-            FinOpsStorageGrowthCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "index", "indexes") : "";
+            FinOpsStorageCount(FinOpsStorageDrillLevel.Indexes).Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "index", "indexes") : "";
             FinOpsObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MarkShown(FinOpsObjectIndexDetailGrid, server);
         });

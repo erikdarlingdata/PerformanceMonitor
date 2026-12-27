@@ -86,7 +86,7 @@ public sealed class ViewerOlderAnswerTests
         private Task<T> HoldStrip<T>(DateTime start, Func<List<TimeSliceBucket>, T> answerOf)
         {
             var held = new TaskCompletionSource<T>();
-            StripReads.Add((() => held.SetResult(answerOf([.. Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = start.AddHours(hour), Value = 1 })])),
+            StripReads.Add((() => held.SetResult(answerOf(StripAnswer ?? [.. Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = start.AddHours(hour), Value = 1 })])),
                 () => held.SetException(new InvalidOperationException("strip"))));
             return held.Task;
         }
@@ -122,10 +122,13 @@ public sealed class ViewerOlderAnswerTests
             await UntilAsync(() => Reads.Count > before);
         }
 
-        internal async Task<Task> LoadAsync(DateTime start)
+        /// <summary>What the next strip read answers instead of a day of hourly buckets.</summary>
+        internal List<TimeSliceBucket>? StripAnswer;
+
+        internal async Task<Task> LoadAsync(DateTime start, DateTime? end = null)
         {
             var before = Reads.Count;
-            var load = (Task)typeof(ViewerServerTab).GetMethod(_load, Private)!.Invoke(_tab, [start, start.AddDays(1), null])!;
+            var load = (Task)typeof(ViewerServerTab).GetMethod(_load, Private)!.Invoke(_tab, [start, end ?? start.AddDays(1), null])!;
             await UntilAsync(() => Reads.Count > before);
             return load;
         }
@@ -203,6 +206,25 @@ public sealed class ViewerOlderAnswerTests
         held.Comparisons[0](held.NewItem());
         await SettleAsync();
         Assert.Same(newest, held.Compared);
+    });
+
+    /// <summary>Past raw's retention the rollup answers a range of one hour with one bucket of an hour: the strip draws that hour, not 60 minutes of which 59 are empty.</summary>
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    public void AnHourlyAnswerForAShortRange_IsDrawnByTheHour(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true)
+        {
+            StripAnswer = new ViewerDataService.HourlySlicerBuckets([new TimeSliceBucket { BucketTime = Day.AddHours(5), TotalElapsed = 1 }]),
+        };
+        var load = await held.LoadAsync(Day.AddHours(5), Day.AddHours(6));
+        held.StripReads[0].Answer();
+        held.Reads[0].Answer(held.NewRow());
+        await load;
+
+        /* The hour of the bucket and the hour that begins at the range's end. */
+        Assert.Equal(2, held.Strip.DrawnRuns.Sum(run => run.Count));
     });
 
     /// <summary>The strip's own read fails here, so the reloaded strip is empty and holds no picked range: the grid then reads the whole range.</summary>
@@ -422,6 +444,7 @@ public sealed class ViewerOlderAnswerTests
                 return starts[^1].Task;
             },
             ComparedRange = (_, _) => Task.FromResult(new WatchVerdict(WatchKind.AllClear, null)),
+            QueryStoreStops = (_, _) => Task.FromResult<IReadOnlyList<QueryStoreStop>?>([]),
         };
         tab.SetCompareSelectionWithoutReload(2);
         var banner = (TextBlock)tab.FindName(grid + "ComparisonBanner");
@@ -452,6 +475,43 @@ public sealed class ViewerOlderAnswerTests
         Assert.StartsWith(shown, banner.Text, StringComparison.Ordinal);
         Assert.Contains("The newer range is gone. Stored rows start at", banner.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("older", banner.Text, StringComparison.Ordinal);
+    });
+
+    /// <summary>#13665: the captures of an older comparison do not mark the rows of a newer one, and those of the newer one do.</summary>
+    [Fact]
+    public void TheCapturesOfAnOlderComparison_MarkNoRowOfANewerOne() => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var captures = new Dictionary<DateTime, TaskCompletionSource<IReadOnlyList<QueryStoreStop>?>>();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            QueryStoreComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { DatabaseName = "older", BaselineExecutionCount = 1 }, new() { DatabaseName = "newer", BaselineExecutionCount = 1 } }),
+            ComparedRange = (_, _) => Task.FromResult(new WatchVerdict(WatchKind.AllClear, null)),
+            QueryStoreStops = (from, _) => from < Day ? Task.FromResult<IReadOnlyList<QueryStoreStop>?>([]) : (captures[from] = new()).Task,
+        };
+        tab.SetCompareSelectionWithoutReload(2);
+        var banner = (TextBlock)tab.FindName("QueryStoreComparisonBanner");
+        var grid = (DataGrid)tab.FindName("QueryStoreComparisonGrid");
+        var picks = new StripGridReads();
+        object? Call(string method, params object?[] arguments) => typeof(ViewerServerTab).GetMethod(method, Private)!.Invoke(tab, arguments);
+        Task PickAsync(int day) => (Task)Call("ApplyQueryStoreComparisonAsync", Call("StartQueryStoreComparison", Day.AddDays(day), Day.AddDays(day + 1), null, null), picks.BeginPick())!;
+        string[] Gone() => [.. grid.Items.Cast<QueryStatsComparisonItem>().Where(i => i.IsGone).Select(i => i.DatabaseName)];
+        QueryStoreStop[] Stopped(string database, int day) => [new(database, "READ_ONLY", Day.AddDays(day).AddHours(6), null, 1, false)];
+
+        await PickAsync(0);
+        var olderNote = tab.BaselineNoteLanded;
+        await PickAsync(1);
+        var shown = banner.Text;
+        captures[Day].SetResult(Stopped("older", 0));
+        await olderNote;
+        Assert.Equal(shown, banner.Text);
+        Assert.Empty(Gone());
+
+        captures[Day.AddDays(1)].SetResult(Stopped("newer", 1));
+        await tab.BaselineNoteLanded;
+        Assert.Contains("newer", banner.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("older", banner.Text, StringComparison.Ordinal);
+        Assert.Equal(["older"], Gone());
     });
 
     /// <summary>#13437: a start of whole intervals that is too close to report changes the drawn Exec Delta of rows already laid out.</summary>

@@ -43,6 +43,7 @@ function ioTimingChangeText(data) {
 }
 /* The part of the range whose setting is not known, or null. */
 function ioTimingUnknownText(data) {
+  if (data && data.io_timing_read_failed) return "The settings history could not be read, so it is not known whether track_io_timing was on.";
   if (data && String(data.io_timing_source || "").startsWith("inferred")) return "It is not known whether track_io_timing was on.";
   const before = data && data.io_timing_unknown_before;
   const after = data && data.io_timing_unknown_after;

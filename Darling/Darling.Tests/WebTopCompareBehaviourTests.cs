@@ -462,6 +462,64 @@ public sealed class WebTopCompareBehaviourTests
             string.Join("\n", steps));
     }
 
+    /* #13633: status, change of executions and change of duration of a query in both windows, one that ran in this window only and one of the earlier window
+       only. `says` and `never`: parts of the line above the grid. */
+    [Theory]
+    [InlineData("whole", "|-50.0%|+0.0%", "NEW|—|—", "GONE|-100.0%|-100.0%", "", "watched")]
+    [InlineData("endedEarly", "|+0.0%|+0.0%", "NEW|—|—", "|—|—", "This window: Only a part was watched.;not known to be gone;compares executions per hour", "to be new")]
+    [InlineData("endedEarlyBefore", "|-75.0%|+0.0%", "|—|—", "GONE|-100.0%|-100.0%", "The earlier window: Only a part was watched.;not known to be new;compares executions per hour", "to be gone")]
+    [InlineData("gapSmall", "|-50.0%|+0.0%", "NEW|—|—", "|—|—", "not known to be gone;does not allow for the part of this window that was not watched", "is blank")]
+    [InlineData("gapLarge", "|—|+0.0%", "NEW|—|—", "|—|—", "not known to be gone;Execs Δ is blank.", "per hour")]
+    [InlineData("gapLargeBefore", "|—|+0.0%", "|—|—", "GONE|—|-100.0%", "not known to be new;Execs Δ is blank.", "to be gone")]
+    [InlineData("unknown", "|-50.0%|+0.0%", "NEW|—|—", "|—|—", "This window: Only a part was watched.;not known to be gone", "Execs Δ")]
+    [InlineData("unknownBefore", "|-50.0%|+0.0%", "|—|—", "GONE|-100.0%|-100.0%", "not known to be new", "Execs Δ")]
+    [InlineData("lateAndGap", "|—|+0.0%", "NEW|—|—", "No full history now|—|—", "its data starts at;Execs Δ is blank.", "per hour")]
+    [InlineData("lateAndEarlyEnd", "|+100.0%|+0.0%", "NEW|—|—", "No full history now|—|—", "its data starts at;compares executions per hour", "is blank")]
+    [InlineData("lateAndReadOnly", "|—|+0.0%", "NEW|—|—", "No full history now|—|—", "its data starts at;Execs Δ is blank.", "per hour")]
+    public void AWindowThatWasNotWatchedAsAWhole_MarksNoQueryGoneOrNew_AndSaysWhichPart(string name, string both, string onlyNow, string onlyBefore, string says, string never)
+    {
+        var plan = Run().GetProperty("watched").GetProperty(name);
+
+        Assert.Equal([both, onlyNow, onlyBefore], WatchedRows(plan, "0xBoth", "0xNow", "0xBefore"));
+        AssertNote(plan, says, never);
+    }
+
+    /* #13633: two databases, "a" writing all the time and "b" stopped in one window. */
+    [Theory]
+    [InlineData("readOnlyNow", "|—|+0.0%", "NEW|—|—", "|—|—", "In this window, the Query Store of b was READ_ONLY from {at} on;not known to be gone", "of a was")]
+    [InlineData("readOnlyBefore", "|—|+0.0%", "|—|—", "GONE|—|-100.0%", "In the earlier window, the Query Store of b was READ_ONLY from {at} on;not known to be new", "of a was")]
+    [InlineData("readOnlyShort", "|+0.0%|+0.0%", "NEW|—|—", "|—|—", "from {at} to {until}, so it stored nothing in that time;does not allow for the part of this window", "is blank for")]
+    [InlineData("offThenReadOnly", "|—|+0.0%", "NEW|—|—", "|—|—", "In this window, the Query Store of b stored nothing from {at} on", " was ")]
+    [InlineData("readOnlyElsewhere", "|+0.0%|+0.0%", "NEW|—|—", "GONE|-100.0%|-100.0%", "", "idle")]
+    public void ADatabaseWhoseQueryStoreStoppedInOneWindow_IsNamed_AndTheOtherOneIsComparedAsBefore(string name, string both, string onlyNow, string onlyBefore, string says, string never)
+    {
+        var watched = Run().GetProperty("watched");
+        var plan = watched.GetProperty(name);
+
+        Assert.Equal([both, onlyNow, onlyBefore], WatchedRows(plan, "b 0xBoth", "b 0xNow", "b 0xBefore"));
+        Assert.Equal(["|+0.0%|+0.0%", "NEW|—|—", "GONE|-100.0%|-100.0%"], WatchedRows(plan, "a 0xBoth", "a 0xNow", "a 0xBefore"));
+        AssertNote(plan, says.Replace("{at}", watched.GetProperty("at").GetString(), System.StringComparison.Ordinal)
+            .Replace("{until}", watched.GetProperty("until").GetString(), System.StringComparison.Ordinal), never);
+    }
+
+    /* #13633: without a query in both windows there is no change of executions to speak of, and a database without a row is not named. */
+    [Theory]
+    [InlineData("onlyGone", "not known to be gone", "Execs Δ")]
+    [InlineData("onlyNew", "not known to be new", "Execs Δ")]
+    [InlineData("readOnlyMany", "the Query Store of a was READ_ONLY all the time;the Query Store of b was READ_ONLY all the time;Execs Δ is blank.", "idle")]
+    public void TheLineAboveTheGrid_SpeaksOnlyOfTheRowsItStandsOver(string name, string says, string never) =>
+        AssertNote(Run().GetProperty("watched").GetProperty(name), says, never);
+
+    private static string[] WatchedRows(JsonElement plan, params string[] names) =>
+        names.Select(name => string.Join("|", plan.GetProperty("rows").GetProperty(name).EnumerateArray().Select(c => c.GetString()))).ToArray();
+
+    private static void AssertNote(JsonElement plan, string says, string never)
+    {
+        var note = plan.GetProperty("note").GetString()!;
+        Assert.All(says.Split(';', System.StringSplitOptions.RemoveEmptyEntries), part => Assert.Contains(part, note, System.StringComparison.Ordinal));
+        Assert.DoesNotContain(never, note, System.StringComparison.Ordinal);
+    }
+
     [Fact]
     public void PicksOnAPageThatIsNotRefreshed_KeepOnlyTheLatestDrawOfEachGrid()
     {
