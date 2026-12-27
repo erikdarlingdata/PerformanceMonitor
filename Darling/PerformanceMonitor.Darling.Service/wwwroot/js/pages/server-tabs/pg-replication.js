@@ -107,7 +107,7 @@ export const PG_SLOT_COLUMNS = [
   { key: "wal_status", label: "WAL Status" },
   { key: "retained_wal_gb", label: "Retained WAL (GB)", format: "num2" },
   { key: "retained_wal_growth_gb_per_hour", label: "Growth (GB/h)", format: "num2" },
-  { key: "safe_wal_size_bytes", label: "Safe WAL (bytes)", format: "int" },
+  { key: "safe_wal_size_bytes", label: "Safe WAL", format: "bytes" },
   { key: "xmin_age", label: "xmin Age", format: "int" },
   { key: "catalog_xmin_age", label: "Catalog xmin Age", format: "int" },
   { key: "inactive_since", label: "Inactive Since", format: "time" },

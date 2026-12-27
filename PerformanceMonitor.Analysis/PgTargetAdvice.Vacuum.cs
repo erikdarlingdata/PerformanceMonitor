@@ -91,6 +91,9 @@ public static partial class PgTargetAdvice
             "(restart) or lower the biggest tables' scale factor so the small hot ones get a turn. Check PG_XMIN_HOLD: " +
             "a held horizon makes dead tuples unremovable and no tuning helps until it is released.");
 
+    /// <summary>The most PostgreSQL accepts for <c>autovacuum_vacuum_cost_limit</c>.</summary>
+    private const double CostLimitMax = 10_000;
+
     private static AdviceBlock ComposeAutovacuumBacklog(IReadOnlyDictionary<string, Fact> facts)
     {
         if (!facts.TryGetValue(PgTargetFactKeys.AutovacuumBacklog, out var f))
@@ -1000,9 +1003,13 @@ public static partial class PgTargetAdvice
             }
             else
                 rem.Append($"The current autovacuum_max_workers is not in a config snapshot yet (SHOW autovacuum_max_workers;), so no line is given. Raising it needs a restart before PostgreSQL 18. ");
-            if (haveCost)
+            if (!haveCost)
+                rem.Append("The cost limit in force is not in a config snapshot yet (SHOW autovacuum_vacuum_cost_limit; and, when that is -1, SHOW vacuum_cost_limit;), so no line is given for it. ");
+            else if (cost >= CostLimitMax)
+                rem.Append($"The cost limit the workers share is {cost:0}, the highest value PostgreSQL takes, so it cannot be raised with the pool. ");
+            else
             {
-                var want = Math.Max(cost * 2, 400);
+                var want = Math.Min(Math.Max(cost * 2, 400), CostLimitMax);
                 rem.Append($"The cost limit the workers share is {cost:0}, which is split across running workers, so more workers each get a smaller slice: raise it with the pool, ALTER SYSTEM SET autovacuum_vacuum_cost_limit = {want:0}; then SELECT pg_reload_conf(); (no restart). ");
                 lines.Append($"{(lines.Length > 0 ? "\n" : string.Empty)}ALTER SYSTEM SET autovacuum_vacuum_cost_limit = {want:0};");
             }

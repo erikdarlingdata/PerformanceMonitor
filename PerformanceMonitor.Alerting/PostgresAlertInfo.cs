@@ -368,7 +368,14 @@ public static class PostgresReplicationLagSources
 public sealed record PostgresReplicationLagRead(
     PostgresReadStatus Status,
     DateTime? NewestSampleUtc,
-    IReadOnlyList<PostgresReplicationLagStandby> Standbys);
+    IReadOnlyList<PostgresReplicationLagStandby> Standbys)
+{
+    /// <summary>#13387: per standby read from another collector than <c>pg_replication_stats</c>, the time of its own newest sample, healthy or not.</summary>
+    public IReadOnlyDictionary<string, DateTime> SampledAtUtc { get; init; } = new Dictionary<string, DateTime>();
+
+    /// <summary>The sample a standby was judged on, so one sample counts once. Null when <see cref="NewestSampleUtc"/> is its time.</summary>
+    public DateTime? SampleOf(string standby) => SampledAtUtc.TryGetValue(standby, out var at) ? at : null;
+}
 
 /// <summary>#12875: one Patroni member. <paramref name="Gone"/> marks a member listed in the last 24 hours and not in the newest snapshot.</summary>
 public sealed record PostgresPatroniMember(string Name, string? Role, string? State, bool Gone = false);
@@ -450,7 +457,14 @@ public static class PostgresStorageSources
 public sealed record PostgresStorageRead(
     PostgresReadStatus Status,
     DateTime? NewestSampleUtc,
-    IReadOnlyList<PostgresStorageVolume> Volumes);
+    IReadOnlyList<PostgresStorageVolume> Volumes)
+{
+    /// <summary>#13387: per managed volume, the time of its own free-space signal: after a failover one target has signals of two instances.</summary>
+    public IReadOnlyDictionary<string, DateTime> SampledAtUtc { get; init; } = new Dictionary<string, DateTime>();
+
+    /// <summary>The sample a volume was judged on, so one sample counts once. Null when <see cref="NewestSampleUtc"/> is its time.</summary>
+    public DateTime? SampleOf(string volume) => SampledAtUtc.TryGetValue(volume, out var at) ? at : null;
+}
 
 /// <summary>#12274: the Low Disk bars the storage alert judges against: the shared knobs (<c>lowDiskThresholdPercent</c>, <c>lowDiskThresholdGb</c>, <c>diskCriticalFreePercent</c>, <c>diskCriticalFreeGb</c>) as resolved for the server, and the shared excluded-volumes list.</summary>
 public sealed record PostgresStorageBars(

@@ -7,7 +7,7 @@
  */
 
 /* Admin > Server Actions (#6269): each server's agent action switches, who changed each and when, and an on/off control.
-     GET /api/server-actions                          {can_decide, signed_in_admin, servers: [{server_id, server_name, engine, engine_kind, actions: [{action, valid, enabled, set_by, updated_at_utc}]}]}
+     GET /api/server-actions                          {can_decide, signed_in_admin, servers: [{server_id, server_name, engine, engine_kind, engine_name, actions: [{action, valid, enabled, set_by, updated_at_utc}]}]}
      PUT /api/servers/{id}/actions/{action}           {"enabled": true|false}  ->  200 {status: set|unchanged, message}; 403 viewer role; 404; 409 wrong engine
    Every switch is off until a person turns it on. Turning one ON shows a plain warning first and writes only after the person confirms it.
    The tab decides only under the admin store login. Under the viewer role (managed and compose stores) the list still shows and the page says so;
@@ -90,7 +90,7 @@ export function serverActionRows(data) {
         server_id: s.server_id,
         server_name: s.server_name,
         server: s.server_name,
-        engine: postgres ? "PostgreSQL" : "SQL Server",
+        engine: s.engine_name || (postgres ? "PostgreSQL" : "SQL Server"),
         action: serverActionLabel(a.action),
         action_key: a.action,
         can_run: a.valid === true,

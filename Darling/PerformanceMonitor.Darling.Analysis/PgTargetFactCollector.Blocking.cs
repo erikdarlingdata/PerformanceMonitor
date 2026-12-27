@@ -609,7 +609,7 @@ LIMIT 25";
             Value = Math.Max(0, maxBlockedQueryMs) / 1_000.0,
             ServerId = context.ServerId,
             DatabaseName = string.IsNullOrEmpty(head.DatabaseName) ? null : head.DatabaseName,
-            ObjectName = $"{(string.IsNullOrEmpty(head.ApplicationName) ? "(no application_name)" : head.ApplicationName)} as {(string.IsNullOrEmpty(head.Username) ? "(unknown role)" : head.Username)}",
+            ObjectName = head.Pid == 0 ? "A prepared transaction" : $"{(string.IsNullOrEmpty(head.ApplicationName) ? "(no application_name)" : head.ApplicationName)} as {(string.IsNullOrEmpty(head.Username) ? "(unknown role)" : head.Username)}",
             Metadata =
             {
                 [PgTargetScorer.BlockingMaxBlockedQueryMsKey] = Math.Max(0, maxBlockedQueryMs),
