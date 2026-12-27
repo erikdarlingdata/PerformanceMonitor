@@ -37,7 +37,7 @@ internal static class PgConfigAuditText
         var database = fact.Metadata.GetValueOrDefault("set_for_database") > 0;
         var owner = login && database ? "the monitoring login in its database" : login ? "the monitoring login" : "the database the monitoring login connects to";
         return $"The server's own {fact.ObjectName} is hidden by a setting of {owner}, so it is not graded. "
-            + "ALTER ROLE ... RESET or ALTER DATABASE ... RESET removes that setting, and the next snapshot then shows the server's value.";
+            + "Reset it there, and the next snapshot shows the server's value. pg_db_role_setting lists where it is set.";
     }
 
     /// <param name="fact">The scored fact.</param>
