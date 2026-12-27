@@ -167,7 +167,7 @@ internal static class SteadyQueryStoreSeed
     internal static Task CopyAsync(NpgsqlConnection connection, string database, DateTime start, DateTime end, DateTime collectedAt, long executions, CancellationToken ct) =>
         DarlingMcpTestData.ExecAsync(connection, ct, """
             INSERT INTO collect.query_store_stats
-            SELECT (jsonb_populate_record(s, jsonb_build_object(
+            SELECT (jsonb_populate_record(NULL::collect.query_store_stats, to_jsonb(s) || jsonb_build_object(
                 'collection_id', (SELECT max(m.collection_id) + 1 FROM collect.query_store_stats AS m), 'collection_time', $5::timestamp, 'execution_count', $6::bigint,
                 'interval_start_time_utc', $3::timestamp, 'interval_end_time_utc', $4::timestamp, 'runtime_stats_interval_id', extract(epoch FROM $3::timestamp)::bigint / 60 + 7,
                 'first_execution_time', $3::timestamp + interval '1 minute', 'last_execution_time', $3::timestamp + interval '2 minutes'))).*
