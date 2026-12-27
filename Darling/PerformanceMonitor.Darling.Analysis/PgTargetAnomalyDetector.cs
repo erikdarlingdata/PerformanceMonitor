@@ -62,7 +62,7 @@ WHERE server_id = $1 AND collection_time >= $2";
 WITH sampled AS (
     SELECT database_name,
            collection_time,
-           (xact_commit + xact_rollback) - LAG(xact_commit + xact_rollback) OVER series AS raw_xacts,
+           CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN (xact_commit + xact_rollback) - LAG(xact_commit + xact_rollback) OVER series END AS raw_xacts,
            extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER series))) AS interval_sec
     FROM pg_database_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
@@ -111,8 +111,8 @@ ORDER BY " + WindowTiles.LocalHourSql;
 WITH sampled AS (
     SELECT database_name,
            collection_time,
-           (xact_commit + xact_rollback) - LAG(xact_commit + xact_rollback) OVER series AS raw_xacts,
-           deadlocks - LAG(deadlocks) OVER series AS raw_deadlocks,
+           CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN (xact_commit + xact_rollback) - LAG(xact_commit + xact_rollback) OVER series END AS raw_xacts,
+           CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_deadlocks,
            extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER series))) AS interval_sec
     FROM pg_database_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3

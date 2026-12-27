@@ -71,4 +71,23 @@ public static class PostmasterRestart
     /// </summary>
     public static string OtherNodeByStampSql(string stamp) =>
         $"coalesce({stamp} <> LAG({stamp}) OVER series AND {stamp} < LAG(collection_time) OVER series, false)";
+
+    /// <summary><see cref="OtherNodeByStampSql"/> over <c>stats_reset</c>, as a constant for the statements that are constants.</summary>
+    public const string OtherNodeByStatsResetSql =
+        "coalesce(stats_reset <> LAG(stats_reset) OVER series AND stats_reset < LAG(collection_time) OVER series, false)";
+
+    /// <summary>A step to another node in the checkpointer counters of <c>pg_write_stats</c>, by their stamp or by the start time.</summary>
+    public const string OtherNodeCheckpointerSql =
+        "(coalesce(checkpointer_stats_reset <> LAG(checkpointer_stats_reset) OVER series "
+        + "AND checkpointer_stats_reset < LAG(collection_time) OVER series, false) OR " + OtherNodeSql + ")";
+
+    /// <summary>The same for the WAL counters.</summary>
+    public const string OtherNodeWalSql =
+        "(coalesce(wal_stats_reset <> LAG(wal_stats_reset) OVER series "
+        + "AND wal_stats_reset < LAG(collection_time) OVER series, false) OR " + OtherNodeSql + ")";
+
+    /// <summary>The same for the background writer counters.</summary>
+    public const string OtherNodeBgwriterSql =
+        "(coalesce(bgwriter_stats_reset <> LAG(bgwriter_stats_reset) OVER series "
+        + "AND bgwriter_stats_reset < LAG(collection_time) OVER series, false) OR " + OtherNodeSql + ")";
 }

@@ -44,7 +44,8 @@ WITH differenced AS (
         read_time_ms  - LAG(read_time_ms)  OVER series AS raw_read_ms,
         writes        - LAG(writes)        OVER series AS raw_writes,
         write_time_ms - LAG(write_time_ms) OVER series AS raw_write_ms,
-        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @"
+             THEN extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) END AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here,
         (reads IS NOT NULL)  AS reads_tracked,
