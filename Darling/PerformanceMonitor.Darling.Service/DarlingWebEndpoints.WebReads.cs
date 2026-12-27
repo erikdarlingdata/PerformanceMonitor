@@ -185,7 +185,7 @@ public static partial class DarlingWebEndpoints
             /* #4198: full_detail=true keeps the web viewer's payload exactly what it was before the default
                cut — every field on every collector row, never the compact shape a boring-healthy row gets
                by default. */
-            ["get_collection_health"] = (c, pg, an) => DarlingMcpDataTools.GetCollectionHealth(pg, Server(c), full_detail: true, logger: null, collector_name: Str(c, "collector_name"), hours_back: Hours(c, 24), responseByteBudget: null, c.RequestAborted),
+            ["get_collection_health"] = (c, pg, an) => DarlingMcpDataTools.GetCollectionHealth(pg, Server(c), full_detail: true, logger: logger, collector_name: Str(c, "collector_name"), hours_back: Hours(c, 24), responseByteBudget: null, c.RequestAborted),
             /* #4198: full_text: true, because error_message carried no preview cap before this PR — the
                web viewer keeps that behavior (an operator reading the Collection Log grid gets the whole
                error, the same way get_deadlock_detail's row passes TrendBudget.Chart-style overrides to
@@ -307,7 +307,7 @@ public static partial class DarlingWebEndpoints
             ["get_pg_cron_jobs"] = (c, pg, an) => DarlingMcpPgCronTools.GetPgCronJobs(pg, Server(c), Hours(c, 24), QueryBool(c, "failed_only", false), Rows(c, "limit", 100), AsOf(c), c.RequestAborted),
             ["get_pg_index_gaps"] = (c, pg, an) => DarlingMcpPgIndexGapsTools.GetPgIndexGaps(pg, Server(c), Hours(c, 48), Str(c, "database_name"), Str(c, "kind"), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_top_functions"] = (c, pg, an) => DarlingMcpPgFunctionTools.GetPgTopFunctions(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), Str(c, "order"), Str(c, "database_name"), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_patroni"] = (c, pg, an) => DarlingMcpPgPatroniTools.GetPgPatroni(pg, Server(c), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_pg_patroni"] = (c, pg, an) => DarlingMcpPgPatroniTools.GetPgPatroni(pg, Server(c), Rows(c, "limit", 20), as_of: AsOf(c), logger: logger, cancellationToken: c.RequestAborted),
             ["get_pg_bouncer"] = (c, pg, an) => DarlingMcpPgBouncerTools.GetPgBouncer(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), logger: logger, cancellationToken: c.RequestAborted),
             ["get_pg_security_checks"] = (c, pg, an) => DarlingMcpPgSecurityTools.GetPgSecurityChecks(pg, Server(c), c.RequestAborted),
             ["get_pg_index_candidates"] = (c, pg, an) => DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(pg, Server(c), Hours(c, DarlingMcpPgIndexCandidateTools.DefaultHoursBack), Str(c, "database_name"), Rows(c, "limit", DarlingMcpPgIndexCandidateTools.DefaultListed), AsOf(c), DarlingPgIndexCandidateReader.MaxPredicates, c.RequestAborted),

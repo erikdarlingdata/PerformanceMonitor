@@ -289,8 +289,8 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// Reads <see cref="CollectionCaveatsSql"/> for one server, gated on the connect-time schema probe
     /// (<see cref="GetStoreSchemaVersionAsync"/>) because a store behind V141 has no
-    /// <c>collect.analysis_collection_caveats</c> table. Returns an empty list below V141 and on any read failure,
-    /// so a missing-relation error (42P01) never reaches the tab.
+    /// <c>collect.analysis_collection_caveats</c> table. Returns an empty list below V141. A failed read throws, because
+    /// an empty list says that analysis missed nothing (#13660).
     /// </summary>
     public async Task<List<CollectionCaveatRow>> GetCollectionCaveatsAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -301,32 +301,30 @@ public sealed partial class ViewerDataService
            null result (the probe could not answer) is not cached and reads again. A store upgraded mid-session
            keeps reading as the older rung until the viewer reconnects, the same as those two reads. */
         var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        if (storeVersion is not int version || version < 141)
+        if (storeVersion is not int version)
+        {
+            throw new InvalidOperationException("The store's version could not be read.");
+        }
+
+        if (version < 141)
         {
             return items;
         }
 
-        try
-        {
-            await using var command = _dataSource.CreateCommand(CollectionCaveatsSql);
-            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        await using var command = _dataSource.CreateCommand(CollectionCaveatsSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
 
-            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                items.Add(new CollectionCaveatRow
-                {
-                    Family = reader.GetString(0),
-                    Reason = reader.GetString(1),
-                    FirstSeenUtc = reader.GetDateTime(2),
-                    LastSeenUtc = reader.GetDateTime(3),
-                });
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
         {
-            return new List<CollectionCaveatRow>();
+            items.Add(new CollectionCaveatRow
+            {
+                Family = reader.GetString(0),
+                Reason = reader.GetString(1),
+                FirstSeenUtc = reader.GetDateTime(2),
+                LastSeenUtc = reader.GetDateTime(3),
+            });
         }
 
         return items;

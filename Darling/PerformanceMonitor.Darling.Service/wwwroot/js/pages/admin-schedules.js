@@ -24,8 +24,8 @@ export const RESET_SERVER_CONFIRM = "Remove this server's schedule overrides and
 
 /* The chosen server and scope, the filters, and the edits not yet saved. Module scope, so the 60 s redraw keeps them.
    A draft belongs to its `server`: `server` changes only when the draft is empty (#13423). */
-const states = { server: "", draft: new Map() };
-const schedules = { server: "", find: "", disabledOnly: false, draft: new Map() };
+const states = { server: "", draft: new Map(), writing: 0, stale: false };
+const schedules = { server: "", find: "", disabledOnly: false, draft: new Map(), writing: 0, stale: false };
 
 export function resetSchedulesStatus() {
   states.draft.clear();
@@ -73,6 +73,31 @@ export function writeOutcome(res, saved) {
   if (res.status >= 200 && res.status < 300) return { message: saved, isError: false };
   const sentence = res.body && typeof res.body.error === "string" ? res.body.error : "";
   return { message: sentence || "The change could not be saved (HTTP " + res.status + ").", isError: true };
+}
+
+/* Sends one write for `server` ("" is all servers) and keeps its answer. After another server was picked, a success is not
+   shown and a failure names its server (#13630). */
+async function send(state, server, method, path, payload, saved) {
+  state.writing++;
+  state.stale = true;
+  let res;
+  try {
+    res = await apiWrite(method, path, payload);
+  } finally {
+    state.writing--;
+  }
+  const out = writeOutcome(res, saved);
+  if (state.server === server) state.message = out;
+  else if (out.isError) state.message = { message: (server || "All servers") + ": " + out.message, isError: true };
+  return out;
+}
+
+/* `stale`: a write began after the values on screen were read, so an edit equal to them is still an edit (#13630). A read that
+   began with no write running ends that, and the edits equal to what it read are dropped. */
+function settle(state, readAfterWrites, dropEqual) {
+  if (!state.stale || !readAfterWrites || state.writing > 0) return;
+  state.stale = false;
+  dropEqual();
 }
 
 const statusNode = (out) => (!out ? null : out.isError ? errorStrip(out.message) : noticeStrip(out.message));
@@ -126,6 +151,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     mount(body, [servers.error ? errorStrip(servers.error) : captionStrip("No servers are configured.")]);
     return;
   }
+  const readAfterWrites = states.writing === 0;
   const res = await apiGet("/api/database-states?server_name=" + encodeURIComponent(server));
   if (!isCurrent() || states.server !== from || (res.kind === "auth" && states.draft.size)) return;
   /* An edit made during the read is for the server still on screen. */
@@ -150,15 +176,14 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
 
   const allowed = (res.data.allowed_states || []).filter((s) => s !== "CLEAR").map((s) => (s === "IGNORE" ? IGNORE : s));
   const shown = res.data.databases.map((d) => ({ ...d, shownState: d.expected_state || "" }));
+  settle(states, readAfterWrites, () => {
+    for (const d of shown) if (states.draft.get(d.database_name) === d.shownState) states.draft.delete(d.database_name);
+  });
   const canEdit = res.data.can_edit === true;
   if (!canEdit && res.data.edit_note) head.push(captionStrip(res.data.edit_note));
   const options = [...new Set([...allowed, IGNORE, ...shown.flatMap((d) => [d.shownState, d.current_state])])].filter(Boolean);
 
-  const write = async (payload, saved) => {
-    const out = writeOutcome(await apiWrite("PUT", "/api/database-states", { server_name: server, ...payload }), saved);
-    states.message = out;
-    return out;
-  };
+  const write = (payload, saved) => send(states, server, "PUT", "/api/database-states", { server_name: server, ...payload }, saved);
 
   const rows = shown.map((d) => {
     const chosen = states.draft.has(d.database_name) ? states.draft.get(d.database_name) : d.shownState;
@@ -167,7 +192,8 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     const box = select("Expected state of " + d.database_name, choices, chosen, (v) => {
       /* Another server was picked and its read is running: this row is on its way out. */
       if (states.server !== server) return;
-      if (v === d.shownState) states.draft.delete(d.database_name);
+      /* "" is (not set), which cannot be saved. */
+      if (v === d.shownState && (v === "" || !states.stale)) states.draft.delete(d.database_name);
       else states.draft.set(d.database_name, v);
     });
     const reset = button("Reset", "reset-state", async () => {
@@ -237,11 +263,18 @@ function keepsHistory(changes, collectors) {
   return lowered.length === 0 || window.confirm("Keep " + lowered.join(", ") + "? Older data is deleted at the next daily purge.");
 }
 
+/* True when an edit is what the collector already has. A null `databases` edit is "use the all-servers list". */
+function isStored(c, field, value) {
+  if (field === "databases" && (value === null || c.databases_inherited)) return value === null && c.databases_inherited === true;
+  return String(value) === String(c[field]);
+}
+
 export async function buildCollectorSchedules(body, isCurrent, repaint) {
   const servers = await serverNames();
   if (!isCurrent() || (servers.expired && schedules.draft.size)) return;
   const from = schedules.server;
   const server = serverToDraw(schedules, servers, "");
+  const readAfterWrites = schedules.writing === 0;
   const res = await apiGet("/api/collector-schedules" + (server ? "?server_name=" + encodeURIComponent(server) : ""));
   if (!isCurrent() || schedules.server !== from || (res.kind === "auth" && schedules.draft.size)) return;
   /* An edit made during the read is for the scope still on screen. */
@@ -273,13 +306,20 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
 
   const canEdit = res.data.can_edit === true;
   if (!canEdit && res.data.edit_note) head.push(captionStrip(res.data.edit_note));
+  settle(schedules, readAfterWrites, () => {
+    for (const c of res.data.collectors) {
+      const left = Object.entries(schedules.draft.get(c.collector) || {}).filter(([field, value]) => !isStored(c, field, value));
+      if (left.length) schedules.draft.set(c.collector, Object.fromEntries(left));
+      else schedules.draft.delete(c.collector);
+    }
+  });
   const rows = res.data.collectors.map((c) => {
     const edits = () => schedules.draft.get(c.collector) || {};
     const edit = (field, value, same = String(value) === String(c[field])) => {
       if (schedules.server !== server) return;
       const next = { ...edits() };
-      if (same) delete next[field];
-      else next[field] = value;
+      if (same && !schedules.stale) delete next[field];
+      else next[field] = same && field === "databases" && c.databases_inherited ? null : value;
       if (Object.keys(next).length) schedules.draft.set(c.collector, next);
       else schedules.draft.delete(c.collector);
     };
@@ -348,10 +388,7 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
   disabledOnly.addEventListener("change", () => { schedules.disabledOnly = disabledOnly.checked; applyFilter(); });
   applyFilter();
 
-  const post = async (method, path, payload, saved) => {
-    schedules.message = writeOutcome(await apiWrite(method, path, payload), saved);
-    return schedules.message;
-  };
+  const post = (method, path, payload, saved) => send(schedules, server, method, path, payload, saved);
   const scopeBody = server ? { server_name: server } : {};
   /* Drops the fields a write covered. A field edited during the write stays, and so do another server's edits. */
   const dropSent = (sent) => {

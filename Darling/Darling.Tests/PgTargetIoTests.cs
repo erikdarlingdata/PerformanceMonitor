@@ -214,7 +214,7 @@ public sealed class PgTargetIoTests
         Assert.Contains("date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01') AS sample_start", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("date_trunc('hour'", sql, StringComparison.Ordinal);
         Assert.Contains("object_type = 'relation'", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(GREATEST(raw_reads, 0))::DOUBLE PRECISION", sql, StringComparison.Ordinal);
+        Assert.Contains("SUM(GREATEST(raw_reads, 0)) FILTER (WHERE raw_read_ms > 0)", sql, StringComparison.Ordinal);
         Assert.Contains("SELECT sample_start AS collection_time, read_ms / reads AS v", sql, StringComparison.Ordinal);
         Assert.Contains("server_id = $1 AND collection_time >= $2 AND collection_time < $3", sql, StringComparison.Ordinal);
     }
@@ -782,6 +782,51 @@ FROM generate_series(0, $5) AS n", windowStart, 240, UntimedServerId, UntimedSer
         while (await rows.ReadAsync(ct)) if (!rows.IsDBNull(2)) averages.Add(Convert.ToDouble(rows.GetValue(2), CultureInfo.InvariantCulture));
         Assert.NotEmpty(averages);
         Assert.All(averages, average => Assert.Equal(2.0, average, precision: 9));
+    }
+
+    /* #13662: timing goes on inside one quarter hour and off inside another. Each has the time of a quarter of its reads. */
+    [Fact]
+    public async Task TheQuarterHoursThatHoldASwitchOfReadTiming_AreNotRated()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O baseline test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath });
+        const int serverId = -1366201;
+        const int on = (14 * 96) + 1, off = (21 * 96) + 1;
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            await PlantAsync(connection, """
+                INSERT INTO pg_io_stats
+                    (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, read_time_ms)
+                SELECT $1 + n, $2 + (n * interval '15 minutes'), $3, $4, 'client backend', 'relation', 'normal', 1000 * n,
+                       500.0 * (n >= $6)::int + 2000.0 * LEAST(GREATEST(n - $6, 0), $7 - $6 - 1) + 500.0 * (n >= $7)::int
+                FROM generate_series(0, $5) AS n
+                """, TimingStart.AddDays(-28), 28 * 96, serverId, "pg-io-switch", ct, on, off);
+        }
+
+        var bucket = await new PgTargetBaselineProvider(postgres).GetBaselineAsync(serverId, MetricNames.PgIoReadLatency, TimingStart, ct);
+        Assert.True(bucket.SampleCount > 0);
+        Assert.Equal(2.0, bucket.Mean, precision: 9);
+
+        /* The first window starts five samples before the switch, the second ends five after it. Each keeps its fully timed samples. */
+        foreach (var switchedAt in new[] { TimingStart.AddDays(-28).AddMinutes(15 * on), TimingStart.AddDays(-28).AddMinutes(15 * off) })
+        {
+            await using var read = postgres.CreateCommand(PgTargetAnomalyDetector.IoLatencyWindowSql);
+            foreach (var value in new object[] { serverId, switchedAt.AddMinutes(-75), switchedAt.AddMinutes(75), TimingStart.AddYears(1), 0, 0 }) read.Parameters.AddWithValue(value);
+            await using var rows = await read.ExecuteReaderAsync(ct);
+            var (rated, averages) = (0L, new List<double>());
+            while (await rows.ReadAsync(ct))
+            {
+                rated += Convert.ToInt64(rows.GetValue(3), CultureInfo.InvariantCulture);
+                if (!rows.IsDBNull(2)) averages.Add(Convert.ToDouble(rows.GetValue(2), CultureInfo.InvariantCulture));
+            }
+
+            /* Five full samples follow the switch on. Four lie before the switch off, as the window's first sample has no difference. */
+            Assert.Equal(switchedAt < TimingStart.AddDays(-10) ? 5 : 4, rated);
+            Assert.All(averages, average => Assert.Equal(2.0, average, precision: 9));
+        }
     }
 
     /* ───────────────────────── helpers ───────────────────────── */

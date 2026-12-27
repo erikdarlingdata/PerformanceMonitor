@@ -38,7 +38,7 @@
         "Severity": "Low",
         "Confidence": "High",
         "Finding": "TDE in use: Enterprise Edition downgrade blocker",
-        "Detail": "The following databases use Transparent Data Encryption: OrdersA, SalesA. TDE must be removed before downgrading to Standard Edition.",
+        "Detail": "The following databases use Transparent Data Encryption: OrdersA, SalesA. TDE must be removed before downgrading to Standard Edition. TDE was read at capture-time UTC.",
         "EstMonthlySavings": null
       },
       {
@@ -120,7 +120,7 @@
         "Severity": "Low",
         "Confidence": "High",
         "Finding": "TDE in use: Enterprise Edition downgrade blocker",
-        "Detail": "The following databases use Transparent Data Encryption: OrdersA, SalesA. TDE must be removed before downgrading to Standard Edition.",
+        "Detail": "The following databases use Transparent Data Encryption: OrdersA, SalesA. TDE must be removed before downgrading to Standard Edition. TDE was read at capture-time UTC.",
         "EstMonthlySavings": null
       },
       {

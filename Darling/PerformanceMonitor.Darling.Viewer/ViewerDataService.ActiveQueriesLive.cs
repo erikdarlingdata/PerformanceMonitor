@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -83,7 +84,11 @@ public sealed partial class ViewerDataService
         {
             return new ActiveQueriesLiveResult(
                 ActiveQueriesLiveStatus.Fetched, DeserializeActiveQueriesRows(result.ResultJson),
-                ReadStringField(result.ResultJson, "note") is { Length: > 0 } note ? note : null);
+                ReadStringField(result.ResultJson, "note") is { Length: > 0 } note ? note : null)
+            {
+                FetchedAtUtc = DateTime.TryParse(ReadStringField(result.ResultJson, "fetchedAtUtc"), CultureInfo.InvariantCulture,
+                    DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var fetchedAt) ? fetchedAt : null,
+            };
         }
 
         /* ReadStringField lives in the LivePlan partial of this same class. */
@@ -284,4 +289,8 @@ public enum ActiveQueriesLiveStatus
 
 /// <summary>A live active-queries fetch's outcome: the running-request rows on success, with a message when some
 /// databases were not read (#13661), else a message to surface.</summary>
-public sealed record ActiveQueriesLiveResult(ActiveQueriesLiveStatus Status, List<ViewerQuerySnapshotRow> Rows, string? Message);
+public sealed record ActiveQueriesLiveResult(ActiveQueriesLiveStatus Status, List<ViewerQuerySnapshotRow> Rows, string? Message)
+{
+    /// <summary>When the service read the server (UTC, #13662). Null when its answer has no time.</summary>
+    public DateTime? FetchedAtUtc { get; init; }
+}

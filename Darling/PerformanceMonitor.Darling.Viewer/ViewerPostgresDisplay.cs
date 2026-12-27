@@ -1196,6 +1196,9 @@ internal static class PgDisplay
         }).ToList();
     }
 
+    /// <summary>An empty Functions grid when the setting's read failed (#13660).</summary>
+    internal const string FunctionsSettingUnreadNote = "No function activity in this window. Whether track_functions is on is not known, because its read failed.";
+
     /// <summary>#12757: what the Functions grid says when it has no rows. <c>track_functions = none</c> records nothing, which is not the same as nothing ran.</summary>
     internal static string FunctionsEmptyNote(string? trackFunctions) => trackFunctions switch
     {
@@ -3579,13 +3582,14 @@ internal static class PgDisplay
             ? $"Last read {SnapshotTime(collectedAtUtc)}, more than 5 minutes ago."
             : "";
 
-    /// <summary>The line at the top of the tab and its tooltip: the failed or old newest run, and the addresses whose figures are of one
+    /// <summary>The line at the top of the tab and its tooltip: the failed, old or unread newest run, and the addresses whose figures are of one
     /// process of several.</summary>
     internal static (string Text, string? Detail) BouncerTopNote(
-        DarlingPgBouncerReader.ConsoleFailure? failure, string stale, DarlingPgBouncerReader.SharedPort? shared)
+        DarlingPgBouncerReader.ConsoleFailure? failure, string stale, DarlingPgBouncerReader.SharedPort? shared, bool runRead = true)
     {
         var detail = JoinNotes(failure?.Message ?? "", shared?.FiguresMessage ?? "");
-        return (JoinNotes(failure?.Line ?? stale, shared?.FiguresLine ?? ""), detail.Length == 0 ? null : detail);
+        var run = failure?.Line ?? JoinNotes(stale, runRead ? "" : DarlingPgBouncerReader.RunUnread);
+        return (JoinNotes(run, shared?.FiguresLine ?? ""), detail.Length == 0 ? null : detail);
     }
 
     /// <summary>The line above the pools: the run they are from when the newest one failed, and how many were cut.</summary>
@@ -3666,7 +3670,7 @@ internal static class PgDisplay
 
     /// <summary>The line above the Patroni grids, empty when there is nothing to say.</summary>
     internal static string PatroniNote(
-        DarlingPgPatroniReader.PgPatroniSnapshot? snapshot, DarlingPgPatroniReader.PgPatroniRun? run, DateTime endUtc)
+        DarlingPgPatroniReader.PgPatroniSnapshot? snapshot, DarlingPgPatroniReader.PgPatroniRun? run, DateTime endUtc, bool runRead = true)
     {
         var lines = new List<string>();
         if (snapshot?.Paused == true)
@@ -3689,6 +3693,13 @@ internal static class PgDisplay
             lines.Add(failure);
         }
 
+        if (!runRead)
+        {
+            lines.Add(snapshot is null
+                ? "No Patroni snapshot is stored, and why is not known: the collector's state could not be read."
+                : "The newest run could not be read, so its error is not known.");
+        }
+
         if (snapshot is null && lines.Count == 0)
         {
             lines.Add("No Patroni snapshot is stored up to this time.");
@@ -3697,13 +3708,18 @@ internal static class PgDisplay
         return string.Join(" ", lines);
     }
 
-    /// <summary>The line above the promotions grid: the newest history run failed (its error is the tooltip), older promotions are not listed, or both. Empty for neither.</summary>
-    internal static ViewerServerTab.PanelNoteText PatroniHistoryNote(DarlingPgPatroniReader.PgPatroniRun? run, bool truncated)
+    /// <summary>The line above the promotions grid: the history could not be read, its newest run failed (the error is the tooltip), or older promotions are not listed. Empty for none of them.</summary>
+    internal static ViewerServerTab.PanelNoteText PatroniHistoryNote(DarlingPgPatroniReader.PgPatroniRun? run, bool truncated, bool runRead = true, bool historyRead = true)
     {
+        if (!historyRead)
+        {
+            return new("The promotion history could not be read.", run?.Failure);
+        }
+
         var older = truncated ? "Older promotions are not shown." : "";
         return run?.Failure is { } failure
             ? new($"The newest read of the promotion history failed. {older}".TrimEnd(), failure)
-            : new(older, null);
+            : new(runRead ? older : $"The newest history run could not be read, so promotions can be missing. {older}".TrimEnd(), null);
     }
 
     /// <summary>One running autovacuum worker of the newest sample (#12132). A run is one pid in one transaction, so <see cref="Running"/> counts from the worker's own transaction start.</summary>

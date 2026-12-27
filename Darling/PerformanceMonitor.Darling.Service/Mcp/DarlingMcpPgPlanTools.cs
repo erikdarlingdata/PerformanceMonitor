@@ -821,11 +821,11 @@ public sealed class DarlingMcpPgPlanTools
                 postgres, "get_pg_plans", serverName, start, end, emptyAnswer: true, logger, cancellationToken);
         if (notReady != null)
         {
-            /* #13641: a range nobody watched, or whose rows are gone, keeps the notice's own sentence and takes no reason, so the web
-               page's own line for it wins. An offline server says that instead. */
+            /* #13641, #13662: a range nobody watched, in which every run failed, or whose rows are gone keeps the notice's own sentence and
+               takes no reason, so the web page's own line for it wins. An offline server says that instead. */
             var hints = JsonSerializer.SerializeToNode(notice.AsHints(), McpHelpers.JsonOptions) as System.Text.Json.Nodes.JsonObject ?? [];
             var message = notReady == PlanCaptureNotReadableStatus ? PlanCaptureNotReadableMessage : PlanCaptureNotKnownMessage;
-            if (notice.WindowState is "not_watched" or "not_held")
+            if (notice.WindowState is "not_watched" or "every_run_failed" or "not_held")
             {
                 message = (notice.WatchSentence ?? notice.TruncationNote) + " " + message;
             }

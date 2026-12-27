@@ -8,6 +8,7 @@
 
 using System;
 using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Viewer;
@@ -52,6 +53,26 @@ public sealed class ViewerGridNoteTests
         Assert.NotEqual(Own, skipped);
         Assert.Contains("query_snapshots", skipped, StringComparison.Ordinal);
     }
+
+    /// <summary>#13682: a range that drew while the note was read owns the grid's text, also when it has no rows.</summary>
+    [Fact]
+    public void ALateNote_LeavesTheTextOfTheRangeThatDrewMeanwhile() => StaTestThread.Run(async () =>
+    {
+        const string range = "No active queries in the picked range.";
+        var grid = new DataGrid();
+        var cell = new Grid();
+        cell.Children.Add(grid);
+        var held = new TaskCompletionSource<(string Text, Visibility Visibility)>();
+        var owns = true;
+
+        var note = ViewerServerTab.ShowGridNoteAsync(grid, 0, Own, () => held.Task, () => owns);
+        EmptyState.SetText(grid, range);
+        owns = false;
+        held.SetResult(("The collector has not run.", Visibility.Visible));
+        await note;
+
+        Assert.Equal(range, EmptyState.GetText(grid));
+    });
 
     [Fact]
     public void ACollectorThatRanKeepsTheGridsOwnText() =>

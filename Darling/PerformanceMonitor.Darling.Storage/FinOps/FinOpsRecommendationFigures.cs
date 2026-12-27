@@ -165,6 +165,22 @@ public static class FinOpsRecommendationFigures
     }
 
     /// <summary>
+    /// #13662: adds the capture's time to the edition advice that rests on TDE (the "TDE" findings of <see cref="EditionAudit"/>). A database can
+    /// be created again since then with another TDE state. Null adds nothing.
+    /// </summary>
+    public static void NameTdeReadTime(List<FinOpsRecommendation> editionAdvice, DateTime? readAtUtc)
+    {
+        var index = editionAdvice.FindIndex(r => r.Detail.Contains("Transparent Data Encryption", StringComparison.Ordinal));
+        if (readAtUtc is { } at && index >= 0)
+        {
+            editionAdvice[index] = editionAdvice[index] with
+            {
+                Detail = editionAdvice[index].Detail + string.Create(CultureInfo.InvariantCulture, $" TDE was read at {at:yyyy-MM-dd HH:mm} UTC."),
+            };
+        }
+    }
+
+    /// <summary>
     /// Edition / license audit recommendations (check 1 plus Lite's check 10 cost math), empty for non-Enterprise editions.
     /// A secondary replica gets no savings estimate (the downgrade is decided on the primary). Lite gates the advanced-AG caveats on
     /// non-basic <c>sys.availability_groups</c>, which Darling does not collect. A hosted Enterprise AG (role <c>Primary</c>) is

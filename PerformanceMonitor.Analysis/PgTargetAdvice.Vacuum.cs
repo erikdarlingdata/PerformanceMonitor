@@ -896,7 +896,7 @@ public static partial class PgTargetAdvice
             "Run ANALYZE <schema>.<parent>; on the parent. It samples rows from the partitions rather than reading them all " +
             "and takes SHARE UPDATE EXCLUSIVE on the parent and each partition, so reads and writes continue and DDL and " +
             "vacuums on them wait. Autovacuum will not repeat it, so schedule it: with pg_cron, " +
-            "SELECT cron.schedule('analyze-<parent>', '0 3 * * *', 'ANALYZE <schema>.<parent>'); (the extension must be " +
+            "SELECT cron.schedule('analyze-<schema>.<parent>', '0 3 * * *', 'ANALYZE <schema>.<parent>'); (the extension must be " +
             "installed in the database that holds the table), or from the job runner you already use.");
 
     /// <summary>
@@ -938,7 +938,7 @@ public static partial class PgTargetAdvice
 
         var rem = $"Run: ANALYZE {target}; It samples rows from the partitions rather than reading them all and takes SHARE UPDATE EXCLUSIVE on the parent and each partition, so reads and writes continue and DDL and vacuums on them wait. " +
             "Autovacuum will not repeat it, so schedule it: if pg_cron is installed in this database, " +
-            $"SELECT cron.schedule({Literal("analyze-" + (f.ObjectName ?? "parent").Replace('.', '-'))}, '0 3 * * *', {Literal("ANALYZE " + target)}); runs it daily (cron.schedule needs the pg_cron extension, which get_pg_extensions shows), otherwise run it from the job runner you already use.";
+            $"SELECT cron.schedule({Literal("analyze-" + target)}, '0 3 * * *', {Literal("ANALYZE " + target)}); runs it daily (cron.schedule needs the pg_cron extension, which get_pg_extensions shows), otherwise run it from the job runner you already use.";
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem);
     }

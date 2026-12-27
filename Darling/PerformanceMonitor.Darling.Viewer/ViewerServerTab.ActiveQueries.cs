@@ -142,9 +142,37 @@ public partial class ViewerServerTab
         }
     }
 
-    /// <summary>For the newest stored batch, which has no range to judge.</summary>
-    private Task ShowSnapshotGridNoteAsync(int rowCount) =>
-        ShowGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, NoActiveQueriesText);
+    /// <summary>
+    /// The newest stored batch, and how far its run came (#13682). Only a server read database by database has a run that can stop
+    /// early. A failed read of that says nothing and leaves the batch.
+    /// </summary>
+    private async Task<(LatestSnapshotRead Batch, (int Reached, int Total)? Stop)> ReadLatestSnapshotAsync(bool includeMonitor)
+    {
+        LatestSnapshotRead batch;
+        if (QueriesReadsOverride?.ActiveQueriesLatest is { } latest)
+        {
+            var (time, rows) = await latest();
+            batch = new LatestSnapshotRead(time, rows);
+        }
+        else
+        {
+            batch = await _dataService.GetLatestQuerySnapshotBatchAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter, includeMonitor: includeMonitor);
+        }
+
+        if (batch.BatchTime is not { } captured || _server.EngineEdition != PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
+        {
+            return (batch, null);
+        }
+
+        try
+        {
+            return (batch, await (QueriesReadsOverride?.ActiveQueriesLatestStop?.Invoke(captured) ?? _dataService.GetSnapshotPassStopAsync(_server.ServerId, captured)));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return (batch, null);
+        }
+    }
 
     private const string NoActiveQueriesText = "No active queries in this window.";
 
@@ -309,15 +337,15 @@ public partial class ViewerServerTab
             }
 
             LatestSnapshotIndicator.Text = "Loading...";
-            DateTime? batchTime;
-            List<ViewerQuerySnapshotRow> rows;
+            LatestSnapshotRead batch;
+            (int Reached, int Total)? stop;
             IReadOnlyList<string> databases;
             bool includeMonitor;
             do
             {
                 databases = SelectedDatabaseFilter ?? [];
                 includeMonitor = ActiveQueriesIncludeMonitor;
-                (batchTime, rows) = await Timed(timer, "latest snapshot read", QueriesReadsOverride?.ActiveQueriesLatest?.Invoke() ?? _dataService.GetLatestQuerySnapshotBatchAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter, includeMonitor: includeMonitor));
+                (batch, stop) = await Timed(timer, "latest snapshot read", ReadLatestSnapshotAsync(includeMonitor), read => read.Batch.Rows.Count);
                 if (choice != _activeQueriesChoice)
                 {
                     return;
@@ -326,17 +354,20 @@ public partial class ViewerServerTab
             while (includeMonitor != ActiveQueriesIncludeMonitor || !Enumerable.SequenceEqual<string>(databases, SelectedDatabaseFilter ?? []));
 
             _activeQueriesReads.DrawWithoutStrip();
-            EmptyState.SetText(QuerySnapshotsGrid, NoActiveQueriesText); /* a range's watched note does not describe the newest batch */
-            _querySnapshotsFilterMgr!.UpdateData(rows);
+            var emptyText = batch.Rows.Count > 0 ? NoActiveQueriesText : ViewerActiveQueriesText.LatestSnapshotEmptyText(
+                batch.BatchTime.HasValue, batch.OnlyMonitorCaptures, databases.Count > 0, includeMonitor, stop);
+            EmptyState.SetText(QuerySnapshotsGrid, emptyText); /* a range's watched note does not describe the newest batch */
+            _querySnapshotsFilterMgr!.UpdateData(batch.Rows);
             /* #4953: the grid now holds the newest stored batch, not the range the "Showing since" banner described, so the
                banner comes down (collapsed, text cleared). The next range read raises it again through UpdateTruncationBanner.
                A failed read never reaches this line: the range rows stay in the grid, and so does the banner that describes them. */
             QuerySnapshotsTruncationBanner.Visibility = Visibility.Collapsed;
             QuerySnapshotsTruncationBanner.Text = string.Empty;
-            LatestSnapshotIndicator.Text = batchTime.HasValue
-                ? $"Latest snapshot: {ViewerTimeHelper.FormatForDisplay(batchTime.Value, "yyyy-MM-dd HH:mm:ss")}"
-                : "No snapshots stored";
-            await ShowSnapshotGridNoteAsync(rows.Count);
+            LatestSnapshotIndicator.Text = ViewerActiveQueriesText.LatestSnapshotLabel(
+                batch.BatchTime is { } captured ? ViewerTimeHelper.FormatForDisplay(captured, "yyyy-MM-dd HH:mm:ss") : null, batch.OnlyMonitorCaptures, stop);
+            /* #13682: a range or a newer click that drew meanwhile owns the grid's words, also when it has no rows. */
+            await ShowGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", batch.Rows.Count, emptyText,
+                () => choice == _activeQueriesChoice && _activeQueriesReads.ShowsRowsWithoutStrip);
         }
         catch (Exception ex)
         {
