@@ -179,11 +179,14 @@ public sealed class DarlingActiveQueriesLiveTests
     [Fact]
     public void ViewerParse_EmptySnapshot_IsFetchedWithNoRows()
     {
-        var json = ActiveQueriesLivePayload.Serialize(new List<QuerySnapshotsCollector.Row>(), DateTime.UtcNow);
+        var readAt = new DateTime(2026, 7, 13, 12, 0, 5, DateTimeKind.Utc);
+        var json = ActiveQueriesLivePayload.Serialize(new List<QuerySnapshotsCollector.Row>(), readAt);
         var result = ViewerDataService.ParseActiveQueriesLiveResult(new CommandResult("succeeded", "active queries fetched", json));
 
         Assert.Equal(ActiveQueriesLiveStatus.Fetched, result.Status);
         Assert.Empty(result.Rows);
+        /* #13662: the status line names the time at which the service read the server, with no row to take it from. */
+        Assert.Equal((readAt, DateTimeKind.Utc), (result.FetchedAtUtc!.Value, result.FetchedAtUtc.Value.Kind));
     }
 
     [Fact]

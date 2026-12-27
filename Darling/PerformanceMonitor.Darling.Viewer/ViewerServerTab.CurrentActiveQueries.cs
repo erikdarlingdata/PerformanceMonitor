@@ -80,7 +80,7 @@ public partial class ViewerServerTab
             {
                 case ActiveQueriesLiveStatus.Fetched:
                     /* #7573: follows the Active Queries page's Monitor statements switch (left out by default). */
-                    var stamp = ViewerTimeHelper.FormatForDisplay(DateTime.UtcNow, "yyyy-MM-dd HH:mm:ss");
+                    var stamp = ViewerTimeHelper.FormatForDisplay(result.FetchedAtUtc ?? DateTime.UtcNow, "yyyy-MM-dd HH:mm:ss");
                     _liveActiveRead = (result.Rows, ActiveQueriesIncludeMonitor, stamp);
                     CurrentActiveQueriesStatus.Text = DrawLiveActiveRead();
                     break;
