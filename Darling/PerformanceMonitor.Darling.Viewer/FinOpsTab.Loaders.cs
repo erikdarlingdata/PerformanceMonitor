@@ -689,17 +689,7 @@ public partial class FinOpsTab
 
     private void ShowExpensiveQueries(List<ExpensiveQueryRow> data, string? emptyText, int hoursBack)
     {
-        /* Proportional cost share scaled to the window (mirrors Lite: the monthly budget scaled by the window hours). */
-        if (_server.MonthlyCostUsd > 0 && data.Count > 0)
-        {
-            var windowBudget = FinOpsCost.WindowBudget(_server.MonthlyCostUsd, hoursBack);
-            var totalCpu = data.Sum(q => q.TotalCpuMs);
-            if (totalCpu > 0)
-            {
-                foreach (var q in data)
-                    q.MonthlyCostShare = FinOpsCost.Share(q.TotalCpuMs, (decimal)totalCpu, windowBudget);
-            }
-        }
+        ExpensiveQueryRow.SetCostShares(data, _server.MonthlyCostUsd, hoursBack, DateTime.UtcNow);
 
         if (emptyText != null) PerformanceMonitor.Ui.EmptyState.SetMessage(FinOpsExpensiveQueriesNoDataMessage, emptyText);
         _finopsExpensiveQueriesFilterMgr!.UpdateData(data);

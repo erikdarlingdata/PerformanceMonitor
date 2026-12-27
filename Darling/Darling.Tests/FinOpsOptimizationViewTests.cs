@@ -399,7 +399,7 @@ public sealed class FinOpsOptimizationViewLiveTests
     }
 
     [Fact]
-    public async Task Limit_CapsOnlyTheExpensiveQueries_AndMovesTheirCostShare()
+    public async Task Limit_CapsOnlyTheExpensiveQueries_AndLeavesTheirCostShare()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await SeedAsync(Cs()!, ct);
@@ -410,12 +410,28 @@ public sealed class FinOpsOptimizationViewLiveTests
         Assert.Equal(2, queries.GetProperty("rows").GetArrayLength());
         Assert.Equal("AlphaDb", queries.GetProperty("rows")[0].GetProperty("database_name").GetString());
         Assert.Equal("DeltaDb", queries.GetProperty("rows")[1].GetProperty("database_name").GetString());
-        /* 9000 and 6000 of the two returned rows' 15000 ms. */
-        Assert.Equal(19.73m, queries.GetProperty("rows")[0].GetProperty("est_cost_usd").GetDecimal());
-        Assert.Equal(13.15m, queries.GetProperty("rows")[1].GetProperty("est_cost_usd").GetDecimal());
+        /* 9000 and 6000 of the window's 23000 ms, the unlisted statements included (#13509). */
+        Assert.Equal(12.86m, queries.GetProperty("rows")[0].GetProperty("est_cost_usd").GetDecimal());
+        Assert.Equal(8.58m, queries.GetProperty("rows")[1].GetProperty("est_cost_usd").GetDecimal());
         Assert.Equal(2, Section(tool, "idle_databases").GetProperty("rows").GetArrayLength());
         /* Six categories since the hash waits joined CXPACKET as Parallelism (#5633 item 22). */
         Assert.Equal(6, Section(tool, "wait_categories").GetProperty("rows").GetArrayLength());
+    }
+
+    /// <summary>#13509: a window longer than the query text is kept shares out only the budget of the hours that were read.</summary>
+    [Fact]
+    public async Task ExpensiveQueries_OverThirtyDays_ShareTheBudgetOfTheHoursRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(Cs()!, ct);
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var tool = await ToolAsync(ds, ServerName, 720, 10, ct);
+
+        /* The text horizon also holds BusyDb's 1000 ms, two days back: 9000 of 24000 ms. */
+        var hoursRead = (decimal)RetentionTierRouter.RawTextHorizon.TotalHours;
+        var alpha = Section(tool, "expensive_queries").GetProperty("rows")[0];
+        Assert.Equal(9000L, alpha.GetProperty("total_cpu_ms").GetInt64());
+        Assert.Equal(Math.Round(1000m * hoursRead / 730m * 9000m / 24000m, 2, MidpointRounding.AwayFromZero), alpha.GetProperty("est_cost_usd").GetDecimal());
     }
 
     [Fact]

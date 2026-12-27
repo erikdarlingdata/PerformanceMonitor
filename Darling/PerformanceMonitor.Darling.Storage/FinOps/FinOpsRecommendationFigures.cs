@@ -159,7 +159,8 @@ public static class FinOpsRecommendationFigures
         IReadOnlyList<string> tdeDbNames,
         decimal monthlyCost,
         string agReplicaRole,
-        bool isHadrEnabled)
+        bool isHadrEnabled,
+        LicensedCores? licensedCores = null)
     {
         var recommendations = new List<FinOpsRecommendation>();
 
@@ -249,15 +250,16 @@ public static class FinOpsRecommendationFigures
             });
 
             // Check 10: license cost impact estimate (only when features ARE in use).
-            if (cpuCount > 0)
+            var cores = licensedCores ?? LicensedCores.For(cpuCount, null, null, null);
+            if (cores.Count > 0)
             {
-                var monthlySavings = cpuCount * 5000m / 12m;
+                var monthlySavings = cores.Count * 5000m / 12m;
                 recommendations.Add(new FinOpsRecommendation
                 {
                     Category = "Licensing",
                     Severity = "Low",
                     Confidence = "Low",
-                    Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({cpuCount} cores)",
+                    Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({cores.Count} {cores.Noun})",
                     Detail = "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. " +
                          "Check the Enterprise feature audit for downgrade blockers first.",
                     EstMonthlySavings = monthlySavings

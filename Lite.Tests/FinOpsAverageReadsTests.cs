@@ -58,4 +58,34 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(0.0625, Convert.ToDouble(query.AvgReadsPerExec));
         Assert.Equal((0.5, 0.5), (Convert.ToDouble(application.AvgReads), Convert.ToDouble(application.AvgLogicalReads)));
     }
+
+    /// <summary>#13509: the cost is a share of the CPU of the whole window, and a sample with no CPU keeps its executions and reads.</summary>
+    [Fact]
+    public async Task ExpensiveQueries_ShareTheCpuOfTheWholeWindow_AndKeepASampleWithNoCpu()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var at = DateTime.UtcNow.AddHours(-1);
+        using (var connection = _fixture.DuckDb.CreateConnection())
+        {
+            await connection.OpenAsync(ct);
+            (string Handle, int CpuUs)[] samples = [("0x11", 600_000), ("0x11", 0), ("0x22", 400_000), ("0x33", 0)];
+            for (var i = 0; i < samples.Length; i++)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = $@"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+                       delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, query_text)
+                   VALUES ({i + 1}, TIMESTAMP '{at.AddMinutes(i):yyyy-MM-dd HH:mm:ss}', {ServerId}, 'S', 'Db', '{samples[i].Handle}', '{samples[i].Handle}', 5, {samples[i].CpuUs}, 1000, 10, 'SELECT {samples[i].Handle}')";
+                await command.ExecuteNonQueryAsync(ct);
+            }
+        }
+
+        var data = new LocalDataService(_fixture.DuckDb);
+        var top = await data.GetExpensiveQueriesAsync(ServerId, topN: 1, cancellationToken: ct);
+        ExpensiveQueryRow.SetCostShares(top, 730m, 24);
+        var row = Assert.Single(top);
+
+        Assert.Equal((600L, 10L, 20L), (row.TotalCpuMs, row.Executions, row.TotalReads));
+        Assert.Equal(14.40m, Math.Round(row.MonthlyCostShare, 2));
+        Assert.Equal(2, (await data.GetExpensiveQueriesAsync(ServerId, cancellationToken: ct)).Count);
+    }
 }

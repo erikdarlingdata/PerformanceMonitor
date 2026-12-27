@@ -799,8 +799,20 @@ public sealed class ExpensiveQueryRow
     public string QueryPreview { get; set; } = "";
     public string FullQueryText { get; set; } = "";
 
+    /// <summary>The CPU of every query in the window, listed or not.</summary>
+    internal decimal WindowCpuMs { get; set; }
+
     /// <summary>FinOps cost — proportional share of the window's budget by CPU fraction (set by the loader).</summary>
     public decimal MonthlyCostShare { get; set; }
+
+    /// <summary>Sets each row's share of the budget of the hours that were read, out of the CPU of the whole window (#13509).</summary>
+    internal static void SetCostShares(IEnumerable<ExpensiveQueryRow> rows, decimal monthlyCost, int hoursBack, DateTime nowUtc)
+    {
+        if (monthlyCost <= 0) return;
+        var budget = FinOpsCost.WindowBudget(monthlyCost, FinOpsCost.TextHoursRead(hoursBack, nowUtc));
+        foreach (var row in rows)
+            if (row.WindowCpuMs > 0) row.MonthlyCostShare = FinOpsCost.Share(row.TotalCpuMs, row.WindowCpuMs, budget);
+    }
 
     /// <summary>The stored statement-level plan (query_stats.query_plan_xml, captured by Darling); opens in the Plan Viewer.</summary>
     public string? QueryPlanXml { get; set; }
@@ -817,6 +829,7 @@ public sealed class ExpensiveQueryRow
         Executions = d.Executions,
         QueryPreview = d.QueryPreview,
         FullQueryText = d.FullQueryText,
+        WindowCpuMs = d.WindowCpuMs,
         QueryPlanXml = d.QueryPlanXml
     };
 }

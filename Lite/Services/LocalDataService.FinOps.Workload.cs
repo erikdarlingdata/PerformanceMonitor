@@ -468,16 +468,17 @@ SELECT
     CAST(SUM(delta_logical_reads) * 1.0 / NULLIF(SUM(delta_execution_count), 0) AS DOUBLE) AS avg_reads,
     SUM(delta_execution_count) AS executions,
     LEFT(query_text, 200) AS query_preview,
-    query_text AS full_query_text
+    query_text AS full_query_text,
+    SUM(SUM(delta_worker_time)) OVER () / 1000.0 AS window_cpu_ms
 FROM v_query_stats
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   delta_worker_time IS NOT NULL
-AND   delta_worker_time > 0
 GROUP BY
     database_name,
     sql_handle,
     query_text
+HAVING SUM(delta_worker_time) > 0
 ORDER BY SUM(delta_worker_time) DESC, database_name, sql_handle, query_text
 LIMIT $3";
         command.CommandText = command.CommandText.Replace("v_query_stats", relation, StringComparison.Ordinal);
@@ -499,7 +500,8 @@ LIMIT $3";
                 AvgReadsPerExec = reader.IsDBNull(4) ? 0d : ToDouble(reader.GetValue(4)),
                 Executions = reader.IsDBNull(5) ? 0 : ToInt64(reader.GetValue(5)),
                 QueryPreview = reader.IsDBNull(6) ? "" : reader.GetString(6),
-                FullQueryText = reader.IsDBNull(7) ? "" : reader.GetString(7)
+                FullQueryText = reader.IsDBNull(7) ? "" : reader.GetString(7),
+                WindowCpuMs = reader.IsDBNull(8) ? 0m : Convert.ToDecimal(reader.GetValue(8))
             });
         }
         return items;

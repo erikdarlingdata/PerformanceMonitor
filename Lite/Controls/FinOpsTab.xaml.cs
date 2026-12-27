@@ -1380,16 +1380,7 @@ public partial class FinOpsTab : UserControl
             PerformanceMonitor.Ui.EmptyState.SetMessage(ExpensiveQueriesNoDataMessage, emptyText);
 
             // Compute proportional cost shares — scaled to time window
-            if (_currentServerMonthlyCost > 0 && data.Count > 0)
-            {
-                var windowBudget = _currentServerMonthlyCost * (hoursBack / 730.0m);
-                var totalCpu = data.Sum(q => q.TotalCpuMs);
-                if (totalCpu > 0)
-                {
-                    foreach (var q in data)
-                        q.MonthlyCostShare = (q.TotalCpuMs / (decimal)totalCpu) * windowBudget;
-                }
-            }
+            ExpensiveQueryRow.SetCostShares(data, _currentServerMonthlyCost, hoursBack);
 
             _expensiveQueriesFilterMgr!.UpdateData(data);
             ExpensiveQueriesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;

@@ -21,6 +21,26 @@ namespace PerformanceMonitorLite.Services;
 
 public partial class LocalDataService
 {
+    /// <summary>The logical count and, where the engine has the columns (2016 SP2 on), the topology <see cref="LicensedCores"/> counts from.</summary>
+    internal const string LicensedCoresSql = @"
+DECLARE
+    @sql nvarchar(max) = N'SELECT cpu_count, NULL, NULL, NULL FROM sys.dm_os_sys_info;';
+
+IF EXISTS
+(
+    SELECT
+        1/0
+    FROM sys.all_columns AS ac
+    WHERE ac.object_id = OBJECT_ID(N'sys.dm_os_sys_info')
+    AND   ac.name = N'cores_per_socket'
+)
+BEGIN
+    SET @sql = N'SELECT cpu_count, socket_count, cores_per_socket, virtual_machine_type_desc FROM sys.dm_os_sys_info;';
+END;
+
+EXECUTE sys.sp_executesql
+    @sql;";
+
     // ============================================
     // FinOps Recommendations Engine
     // ============================================
@@ -276,20 +296,27 @@ END;", sqlConn);
                         });
 
                         // Check 10: License cost impact estimate (only when features ARE in use)
-                        using var cpuInfoCmd = new SqlCommand(
-                            "SELECT cpu_count FROM sys.dm_os_sys_info", sqlConn);
+                        using var cpuInfoCmd = new SqlCommand(LicensedCoresSql, sqlConn);
                         cpuInfoCmd.CommandTimeout = 30;
-                        var cpuCountObj = await cpuInfoCmd.ExecuteScalarAsync();
-                        var coreLicenseCount = cpuCountObj != null ? Convert.ToInt32(cpuCountObj) : 0;
-                        if (coreLicenseCount > 0)
+                        var licensed = default(LicensedCores);
+                        using (var cpuReader = await cpuInfoCmd.ExecuteReaderAsync())
                         {
-                            var monthlySavings = coreLicenseCount * 5000m / 12m;
+                            if (await cpuReader.ReadAsync())
+                                licensed = LicensedCores.For(
+                                    Convert.ToInt32(cpuReader.GetValue(0)),
+                                    cpuReader.IsDBNull(1) ? null : Convert.ToInt32(cpuReader.GetValue(1)),
+                                    cpuReader.IsDBNull(2) ? null : Convert.ToInt32(cpuReader.GetValue(2)),
+                                    cpuReader.IsDBNull(3) ? null : cpuReader.GetString(3));
+                        }
+                        if (licensed.Count > 0)
+                        {
+                            var monthlySavings = licensed.Count * 5000m / 12m;
                             recommendations.Add(new RecommendationRow
                             {
                                 Category = "Licensing",
                                 Severity = "Low",
                                 Confidence = "Low",
-                                Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({coreLicenseCount} cores)",
+                                Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({licensed.Count} {licensed.Noun})",
                                 Detail = "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. " +
                                  "Check the Enterprise feature audit for downgrade blockers first.",
                                 EstMonthlySavings = monthlySavings

@@ -124,10 +124,11 @@ public sealed partial class ViewerDataService
         IReadOnlyList<string> tdeDbNames,
         decimal monthlyCost,
         string agReplicaRole,
-        bool isHadrEnabled)
+        bool isHadrEnabled,
+        LicensedCores? licensedCores = null)
     {
         return FinOpsRecommendationFigures.EditionAudit(
-            edition, majorVersion, cpuCount, tdeDbNames, monthlyCost, agReplicaRole, isHadrEnabled)
+            edition, majorVersion, cpuCount, tdeDbNames, monthlyCost, agReplicaRole, isHadrEnabled, licensedCores)
             .Select(RecommendationRow.From).ToList();
     }
 

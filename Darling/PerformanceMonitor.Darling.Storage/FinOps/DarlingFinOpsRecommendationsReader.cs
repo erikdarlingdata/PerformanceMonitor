@@ -26,7 +26,8 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// Availability Group replica role and the Always On master switch.
 /// </summary>
 public readonly record struct FinOpsEditionFacts(
-    string Edition, int MajorVersion, int CpuCount, string AgReplicaRole, bool IsHadrEnabled);
+    string Edition, int MajorVersion, int CpuCount, string AgReplicaRole, bool IsHadrEnabled,
+    int? SocketCount = null, int? CoresPerSocket = null, string? VirtualMachineType = null);
 
 /// <summary>
 /// The SQL behind the FinOps recommendation checks. Each statement reads already-collected Postgres data; the
@@ -44,7 +45,10 @@ SELECT
     product_version,
     cpu_count,
     ag_replica_role,
-    is_hadr_enabled
+    is_hadr_enabled,
+    socket_count,
+    cores_per_socket,
+    virtual_machine_type
 FROM server_properties
 WHERE server_id = $1
 ORDER BY collection_time DESC
@@ -161,7 +165,10 @@ ORDER BY lower(database_name), database_name";
            fallback — exactly Lite's own behaviour where the AG DMVs are unavailable. */
         var agReplicaRole = reader.IsDBNull(3) ? "Standalone" : reader.GetString(3);
         var isHadrEnabled = !reader.IsDBNull(4) && reader.GetBoolean(4);
-        return new FinOpsEditionFacts(edition, DarlingFinOpsIndexAnalysisReader.ParseMajorVersion(productVersion), cpuCount, agReplicaRole, isHadrEnabled);
+        return new FinOpsEditionFacts(edition, DarlingFinOpsIndexAnalysisReader.ParseMajorVersion(productVersion), cpuCount, agReplicaRole, isHadrEnabled,
+            reader.IsDBNull(5) ? null : Convert.ToInt32(reader.GetValue(5), CultureInfo.InvariantCulture),
+            reader.IsDBNull(6) ? null : Convert.ToInt32(reader.GetValue(6), CultureInfo.InvariantCulture),
+            reader.IsDBNull(7) ? null : reader.GetString(7));
     }
 
     /// <summary>
@@ -361,7 +368,8 @@ ORDER BY lower(database_name), database_name";
                 if (!tdeSecondaryOnly)
                     recommendations.AddRange(
                         FinOpsRecommendationFigures.EditionAudit(
-                            f.Edition, f.MajorVersion, f.CpuCount, tdeDbNames, monthlyCost, f.AgReplicaRole, f.IsHadrEnabled));
+                            f.Edition, f.MajorVersion, f.CpuCount, tdeDbNames, monthlyCost, f.AgReplicaRole, f.IsHadrEnabled,
+                            LicensedCores.For(f.CpuCount, f.SocketCount, f.CoresPerSocket, f.VirtualMachineType)));
             }
         }
         catch (Exception ex)
