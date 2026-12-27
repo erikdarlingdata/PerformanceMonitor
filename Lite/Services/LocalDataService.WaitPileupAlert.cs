@@ -122,8 +122,22 @@ GROUP BY collection_time, trim(wait_type), database_name
     /// <paramref name="waitTypes"/>, longest elapsed first, at most <paramref name="maxRows"/> per wait type.
     /// Rows in <paramref name="excludedDatabases"/> are dropped in the query, ahead of the cap, so the cap counts only rows the card can show (#10752).
     /// </summary>
-    public async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
-        int serverId, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows)
+    public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
+        int serverId, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows) =>
+        ReadWaitPileupRequestsAsync(serverId, collectionTimeUtc, waitTypes, excludedDatabases, null, maxRows);
+
+    /// <summary>
+    /// The same rows for only the wait type and database <paramref name="pairs"/> of an older collection (#13775), filtered ahead of the cap.
+    /// An excluded database is never a pair.
+    /// </summary>
+    public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupCaptureRequestsAsync(
+        int serverId, DateTime collectionTimeUtc, IReadOnlyList<WaitPileupPair> pairs, int maxRows) =>
+        ReadWaitPileupRequestsAsync(
+            serverId, collectionTimeUtc, pairs.Select(p => p.WaitType).Distinct(StringComparer.Ordinal).ToList(), Array.Empty<string>(), pairs, maxRows);
+
+    private async Task<IReadOnlyList<WaitPileupRequest>> ReadWaitPileupRequestsAsync(
+        int serverId, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases,
+        IReadOnlyList<WaitPileupPair>? pairs, int maxRows)
     {
         if (waitTypes.Count == 0)
         {
@@ -142,6 +156,10 @@ GROUP BY collection_time, trim(wait_type), database_name
             /* #10752: the excluded databases go in the query, ahead of the cap. The builder's database operands bind after the limit. */
             var exclusionSql = LongRunningQueryExclusions.None.BuildSqlPredicates(
                 "program_name", "login_name", "database_name", excludedDatabases, firstParameterOrdinal: limitIndex + 1);
+            var pairIndex = limitIndex + 1 + exclusionSql.Operands.Count;
+            var pairClause = pairs is null
+                ? ""
+                : $"\n    AND   ({string.Join(" OR ", pairs.Select((_, i) => $"(trim(wait_type) = ${pairIndex + (2 * i)} AND database_name = ${pairIndex + (2 * i) + 1})"))})";
             command.CommandText = $"""
 SELECT
     wait_type,
@@ -165,7 +183,7 @@ FROM (
     WHERE server_id = $1
     AND   collection_time = $2
     AND   session_id > 50{waitClause}{MonitorSnapshotClause("program_name", includeMonitor: false)}
-    AND   NOT {exclusionSql.DatabasePredicate}
+    AND   NOT {exclusionSql.DatabasePredicate}{pairClause}
 ) AS ranked
 WHERE wait_rank <= ${limitIndex}
 ORDER BY wait_type, wait_rank
@@ -182,6 +200,12 @@ ORDER BY wait_type, wait_rank
             foreach (var operand in exclusionSql.Operands)
             {
                 command.Parameters.Add(new DuckDBParameter { Value = operand });
+            }
+
+            foreach (var pair in pairs ?? [])
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = pair.WaitType.Trim() });
+                command.Parameters.Add(new DuckDBParameter { Value = pair.DatabaseName });
             }
 
             var requests = new List<WaitPileupRequest>();

@@ -267,6 +267,14 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         return await Task.Run(() => _dataService.GetWaitPileupRequestsAsync(serverId, collectionTimeUtc, waitTypes, excludedDatabases, maxRows), cancellationToken);
     }
 
+    /// <summary>#13775: the requests an older collection adds to the card, for the counted wait type and database pairs.</summary>
+    public async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupCaptureRequestsAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<WaitPileupPair> pairs, int maxRows, CancellationToken cancellationToken = default)
+    {
+        var serverId = ParseServerKey(serverKey);
+        return await Task.Run(() => _dataService.GetWaitPileupCaptureRequestsAsync(serverId, collectionTimeUtc, pairs, maxRows), cancellationToken);
+    }
+
     /// <summary>
     /// #2157. Off the WPF dispatcher via Task.Run for the same reason as its siblings here (#1202).
     /// </summary>

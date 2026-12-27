@@ -210,4 +210,11 @@ public interface IAlertReadAdapter
     Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
         string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The same rows (#13775) for only the wait type and database <paramref name="pairs"/> of an older collection, filtered
+    /// inside the read so the cap counts no other database.
+    /// </summary>
+    Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupCaptureRequestsAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<WaitPileupPair> pairs, int maxRows, CancellationToken cancellationToken = default);
 }

@@ -154,6 +154,31 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         Assert.Equal(12, WaitPileupEvaluator.BuildDetail("PAGEIOLATCH_SH", requests, null)?.Requests);
     }
 
+    /// <summary>#13775: an older capture gives the card only the counted wait type and database pairs, ahead of the cap.</summary>
+    [Fact]
+    public async Task TheCaptureRead_TakesOnlyItsPairs_WhenAnotherDatabaseFillsTheCap()
+    {
+        var service = new LocalDataService(_duckDb);
+        var collected = DateTime.SpecifyKind(DateTime.UtcNow.AddSeconds(-30), DateTimeKind.Unspecified);
+        collected = new DateTime(collected.Ticks - collected.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Unspecified);
+        for (var s = 0; s < 5; s++)
+        {
+            await SnapshotAsync(ServerId, collected, 1000 + s, Clr, "Crm", "BillingService", 2_000_000L + s);
+            await SnapshotAsync(ServerId, collected, 200 + s, "PAGEIOLATCH_SH", "Billing", "BillingService", 1_000);
+        }
+
+        for (var s = 0; s < 3; s++)
+        {
+            await SnapshotAsync(ServerId, collected, 100 + s, Clr, "Billing", "BillingService", 60_000);
+        }
+
+        var requests = await service.GetWaitPileupCaptureRequestsAsync(
+            ServerId, collected, [new WaitPileupPair(Clr, "Billing"), new WaitPileupPair("PAGEIOLATCH_SH", "Crm")], maxRows: 4);
+
+        Assert.Equal(3, requests.Count);
+        Assert.All(requests, r => Assert.Equal((Clr, "Billing"), (r.WaitType, r.DatabaseName)));
+    }
+
     [Fact]
     public async Task TheCountsRead_TakesOnlyTheCollectionsTheWindowJudges()
     {
