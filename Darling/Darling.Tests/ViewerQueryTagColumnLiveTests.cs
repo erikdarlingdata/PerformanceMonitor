@@ -221,7 +221,7 @@ public sealed class ViewerQueryTagColumnLiveTests
             })
             {
                 await DarlingMcpTestData.ExecAsync(connection, ct,
-                    $"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {columns}) SELECT $1 + i, $2, $3, $4, $5, {values} FROM generate_series(1, 101) AS i",
+                    $"INSERT INTO collect.{table} (collection_id, collection_time, server_id, server_name, database_name, {columns}) SELECT $1 + i, $2, $3, $4, $5, {values} FROM generate_series(1, 101) AS i",
                     CollectionIdGenerator.Next() * 1000, at, ServerId, ServerName, Db);
             }
         }

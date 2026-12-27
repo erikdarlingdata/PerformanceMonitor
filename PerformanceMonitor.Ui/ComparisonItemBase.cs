@@ -95,7 +95,7 @@ public abstract class ComparisonItemBase
     /// <summary>#13522: true while nothing shows that the whole current range was watched, so a query without a row in it is not GONE and has no change.</summary>
     public bool CurrentUnknown { get; set; }
 
-    /// <summary>#13522: true when only a part of the current range was watched and its length is not known, so its count compares with nothing.</summary>
+    /// <summary>#13522: true when too much of the current range was not watched to compare the count of this row with anything.</summary>
     public bool ExecutionsUnknown { get; set; }
 
     private bool OnlyInBaseline => ExecutionCount == 0 && BaselineExecutionCount > 0;

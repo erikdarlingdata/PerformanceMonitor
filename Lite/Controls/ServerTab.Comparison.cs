@@ -218,11 +218,12 @@ public partial class ServerTab : UserControl
     /// it was (<see cref="ComparisonBaselineNote.NoteCurrent"/>). Call it after the rows are bound, as <see cref="NoteBaseline"/>.
     /// </summary>
     private static void NoteCurrent(
-        WatchVerdict? current, System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, DataGrid grid, TextBlock banner)
+        WatchVerdict? watched, System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, string collectorName, (DateTime From, DateTime To) current,
+        DataGrid grid, TextBlock banner)
     {
-        if (current is { } verdict)
+        if (watched is { } verdict)
         {
-            banner.Text += ComparisonBaselineNote.NoteCurrent(items, verdict);
+            banner.Text += ComparisonBaselineNote.NoteCurrent(items, verdict, collectorName, current);
             grid.Items.Refresh();
         }
     }
@@ -285,7 +286,7 @@ public partial class ServerTab : UserControl
 
         var watched = await JudgeCurrentAsync(items, "query_stats", (currentStart, currentEnd));
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
-        NoteCurrent(watched, items, QueryStatsComparisonGrid, QueryStatsComparisonBanner);
+        NoteCurrent(watched, items, "query_stats", (currentStart, currentEnd), QueryStatsComparisonGrid, QueryStatsComparisonBanner);
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "query_stats", QueryWindowRelation.QueryStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
@@ -349,7 +350,7 @@ public partial class ServerTab : UserControl
 
         var watched = await JudgeCurrentAsync(items, "procedure_stats", (currentStart, currentEnd));
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
-        NoteCurrent(watched, items, ProcStatsComparisonGrid, ProcStatsComparisonBanner);
+        NoteCurrent(watched, items, "procedure_stats", (currentStart, currentEnd), ProcStatsComparisonGrid, ProcStatsComparisonBanner);
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "procedure_stats", QueryWindowRelation.ProcedureStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
@@ -424,7 +425,7 @@ public partial class ServerTab : UserControl
 
         var watched = await JudgeCurrentAsync(items, "query_store", (currentStart, currentEnd));
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
-        NoteCurrent(watched, items, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
+        NoteCurrent(watched, items, "query_store", (currentStart, currentEnd), QueryStoreComparisonGrid, QueryStoreComparisonBanner);
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "query_store", QueryWindowRelation.QueryStoreStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;

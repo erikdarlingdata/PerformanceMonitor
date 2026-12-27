@@ -117,11 +117,15 @@ public static class ComparisonBaselineNote
         return items.Any(i => i.AvgReads is null || i.BaselineAvgReads is null) ? bannerText + NoReads : bannerText;
     }
 
+    /// <summary>#13522: the largest unwatched share of the current range over which Exec Delta still compares the counts.</summary>
+    public const double CountedUnwatchedShare = 0.1;
+
     /// <summary>
     /// #13522: the banner note for a current range that was not watched as a whole, or null. Rows without executions in it are GONE only when it was.
-    /// A part watched without a gap has a known length, so Exec Delta compares executions per hour. Any other part has none, so it is blank.
+    /// Exec Delta compares executions per hour over <see cref="WatchedHours"/>, else the counts while at most <see cref="CountedUnwatchedShare"/> of
+    /// the range is <see cref="Unwatched"/>, else it is blank. <paramref name="range"/> is the range that <paramref name="verdict"/> judged.
     /// </summary>
-    public static string? NoteCurrent(IReadOnlyCollection<ComparisonItemBase> items, WatchVerdict verdict)
+    public static string? NoteCurrent(IReadOnlyCollection<ComparisonItemBase> items, WatchVerdict verdict, string collectorName, (DateTime From, DateTime To) range)
     {
         SetCurrentUnknown(items, !verdict.IsAllClear);
         if (items.Count == 0 || verdict.IsAllClear)
@@ -129,24 +133,40 @@ public static class ComparisonBaselineNote
             return null;
         }
 
-        var hours = WatchedHours(verdict);
-        var counted = verdict.Kind is WatchKind.NotHeld or WatchKind.Unknown;
-        foreach (var item in items.Where(i => i.ExecutionCount > 0 && !counted))
+        var hours = WatchedHours(verdict, collectorName, range);
+        var notJudged = verdict.Kind is WatchKind.NotHeld or WatchKind.Unknown;
+        var counted = notJudged || Unwatched(verdict, range) <= (range.To - range.From) * CountedUnwatchedShare;
+        foreach (var item in items.Where(i => i.ExecutionCount > 0))
         {
-            item.ExecutionsUnknown = hours is null || item.WindowHours <= 0 || item.BaselineWindowHours <= 0;
+            item.ExecutionsUnknown = hours is null ? !counted : item.WindowHours <= 0 || item.BaselineWindowHours <= 0;
             item.WindowHours = Math.Min(item.WindowHours, hours ?? item.WindowHours);
         }
 
         return $" - current range: {verdict.Sentence}"
             + (items.Any(i => i.ExecutionCount == 0 && i.BaselineExecutionCount > 0) ? " A query without executions in it is not known to be gone, so its changes are blank." : "")
-            + (counted || !RangeHasRows(items) ? "" : hours is null ? " Exec Delta is blank." : " Exec Delta compares executions per hour.");
+            + (notJudged || !items.Any(i => i.ExecutionCount > 0 && i.BaselineExecutionCount > 0) ? ""
+                : hours is not null ? " Exec Delta compares executions per hour."
+                : counted ? " Exec Delta compares the executions that were counted."
+                : " Exec Delta is blank.");
     }
 
-    /// <summary>The hours of the one stretch that was watched, or null when there is none or it has gaps.</summary>
-    private static double? WatchedHours(WatchVerdict verdict) =>
-        verdict is { Kind: WatchKind.PartlyWatched, ReadInPart: false, OnlyOlderPartUnknown: false, FromUtc: { } from, ToUtc: { } to }
-            && verdict.LongestGap == TimeSpan.Zero && to > from
+    /// <summary>
+    /// #13522: the hours that the current count covers exactly: watched without a gap from the start of the range on, and ended early. Null for any
+    /// other part, because the first run after a pause stores the executions of the pause. Always null for query_store, whose backfill stores
+    /// intervals that no run shows.
+    /// </summary>
+    private static double? WatchedHours(WatchVerdict verdict, string collectorName, (DateTime From, DateTime To) range) =>
+        verdict is { Kind: WatchKind.PartlyWatched, FromUtc: { } from, ToUtc: { } to }
+            && collectorName != "query_store" && from <= range.From && verdict.LongestGap == TimeSpan.Zero && to > from
             ? (to - from).TotalHours
+            : null;
+
+    /// <summary>#13522: the unwatched time that <paramref name="verdict"/> shows: the late start, the early end and the longest gap. Null when nothing was watched.</summary>
+    private static TimeSpan? Unwatched(WatchVerdict verdict, (DateTime From, DateTime To) range) =>
+        verdict is { FromUtc: { } from, ToUtc: { } to }
+            ? (from > range.From ? from - range.From : TimeSpan.Zero)
+                + (verdict.StoppedAtUtc is not null && to < range.To ? range.To - to : TimeSpan.Zero)
+                + verdict.LongestGap
             : null;
 
     private static void SetCurrentUnknown(IEnumerable<ComparisonItemBase> items, bool unknown)

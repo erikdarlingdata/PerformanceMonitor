@@ -238,7 +238,7 @@ public partial class ViewerServerTab
                     return;
                 }
 
-                banner.Text += ComparisonBaselineNote.NoteCurrent(items, current);
+                banner.Text += ComparisonBaselineNote.NoteCurrent(items, current, collectorName, (comparison.CurrentStart, comparison.CurrentEnd));
                 comparisonGrid.Items.Refresh();
             }
             catch

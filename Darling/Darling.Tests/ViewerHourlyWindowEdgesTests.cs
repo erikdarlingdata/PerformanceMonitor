@@ -138,9 +138,7 @@ public sealed class ViewerHourlyWindowEdgesTests
             RollupAvailability.All, coverage, RetentionTier.Hourly, View, TimescaleSupport.QueryStatsHourlyView, Aligned.AddHours(from), Aligned.AddHours(to));
 
         Assert.Equal((Aligned.AddHours(first), Aligned.AddHours(end)), window.Whole);
-        var sql = ViewerDataService.BuildQueryStatsComparisonSql(window, window);
-        Assert.DoesNotContain("collection_time < $", sql, StringComparison.Ordinal);
-        Assert.Equal(rawAfter, sql.Contains("collection_time >= $", StringComparison.Ordinal));
+        Assert.Equal((false, rawAfter), (window.RawBefore, window.RawAfter));
     }
 
     [Fact]
