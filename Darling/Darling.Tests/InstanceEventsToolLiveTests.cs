@@ -111,15 +111,15 @@ VALUES ($1, $2, $3, 'instance_cloud_events', $4, 1, $5, 0, $6)",
         await DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collect.instance_cloud_state (collection_id, collection_time, server_id, server_name, row_kind, item_id, role)
               SELECT collection_id, collection_time, server_id, server_name, row_kind, 'db' || lpad(d::text, 3, '0'), role
-              FROM collect.instance_cloud_state, generate_series(1, 63) AS d WHERE row_kind = 'member'");
+              FROM collect.instance_cloud_state, generate_series(1, 54) AS d WHERE row_kind = 'member'");
 
-        Assert.Contains("63 of 64", Text(await ReadAsync(store, ct), "signals_note"), StringComparison.Ordinal);
+        Assert.Contains("54 of 55", Text(await ReadAsync(store, ct), "signals_note"), StringComparison.Ordinal);
 
         await DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collect.instance_cloud_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit)
               SELECT collection_id, collection_time, server_id, server_name, metric_time, 'db' || lpad(d::text, 3, '0'), metric_name, metric_value, unit
-              FROM collect.instance_cloud_metrics, generate_series(1, 63) AS d");
-        Assert.DoesNotContain("of 64", Text(await ReadAsync(store, ct), "signals_note"), StringComparison.Ordinal);
+              FROM collect.instance_cloud_metrics, generate_series(1, 54) AS d");
+        Assert.DoesNotContain("of 55", Text(await ReadAsync(store, ct), "signals_note"), StringComparison.Ordinal);
     });
 
     [Fact]
