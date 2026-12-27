@@ -180,6 +180,16 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
             Assert.Equal(0, (await RunAsync(ingestor, ct)).Rows);
             Assert.Contains("ge '2026-12-24T08:00:30Z'", Uri.UnescapeDataString(handler.Urls[0]), StringComparison.Ordinal);
             Assert.Contains("ge '2026-12-21T08:00:30Z'", Uri.UnescapeDataString(handler.Urls[2]), StringComparison.Ordinal);
+
+            /* #13524: the stored event shows that the server is not new, so its runs stopped longer ago than the log goes. */
+            await using (var purge = store.CreateCommand("DELETE FROM collect.collection_log WHERE server_id = $1 AND status = 'SUCCESS'"))
+            {
+                purge.Parameters.AddWithValue(ServerId);
+                await purge.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(0, (await RunAsync(ingestor, ct)).Rows);
+            Assert.Contains("ge '2026-12-11T09:00:30Z'", Uri.UnescapeDataString(handler.Urls[3]), StringComparison.Ordinal);
         });
     }
 
@@ -281,7 +291,22 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
             published = [copy, original];
             Assert.Equal(1, await RunLateAsync(Now.AddMinutes(15)));
             published = [copy];
-            Assert.Equal(0, await RunLateAsync(new DateTime(2026, 12, 26, 7, 59, 3, DateTimeKind.Utc)));
+            var between = new DateTime(2026, 12, 26, 7, 59, 3, DateTimeKind.Utc);
+            await using (var log = store.CreateCommand(
+                "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status) VALUES (3, $1, $2, 'instance_cloud_events', $3, 'SUCCESS')"))
+            {
+                log.Parameters.AddWithValue(ServerId + 2);
+                log.Parameters.AddWithValue(ServerName);
+                log.Parameters.AddWithValue(DarlingMcpTestData.Naive(between));
+                await log.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(0, await RunLateAsync(between));
+            await using (var forget = store.CreateCommand("DELETE FROM collect.collection_log WHERE log_id = 3"))
+            {
+                await forget.ExecuteNonQueryAsync(ct);
+            }
+
             Assert.Equal(1, await RunLateAsync(Now.AddMinutes(45)));
         });
     }

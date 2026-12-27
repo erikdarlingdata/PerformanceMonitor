@@ -390,12 +390,14 @@ public partial class SettingsWindow : Window
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         _saveErrors = new SettingsValidationErrors();
+        SaveButton.IsEnabled = false;
         try
         {
             await SaveCoreAsync();
         }
         finally
         {
+            SaveButton.IsEnabled = true;
             /* #5846: each writer's dialog opened its own field's tab; once they are all answered, land on the
                leftmost tab with a problem, the way the operator reads the tab strip. */
             SelectFirstTabWithError(_saveErrors);

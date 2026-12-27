@@ -146,6 +146,10 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_security_checks", "Each database where PUBLIC can create in the public schema"),
         ],
+        [PgTargetFactKeys.ConfigHiddenByLogin] =
+        [
+            new("get_pg_server_config", "The source of the setting, and the per-role and per-database overrides"),
+        ],
         [PgTargetFactKeys.ConfigHugePages] =
         [
             new("get_pg_server_config", "huge_pages, huge_pages_status, shared_buffers and shared_memory_size_in_huge_pages as configured, and whether a restart is pending"),

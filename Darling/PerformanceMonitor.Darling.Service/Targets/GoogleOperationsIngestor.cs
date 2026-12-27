@@ -80,7 +80,8 @@ internal sealed class GoogleOperationsIngestor
         var store = new RdsStorePhase(null);
         var now = UtcNow();
         var lastRun = await store.TimeAsync(() => AzureActivityLogIngestor.GetLastSuccessAsync(_postgres, into, serverId, cancellationToken));
-        var start = RdsEventsReader.StartFor(lastRun, now);
+        var start = RdsEventsReader.StartFor(
+            lastRun, now, await store.TimeAsync(() => AzureActivityLogIngestor.GetFirstLookbackAsync(_postgres, into, serverId, lastRun, cancellationToken)));
         /* The request carries whole seconds, so the stored keys are read from the same second. */
         var from = new DateTime(start.Ticks - start.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
 

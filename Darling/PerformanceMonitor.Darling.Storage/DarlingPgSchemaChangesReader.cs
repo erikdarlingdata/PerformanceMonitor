@@ -13,6 +13,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -49,13 +51,13 @@ public static class DarlingPgSchemaChangesReader
         """;
 
     /// <summary>What a pass has read of a server. <c>Captured</c> is false when no pass has read it. <c>SinceUtc</c> is the earliest baseline,
-    /// where the history starts. <c>Unread</c> names each database (or <see cref="ServerPart"/>) with no complete read since the window's start.</summary>
+    /// where the history starts. <c>Unread</c> names each database (or <see cref="ServerPart"/>) whose last complete read is missing or leaves the end of the window unread.</summary>
     public sealed record PgSchemaCoverage(bool Captured, DateTime? SinceUtc, IReadOnlyList<string> Unread);
 
     /// <summary>What the empty database name stands for in the capture state.</summary>
     public const string ServerPart = "roles and databases";
 
-    /// <summary>$1 server_id, $2 database or NULL, $3 window start (naive UTC), $4 the words for the empty database name.</summary>
+    /// <summary>$1 server_id, $2 database or NULL, $3 the oldest last complete read that covers the window (naive UTC), $4 the words for the empty database name.</summary>
     public const string CoverageSql = """
         SELECT count(last_complete_read_at) > 0, min(baseline_at),
                coalesce(array_agg(coalesce(nullif(database_name, ''), $4) ORDER BY database_name)
@@ -97,14 +99,22 @@ public static class DarlingPgSchemaChangesReader
         "Not fully read in this window: " + string.Join(", ", unread.Take(named))
         + (unread.Count > named ? $" and {unread.Count - named} more" : string.Empty) + ".";
 
+    /// <summary>A complete read shows every change up to its time, so the last one must be in the window and within 3 collector intervals of its end.
+    /// An end in the future counts as now.</summary>
     public static async Task<PgSchemaCoverage> GetCoverageAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, string? databaseName, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string? databaseName, CancellationToken cancellationToken = default)
     {
+        const string collector = PgSchemaChangesTable.TableName;
+        var interval = await CollectorWatchReader.EffectiveIntervalMinutesAsync(postgres, serverId, collector, cancellationToken)
+            ?? CollectorScheduleDefaults.All[collector].FrequencyMinutes;
+        var readBy = WatchedRange.ClipEnd(endUtc, DateTime.UtcNow).AddMinutes(-3 * interval);
+        if (readBy < startUtc) readBy = startUtc;
+
         await using var command = postgres.CreateCommand(CoverageSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.Add(new NpgsqlParameter { Value = serverId });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)databaseName ?? DBNull.Value });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(readBy, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = ServerPart });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);

@@ -311,6 +311,15 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
     out.eventsFailed.push(await pgPanel("activity", "get_pg_instance_events", reply, "Instance Events"));
     for (const provider of ["AWS", "Azure"]) out.eventsFailed.push(await cloud({ ...reply, provider }, "Cloud Instance Events"));
   }
+  /* #13452: a failed read beside stored events: alone, beside another note, and beside a note that gives the same reason. */
+  const withEvent = { ...full, events_returned: 1, total_events: 1, events: [{ event_time: "2026-12-20T09:00:00Z", event_kind: "restart", message: "EVENT-ROW" }] };
+  const refusal = "The newest failed run in this window read nothing at 2026-12-20T10:00:00Z. The role lacks RIGHT-A. Grant it.";
+  out.eventsFailedOverRows = [];
+  for (const [notes, own] of [[{ events_note: null, failed_run_note: refusal }, ""], [{ events_note: "PART-NOTE. Its detail.", failed_run_note: refusal }, "PART-NOTE"],
+    [{ events_note: "SAME-NOTE: The role lacks RIGHT-A. Grant it.", failed_run_note: refusal }, "SAME-NOTE"], [{ events_note: null, failed_run_note: null }, ""]]) {
+    const reply = { ...withEvent, ...notes };
+    out.eventsFailedOverRows.push({ own, panels: [await pgPanel("activity", "get_pg_instance_events", reply, "Instance Events"), await cloud({ ...reply, provider: "AWS" }, "Cloud Instance Events")] });
+  }
   out.pgSignals = await pgPanel("activity", "get_pg_instance_events", { ...full, instance_signals: signal }, "Instance Signals");
   out.cloudMetrics = await cloud({ ...full, instance_signals: signal }, "Cloud Instance Metrics");
   /* #13303: the events' start is the reply's own, and each other panel reads its own under panel_starts. */

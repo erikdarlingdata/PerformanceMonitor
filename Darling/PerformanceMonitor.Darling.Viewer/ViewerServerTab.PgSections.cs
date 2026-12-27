@@ -79,6 +79,20 @@ public partial class ViewerServerTab
         cancel.ThrowIfCancellationRequested();
     }
 
+    /// <summary>A section that draws trend charts. After a failed read its charts are empty, so none keeps an earlier range (#13525).</summary>
+    private PgSection TrendSection(string name, TextBlock note, Panel host, int reads, Func<Task> load, params DataGrid[] grids)
+    {
+        var section = Section(name, note, reads, load, grids);
+        return section with
+        {
+            Failed = failure =>
+            {
+                ClearPgTrendCharts(host);
+                section.Failed(failure);
+            },
+        };
+    }
+
     private PgSection Section(string name, TextBlock note, Func<Task> load, params DataGrid[] grids) =>
         Section(name, note, 1, load, grids);
 

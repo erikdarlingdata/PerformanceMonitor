@@ -88,7 +88,7 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
                 .Where(x => SettingsWindow.TabOf(x.Element) is null)
                 .Select(x => x.Name)
                 .OrderBy(n => n, StringComparer.Ordinal);
-            Assert.Equal(new[] { "FooterButtons", "SettingsTabs" }, offTab);
+            Assert.Equal(new[] { "FooterButtons", "SaveButton", "SettingsTabs" }, offTab);
 
             var tabs = window.SettingsTabs.Items.OfType<TabItem>().ToList();
             Assert.All(named.Select(x => SettingsWindow.TabOf(x.Element)).OfType<TabItem>(),
