@@ -113,7 +113,7 @@ public sealed class DarlingMcpPgPredicateTools
                 rows_evaluated = r.RowsEvaluated,
                 rows_filtered = r.RowsFiltered,
                 /* Null when nothing was evaluated — a percentage of zero rows is not zero percent. */
-                filtered_pct = r.FilteredPct,
+                filtered_pct = r.FilteredPct is { } pct ? Math.Round(pct, 4) : (double?)null,
                 worst_estimate_error_ratio = Math.Round(r.WorstEstimateErrorRatio, 2),
                 /* Per row, because it can change under the operator's hand mid-window and the counts
                    beside it are only interpretable against the rate that produced them. */

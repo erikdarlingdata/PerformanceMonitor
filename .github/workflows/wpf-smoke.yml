@@ -259,8 +259,8 @@ jobs:
           & "tools/ui-smoke-wpf/bin/Release/net10.0-windows/UiSmokeWpf.exe" -class UiSmokeWpf.ViewerWalkTests
           if ($LASTEXITCODE -ne 0) { throw "the viewer walk failed ($LASTEXITCODE); screenshots are in the wpf-smoke artifact" }
 
-      # The walk driver on the same seeded store, through the same DARLING_CONFIG. The two servers with data (ui-sql and ui-pg from
-      # tools/ui-smoke/seed.sql) are named, so the servers with no data do not use the time.
+      # The walk driver on the same seeded store, through the same DARLING_CONFIG. The servers with data (ui-sql, ui-pg,
+      # ui-cloud-pg and ui-cloud-sql from tools/ui-smoke/seed.sql) are named, so the servers with no data do not use the time.
       - name: Run the UiWalk driver on the viewer
         if: ${{ !cancelled() && !inputs.skip_ui_walk }}
         shell: pwsh
@@ -268,7 +268,7 @@ jobs:
           DARLING_CONFIG: ${{ runner.temp }}\ui-smoke\cfg\darling.json
           VIEWER_EXE: ${{ github.workspace }}\Darling\PerformanceMonitor.Darling.Viewer\bin\Release\net10.0-windows\PerformanceMonitor.Darling.Viewer.exe
         run: |
-          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app viewer --exe $env:VIEWER_EXE --servers ui-sql,ui-pg --out "$env:RUNNER_TEMP\ui-walk\viewer" --settle-ms 500 --max-minutes 40
+          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app viewer --exe $env:VIEWER_EXE --servers ui-sql,ui-pg,ui-cloud-pg,ui-cloud-sql --out "$env:RUNNER_TEMP\ui-walk\viewer" --settle-ms 500 --max-minutes 40
           if ($LASTEXITCODE -ne 0) { throw "the UiWalk driver failed on the viewer ($LASTEXITCODE); the ui-walk artifact has what it saved" }
 
       - name: Lite log tail

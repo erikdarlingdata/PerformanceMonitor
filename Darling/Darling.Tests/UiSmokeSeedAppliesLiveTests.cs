@@ -27,7 +27,7 @@ namespace Darling.Tests;
 /// tables, so a migration that renames or drops a column, or adds a NOT NULL one, breaks the seed. Without this
 /// class that shows up only in the separate UI smoke workflow (which a Darling change does not trigger); here it
 /// fails the PG shards on the very pull request that changed the schema.
-/// <para>The test migrates a scratch store, registers the two servers the smoke config registers
+/// <para>The test migrates a scratch store, registers the servers the smoke config registers
 /// (<c>tools/ui-smoke/darling.ui-smoke.json</c>), applies the seed with the runtime's own <c>psql</c> (the seed uses
 /// psql variables, which Npgsql cannot run), and asserts the row counts <c>tools/ui-smoke/pages.json</c> depends on.
 /// A count here changing means the page expectations change with it.</para>
@@ -61,7 +61,9 @@ INSERT INTO config.config_monitored_servers (server_id, name, host, auth, is_ena
 VALUES (101, 'ui-sql', '127.0.0.1,1', 'integrated', TRUE, now() AT TIME ZONE 'UTC', 'sqlserver'),
        (102, 'ui-pg',  '127.0.0.1',   'sql',        TRUE, now() AT TIME ZONE 'UTC', 'postgres'),
        (103, 'ui-long-name-sql-server-production-east-region-cluster-demo-01-primary', '127.0.0.2,1', 'integrated', TRUE, now() AT TIME ZONE 'UTC', 'sqlserver'),
-       (104, 'ui-down-sql', '127.0.0.3,1', 'integrated', TRUE, now() AT TIME ZONE 'UTC', 'sqlserver')"))
+       (104, 'ui-down-sql', '127.0.0.3,1', 'integrated', TRUE, now() AT TIME ZONE 'UTC', 'sqlserver'),
+       (105, 'ui-cloud-pg', '127.0.0.4', 'sql', TRUE, now() AT TIME ZONE 'UTC', 'postgres'),
+       (106, 'ui-cloud-sql', '127.0.0.5,1', 'integrated', TRUE, now() AT TIME ZONE 'UTC', 'sqlserver')"))
         {
             await command.ExecuteNonQueryAsync(ct);
         }
@@ -140,7 +142,7 @@ VALUES (101, 'ui-sql', '127.0.0.1,1', 'integrated', TRUE, now() AT TIME ZONE 'UT
         Assert.Equal(3 * 360, await CountAsync("collect.pg_wait_stats", pg));
         Assert.Equal(6 * 36, await CountAsync("collect.pg_statement_stats", pg));
         Assert.Equal(6, await CountAsync("collect.pg_statement_text", pg));
-        Assert.Equal((3 * 72) + 7, await CountAsync("collect.collection_log", pg));
+        Assert.Equal((3 * 72) + 7 + 1923, await CountAsync("collect.collection_log", pg));
         Assert.Equal(360 * 5, await CountAsync("collect.pg_connection_stats", pg));
         Assert.Equal(10, await CountAsync("collect.pg_server_config", pg));
         Assert.Equal(61 * 2, await CountAsync("collect.pg_database_size_stats", pg));
@@ -165,10 +167,51 @@ VALUES (101, 'ui-sql', '127.0.0.1,1', 'integrated', TRUE, now() AT TIME ZONE 'UT
         Assert.Equal(3 + 41, await CountAsync("collect.pg_log_events", pg));
         Assert.Equal(8, await CountAsync("collect.pg_schema_changes", pg));
         Assert.Equal(11, await CountAsync("collect.pg_security_checks", pg));
-        Assert.Equal(4, await CountAsync("collect.servers", "engine_kind IN ('sqlserver', 'postgres')"));
+        Assert.Equal(12 * 6, await CountAsync("collect.pg_lock_stats", pg));
+        Assert.Equal(12 * 5, await CountAsync("collect.pg_session_states", pg));
+        Assert.Equal(12 * 5, await CountAsync("collect.pg_xmin_horizon", pg));
+        Assert.Equal(36 * 6, await CountAsync("collect.pg_kernel_stats", pg));
+        Assert.Equal(12 * 6, await CountAsync("collect.pg_predicate_stats", pg));
+        Assert.Equal(6 * 6, await CountAsync("collect.pg_autovacuum_stats", pg));
+        Assert.Equal(2 * 8, await CountAsync("collect.pg_plan_capture_readiness", pg));
+        Assert.Equal(4, await CountAsync("collect.pg_plan_capture", pg));
+        Assert.Equal(6 * 6, await CountAsync("collect.pg_table_bloat_stats", pg));
+        Assert.Equal(6 * 6, await CountAsync("collect.pg_index_bloat", pg));
+        Assert.Equal(6 * 6, await CountAsync("collect.pg_index_usage_stats", pg));
+        Assert.Equal(2 * 6, await CountAsync("collect.pg_column_stats", pg));
+        Assert.Equal(12 * 5, await CountAsync("collect.pg_buffer_usage", pg));
+        Assert.Equal(2 * 2 * 8, await CountAsync("collect.pg_extension_availability", pg));
+        Assert.Equal(12 * 3, await CountAsync("collect.pg_subscription_stats", pg));
+        Assert.Equal(36 * 8, await CountAsync("collect.pg_slru_stats", pg));
+        Assert.Equal(5 + 8 + 4, await CountAsync("collect.pg_cron_job_runs", pg));
+
+        /* #13365: the two cloud servers. The stored flags decide whether the pages and the Viewer show their cloud panels. */
+        Assert.Equal(6, await CountAsync("collect.servers", "TRUE"));
+        Assert.Equal(1, await CountAsync("collect.servers", "server_id = 105 AND engine_kind = 'aurora-postgres' AND is_aws_rds"));
+        Assert.Equal(1, await CountAsync("collect.servers", "server_id = 106 AND engine_kind = 'sqlserver' AND is_aws_rds"));
+        Assert.Equal(2 * 360, await CountAsync("collect.pg_database_stats", "server_id = 105"));
+        Assert.Equal(3 * 360, await CountAsync("collect.pg_wait_stats", "server_id = 105"));
+        Assert.Equal(360, await CountAsync("collect.pg_cpu_utilization", "server_id = 105"));
+        Assert.Equal((5 * 72) + 6, await CountAsync("collect.collection_log", "server_id = 105"));
+        Assert.Equal(360, await CountAsync("collect.cpu_utilization_stats", "server_id = 106"));
+        Assert.Equal((3 * 72) + 6, await CountAsync("collect.collection_log", "server_id = 106"));
+        foreach (var (serverId, isSqlServer, members) in new[] { (105, false, 3), (106, true, 2) })
+        {
+            var (from, to) = (DateTime.UtcNow.AddHours(-24), DateTime.UtcNow);
+            var events = await DarlingPgInstanceEventsReader.GetEventsAsync(source, serverId, from, to, null, 50, isSqlServer: isSqlServer, cancellationToken: ct);
+            Assert.Equal(7, events.WindowTotal);
+            var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(source, serverId, from, to, isSqlServer, ct);
+            Assert.Equal(8, signals.Count);
+            var snapshot = await DarlingPgInstanceEventsReader.GetClusterAsync(source, serverId, from, to, isSqlServer, ct);
+            Assert.NotNull(snapshot);
+            Assert.Equal(members, snapshot.Members.Count);
+            Assert.Equal(2, snapshot.Maintenance.Count);
+            var run = await DarlingPgInstanceEventsReader.GetClusterRunAsync(source, serverId, snapshot.CollectionTimeUtc, isSqlServer, ct);
+            Assert.True(run?.ReadMaintenance);
+        }
 
         /* #7590: the service writes every failed connect onto the registry row. The seed's trigger keeps the three columns as seeded, so the
-           three servers it seeded as reachable stay not-down and ui-down-sql keeps the error and the retry time pages.json is written against. */
+           servers it seeded as reachable stay not-down and ui-down-sql keeps the error and the retry time pages.json is written against. */
         await DarlingObservability.MarkConnectFailedAsync(source, new PerformanceMonitor.Darling.Service.MonitoredServer { Name = "ui-sql", Host = "127.0.0.1,1", StoredServerId = 101 }, "service wrote this", null, ct, DateTime.UtcNow.AddMinutes(1));
         await DarlingObservability.MarkConnectFailedAsync(source, new PerformanceMonitor.Darling.Service.MonitoredServer { Name = "ui-down-sql", Host = "127.0.0.3,1", StoredServerId = 104 }, "service wrote this too", null, ct, DateTime.UtcNow.AddMinutes(1));
         Assert.Equal(0, await CountAsync("collect.servers", "server_id = 101 AND (connect_down_since IS NOT NULL OR last_connect_error IS NOT NULL OR next_connect_attempt IS NOT NULL)"));
