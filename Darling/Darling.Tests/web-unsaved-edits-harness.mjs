@@ -142,10 +142,10 @@ globalThis.fetch = async (url, init = {}) => {
   const u = new URL(String(url), "http://viewer.test");
   const method = (init.method || "GET").toUpperCase();
   if (signedOut) return reply(401, { error: "Signed out.", login: "/" });
-  if (ADMIN && method === "PUT") {
+  if (ADMIN && (method === "PUT" || u.pathname.startsWith("/api/collector-schedules/"))) {
     writes.push(JSON.parse(init.body));
     if (heldPut) await new Promise((r) => heldPut.push(r));
-    return reply(200, { status: "changed" });
+    return putStatus === 200 ? reply(200, { status: "changed" }) : reply(putStatus, { error: "refused" });
   }
   if (ADMIN && u.pathname.includes("list_servers")) {
     if (!serverList) return reply(500, { error: "The list could not be read." });
@@ -447,6 +447,54 @@ const scenarios = {
     out.answered = scope();
     out.stillUnsaved = tabAsks();
     return out;
+  },
+  async adminReset() {
+    window.confirm = () => true;
+    const reset = async () => { all(main).find((n) => /^reset-/.test(n.attrs["data-action"] || "")).fire("click"); await flush(); };
+    const sent = () => writes.splice(0).map((w) => w.server_name ?? null);
+    await pick("SRV2");
+    /* Reset is pressed in the old rows while the picked server is read. */
+    heldRead = [];
+    await pick("SRV1");
+    const reads = heldRead;
+    if (!reads.length) throw new Error("no read was held");
+    await reset();
+    const out = { duringRead: sent() };
+    heldRead = null;
+    reads.forEach((r) => r());
+    await flush();
+    /* An edit is made while a reset runs. */
+    heldPut = [];
+    await reset();
+    type(FIRST);
+    heldPut.forEach((r) => r());
+    heldPut = null;
+    await flush();
+    out.after = sent();
+    out.typed = box().value;
+    out.unsaved = tabAsks();
+    return out;
+  },
+  async adminResetOtherField() {
+    window.confirm = () => true;
+    type(FIRST);
+    heldPut = [];
+    all(main).find((n) => n.attrs["data-action"] === "reset-schedules").fire("click");
+    await flush();
+    const keep = field("retention_days");
+    keep.value = "9";
+    keep.fire("input");
+    heldPut.forEach((r) => r());
+    heldPut = null;
+    await flush();
+    return { every: box().value, keep: field("retention_days").value };
+  },
+  async adminResetRefused() {
+    type(FIRST);
+    putStatus = 400;
+    all(main).find((n) => n.attrs["data-action"] === "reset-state").fire("click");
+    await flush();
+    return { typed: box().value, unsaved: tabAsks() };
   },
   async adminExpired() {
     type(FIRST);

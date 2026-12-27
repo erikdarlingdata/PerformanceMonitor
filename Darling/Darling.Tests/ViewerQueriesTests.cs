@@ -185,6 +185,7 @@ public sealed class ViewerQueriesLivePostgresTests
     private const int ComparisonServerId = -970804;
     private const int SlicerServerId = -970805;
     private const int ProcedureStatsPlanServerId = -970806;
+    private const int ProcedureStatsFetchedLaterServerId = -971352;
     private const int ProcedureStatsRecompiledServerId = -971175;
     private const int RegressionsServerId = -970807;
     private const int ModuleAttributionServerId = -970808;
@@ -435,6 +436,73 @@ public sealed class ViewerQueriesLivePostgresTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, "procedure_stats", ProcedureStatsRecompiledServerId, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #13520: two plans of one procedure, both too large to collect and fetched later. Each history row gets the plan of its own
+    /// handle. A row whose plan was never fetched gets another plan, flagged as one, and a collected plan does not hide a fetched one.
+    /// </summary>
+    [Fact]
+    public async Task ProcedureStatsPlan_PlansFetchedLater_EachRowGetsItsOwn_AndAMissingOneIsFlagged_AgainstDevPostgres()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live fetched-plan test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, "procedure_stats", ProcedureStatsFetchedLaterServerId, ct);
+        await DeleteRowsAsync(connection, "collect.oversized_plan_backlog", ProcedureStatsFetchedLaterServerId, ct);
+
+        await using var viewer = new ViewerDataService(cs!);
+        var t = TruncateToSeconds(DateTime.UtcNow).AddHours(-2);
+        Task RowAsync(int minutes, string handle, string? planXml = null) => InsertProcedureStatsAsync(
+            connection, ProcedureStatsFetchedLaterServerId, t.AddMinutes(minutes), "StackOverflow", "dbo", "usp_Large", "PROC",
+            deltaExec: 1, deltaWorker: 10_000, deltaElapsed: 20_000, deltaReads: 100, planXml: planXml, planHandle: handle);
+        Task<StoredPlanRead?> ReadAsync(string? handle) =>
+            viewer.GetProcedureStatsPlanAsync(ProcedureStatsFetchedLaterServerId, "StackOverflow", "dbo", "usp_Large", handle);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RowAsync(0, "0xOLDER");
+            await RowAsync(10, "0xNEVERFETCHED");
+            await RowAsync(20, "0xNEWER");
+            using (var backlog = new NpgsqlCommand(@"
+INSERT INTO collect.oversized_plan_backlog
+    (server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset, database_name,
+     observed_bytes, first_seen_at, last_seen_at, plan_xml, captured_at)
+VALUES
+    ($1, 'procedure_stats', '0xOLDER', '0xSQLHANDLE', 0, -1, 'StackOverflow', 600000, $2, $2, '<older />', $2),
+    ($1, 'procedure_stats', '0xNEVERFETCHED', '0xSQLHANDLE', 0, -1, 'StackOverflow', 600000, $2, $2, NULL, NULL),
+    ($1, 'procedure_stats', '0xNEWER', '0xSQLHANDLE', 0, -1, 'StackOverflow', 600000, $2, $2, '<newer />', $2)", connection))
+            {
+                backlog.Parameters.AddWithValue(ProcedureStatsFetchedLaterServerId);
+                backlog.Parameters.AddWithValue(DateTime.SpecifyKind(t.AddMinutes(30), DateTimeKind.Unspecified));
+                await backlog.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(new StoredPlanRead("<older />", "0xOLDER", null, false), await ReadAsync("0xOLDER"));
+            Assert.Equal(new StoredPlanRead("<newer />", "0xNEWER", null, false), await ReadAsync("0xNEWER"));
+            Assert.Equal(new StoredPlanRead("<newer />", null, null, true), await ReadAsync("0xNEVERFETCHED"));
+            Assert.Equal(new StoredPlanRead("<newer />", null, null, false), await ReadAsync(null));
+
+            /* A third plan was small enough to be collected: the fetched ones still answer for their own rows. */
+            await RowAsync(40, "0xSMALL", "<small />");
+            Assert.Equal(new StoredPlanRead("<older />", "0xOLDER", null, false), await ReadAsync("0xOLDER"));
+            Assert.Equal(new StoredPlanRead("<small />", "0xSMALL", t.AddMinutes(40), true), await ReadAsync("0xNEVERFETCHED"));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteRowsAsync(cleanup, "procedure_stats", ProcedureStatsFetchedLaterServerId, cleanupCt);
+                await DeleteRowsAsync(cleanup, "collect.oversized_plan_backlog", ProcedureStatsFetchedLaterServerId, cleanupCt);
+            });
         }
     }
 

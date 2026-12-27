@@ -9,11 +9,12 @@
 import { answerFirst, claimBlockedBy, claimLine, localTime, windowNoteText } from "../util.js";
 import { rangeCut } from "../plain-text.js";
 
-/** One source that held the horizon and let go. The peak is the source's own, so it can belong to an earlier holder than the last one. */
+/** One source that held the horizon and let go. The peak is the source's own, so it names its holder when that is not the last one. */
 function clearedHolderText(h) {
   const facts = [];
   if (h.last_holder) facts.push("last holder " + h.last_holder);
-  if (h.peak_xmin_age != null) facts.push("peak xmin age " + Number(h.peak_xmin_age).toLocaleString());
+  if (h.peak_xmin_age != null) facts.push("peak xmin age " + Number(h.peak_xmin_age).toLocaleString() +
+    (h.peak_holder && h.peak_holder !== h.last_holder ? " by holder " + h.peak_holder : ""));
   if (h.last_measured_at) facts.push("last seen " + localTime(h.last_measured_at));
   if (h.cleared_at) facts.push("cleared by " + localTime(h.cleared_at));
   return String(h.source).replace(/_/g, " ") + (facts.length ? " (" + facts.join(", ") + ")" : "");

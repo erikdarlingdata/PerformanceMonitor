@@ -132,6 +132,9 @@ public sealed class ViewerOlderAnswerTests
 
         internal object? Row => _grid.ItemsSource is IEnumerable rows ? rows.Cast<object>().SingleOrDefault() : null;
 
+        /// <summary>The range a history window opened from the row on screen gets.</summary>
+        internal (DateTime StartUtc, DateTime EndUtc) HistoryRange => _tab.RowsRangeUtc(_grid);
+
         internal string SaysInTheGrid => ((TextBlock)_tab.FindName("QueryStoreComparisonEmptyText")).Text;
 
         internal object? Compared => _comparison.ItemsSource is IEnumerable items ? items.Cast<object>().SingleOrDefault() : null;
@@ -224,6 +227,32 @@ public sealed class ViewerOlderAnswerTests
         var whole = held.NewRow();
         held.Reads[2].Answer(whole);
         await UntilAsync(() => ReferenceEquals(whole, held.Row));
+    });
+
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void AHistory_CoversTheRangeItsRowWasReadFrom_AndAnOlderAnswerDoesNotChangeIt(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true);
+        var load = await held.LoadAsync(Day);
+        await held.PickAsync(Day.AddHours(5));
+        var picked = held.NewRow();
+        held.Reads[1].Answer(picked);
+        await UntilAsync(() => ReferenceEquals(picked, held.Row));
+        Assert.Equal((Day.AddHours(5), Day.AddHours(6)), held.HistoryRange);
+
+        held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
+        await load;
+        await UntilAsync(() => held.Reads.Count == 3);
+        Assert.Equal((Day.AddHours(5), Day.AddHours(6)), held.HistoryRange);
+
+        var whole = held.NewRow();
+        held.Reads[2].Answer(whole);
+        await UntilAsync(() => ReferenceEquals(whole, held.Row));
+        Assert.Equal((Day, Day.AddDays(1)), held.HistoryRange);
     });
 
     [Theory]

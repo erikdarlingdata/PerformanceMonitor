@@ -936,15 +936,18 @@ ORDER BY collection_time";
 
     /// <summary>
     /// Looks up a cached query plan from DuckDB by server_id and query_hash.
-    /// Returns the most recently collected plan XML, or null if not found.
+    /// Returns the most recently collected plan XML, or null if not found. With <paramref name="queryPlanHash"/> only that plan counts (#13520),
+    /// and with <paramref name="databaseName"/> only one compiled in that database: two databases can share both hashes.
     /// </summary>
-    public async Task<string?> GetCachedQueryPlanAsync(int serverId, string queryHash)
+    public async Task<string?> GetCachedQueryPlanAsync(int serverId, string queryHash, string? queryPlanHash = null, string? databaseName = null)
     {
         const string query = @"
 SELECT query_plan_xml
 FROM v_query_stats
 WHERE server_id = $1
 AND   query_hash = $2
+AND   (CAST($3 AS VARCHAR) IS NULL OR query_plan_hash = CAST($3 AS VARCHAR))
+AND   (CAST($4 AS VARCHAR) IS NULL OR database_name = CAST($4 AS VARCHAR))
 AND   query_plan_xml IS NOT NULL
 AND   query_plan_xml <> ''
 ORDER BY collection_time DESC
@@ -955,6 +958,8 @@ LIMIT 1";
         cmd.CommandText = query;
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = queryHash });
+        cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = string.IsNullOrEmpty(queryPlanHash) ? DBNull.Value : queryPlanHash });
+        cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = string.IsNullOrEmpty(databaseName) ? DBNull.Value : databaseName });
         var result = await cmd.ExecuteScalarAsync();
         return result as string;
     }
@@ -981,16 +986,26 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Fetches a query plan on-demand from the remote server by query hash.
+    /// Fetches a query plan on-demand from the remote server by query hash. With <paramref name="queryPlanHash"/> only that plan counts (#13520).
     /// </summary>
-    public static async Task<string?> FetchQueryPlanOnDemandAsync(string connectionString, string queryHash)
+    public static async Task<string?> FetchQueryPlanOnDemandAsync(string connectionString, string queryHash, string? queryPlanHash = null, string? databaseName = null)
     {
+        /* Azure SQL Database reports dbid 1 for every plan and shows only the connected database, so the database filter is skipped there. */
         const string query = @"
 SELECT TOP (1)
     query_plan_text = tqp.query_plan
 FROM sys.dm_exec_query_stats AS qs
 OUTER APPLY sys.dm_exec_text_query_plan(qs.plan_handle, qs.statement_start_offset, qs.statement_end_offset) AS tqp
 WHERE CONVERT(varchar(64), qs.query_hash, 1) = @query_hash
+AND   (@query_plan_hash IS NULL OR CONVERT(varchar(64), qs.query_plan_hash, 1) = @query_plan_hash)
+AND   (@database_name IS NULL OR CONVERT(integer, SERVERPROPERTY('EngineEdition')) = 5 OR EXISTS
+(
+    SELECT
+        1/0
+    FROM sys.dm_exec_plan_attributes(qs.plan_handle) AS pa
+    WHERE pa.attribute = N'dbid'
+    AND   CONVERT(integer, pa.value) = DB_ID(@database_name)
+))
 AND   tqp.query_plan IS NOT NULL
 ORDER BY
     qs.total_elapsed_time DESC
@@ -1000,15 +1015,17 @@ OPTION(RECOMPILE);";
         await connection.OpenAsync();
         using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
         command.Parameters.Add(new SqlParameter("@query_hash", SqlDbType.VarChar, 64) { Value = queryHash });
+        command.Parameters.Add(new SqlParameter("@query_plan_hash", SqlDbType.VarChar, 64) { Value = string.IsNullOrEmpty(queryPlanHash) ? DBNull.Value : queryPlanHash });
+        command.Parameters.Add(new SqlParameter("@database_name", SqlDbType.NVarChar, 128) { Value = string.IsNullOrEmpty(databaseName) ? DBNull.Value : databaseName });
         // #11484: read in chunks, as the batch plan fetch does (#9195).
         return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
     }
 
     /// <summary>
     /// Fetches a procedure plan on-demand from the remote server by object name.
-    /// Uses three-part naming with sp_executesql for Azure SQL DB compatibility.
+    /// Uses three-part naming with sp_executesql for Azure SQL DB compatibility. With <paramref name="planHandle"/> only that plan counts (#13520).
     /// </summary>
-    public static async Task<string?> FetchProcedurePlanOnDemandAsync(string connectionString, string databaseName, string schemaName, string objectName)
+    public static async Task<string?> FetchProcedurePlanOnDemandAsync(string connectionString, string databaseName, string schemaName, string objectName, string? planHandle = null)
     {
         using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
@@ -1037,17 +1054,20 @@ OUTER APPLY sys.dm_exec_text_query_plan(ps.plan_handle, 0, -1) AS tqp
 WHERE ps.database_id = DB_ID()
 AND   OBJECT_NAME(ps.object_id, ps.database_id) COLLATE DATABASE_DEFAULT = @object_name COLLATE DATABASE_DEFAULT
 AND   OBJECT_SCHEMA_NAME(ps.object_id, ps.database_id) COLLATE DATABASE_DEFAULT = @schema_name COLLATE DATABASE_DEFAULT
+AND   (@plan_handle IS NULL OR CONVERT(varchar(130), ps.plan_handle, 1) = @plan_handle)
 AND   tqp.query_plan IS NOT NULL
 ORDER BY
     ps.total_elapsed_time DESC
 OPTION(RECOMPILE);',
-    N'@object_name sysname, @schema_name sysname',
+    N'@object_name sysname, @schema_name sysname, @plan_handle varchar(130)',
     @object_name,
-    @schema_name;";
+    @schema_name,
+    @plan_handle;";
 
         using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
         command.Parameters.Add(new SqlParameter("@object_name", SqlDbType.NVarChar, 128) { Value = objectName });
         command.Parameters.Add(new SqlParameter("@schema_name", SqlDbType.NVarChar, 128) { Value = schemaName });
+        command.Parameters.Add(new SqlParameter("@plan_handle", SqlDbType.VarChar, 130) { Value = string.IsNullOrEmpty(planHandle) ? DBNull.Value : planHandle });
         // #11484: read in chunks, as the batch plan fetch does (#9195).
         return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
     }
