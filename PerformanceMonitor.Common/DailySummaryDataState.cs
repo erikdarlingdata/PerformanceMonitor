@@ -62,9 +62,23 @@ namespace PerformanceMonitor.Common
         /// longest gap is taken off the watched part. An app that runs only in office hours watches part of each day and keeps its band.</summary>
         public bool TooShortForVerdict => TooShort(Blocking) && TooShort(Deadlocks);
 
+        /// <summary>The blocked process report collector's own verdict.</summary>
+        public WatchVerdict? BlockingReports { get; init; }
+
+        /// <summary>The DMV snapshot collector's own verdict.</summary>
+        public WatchVerdict? BlockingSnapshots { get; init; }
+
+        /// <summary>The verdict of the one collector that gave the day's blocking count, or null when none or both did (#13486).</summary>
+        private WatchVerdict? BlockingCounted { get; init; }
+
+        /// <summary>This watch for a day whose blocking count came from <paramref name="reports"/>, <paramref name="snapshots"/> or both (#13486).</summary>
+        public DailySummaryWatch CountedFrom(bool reports, bool snapshots) =>
+            this with { BlockingCounted = reports == snapshots ? null : reports ? BlockingReports : BlockingSnapshots };
+
         /// <summary>The watched time the day's blocking count covers, or null when the whole window stands: a rate over unwatched hours is
-        /// too low (#13018).</summary>
-        public TimeSpan? BlockingWatched => WatchedTime(Blocking);
+        /// too low (#13018). A counting collector with no known watched part leaves the better verdict.</summary>
+        public TimeSpan? BlockingWatched =>
+            WatchedTime(BlockingCounted is { Kind: WatchKind.AllClear or WatchKind.PartlyWatched } counted ? counted : Blocking);
 
         /// <summary><see cref="BlockingWatched"/> for the deadlock count.</summary>
         public TimeSpan? DeadlocksWatched => WatchedTime(Deadlocks);
