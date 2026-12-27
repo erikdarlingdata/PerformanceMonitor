@@ -13,6 +13,7 @@ using Xunit;
 namespace PerformanceMonitor.Darling.Tests;
 
 /// <summary>#13801: each picker refuses the tick past its limit and shows its count line whole, and Top Waits ranks by wait time. Windows only.</summary>
+[Collection(ApplicationThemeGuard.CollectionName)]
 public sealed class ViewerPickerLimitTests
 {
     [Fact]
