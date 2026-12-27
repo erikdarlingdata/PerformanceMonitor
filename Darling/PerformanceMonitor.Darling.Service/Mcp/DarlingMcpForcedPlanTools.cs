@@ -100,7 +100,7 @@ public sealed class DarlingMcpForcedPlanTools
         "Reads the forced-plan collector (every 5 minutes) and the stored Query Store runs; never a monitored server. A database is judged by its own newest capture. " +
         "first_seen is the first capture that shows the force, so the real force can be up to one pass (5 minutes by default) earlier. " +
         "Evidence per force: forced_plan executions and last run since first_seen, the other plans' executions and last run since first_seen, failure count and reason. " +
-        "The Query Store interval that began before first_seen and ran after it is apart, under mixed_interval, because its executions can be from before the force; execution_count is null for a plan that ran only in it. " +
+        "The Query Store interval that began before first_seen and ran after it is apart, under mixed_interval, because its executions can be from before first_seen; execution_count is null for a plan that ran only in it. " +
         "A REMOVED force is no longer in the newest capture, so its runs are not read: runs_read is false and forced_plan, variant_plans, other_plans and unknown_plans (with their totals) are null, which means not measured, not zero runs. " +
         "variant_plans lists plans of the query whose stored plan (read from the plan XML the Query Store collector stored, never from the monitored server) carries UsePlan=\"1\" and no plan guide name: SQL Server recompiled the force under a new plan id, so their runs count as the forced plan running, not as another plan " +
         "(an OPTION (USE PLAN ...) hint in the query's own text also sets UsePlan, which is rare on a forced query). " +
