@@ -187,7 +187,7 @@ A read-only seat sees the fields for reference and cannot save them. The Viewer 
 
 Settings, Muting and triage, Manage People ([#7107](https://github.com/erikdarlingdata/PerformanceMonitor/issues/7107), store schema V237) lists the people who work with the agents. Add, rename, disable or enable a person, then map identities and give grants to the selected one. A `web` identity is the 43-character sign-in key the person copies from the web page after they sign in. A `slack` identity is a Slack team id and user id. A grant is a capability plus a scope picked as a notification route picks one: the whole fleet, a tag or one server. The Level 3 request and approve capabilities also list the server actions they cover.
 
-Every change goes through the service, which writes it and journals it. A refusal shows the service's own sentence. A read-only seat sees the lists and no buttons. Only the `approve` grant is read today, when a person approves a server action that an agent proposed (see [Proposals](#proposals)). This screen changes no other power.
+Every change goes through the service, which writes it and journals it. A refusal shows the service's own sentence. A read-only seat sees the lists and no buttons. The `approve` grant is read on the web page and in Slack, when a person approves a server action that an agent proposed (see [Proposals](#proposals)). The other grants are read in Slack only (see [Slack bot](slack-bot.md)).
 
 ## Proposals
 

@@ -319,8 +319,7 @@ public static class CollectorWatchReader
             (id, name, added) = (reader.GetInt32(0), reader.GetString(1), Utc(reader, 2));
         }
 
-        if (CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(
-                collectorName, id, await ReadLayersAsync(postgres, id, collectorName, cancellationToken)) is not int interval)
+        if (await EffectiveIntervalMinutesAsync(postgres, id, collectorName, cancellationToken) is not int interval)
         {
             return null;
         }
@@ -447,6 +446,12 @@ public static class CollectorWatchReader
         return await command.ExecuteScalarAsync(cancellationToken) as bool?
             ?? (!CollectorScheduleDefaults.All.TryGetValue(collectorName, out var schedule) || schedule.DefaultEnabled);
     }
+
+    /// <summary>The minutes between two runs on this server: its own row, the fleet's, then the default. Null for a collector nobody knows.</summary>
+    internal static async Task<int?> EffectiveIntervalMinutesAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken) =>
+        CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(
+            collectorName, serverId, await ReadLayersAsync(postgres, serverId, collectorName, cancellationToken));
 
     /// <summary>
     /// The minutes between two runs of one collector on each of <paramref name="serverIds"/>, from one read of each schedule table for all of

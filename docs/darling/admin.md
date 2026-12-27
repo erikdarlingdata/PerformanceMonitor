@@ -97,7 +97,7 @@ The token is a secret in `darling.json`. The `web.network` and `mcp.network` blo
 
 ## People, sign-ins and grants
 
-Darling keeps a list of people. Each person has a name, the sign-ins that belong to them, and grants that say what they can do and where. Removing a server or a tag removes the grants on it, so adding the same server back does not bring them back. Only the `approve` grant is read today, when a person approves a server action that an agent proposed (see [Level 3 server actions: approval](security.md#level-3-server-actions-approval)). Adding any other grant changes no power. An administrator sign-in with no person mapped can approve only on a route that lets one person approve alone. For who can write the list and what is recorded, see [People, identities and grants](security.md).
+Darling keeps a list of people. Each person has a name, the sign-ins that belong to them, and grants that say what they can do and where. Removing a server or a tag removes the grants on it, so adding the same server back does not bring them back. The `approve` grant is read on the web page and in Slack, when a person approves a server action that an agent proposed (see [Level 3 server actions: approval](security.md#level-3-server-actions-approval)). The other grants are read in Slack only: `ask`, `request_level_2` and `request_level_3` decide what a person may ask the agent for, and `undo`, `decide_note` and `feedback` decide which buttons they may press (see [Slack bot](slack-bot.md)). An administrator sign-in with no person mapped can approve only on a route that lets one person approve alone. For who can write the list and what is recorded, see [People, identities and grants](security.md).
 
 A sign-in is one of two kinds:
 

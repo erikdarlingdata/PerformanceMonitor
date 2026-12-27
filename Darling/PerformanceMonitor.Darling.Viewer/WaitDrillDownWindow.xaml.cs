@@ -378,6 +378,11 @@ public partial class WaitDrillDownWindow : Window
             return;
         }
 
+        if (this.IsGone())
+        {
+            return;
+        }
+
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
@@ -404,7 +409,12 @@ public partial class WaitDrillDownWindow : Window
 
         /* GraphViewerWindow only auto-Cleanup()s IGraphViewer content; PlanViewerControl is not one, so
            unsubscribe it from ThemeManager on close explicitly. */
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 

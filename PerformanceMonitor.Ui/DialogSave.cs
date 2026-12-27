@@ -83,6 +83,9 @@ public sealed class DialogSave
             return;
         }
 
-        _dialog.DialogResult = true;
+        if (!_dialog.IsGone())
+        {
+            _dialog.DialogResult = true;
+        }
     }
 }

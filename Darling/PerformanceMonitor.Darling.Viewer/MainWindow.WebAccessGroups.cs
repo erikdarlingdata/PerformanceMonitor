@@ -10,6 +10,7 @@
 using System;
 using System.Threading.Tasks;
 using System.Windows;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -76,6 +77,11 @@ public partial class MainWindow
                 ShowAdvancedWebAccess(false);
                 return;
             }
+            if (this.IsGone())
+            {
+                return;
+            }
+
             new WebAccessGroupsWindow(_dataService) { Owner = this }.ShowDialog();
         }
         catch (Exception)
