@@ -431,7 +431,6 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
         ["get_pg_bouncer"] = NoNotice,
         ["get_pg_buffer_usage"] = SnapshotSearch,
         ["get_pg_column_stats"] = NewestPerKey,
-        ["get_pg_database_stats"] = UnavailableBare,
         ["get_pg_index_bloat"] = NewestPerKey,
         ["get_pg_plan_capture_readiness"] = SnapshotSearch,
         ["get_pg_top_queries"] = UnavailableBare,
