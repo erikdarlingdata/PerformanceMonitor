@@ -326,7 +326,7 @@ function protectionFactText(f) {
   if (!f) return "-";
   /* #8865: an errors_found CHECKDB says how many errors the check reported, next to its age. */
   const errors = f.state === "errors_found" && f.errors != null ? ", " + f.errors + (f.errors === 1 ? " error" : " errors") : "";
-  const state = f.state === "overdue" || f.state === "ok" ? "" : String(f.state).replace(/_/g, " ") + errors;
+  const state = f.state === "overdue" || f.state === "ok" ? "" : f.state === "new_database" ? "created or renamed recently" : String(f.state).replace(/_/g, " ") + errors;
   const overdue = f.overdue ? " - overdue" : "";
   if (f.age) return f.age + (state ? " (" + state + ")" : "") + overdue;
   return (state || "-") + overdue;
