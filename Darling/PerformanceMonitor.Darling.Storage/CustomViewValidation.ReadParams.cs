@@ -206,7 +206,7 @@ public static partial class CustomViewValidation
             ["get_plan_xml"] = new ReadPanelParam[] { new("query_hash", true), new("server", false), new("database_name", false) },
             ["get_query_store_plan_xml"] = new ReadPanelParam[] { new("database_name", true), new("query_id", true), new("server", false), new("plan_id", false) },
             ["get_procedure_plan_xml"] = new ReadPanelParam[] { new("sql_handle", true), new("server", false) },
-            ["get_active_query_plan_xml"] = new ReadPanelParam[] { new("collection_time", true), new("session_id", true), new("server", false), new("request_id", false), new("live", false) },
+            ["get_active_query_plan_xml"] = new ReadPanelParam[] { new("collection_time", true), new("session_id", true), new("server", false), new("request_id", false), new("live", "database_name", false) },
             ["get_blocking_plan_xml"] = new ReadPanelParam[] { new("event_time", true), new("blocked_spid", true), new("blocking_spid", true), new("server", false), new("blocked_ecid", false), new("blocking_ecid", false), new("side", false), new("database_name", false) },
             ["get_deadlock_plan_xml"] = new ReadPanelParam[] { new("collection_time", true), new("deadlock_time", true), new("server", false), new("victim_process_id", false), new("database_name", false) },
             ["get_query_repro_script"] = new ReadPanelParam[] { new("kind", true), new("server", false), new("database_name", false), new("query_hash", false), new("query_id", false), new("plan_id", false), new("collection_time", false), new("session_id", false), new("request_id", false) },
