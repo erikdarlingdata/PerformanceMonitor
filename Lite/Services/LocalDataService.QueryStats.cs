@@ -984,6 +984,7 @@ LIMIT 1";
     /// </summary>
     public static async Task<string?> FetchQueryPlanOnDemandAsync(string connectionString, string queryHash, string? queryPlanHash = null, string? databaseName = null)
     {
+        /* Azure SQL Database reports dbid 1 for every plan and shows only the connected database, so the database filter is skipped there. */
         const string query = @"
 SELECT TOP (1)
     query_plan_text = tqp.query_plan
@@ -991,7 +992,7 @@ FROM sys.dm_exec_query_stats AS qs
 OUTER APPLY sys.dm_exec_text_query_plan(qs.plan_handle, qs.statement_start_offset, qs.statement_end_offset) AS tqp
 WHERE CONVERT(varchar(64), qs.query_hash, 1) = @query_hash
 AND   (@query_plan_hash IS NULL OR CONVERT(varchar(64), qs.query_plan_hash, 1) = @query_plan_hash)
-AND   (@database_name IS NULL OR EXISTS
+AND   (@database_name IS NULL OR CONVERT(integer, SERVERPROPERTY('EngineEdition')) = 5 OR EXISTS
 (
     SELECT
         1/0
