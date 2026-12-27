@@ -57,14 +57,20 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
 
         void Fill(DateTime from, DateTime to)
         {
-            if (hourly is not null && from >= hourly.HeldFrom)
-            {
-                Split(hourly.ClauseFrom(from), hourly.Ceiling, TimeSpan.FromHours(1), from, to, t => t >= raw, FillRaw, finer);
-            }
-            else
+            /* #13617: an age-based HeldFrom is not on the hour, and only whole hours are held. */
+            var start = hourly is null ? to : from >= hourly.HeldFrom ? from : Ceiling(hourly.HeldFrom, TimeSpan.FromHours(1));
+            if (hourly is null || start >= to)
             {
                 FillRaw(from, to);
+                return;
             }
+
+            if (from < start)
+            {
+                FillRaw(from, start);
+            }
+
+            Split(hourly.ClauseFrom(start), hourly.Ceiling, TimeSpan.FromHours(1), start, to, t => t >= raw, FillRaw, finer);
         }
 
         void FillRaw(DateTime from, DateTime to)
@@ -160,6 +166,8 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
     private static DateTime? CeilingOf(string fromClause, RollupCoverage coverage) => coverage.CeilingOf(NewestRelation(fromClause));
 
     private static DateTime Floor(DateTime instant, TimeSpan grain) => instant.AddTicks(-(instant.Ticks % grain.Ticks));
+
+    private static DateTime Ceiling(DateTime instant, TimeSpan grain) => Floor(instant, grain) is var floor && floor == instant ? instant : floor + grain;
 
     private static DateTime Later(DateTime a, DateTime b) => a > b ? a : b;
 

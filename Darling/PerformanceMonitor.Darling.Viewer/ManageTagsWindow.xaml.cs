@@ -98,14 +98,27 @@ public partial class ManageTagsWindow : Window
 
     private TagNode? _selectedNode;
 
+    private readonly PerformanceMonitor.Ui.ReloadOrder _reloads = new();
+
+    /// <summary>Reads the tags and their servers. Tests replace it to choose which read ends last.</summary>
+    internal Func<Task<(List<DarlingTag> Tags, List<DarlingTagAssignment> Assignments)>> ReadTags { get; set; }
+
+    /// <summary>Saves one tag's change for some servers. Tests replace it.</summary>
+    internal Func<IReadOnlyList<int>, int, bool, Task> SaveAssignment { get; set; }
+
     /// <summary>True once anything changed, so the caller reloads the sidebar tree on close.</summary>
     public bool ChangedAny { get; private set; }
 
     public ManageTagsWindow(ViewerDataService dataService, IReadOnlyList<DarlingServer> servers)
     {
         InitializeComponent();
+        Closed += (_, _) => _reloads.Close();
 
         _dataService = dataService;
+        ReadTags = async () => (await _dataService.GetServerTagsAsync(), await _dataService.GetServerTagAssignmentsAsync());
+        SaveAssignment = (serverIds, tagId, assign) => assign
+            ? _dataService.AssignServerTagAsync(serverIds, tagId)
+            : _dataService.UnassignServerTagAsync(serverIds, tagId);
         _servers = servers;
         ServerCheckList.ItemsSource = _serverItems;
 
@@ -128,12 +141,30 @@ public partial class ManageTagsWindow : Window
         Loaded += async (_, _) => await ReloadTagsAsync();
     }
 
+    /// <summary>
+    /// An assignment was saved. A reload that began before the save can hold the state without it, so the tags are read again
+    /// when one ran beside the save (#13606).
+    /// </summary>
+    private Task ReloadIfOneRanBesideAsync(int? mark) => _reloads.RanBeside(mark) ? ReloadTagsAsync() : Task.CompletedTask;
+
     private async Task ReloadTagsAsync()
     {
+        if (_reloads.Closed)
+        {
+            return;
+        }
+
+        var load = _reloads.Begin();
         try
         {
-            _tags = await _dataService.GetServerTagsAsync();
-            var assignments = await _dataService.GetServerTagAssignmentsAsync();
+            var (tags, assignments) = await ReadTags();
+            /* #13606: a reload that began later owns the list. */
+            if (!_reloads.IsNewest(load))
+            {
+                return;
+            }
+
+            _tags = tags;
 
             _assignedServersByTag = new Dictionary<int, HashSet<int>>();
             foreach (var a in assignments)
@@ -153,8 +184,15 @@ public partial class ManageTagsWindow : Window
         catch (Exception ex)
         {
             ViewerLogger.Error("ManageTags", "Failed to load tags", ex);
-            MessageBox.Show(this, $"Could not load tags: {ex.Message}", "Manage Tags",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            if (_reloads.IsNewest(load))
+            {
+                MessageBox.Show(this, $"Could not load tags: {ex.Message}", "Manage Tags",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+        finally
+        {
+            _reloads.End(load);
         }
     }
 
@@ -365,11 +403,10 @@ public partial class ManageTagsWindow : Window
         }
 
         var tagId = _selectedNode.Tag.Id;
+        var mark = _reloads.Mark();
         try
         {
-            await SaveAsync(() => assign
-                ? _dataService.AssignServerTagAsync(new[] { serverId }, tagId)
-                : _dataService.UnassignServerTagAsync(new[] { serverId }, tagId));
+            await SaveAsync(() => SaveAssignment(new[] { serverId }, tagId, assign));
 
             if (!_assignedServersByTag.TryGetValue(tagId, out var set))
             {
@@ -387,6 +424,7 @@ public partial class ManageTagsWindow : Window
             }
 
             ChangedAny = true;
+            await ReloadIfOneRanBesideAsync(mark);
         }
         catch (Exception ex)
         {
@@ -409,6 +447,7 @@ public partial class ManageTagsWindow : Window
         }
 
         var tagId = _selectedNode.Tag.Id;
+        var mark = _reloads.Mark();
         var ids = _serverItems.Where(i => i.IsChecked != assign).Select(i => i.ServerId).ToList();
         if (ids.Count == 0)
         {
@@ -417,9 +456,7 @@ public partial class ManageTagsWindow : Window
 
         try
         {
-            await SaveAsync(() => assign
-                ? _dataService.AssignServerTagAsync(ids, tagId)
-                : _dataService.UnassignServerTagAsync(ids, tagId));
+            await SaveAsync(() => SaveAssignment(ids, tagId, assign));
 
             if (!_assignedServersByTag.TryGetValue(tagId, out var set))
             {
@@ -439,12 +476,17 @@ public partial class ManageTagsWindow : Window
                 }
             }
 
-            foreach (var item in _serverItems)
+            /* #13606: the tag and the filter can change during the save, so only a saved server of the saved tag gets its box set. */
+            if (_selectedNode?.Tag.Id == tagId)
             {
-                item.IsChecked = assign;
+                foreach (var item in _serverItems.Where(i => ids.Contains(i.ServerId)))
+                {
+                    item.IsChecked = assign;
+                }
             }
 
             ChangedAny = true;
+            await ReloadIfOneRanBesideAsync(mark);
         }
         catch (Exception ex)
         {

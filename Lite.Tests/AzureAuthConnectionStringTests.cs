@@ -27,6 +27,63 @@ public class AzureAuthConnectionStringTests
 {
     private static SqlConnectionStringBuilder Parse(string connStr) => new(connStr);
 
+    // ---- Live plan reads (#13640) ---------------------------------------------------------
+
+    private static ServerConnection LivePlanServer(string? registeredDatabase) => new()
+    {
+        Id = Guid.NewGuid().ToString(),
+        ServerName = "example-sql.database.windows.net",
+        DatabaseName = registeredDatabase!,
+        AuthenticationType = AuthenticationTypes.Windows,
+        ReadOnlyIntent = true
+    };
+
+    [Theory]
+    [InlineData(null, "AppDb")]
+    [InlineData("master", "AppDb")]
+    [InlineData("AppDb", "AppDb")]
+    [InlineData("OtherDb", "AppDb")]
+    public void LivePlan_OnAzureSqlDatabase_ConnectsToTheRowsDatabase_AndKeepsTheRest(string? registeredDatabase, string rowDatabase)
+    {
+        var server = LivePlanServer(registeredDatabase);
+        var resolver = new CredentialResolver(new CredentialService(), null);
+
+        var plan = Parse(resolver.GetLivePlanConnectionString(server, engineEdition: 5, rowDatabase));
+
+        Assert.Equal(rowDatabase, plan.InitialCatalog);
+        var registration = Parse(resolver.GetConnectionString(server));
+        registration.InitialCatalog = rowDatabase;
+        Assert.Equal(registration.ConnectionString, plan.ConnectionString);
+    }
+
+    /// <summary>SQL Server and AWS RDS (2, 3, 4), Managed Instance (8), an edition not known yet (0), and an Azure row without a database.</summary>
+    [Theory]
+    [InlineData(0, "AppDb")]
+    [InlineData(2, "AppDb")]
+    [InlineData(3, "AppDb")]
+    [InlineData(4, "AppDb")]
+    [InlineData(8, "AppDb")]
+    [InlineData(5, null)]
+    [InlineData(5, "")]
+    [InlineData(5, " ")]
+    public void LivePlan_Elsewhere_OrWithoutADatabase_KeepsTheRegistrationsConnectionString(int engineEdition, string? rowDatabase)
+    {
+        var resolver = new CredentialResolver(new CredentialService(), null);
+        foreach (var registeredDatabase in new[] { null, "RegisteredDb" })
+        {
+            var server = LivePlanServer(registeredDatabase);
+            Assert.Equal(resolver.GetConnectionString(server), resolver.GetLivePlanConnectionString(server, engineEdition, rowDatabase));
+        }
+    }
+
+    /// <summary>An Azure SQL Database refuses a call into another database, so a plan read without a known database names none.</summary>
+    [Fact]
+    public void PlanBySqlHandle_WithoutAKnownDatabase_NamesNoOtherDatabase()
+    {
+        Assert.DoesNotContain("master", LocalDataService.PlanBySqlHandleStatement(null), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("[AppDb].sys.sp_executesql", LocalDataService.PlanBySqlHandleStatement("[AppDb]"), StringComparison.Ordinal);
+    }
+
     // ---- Service Principal ----------------------------------------------------------------
 
     [Fact]

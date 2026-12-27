@@ -429,7 +429,7 @@ INSERT INTO config.agent_environment_profiles (scope_server_id, profile_text) VA
     /// <summary>
     /// #6565: PLAN_REGRESSION is a server-wide root fact (its key names no query), so key and database alone would mark every plan
     /// regression report on the database. Two stories on one database are the same root cause only when their findings share a force
-    /// target (database and query id). The request's brief marks the report whose finding shares query 101; a report on queries 201 and 202,
+    /// target (database and query id; #13608: a database whose name differs by case is another one). The request's brief marks the report whose finding shares query 101; a report on queries 201 and 202,
     /// one whose finding has no targets and one with an empty target list are named but not marked. A request whose own finding has no
     /// targets marks nothing, the query-101 report included.
     /// </summary>
@@ -438,8 +438,9 @@ INSERT INTO config.agent_environment_profiles (scope_server_id, profile_text) VA
     {
         await RunAsync(async (dataSource, connection, ct) =>
         {
-            static string Action(params long[] queryIds) => AlertContextSerializer.SerializeAction(new PerformanceMonitor.Analysis.RemediationAction(
-                "PLAN_REGRESSION", "force", queryIds.Select(q => new PerformanceMonitor.Analysis.ForcePlanTarget("Sales", q, q + 1000)).ToList()))!;
+            static string ActionIn(string database, params long[] queryIds) => AlertContextSerializer.SerializeAction(new PerformanceMonitor.Analysis.RemediationAction(
+                "PLAN_REGRESSION", "force", queryIds.Select(q => new PerformanceMonitor.Analysis.ForcePlanTarget(database, q, q + 1000)).ToList()))!;
+            static string Action(params long[] queryIds) => ActionIn("Sales", queryIds);
 
             async Task FindingAsync(string hash, string? action, DateTime at) =>
                 await DarlingMcpTestData.ExecAsync(connection, ct,
@@ -465,6 +466,7 @@ INSERT INTO config.agent_environment_profiles (scope_server_id, profile_text) VA
             await FindingAsync("hashC0003", Action(201, 202), Now.AddMinutes(-50));
             await FindingAsync("hashD0004", null, Now.AddMinutes(-40));
             await FindingAsync("hashE0005", Action(), Now.AddMinutes(-35));
+            await FindingAsync("hashF0006", ActionIn("SALES", 101), Now.AddMinutes(-32));
             await FindingAsync("hashG0007", null, Now.AddMinutes(-30));
             await FindingAsync("hashB0002", Action(101, 102), Now);
 
@@ -472,6 +474,7 @@ INSERT INTO config.agent_environment_profiles (scope_server_id, profile_text) VA
             var otherQueries = await ReportedAsync("hashC0003", Now.AddMinutes(-50));
             var noTargets = await ReportedAsync("hashD0004", Now.AddMinutes(-40));
             var emptyTargets = await ReportedAsync("hashE0005", Now.AddMinutes(-35));
+            var otherDatabase = await ReportedAsync("hashF0006", Now.AddMinutes(-32));
             var targetless = await ReportedAsync("hashG0007", Now.AddMinutes(-30));
 
             var reader = new PgInvestigationBriefSourceReader(dataSource, utcNow: () => Now);
@@ -487,7 +490,7 @@ INSERT INTO config.agent_environment_profiles (scope_server_id, profile_text) VA
             var marked = Assert.Single(sources!.EarlierReports, r => r.SameRootCause);
             Assert.Equal(shared, marked.RequestId);
             Assert.Equal(shared, sources.EarlierReports[0].RequestId);
-            Assert.Equal(new[] { otherQueries, noTargets, emptyTargets, targetless }.OrderBy(g => g), sources.EarlierReports.Where(r => !r.SameRootCause).Select(r => r.RequestId).OrderBy(g => g));
+            Assert.Equal(new[] { otherQueries, noTargets, emptyTargets, otherDatabase, targetless }.OrderBy(g => g), sources.EarlierReports.Where(r => !r.SameRootCause).Select(r => r.RequestId).OrderBy(g => g));
         });
     }
 

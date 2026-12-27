@@ -36,6 +36,9 @@ public partial class CustomViewRunWindow : Window
     /// <summary>Reads the server list. A test swaps it to hold the read.</summary>
     internal Func<CancellationToken, Task<List<DarlingServer>>> ReadServers { get; set; }
 
+    /* Kept beside every later status, or the first run would write over why the list has no servers. */
+    private string _serverListFailure = "";
+
     private sealed record ServerChoice(string? Name, string Display);
 
     public CustomViewRunWindow(ViewerDataService dataService, CustomView view)
@@ -72,7 +75,7 @@ public partial class CustomViewRunWindow : Window
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            RunStatus.Text = $"The server list could not be read: {ex.Message}";
+            _serverListFailure = $" The server list could not be read: {ex.Message}";
         }
 
         if (_closing.IsCancellationRequested)
@@ -93,17 +96,18 @@ public partial class CustomViewRunWindow : Window
     {
         _cts?.Cancel();
         var cts = _cts = new CancellationTokenSource();
-        var server = (ServerBox.SelectedItem as ServerChoice)?.Name;
+        var choice = ServerBox.SelectedItem as ServerChoice;
+        var server = choice?.Name;
         var (items, error) = ViewerCustomViewRun.Plan(_view.DefinitionJson, server);
         Panels.Children.Clear();
         if (error is not null)
         {
-            RunStatus.Text = error;
+            RunStatus.Text = error + _serverListFailure;
             return;
         }
 
         RunButton.IsEnabled = false;
-        RunStatus.Text = "Running...";
+        RunStatus.Text = "Running..." + _serverListFailure;
         try
         {
             foreach (var item in items)
@@ -127,7 +131,7 @@ public partial class CustomViewRunWindow : Window
                 }
             }
 
-            RunStatus.Text = $"{CountText.Plural(items.Count(i => i.Kind == ViewerRunItemKind.Composed), "panel")} run.";
+            RunStatus.Text = $"{CountText.Plural(items.Count(i => i.Kind == ViewerRunItemKind.Composed), "panel")} run for {choice?.Display ?? "All servers"}.{_serverListFailure}";
         }
         catch (OperationCanceledException)
         {
