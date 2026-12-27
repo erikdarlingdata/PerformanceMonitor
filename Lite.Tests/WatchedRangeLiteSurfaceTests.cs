@@ -615,6 +615,169 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
         });
     }
 
+    /// <summary>#13508: a read that failed says so. It never gives the text of a quiet period, and a chart among several is named.</summary>
+    [Fact]
+    public async Task ServerTab_AFailedRead_SaysSo_NotThatNothingHappened()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(Held, 24, "deadlocks", "long_query_completions", "system_health_events");
+        foreach (var table in new[] { "long_query_completions", "system_health_events", "deadlocks" })
+        {
+            await _seed.ExecuteAsync($"DROP VIEW v_{table}");
+            await _seed.ExecuteAsync($"DROP TABLE {table}");
+        }
+
+        var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+
+        WithTab(async tab =>
+        {
+            T Find<T>(string name) where T : class => tab.FindName(name) as T ?? throw new Xunit.Sdk.XunitException(name + " is not on the tab");
+            typeof(ServerTab).GetField("_isLongQueryTraceEnabled", Private)!.SetValue(tab, (Func<bool>)(() => true));
+            typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+
+            await Call(tab, "RefreshLongQueriesAsync", 24, from, to);
+            Assert.Contains("failed", PerformanceMonitor.Ui.EmptyState.GetText(Find<System.Windows.Controls.DataGrid>("LongQueryCompletionsGrid")), StringComparison.Ordinal);
+
+            await Call(tab, "RefreshSystemHealthChartsAsync", 24, from, to);
+            foreach (var name in new[] { "CorruptionEvents", "ContentionEvents" })
+            {
+                Assert.Contains("failed", Find<System.Windows.Controls.TextBlock>(name + "NoDataMessage").Text, StringComparison.Ordinal);
+                Assert.Equal(System.Windows.Visibility.Collapsed, Find<System.Windows.Controls.Grid>(name + "Charts").Visibility);
+            }
+
+            Find<System.Windows.Controls.TabControl>("BlockingSubTabControl").SelectedIndex = 0;
+            await Call(tab, "RefreshBlockingAsync", 24, from, to);
+            var card = (PerformanceMonitor.Ui.ChartPanel)Find<ScottPlot.WPF.WpfPlot>("DeadlockTrendChart").Parent;
+            Assert.Contains("deadlock trend failed", card.EmptyText, StringComparison.Ordinal);
+
+            /* The snapshot and summary reads beside the two trends fail with them, and say so too. */
+            foreach (var view in new[] { "v_cpu_scheduler_stats", "v_plan_cache_stats" })
+            {
+                await _seed.ExecuteAsync($"DROP VIEW {view}");
+                _seed.Flush();
+            }
+
+            await Call(tab, "RefreshCpuSchedulerAsync", 24, from, to);
+            Assert.Contains("snapshot failed", Find<System.Windows.Controls.TextBlock>("CpuSchedulerNoDataMessage").Text, StringComparison.Ordinal);
+            await Call(tab, "RefreshPlanCacheAsync", 24, from, to);
+            Assert.Contains("summary failed", Find<System.Windows.Controls.TextBlock>("PlanCacheRecommendationText").Text, StringComparison.Ordinal);
+
+            /* The audit reads its settings through the analysis service, and a failure there is no clean audit. */
+            await _seed.ExecuteAsync("DROP VIEW v_server_config");
+            _seed.Flush();
+            await Call(tab, "RefreshConfigurationAsync", 24, from, to);
+            Assert.Contains("configuration audit failed", Find<System.Windows.Controls.TextBlock>("ConfigAuditNoDataMessage").Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13508: the failed line goes away with the next read that answers.</summary>
+    [Fact]
+    public async Task ServerTab_AGoodReadAfterAFailedOne_TakesTheFailedLineAway()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(Held, 24, "long_query_completions");
+        var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+
+        WithTab(async tab =>
+        {
+            T Find<T>(string name) where T : class => tab.FindName(name) as T ?? throw new Xunit.Sdk.XunitException(name + " is not on the tab");
+            async Task RenameAsync(string view, string to_)
+            {
+                await _seed.ExecuteAsync($"ALTER VIEW {view} RENAME TO {to_}");
+                _seed.Flush();
+            }
+
+            string Said(string grid) => PerformanceMonitor.Ui.EmptyState.GetText(Find<System.Windows.Controls.DataGrid>(grid)) ?? "";
+            typeof(ServerTab).GetField("_isLongQueryTraceEnabled", Private)!.SetValue(tab, (Func<bool>)(() => true));
+
+            /* Long Queries words its own grid; the Collection Log goes through the shared grid step. */
+            foreach (var (view, grid, load) in new (string, string, Func<Task>)[]
+                     {
+                         ("v_long_query_completions", "LongQueryCompletionsGrid", () => Call(tab, "RefreshLongQueriesAsync", 24, from, to)),
+                         ("v_collection_log", "CollectionLogGrid", () => Call(tab, "RefreshCollectionHealthAsync", 24, from, to, System.Threading.CancellationToken.None)),
+                     })
+            {
+                await RenameAsync(view, view + "_off");
+                await load();
+                Assert.Contains("failed", Said(grid), StringComparison.Ordinal);
+
+                await RenameAsync(view + "_off", view);
+                await load();
+                Assert.DoesNotContain("failed", Said(grid), StringComparison.Ordinal);
+            }
+        });
+    }
+
+    /// <summary>#13508: after a failed read, rows that a column filter hides are not called "no data".</summary>
+    [Fact]
+    public async Task ServerTab_AGoodReadAfterAFailedOne_WithEveryRowFilteredOut_LeavesTheFilterText()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(Held, 24, "wait_stats");
+        var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+
+        WithTab(async tab =>
+        {
+            var grid = tab.FindName("CollectionLogGrid") as System.Windows.Controls.DataGrid ?? throw new Xunit.Sdk.XunitException("CollectionLogGrid is not on the tab");
+            var filters = (PerformanceMonitor.Ui.DataGridFilterManager<CollectionLogRow>)typeof(ServerTab).GetField("_collectionLogFilterMgr", Private)!.GetValue(tab)!;
+            filters.SetFilter(new PerformanceMonitor.Common.ColumnFilterState
+            {
+                ColumnName = nameof(CollectionLogRow.CollectorName),
+                Operator = PerformanceMonitor.Common.FilterOperator.Equals,
+                Value = "no such collector",
+            });
+
+            await _seed.ExecuteAsync("ALTER VIEW v_collection_log RENAME TO v_collection_log_off");
+            _seed.Flush();
+            await Call(tab, "RefreshCollectionHealthAsync", 24, from, to, System.Threading.CancellationToken.None);
+            await _seed.ExecuteAsync("ALTER VIEW v_collection_log_off RENAME TO v_collection_log");
+            _seed.Flush();
+            await Call(tab, "RefreshCollectionHealthAsync", 24, from, to, System.Threading.CancellationToken.None);
+
+            Assert.True(filters.UnfilteredRows is { Count: > 0 }, "the second read returned no rows, so the test shows nothing");
+            Assert.True(grid.Items.IsEmpty, "the grid shows rows");
+            var cell = (System.Windows.Controls.Grid)grid.Parent;
+            Assert.DoesNotContain(cell.Children.OfType<System.Windows.Controls.TextBlock>(),
+                text => text.Visibility == System.Windows.Visibility.Visible
+                    && text.Name == PerformanceMonitor.Ui.EmptyState.ElementName + "_CollectionLogGrid");
+        });
+    }
+
+    /// <summary>#13507: a jump from a chart or the heatmap reads the databases picked in the toolbar.</summary>
+    [Theory]
+    [InlineData("OnActiveQueriesDrillDown")]
+    [InlineData("OnHeatmapDrillDown")]
+    [InlineData("OnBlockingDrillDown")]
+    public async Task ServerTab_AJumpFromAChart_KeepsThePickedDatabases(string handler)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var at = Naive(_end.AddHours(-2));
+        foreach (var (session, database) in new[] { (61, "db_a"), (62, "db_b") })
+        {
+            await _seed.ExecuteAsync(
+                "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, blocking_session_id, cpu_time_ms, total_elapsed_time_ms, request_id) VALUES ($1, $2, $3, $4, $5, $6, 'SELECT 1', 'running', 0, 1, 1, 0)",
+                _nextId++, at, _serverId, ServerName, session, database);
+            await _seed.ExecuteAsync(
+                "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, blocked_spid, wait_time_ms) VALUES ($1, $2, $2, $3, $4, $5, $6, 1000)",
+                _nextId++, at, _serverId, ServerName, database, session);
+        }
+
+        WithTab(async tab =>
+        {
+            ((System.Collections.Generic.ICollection<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("db_a");
+            var blocking = handler == "OnBlockingDrillDown";
+            var grid = (System.Windows.Controls.DataGrid)tab.FindName(blocking ? "BlockedProcessReportGrid" : "QuerySnapshotsGrid");
+            typeof(ServerTab).GetMethod(handler, Private)!.Invoke(tab, [at]);
+            for (var i = 0; i < 1500 && grid.Items.Count == 0; i++)
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.Equal(new[] { 61 }, grid.Items.Cast<object>()
+                .Select(r => r is BlockedProcessReportRow b ? b.BlockedSpid : ((QuerySnapshotRow)r).SessionId).ToArray());
+        });
+    }
+
     /// <summary>A grid with a row keeps the banner over it, and the strip shows its bars.</summary>
     [Fact]
     public async Task ServerTab_DeadlockInAStoppedRange_KeepsTheBanner()

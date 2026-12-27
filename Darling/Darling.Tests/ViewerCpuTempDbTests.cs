@@ -41,7 +41,7 @@ public sealed class ViewerCpuTempDbSqlTests
         Assert.Contains("sqlserver_cpu_utilization", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
         Assert.Contains("other_process_cpu_utilization", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
         Assert.Contains("WHERE server_id = $1", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
+        Assert.Contains("collection_time > $2", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
         /* The outer bucketed query groups/orders by the bucket_start ordinal, not the raw column name
            (#4234 — the pre-bucketing read ordered by the bare sample_time column). */
         Assert.Contains("GROUP BY 1", ViewerDataService.CpuUtilizationSql, StringComparison.Ordinal);
@@ -75,32 +75,6 @@ public sealed class ViewerCpuTempDbSqlTests
         Assert.Contains("GREATEST(date_bin(", sql, StringComparison.Ordinal);
         Assert.Contains("MIN(sample_time) AS first_sample_time", sql, StringComparison.Ordinal);
         Assert.Contains("COUNT(*) AS sample_count", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CpuUtilizationSql_DeSkewsSampleTime_PerBatchOffsetRoundedTo15Minutes()
-    {
-        /* #1262: sample_time is the monitored server's LOCAL wall clock, not naive UTC. The read
-           de-skews it to naive UTC by subtracting the per-batch UTC offset
-           = round(MAX(sample_time) over the batch - collection_time) to the nearest 15 minutes, so the
-           naive-UTC-assuming ToLocalTime aligns the CPU series with every collection_time-based lane. */
-        var sql = ViewerDataService.CpuUtilizationSql;
-
-        /* Window MAX over the collection batch — collection_time is the batch key (in the Darling PG
-           store collection_id is a plain non-unique bigint, NOT a batch id), so the partition is
-           (server_id, collection_time). One value per row: no roll-up of the raw samples. */
-        Assert.Contains("MAX(sample_time) OVER (PARTITION BY server_id, collection_time)", sql, StringComparison.Ordinal);
-
-        /* Offset = anchor - collection_time in epoch seconds, rounded to the nearest 900s (15 min),
-           then subtracted as an interval. */
-        Assert.Contains("EXTRACT(EPOCH FROM (", sql, StringComparison.Ordinal);
-        Assert.Contains("- collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("/ 900.0", sql, StringComparison.Ordinal);
-        Assert.Contains("ROUND(", sql, StringComparison.Ordinal);
-        Assert.Contains("INTERVAL '15 minutes'", sql, StringComparison.Ordinal);
-
-        /* The de-skewed value is still projected as sample_time (both consumers read column 0). */
-        Assert.Contains("AS sample_time", sql, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -454,6 +428,58 @@ public sealed class ViewerCpuTempDbLivePostgresTests
             Assert.NotEqual((truePstNew + pacificWinter).Ticks, samples[3].SampleTime.Ticks);
             Assert.NotEqual((trueIndNew + indiaStandard).Ticks, samples[5].SampleTime.Ticks);
             Assert.Equal(trueUtcNew.Ticks, samples[7].SampleTime.Ticks);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, "cpu_utilization_stats", SkewServerId, cleanupCt));
+        }
+    }
+
+    /// <summary>#13535: the first collection after an outage stores older samples under its own collection time. Each is a point where it was
+    /// measured, not before or after, on a server whose clock is right and on one that runs two hours ahead.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(120)]
+    public async Task Cpu_SamplesOfALateCollection_AreDrawnWhereTheyWereMeasured_AgainstDevPostgres(int clockAheadMinutes)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live CPU late-collection test.");
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await PgMigrations.MigrateAsync(connection, TestContext.Current.CancellationToken);
+        await DeleteRowsAsync(connection, "cpu_utilization_stats", SkewServerId, TestContext.Current.CancellationToken);
+
+        await using var viewer = new ViewerDataService(connectionString!);
+
+        var bodySucceeded = false;
+        try
+        {
+            var lastBefore = new DateTime(2026, 3, 10, 9, 0, 0);
+            var firstAfter = lastBefore.AddHours(3);
+            foreach (var (collected, measured, cpu) in new[]
+            {
+                (lastBefore, lastBefore.AddSeconds(-30), 10),
+                (firstAfter, firstAfter.AddMinutes(-59), 90),
+                (firstAfter, firstAfter.AddMinutes(-30), 80),
+                (firstAfter, firstAfter.AddSeconds(-30), 20),
+            })
+            {
+                await InsertCpuAsync(connection, SkewServerId, SkewServerName, collected, measured.AddMinutes(clockAheadMinutes), cpu, otherCpu: 0);
+            }
+
+            async Task<(DateTime, double)[]> ReadAsync(DateTime start, DateTime end) =>
+                (await viewer.GetCpuUtilizationAsync(SkewServerId, start, end)).Select(s => (s.SampleTime, s.SqlServerCpu)).ToArray();
+
+            Assert.Equal(new[] { (lastBefore.AddSeconds(-30), 10.0) }, await ReadAsync(lastBefore.AddHours(-1), lastBefore));
+            Assert.Equal(
+                new[] { (firstAfter.AddMinutes(-59), 90.0), (firstAfter.AddMinutes(-30), 80.0) },
+                await ReadAsync(firstAfter.AddMinutes(-75), firstAfter.AddMinutes(-15)));
+            Assert.Equal(new[] { (firstAfter.AddSeconds(-30), 20.0) }, await ReadAsync(firstAfter.AddMinutes(-5), firstAfter.AddMinutes(55)));
 
             bodySucceeded = true;
         }

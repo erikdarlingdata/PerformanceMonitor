@@ -221,6 +221,19 @@ public partial class ServerTab : UserControl
         catch { QueryStoreSlicer.ClearOverlay(); }
     }
 
+    private readonly Dictionary<DataGrid, (DateTime StartUtc, DateTime EndUtc)> _rowsRanges = [];
+
+    /// <summary>Keeps the UTC range that a grid's rows were read with. Call it where the rows are bound.</summary>
+    private void KeepRowsRange(DataGrid grid, DateTime startUtc, DateTime endUtc) => _rowsRanges[grid] = (startUtc, endUtc);
+
+    /// <summary>#13523: the range a window opened from a row of this grid covers. The toolbar and the strip can have moved since the rows were read.</summary>
+    internal (DateTime StartUtc, DateTime EndUtc) RowsRangeUtc(DataGrid grid)
+    {
+        if (_rowsRanges.TryGetValue(grid, out var range)) return range;
+        var (hoursBack, fromUtc, toUtc) = GetCurrentWindowUtc();
+        return LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromUtc, toUtc);
+    }
+
     private void QueryStatsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         if (!DataGridRowHit.IsOnRow(e.OriginalSource)) return;
@@ -228,7 +241,8 @@ public partial class ServerTab : UserControl
         if (string.IsNullOrEmpty(item.DatabaseName) || string.IsNullOrEmpty(item.QueryHash)) return;
 
         var connStr = LivePlanConnectionString(item.DatabaseName);
-        var window = new Windows.QueryStatsHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryHash, GetHoursBack(), item.QueryText, connStr, GetPickerZone, () => _serverClock);
+        var (fromUtc, toUtc) = RowsRangeUtc(QueryStatsGrid);
+        var window = new Windows.QueryStatsHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryHash, GetHoursBack(), item.QueryText, connStr, GetPickerZone, () => _serverClock, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }
@@ -240,7 +254,8 @@ public partial class ServerTab : UserControl
         if (string.IsNullOrEmpty(item.DatabaseName) || string.IsNullOrEmpty(item.ObjectName)) return;
 
         var connStr = LivePlanConnectionString(item.DatabaseName);
-        var window = new Windows.ProcedureHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.SchemaName, item.ObjectName, GetHoursBack(), connStr, GetPickerZone, () => _serverClock);
+        var (fromUtc, toUtc) = RowsRangeUtc(ProcedureStatsGrid);
+        var window = new Windows.ProcedureHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.SchemaName, item.ObjectName, GetHoursBack(), connStr, GetPickerZone, () => _serverClock, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }
@@ -252,9 +267,8 @@ public partial class ServerTab : UserControl
         if (string.IsNullOrEmpty(item.DatabaseName) || item.QueryId == 0) return;
 
         var connStr = LivePlanConnectionString(item.DatabaseName);
-        /* #13341: a range that ends in the past reaches the history too, so both read the same intervals. */
-        var (hoursBack, fromUtc, toUtc) = GetCurrentWindowUtc();
-        var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, item.PlanId, item.QueryText, hoursBack, connStr, GetPickerZone, fromUtc, toUtc);
+        var (fromUtc, toUtc) = RowsRangeUtc(QueryStoreGrid);
+        var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, item.PlanId, item.QueryText, GetHoursBack(), connStr, GetPickerZone, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }

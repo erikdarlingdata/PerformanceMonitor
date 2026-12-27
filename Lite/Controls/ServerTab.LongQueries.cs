@@ -72,6 +72,20 @@ public partial class ServerTab
         await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 
+    /// <summary>A failed read is no quiet period (#13508). Rows of an earlier read stay, under a line that says they are old.</summary>
+    private void ShowLongQueriesReadFailed()
+    {
+        BeginEmptyLoad(LongQueryCompletionsGrid);
+        var rowsStay = _longQueryFilterMgr!.UnfilteredRows is { Count: > 0 }; // rows a column filter hides count too
+        LongQueriesWindowTruncatedBanner.Text = rowsStay ? "The read of long query completions failed, so these rows are from an earlier read." : "";
+        LongQueriesWindowTruncatedBanner.Visibility = rowsStay ? Visibility.Visible : Visibility.Collapsed;
+        if (!rowsStay)
+        {
+            EmptyState.SetText(LongQueryCompletionsGrid, ReadFailedText("long query completions"));
+            EmptyState.Show(LongQueryCompletionsGrid, isEmpty: true);
+        }
+    }
+
     private async Task RefreshLongQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         EmptyState.SetShortened(LongQueriesDisabledWarning, LongQueriesDisabledText(_isAzureSqlDatabase), null);
@@ -88,6 +102,12 @@ public partial class ServerTab
             var task = Task.Run(() => SafeQueryAsync(() =>
                 QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetRecentLongQueryCompletionsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, tags: tags, includeMonitor: includeMonitor))));
             await task;
+            if (task.Result is null)
+            {
+                ShowLongQueriesReadFailed();
+                return;
+            }
+
             _longQueryFilterMgr!.UpdateData(task.Result);
 
             /* View-only DESCENDING-by-duration sort — never flips the reader's chronological ORDER BY. */
