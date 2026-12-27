@@ -233,7 +233,7 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
         TestWait.Elapse(TimeSpan.FromMilliseconds(20));
         var at = DateTime.UtcNow;
         at = new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerMillisecond, at.Kind);
-        Task.Run(() => SeedAsync(serverId, at, executions: 5, cpuUs: 5_000_000)).Wait();
+        Assert.True(Task.Run(() => SeedAsync(serverId, at, executions: 5, cpuUs: 5_000_000)).Wait(TimeSpan.FromSeconds(10)));
         return (started, at);
     }
 
