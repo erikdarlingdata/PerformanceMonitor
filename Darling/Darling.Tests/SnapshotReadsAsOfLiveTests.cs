@@ -221,6 +221,14 @@ VALUES ($1,$2,$3,$4,$2,4242,2,$5,'ShareLock','relation','UPDATE t','graph text')
             Assert.False(graphs.TryGetProperty("deadlocks", out _));
             Assert.Equal(list.GetProperty("status").GetString(), graphs.GetProperty("status").GetString());
             Assert.Equal(list.GetProperty("message").GetString(), graphs.GetProperty("message").GetString());
+
+            /* Without hours the web route asks for no range, so a server without a deadlock gets the tool's own answer. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_deadlocks WHERE server_id = $1", ServerId);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1,$2,$3,'pg_deadlocks',$4,0,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow));
+            var (_, body) = await FinOpsWebReadParityLiveTests.GetAsync(postgres, "/api/read/get_pg_deadlock_detail?server=" + ServerName, ct);
+            Assert.Equal("empty", StatusOf(body));
         });
     }
 
