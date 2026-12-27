@@ -109,6 +109,25 @@ public interface IAlertReadAdapter
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// What the last captures of an open Long-Running Query alert showed (#13779): the sessions <see cref="GetLongRunningQueriesAsync"/> would
+    /// return if a capture had no age limit, from captures at or after <paramref name="openSince"/>, and the successful runs before
+    /// <paramref name="now"/>. Asked only when an alert is open and that read is empty.
+    /// </summary>
+    Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+        string serverKey,
+        DateTime openSince,
+        DateTime now,
+        int thresholdMinutes,
+        bool excludeSpServerDiagnostics,
+        bool excludeWaitFor,
+        bool excludeBackups,
+        bool excludeMiscWaits,
+        bool excludeCdc,
+        IReadOnlyList<string> excludedDatabases,
+        LongRunningQueryExclusions exclusions,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Latest free space per volume, lowest free % first. Files on a volume share a row (MAX total, MIN free). Volumes
     /// with no mount point are excluded, so Azure SQL DB is empty.
     /// </summary>

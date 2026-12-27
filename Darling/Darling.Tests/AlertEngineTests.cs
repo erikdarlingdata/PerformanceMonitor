@@ -275,6 +275,21 @@ public sealed class AlertEngineTests
             return Task.FromResult(new LongRunningQueryReadResult(kept, byProgram, byLogin, byDatabase));
         }
 
+        /// <summary>#13779: what the last captures of an open alert show. Null (the default) is a run that has just read the whole server and found nothing.</summary>
+        public LongRunningQueryLastCaptures? LongRunningLastCaptures { get; set; }
+
+        public int LongRunningLastCaptureReads { get; private set; }
+
+        public Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+            string serverKey, DateTime openSince, DateTime now, int thresholdMinutes,
+            bool excludeSpServerDiagnostics, bool excludeWaitFor, bool excludeBackups, bool excludeMiscWaits, bool excludeCdc,
+            IReadOnlyList<string> excludedDatabases, LongRunningQueryExclusions exclusions, CancellationToken cancellationToken = default)
+        {
+            LongRunningLastCaptureReads++;
+            var last = LongRunningLastCaptures ?? new LongRunningQueryLastCaptures([now], false, []);
+            return Task.FromResult(last with { Sessions = last.Sessions.Where(s => s.NewestSampleUtc >= openSince).ToList() });
+        }
+
         public Task<List<VolumeFreeSpaceInfo>> GetVolumeFreeSpaceAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<VolumeFreeSpaceInfo>(Volumes));
 
@@ -610,6 +625,8 @@ public sealed class AlertEngineTests
     {
         public FakeSettings Settings { get; } = new();
         public FakeReadAdapter Adapter { get; } = new();
+        /// <summary>A real read adapter for a live test. Null (the default) is <see cref="Adapter"/>.</summary>
+        public IAlertReadAdapter? LiveAdapter { get; set; }
         public FakeStateStore StateStore { get; } = new();
         public RecordingDeliverer Deliverer { get; } = new();
         public List<AlertResolution> Resolutions { get; } = new();
@@ -648,7 +665,7 @@ public sealed class AlertEngineTests
         public List<IReadOnlyList<AgentJobStepKey>> AgentJobResolverCalls { get; } = new();
 
         public AlertEngine Build(bool withFailedJobsFetcher = false, bool withAgentJobResolver = false) => new(
-            Settings, Adapter, StateStore, Deliverer,
+            Settings, LiveAdapter ?? Adapter, StateStore, Deliverer,
             isAlertMuted: ctx => IsMuted?.Invoke(ctx) ?? Muted,
             failedJobsFetcher: withFailedJobsFetcher
                 ? (_, window, _) =>
@@ -3801,6 +3818,96 @@ public sealed class AlertEngineTests
         Assert.Equal("Long-Running Queries Cleared", Assert.Single(h.Resolutions).Title);
     }
 
+    /// <summary>
+    /// #13779: an open alert clears only once a later capture read the query's database, or with the reason when its last capture is 30 minutes
+    /// old. One snapshot runs a minute, and each part of <paramref name="billing"/> and <paramref name="crm"/> is that database's result for so
+    /// many minutes: L a long query, q quiet, x not read, d no longer listed, - no run at all.
+    /// </summary>
+    [Theory]
+    [InlineData("L5 q15", "q20", 14, "No queries over threshold")]                       /* A run with no request stores no row, so the last capture is read for 10 minutes. */
+    [InlineData("L5 x40", "q45", 34, "did not read Billing for 30 minutes")]
+    [InlineData("L5 -40", "q5 -40", 34, "no fresh active query snapshots for 30 minutes")]
+    [InlineData("L5 -15 q5", "q5 -15 q5", 20, "No queries over threshold")]
+    [InlineData("L5 x20 q5", "q30", 25, "No queries over threshold")]
+    [InlineData("L5 x15 L5", "q25", null, null)]                                         /* The query was still running. */
+    [InlineData("L5 x40", "L15 q30", 34, "did not read Billing for 30 minutes")]          /* Crm was read and is quiet. */
+    [InlineData("L5 x40", "L15 x30", 44, "did not read Billing, Crm for 30 minutes")]     /* One after the other. */
+    [InlineData("L5 x15 q25", "L15 x30", 44, "did not read Crm for 30 minutes")]
+    [InlineData("L5 x15 q25", "L15 x20 q10", 35, "No queries over threshold")]
+    [InlineData("L5 x40", "q20 L20 q5", 40, "did not read Billing for 30 minutes")]       /* Crm kept the alert open past Billing's limit. */
+    [InlineData("L5 x15 d5", "q25", 20, "No queries over threshold")]
+    [InlineData("L5 x5 -35", "q10 -35", 34, "did not read Billing for 30 minutes")]
+    public async Task LongRunningQuery_AnOpenAlert_ClearsOnlyOnAReadOfTheQuerysDatabase(string billing, string crm, int? clearsAt, string? text)
+    {
+        static string Minutes(string parts) => string.Concat(parts.Split(' ').Select(p =>
+            new string(p[0], int.Parse(p[1..], System.Globalization.CultureInfo.InvariantCulture))));
+        var results = new Dictionary<string, string>(StringComparer.Ordinal) { ["Billing"] = Minutes(billing), ["Crm"] = Minutes(crm) };
+
+        const int server = 1;
+        var h = new Harness();
+        h.Settings.LongRunningQueryEnabled = true;
+        var engine = h.Build();
+        var reach = new PerformanceMonitor.Collectors.SnapshotPassReach();
+        var start = h.Now;
+        var runs = new List<DateTime>();
+        var stored = new List<LongRunningQueryInfo>();
+        int? cleared = null;
+        for (var minute = 0; minute < results["Billing"].Length; minute++)
+        {
+            var run = start.AddMinutes(minute);
+            h.Now = run.AddSeconds(10);
+            if (results["Billing"][minute] != '-')
+            {
+                runs.Insert(0, run);
+                var rows = results.Where(r => r.Value[minute] == 'L').Select(r => new LongRunningQueryInfo
+                {
+                    SessionId = 71, DatabaseName = r.Key, QueryText = "EXEC dbo.usp_Calc", QueryHash = "0xAA", ElapsedSeconds = 3_600, NewestSampleUtc = run
+                }).ToList();
+                stored.AddRange(rows);
+                reach.PassEnded(server, results.Where(r => r.Value[minute] != 'd').Select(r => r.Key).ToList(),
+                    results.Where(r => r.Value[minute] is 'L' or 'q').Select(r => r.Key).ToList(), run, storedRows: rows.Count > 0);
+            }
+
+            /* As the adapters read: each database's known last capture while the newest capture is partial, else the newest capture with rows. */
+            var known = reach.WhenNewestIsPartial(server)?.ByDatabase();
+            var newest = stored.Count == 0 ? null : stored.Max(s => s.NewestSampleUtc);
+            var last = stored.Where(s => known is null
+                ? s.NewestSampleUtc == newest
+                : known.TryGetValue(s.DatabaseName, out var capture) && capture == s.NewestSampleUtc).ToList();
+            h.Adapter.LongRunning.Clear();
+            h.Adapter.LongRunning.AddRange(last.Where(s => s.NewestSampleUtc >= h.Now.AddMinutes(-10)));
+            h.Adapter.LongRunningLastCaptures = new LongRunningQueryLastCaptures(runs.ToList(), known is not null, last);
+
+            var before = h.Adapter.LongRunningLastCaptureReads;
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            if (h.Resolutions.Count > 0)
+            {
+                cleared = minute;
+                break;
+            }
+
+            /* The second read is for an open alert with no row. */
+            Assert.Equal(before + (h.Adapter.LongRunning.Count == 0 && h.Deliverer.Outcomes.Count > 0 ? 1 : 0), h.Adapter.LongRunningLastCaptureReads);
+        }
+
+        Assert.Equal(clearsAt, cleared);
+        if (text is not null)
+        {
+            var resolution = Assert.Single(h.Resolutions);
+            Assert.Equal("Long-Running Queries Cleared", resolution.Title);
+            Assert.Contains(text, resolution.Message, StringComparison.Ordinal);
+        }
+
+        /* Closed: a further empty read asks nothing and says nothing. */
+        if (cleared is not null)
+        {
+            var reads = h.Adapter.LongRunningLastCaptureReads;
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            Assert.Equal(reads, h.Adapter.LongRunningLastCaptureReads);
+            Assert.Single(h.Resolutions);
+        }
+    }
+
     [Fact]
     public async Task LongRunningQuery_AnEmptyKnob_LeavesTheCardWithoutTheKnobItem()
     {
@@ -5937,6 +6044,11 @@ public sealed class AlertEngineTests
         public Task<IReadOnlyList<RunnableQueueSample>> GetRunnableQueueSamplesAsync(string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("store down");
         public Task<LongRunningQueryReadResult> GetLongRunningQueriesAsync(string serverKey, int thresholdMinutes, int maxResults, bool excludeSpServerDiagnostics, bool excludeWaitFor, bool excludeBackups, bool excludeMiscWaits, bool excludeCdc, IReadOnlyList<string> excludedDatabases, LongRunningQueryExclusions exclusions, bool orderByCpu = false, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("store down");
+        public Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+            string serverKey, DateTime openSince, DateTime now, int thresholdMinutes,
+            bool excludeSpServerDiagnostics, bool excludeWaitFor, bool excludeBackups, bool excludeMiscWaits, bool excludeCdc,
+            IReadOnlyList<string> excludedDatabases, LongRunningQueryExclusions exclusions, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("store down");
         public Task<List<VolumeFreeSpaceInfo>> GetVolumeFreeSpaceAsync(string serverKey, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("store down");

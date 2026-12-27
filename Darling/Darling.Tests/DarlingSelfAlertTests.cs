@@ -6063,6 +6063,11 @@ public sealed class DarlingSelfAlertTests
             bool excludeSpServerDiagnostics, bool excludeWaitFor, bool excludeBackups, bool excludeMiscWaits, bool excludeCdc,
             IReadOnlyList<string> excludedDatabases, LongRunningQueryExclusions exclusions, bool orderByCpu = false, CancellationToken cancellationToken = default) =>
             Task.FromResult(LongRunningQueryReadResult.Empty);
+        public Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+            string serverKey, DateTime openSince, DateTime now, int thresholdMinutes,
+            bool excludeSpServerDiagnostics, bool excludeWaitFor, bool excludeBackups, bool excludeMiscWaits, bool excludeCdc,
+            IReadOnlyList<string> excludedDatabases, LongRunningQueryExclusions exclusions, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new LongRunningQueryLastCaptures([now], false, []));
         public Task<List<VolumeFreeSpaceInfo>> GetVolumeFreeSpaceAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<VolumeFreeSpaceInfo>());
 

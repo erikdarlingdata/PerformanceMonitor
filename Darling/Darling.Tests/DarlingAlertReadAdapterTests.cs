@@ -712,6 +712,75 @@ public sealed class DarlingAlertReadAdapterTests
     }
 
     /// <summary>
+    /// #13779: an open alert whose query left the 10 minute reach stays open while its database was not read, or while no run is in reach, and
+    /// clears on the next run that read it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOpenLongRunningAlert_StaysOpen_UntilARunReadsTheDatabase(bool runsMissBilling)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live alert-read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var serverId = runsMissBilling ? 13779001 : 13779002;
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var h = new AlertEngineTests.Harness { LiveAdapter = new DarlingAlertReadAdapter(postgres), Now = now };
+        h.Settings.LongRunningQueryEnabled = true;
+        var engine = h.Build();
+        var server = AlertEngineTests.Harness.Snapshot() with { ServerKey = serverId.ToString(CultureInfo.InvariantCulture) };
+
+        async Task PassAsync(double minutesAgo, bool readsBilling, bool longQuery)
+        {
+            /* Finer than the store keeps, as a collector's clock is. */
+            var run = now.AddMinutes(-minutesAgo).AddTicks(7);
+            if (longQuery)
+            {
+                await InsertAsync(connection, LongRunningRowInsert, 1L, DarlingMcpTestData.Naive(run), serverId, "made-up", 71, "Billing", "EXEC dbo.usp_Calc",
+                    3_600_000L, 5L, 5L, 5L, "CXPACKET", 0, "0xAA", "BillingService", "app_user");
+            }
+
+            if (runsMissBilling)
+            {
+                PerformanceMonitor.Collectors.SnapshotPassReach.Shared.PassEnded(serverId, ["Billing", "Crm"], readsBilling ? ["Billing", "Crm"] : ["Crm"], run, longQuery);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, 'made-up', 'query_snapshots', $3, 2000, 'SUCCESS', 0)",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), serverId, DarlingMcpTestData.Naive(run.AddSeconds(2)));
+        }
+
+        /* The adapter reads on the real clock, so the alert opens on a capture in reach that then moves out of it. */
+        h.Now = now.AddMinutes(-13);
+        await PassAsync(1, readsBilling: true, longQuery: true);
+        await engine.EvaluateServerAsync(server, ct);
+        Assert.Single(h.Deliverer.Outcomes);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_snapshots WHERE server_id = $1", serverId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", serverId);
+        h.Now = now;
+        await PassAsync(12, readsBilling: true, longQuery: true);
+        if (runsMissBilling)
+        {
+            await PassAsync(1, readsBilling: false, longQuery: false);
+        }
+
+        await engine.EvaluateServerAsync(server, ct);
+        Assert.Empty(h.Resolutions);
+
+        await PassAsync(0.5, readsBilling: true, longQuery: false);
+        await engine.EvaluateServerAsync(server, ct);
+        Assert.Contains("No queries over threshold", Assert.Single(h.Resolutions).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// #10169: the backups switch drops a BACKUP or RESTORE statement whatever wait it is in at capture time, as well as the two
     /// backup waits, and is off when the switch is off. A SELECT that only mentions a backup column, a statement with no text and a
     /// statement in no wait stay in the read.

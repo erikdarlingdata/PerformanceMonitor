@@ -15,6 +15,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 
@@ -109,7 +110,7 @@ public sealed partial class AlertEngine
             readClock.Restart();
             if (longRunning.Count > 0)
             {
-                _activeLongRunningQueryAlert[key] = true;                           /* :350 */
+                _openLongRunningQueryAlert.TryAdd(key, now);                        /* :350 */
                 if (!suppressed && CooldownElapsed(_lastLongRunningQueryAlert, key, now, alertCooldown)) /* :351 */
                 {
                     var worst = longRunning[0];                                     /* :353 */
@@ -243,9 +244,31 @@ public sealed partial class AlertEngine
                     readClock.Restart();
                 }
             }
-            else if (_activeLongRunningQueryAlert.TryGetValue(key, out var wasLongRunning) && wasLongRunning) /* :395 */
+            else if (_openLongRunningQueryAlert.TryGetValue(key, out var openedAt)) /* :395 */
             {
-                _activeLongRunningQueryAlert[key] = false;
+                /* #13779: no row can also mean that nothing read the query's database. The capture that opened the alert can be older than the alert. */
+                var last = await _readAdapter.GetLongRunningQueryLastCapturesAsync(
+                    key,
+                    openedAt.AddMinutes(-SnapshotPassReach.LastCaptureMinutes),
+                    now,
+                    lrqThresholdMinutes,
+                    _settings.LongRunningQueryExcludeSpServerDiagnostics,
+                    _settings.LongRunningQueryExcludeWaitFor,
+                    _settings.LongRunningQueryExcludeBackups,
+                    _settings.LongRunningQueryExcludeMiscWaits,
+                    _settings.LongRunningQueryExcludeCdc,
+                    _settings.ExcludedDatabases,
+                    exclusions,
+                    ct);
+                readClock.Restart();
+                var standing = LongRunningQueryStanding.Judge(last, now);
+                if (standing.StaysOpen)
+                {
+                    _checkFailures.Succeeded((key, "long-running queries"));
+                    return;
+                }
+
+                _openLongRunningQueryAlert.TryRemove(key, out _);
                 await ClearOccurrencesAsync(key, LongRunningQueryWatermarkMetric);                          /* :397 */
                 readClock.Restart();
                 if (!suppressed)                                                    /* :398 */
@@ -253,7 +276,9 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, "Long-Running Query",
                         "Long-Running Queries Cleared",                             /* :401 */
-                        $"{serverName}: No queries over threshold"), ct);           /* :402 */
+                        standing.Reason is null
+                            ? $"{serverName}: No queries over threshold"            /* :402 */
+                            : $"{serverName}: Long-Running Query alert resolved - {standing.Reason}"), ct);
                 }
             }
             _checkFailures.Succeeded((key, "long-running queries"));
