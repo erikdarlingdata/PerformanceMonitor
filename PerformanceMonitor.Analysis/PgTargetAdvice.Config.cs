@@ -331,7 +331,7 @@ public static partial class PgTargetAdvice
                 "its entries in shared memory, so a larger value costs a little more of it.");
     }
 
-    /// <summary>The fact metadata keys <see cref="ComposeSubscriptionStalled"/> reads (#12101): how many subscriptions have no apply worker, and the apply and sync errors that rose in the window.</summary>
+    /// <summary>The fact metadata keys <see cref="ComposeSubscriptionStalled"/> reads (#12101): whether the named subscription has no apply worker, and its own apply and sync errors in the window.</summary>
     public const string SubscriptionNoWorkerKey = "no_worker";
     public const string SubscriptionApplyErrorsKey = "apply_errors";
     public const string SubscriptionSyncErrorsKey = "sync_errors";
@@ -350,7 +350,7 @@ public static partial class PgTargetAdvice
 
         var reasons = new List<string>();
         if (noWorker > 0)
-            reasons.Add($"{noWorker.ToString("0", CultureInfo.InvariantCulture)} enabled with no apply worker running");
+            reasons.Add("enabled with no apply worker running");
         if (applyErrors > 0)
             reasons.Add($"{applyErrors.ToString("0", CultureInfo.InvariantCulture)} apply error{(applyErrors == 1 ? string.Empty : "s")} in the window");
         if (syncErrors > 0)
@@ -358,7 +358,7 @@ public static partial class PgTargetAdvice
         var why = reasons.Count > 0 ? " (" + string.Join(", ", reasons) + ")" : string.Empty;
 
         return new AdviceBlock(
-            Headline: $"{name}{where} is not applying changes{why}{others}",
+            Headline: $"{name}{where} {(noWorker == 0 && applyErrors == 0 && syncErrors > 0 ? "cannot finish a table's initial copy" : "is not applying changes")}{why}{others}",
             Investigation:
                 "A logical subscription applies the publisher's changes through an apply worker. With no worker the subscriber falls behind and the publisher's replication slot " +
                 "keeps WAL until the subscriber returns. A worker restarts after an error and fails again on the same change, which counts an apply error each time, and a table " +

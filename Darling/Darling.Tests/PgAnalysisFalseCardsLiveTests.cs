@@ -168,6 +168,27 @@ public sealed class PgAnalysisFalseCardsLiveTests
         Assert.Contains($"large{largeDatabases - 1}", PgTargetScorer.GrowthNamedDatabases(fact));
     }
 
+    /// <summary>#13479: a running worker whose errors stopped has recovered, and a failing one is named with its own figures.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASubscriptionThatRecovered_IsNotStalled_AndLendsNoFiguresToTheOneThatIs(bool anotherFails)
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        await store.SubscriptionAsync("a_recovered", 0, 7, 7, 7, 7);
+        if (anotherFails)
+            await store.SubscriptionAsync("b_failing", 0, 0, 0, 1, 2);
+
+        var fact = (await store.FactsAsync()).SingleOrDefault(f => f.Key == PgTargetFactKeys.SubscriptionStalled);
+
+        Assert.Equal(anotherFails ? "b_failing" : null, fact?.ObjectName);
+        if (fact is not null)
+        {
+            Assert.Equal(1, fact.Value);
+            Assert.Equal(2, fact.Metadata[PgTargetAdvice.SubscriptionApplyErrorsKey]);
+        }
+    }
+
     private static async Task<Store> StoreAsync(string engineKind, int major)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -239,6 +260,16 @@ VALUES ($1, $2, $3, 'pg_log_events', $4, 120, 'SUCCESS', NULL, 0, 90, 30)",
 INSERT INTO pg_database_size_stats (collection_id, collection_time, server_id, server_name, database_name, size_bytes, total_bytes)
 VALUES ($1, $2, $3, $4, $5, $6, NULL)",
                     CollectionIdGenerator.Next(), s_end.AddHours(-hoursAgo), ServerId, ServerName, database, bytes);
+        }
+
+        /// <summary>One capture every five minutes, the last one at the window's end, each with a running worker and the given apply error count.</summary>
+        public async Task SubscriptionAsync(string name, params long[] applyErrorCounts)
+        {
+            for (var i = 0; i < applyErrorCounts.Length; i++)
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_subscription_stats (collection_id, collection_time, server_id, server_name, subscription_name, database_name, enabled, apply_pid, sync_worker_count, apply_error_count, sync_error_count)
+VALUES ($1, $2, $3, $4, $5, 'appdb', true, 4242, 0, $6, 0)",
+                    CollectionIdGenerator.Next(), s_end.AddMinutes(-5 * (applyErrorCounts.Length - i)), ServerId, ServerName, name, applyErrorCounts[i]);
         }
 
         public async ValueTask DisposeAsync()

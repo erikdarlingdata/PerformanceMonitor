@@ -33,11 +33,12 @@ public static class DarlingPgSubscriptionReader
 
     /// <param name="ApplyErrorsInWindow">NULL below PostgreSQL 15, which has no error counters.</param>
     /// <param name="SyncSeqErrorsInWindow">The sequence synchronization worker's errors (#12284). NULL below PostgreSQL 19, which has no such worker, so a blank is never read as zero errors.</param>
+    /// <param name="ErrorsInNewestCaptures">Apply and sync errors counted in the newest 3 captures of this subscription. A failing worker restarts within seconds, so it adds one to each capture. NULL without error counters.</param>
     /// <param name="Samples">Captures of this subscription in the window.</param>
     public sealed record PgSubscriptionRow(
         string? DatabaseName, string? SubscriptionName, bool? Enabled, long? ApplyPid, int? SyncWorkerCount,
         string? ReceivedLsn, string? LatestEndLsn, DateTime? LastMsgReceiptTime, DateTime? LatestEndTime, double? LagSeconds,
-        long? ApplyErrorsInWindow, long? SyncErrorsInWindow, DateTime? StatsReset, DateTime CapturedAt, long Samples, long? SyncSeqErrorsInWindow = null)
+        long? ApplyErrorsInWindow, long? SyncErrorsInWindow, DateTime? StatsReset, DateTime CapturedAt, long Samples, long? SyncSeqErrorsInWindow = null, long? ErrorsInNewestCaptures = null)
     {
         public string State => StateOf(Enabled, ApplyPid);
     }
@@ -74,13 +75,15 @@ public static class DarlingPgSubscriptionReader
             WHERE NOT EXISTS (SELECT 1 FROM last_run AS r WHERE r.rows_collected = 0 AND r.collection_time > n.at)
         )
         SELECT database_name, subscription_name, enabled, apply_pid, sync_worker_count, received_lsn, latest_end_lsn,
-               last_msg_receipt_time, latest_end_time, lag_seconds, apply_errors, sync_errors, stats_reset, collection_time, samples, sync_seq_errors
+               last_msg_receipt_time, latest_end_time, lag_seconds, apply_errors, sync_errors, stats_reset, collection_time, samples, sync_seq_errors, newest_errors
         FROM (
             SELECT database_name, subscription_name, enabled, apply_pid, sync_worker_count, received_lsn, latest_end_lsn,
                    last_msg_receipt_time, latest_end_time, lag_seconds, stats_reset, collection_time,
                    sum(apply_delta) OVER per_sub AS apply_errors,
                    sum(sync_delta) OVER per_sub AS sync_errors,
                    sum(sync_seq_delta) OVER per_sub AS sync_seq_errors,
+                   sum(apply_delta + sync_delta) OVER (PARTITION BY database_name, subscription_name
+                                                       ORDER BY collection_time ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS newest_errors,
                    count(*) OVER per_sub AS samples,
                    row_number() OVER (PARTITION BY database_name, subscription_name ORDER BY collection_time DESC) AS rn
             FROM (
@@ -139,7 +142,7 @@ public static class DarlingPgSubscriptionReader
             rows.Add(new PgSubscriptionRow(
                 S(0), S(1), reader.IsDBNull(2) ? null : reader.GetBoolean(2), L(3), reader.IsDBNull(4) ? null : reader.GetInt32(4),
                 S(5), S(6), T(7), T(8), reader.IsDBNull(9) ? null : reader.GetDouble(9),
-                L(10), L(11), T(12), DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc), reader.GetInt64(14), L(15)));
+                L(10), L(11), T(12), DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc), reader.GetInt64(14), L(15), L(16)));
         }
 
         return rows;

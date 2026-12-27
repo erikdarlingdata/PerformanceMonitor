@@ -51,7 +51,7 @@ public sealed class DarlingMcpPgSubscriptionTools
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of captures ending at as_of (default 24). Error counts are summed over this window.")] int hours_back = 24,
         [Description("Limit to one subscription by name. Omit for all.")] string? subscription_name = null,
-        [Description("Maximum subscriptions to list, stalled ones (no apply worker, or errors in the window) first. Default and most 200.")] int limit = MaxListed,
+        [Description("Maximum subscriptions to list, stalled ones (no apply worker, or errors in the newest captures) first. Default and most 200.")] int limit = MaxListed,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)
     {

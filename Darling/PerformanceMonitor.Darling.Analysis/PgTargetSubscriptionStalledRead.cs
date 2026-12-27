@@ -17,7 +17,8 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// <summary>
 /// #12101: the decision behind <see cref="PgTargetFactKeys.SubscriptionStalled"/>. It takes the rows <c>get_pg_subscriptions</c>
 /// returns, so the analysis and the read state the same numbers. A subscription counts when it is enabled with no apply worker, or
-/// its apply or sync errors rose in the window. Errors count whatever the enabled flag says, because
+/// its apply or sync errors rose in the window. With a worker running the errors must have risen in the newest captures too, because
+/// an older error is one it recovered from (#13479). For a disabled subscription the whole window counts, because
 /// <c>disable_on_error</c> disables a subscription on the very error that stalled it. A disabled subscription with no new errors is
 /// its owner's choice. The error counters are NULL below PostgreSQL 15, and NULL counts as no errors.
 /// </summary>
@@ -45,6 +46,8 @@ public static class PgTargetSubscriptionStalledFinding
             var sync = row.SyncErrorsInWindow ?? 0;
             if (!missing && apply <= 0 && sync <= 0)
                 continue;
+            if (row.State == DarlingPgSubscriptionReader.StateStreaming && row.ErrorsInNewestCaptures == 0)
+                continue;
 
             stalled.Add(row);
             if (missing)
@@ -56,7 +59,7 @@ public static class PgTargetSubscriptionStalledFinding
         return stalled.Count == 0 ? null : new Decision(stalled, noWorker, applyErrors, syncErrors);
     }
 
-    /// <summary>The fact for <paramref name="decision"/>: Value is how many subscriptions are stalled, the first one rides in the names and the totals in the metadata.</summary>
+    /// <summary>The fact for <paramref name="decision"/>: Value is how many subscriptions are stalled, the first one rides in the names and its own figures in the metadata.</summary>
     public static Fact ToFact(Decision decision, int serverId)
     {
         ArgumentNullException.ThrowIfNull(decision);
@@ -71,9 +74,9 @@ public static class PgTargetSubscriptionStalledFinding
             DatabaseName = first.DatabaseName,
             ObjectName = first.SubscriptionName,
         };
-        fact.Metadata[PgTargetAdvice.SubscriptionNoWorkerKey] = decision.NoWorker;
-        fact.Metadata[PgTargetAdvice.SubscriptionApplyErrorsKey] = decision.ApplyErrors;
-        fact.Metadata[PgTargetAdvice.SubscriptionSyncErrorsKey] = decision.SyncErrors;
+        fact.Metadata[PgTargetAdvice.SubscriptionNoWorkerKey] = first.State == DarlingPgSubscriptionReader.StateNoWorker ? 1 : 0;
+        fact.Metadata[PgTargetAdvice.SubscriptionApplyErrorsKey] = Math.Max(0, first.ApplyErrorsInWindow ?? 0);
+        fact.Metadata[PgTargetAdvice.SubscriptionSyncErrorsKey] = Math.Max(0, first.SyncErrorsInWindow ?? 0);
         return fact;
     }
 }
@@ -83,7 +86,7 @@ public sealed partial class PgTargetFactCollector
     /// <summary>
     /// #12101: <c>PG_SUBSCRIPTION_STALLED</c>. Reads the <c>pg_subscription_stats</c> captures of the last
     /// <see cref="PgTargetSubscriptionStalledFinding.WindowHours"/> hours through <see cref="DarlingPgSubscriptionReader"/> and
-    /// emits one fact when a subscription has no apply worker or its errors rose. No capture emits nothing.
+    /// emits one fact when a subscription has no apply worker or its errors still rise. No capture emits nothing.
     /// </summary>
     private async Task ReadSubscriptionStalledFactAsync(AnalysisContext context, List<Fact> facts)
     {
