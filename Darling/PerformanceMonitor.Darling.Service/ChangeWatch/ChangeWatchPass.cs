@@ -217,7 +217,7 @@ WHERE after.hit IS NULL";
     /// (#13766). Their plan-snapshot changes are the primary's. By the rule of <see cref="PgSecondaryReplicaScope"/>, stale or unreadable
     /// snapshots leave nothing out: a day-old SECONDARY row would drop this node's real plan changes.</summary>
     internal async Task<IReadOnlySet<string>> ReadReplicaDatabasesAsync(int serverId, DateTime end, CancellationToken cancellationToken)
-        => await PgSecondaryReplicaScope.ReadAsync(_readSource, serverId, end, _logger, cancellationToken, withForwarders: true);
+        => await PgSecondaryReplicaScope.ReadAsync(_readSource, serverId, end, withForwarders: true, _logger, cancellationToken);
 
     private readonly NpgsqlDataSource _readSource;
     private readonly ChangeWatchStore _store;

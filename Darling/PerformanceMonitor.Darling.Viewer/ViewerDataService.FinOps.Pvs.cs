@@ -151,7 +151,7 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
         if (!PvsStatsCollector.Instance.AppliesTo(target)) return (rows, null);
 
         var at = PvsSecondaryNote.ScopeTimeUtc(snapshot);
-        var secondary = await PgSecondaryReplicaScope.ReadAsync(_dataSource, serverId, at, logger: null, cancellationToken);
+        var secondary = await PgSecondaryReplicaScope.ReadAsync(_dataSource, serverId, at, withForwarders: false, logger: null, cancellationToken);
         var forwarder = await PgPvsMissingRowReads.ForwarderDatabasesAsync(
             _dataSource, serverId, at, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
         return (rows, PvsSecondaryNote.WithoutRow(secondary, rows.Select(r => r.DatabaseName), databaseNames, forwarderDatabases: forwarder));

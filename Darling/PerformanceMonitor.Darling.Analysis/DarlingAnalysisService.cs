@@ -235,7 +235,7 @@ public sealed class DarlingAnalysisService
     {
         try
         {
-            return await PgSecondaryReplicaScope.ReadAsync(_postgres, serverId, windowEndUtc, _logger, cancellationToken, withForwarders: true);
+            return await PgSecondaryReplicaScope.ReadAsync(_postgres, serverId, windowEndUtc, withForwarders: true, _logger, cancellationToken);
         }
         catch (Exception ex) when (AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
         {
