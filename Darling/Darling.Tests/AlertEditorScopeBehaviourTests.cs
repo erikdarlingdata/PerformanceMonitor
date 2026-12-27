@@ -119,6 +119,27 @@ public sealed class AlertEditorScopeBehaviourTests
     }
 
     [Fact]
+    public void AMeasureNoSqlServerPlatformCollects_IsNamedByItsEngine_AndASqlServerOneIsNot()
+    {
+        // #13761: a PostgreSQL measure listed the four SQL Server platforms it is missing from, on-prem included.
+        foreach (var (key, engine) in new[] { ("platformsPostgres", "PostgreSQL"), ("platformsAurora", "Aurora") })
+        {
+            var shape = Run().GetProperty(key);
+            var texts = Strings(shape.GetProperty("titles")).Append(Assert.Single(Strings(shape.GetProperty("badges"))));
+            Assert.All(texts, t =>
+            {
+                Assert.StartsWith(engine, t, StringComparison.Ordinal);
+                Assert.DoesNotContain("on-prem", t, StringComparison.Ordinal);
+            });
+        }
+
+        Assert.Empty(Strings(Run().GetProperty("platformsSqlServer").GetProperty("badges")));
+        var partial = Assert.Single(Strings(Run().GetProperty("platformsNoAzureDb").GetProperty("badges")));
+        Assert.Contains("Azure SQL DB", partial, StringComparison.Ordinal);
+        Assert.DoesNotContain("PostgreSQL", partial, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ANewRule_StartsWithTheViewersValues_AndAStoredRuleKeepsItsOwn()
     {
         var shape = Run();

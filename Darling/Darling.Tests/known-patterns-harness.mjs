@@ -64,7 +64,7 @@ globalThis.fetch = async (url, init) => {
   }
   let body = {};
   if (u.startsWith("/api/session")) body = { can_edit: canEdit };
-  else if (u.startsWith("/api/admin/servers")) body = { servers: [{ server_id: 7, server_name: "srv-a", display_name: "Server A" }, { server_id: 9, server_name: "srv-b" }] };
+  else if (u.startsWith("/api/admin/servers")) body = { servers: [{ server_id: 7, server_name: "srv-a", display_name: "Server A" }, { server_id: 9, server_name: "srv-b" }, { server_id: 11, server_name: "10.0.0.1", display_name: "Twin" }, { server_id: 12, server_name: "10.0.0.2", display_name: "Twin" }] };
   else if (u.includes("/get_known_patterns")) { listReads++; body = { entries_returned: entries.length, known_patterns: entries }; }
   return { status: 200, ok: true, text: async () => JSON.stringify(body) };
 };

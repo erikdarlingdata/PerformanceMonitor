@@ -159,8 +159,8 @@ public sealed class DarlingMcpPgIndexUsageTools
              + " Two things this data still cannot see: a query that runs less often than the window is "
              + "long - a monthly or quarterly report will look identical to a dead index over 90 days - and "
              + "a rare query whose plan is only acceptable because this index exists. Widen hours_back to "
-             + "the longest interval any scheduled job runs on before acting, and prefer making the index "
-             + "invisible to the planner first where you can, so the change is reversible without a rebuild.";
+             + "the longest interval any scheduled job runs on before acting. Keep the output of "
+             + "pg_get_indexdef first, so the index can be built again, and use DROP INDEX CONCURRENTLY, which does not block writes.";
     }
 
     /// <summary>
@@ -578,6 +578,12 @@ public sealed class DarlingMcpPgIndexUsageTools
                 hints);
             return await DarlingServerOfflineNote.EmptyAsync(
                 postgres, serverId, displayName, end, DarlingMcpWindowNotice.FinishEmpty(answer, notice), cancellationToken, start);
+        }
+
+        if (probe.SnapshotsInWindow == 0
+            && await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, serverId, start, end, hints, cancellationToken) is { } addedLater)
+        {
+            return addedLater;
         }
 
         return await DarlingServerOfflineNote.UnavailableAsync(

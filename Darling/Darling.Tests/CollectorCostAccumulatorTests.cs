@@ -6,8 +6,11 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Linq;
+using System.Text.Json;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
 namespace Darling.Tests;
@@ -59,5 +62,21 @@ public class CollectorCostAccumulatorTests
         acc.Record(1, "", 100, 500, 10);
 
         Assert.Empty(acc.Drain());
+    }
+
+    /// <summary>#13734: the trend's first day starts at the read's time of day, so it is marked like today. A window from midnight has a whole first day.</summary>
+    [Theory]
+    [InlineData(15, new[] { true, false, false, true })]
+    [InlineData(0, new[] { false, false, false, true })]
+    public void ATrend_MarksTheDaysItHoldsOnlyInPart(int hour, bool[] partial)
+    {
+        var today = new DateTime(2026, 3, 10);
+        var now = today.AddHours(hour);
+        var trend = Enumerable.Range(0, 4)
+            .Select(i => new DarlingCollectorCostReader.CollectorCostDailyPoint(today.AddDays(i - 3), 100, 1000, 50))
+            .ToList();
+
+        using var answer = JsonDocument.Parse(DarlingMcpCollectorCostTools.BuildTrendJson("query_store", 3, trend, now.AddDays(-3), now));
+        Assert.Equal(partial, answer.RootElement.GetProperty("trend").EnumerateArray().Select(d => d.GetProperty("partial").GetBoolean()));
     }
 }

@@ -56,6 +56,20 @@ export function orderServers(rows) {
 }
 
 /**
+ * The picker options in `options`, each with a label no other one has: a shared `label` carries the server's address, `address` or else
+ * `value`. The address stands alone when it starts with the label, as host:database does for an Azure SQL database with no typed name.
+ */
+export function distinctLabels(options) {
+  const count = new Map();
+  for (const o of options) count.set(o.label, (count.get(o.label) || 0) + 1);
+  return options.map((o) => {
+    const address = String(o.address ?? o.value ?? "");
+    if (count.get(o.label) < 2 || !address) return o;
+    return { ...o, label: address.startsWith(o.label) ? address : o.label + " (" + address + ")" };
+  });
+}
+
+/**
  * The name a person reads for the server whose connection key is `key` (#6157): the display name the fleet cards or
  * list_servers rows carry, or the key itself when the server is not in `rows` or has no display name.
  */

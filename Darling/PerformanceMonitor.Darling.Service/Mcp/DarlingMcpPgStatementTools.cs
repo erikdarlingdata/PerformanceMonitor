@@ -197,6 +197,7 @@ public sealed class DarlingMcpPgStatementTools
                             "pg_statement_stats", hoursBack, "executed statements", DatabaseFilter.All, requireDeltaBaseline: true,
                             watched: await CollectorWatchReader.JudgeAsync(postgres, resolved.ServerId, null, "pg_statement_stats", windowStart, now, cancellationToken: cancellationToken))
                         : null)
+                    ?? await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, resolved.ServerId, windowStart, now, null, cancellationToken)
                     ?? await DarlingServerOfflineNote.UnavailableAsync(
                         postgres, resolved.ServerId, resolved.DisplayName,
                         "No PostgreSQL query statistics for this server and window. Check that "
