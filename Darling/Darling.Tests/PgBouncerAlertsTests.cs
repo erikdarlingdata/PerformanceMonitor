@@ -47,6 +47,9 @@ public sealed class PgBouncerAlertsTests
     {
         var finding = Assert.Single(Evaluate(new PostgresPgBouncerPool("a:6432", "app", "web", 1, 20_000_000, null, 20, null)));
         Assert.DoesNotContain("in use", finding.ShortMessage);
+        Assert.DoesNotContain("so_reuseport", finding.ShortMessage);
+        var shared = Assert.Single(Evaluate(new PostgresPgBouncerPool("a:6432", "app", "web", 1, 20_000_000, null, 20, null, SharesPort: true)));
+        Assert.Contains("so_reuseport", shared.ShortMessage);
     }
 
     private static List<PostgresAlertEvaluator.Finding> Evaluate(PostgresPgBouncerPool pool) =>

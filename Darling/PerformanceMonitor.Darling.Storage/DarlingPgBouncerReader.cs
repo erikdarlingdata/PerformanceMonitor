@@ -35,8 +35,9 @@ public static class DarlingPgBouncerReader
     /// <summary>The newest run in which a console answered, empty when none did, and the failure when the newest run is a later one.</summary>
     public sealed record PoolsView(List<PoolRow> Rows, ConsoleFailure? Failure);
 
-    /// <summary>The addresses without traffic figures because several PgBouncer processes share their port.</summary>
-    public sealed record SharedPort(IReadOnlyList<string> Addresses, string Line, string Message);
+    /// <summary>The addresses whose port several PgBouncer processes share. <see cref="Line"/> and <see cref="Message"/> say why they have no
+    /// traffic, <see cref="FiguresLine"/> and <see cref="FiguresMessage"/> that their other figures are of one process.</summary>
+    public sealed record SharedPort(IReadOnlyList<string> Addresses, string Line, string Message, string FiguresLine, string FiguresMessage);
 
     /// <summary>The shared-port addresses of an answer, or null when there is none.</summary>
     public static SharedPort? SharedPorts(IReadOnlyList<ConsoleRow> consoles)
@@ -54,7 +55,13 @@ public static class DarlingPgBouncerReader
                 : string.Create(CultureInfo.InvariantCulture, $"No traffic for {shared.Count} of {consoles.Count} addresses that share a port (so_reuseport)."),
             "With so_reuseport on, each sign-in can reach another PgBouncer process, and each process has its own totals. "
             + "Give each process its own port and list one address per process in pgBouncer in darling.json. "
-            + "Traffic returns when no sample of the window was taken with so_reuseport on.");
+            + "Traffic returns when no sample of the window was taken with so_reuseport on.",
+            shared.Count == consoles.Count
+                ? "Pools, waiting and clients are of one PgBouncer process of several (so_reuseport)."
+                : string.Create(CultureInfo.InvariantCulture, $"For {shared.Count} of {consoles.Count} addresses, the figures are of one process of several (so_reuseport)."),
+            "With so_reuseport on, each read reaches one of the PgBouncer processes that share the port. The pools, the clients waiting, "
+            + "the client counts and the client list are of that process only, so the address can have more, and two reads can differ. "
+            + "Give each process its own port and list one address per process in pgBouncer in darling.json.");
     }
 
     /// <summary>What a list cut at the row limit says, or empty text when it holds every row.</summary>
@@ -102,7 +109,7 @@ public static class DarlingPgBouncerReader
         }
 
         return new ConsoleFailure(
-            false, $"PgBouncer did not answer for {server}. {said}".TrimEnd(),
+            false, $"PgBouncer did not answer the read for {server}. {said}".TrimEnd(),
             "PgBouncer did not answer in the newest run. Older data is shown.", at);
     }
 
@@ -198,18 +205,22 @@ public static class DarlingPgBouncerReader
     public static readonly string AnsweredPoolsSql = NewestPoolsSql.Replace(
         "AND   n.collection_time <= $3)", "AND   n.collection_time <= $3 AND n.is_total AND n.console_status = 'ok')", StringComparison.Ordinal);
 
-    /// <summary>An address that answered with no pool has 0 clients. One that did not answer has none known.</summary>
+    /// <summary>The addresses of the newest run. Each run writes a total row for every address set, so an address without one is no longer
+    /// set. An address that answered with no pool has 0 clients. One that did not answer has none known.</summary>
     public const string ConsolesSql = """
         WITH newest AS (
-            SELECT DISTINCT ON (t.pgbouncer_address)
+            SELECT
                 t.pgbouncer_address, t.console_status, t.console_message, t.version, t.max_client_conn, t.default_pool_size,
                 t.collection_time
             FROM pg_pgbouncer_pools AS t
             WHERE t.server_id = $1
-            AND   t.collection_time > $2
-            AND   t.collection_time <= $3
             AND   t.is_total
-            ORDER BY t.pgbouncer_address, t.collection_time DESC)
+            AND   t.collection_time = (
+                      SELECT MAX(r.collection_time)
+                      FROM pg_pgbouncer_pools AS r
+                      WHERE r.server_id = $1
+                      AND   r.collection_time > $2
+                      AND   r.collection_time <= $3))
         SELECT
             n.pgbouncer_address, n.console_status, n.console_message, n.version,
             CASE WHEN n.console_status = 'ok' THEN COALESCE((

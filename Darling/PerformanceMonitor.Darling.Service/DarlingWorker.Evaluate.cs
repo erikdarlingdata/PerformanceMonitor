@@ -2874,6 +2874,7 @@ public sealed partial class DarlingWorker
             },
             cancellationToken);
 
+        PostgresReplicationLagRead? lag = null;
         await EvaluatePgStandingFamilyAsync(
             runtime, snapshot, PostgresAlertEvaluator.ReplicationLagMetric, PostgresAlertEvaluator.ReplicationLagClearedTitle,
             "PostgreSQL replication lag alert read",
@@ -2890,10 +2891,12 @@ public sealed partial class DarlingWorker
                     read = read with { Status = PostgresReadStatus.NoSample };
                 }
 
+                lag = read;
                 return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluateReplicationLag(read));
             },
             cancellationToken,
-            (PostgresAlertEvaluator.ReplicationLagBreachSamples, PostgresAlertEvaluator.ReplicationLagClearSamples));
+            (PostgresAlertEvaluator.ReplicationLagBreachSamples, PostgresAlertEvaluator.ReplicationLagClearSamples),
+            standby => lag?.SampleOf(standby));
 
         /* #12875: only a server with Patroni addresses is read, once per sweep, and both families judge that one answer. */
         if (!string.IsNullOrWhiteSpace(runtime.Target.PatroniUrls))
@@ -2973,17 +2976,19 @@ public sealed partial class DarlingWorker
                 _thresholdOverrides.Resolve(AlertThresholdKey.DiskCriticalFreeGb, snapshot.ServerKey, null, alertSettings.DiskCriticalFreeGb),
                 alertSettings.ExcludedVolumes);
 
+            PostgresStorageRead? storage = null;
             await EvaluatePgStandingFamilyAsync(
                 runtime, snapshot, PostgresAlertEvaluator.StorageLowMetric, PostgresAlertEvaluator.StorageLowClearedTitle,
                 "PostgreSQL low storage alert read",
                 volume => $"{snapshot.ServerName}: {volume} is back above the Low Disk bars",
                 async () =>
                 {
-                    var read = await adapter.GetStorageAsync(runtime.ServerId, cancellationToken);
+                    var read = storage = await adapter.GetStorageAsync(runtime.ServerId, cancellationToken);
                     return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluateStorage(read, bars));
                 },
                 cancellationToken,
-                (PostgresAlertEvaluator.StorageBreachSamples, PostgresAlertEvaluator.StorageClearSamples));
+                (PostgresAlertEvaluator.StorageBreachSamples, PostgresAlertEvaluator.StorageClearSamples),
+                volume => storage?.SampleOf(volume));
         }
     }
 
@@ -3096,7 +3101,7 @@ public sealed partial class DarlingWorker
                                     BuildPgSubjectIncident(snapshot.FingerprintServerName, finding.MetricName, finding.Subject, finding.Subject),
                                 },
                             },
-                            "collection", result.NewestSampleUtc, now),
+                            "collection", sampleOf?.Invoke(finding.Subject) ?? result.NewestSampleUtc, now),
                         DetailText: null,
                         finding.NumericCurrentValue,
                         finding.NumericThresholdValue,
@@ -3485,7 +3490,8 @@ public sealed partial class DarlingWorker
                 : row.RootBackendId.ToString(CultureInfo.InvariantCulture),
             new[]
             {
-                $"root pid {row.RootPid} blocking {row.TotalVictims} {(row.TotalVictims == 1 ? "session" : "sessions")}"
+                (row.RootPid == 0 ? "prepared transaction (see pg_prepared_xacts)" : $"root pid {row.RootPid}")
+                    + $" blocking {row.TotalVictims} {(row.TotalVictims == 1 ? "session" : "sessions")}"
                     + (row.Databases.Length > 0 ? $" in [{string.Join(", ", row.Databases)}]" : string.Empty)
                     /* AlertContextBuilders.TruncateText — same reasoning as BuildPgDeadlockIncident's
                        VictimStatement: root queries are commonly multi-line and otherwise unbounded. */
