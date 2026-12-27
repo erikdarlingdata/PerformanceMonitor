@@ -454,6 +454,10 @@ public partial class SettingsWindow : Window
         }
 
         bool written = App.WriteSettingsDocument(root, "settings");
+        if (written)
+        {
+            ListTextsSaved();
+        }
 
         /* _saved is what stops OnClosing reverting the live theme preview, so it has to
            mean "the theme reached settings.json" and not "Save was clicked". Set unconditionally it makes
@@ -1009,8 +1013,20 @@ public partial class SettingsWindow : Window
         return true;
     }
 
-    /// <summary>The text of each exclusion list box when it was filled or last applied. A box that still shows it was not edited.</summary>
+    /// <summary>The text of each exclusion list box when it was filled or last saved. A box that still shows it was not edited.</summary>
     private readonly Dictionary<System.Windows.Controls.TextBox, string> _listTextAsFilled = new();
+
+    /// <summary>The list texts of a Save whose file is not written yet.</summary>
+    private readonly Dictionary<System.Windows.Controls.TextBox, string> _listTextApplied = new();
+
+    /// <summary>After a failed write the boxes still count as edited, so the next Save takes their text again.</summary>
+    internal void ListTextsSaved()
+    {
+        foreach (var (box, text) in _listTextApplied)
+        {
+            _listTextAsFilled[box] = text;
+        }
+    }
 
     private void FillList(System.Windows.Controls.TextBox box, List<string> entries)
     {
@@ -1054,6 +1070,7 @@ public partial class SettingsWindow : Window
     /// its stored one).</summary>
     internal void ApplyAlertSettings(JsonNode root, SettingsValidationErrors validationErrors)
     {
+        _listTextApplied.Clear();
         App.MinimizeToTray = MinimizeToTrayCheckBox.IsChecked == true;
         App.AlertsEnabled = AlertsEnabledCheckBox.IsChecked == true;
         App.NotifyConnectionChanges = NotifyConnectionCheckBox.IsChecked == true;
@@ -1144,7 +1161,7 @@ public partial class SettingsWindow : Window
         else
         {
             App.AlertLongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(excludedPrefixes).ToList();
-            _listTextAsFilled[AlertLrqExcludedProgramNamePrefixesBox] = AlertLrqExcludedProgramNamePrefixesBox.Text;
+            _listTextApplied[AlertLrqExcludedProgramNamePrefixesBox] = AlertLrqExcludedProgramNamePrefixesBox.Text;
         }
         var excludedLogins = ReadList(AlertLrqExcludedLoginsBox, App.AlertLongRunningQueryExcludedLogins, SettingsListText.SplitLines);
         if (LongRunningQueryExclusions.Refusal(excludedLogins, "Excluded logins") is { } tooManyLogins)
@@ -1152,12 +1169,12 @@ public partial class SettingsWindow : Window
         else
         {
             App.AlertLongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(excludedLogins).ToList();
-            _listTextAsFilled[AlertLrqExcludedLoginsBox] = AlertLrqExcludedLoginsBox.Text;
+            _listTextApplied[AlertLrqExcludedLoginsBox] = AlertLrqExcludedLoginsBox.Text;
         }
         App.AlertExcludedDatabases = ReadList(AlertExcludedDatabasesBox, App.AlertExcludedDatabases, SettingsListText.SplitLines);
         App.AlertExcludedVolumes = ReadList(AlertExcludedVolumesBox, App.AlertExcludedVolumes, text => VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(text)).ToList());
-        _listTextAsFilled[AlertExcludedDatabasesBox] = AlertExcludedDatabasesBox.Text;
-        _listTextAsFilled[AlertExcludedVolumesBox] = AlertExcludedVolumesBox.Text;
+        _listTextApplied[AlertExcludedDatabasesBox] = AlertExcludedDatabasesBox.Text;
+        _listTextApplied[AlertExcludedVolumesBox] = AlertExcludedVolumesBox.Text;
         App.AlertTempDbSpaceEnabled =AlertTempDbSpaceCheckBox.IsChecked == true;
         if (WholeNumberBox(AlertTempDbSpaceThresholdBox, 1, 100, "tempdb space usage over (%)", validationErrors, out var tdbValue))
             App.AlertTempDbSpaceThresholdPercent = tdbValue;

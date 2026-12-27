@@ -744,6 +744,55 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         });
     }
 
+    /// <summary>#13617: a list typed into a box stays an edit until the file holds it. After that a change made elsewhere stays.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ATypedList_IsTakenAgainByTheNextSave_UntilTheFileWasWritten(bool written)
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                var window = NewWindow();
+                string[] names = ["AlertExcludedDatabasesBox", "AlertExcludedVolumesBox", "AlertLrqExcludedLoginsBox", "AlertLrqExcludedProgramNamePrefixesBox"];
+                foreach (var name in names)
+                {
+                    ((TextBox)window.FindName(name)).Text = "typed";
+                }
+
+                window.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
+                if (written)
+                {
+                    window.ListTextsSaved();
+                }
+
+                App.AlertExcludedDatabases = ["elsewhere"];
+                App.AlertExcludedVolumes = ["elsewhere"];
+                App.AlertLongRunningQueryExcludedLogins = ["elsewhere"];
+                App.AlertLongRunningQueryExcludedProgramNamePrefixes = ["elsewhere"];
+                window.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
+
+                string[] expected = [written ? "elsewhere" : "typed"];
+                Assert.Equal(expected, App.AlertExcludedDatabases);
+                Assert.Equal(expected, App.AlertExcludedVolumes);
+                Assert.Equal(expected, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(expected, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+    }
+
     [Fact]
     public void AnExclusionWithAComma_SurvivesASave()
     {
