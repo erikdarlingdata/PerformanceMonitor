@@ -82,13 +82,40 @@ public sealed class FinOpsFailedReadTests
         consumers.ItemsSource = new[] { "row" };
         tab.MarkShown(summary, First, 0);
 
+        var update = typeof(FinOpsTab).GetMethod("UpdateUtilizationSummary", Private)!;
+        FrameworkElement[] figures = [.. new[] { "HealthScoreBorder", "ComputeCostCard", "TotalCostCard" }.Select(n => (FrameworkElement)tab.FindName(n))];
+        var read = new UtilizationEfficiencyRow { MonthlyCost = 100m };
+        update.Invoke(tab, [read]);
+
         await LoadAsync(tab, "LoadUtilizationAsync", First);
         Assert.Equal(Visibility.Visible, summary.Visibility);
+        Assert.All(figures, f => Assert.Equal(Visibility.Visible, f.Visibility));
 
         await LoadAsync(tab, "LoadUtilizationAsync", Second);
+        Assert.All(figures, f => Assert.Equal(Visibility.Collapsed, f.Visibility));
         Assert.Equal(Visibility.Collapsed, summary.Visibility);
         Assert.Null(consumers.ItemsSource);
         Assert.Equal(Visibility.Visible, ((TextBlock)tab.FindName("NoUtilizationMessage")).Visibility);
+
+        /* The next good read shows them again. */
+        update.Invoke(tab, [read]);
+        Assert.All(figures, f => Assert.Equal(Visibility.Visible, f.Visibility));
+    });
+
+    /// <summary>The three storage levels share one count: a read that fails after its level was left does not touch the count on screen.</summary>
+    [Fact]
+    public void AFailedReadOfAStorageLevelThatWasLeft_KeepsTheCountOnScreen() => WithTab(async tab =>
+    {
+        var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
+        count.Text = "12 databases";
+        tab.MarkShown((DataGrid)tab.FindName("StorageGrowthDataGrid"), First, 0);
+
+        await LoadAsync(tab, "LoadObjectGrowthAsync", First);
+        Assert.Equal("12 databases", count.Text);
+
+        await LoadAsync(tab, "LoadStorageGrowthAsync", First);
+        Assert.Contains("12 databases", count.Text, StringComparison.Ordinal);
+        Assert.Contains("failed", count.Text, StringComparison.Ordinal);
     });
 
     /// <summary>A switch empties the grids, so going back to the first server finds no rows of it to keep.</summary>

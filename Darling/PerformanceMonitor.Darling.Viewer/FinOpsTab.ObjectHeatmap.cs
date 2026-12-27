@@ -180,6 +180,7 @@ public partial class FinOpsTab
         var (objects, samples) = await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days));
 
         ViewerServerTab.ClientStep(timer, "object growth grid and heatmap", () => BindFinOpsObjectGrowth(databaseName, objects, samples));
+        FinOpsStorageGrowthCountIndicator.Text = objects.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(objects.Count, "object") : "";
         MarkShown(FinOpsObjectGrowthDetailGrid, server);
     }
 
@@ -193,7 +194,6 @@ public partial class FinOpsTab
         var orderedObjects = orderedKeys.Select(k => byKey[k]).ToList();
 
         FinOpsObjectGrowthDetailGrid.ItemsSource = orderedObjects;
-        FinOpsStorageGrowthCountIndicator.Text = orderedObjects.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(orderedObjects.Count, "object") : "";
         FinOpsObjectGrowthNoDataMessage.Visibility = orderedObjects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         /* Heatmap rows are bottom-to-top: the renderer flips vertically (row 0 = bottom), so reverse the

@@ -638,6 +638,9 @@ public partial class FinOpsTab : UserControl
             PhysicalMemoryText.Text = TargetMemoryText.Text = TotalMemoryText.Text = BufferPoolText.Text = "-";
             ClassificationExplanation.Text = "";
             UtilizationContent.Visibility = Visibility.Collapsed;
+            HealthScoreBorder.Visibility = Visibility.Collapsed;
+            ComputeCostCard.Visibility = Visibility.Collapsed;
+            TotalCostCard.Visibility = Visibility.Collapsed;
             return;
         }
 

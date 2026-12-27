@@ -70,7 +70,8 @@ public partial class FinOpsTab
             ProvisioningTrendGrid.ItemsSource = null;
         }),
         [DatabaseResourcesDataGrid] = new(NoDatabaseResourcesMessage, DbResourcesCountIndicator, () => EmptyRows(_dbResourcesFilterMgr)),
-        [StorageGrowthDataGrid] = new(NoStorageGrowthMessage, StorageGrowthCountIndicator, () => EmptyRows(_storageGrowthFilterMgr)),
+        [StorageGrowthDataGrid] = new(NoStorageGrowthMessage, StorageGrowthCountIndicator, () => EmptyRows(_storageGrowthFilterMgr),
+            () => _storageLevel == StorageDrillLevel.Parent),
         [ObjectGrowthDetailGrid] = new(ObjectGrowthNoDataMessage, StorageGrowthCountIndicator, () =>
         {
             ObjectGrowthDetailGrid.ItemsSource = null;
@@ -78,8 +79,9 @@ public partial class FinOpsTab
             {
                 RenderObjectHeatmap(_objDrillDb, [], []);
             }
-        }),
-        [ObjectIndexDetailGrid] = new(ObjectIndexNoDataMessage, StorageGrowthCountIndicator, () => ObjectIndexDetailGrid.ItemsSource = null),
+        }, () => _storageLevel == StorageDrillLevel.Objects),
+        [ObjectIndexDetailGrid] = new(ObjectIndexNoDataMessage, StorageGrowthCountIndicator, () => ObjectIndexDetailGrid.ItemsSource = null,
+            () => _storageLevel == StorageDrillLevel.Indexes),
         [LockingDbSelector] = new(null, null, () => BindLockingDbSelector([])),
         [IndexLockingDataGrid] = new(NoIndexLockingMessage, IndexLockingCountIndicator, () =>
         {

@@ -74,15 +74,7 @@ public sealed class ViewerFailedReadAfterServerChangeTests
     {
         StaTestThread.Run(async () =>
         {
-            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            if (!app.Resources.Contains("NumericCell"))
-            {
-                app.Resources.MergedDictionaries.Add(new ResourceDictionary
-                {
-                    Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml"),
-                });
-            }
-
+            LoadTheme();
             DarlingServer[] servers = [First, Second];
             foreach (var picked in new[] { First, Second })
             {
@@ -111,6 +103,78 @@ public sealed class ViewerFailedReadAfterServerChangeTests
                 Assert.Equal(own, message.Text);
             }
         });
+    }
+
+    /// <summary>The three storage levels share one count: only the level on screen writes it.</summary>
+    [Theory]
+    [InlineData(0, "FinOpsStorageGrowthDataGrid", "12 databases")]
+    [InlineData(1, "FinOpsObjectGrowthDetailGrid", "5 objects")]
+    public void AFailedStorageRefresh_KeepsTheCountOfTheLevelOnScreen(int level, string gridName, string shownCount)
+    {
+        StaTestThread.Run(async () =>
+        {
+            LoadTheme();
+            const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            DarlingServer[] servers = [First, Second];
+            foreach (var picked in servers)
+            {
+                var tab = new FinOpsTab();
+                tab.Initialize(FailingStore(), null);
+                tab.SetServers(servers, First.ServerId, keepSelection: false);
+                ((TabControl)tab.FindName("FinOpsSubTabControl")).SelectedIndex = 2;
+                tab.SetServers(servers, picked.ServerId, keepSelection: false);
+
+                var levelField = typeof(FinOpsTab).GetField("_finopsStorageLevel", hidden)!;
+                levelField.SetValue(tab, Enum.ToObject(levelField.FieldType, level));
+                typeof(FinOpsTab).GetField("_finopsObjDrillDb", hidden)!.SetValue(tab, "drilldb");
+                var count = (TextBlock)tab.FindName("FinOpsStorageGrowthCountIndicator");
+                count.Text = shownCount;
+                tab.MarkShown((DataGrid)tab.FindName(gridName), First);
+
+                await tab.RefreshActiveSubTabAsync();
+
+                var same = picked == First;
+                Assert.Equal(same, count.Text.Contains(shownCount, StringComparison.Ordinal));
+                Assert.Equal(same, count.Text.Contains("failed", StringComparison.Ordinal));
+            }
+        });
+    }
+
+    /// <summary>The object rows of the server before are emptied behind the Databases level, and the count of that level stays.</summary>
+    [Fact]
+    public void AFailedStorageRefresh_EmptiesAHiddenLevelOfAnotherServer_AndKeepsTheCount()
+    {
+        StaTestThread.Run(async () =>
+        {
+            LoadTheme();
+            var tab = new FinOpsTab();
+            tab.Initialize(FailingStore(), null);
+            tab.SetServers([First, Second], Second.ServerId, keepSelection: false);
+            ((TabControl)tab.FindName("FinOpsSubTabControl")).SelectedIndex = 2;
+            var objects = (DataGrid)tab.FindName("FinOpsObjectGrowthDetailGrid");
+            objects.ItemsSource = OneRow(typeof(ObjectSizeGrowthRow));
+            tab.MarkShown(objects, First);
+            var count = (TextBlock)tab.FindName("FinOpsStorageGrowthCountIndicator");
+            count.Text = "12 databases";
+            tab.MarkShown((DataGrid)tab.FindName("FinOpsStorageGrowthDataGrid"), Second);
+
+            await tab.RefreshActiveSubTabAsync();
+
+            Assert.Empty(objects.Items);
+            Assert.Contains("12 databases", count.Text, StringComparison.Ordinal);
+        });
+    }
+
+    private static void LoadTheme()
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        if (!app.Resources.Contains("NumericCell"))
+        {
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml"),
+            });
+        }
     }
 
     private static IList OneRow(Type rowType)
