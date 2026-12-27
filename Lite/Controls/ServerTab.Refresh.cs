@@ -83,7 +83,7 @@ public partial class ServerTab : UserControl
            selection on the UI thread; empty = All (unfiltered). */
         var selected = _selectedDatabases.Count == 0
             ? null
-            : new HashSet<string>(_selectedDatabases, StringComparer.OrdinalIgnoreCase);
+            : new HashSet<string>(_selectedDatabases, StringComparer.Ordinal);
         var (parsed, shown) = await Task.Run(() =>
         {
             var details = DeadlockProcessDetail.ParseFromRows(rows);

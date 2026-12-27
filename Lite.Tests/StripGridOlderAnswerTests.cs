@@ -337,6 +337,27 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(2, held.Row);
     });
 
+    /// <summary>#13662: two databases of a case-sensitive server are two picks, and one of them alone is not "All".</summary>
+    [Fact]
+    public Task TheDatabasePicker_KeepsTwoNamesThatDifferOnlyByCase() => WithTabAsync(tab =>
+    {
+        object? Field(string name) => typeof(ServerTab).GetField(name, Private)!.GetValue(tab);
+        void Pick(params (string Name, bool Ticked)[] boxes)
+        {
+            typeof(ServerTab).GetField("_databaseFilterItems", Private)!.SetValue(tab,
+                boxes.Select(b => new SelectableItem { DisplayName = b.Name, IsSelected = b.Ticked }).ToList());
+            typeof(ServerTab).GetField("_databaseFilterCollectedNames", Private)!.SetValue(tab, boxes.Select(b => b.Name).ToList());
+            typeof(ServerTab).GetMethod("SyncSelectedDatabasesFromItems", Private)!.Invoke(tab, null);
+        }
+
+        Pick(("Orders", false), ("SALES", true), ("Sales", true));
+        Assert.Equal(new[] { "SALES", "Sales" }, ((HashSet<string>)Field("_selectedDatabases")!).Order(StringComparer.Ordinal));
+
+        Pick(("SALES", true), ("Sales", false));
+        Assert.Equal(new[] { "SALES" }, (HashSet<string>)Field("_selectedDatabases")!);
+        return Task.CompletedTask;
+    });
+
     /// <summary>#13614: a range picked on the strip after the click keeps the grid, and the line beside the button says why.</summary>
     [Fact]
     public Task ALiveSnapshot_ThatEndsAfterANewerPick_LeavesThePicksRows_AndSaysSo() => WithTabAsync(async tab =>
