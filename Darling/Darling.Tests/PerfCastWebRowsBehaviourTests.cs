@@ -62,7 +62,7 @@ public sealed class PerfCastWebRowsBehaviourTests
             rows);
         Assert.Equal(new[] { 0, 1, 2 }, root.GetProperty("hours").EnumerateArray().Select(h => h.GetInt32()).ToArray());
         Assert.False(root.GetProperty("cut").GetBoolean());
-        /* #13751: the note that counts the findings the answer left off is drawn, only beside listed findings. */
-        Assert.Equal(new[] { "1 of 2 findings is listed.", null, null }, root.GetProperty("notes").EnumerateArray().Select(n => n.GetString()).ToArray());
+        /* #13751: the page draws the findings note once beside listed findings (with none, the limits rows say it), and the spill reach note. */
+        Assert.Equal(new[] { 1, 0, 1 }, root.GetProperty("drawn").EnumerateArray().Select(n => n.GetInt32()).ToArray());
     }
 }
