@@ -119,8 +119,8 @@ VALUES ($1, $2, $3, 'memory_stats', $4, 1, 'SUCCESS', 1)", id, _serverId, Server
 VALUES ($1, $2, $3, $4, $2, 'db', $5, 51, 1000)", id + i, t, _serverId, ServerName, 60 + i);
 
         for (var i = 0; i < snapshots; i++)
-            await ExecAsync(@"INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms)
-VALUES ($1, $2, $3, $4, $2, 'db', $5, 51, 1000)", id + i, t, _serverId, ServerName, 60 + i);
+            await ExecAsync(@"INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, monitor_loop, database_name, blocked_spid, blocking_spid, wait_time_ms)
+VALUES ($1, $2, $3, $4, $2, 1, 'db', $5, 51, 1000)", id + i, t, _serverId, ServerName, 60 + i);
 
         for (var i = 0; i < deadlocks; i++)
             await ExecAsync(@"INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml)
