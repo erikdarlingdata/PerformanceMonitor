@@ -65,6 +65,7 @@ await new Promise((resolve) => setTimeout(resolve, 50));
 globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({
   server: "a", hours_back: 24, collected_at: T(0), stale: false, waiting: [],
   newest_failure: { status: "precondition", note: "failure line", message: "failure detail", failed_at: T(5) },
+  last_error: null, last_error_read_failed: true,
   consoles: [{ address: "x:6432", status: "ok" }], pools_total: 40, pools: [{ address: "x:6432", database: "one" }],
   traffic_total: 30, traffic_omitted: { addresses: ["y:6432"], note: "shared port", message: "shared detail" }, traffic: [{ address: "x:6432", database: "one" }],
   clients_collected_at: T(0), clients_truncated: true, groups_total: 0, clients: [],

@@ -104,6 +104,6 @@ export function pgBouncerSpecs(ctx) {
       noteQuiet: true,
       noRowsFrom: (data) => (data && data.clients_collected_at ? "No client was connected at " + localTime(data.clients_collected_at) + "." : null),
     }),
-    table("PgBouncer Console", "consoles", PG_BOUNCER_CONSOLE_COLUMNS, "No PgBouncer console is stored.", { noteFrom: (data) => (data && data.last_error) || null, noteQuiet: true }),
+    table("PgBouncer Console", "consoles", PG_BOUNCER_CONSOLE_COLUMNS, "No PgBouncer console is stored.", { noteFrom: (data) => (data && (data.last_error || (data.last_error_read_failed ? "The newest run could not be read, so it is not known whether it failed." : null))) || null, noteQuiet: true }),
   ];
 }

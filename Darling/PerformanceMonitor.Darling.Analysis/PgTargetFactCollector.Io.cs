@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
@@ -200,20 +201,27 @@ FROM sampled";
     }
 
     /// <summary>The settings history of a timing setting, <see cref="DarlingPgIoTiming.Unread"/> when its read fails: only the latency needs it (#13660).</summary>
-    private Task<DarlingPgIoTiming> ReadTimingHistoryAsync(AnalysisContext context, NpgsqlConnection connection, string setting, string collectMethod) =>
+    private Task<DarlingPgIoTiming> ReadTimingHistoryAsync(AnalysisContext context, NpgsqlConnection connection, string setting, string collectMethod, [CallerFilePath] string collectFile = "") =>
         ReadOrElseAsync(context, connection, collectMethod, DarlingPgIoTiming.Unread(setting), ct => DarlingPgIoTiming.ReadAsync(
-            connection, FactCommandTimeoutSeconds, setting, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, ct));
+            connection, FactCommandTimeoutSeconds, setting, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, ct), collectFile);
 
-    /// <summary>A read that only explains the facts. A failure is recorded and leaves <paramref name="connection"/> usable for the next read:
-    /// a command timeout can close it.</summary>
+    /// <summary>A read that only explains the facts. A failure is recorded for the family of <paramref name="collectFile"/>, the caller's, and leaves <paramref name="connection"/> usable for the next read:
+    /// a command timeout can close it. When it cannot be opened again, the facts read so far stand and a later read that needs it fails on its own.</summary>
     private async Task<T> ReadOrElseAsync<T>(
-        AnalysisContext context, NpgsqlConnection connection, string collectMethod, T notKnown, Func<System.Threading.CancellationToken, Task<T>> read)
+        AnalysisContext context, NpgsqlConnection connection, string collectMethod, T notKnown, Func<System.Threading.CancellationToken, Task<T>> read,
+        [CallerFilePath] string collectFile = "")
     {
-        var answer = await ExplainingRead.OrElseAsync(read, notKnown, ex => ReportCollectionFailure(ex, context, collectMethod), context.CancellationToken);
+        var answer = await ExplainingRead.OrElseAsync(read, notKnown, ex => ReportCollectionFailure(ex, context, collectMethod, collectFile), context.CancellationToken);
         if (connection.State != System.Data.ConnectionState.Open)
         {
-            await connection.CloseAsync();
-            await connection.OpenAsync(context.CancellationToken);
+            await ExplainingRead.OrElseAsync(
+                async ct =>
+                {
+                    await connection.CloseAsync();
+                    await connection.OpenAsync(ct);
+                    return true;
+                },
+                false, _ => { }, context.CancellationToken);
         }
 
         return answer;

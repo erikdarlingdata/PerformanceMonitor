@@ -31,7 +31,8 @@ public partial class MainWindow
     /// <summary>Guards the one-time restore of persisted collapse state on first tag load.</summary>
     private bool _collapseRestored;
 
-    private int _tagsLoad;
+    /// <summary>#13634: an answer that comes first is drawn, and an older one never replaces it.</summary>
+    private readonly ReloadOrder _tagsOrder = new();
 
     /// <summary>
     /// Loads the tag forest and assignments, feeds the sidebar projection and rebinds, keeping the server selection. Failures
@@ -44,14 +45,12 @@ public partial class MainWindow
             return;
         }
 
-        var load = ++_tagsLoad;
-
+        var load = _tagsOrder.Begin();
         try
         {
             var tags = await _dataService.GetServerTagsAsync();
             var assignments = await _dataService.GetServerTagAssignmentsAsync();
-            /* #13502: a reload that began later owns the tags. */
-            if (load != _tagsLoad)
+            if (!_tagsOrder.Show(load))
             {
                 return;
             }
