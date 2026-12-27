@@ -84,6 +84,7 @@ public static class DarlingDatabaseProtectionReader
     /// #13430: <c>sys.databases.create_date</c> moves on a rename, and msdb keeps a backup under the name it was taken with. For a row
     /// aliased <c>d</c>, finds the database under its earlier name in the newest protection capture before <c>create_date</c>. The database id
     /// must be in every <c>database_states</c> capture from there to <c>create_date</c>, because an id is reused after a drop.
+    /// Each time and row is its own LATERAL, so it is an index seek. A time subquery as a join condition runs once per stored row.
     /// </summary>
     public const string PriorNameJoinSql = @"
 LEFT JOIN LATERAL
@@ -93,32 +94,39 @@ LEFT JOIN LATERAL
           FROM collect.database_protection AS x
           WHERE x.server_id = d.server_id
           AND   x.collection_time > d.create_date - interval '1 day' AND x.collection_time <= d.create_date) AS seen
-    JOIN collect.database_states AS known
-      ON  known.server_id = d.server_id
-      AND known.collection_time = (
-            SELECT MAX(x.collection_time) FROM collect.database_states AS x
-            WHERE x.server_id = d.server_id
-            AND   x.collection_time > seen.collection_time - interval '1 day' AND x.collection_time <= seen.collection_time)
-    JOIN collect.database_states AS cur
-      ON  cur.server_id = d.server_id
-      AND cur.collection_time = (
-            SELECT MAX(x.collection_time) FROM collect.database_states AS x
-            WHERE x.server_id = d.server_id
-            AND   x.collection_time > d.create_date AND x.collection_time <= d.collection_time)
-      AND cur.database_id = known.database_id
-      AND cur.database_name = d.database_name
-    JOIN collect.database_protection AS p
-      ON  p.server_id = d.server_id
-      AND p.collection_time = seen.collection_time
-      AND p.database_name = known.database_name
-    WHERE known.database_name <> d.database_name
-    AND   NOT EXISTS (
+    CROSS JOIN LATERAL
+         (SELECT MAX(x.collection_time) AS collection_time
+          FROM collect.database_states AS x
+          WHERE x.server_id = d.server_id
+          AND   x.collection_time > seen.collection_time - interval '1 day' AND x.collection_time <= seen.collection_time) AS before
+    CROSS JOIN LATERAL
+         (SELECT MAX(x.collection_time) AS collection_time
+          FROM collect.database_states AS x
+          WHERE x.server_id = d.server_id
+          AND   x.collection_time > d.create_date AND x.collection_time <= d.collection_time
+          AND   before.collection_time IS NOT NULL) AS since
+    CROSS JOIN LATERAL
+         (SELECT x.database_id
+          FROM collect.database_states AS x
+          WHERE x.server_id = d.server_id AND x.collection_time = since.collection_time AND x.database_name = d.database_name
+          LIMIT 1) AS cur
+    CROSS JOIN LATERAL
+         (SELECT x.database_name
+          FROM collect.database_states AS x
+          WHERE x.server_id = d.server_id AND x.collection_time = before.collection_time AND x.database_id = cur.database_id
+          AND   x.database_name <> d.database_name
+          LIMIT 1) AS known
+    CROSS JOIN LATERAL
+         (SELECT x.create_date, x.last_full_backup_time, x.last_log_backup_time
+          FROM collect.database_protection AS x
+          WHERE x.server_id = d.server_id AND x.collection_time = seen.collection_time AND x.database_name = known.database_name
+          LIMIT 1) AS p
+    WHERE NOT EXISTS (
             SELECT 1 FROM collect.database_states AS x
             WHERE x.server_id = d.server_id
-            AND   x.collection_time > known.collection_time AND x.collection_time <= d.create_date
+            AND   x.collection_time > before.collection_time AND x.collection_time <= d.create_date
             GROUP BY x.collection_time
-            HAVING COUNT(*) FILTER (WHERE x.database_id = known.database_id) = 0)
-    LIMIT 1
+            HAVING COUNT(*) FILTER (WHERE x.database_id = cur.database_id) = 0)
 ) AS o ON d.create_date > d.collection_time - interval '30 days'";
 
     /// <summary>The newest capture's rows, backups rolled up across the group's replicas (#10163). $1 server, $2 window start, $3 window end.
