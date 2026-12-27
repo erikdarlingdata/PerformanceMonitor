@@ -453,7 +453,7 @@ public partial class ViewerServerTab
             }
 
             return await _dataService.GetFinishedQueryStoreComparisonAsync(
-                _server.ServerId, window, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, at => rawStart = at, default, read => dataStart = OnBorderAsync(read, window));
+                _server.ServerId, window, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, at => rawStart = at, default, read => _ = ViewerDataService.ObserveAsync(dataStart = OnBorderAsync(read, window)));
         }
 
         /* #13437: a source that starts inside an interval counts from the next one on. */

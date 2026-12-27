@@ -133,9 +133,17 @@ internal static class SteadyQueryStoreSeed
         }
     }
 
-    /// <summary>#13437: the first collection of the server is the one at <paramref name="first"/>.</summary>
-    internal static Task BeginAtAsync(NpgsqlConnection connection, DateTime first, CancellationToken ct) =>
-        DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time < $2", ServerId, first);
+    /// <summary>#13437: the first collection of the server is the one at <paramref name="first"/>, in raw and in the interval table.</summary>
+    internal static async Task BeginAtAsync(NpgsqlConnection connection, DateTime first, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time < $2", ServerId, first);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_interval_wide WHERE server_id = $1 AND collection_time < $2", ServerId, first);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = $2 WHERE server_id = $1", ServerId, first);
+    }
+
+    /// <summary>#13437: without its coverage row the interval table serves no read, so raw answers.</summary>
+    internal static Task ReadRawOnlyAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_interval_wide_coverage WHERE server_id = $1", ServerId);
 
     /// <summary>Raw keeps four days on a store with the rollups on: last week is in the interval table only.</summary>
     internal static Task DropRawOfLastWeekAsync(NpgsqlConnection connection, CancellationToken ct) =>

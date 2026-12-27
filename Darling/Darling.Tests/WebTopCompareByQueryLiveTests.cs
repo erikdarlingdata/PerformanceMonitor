@@ -477,16 +477,30 @@ public sealed class WebTopCompareByQueryLiveTests
                 break;
         }
 
-        var halves = new List<JsonElement>();
-        foreach (var days in new[] { 0, 1 })
+        async Task<(List<JsonElement> Halves, long[] Executions)> CompareAsync()
         {
-            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
-            var query = Query(SteadyQueryStoreSeed.ServerName, hours, end.AddDays(-days))
-                + "&with_window_end=true&compare_shift_days=1&finished_shift_days=" + days.ToString(CultureInfo.InvariantCulture);
-            halves.Add(JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top", query)).RootElement);
+            var read = new List<JsonElement>();
+            foreach (var days in new[] { 0, 1 })
+            {
+                await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+                var query = Query(SteadyQueryStoreSeed.ServerName, hours, end.AddDays(-days))
+                    + "&with_window_end=true&compare_shift_days=1&finished_shift_days=" + days.ToString(CultureInfo.InvariantCulture);
+                read.Add(JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top", query)).RootElement);
+            }
+
+            return (read, read.Select(half => Assert.Single(half.GetProperty("queries").EnumerateArray()).GetProperty("execution_count").GetInt64()).ToArray());
         }
 
-        var executions = halves.Select(half => Assert.Single(half.GetProperty("queries").EnumerateArray()).GetProperty("execution_count").GetInt64()).ToArray();
+        if (change == "began in the baseline")
+        {
+            /* Whichever source answers, the executions are those of the hours from the named start on. */
+            var (either, counts) = await CompareAsync();
+            var held = either[1].GetProperty("window_end").GetDateTime() - either[1].GetProperty("counted_from").GetDateTime();
+            Assert.Equal(SteadyQueryStoreSeed.Executions * held.TotalHours, counts[1]);
+            await SteadyQueryStoreSeed.ReadRawOnlyAsync(connection, ct);
+        }
+
+        var (halves, executions) = await CompareAsync();
         var expected = SteadyQueryStoreSeed.Executions * hours * 60L / intervalMinutes;
         var began = change == "began in the baseline";
         Assert.Equal([expected, began ? expected * 3 / 4 : expected], executions);

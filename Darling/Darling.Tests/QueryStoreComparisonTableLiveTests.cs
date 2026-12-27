@@ -565,17 +565,20 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         var end = SteadyQueryStoreSeed.PickedEnd;
 
-        async Task<(QueryStatsComparisonItem Row, DateTime? CountedFrom, DateTime BaselineFrom)> CompareAsync(IReadOnlyList<string>? databases)
+        async Task<(QueryStatsComparisonItem Row, DateTime? CountedFrom, DateTime BaselineFrom, DateTime BaselineTo)> CompareAsync(IReadOnlyList<string>? databases)
         {
             var window = await viewer.ResolveFinishedQueryStoreWindowAsync(SteadyQueryStoreSeed.ServerId, end.AddHours(-4), end, 1, databases, ct);
             Task<DateTime?>? started = null;
             var row = Assert.Single(await viewer.GetFinishedQueryStoreComparisonAsync(
-                SteadyQueryStoreSeed.ServerId, window, (s, e) => ViewerServerTab.ShiftComparisonRange(1, s, e)!.Value, databases, null, ct, read => started = read));
-            return (row, started is null ? null : await started, window.Start.AddDays(-1));
+                SteadyQueryStoreSeed.ServerId, window, (s, e) => (s.AddDays(-1), e.AddDays(-1)), databases, null, ct, read => started = read));
+            return (row, started is not null && await started is { } from ? window.NextStart(from) : null, window.Start.AddDays(-1), window.End.AddDays(-1));
         }
 
         /* The run at 14:03 the day before is the first. It stored the interval that began at 13:00, the second of the baseline. */
         await SteadyQueryStoreSeed.BeginAtAsync(connection, SteadyQueryStoreSeed.OpenStart(60).AddDays(-1).AddHours(-2).AddMinutes(3), ct);
+        var either = await CompareAsync(null);
+        Assert.Equal(SteadyQueryStoreSeed.Executions * (either.BaselineTo - either.CountedFrom!.Value).TotalHours, either.Row.BaselineExecutionCount);
+        await SteadyQueryStoreSeed.ReadRawOnlyAsync(connection, ct);
         var began = await CompareAsync(null);
         Assert.Equal((4L * SteadyQueryStoreSeed.Executions, 3L * SteadyQueryStoreSeed.Executions), (began.Row.ExecutionCount, began.Row.BaselineExecutionCount));
         Assert.Equal(began.BaselineFrom.AddHours(1), began.CountedFrom);
@@ -583,7 +586,7 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
         await SteadyQueryStoreSeed.FailTheLastReadAsync(connection, 60, end.AddMinutes(-2), ct);
         foreach (var databases in new IReadOnlyList<string>?[] { null, ["d"] })
         {
-            var (row, _, _) = await CompareAsync(databases);
+            var (row, _, _, _) = await CompareAsync(databases);
             Assert.Equal(4L * SteadyQueryStoreSeed.Executions, row.ExecutionCount);
         }
     }
