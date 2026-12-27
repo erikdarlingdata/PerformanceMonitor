@@ -730,6 +730,7 @@ LIMIT 500";
                     Status = head.StatusWithoutRequest,
                 };
             row.IsHeadBlocker = true;
+            row.BlockerInCapture = row.BlockerInPopulation = row.BlockingSessionId == row.SessionId; // some waits name the session itself
             row.BlockedSessionCount = head.BlockedSessionCount;
             row.ChainBlockingPath = head.BlockingPath;
             rows.Add(row);

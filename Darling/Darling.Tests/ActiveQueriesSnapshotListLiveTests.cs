@@ -237,6 +237,19 @@ public sealed class ActiveQueriesSnapshotListLiveTests
             var elsewhere = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, database_name: DbA, wait_type: "LCK_M_X", related: true, cancellationToken: ct));
             Assert.False(elsewhere.TryGetProperty("queries", out _));
 
+            // 600 more snapshots with one waiter that nobody blocks: the chain's snapshot has two and is read, the oldest of the others are not.
+            Assert.False(locks.GetProperty("truncated").GetBoolean());
+            await using (var update = postgres.CreateCommand(
+                $"UPDATE collect.query_snapshots SET wait_type = 'LCK_M_X' WHERE server_id = {ServerId} AND session_id BETWEEN 1001 AND 1600; " +
+                $"UPDATE collect.query_snapshots SET wait_type = 'LCK_M_X', blocking_session_id = 63 WHERE server_id = {ServerId} AND session_id = 60;"))
+            {
+                await update.ExecuteNonQueryAsync(ct);
+            }
+
+            var cut = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, wait_type: "LCK_M_X", related: true, cancellationToken: ct));
+            Assert.Equal(63, Assert.Single(cut.GetProperty("queries").EnumerateArray().ToArray()).GetProperty("session_id").GetInt32());
+            Assert.True(cut.GetProperty("truncated").GetBoolean());
+
             bodySucceeded = true;
         }
         finally

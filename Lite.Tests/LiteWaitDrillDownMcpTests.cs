@@ -63,12 +63,25 @@ public sealed class LiteWaitDrillDownMcpTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(1, head.GetProperty("blocked_session_count").GetInt32());
         Assert.Equal("Head SPID 91 blocking 1 session", head.GetProperty("blocking_path").GetString());
         Assert.Equal(64, head.GetProperty("requested_memory_mb").GetDouble());
+        Assert.False(related.GetProperty("truncated").GetBoolean());
 
         var plain = await ReadAsync("LCK_M_X", related: false);
         Assert.False(plain.TryGetProperty("wait_view", out _));
         var waiter = Assert.Single(plain.GetProperty("queries").EnumerateArray());
         Assert.Equal(92, waiter.GetProperty("session_id").GetInt32());
         Assert.False(waiter.TryGetProperty("requested_memory_mb", out _));
+    }
+
+    /// <summary>#13459: SQL Server reports a session as its own blocker for some waits, and such a head misses no blocker.</summary>
+    [Fact]
+    public async Task AHeadThatNamesItself_HasNoMissingBlocker()
+    {
+        await InsertAsync(91, "PAGELATCH_EX", 91, 10, 0);
+        await InsertAsync(92, "LCK_M_X", 91, 20, 0);
+
+        var head = Assert.Single((await ReadAsync("LCK_M_X", related: true)).GetProperty("queries").EnumerateArray());
+        Assert.Equal((91, 91), (head.GetProperty("session_id").GetInt32(), head.GetProperty("blocking_session_id").GetInt32()));
+        Assert.Equal(JsonValueKind.Null, head.GetProperty("blocker_not_shown").ValueKind);
     }
 
     [Fact]
@@ -125,6 +138,7 @@ public sealed class LiteWaitDrillDownMcpTests : IClassFixture<SharedDuckDbFixtur
         await InsertCheapRowsAsync(510, blockedBy: 62, waitType: "LCK_M_X");
 
         var locks = await ReadAsync("LCK_M_X", related: true, limit: 1, database: "TestDb");
+        Assert.True(locks.GetProperty("truncated").GetBoolean());
         var head = Assert.Single(locks.GetProperty("queries").EnumerateArray());
         Assert.Equal((70, "OtherDb", 3), (head.GetProperty("session_id").GetInt32(), head.GetProperty("database_name").GetString(), head.GetProperty("blocked_session_count").GetInt32()));
         Assert.Contains("500 snapshots with the most waiting requests of 511", locks.GetProperty("wait_view").GetProperty("description").GetString(), StringComparison.Ordinal);
