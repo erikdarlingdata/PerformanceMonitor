@@ -432,6 +432,40 @@ public sealed class OfflineServerStatusTextTests
         Assert.Equal(MainWindow.OfflineStatusText("wiring-test"), flipped);
     }
 
+    /// <summary>#13517: a second open of a server whose connection check has not answered makes no second tab.</summary>
+    [Fact]
+    public void ASecondOpenWhileTheServerConnects_MakesOneTab_ThatCloses()
+    {
+        var (checks, open, left) = Run(w =>
+        {
+            var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "slow-test", DisplayName = "slow-test", IsEnabled = true };
+            w.ServerManager.AddServer(server);
+            var answer = new System.Threading.Tasks.TaskCompletionSource<ServerConnectionStatus>();
+            var asked = 0;
+            w.CheckServerOnOpen = _ =>
+            {
+                asked++;
+                return answer.Task;
+            };
+            var tabs = (TabControl)w.FindName("ServerTabControl");
+            int ServerTabs() => tabs.Items.OfType<TabItem>().Count(t => t.Content is ServerTab);
+
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                var first = w.ConnectToServerAsync(server, null);
+                var second = w.ConnectToServerAsync(server, null);
+                answer.SetResult(new ServerConnectionStatus { ServerId = server.Id, IsOnline = false, UtcOffsetMinutes = 0 });
+                PageLayoutProbe.Pump(System.Threading.Tasks.Task.WhenAll(first, second));
+            });
+
+            var opened = ServerTabs();
+            PageLayoutProbe.Invoke(w, "CloseServerTab", server.Id);
+            return (asked, opened, ServerTabs());
+        });
+
+        Assert.Equal((1, 1, 0), (checks, open, left));
+    }
+
     /// <summary>The window with one server tab hosted and selected; the server is not registered, so the check raises no notices.</summary>
     private static T WithHostedTab<T>(Func<MainWindow, ServerConnection, TextBlock, T> body)
     {

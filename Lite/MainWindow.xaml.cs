@@ -49,6 +49,10 @@ public partial class MainWindow : Window
     private SystemTrayService? _trayService;
     private WindowResumeGuard? _resumeGuard;
     private readonly Dictionary<string, TabItem> _openServerTabs = new();
+    private readonly Dictionary<string, Task> _openingServers = new();   // server ids whose tab is not added yet (#13517)
+
+    /// <summary>The connection check an open waits for, the server manager's own unless a test sets it.</summary>
+    internal Func<string, Task<ServerConnectionStatus>>? CheckServerOnOpen { get; set; }
 
     /* What the status bar says after the server's first collection ("Data loaded", or the collection error), by server id.
        Switching to a server's tab words the status bar from this, so "Data loaded" is not lost on the way back (F19). */
@@ -1707,8 +1711,15 @@ public partial class MainWindow : Window
 
     /// <param name="server">The server to open or focus.</param>
     /// <param name="incident">#5847: when set, the tab opens on its Blocking or Deadlocks grid over this window.</param>
-    private async Task ConnectToServerAsync(ServerConnection server, (AlertChainView View, DateTime FromUtc, DateTime ToUtc)? incident)
+    internal async Task ConnectToServerAsync(ServerConnection server, (AlertChainView View, DateTime FromUtc, DateTime ToUtc)? incident)
     {
+        /* #13517: a second open of a server that is still connecting waits for the first, then finds its tab. WhenAny, so
+           the first open's failure is not thrown a second time here. */
+        while (_openingServers.TryGetValue(server.Id, out var opening))
+        {
+            await Task.WhenAny(opening);
+        }
+
         // Check if tab already open
         if (_openServerTabs.TryGetValue(server.Id, out var existingTab))
         {
@@ -1720,6 +1731,91 @@ public partial class MainWindow : Window
             return;
         }
 
+        var adding = AddServerTabAsync(server);
+        _openingServers[server.Id] = adding;
+        (ServerTab Tab, TabItem Item)? added;
+        try
+        {
+            added = await adding;
+        }
+        finally
+        {
+            _openingServers.Remove(server.Id);
+        }
+
+        if (added is not { } opened)
+        {
+            return;
+        }
+
+        var (serverTab, tabItem) = opened;
+
+        /* #8535: DuckDB's own memory beside the process's, so a walk's growth reads as DuckDB or not DuckDB straight from the log. */
+        _databaseInitializer.LogServerTabMemoryInBackground(server.DisplayName, opened: true);
+
+        // Show the tab control, hide empty state
+        EmptyStatePanel.Visibility = Visibility.Collapsed;
+        ServerTabControl.Visibility = Visibility.Visible;
+
+        _serverManager.UpdateLastConnected(server.Id);
+
+        // #5847: a tab opened from an alert's link starts on that alert's view; the first refresh below reads it.
+        if (incident is { } first)
+        {
+            await serverTab.ShowIncidentAsync(first.View, first.FromUtc, first.ToUtc, reload: false);
+        }
+
+        // Show existing historical data immediately
+        serverTab.RefreshData();
+
+        // Then collect fresh data and refresh again
+        if (_collectorService != null)
+        {
+            var collecting = $"Collecting data from {server.DisplayNameWithIntent}...";
+            StatusText.Text = collecting;
+            try
+            {
+                await Task.Run(() => _collectorService.RunAllCollectorsForServerAsync(server));
+                serverTab.FirstCollectionFinished();
+                /* The collectors reached the server, so a connection status the cycle's check has not filled in yet is checked
+                   now: the status bar, the Overview card and the sidebar dot then say the same thing about this server. */
+                if (_serverManager.GetConnectionStatus(server.Id).IsOnline is null)
+                    await _serverManager.CheckConnectionAsync(server.Id);
+                var collectionOff = !server.IsEnabled && !await serverTab.HasCollectedAsync();
+                _serverStatusSuffix[server.Id] = collectionOff ? CollectionOffSuffix : "Data loaded";
+                /* #8304: worded from the connection check, so a server the check could not reach is called offline, not connected:
+                   its collectors just ran and reached nothing, and the tab shows stored data. When the person has moved to another
+                   tab meanwhile, the collecting line is replaced only while it is still what the bar shows. */
+                if (ServerTabControl.SelectedItem == tabItem)
+                {
+                    WordSelectedServerTabStatus();
+                }
+                else if (StatusText.Text == collecting)
+                {
+                    StatusText.Text = ServerTabStatusText(_serverManager.GetConnectionStatus(server.Id).IsOnline, server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
+                }
+                serverTab.RefreshData();
+                UpdateCollectorHealth();
+                _ = RefreshOverviewAsync();
+            }
+            catch (Exception ex)
+            {
+                serverTab.FirstCollectionFinished();
+                serverTab.RefreshData();
+                _serverStatusSuffix[server.Id] = $"Collection error: {ex.Message}";
+                StatusText.Text = ConnectedStatusText(server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
+            }
+        }
+        else
+        {
+            serverTab.FirstCollectionFinished();
+            StatusText.Text = $"Connected to {server.DisplayNameWithIntent}";
+        }
+    }
+
+    /// <summary>Connects to a server that has no tab and adds its tab, or returns null when the person did not go on to connect.</summary>
+    private async Task<(ServerTab Tab, TabItem Item)?> AddServerTabAsync(ServerConnection server)
+    {
         /* A server whose host this user has not confirmed opens Edit Server instead, once, with the sentence saying what
            changed: saving it (with the password entered again where the server has one) confirms the host, and only then
            does this connect. Closing it connects to nothing. */
@@ -1731,7 +1827,7 @@ public partial class MainWindow : Window
             RefreshServerList();
             if (!saved || _serverManager.HostChange(server) != null)
             {
-                return;
+                return null;
             }
 
             StatusText.Text = string.Empty;
@@ -1755,7 +1851,8 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Checking server connection...";
             // Allow interactive auth (MFA) when user explicitly opens a server
-            status = await _serverManager.CheckConnectionAsync(server.Id, allowInteractiveAuth: true);
+            status = await (CheckServerOnOpen?.Invoke(server.Id)
+                ?? _serverManager.CheckConnectionAsync(server.Id, allowInteractiveAuth: true));
         }
 
         var utcOffset = status.UtcOffsetMinutes ?? 0;
@@ -1839,67 +1936,7 @@ public partial class MainWindow : Window
         ServerTabControl.Items.Add(tabItem);
         ServerTabControl.SelectedItem = tabItem;
 
-        /* #8535: DuckDB's own memory beside the process's, so a walk's growth reads as DuckDB or not DuckDB straight from the log. */
-        _databaseInitializer.LogServerTabMemoryInBackground(server.DisplayName, opened: true);
-
-        // Show the tab control, hide empty state
-        EmptyStatePanel.Visibility = Visibility.Collapsed;
-        ServerTabControl.Visibility = Visibility.Visible;
-
-        _serverManager.UpdateLastConnected(server.Id);
-
-        // #5847: a tab opened from an alert's link starts on that alert's view; the first refresh below reads it.
-        if (incident is { } first)
-        {
-            await serverTab.ShowIncidentAsync(first.View, first.FromUtc, first.ToUtc, reload: false);
-        }
-
-        // Show existing historical data immediately
-        serverTab.RefreshData();
-
-        // Then collect fresh data and refresh again
-        if (_collectorService != null)
-        {
-            var collecting = $"Collecting data from {server.DisplayNameWithIntent}...";
-            StatusText.Text = collecting;
-            try
-            {
-                await Task.Run(() => _collectorService.RunAllCollectorsForServerAsync(server));
-                serverTab.FirstCollectionFinished();
-                /* The collectors reached the server, so a connection status the cycle's check has not filled in yet is checked
-                   now: the status bar, the Overview card and the sidebar dot then say the same thing about this server. */
-                if (_serverManager.GetConnectionStatus(server.Id).IsOnline is null)
-                    await _serverManager.CheckConnectionAsync(server.Id);
-                var collectionOff = !server.IsEnabled && !await serverTab.HasCollectedAsync();
-                _serverStatusSuffix[server.Id] = collectionOff ? CollectionOffSuffix : "Data loaded";
-                /* #8304: worded from the connection check, so a server the check could not reach is called offline, not connected:
-                   its collectors just ran and reached nothing, and the tab shows stored data. When the person has moved to another
-                   tab meanwhile, the collecting line is replaced only while it is still what the bar shows. */
-                if (ServerTabControl.SelectedItem == tabItem)
-                {
-                    WordSelectedServerTabStatus();
-                }
-                else if (StatusText.Text == collecting)
-                {
-                    StatusText.Text = ServerTabStatusText(_serverManager.GetConnectionStatus(server.Id).IsOnline, server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
-                }
-                serverTab.RefreshData();
-                UpdateCollectorHealth();
-                _ = RefreshOverviewAsync();
-            }
-            catch (Exception ex)
-            {
-                serverTab.FirstCollectionFinished();
-                serverTab.RefreshData();
-                _serverStatusSuffix[server.Id] = $"Collection error: {ex.Message}";
-                StatusText.Text = ConnectedStatusText(server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
-            }
-        }
-        else
-        {
-            serverTab.FirstCollectionFinished();
-            StatusText.Text = $"Connected to {server.DisplayNameWithIntent}";
-        }
+        return (serverTab, tabItem);
     }
 
     /// <summary>
