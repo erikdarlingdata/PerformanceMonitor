@@ -220,10 +220,11 @@ public partial class ViewerServerTab
         /* Judged by this object and not by the ticket: when a newer load fails before it takes the grid, this comparison stays and keeps its note. */
         var load = _comparisonLoads[comparisonGrid];
         var started = comparison.BaselineDataStart?.Invoke();
+        var baseline = comparison.BaselineRange;
         var emptyBaseline = ComparisonBaselineNote.HasNoBaselineData(items)
-            ? QueriesReadsOverride?.EmptyBaseline?.Invoke(comparison.BaselineFrom, comparison.BaselineTo)
+            ? QueriesReadsOverride?.EmptyBaseline?.Invoke(baseline.From, baseline.To)
                 ?? _dataService.JudgeEmptyBaselineAsync(
-                    _server.ServerId, collectorName, comparison.BaselineFrom, comparison.BaselineTo, started, ViewerReadScope.Current)
+                    _server.ServerId, collectorName, baseline.From, baseline.To, started, ViewerReadScope.Current)
             : null;
         if (items.Count > 0)
         {
@@ -257,7 +258,7 @@ public partial class ViewerServerTab
                 return;
             }
 
-            banner.Text += ComparisonBaselineNote.NoteEmpty(items, verdict, (comparison.BaselineFrom, comparison.BaselineTo), start, RawWindowFloor.IsTruncated, BannerTime);
+            banner.Text += ComparisonBaselineNote.NoteEmpty(items, verdict, baseline, start, RawWindowFloor.IsTruncated, BannerTime);
             comparisonGrid.Items.Refresh();
             return;
         }
@@ -273,7 +274,7 @@ public partial class ViewerServerTab
             return;
         }
 
-        if (ComparisonBaselineNote.StampHeldPart(items, comparison.CurrentRange, comparison.BaselineRange,
+        if (ComparisonBaselineNote.StampHeldPart(items, comparison.CurrentRange, baseline,
                 dataStart, RawWindowFloor.IsTruncated, BannerTime, wholeIntervals: comparison.Finished is not null) is { } note)
         {
             banner.Text += note;

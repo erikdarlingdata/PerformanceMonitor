@@ -1323,10 +1323,11 @@ public sealed partial class ViewerDataService
         }
 
         var ct = ViewerReadScope.Effective(cancellationToken);
+        var (from, to) = baseline.ReadRange;
         HandOver(baselineDataStart, baseline.UsesRollup
-            ? DataWindowFloor.GetForServerAsync(_dataSource, BaselineStartSources(baseline.FromClause!, rawTable), serverId, baseline.Start, baseline.End,
+            ? DataWindowFloor.GetForServerAsync(_dataSource, BaselineStartSources(baseline.FromClause!, rawTable), serverId, from, to,
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ct)
-            : rawStart(serverId, baseline.Start, baseline.End, ct));
+            : rawStart(serverId, from, to, ct));
     }
 
     /* A comparison that fails leaves the start read with no awaiter, so its fault is observed here. */
