@@ -110,6 +110,8 @@ public sealed class RowPlanReadLivePostgresTests
             /* Wrong keys, and a row with no live plan, are unavailable. */
             Assert.Equal("unavailable", StatusOf(await DarlingMcpPlanTools.GetActiveQueryPlanXml(postgres, key, 999, ServerName, 3, cancellationToken: ct)));
             Assert.Equal("unavailable", StatusOf(await DarlingMcpPlanTools.GetActiveQueryPlanXml(postgres, key, 51, ServerName, 4, cancellationToken: ct)));
+            /* #13661: the same session id in another database of an Azure SQL Database server is another session. */
+            Assert.Equal("unavailable", StatusOf(await DarlingMcpPlanTools.GetActiveQueryPlanXml(postgres, key, 51, ServerName, 3, database_name: "another", cancellationToken: ct)));
             Assert.Equal("unavailable", StatusOf(await DarlingMcpPlanTools.GetActiveQueryPlanXml(postgres, key, 52, ServerName, 0, live: true, cancellationToken: ct)));
 
             /* ---- get_query_store_plan_xml, through the inline query_plan_text column. */
