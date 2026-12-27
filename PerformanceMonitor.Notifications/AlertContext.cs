@@ -75,9 +75,16 @@ public class AlertContext
     /// True when this firing is a tier escalation the engine wants delivered at once (#5641): an open incident delivered at
     /// Warning has just been graded Critical. The email and webhook cooldowns (<see cref="IncidentCooldown"/>) and the repeat
     /// ceiling (<see cref="RepeatDeliveryBudget"/>) let it through inside the window, and a successful send still stamps the
-    /// cooldown. Set by the engine's <c>TierEscalation</c> helper for the alerts that opt in. Never persisted or rendered.
+    /// cooldown. Set by the engine's <c>TierEscalation</c> helper for the alerts that opt in, and when a database changes
+    /// from its announced state (#13544). Never persisted or rendered.
     /// </summary>
     public bool EscalationBypassesCooldown { get; set; }
+
+    /// <summary>
+    /// True when <see cref="Incidents"/> holds one entry that only keys this alert (#13544): the alert is about one subject and
+    /// its own details describe it, so Per-event mode sends it whole. Never persisted or rendered.
+    /// </summary>
+    public bool IncidentOnlyKeysAlert { get; set; }
 
     /// <summary>
     /// One entry per distinct grouped incident this alert covers (#1140): a stable dedup fingerprint and the involved

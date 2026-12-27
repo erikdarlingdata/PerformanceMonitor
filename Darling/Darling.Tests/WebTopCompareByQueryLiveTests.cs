@@ -436,4 +436,190 @@ public sealed class WebTopCompareByQueryLiveTests
         Assert.True(none.GetProperty("hints").GetProperty("no_finished_interval").GetBoolean());
         Assert.False(none.TryGetProperty("queries", out _));
     }
+
+    /// <summary>
+    /// #13437: the halves of a steady query stay equal when the interval length changed after the range or between the two periods, and when the newest
+    /// run failed to read its database. When collection began inside the baseline, the reply names where the first counted interval starts.
+    /// </summary>
+    [Theory]
+    [InlineData("changed after the range", 60, 16)]
+    [InlineData("changed between the periods", 15, 16)]
+    [InlineData("failed read", 60, 16)]
+    [InlineData("failed since before the window", 60, 16)]
+    [InlineData("failed ever since", 60, 16)]
+    [InlineData("began in the baseline", 60, 16)]
+    [InlineData("quiet start", 60, 16)]
+    [InlineData("one-day intervals last week", 60, 0)]
+    public async Task ASteadyQuery_HasEqualHalves_WhenTheIntervalLengthOrTheReadsChanged(string change, int intervalMinutes, int expectedEndHour)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #13437 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseConnectionString!, intervalMinutes, ct, dayLong: change == "began in the baseline");
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var end = SteadyQueryStoreSeed.PickedEnd;
+        var yesterday = SteadyQueryStoreSeed.OpenStart(60).AddDays(-1);
+        var (hours, shift) = (1, 1);
+        switch (change)
+        {
+            case "changed after the range":
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, interval_length_minutes) VALUES (9999, $2, $1, 'steady', 'd', 'READ_WRITE', 1440)",
+                    SteadyQueryStoreSeed.ServerId, end.AddHours(1));
+                break;
+            case "changed between the periods":
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "UPDATE collect.query_store_health SET interval_length_minutes = 60 WHERE server_id = $1 AND capture_time < $2", SteadyQueryStoreSeed.ServerId, end.AddHours(-20));
+                break;
+            case "failed read":
+                /* The day before was watched, so a read of the other databases there is empty and not unavailable. */
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, yesterday.AddHours(-2), yesterday.AddHours(1), failed: false, ct);
+                await SteadyQueryStoreSeed.FailTheLastReadAsync(connection, intervalMinutes, end.AddMinutes(-2), ct);
+                break;
+            case "failed since before the window":
+                /* Its last read was at 15:03, and the other databases are idle: raw holds no row of 15:00 to 16:00, and the database is read over 14:00 to 15:00. */
+                await SteadyQueryStoreSeed.ReadRawOnlyAsync(connection, ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time > $2", SteadyQueryStoreSeed.ServerId, end.Date.AddHours(15));
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, yesterday.AddHours(-2), yesterday.AddHours(1), failed: false, ct);
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, end.Date.AddHours(15.05), end.Date.AddHours(15.05), failed: false, ct);
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, end.Date.AddHours(15.1), end.AddMinutes(-2), failed: true, ct);
+                break;
+            case "failed ever since":
+                /* The run at 16:58 is the last that read it, more than two days of runs ago. */
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, end.AddMinutes(4), end.AddMinutes(4), failed: false, ct);
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, end.AddMinutes(9), end.AddDays(3), failed: true, ct);
+                break;
+            case "one-day intervals last week":
+                (hours, shift) = (36, 7);
+                await SteadyQueryStoreSeed.HadDayIntervalsBeforeAsync(connection, end.Date.AddDays(-5), ct);
+                break;
+            case "quiet start":
+                /* Runs before the baseline, and the first row is from the second hour of it. */
+                hours = 4;
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, yesterday.AddHours(-5), end, failed: false, ct);
+                await SteadyQueryStoreSeed.BeginAtAsync(connection, yesterday.AddHours(-3).AddMinutes(24), ct);
+                await SteadyQueryStoreSeed.ReadRawOnlyAsync(connection, ct);
+                break;
+            default:
+                hours = 4;
+                await SteadyQueryStoreSeed.BeginAtAsync(connection, yesterday.AddHours(-2).AddMinutes(3), ct);
+                break;
+        }
+
+        async Task<(List<JsonElement> Halves, long[] Executions)> CompareAsync()
+        {
+            var read = new List<JsonElement>();
+            foreach (var days in new[] { 0, shift })
+            {
+                await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+                var query = Query(SteadyQueryStoreSeed.ServerName, hours, end.AddDays(-days))
+                    + "&with_window_end=true&compare_shift_days=" + shift.ToString(CultureInfo.InvariantCulture) + "&finished_shift_days=" + days.ToString(CultureInfo.InvariantCulture);
+                read.Add(JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top", query)).RootElement);
+            }
+
+            Assert.All(read, half => Assert.True(half.TryGetProperty("queries", out _), half.ToString()));
+            return (read, read.Select(half => Assert.Single(half.GetProperty("queries").EnumerateArray()).GetProperty("execution_count").GetInt64()).ToArray());
+        }
+
+        if (change == "began in the baseline")
+        {
+            /* Whichever source answers, the executions are those of the hours from the named start on. */
+            var (either, counts) = await CompareAsync();
+            var held = either[1].GetProperty("window_end").GetDateTime() - either[1].GetProperty("counted_from").GetDateTime();
+            Assert.Equal(SteadyQueryStoreSeed.Executions * held.TotalHours, counts[1]);
+            await SteadyQueryStoreSeed.ReadRawOnlyAsync(connection, ct);
+        }
+
+        var (halves, executions) = await CompareAsync();
+        var expected = SteadyQueryStoreSeed.Executions * (shift == 7 ? 24 : hours) * 60L / intervalMinutes;
+        var began = change == "began in the baseline";
+        Assert.Equal([expected, began || change == "quiet start" ? expected * 3 / 4 : expected], executions);
+        Assert.Equal(expectedEndHour, halves[0].GetProperty("window_end").GetDateTime().ToUniversalTime().TimeOfDay.TotalHours);
+        Assert.Equal(change is "failed read" or "failed since before the window" || began, halves[0].TryGetProperty("left_out_note", out _));
+        Assert.Equal(began, halves[1].TryGetProperty("counted_from", out var from));
+        if (began)
+        {
+            Assert.Equal(yesterday.AddHours(-3), from.GetDateTime().ToUniversalTime());
+        }
+
+        Assert.All(halves, half => Assert.Equal(shift == 7 ? 24 : 0, half.TryGetProperty("compared_hours", out var compared) ? compared.GetInt32() : 0));
+        if (change == "failed ever since")
+        {
+            /* The log no longer holds the run that read it. A row collected after the range still shows that the range was read. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1 AND collection_time < $2", SteadyQueryStoreSeed.ServerId, end.AddMinutes(9));
+            await SteadyQueryStoreSeed.CopyAsync(connection, "d", yesterday.AddDays(1), yesterday.AddDays(1).AddHours(1), end.AddMinutes(9), SteadyQueryStoreSeed.Executions, ct);
+            var (again, counts) = await CompareAsync();
+            Assert.Equal([expected, expected], counts);
+            Assert.False(again[0].TryGetProperty("left_out_note", out _));
+        }
+        else if (change == "failed since before the window")
+        {
+            /* The window without a row says nothing about the one that was read, and a read by keys answers the same facts. */
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var keyed = JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top",
+                Query(SteadyQueryStoreSeed.ServerName, hours, end) + "&with_window_end=true&compare_shift_days=1&finished_shift_days=0&keys="
+                + Uri.EscapeDataString("""[["d","0x0000000000000001"]]"""))).RootElement;
+            foreach (var half in new[] { halves[0], keyed })
+            {
+                Assert.False(half.GetProperty("window_truncated").GetBoolean());
+                Assert.Equal(halves[0].GetProperty("effective_start").GetString(), half.GetProperty("effective_start").GetString());
+            }
+
+            /* The data of the others starts inside their window, after the late one's: that one counts its whole hour. */
+            var part = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(
+                source, SteadyQueryStoreSeed.ServerName, hours, DatabaseFilter.Of(null), end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), 0, 1,
+                (databases, _, _) => Task.FromResult(databases.Names is { Count: > 0 } ? """{"queries":[{"database_name":"d"}]}"""
+                    : """{"queries":[{"database_name":"x"}],"history_source":"raw","window_truncated":true,"effective_start":"2026-09-20T15:30:00Z"}"""), null, null, ct)).RootElement;
+            var late = part.GetProperty("queries").EnumerateArray().Single(row => row.GetProperty("database_name").GetString() == "d");
+            Assert.Equal(1, late.GetProperty("compared_hours").GetDouble());
+        }
+        else if (change == "failed read")
+        {
+            /* A read of one of the two windows that fails is the half's answer, whichever it is. */
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            foreach (var lateFails in new[] { true, false })
+            {
+                var answer = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(
+                    source, SteadyQueryStoreSeed.ServerName, hours, DatabaseFilter.Of(null), end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), 0, 1,
+                    (databases, _, _) => Task.FromResult((databases.Names is { Count: > 0 }) == lateFails
+                        ? """{"status":"error","message":"timed out"}""" : """{"queries":[{"database_name":"x"}]}"""), null, null, ct)).RootElement;
+                Assert.Equal("error", answer.GetProperty("status").GetString());
+            }
+
+            /* The databases without a name of their own have no data: the late one is still compared, and it is the only one. */
+            foreach (var status in new[] { "precondition", "not_collected", "unavailable" })
+            {
+                var answer = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(
+                    source, SteadyQueryStoreSeed.ServerName, hours, DatabaseFilter.Of(null), end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), 0, 1,
+                    (databases, _, _) => Task.FromResult(databases.Names is { Count: > 0 }
+                        ? """{"queries":[{"database_name":"d"}]}""" : $$"""{"status":"{{status}}","message":"nothing here"}"""), null, null, ct)).RootElement;
+                Assert.Equal("d", Assert.Single(answer.GetProperty("queries").EnumerateArray()).GetProperty("database_name").GetString());
+                Assert.Equal("d", Assert.Single(answer.GetProperty("compared_databases").EnumerateArray()).GetString());
+            }
+
+            /* The other databases have no rows and the late one has: the window's facts are the first read's, as a read by keys answers them. */
+            async Task<JsonElement> FirstHalfAsync(string more) => JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top",
+                Query(SteadyQueryStoreSeed.ServerName, hours, end) + "&with_window_end=true&compare_shift_days=1&finished_shift_days=0" + more)).RootElement;
+            var listed = await FirstHalfAsync("");
+            var keyed = await FirstHalfAsync("&keys=" + Uri.EscapeDataString("""[["d","0x0000000000000001"]]"""));
+            Assert.Equal(keyed.GetProperty("effective_start").GetString(), listed.GetProperty("effective_start").GetString());
+
+            /* Two lists of two are one list of two, ranked by total duration. */
+            static string Listed(params (string Database, int Duration)[] rows) =>
+                JsonSerializer.Serialize(new { queries = rows.Select(r => new { database_name = r.Database, execution_count = 1, avg_duration_ms = r.Duration }) });
+            var cut = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(
+                source, SteadyQueryStoreSeed.ServerName, hours, DatabaseFilter.Of(null), end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), 0, 1,
+                (databases, _, _) => Task.FromResult(databases.Names is { Count: > 0 } ? Listed(("d", 30), ("d", 1)) : Listed(("x", 40), ("x", 20))), null, 2, ct)).RootElement;
+            Assert.Equal([40, 30], cut.GetProperty("queries").EnumerateArray().Select(row => row.GetProperty("avg_duration_ms").GetInt32()));
+            Assert.True(cut.GetProperty("truncated").GetBoolean());
+
+            /* A second database whose Query Store went read-only, with nothing stored in the range, that the newest run did not read either. */
+            await SteadyQueryStoreSeed.AddLateReadOnlyDatabaseAsync(connection, "full", ct);
+            var (withFull, counts) = await CompareAsync();
+            Assert.Equal([expected, expected], counts);
+            Assert.All(withFull, half => Assert.Equal(["full"], half.GetProperty("left_out_databases").EnumerateArray().Select(name => name.GetString())));
+            Assert.All(withFull, half => Assert.Contains("1 database has no Query Store data", half.GetProperty("no_data_note").GetString(), StringComparison.Ordinal));
+        }
+    }
 }
