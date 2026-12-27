@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Ui;
@@ -25,18 +24,18 @@ public partial class FinOpsTab
     /// <summary>Records that <paramref name="panel"/> holds a read of <paramref name="server"/>. Called after the bind.</summary>
     internal void MarkShown(FrameworkElement panel, DarlingServer server) => ReadParts[panel].Bound(server.ServerId, ++_bindCount);
 
+    /// <summary>True while the picker shows the server a load began with. By id: a rebuilt list holds new objects.</summary>
+    private bool IsPicked(DarlingServer server) => (ServerSelector.SelectedItem as DarlingServer)?.ServerId == server.ServerId;
+
     /// <summary>
-    /// A load that began after <paramref name="boundBefore"/> binds failed. Panels of another server are emptied, the picked server's own
-    /// stay with a note. No <paramref name="panels"/> means every panel of the active sub-tab.
+    /// A load of <paramref name="panels"/> for <paramref name="server"/> failed. Another server's figures on them are emptied,
+    /// the same server's stay with a note. The load names its own panels (#13605), so a switch to another sub-tab does not move the note.
     /// </summary>
-    private void ShowFailedRead(int boundBefore, params FrameworkElement[] panels)
+    private void ShowFailedRead(DarlingServer server, params FrameworkElement[] panels)
     {
-        var parts = panels.Length > 0
-            ? panels.Select(p => ReadParts[p])
-            : ReadParts.Values.Where(p => p.SubTab == FinOpsSubTabControl.SelectedIndex);
-        foreach (var part in parts)
+        foreach (var panel in panels)
         {
-            part.Failed(_server.ServerId, boundBefore);
+            ReadParts[panel].Failed(server.ServerId, _bindCount);
         }
     }
 
@@ -54,8 +53,10 @@ public partial class FinOpsTab
         {
             UpdateUtilizationSummary(null);
             FinOpsSummaryContent.Visibility = Visibility.Collapsed;
-            EmptyUtilizationGrids();
         }),
+        [FinOpsTopTotalGrid] = new(FinOpsUtilizationSubTabIndex, null, null, EmptyTopConsumers),
+        [FinOpsDbSizeChart] = new(FinOpsUtilizationSubTabIndex, null, null, EmptyDatabaseSizeChart),
+        [FinOpsProvisioningTrendGrid] = new(FinOpsUtilizationSubTabIndex, null, null, () => FinOpsProvisioningTrendGrid.ItemsSource = null),
         [FinOpsDatabaseResourcesDataGrid] = new(FinOpsDatabaseResourcesSubTabIndex, FinOpsNoDatabaseResourcesMessage, FinOpsDbResourcesCountIndicator, () =>
         {
             FinOpsDbResourcesNote.Text = "";
@@ -79,11 +80,8 @@ public partial class FinOpsTab
             FinOpsIndexLockingDataGrid.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
         }),
         [FinOpsLockingDbSelector] = new(FinOpsLockingSubTabIndex, null, null, () => BindFinOpsLockingDbSelector([])),
-        [FinOpsOptimizedLockingNote] = new(FinOpsLockingSubTabIndex, null, null, () =>
-        {
-            HideNote(FinOpsOptimizedLockingNote);
-            HideNote(FinOpsSeparatelyMonitoredNote);
-        }),
+        [FinOpsOptimizedLockingNote] = new(FinOpsLockingSubTabIndex, null, null, () => HideNote(FinOpsOptimizedLockingNote)),
+        [FinOpsSeparatelyMonitoredNote] = new(FinOpsLockingSubTabIndex, null, null, () => HideNote(FinOpsSeparatelyMonitoredNote)),
         [FinOpsDatabaseSizesDataGrid] = new(FinOpsDatabaseSizesSubTabIndex, FinOpsNoDbSizesMessage, FinOpsDbSizeCountIndicator,
             () => EmptyRows(_finopsDbSizesFilterMgr)),
         [FinOpsTableSizesDataGrid] = new(FinOpsDatabaseSizesSubTabIndex, FinOpsNoTableSizesMessage, FinOpsTableSizesNote,

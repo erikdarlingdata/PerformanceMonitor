@@ -182,13 +182,15 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// #6554: what <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> judges: the newest stored <c>ag_replica_role</c>
-    /// and how many databases in the newest <c>query_store_health</c> capture carry the readable-secondary bit, of how many (leaving out tempdb,
+    /// #6554: what <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> judges: the stored replica role
+    /// (<see cref="NewestAgRoleSql"/>, #13684; none without a properties row) and how many databases in the newest <c>query_store_health</c> capture carry the readable-secondary bit, of how many (leaving out tempdb,
     /// which the on-prem capture always holds, and databases whose Query Store is OFF).
     /// </summary>
     public async Task<(string? AgReplicaRole, int HealthDatabases, int HealthSecondaryDatabases)> GetReadableSecondaryFactsAsync(int serverId)
     {
         using var connection = await OpenConnectionAsync();
+        var agRelation = await HotFirstRelationAsync(connection, [serverId], "ag_replica_states", "v_ag_replica_states",
+            "server_id, collection_time, is_local, role_desc");
         using var command = connection.CreateCommand();
         /* #8570: the newest capture time is read once, and both counts read that one value. */
         command.CommandText = @"
@@ -199,9 +201,14 @@ counts AS (
            COUNT(*) FILTER (WHERE (h.readonly_reason & 8) <> 0) AS health_secondary_databases
     FROM v_query_store_health AS h
     WHERE h.server_id = $1 AND h.capture_time = (SELECT n.capture_time FROM newest AS n)
-      AND h.database_name <> 'tempdb' AND UPPER(COALESCE(h.actual_state, '')) <> 'OFF')
+      AND h.database_name <> 'tempdb' AND UPPER(COALESCE(h.actual_state, '')) <> 'OFF'),
+props AS (
+    SELECT sp.collection_time, sp.ag_replica_role FROM v_server_properties AS sp WHERE sp.server_id = $1 ORDER BY sp.collection_time DESC LIMIT 1),
+ag_role AS (
+    " + NewestAgRoleSql("(SELECT * FROM " + agRelation + " WHERE server_id = $1)") + @"
+)
 SELECT
-    (SELECT sp.ag_replica_role FROM v_server_properties AS sp WHERE sp.server_id = $1 ORDER BY sp.collection_time DESC LIMIT 1),
+    (SELECT COALESCE(ag_role.role, props.ag_replica_role) FROM props LEFT JOIN ag_role ON ag_role.collection_time >= props.collection_time),
     counts.health_databases,
     counts.health_secondary_databases
 FROM counts";

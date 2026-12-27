@@ -32,10 +32,18 @@ public sealed class QueryStoreReadableSecondaryFactsLiveTests
 {
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    /// <summary>The read as it stood before #8570: the newest capture is looked up again by each of its four parts.</summary>
+    /// <summary>The read as it stood before #8570: the newest capture is looked up again by each of its four parts. The role follows #13684: the
+    /// newest Availability Group snapshot since the properties row, else that row.</summary>
     private const string ReferenceFactsSql = @"
 SELECT
-    (SELECT sp.ag_replica_role FROM server_properties AS sp WHERE sp.server_id = $1 ORDER BY sp.collection_time DESC LIMIT 1),
+    (SELECT COALESCE(
+        (SELECT CASE WHEN bool_or(a.role_desc = 'PRIMARY') THEN 'Primary' ELSE 'Secondary' END
+         FROM ag_replica_states AS a
+         WHERE a.server_id = $1 AND a.is_local AND a.role_desc IN ('PRIMARY', 'SECONDARY') AND a.collection_time >= sp.collection_time
+         GROUP BY a.collection_time ORDER BY a.collection_time DESC LIMIT 1),
+        sp.ag_replica_role)
+     FROM server_properties AS sp
+     WHERE sp.server_id = $1 AND sp.collection_time = (SELECT MAX(sp2.collection_time) FROM server_properties AS sp2 WHERE sp2.server_id = $1)),
     (SELECT COALESCE(NULLIF(btrim(c.query_store_replica), ''), NULL) FROM config.config_monitored_servers AS c WHERE c.server_id = $1),
     (SELECT COUNT(*) FROM v_query_store_health AS h
       WHERE h.server_id = $1 AND h.capture_time = (SELECT MAX(h2.capture_time) FROM v_query_store_health AS h2 WHERE h2.server_id = $1)
@@ -69,10 +77,18 @@ LEFT JOIN LATERAL (
     private const string ReferenceFleetFactsSql = @"
 WITH ids AS (SELECT unnest($1::integer[]) AS server_id),
 role AS (
-    SELECT DISTINCT ON (sp.server_id) sp.server_id, sp.ag_replica_role
-    FROM server_properties AS sp
-    JOIN ids ON ids.server_id = sp.server_id
-    ORDER BY sp.server_id, sp.collection_time DESC),
+    SELECT np.server_id, COALESCE(ns.role, np.ag_replica_role) AS ag_replica_role
+    FROM (
+        SELECT DISTINCT ON (sp.server_id) sp.server_id, sp.collection_time, sp.ag_replica_role
+        FROM server_properties AS sp
+        JOIN ids ON ids.server_id = sp.server_id
+        ORDER BY sp.server_id, sp.collection_time DESC) AS np
+    LEFT JOIN (
+        SELECT DISTINCT ON (a.server_id) a.server_id, a.collection_time, CASE WHEN bool_or(a.role_desc = 'PRIMARY') THEN 'Primary' ELSE 'Secondary' END AS role
+        FROM ag_replica_states AS a
+        WHERE a.is_local AND a.role_desc IN ('PRIMARY', 'SECONDARY')
+        GROUP BY a.server_id, a.collection_time
+        ORDER BY a.server_id, a.collection_time DESC) AS ns ON ns.server_id = np.server_id AND ns.collection_time >= np.collection_time),
 newest AS (
     SELECT h.server_id, MAX(h.capture_time) AS capture_time
     FROM v_query_store_health AS h
@@ -309,18 +325,34 @@ LEFT JOIN LATERAL (
                 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, fanout_item_count)
                 VALUES (9100001, 8, 'qs-facts-8', 'query_store', (now() AT TIME ZONE 'UTC') - INTERVAL '2 hours', 1, 'SUCCESS', NULL, 0, 3),
                        (9100002, 8, 'qs-facts-8', 'query_store_hints', (now() AT TIME ZONE 'UTC') - INTERVAL '1 minute', 1, 'ERROR', 'failed', NULL, NULL);
-                ANALYZE query_store_health; ANALYZE collection_log;
+                -- 10 to 15: a properties row three hours old beside Availability Group snapshots (15 has no properties row)
+                INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, ag_replica_role)
+                SELECT 9200000 + p.id, (now() AT TIME ZONE 'UTC') - INTERVAL '3 hours', p.id, 'qs-facts-' || p.id, p.role
+                FROM (VALUES (10, 'Primary'), (11, 'Secondary'), (12, 'Primary'), (13, 'Secondary'), (14, 'Standalone')) AS p(id, role);
+                INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local)
+                SELECT 9300000 + row_number() OVER (), (now() AT TIME ZONE 'UTC') - make_interval(mins => s.minutes), s.id, 'qs-facts-' || s.id, s.ag, s.replica, s.role, s.is_local
+                FROM (VALUES (10, 200, 'ag', 'one', 'PRIMARY', TRUE), (10, 5, 'ag', 'one', 'SECONDARY', TRUE), (10, 5, 'ag', 'two', 'PRIMARY', FALSE),
+                             (11, 200, 'ag', 'one', 'SECONDARY', TRUE), (11, 5, 'ag', 'one', 'PRIMARY', TRUE), (11, 1, 'ag', 'one', 'RESOLVING', TRUE),
+                             (12, 200, 'ag', 'one', 'SECONDARY', TRUE),
+                             (13, 5, 'ag', 'one', 'SECONDARY', TRUE), (13, 5, 'ag2', 'one', 'PRIMARY', TRUE),
+                             (14, 5, 'ag', 'one', 'RESOLVING', TRUE),
+                             (15, 5, 'ag', 'one', 'SECONDARY', TRUE)) AS s(id, minutes, ag, replica, role, is_local);
+                ANALYZE query_store_health; ANALYZE collection_log; ANALYZE server_properties; ANALYZE ag_replica_states;
                 """, ct);
 
             /* Server 999 is not in the store at all. */
-            var ids = new[] { 1, 2, 3, 4, 5, 6, 7, 8, 999 };
+            var ids = new[] { 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 999 };
+            var roles = new Dictionary<int, object?>();
             foreach (var serverId in ids)
             {
                 var expected = await ReadRowsAsync(connection, ReferenceFactsSql, serverId, ct);
                 var actual = await ReadRowsAsync(connection, DarlingQueryStoreReadableSecondary.FactsSql, serverId, ct);
                 Assert.Single(expected);
                 AssertSameRows(expected, actual, $"facts for server {serverId}");
+                roles[serverId] = actual[0][0];
             }
+
+            Assert.Equal(new object?[] { "Secondary", "Primary", "Primary", "Primary", "Standalone", null }, new[] { 10, 11, 12, 13, 14, 15 }.Select(id => roles[id]));
 
             var big = await ReadRowsAsync(connection, DarlingQueryStoreReadableSecondary.FactsSql, 1, ct);
             Assert.True((long)big[0][2]! > 0 && (long)big[0][3]! > 0, "the seeded big server has databases and readable secondaries in its newest capture");
@@ -331,6 +363,7 @@ LEFT JOIN LATERAL (
             var actualFleet = await ReadRowsAsync(connection, DarlingQueryStoreReadableSecondary.FleetFactsSql, ids, ct);
             Assert.Equal(ids.Length, actualFleet.Count);
             AssertSameRows(expectedFleet.OrderBy(r => (int)r[0]!).ToList(), actualFleet.OrderBy(r => (int)r[0]!).ToList(), "fleet facts");
+            Assert.All(actualFleet, r => Assert.Equal(roles[(int)r[0]!], r[1]));
 
             var oldVisits = await HealthVisitsAsync(connection, ReferenceFactsSql, ct);
             var newVisits = await HealthVisitsAsync(connection, DarlingQueryStoreReadableSecondary.FactsSql, ct);

@@ -21,6 +21,8 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     private readonly ShownServer _shown = new();
     private string? _ownMessage;
     private int _boundAt;
+    private object? _readingPick;
+    private object? _shownPick;
 
     /// <summary>A panel of a tab that loads each panel by itself, so no sub-tab is needed to find it.</summary>
     public ReadPart(TextBlock? message, TextBlock? count, Action empty) : this(-1, message, count, empty)
@@ -30,11 +32,15 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     /// <summary>The sub-tab that holds the panel.</summary>
     public int SubTab { get; } = subTab;
 
+    /// <summary>A read of <paramref name="pick"/> begins: the range, database or object chosen inside the server. A failed read keeps only rows of the same pick.</summary>
+    public void Reading(object pick) => _readingPick = pick;
+
     /// <summary>The panel holds a read of <paramref name="serverId"/>. <paramref name="at"/> grows with every bind.</summary>
     public void Bound(int serverId, int at)
     {
         _shown.Read(serverId);
         _boundAt = at;
+        _shownPick = _readingPick;
         if (_ownMessage is not null && message!.Text == ShownServer.EmptiedText)
         {
             message.Text = _ownMessage;
@@ -47,11 +53,16 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     public void Forget() => _shown.Forget();
 
     /// <summary>
-    /// A read of <paramref name="serverId"/> failed. Another server's figures are emptied, the same server's stay with a note.
+    /// A read of <paramref name="serverId"/> failed. Figures of another server or pick are emptied, the same one's stay with a note.
     /// A bind after <paramref name="boundBefore"/> belongs to the load that failed.
     /// </summary>
     public void Failed(int serverId, int boundBefore)
     {
+        if (_shownPick is not null && !_shownPick.Equals(_readingPick))
+        {
+            _shown.Forget();
+        }
+
         if (!_shown.MustEmpty(serverId))
         {
             /* A panel this load did bind is current: another panel's read is the one that failed. */

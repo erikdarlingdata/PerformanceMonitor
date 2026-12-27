@@ -10,6 +10,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -215,6 +216,33 @@ public sealed class PgTargetStalePartitionedParentTests
         Assert.Contains("cron.schedule", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("never analyzes a partitioned parent", advice.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("scale_factor", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>pg_cron replaces a job of the same name, so two tables never share one (#13647).</summary>
+    [Fact]
+    public void TheSchedule_GivesTwoTablesTwoJobNames()
+    {
+        static string JobName(string schema, string table)
+        {
+            var fact = new Fact
+            {
+                Source = PgTargetSources.VacuumSource,
+                Key = PgTargetFactKeys.StalePartitionedStatistics,
+                Value = 2.0,
+                ServerId = 1,
+                DatabaseName = "appdb",
+                ObjectName = schema + "." + table,
+                Relation = new PgRelationName(schema, table),
+            };
+            var advice = FactAdvice.Compose(PgTargetFactKeys.StalePartitionedStatistics,
+                new Dictionary<string, Fact>(StringComparer.Ordinal) { [fact.Key] = fact })!;
+            return Regex.Match(advice.Remediation, @"cron\.schedule\((.+?), '0 3").Groups[1].Value;
+        }
+
+        var name = JobName("reports", "daily-summary");
+        Assert.NotEmpty(name);
+        Assert.NotEqual(name, JobName("reports-daily", "summary"));
+        Assert.NotEqual(JobName("reports.daily", "summary"), JobName("reports", "daily.summary"));
     }
 
     /// <summary>
