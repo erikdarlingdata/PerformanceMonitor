@@ -708,6 +708,7 @@ public sealed partial class AlertEngine
             /* #6098: the fleet-wide excluded volumes go BEFORE the breach test, so the worst-volume pick, the tier and the
                context all come from the volumes that remain, and a server whose only low volumes are excluded resolves. */
             var readMounts = volumes.ConvertAll(v => v.MountPoint);
+            bool Unread(string mount) => !VolumeExclusions.IsExcluded(mount, readMounts);
             volumes = VolumeExclusions.Filter(volumes, _settings.ExcludedVolumes);
             var breached = AlertContextBuilders.GetBreachedVolumes(volumes, lowDiskPercent, lowDiskGb); /* :481 */
             conditionPresent = breached.Count > 0;                                  /* :487 — feeds the sweep result */
@@ -753,10 +754,10 @@ public sealed partial class AlertEngine
 
                 _activeLowDiskAlert[key] = true;                                    /* :490 */
                 /* The level each volume was last alerted at. A volume that is no longer breached loses its level, so it can
-                   page again. */
+                   page again. One that was not read keeps it, because nothing says that it recovered (#13309). */
                 var lastLevels = _lastAlertedLowDisk.TryGetValue(key, out var heldVolumes)
                     ? new Dictionary<string, (double Percent, double FreeGb)>(
-                        heldVolumes.Where(h => breached.Any(v => string.Equals(v.MountPoint, h.Key, StringComparison.OrdinalIgnoreCase))),
+                        heldVolumes.Where(h => Unread(h.Key) || breached.Any(v => string.Equals(v.MountPoint, h.Key, StringComparison.OrdinalIgnoreCase))),
                         StringComparer.OrdinalIgnoreCase)
                     : new Dictionary<string, (double Percent, double FreeGb)>(StringComparer.OrdinalIgnoreCase);
                 _lastAlertedLowDisk[key] = lastLevels;
@@ -780,8 +781,10 @@ public sealed partial class AlertEngine
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Volume Free Space" }; /* :499 */
                     var mute = JudgeMute(muteCtx);                          /* :500 */
                     _lastLowDiskAlert[key] = now;                                   /* :501 */
-                    _lastAlertedLowDisk[key] = breached.ToDictionary(        /* :502 */
-                        v => v.MountPoint, v => (v.FreePercent, v.FreeGb), StringComparer.OrdinalIgnoreCase);
+                    _lastAlertedLowDisk[key] = breached                      /* :502 */
+                        .Select(v => KeyValuePair.Create(v.MountPoint, (v.FreePercent, v.FreeGb)))
+                        .Concat(lastLevels.Where(h => Unread(h.Key)))
+                        .ToDictionary(StringComparer.OrdinalIgnoreCase);
                     var priorTier = _lowDiskEscalation.Highest(key);
                     _lowDiskEscalation.Record(key, lowDiskTier);
 
@@ -841,7 +844,7 @@ public sealed partial class AlertEngine
                 {
                     /* #13309: a told volume that the newest readings lack did not recover, as far as anyone knows. */
                     var unread = (toldVolumes?.Keys ?? Enumerable.Empty<string>())
-                        .Where(m => !VolumeExclusions.IsExcluded(m, readMounts)).Order(StringComparer.OrdinalIgnoreCase).ToList();
+                        .Where(Unread).Order(StringComparer.OrdinalIgnoreCase).ToList();
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, "Volume Free Space",
                         EscalationSeed.VolumeFreeSpaceResolvedTitle,                               /* :545 */

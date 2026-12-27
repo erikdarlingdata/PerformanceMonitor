@@ -135,6 +135,25 @@ public sealed class FixedDriveAlertTests
         Assert.DoesNotContain("C:\\", h.Resolutions[1].Message);
     }
 
+    /// <summary>C: goes unread while D: stays low, or gets worse and fires again. When D: recovers, C: is still named.</summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(1)]
+    public async Task ADriveThatIsNoLongerRead_IsStillNamed_WhenAnotherKeptTheAlertOpen(double otherFreeGb)
+    {
+        var h = Armed();
+        var engine = h.Build();
+        var healthy = new VolumeFreeSpaceInfo { MountPoint = "E:\\", TotalMb = 1000 * Gb, FreeMb = 500 * Gb };
+
+        await SweepAsync(h, engine, Drive(3), Drive(3, "D:\\"), healthy);
+        await SweepAsync(h, engine, Drive(otherFreeGb, "D:\\"), healthy);
+        await SweepAsync(h, engine, Drive(20, "D:\\"), healthy);
+
+        var message = Assert.Single(h.Resolutions).Message;
+        Assert.Contains("C:\\", message);
+        Assert.DoesNotContain("D:\\", message);
+    }
+
     [Fact]
     public async Task ADriveThatGetsItsFirstDatabaseFile_IsTheSameOpenProblem()
     {
