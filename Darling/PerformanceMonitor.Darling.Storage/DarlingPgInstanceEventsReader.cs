@@ -100,10 +100,11 @@ public static class DarlingPgInstanceEventsReader
 
     /// <summary>
     /// The newest datapoint per signal and source in the window (#12056), from <c>pg_instance_metrics</c>. A signal that stopped publishing
-    /// keeps its last datapoint with its own <c>metric_time</c>, which the tool shows.
+    /// keeps its last datapoint with its own <c>metric_time</c>, which the tool shows. Sources compare without case: stored rows can carry an
+    /// RDS identifier in the case the host name was typed in (#13384).
     /// </summary>
     public const string SignalsSql = """
-        SELECT DISTINCT ON (m.source_id, m.metric_name)
+        SELECT DISTINCT ON (lower(m.source_id), m.metric_name)
             m.source_id,
             m.metric_name,
             m.metric_value,
@@ -114,7 +115,7 @@ public static class DarlingPgInstanceEventsReader
         AND   m.metric_time > $2
         AND   m.metric_time <= $3
         AND   m.collection_time >= $2
-        ORDER BY m.source_id, m.metric_name, m.metric_time DESC
+        ORDER BY lower(m.source_id), m.metric_name, m.metric_time DESC
         """;
 
     /// <summary>

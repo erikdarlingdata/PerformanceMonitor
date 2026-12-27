@@ -21,9 +21,9 @@ namespace PerformanceMonitor.Collectors;
 /// Client attentions (#5640): queries a client cancelled or timed out, from the install's own Attention XE session
 /// (#9895).
 /// <para><b>event_counter is the exact count.</b> A <c>count</c> row is written only for a positive delta, and the prior
-/// count is staged until the rows are written. A count below the prior means the session restarted, so all of it is
-/// the delta. An unreadable counter writes nothing and keeps the prior. The first run only stages one. Freshness comes
-/// from collection_log, not zero rows.</para>
+/// count is staged until the rows are written. A moved session create time, or a count below the prior, means the session
+/// restarted, so all of the count is the delta. An unreadable counter writes nothing and keeps the prior, or 0 after a
+/// restart. The first run only stages one. Freshness comes from collection_log, not zero rows.</para>
 /// <para><b>ring_buffer is the samples.</b> It holds a capped number of events and receives them after the counter
 /// (dispatch latency), so the two are never summed. Rows newer than the watermark become <c>sample</c> rows
 /// (attention_count 0). A count row never moves the watermark, so no event counts twice.</para>
@@ -327,16 +327,17 @@ SELECT
 
     /// <summary>
     /// The attentions the session counted since the prior run, or null when the counter was unreadable. No prior is the first
-    /// run (null: nothing to subtract). A count below the prior is a restarted session, so the delta is the current count.
+    /// run (null: nothing to subtract). With <paramref name="restarted"/>, or a count below the prior, the session started its
+    /// counter over, so the delta is the current count.
     /// </summary>
-    public static long? CountDelta(long? current, long? prior)
+    public static long? CountDelta(long? current, long? prior, bool restarted = false)
     {
         if (current is null || prior is null)
         {
             return null;
         }
 
-        return current.Value >= prior.Value ? current.Value - prior.Value : current.Value;
+        return !restarted && current.Value >= prior.Value ? current.Value - prior.Value : current.Value;
     }
 
     public static string? Truncate(string? text) =>
@@ -388,11 +389,14 @@ SELECT
         {
             var executionCount = reader.IsDBNull(0) ? (long?)null : reader.GetInt64(0);
             var eventCount = reader.IsDBNull(1) ? (long?)null : reader.GetInt64(1);
+            var sessionCreated = reader.FieldCount > 3 && !reader.IsDBNull(3) ? reader.GetDateTime(3) : (DateTime?)null;
+            var priorCount = ReadLastCount(context.State, context.CurrentDatabaseName);
+            var restarted = XeShredGate.Restarted(context, sessionCreated);
 
             /* A count row only when the delta is above zero: a quiet run, an unreadable counter and the first run (no prior) write
                none, and the prior is still staged below. event_time stays NULL so it never moves the samples' watermark;
                collection_time is stamped by the writer from the run's time, never from a watermark. */
-            if (CountDelta(eventCount, ReadLastCount(context.State, context.CurrentDatabaseName)) is { } delta and > 0)
+            if (CountDelta(eventCount, priorCount, restarted) is { } delta and > 0)
             {
                 rows.Add(new Row
                 {
@@ -404,7 +408,6 @@ SELECT
 
             /* Staged, not pending: a count saved ahead of a failed write would drop that run's events from every later delta. */
             /* The count and the create time are written together (#12812). */
-            var sessionCreated = reader.FieldCount > 3 && !reader.IsDBNull(3) ? reader.GetDateTime(3) : (DateTime?)null;
             var textMissing = reader.FieldCount > 4 && !reader.IsDBNull(4) && reader.GetBoolean(4);
             if (executionCount is not null || sessionCreated is not null)
             {
@@ -416,6 +419,11 @@ SELECT
             if (eventCount is { } cc)
             {
                 context.StagedItemState[CountKeyFor(context.CurrentDatabaseName)] = cc.ToString(CultureInfo.InvariantCulture);
+            }
+            else if (restarted && priorCount is not null)
+            {
+                /* The new create time is stored, so the next run sees no restart: the new session counts from 0. */
+                context.StagedItemState[CountKeyFor(context.CurrentDatabaseName)] = "0";
             }
 
             context.Measure(ShredGatedMeasurement, !reader.IsDBNull(2) && reader.GetBoolean(2) ? 1 : 0);
