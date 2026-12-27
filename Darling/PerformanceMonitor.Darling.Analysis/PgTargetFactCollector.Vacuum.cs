@@ -349,7 +349,7 @@ marked AS (
         (dead_past_line OR insert_past_line) AS past_line,
         COUNT(*) OVER per_table AS samples_in_window,
         MAX(CASE WHEN NOT (dead_past_line OR insert_past_line) THEN collection_time END) OVER per_table AS last_clear_time,
-        /* The collector stores no row for a table without pending work, so a table missing from its database's newest capture has no backlog. */
+        /* The collector stores no row for a table without pending work, so a table that the newest capture of its database does not hold has no backlog. */
         MAX(collection_time) OVER per_db AS database_newest
     FROM samples AS s
     WINDOW
