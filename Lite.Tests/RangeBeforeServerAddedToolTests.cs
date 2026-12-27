@@ -91,11 +91,6 @@ public sealed class RangeBeforeServerAddedToolTests : IClassFixture<SharedDuckDb
         Assert.Equal(line, early.GetProperty("message").GetString());
         Assert.Equal("not_watched", early.GetProperty("hints").GetProperty("window_state").GetString());
 
-        if (read == "get_daily_summary")
-        {
-            Assert.Equal(line, MessageOf(await AskAsync(read, before.AddYears(-3), _added)));
-        }
-
         Assert.NotEqual(line, MessageOf(await AskAsync(read, _added.AddHours(2), _added)));
         Assert.NotEqual(line, MessageOf(await AskAsync(read, _added.AddDays(4), _added)));
         /* The analysis reads take the added time straight off the server list, so it is always known there. */

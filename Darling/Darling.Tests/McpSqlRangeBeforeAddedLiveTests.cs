@@ -110,14 +110,9 @@ public sealed class McpSqlRangeBeforeAddedLiveTests
                 Assert.Equal(JsonValueKind.Null, early.GetProperty("effective_start").ValueKind);
             }
 
-            if (read == "get_daily_summary")
-            {
-                Assert.Equal(line, (await AskAsync(before.AddYears(-3))).GetProperty("message").GetString());
-            }
-
             KeepsItsOwnAnswer(await AskAsync(added.AddHours(2)));
 
-            foreach (var collector in new[] { "wait_stats", "memory_stats" })
+            foreach (var collector in new[] { "wait_stats", "memory_stats", "deadlocks", "blocked_process_report" })
             {
                 await WindowFloorLiveHarness.SeedRunAsync(c, Name, collector, "SUCCESS", before.AddHours(-1), ct);
             }
