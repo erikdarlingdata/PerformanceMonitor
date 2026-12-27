@@ -487,32 +487,36 @@ public sealed partial class DarlingMcpDataTools
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_file_io_stats"), Description("Gets the latest per-database-file I/O stats: read/write counts, bytes, stall times, calculated latency. LATEST IS A TIME: the newest snapshot, not a window; captured_at is when it was collected, and the deltas cover the sample_interval_seconds ending there. It takes no as_of or hours_back. For latency at a past time use get_file_io_trend (as_of, hours_back). sample_interval_seconds 0 means no delta was knowable for that file (first sighting, counter reset, a gap) and that row's latencies are null, not 0. <<GUIDE>> Gets the latest file I/O statistics per database file: read/write counts, bytes, stall times, and calculated latency. High read latency (>20ms) or write latency (>10ms for data, >2ms for log) often indicates storage bottlenecks. Each row carries sample_interval_seconds, the measured seconds its deltas accrued over; a 0 means no delta was knowable for that file at this collection (first sighting, counter reset, or a gap past the delta policy, typically a restart) and its latencies are null rather than 0. LATEST IS A TIME: this reads the newest file-I/O snapshot, not a window, and captured_at is the instant it was collected; the deltas cover the sample_interval_seconds ending there.")]
+    [McpServerTool(Name = "get_file_io_stats"), Description("Gets the latest per-database-file I/O stats: read/write counts, bytes, stall times, calculated latency. LATEST IS A TIME: the newest snapshot (with as_of, the newest at or before it), not a window; captured_at is when it was collected, and the deltas cover the sample_interval_seconds ending there. For latency over time use get_file_io_trend. sample_interval_seconds 0 means no delta was knowable for that file (first sighting, counter reset, a gap) and that row's latencies are null, not 0. <<GUIDE>> Gets the latest file I/O statistics per database file: read/write counts, bytes, stall times, and calculated latency. High read latency (>20ms) or write latency (>10ms for data, >2ms for log) often indicates storage bottlenecks. Each row carries sample_interval_seconds, the measured seconds its deltas accrued over; a 0 means no delta was knowable for that file at this collection (first sighting, counter reset, or a gap past the delta policy, typically a restart) and its latencies are null rather than 0. LATEST IS A TIME: this reads the newest file-I/O snapshot, not a window, and captured_at is the instant it was collected; the deltas cover the sample_interval_seconds ending there.")]
     public static Task<string> GetFileIoStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default) =>
-        GetFileIoStats(postgres, server_name, DatabaseFilter.One(database_name), cancellationToken);
+        GetFileIoStats(postgres, server_name, DatabaseFilter.One(database_name), as_of, cancellationToken);
 
     /// <summary>
     /// get_file_io_stats limited to <paramref name="databases"/> (#5244). The filter applies to the snapshot's rows, so a filtered read with
     /// no match is <c>empty</c>, not <c>unavailable</c>, and every answer says which databases it was limited to.
     /// </summary>
     internal static async Task<string> GetFileIoStats(
-        NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, string? as_of = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
+        var asOfError = AsOfSnapshot.Resolve(as_of, out var asOfUtc);
+        if (asOfError != null) return asOfError;
+
         try
         {
-            var snapshot = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, resolved.ServerId, databases, cancellationToken);
+            var snapshot = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, resolved.ServerId, databases, asOfUtc, cancellationToken);
             if (snapshot.IsEmpty)
             {
                 if (!databases.IsAll)
                 {
-                    var capturedAt = await DarlingDataReader.GetLatestFileIoCaptureAsync(postgres, resolved.ServerId, cancellationToken);
+                    var capturedAt = await DarlingDataReader.GetLatestFileIoCaptureAsync(postgres, resolved.ServerId, asOfUtc, cancellationToken);
                     if (capturedAt is not null)
                     {
                         return McpHelpers.StatusForDatabase(
@@ -526,6 +530,9 @@ public sealed partial class DarlingMcpDataTools
 
                 return McpHelpers.WithDatabase(
                            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken)
+                           ?? (asOfUtc is DateTime at
+                               ? McpHelpers.Status("unavailable", AsOfSnapshot.NoneMessage("file I/O", AsOfSnapshot.FileIoLookback, at))
+                               : null)
                            /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of "unavailable". */
                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken),
                            databases.Describe())
