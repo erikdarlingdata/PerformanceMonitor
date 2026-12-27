@@ -3530,6 +3530,39 @@ public sealed class DarlingComposeTests
         return compiled!;
     }
 
+    /// <summary>#13613: a seven day panel on the hourly rollup and raw edges reads the rollup by time only when the whole fleet's query_stats is read
+    /// and no hash is named. A server scope, by name or by grant, keeps the covering index.</summary>
+    [Theory]
+    [InlineData("query_stats", "query_worker_us", "query_hash", "", "fleet", true)]
+    [InlineData("query_stats", "query_worker_us", "query_hash", "", "named", false)]
+    [InlineData("query_stats", "query_worker_us", "query_hash", "", "authorized", false)]
+    [InlineData("query_stats", "query_worker_us", "database_name", "query_hash", "fleet", false)]
+    [InlineData("procedure_stats", "proc_worker_us", "database_name", "", "fleet", false)]
+    public void Compile_RollupEdges_OnlyAFleetQueryStatsPanelWithNoHashFilter_ReadsTheRollupByTime(
+        string source, string measure, string groupBy, string filterOn, string scope, bool byTime)
+    {
+        var filters = filterOn.Length == 0 ? "" : ",\"filters\":[{\"dimension\":\"" + filterOn + "\",\"op\":\"eq\",\"value\":\"0xA1\"}]";
+        var plan = ValidPlan(
+            "{\"source\":\"" + source + "\",\"measure\":\"" + measure + "\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"" + groupBy + "\"],\"viz\":\"table\"" + filters + "}");
+        string[] views =
+        [
+            TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView,
+            TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsIntervalHourlyView,
+        ];
+        var coverage = new RollupCoverage(
+            views.ToDictionary(v => v, _ => EdgeNow.AddDays(-30), StringComparer.Ordinal),
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [source] = EdgeNow.AddDays(-4) },
+            RollupAvailability.All,
+            views.ToDictionary(v => v, _ => EdgeNow.AddHours(-4), StringComparer.Ordinal));
+
+        var compiled = CompileEdge(plan, new ComposeRunContext(
+            scope == "named" ? ["PROD-01"] : null, EdgeNow.AddDays(-7), EdgeNow, ComposeRunContext.NoVariables, RollupAvailability.All, EdgeNow, coverage,
+            AuthorizedServerIds: scope == "authorized" ? [1] : null));
+
+        Assert.Contains("UNION ALL", compiled.Sql, StringComparison.Ordinal);
+        Assert.Equal(byTime, compiled.Sql.Contains("sample_count IS NOT NULL", StringComparison.Ordinal));
+    }
+
     private static string EdgeFrom(string suffix)
     {
         /* #9960: the raw arms cast each SUM measure to numeric, the type the rollup's sum already has. */
