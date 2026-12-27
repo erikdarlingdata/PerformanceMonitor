@@ -877,7 +877,7 @@ CREATE VIEW collect.pg_database_stats AS SELECT * FROM collect.pg_database_stats
             var name = "web-data-start-covered-" + read.Replace('_', '-');
             await store.SeedTableAsync(
                 WebDataStartNote.TableByRead[read], -496620 - i, name, store.End.AddDays(-30), firstRow: store.End.AddDays(-8), ct,
-                runsCollector: WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
+                runsCollector: read == "get_pg_plans" ? "pg_plan_capture" : WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
 
             AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, KeptWeek(read), null, rows, null, ct));
             AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, rows, null, ct));
