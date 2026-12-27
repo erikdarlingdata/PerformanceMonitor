@@ -155,14 +155,14 @@ internal static class DarlingJobReader
         ORDER BY j.current_duration_seconds DESC
         """;
 
-    /// <summary>The newest run in the range that looked and found no job: only that proves nothing was running (#13582).</summary>
+    /// <summary>The newest good run in the range when it found no job: only that proves nothing was running (#13582). NULL when it found
+    /// jobs, whose rows retention can have removed: the log is kept longer than the snapshots.</summary>
     public const string RunningJobsNoneFoundAsOfSql = """
-        SELECT MAX(collection_time)
+        SELECT CASE WHEN MAX(CASE WHEN rows_collected = 0 THEN collection_time END) = MAX(collection_time) THEN MAX(collection_time) END
         FROM collection_log
         WHERE server_id = $1
         AND   collector_name = 'running_jobs'
         AND   status = 'SUCCESS'
-        AND   rows_collected = 0
         AND   collection_time >= $2
         AND   collection_time <= $3
         """;

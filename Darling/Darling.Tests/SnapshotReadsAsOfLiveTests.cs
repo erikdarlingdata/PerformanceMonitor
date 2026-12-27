@@ -88,6 +88,13 @@ public sealed class SnapshotReadsAsOfLiveTests
 VALUES ($1,$2,$3,'running_jobs',$4,0,'SUCCESS',0)",
                 CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(older.AddMinutes(4)));
             Assert.Equal("empty", StatusOf(await DarlingMcpJobTools.GetRunningJobs(postgres, ServerName, Iso(at), ct)));
+
+            /* A later run that found jobs, whose rows are gone, takes that proof away. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'running_jobs',$4,0,'SUCCESS',2)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(older.AddMinutes(4.5)));
+            Assert.Equal("unavailable", StatusOf(await DarlingMcpJobTools.GetRunningJobs(postgres, ServerName, Iso(at), ct)));
         }
         finally
         {

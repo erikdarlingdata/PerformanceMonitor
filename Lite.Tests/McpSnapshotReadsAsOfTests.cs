@@ -81,6 +81,11 @@ public sealed class McpSnapshotReadsAsOfTests : IClassFixture<SharedDuckDbFixtur
         await ExecAsync(@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1, $2, $3, 'running_jobs', $4, 0, 'SUCCESS', 0)", 1L, _serverId, ServerName, older.AddMinutes(4));
         Assert.Equal("empty", StatusOf(await McpJobTools.GetRunningJobs(_data, _servers, ServerName, Iso(at))));
+
+        /* A later run that found jobs, whose rows are gone, takes that proof away. */
+        await ExecAsync(@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'running_jobs', $4, 0, 'SUCCESS', 2)", 2L, _serverId, ServerName, older.AddMinutes(4.5));
+        Assert.Equal("unavailable", StatusOf(await McpJobTools.GetRunningJobs(_data, _servers, ServerName, Iso(at))));
     }
 
     [Fact]
