@@ -194,6 +194,7 @@ public partial class ViewerServerTab : UserControl
            freshness readout to its right is filled on the first (and every) refresh from the shared
            collection-time read (UpdateServerFreshnessLabelAsync). */
         ServerNameText.Text = _server.DisplayName;
+        ShowMasterFiguresNote();
         UpdateDatabaseFilterLabel();
 
         /* Column-filter managers for the Configuration sub-grids (copied from Lite's ServerTab filter
@@ -378,6 +379,7 @@ public partial class ViewerServerTab : UserControl
         var becamePostgres = server.IsPostgres && !_server.IsPostgres;
         _server = server;
         ServerNameText.Text = server.DisplayName;
+        ShowMasterFiguresNote();
         if (becamePostgres)
         {
             _loadPass?.Cancel();
@@ -393,6 +395,16 @@ public partial class ViewerServerTab : UserControl
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
     }
 
+    /// <summary>#13667: the line under the toolbar on the tabs whose figures are the <c>master</c> database's own.</summary>
+    private void ShowMasterFiguresNote()
+    {
+        var tab = InnerTabs.SelectedItem;
+        MasterFiguresNote.Visibility = _server.ShowsMasterFigures
+            && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+    }
+
     /// <summary>
     /// Lazy per-inner-tab load. SelectionChanged bubbles, so selections inside tab content (a grid) reach here: react only
     /// to the inner TabControl's own. Gated on <see cref="System.Windows.FrameworkElement.IsLoaded"/> so the selection raised
@@ -400,6 +412,11 @@ public partial class ViewerServerTab : UserControl
     /// </summary>
     private async void InnerTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (ReferenceEquals(e.OriginalSource, InnerTabs))
+        {
+            ShowMasterFiguresNote();
+        }
+
         if (!ReferenceEquals(e.OriginalSource, InnerTabs) || !IsLoaded)
         {
             return;

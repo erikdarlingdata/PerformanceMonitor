@@ -681,8 +681,10 @@ internal static class TrendPayloads
     /// <summary>
     /// The whole <c>get_perfmon_stats</c> reply, both SKUs (#6180): the leading counters that fit the shared response
     /// target, with <c>truncated</c>, <c>counters_returned</c>, <c>counters_total</c> and a <c>size_note</c>.
+    /// <paramref name="withNotes"/> adds a caller's own fields, which then count toward the target.
     /// </summary>
-    public static string PerfmonLatestReply(string server, string capturedAt, IReadOnlyList<Dictionary<string, object?>> counters)
+    public static string PerfmonLatestReply(
+        string server, string capturedAt, IReadOnlyList<Dictionary<string, object?>> counters, Func<string, string>? withNotes = null)
     {
         /* #6180: a busy instance holds hundreds of counters (545 measured, 82 KB), so the whole set is over the shared
            response target at DEFAULT arguments. The reply keeps the leading counters that fit and says how many were left
@@ -690,7 +692,7 @@ internal static class TrendPayloads
         return McpResponseBudget.FitPrefix(counters.Count, count =>
         {
             var cut = count < counters.Count;
-            return JsonSerializer.Serialize(new
+            var reply = JsonSerializer.Serialize(new
             {
                 server,
                 captured_at = capturedAt,
@@ -702,6 +704,7 @@ internal static class TrendPayloads
                     : null,
                 counters = counters.Take(count)
             }, McpHelpers.JsonOptions);
+            return withNotes is null ? reply : withNotes(reply);
         }).Json;
     }
 
