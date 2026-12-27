@@ -2407,7 +2407,7 @@ function clearSettingsDrafts() {
   clearSectionDrafts();
 }
 
-/* The last save's answer on every tab that keeps one, which belongs to the visit that saved. */
+/* The last answers of the tabs that keep one without the text it was about. They belong to the visit that saved. */
 function clearAnswers() {
   notesStatus = null;
   resetAgentChangesStatus();
@@ -2434,17 +2434,23 @@ function discardDrafts() {
   resetSchedulesStatus();
 }
 
+/* True from a draw of an Admin tab until the hash leaves Admin. */
+let onAdmin = false;
+
 /* The one hashchange listener (D6, review finding 6). Another Admin tab is seen by renderAdmin, but leaving the page for
    another one is seen by nothing else, because no render of this page follows it. A hash that no longer shows the Servers
    tab discards the open form, password first, and drops a by-id read still in flight. Discarding twice is harmless.
-   A hash that leaves Admin also drops the Alert Settings editors' unsaved text (#7951) and every tab's last answer. The router's listener runs first, and puts
+   A hash that leaves Admin also drops the Alert Settings editors' unsaved text (#7951) and the last answers. The router's listener runs first, and puts
    the address back when it asks about unsaved edits (#12805), so this one then sees the tab
    that asked and drops nothing. */
 function onHashChange() {
   const hash = routeHash();
   if (!showsServers(hash)) closeEdit();
-  if (!showsAdmin(hash)) {
-    clearSettingsDrafts();
+  if (showsAdmin(hash)) return;
+  clearSettingsDrafts();
+  /* Only the hash that leaves Admin clears the answers: a save can be answered after that, and its answer waits for the way back. */
+  if (onAdmin) {
+    onAdmin = false;
     clearAnswers();
     setNotice(null);
     /* The body is shown again at once on the way back, before its read answers, and it holds the last answer's strip. */
@@ -2471,6 +2477,7 @@ export function renderAdmin(main, tabId, opts) {
     hashWatched = true;
     window.addEventListener("hashchange", onHashChange);
   }
+  onAdmin = true;
   const tab = findTab(tabId);
   activeTab = tab.id;
   /* A repaint of the tab already on screen keeps the body it drew, so the page does not collapse and lose its scroll
