@@ -495,14 +495,16 @@ public sealed class WebDataStartNoteLiveTests
     }
 
     /// <summary>#13625: the plan and autovacuum reads name the end of a period whose collector stopped 3 hours before it. Then the page says neither that
-    /// no plan changed nor that a table seen only in the other period ran for 0. A plan capture that finds nothing still counts as watching.</summary>
+    /// no plan changed nor that a table seen only in the other period ran for 0. A plan capture that finds nothing still counts as watching.
+    /// A period that holds only estimates, stored by runs that could not read the log, does not.</summary>
     [Theory]
     [InlineData("get_pg_plans", true, true, true)]
     [InlineData("get_pg_plans", false, true, false)]
     [InlineData("get_pg_plans", false, false, false)]
+    [InlineData("get_pg_plans", false, false, false, true)]
     [InlineData("get_pg_autovacuum_workers", true, true, true)]
     [InlineData("get_pg_autovacuum_workers", false, false, false)]
-    public async Task AStoppedPlanOrAutovacuumCollector_IsNamed_AndProvesNothing_AgainstDevPostgres(string read, bool runsStop, bool rowsStop, bool named)
+    public async Task AStoppedPlanOrAutovacuumCollector_IsNamed_AndProvesNothing_AgainstDevPostgres(string read, bool runsStop, bool rowsStop, bool named, bool logUnread = false)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await Store.CreateAsync(ct);
@@ -549,6 +551,12 @@ public sealed class WebDataStartNoteLiveTests
             await Execute($"DELETE FROM collect.collection_log WHERE server_id = $1 AND collector_name = '{table}' AND collection_time > $2 AND collection_time <= $3", end.AddHours(-3), end);
         }
 
+        if (logUnread)
+        {
+            await Execute("UPDATE collect.pg_plan_capture SET plan_source = 'generic' WHERE server_id = $1 AND collection_time <= $2", end);
+            await Execute("UPDATE collect.collection_log SET status = 'PERMISSIONS' WHERE server_id = $1 AND collector_name = 'pg_plan_capture' AND collection_time >= $2 AND collection_time <= $3", end.AddHours(-6), end);
+        }
+
         var earlier = (await store.AskWebAsync(read, name, 6, end, ct)).AsObject();
         var later = (await store.AskWebAsync(read, name, 6, store.End, ct)).AsObject();
         var text = PgCompareWebBehaviourTests.RunServed(new() { [read] = (earlier.ToJsonString(), later.ToJsonString()) }, hours: 6)[plans ? "plans" : "vacuum"];
@@ -559,7 +567,7 @@ public sealed class WebDataStartNoteLiveTests
         Assert.Equal(named, text.Contains("ends at", StringComparison.Ordinal));
         if (plans)
         {
-            Assert.Equal(!named, text.Contains("No changed plan was captured", StringComparison.Ordinal));
+            Assert.Equal(!named && !logUnread, text.Contains("No changed plan was captured", StringComparison.Ordinal));
         }
         else
         {
