@@ -142,12 +142,11 @@ public sealed class QueryTrendRollupRawTailLiveTests
     }
 
     /// <summary>
-    /// The duration trend reads the rollup alone, so its note owes the reader the bound that holds: a refresh runs once
-    /// an hour at the rollup's own minute and builds only the hours that ended an hour or more before it, so the series
-    /// can end up to three hours behind the clock.
+    /// The duration trend of the same window reads the hours the rollup has not built from the raw rows (#13401), so it ends in
+    /// the hour that is still filling and says that it read them.
     /// </summary>
     [Fact]
-    public async Task TheDurationTrendsHourlyNote_StatesTheBoundTheRollupHolds()
+    public async Task TheDurationTrend_ReachesTheHoursTheRollupHasNotBuilt()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await SeededStore.CreateAsync(ct);
@@ -167,9 +166,15 @@ public sealed class QueryTrendRollupRawTailLiveTests
             Assert.False(root.TryGetProperty("error", out _), json);
             Assert.Equal("hourly", root.GetProperty("source").GetString());
 
-            var note = root.GetProperty("aggregate_note").GetString()!;
-            Assert.DoesNotContain("up to two hours", note, StringComparison.Ordinal);
-            Assert.Contains("up to three hours", note, StringComparison.Ordinal);
+            Assert.True(root.GetProperty("newest_hours_read").GetBoolean());
+            var points = root.GetProperty("trend").EnumerateArray().ToArray();
+            for (var back = 0; back <= 3; back++)
+            {
+                var point = points[^(back + 1)];
+                Assert.StartsWith(store.NewestWholeHour.AddHours(-back).ToString(Stamp, CultureInfo.InvariantCulture), point.GetProperty("time").GetString(), StringComparison.Ordinal);
+                Assert.True(point.GetProperty("executions_per_second").GetDouble() > 0);
+            }
+
             bodySucceeded = true;
         }
         finally
