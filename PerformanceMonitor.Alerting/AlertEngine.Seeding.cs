@@ -302,11 +302,13 @@ public sealed partial class AlertEngine
             if (blocking.HasValue)
             {
                 _lastAlertedBlockingCount[key] = blocking.Value;
+                ReopenEventAlert(_activeBlockingAlert, key, BlockingWatermarkMetric, blocking.Value);
             }
 
             if (deadlock.HasValue)
             {
                 _lastAlertedDeadlockCount[key] = deadlock.Value;
+                ReopenEventAlert(_activeDeadlockAlert, key, DeadlockWatermarkMetric, deadlock.Value);
             }
 
             _countWatermarksSeeded[key] = true;

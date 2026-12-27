@@ -161,9 +161,13 @@ public sealed class AlertEngineTests
            failures and a recovery, the way a store fault that comes and goes does. */
         public bool BlockingThrows { get; set; }
 
+        /// <summary>#13784: what happens while the blocking read runs.</summary>
+        public Action? OnBlockingFetch { get; set; }
+
         public Task<List<BlockedProcessAlertRow>> GetRecentBlockedProcessReportsAsync(string serverKey, int hoursBack, CancellationToken cancellationToken = default)
         {
             BlockingFetches++;
+            OnBlockingFetch?.Invoke();
             if (BlockingThrows)
             {
                 throw new InvalidOperationException("blocking read failed");
@@ -1734,23 +1738,25 @@ public sealed class AlertEngineTests
     /// <summary>
     /// An open alert clears only once a run read the events' database after the last event. One run a minute, and each part of
     /// <paramref name="billing"/> and <paramref name="crm"/> is that database's result for so many minutes: E an event, q quiet, x not read,
-    /// d no longer listed, - no run at all. An event stays in the alert's window for 5 minutes here.
+    /// d no longer listed, - no run at all. An event stays in the alert's window for 5 minutes here, as long as the cooldown. The last two
+    /// numbers are the pages for blocking and for deadlocks: events that arrive while a clear waits are a new page.
     /// </summary>
     [Theory]
-    [InlineData("E1 q10", "q11", 1, 5, null)]
-    [InlineData("E1 -40", "q1 -40", 1, 35, "run for 30 minutes")]
-    [InlineData("E1 x40", "q41", 1, 35, "did not read Billing for 30 minutes")]
-    [InlineData("E1 -9 q2", "q1 -9 q2", 1, 10, null)]
-    [InlineData("E1 x9 q2", "q12", 1, 10, null)]
-    [InlineData("E1 x9 E1 q9", "q20", 1, 15, null)]                                  /* The late run delivered another event. */
-    [InlineData("E1 x9 d3", "q13", 1, 10, null)]
-    [InlineData("E1 x40", "E1 q40", 2, 35, "did not read Billing for 30 minutes")]   /* Only together over the bar, one read. */
-    [InlineData("E3 x40", "E6 x37", 2, 39, "did not read Billing, Crm for 30 minutes")]
-    [InlineData("E3 x9 q30", "E6 x37", 2, 39, "did not read Crm for 30 minutes")]    /* Billing came back, Crm did not. */
-    [InlineData("E1 x20 q20", "E1 q20 x20", 2, 21, null)]                            /* They take turns. */
-    [InlineData("E1 x40", "q31 E1 q10", 1, 36, "did not read Billing for 30 minutes")]    /* Crm held the alert past Billing's limit. */
-    [InlineData("E1 x40", "q20 E1 q19", 1, 35, "did not read Billing for 30 minutes")]
-    public async Task EventAlerts_ClearOnlyOnAReadAfterTheLastEvent(string billing, string crm, int threshold, int clearsAt, string? reason)
+    [InlineData("E1 q10", "q11", 1, 5, null, 1, 1)]
+    [InlineData("E1 -40", "q1 -40", 1, 35, "run for 30 minutes", 1, 1)]
+    [InlineData("E1 x40", "q41", 1, 35, "did not read Billing for 30 minutes", 1, 1)]
+    [InlineData("E1 -9 q2", "q1 -9 q2", 1, 10, null, 1, 1)]
+    [InlineData("E1 x9 q2", "q12", 1, 10, null, 1, 1)]
+    [InlineData("E1 x9 E1 q9", "q20", 1, 15, null, 2, 2)]                                  /* The late run delivered another event. */
+    [InlineData("E1 x9 d3", "q13", 1, 10, null, 1, 1)]
+    [InlineData("E1 x40", "E1 q40", 2, 35, "did not read Billing for 30 minutes", 1, 1)]   /* Only together over the bar, one read. */
+    [InlineData("E3 x40", "E6 x37", 2, 39, "did not read Billing, Crm for 30 minutes", 2, 1)]
+    [InlineData("E3 x9 q30", "E6 x37", 2, 39, "did not read Crm for 30 minutes", 2, 1)]    /* Billing came back, Crm did not. */
+    [InlineData("E1 x20 q20", "E1 q20 x20", 2, 21, null, 1, 1)]                            /* They take turns. */
+    [InlineData("E1 x40", "q31 E1 q10", 1, 36, "did not read Billing for 30 minutes", 2, 2)]    /* Crm held the alert past Billing's limit. */
+    [InlineData("E1 x40", "q20 E1 q19", 1, 35, "did not read Billing for 30 minutes", 2, 2)]
+    public async Task EventAlerts_ClearOnlyOnAReadAfterTheLastEvent(
+        string billing, string crm, int threshold, int clearsAt, string? reason, int blockingPages, int deadlockPages)
     {
         var results = new Dictionary<string, string>(StringComparer.Ordinal) { ["Billing"] = PerMinute(billing), ["Crm"] = PerMinute(crm) };
         foreach (var metric in new[] { "Blocking Detected", "Deadlocks Detected" })
@@ -1799,6 +1805,7 @@ public sealed class AlertEngineTests
             }
 
             Assert.Equal((metric, (int?)clearsAt), (metric, cleared));
+            Assert.Equal((metric, metric == "Blocking Detected" ? blockingPages : deadlockPages), (metric, h.Deliverer.Outcomes.Count));
             var resolution = Assert.Single(h.Resolutions);
             Assert.Equal(metric == "Blocking Detected" ? "Blocking Cleared" : "Deadlocks Cleared", resolution.Title);
             Assert.Contains(reason ?? (metric == "Blocking Detected" ? "last 60 minutes" : "No deadlocks in the last hour"), resolution.Message, StringComparison.Ordinal);
@@ -1826,25 +1833,41 @@ public sealed class AlertEngineTests
     [InlineData("the snapshot runs", 1, true, "last 60 minutes")]
     [InlineData("the threshold is raised", 1, true, "last 60 minutes")]
     [InlineData("the database is excluded", 1, true, "last 60 minutes")]
+    [InlineData("nothing from the snapshot, which alone saw it, 31 minutes later", 1, true, "no successful dmv_blocking_snapshot run for 30 minutes")]
+    [InlineData("the threshold is raised after two databases took turns", 1, true, "last 60 minutes")]
+    [InlineData("the last run started during the check", 1, false, null)]
     public async Task Blocking_AStoppedCollector_HoldsTheAlert_UnlessTheFallbackOrASettingEndsIt(string change, int cadence, bool clears, string? text)
     {
         var h = new Harness();
         h.Settings.BlockingEnabled = true;
         var before = h.Now.AddSeconds(-5);
         var snapshotRun = before;
-        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, c == "dmv_blocking_snapshot" ? snapshotRun : before, cadence);
+        var onlySnapshotSawIt = change.Contains("which alone saw it", StringComparison.Ordinal);
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, c == "dmv_blocking_snapshot" ? snapshotRun : onlySnapshotSawIt ? h.Now : before, cadence);
+        if (change == "the last run started during the check")
+        {
+            before = h.Now.AddSeconds(5);
+            h.Adapter.OnBlockingFetch = () => h.Now = h.Now.AddSeconds(10);
+        }
+
         var engine = h.Build();
-        var row = BlockingRow(55);
-        row.DatabaseName = "Billing";
-        h.Adapter.Blocking.Add(row);
+        h.Adapter.Blocking.Add(BlockingRow(55, onlySnapshotSawIt ? BlockedProcessAlertRow.DmvSnapshotSource : BlockedProcessAlertRow.XeReportSource, "Billing"));
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Single(h.Deliverer.Outcomes);
+        var tookTurns = change.Contains("took turns", StringComparison.Ordinal);
+        if (tookTurns)
+        {
+            h.Adapter.Blocking.Clear();
+            h.Adapter.Blocking.Add(BlockingRow(56, database: "Crm"));
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
         var saved = h.StateStore.SavedEdge.Count;
 
         h.Now = h.Now.AddMinutes(60);
         h.Adapter.Blocking.Clear();
         snapshotRun = change == "the snapshot runs" ? h.Now.AddSeconds(-5) : before;
-        h.Settings.BlockingCountThreshold = change == "the threshold is raised" ? 5 : 1;
+        h.Settings.BlockingCountThreshold = tookTurns ? 2 : change == "the threshold is raised" ? 5 : 1;
         if (change == "the database is excluded")
         {
             h.Settings.ExcludedDatabasesList.Add("Billing");
@@ -1864,6 +1887,103 @@ public sealed class AlertEngineTests
         }
 
         Assert.Equal(clears ? 1 : 0, h.Resolutions.Count);
+        if (text is not null)
+        {
+            Assert.Contains(text, h.Resolutions[0].Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The minutes at which an alert pages while no collector run follows. Each part of <paramref name="steps"/> is a check: its minute and
+    /// the numbers of the events in the window. A window under the bar is a clear that waits, and what comes after it is a new episode.
+    /// </summary>
+    [Theory]
+    [InlineData("Blocking Detected", 1, 5, "0:1-5 60: 80:6-9", "0 80")]
+    [InlineData("Deadlocks Detected", 1, 5, "0:1-1 60: 80:2-16", "0 80")]
+    [InlineData("Deadlocks Detected", 1, 5, "0:1-25 60: 80:26-50", "0 80")]            /* A second storm after a Critical page. */
+    [InlineData("Blocking Detected", 1, 90, "0:1-5 60: 80:6-9 91:6-9", "0 91")]        /* The cooldown still applies. */
+    [InlineData("Deadlocks Detected", 1, 90, "0:1-25 60: 80:26-50 91:26-50", "0 91")]
+    [InlineData("Blocking Detected", 1, 5, "0:1-5 60: 80:1-5", "0")]                   /* The waits already paged. */
+    [InlineData("Blocking Detected", 2, 5, "0:1-2 6:2-2 7:2-3 13:2-3", "0 7")]         /* One check under a bar of 2, then one more event. */
+    [InlineData("Deadlocks Detected", 2, 5, "0:1-2 6:2-2 7:2-3 13:2-3", "0 7")]
+    public async Task EventAlerts_EventsAfterAWaitingClear_PageAsANewEpisode(string metric, int threshold, int cooldown, string steps, string pagesAt)
+    {
+        var h = new Harness();
+        h.Settings.BlockingEnabled = metric == "Blocking Detected";
+        h.Settings.DeadlockEnabled = !h.Settings.BlockingEnabled;
+        h.Settings.BlockingCountThreshold = h.Settings.DeadlockCountThreshold = threshold;
+        h.Settings.CooldownMinutes = cooldown;
+        var start = h.Now;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, start.AddSeconds(-5), 60);
+        var engine = h.Build();
+        var firstSeen = new Dictionary<int, DateTime>();
+        var pages = new List<int>();
+        foreach (var step in steps.Split(' ').Select(s => s.Split(':')))
+        {
+            var minute = int.Parse(step[0], System.Globalization.CultureInfo.InvariantCulture);
+            h.Now = start.AddMinutes(minute);
+            h.Adapter.Blocking.Clear();
+            h.Adapter.Deadlocks.Clear();
+            var range = step[1].Split('-', StringSplitOptions.RemoveEmptyEntries).Select(n => int.Parse(n, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+            for (var id = range.FirstOrDefault(); range.Count > 0 && id <= range[1]; id++)
+            {
+                firstSeen.TryAdd(id, h.Now);
+                var blocked = BlockingRow(100 + id);
+                blocked.EventTime = firstSeen[id];
+                h.Adapter.Blocking.Add(blocked);
+                var deadlock = DeadlockRow();
+                deadlock.NewestSampleUtc = firstSeen[id];
+                h.Adapter.Deadlocks.Add(deadlock);
+            }
+
+            var before = h.Deliverer.Outcomes.Count;
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+            pages.AddRange(Enumerable.Repeat(minute, h.Deliverer.Outcomes.Count - before));
+        }
+
+        Assert.Equal(pagesAt, string.Join(' ', pages));
+        Assert.Empty(h.Resolutions);
+    }
+
+    /// <summary>An alert that was open at a restart ends as it would have without one: with a run, with the reason, or with a new page.</summary>
+    [Theory]
+    [InlineData("Blocking Detected", "a run", "last 60 minutes")]
+    [InlineData("Deadlocks Detected", "a run", "No deadlocks in the last hour")]
+    [InlineData("Blocking Detected", "nothing", "for 30 minutes")]
+    [InlineData("Deadlocks Detected", "nothing", "for 30 minutes")]
+    [InlineData("Blocking Detected", "new events", null)]
+    [InlineData("Deadlocks Detected", "new events", null)]
+    public async Task EventAlerts_ARestartWhileAClearWaits_KeepsTheAlertOpen(string metric, string then, string? text)
+    {
+        var h = new Harness();
+        h.Settings.BlockingEnabled = metric == "Blocking Detected";
+        h.Settings.DeadlockEnabled = !h.Settings.BlockingEnabled;
+        var run = h.Now.AddSeconds(-5);
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, run, 1);
+        h.Adapter.Blocking.Add(BlockingRow(55));
+        h.Adapter.Deadlocks.Add(DeadlockRow());
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddMinutes(60);
+        h.Adapter.Blocking.Clear();
+        h.Adapter.Deadlocks.Clear();
+        var restarted = h.Build();
+        await restarted.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Empty(h.Resolutions);
+
+        h.Now = h.Now.AddMinutes(then == "nothing" ? 31 : 2);
+        run = then == "a run" ? h.Now.AddSeconds(-5) : run;
+        if (then == "new events")
+        {
+            h.Adapter.Blocking.Add(LaterBlockingRow(77));
+            h.Adapter.Deadlocks.Add(DeadlockRow());
+        }
+
+        await restarted.EvaluateServerAsync(Harness.Snapshot());
+        await restarted.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(text is null ? 2 : 1, h.Deliverer.Outcomes.Count);
+        Assert.Equal(text is null ? 0 : 1, h.Resolutions.Count);
         if (text is not null)
         {
             Assert.Contains(text, h.Resolutions[0].Message, StringComparison.Ordinal);
