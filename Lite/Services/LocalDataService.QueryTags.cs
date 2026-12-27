@@ -616,7 +616,7 @@ WHERE id = $1";
             0, input.Field, input.Pattern, input.Priority, input.Enabled, input.TagId, input.ServerId));
         if (error != QueryTagRuleError.None)
         {
-            throw new QueryTagRefusedException(TagRefusalKind.Refused, QueryTagStoreCodes.BadRule, $"The rule is not valid: {error}.");
+            throw new QueryTagRefusedException(TagRefusalKind.Refused, QueryTagStoreCodes.BadRule, QueryTagRuleValidator.ScreenText(error));
         }
     }
 

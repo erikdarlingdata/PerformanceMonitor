@@ -15,7 +15,7 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The tag colour picker (#2008): a grid of the fixed <see cref="TagColorPalette"/> swatches plus "No colour".
+/// The tag colour picker (#2008): a grid of the fixed <see cref="TagColorPalette"/> swatches plus "No color".
 /// <see cref="SelectedColour"/> is the chosen <c>#RRGGBB</c> or null. A cancel leaves <see cref="Window.DialogResult"/>
 /// unset so the caller writes nothing.
 /// </summary>

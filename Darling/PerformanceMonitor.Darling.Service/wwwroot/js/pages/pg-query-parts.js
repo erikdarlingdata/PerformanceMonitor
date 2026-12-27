@@ -252,7 +252,7 @@ export function buildPgQueryBody(d, deps) {
     section("Findings", f.status, f.message, () =>
       table(
         [
-          { label: "Analysed", cell: (r) => document.createTextNode(r.analysis_time ? localTime(r.analysis_time) : "—") },
+          { label: "Analyzed", cell: (r) => document.createTextNode(r.analysis_time ? localTime(r.analysis_time) : "—") },
           { label: "Severity", cell: (r) => document.createTextNode(num(r.severity, (v) => fmtNum(v, 2))) },
           { label: "Confidence", cell: (r) => document.createTextNode(num(r.confidence, (v) => fmtNum(v, 2))) },
           { label: "Category", cell: (r) => document.createTextNode(text(r.category)) },

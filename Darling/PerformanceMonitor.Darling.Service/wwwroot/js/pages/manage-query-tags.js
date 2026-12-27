@@ -78,6 +78,12 @@ export function priorityRefusal(value) {
   return ok ? null : "Priority (lower runs first) must be a whole number from -2147483648 to 2147483647.";
 }
 
+/** Null when the rule's tag and priority can be sent, else the sentence the form shows. */
+function ruleRefusal(values) {
+  const noTag = values.field !== "text_tag" && (values.tag_id === "" || values.tag_id == null);
+  return priorityRefusal(values.priority) || (noTag ? "Pick the tag that this rule applies." : null);
+}
+
 /** The PATCH body for a rule: ONLY the fields that differ from the stored rule. A blank server is an explicit null. */
 export function ruleToPatch(original, values) {
   const patch = {};
@@ -347,7 +353,7 @@ function treeNode(state) {
         "data-tag-id": tag.id,
         "aria-current": tag.id === selectedId ? "true" : null,
         onClick: () => select(tag.id),
-      }, [swatch(tag.colour), el("span", { text: tag.name + " (" + tag.assignment_count + " hand, " + tag.rule_count + " rules)" })]),
+      }, [swatch(tag.colour), el("span", { text: tag.name + " (" + tag.assignment_count + " hand, " + countWord(tag.rule_count, "rule") + ")" })]),
     ])));
 }
 
@@ -575,9 +581,9 @@ function formNode() {
   let fields;
   if (form.kind === "tag") {
     title = form.mode === "create" ? "New query tag" : "Edit query tag";
-    const colourInput = input("Colour (#RRGGBB)", "colour", { placeholder: "#RRGGBB, blank for none" });
+    const colourInput = input("Color (#RRGGBB)", "colour", { placeholder: "#RRGGBB, blank for none" });
     const swatches = PALETTE.map((c) => el("button", {
-      class: "tag-swatch tag-swatch-pick", type: "button", style: "background:" + c, title: c, "aria-label": "Use colour " + c,
+      class: "tag-swatch tag-swatch-pick", type: "button", style: "background:" + c, title: c, "aria-label": "Use color " + c,
       onClick: () => { form.values.colour = c; reflow(); },
     }));
     fields = [input("Tag name", "name"), colourInput, el("div", {}, swatches), tagSelectField("Parent tag", "parent_id", parentOptions(live))];
@@ -660,7 +666,7 @@ async function runTest() {
   const f = form;
   const asked = ruleTestQuery(f);
   f.testedAs = asked;
-  const refusal = priorityRefusal(f.values.priority);
+  const refusal = ruleRefusal(f.values);
   if (refusal) {
     f.testResult = { error: refusal };
     return mount(f.resultBox, testNodes(f.testResult));
@@ -687,7 +693,7 @@ async function submit() {
   const f = form;
   setBusy(true);
   try {
-    f.banner = f.kind === "rule" ? priorityRefusal(f.values.priority) : null;
+    f.banner = f.kind === "rule" ? ruleRefusal(f.values) : null;
     if (f.banner) return drawRefused();
     let res;
     if (f.kind === "tag") {

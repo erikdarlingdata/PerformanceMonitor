@@ -197,7 +197,7 @@ internal static class PgQueryDetailSections
             d.PredicatesTruncated ? $"Showing {d.Predicates.Value.Count.ToString(CultureInfo.CurrentCulture)} of {d.PredicatesTotal.ToString(CultureInfo.CurrentCulture)} predicates." : null));
 
         sections.Add(Make("findings", "Findings", d.Findings.Status, d.Findings.Message, d.Findings.Value,
-            ["Analysed", "Severity", "Confidence", "Category", "Finding"],
+            ["Analyzed", "Severity", "Confidence", "Category", "Finding"],
             f => [PgDisplay.Timestamp(f.AnalysisTime), Two(f.Severity), Two(f.Confidence), Text(f.Category), Text(FactAdvice.ReadableStoryText(f.StoryText))]));
 
         return sections;

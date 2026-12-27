@@ -133,6 +133,7 @@ try {
   const mountPage = async () => { await page.renderManageQueryTags(main); await settle(); };
   const paint = () => main.textContent;
   const pickServer = async (name, v) => { const f = field(main, name); f.value = v; await fire(f, "change"); };
+  const pickTag = () => pickServer("tag_id", "1");
   const items = (attr) => all(main, (n) => n.tag === "li" && n.attrs[attr] !== undefined);
 
   const scenarios = {
@@ -209,9 +210,7 @@ try {
       await mountPage();
       await clickText(main, "New Rule");
       await typeInto(main, "pattern", "rep*");
-      const tagSel = field(main, "tag_id");
-      tagSel.value = "1";
-      await fire(tagSel, "change");
+      await pickTag();
       await typeInto(main, "priority", "50");
       await clickText(main, "Save");
       return { calls, text: paint().slice(0, 400) };
@@ -227,7 +226,15 @@ try {
       await clickText(main, "New Rule");
       await typeInto(main, "pattern", "rep*");
       await clickText(main, "Test");
-      return { calls, text: paint() };
+      await clickText(main, "Save");
+      const withoutTag = { calls: calls.length, text: paint() };
+      await pickTag();
+      await clickText(main, "Test");
+      const text = paint();
+      await pickServer("tag_id", "");
+      await pickServer("field", "text_tag");
+      await clickText(main, "Test");
+      return { calls, withoutTag, text };
     },
     /* The form changes while a rule test runs, and again beside a drawn result. */
     ruleTestChanged: async () => {
@@ -243,6 +250,7 @@ try {
       await mountPage();
       await clickText(main, "New Rule");
       await typeInto(main, "pattern", "rep*");
+      await pickTag();
       const running = clickText(main, "Test");
       await settle();
       await typeInto(main, "pattern", "etl*");
@@ -268,6 +276,7 @@ try {
       await mountPage();
       await clickText(main, "New Rule");
       await typeInto(main, "pattern", "billing*");
+      await pickTag();
       await clickText(main, "Test");
       return { text: all(main, (n) => /\brule-test\b/.test(n.className || n.attrs.class || ""))[0].textContent };
     },
@@ -360,6 +369,7 @@ try {
       const f = field(main, "server_id");
       const options = all(f, (n) => n.tag === "option").map((n) => n.textContent);
       await typeInto(main, "pattern", "rep*");
+      await pickTag();
       await pickServer("server_id", "8");
       await clickText(main, "Save");
       return { tag: f.tag, options, calls };

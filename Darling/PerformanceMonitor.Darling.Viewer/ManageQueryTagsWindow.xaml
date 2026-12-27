@@ -32,7 +32,7 @@
                     <Button Content="_New Tag" MinWidth="78" Padding="10,3" Margin="0,0,6,6" Click="NewRoot_Click"/>
                     <Button Content="New C_hild" MinWidth="78" Padding="10,3" Margin="0,0,6,6" Click="NewChild_Click"/>
                     <Button Content="_Rename" MinWidth="72" Padding="10,3" Margin="0,0,6,6" Click="Rename_Click"/>
-                    <Button Content="_Colour…" MinWidth="72" Padding="10,3" Margin="0,0,6,6" Click="Colour_Click"/>
+                    <Button Content="_Color…" MinWidth="72" Padding="10,3" Margin="0,0,6,6" Click="Colour_Click"/>
                     <Button Content="_Move…" MinWidth="72" Padding="10,3" Margin="0,0,6,6" Click="Move_Click"/>
                     <Button Content="_Delete" MinWidth="66" Padding="10,3" Margin="0,0,6,6" Click="Delete_Click"/>
                 </WrapPanel>
@@ -71,25 +71,25 @@
                         <TextBlock x:Name="AssignHeader" DockPanel.Dock="Top" Text="Select a tag" FontWeight="Bold" Margin="0,0,0,6"
                                    Foreground="{DynamicResource ForegroundBrush}"/>
                         <StackPanel x:Name="AssignForm" DockPanel.Dock="Bottom" Margin="0,8,0,0">
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            <WrapPanel Margin="0,0,0,6">
                                 <TextBlock Text="Query hash:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBox x:Name="HashBox" Width="230" Margin="0,0,6,0"/>
+                                <TextBox x:Name="HashBox" Width="160" Margin="0,0,12,0"/>
+                                <TextBlock Text="Query id (optional):" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBox x:Name="QueryIdBox" Width="80" Margin="0,0,6,0" ToolTip="Shown beside the hash. It does not change what the tag matches."/>
                                 <Button Content="Tag this _hash" Click="AddHash_Click"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            </WrapPanel>
+                            <WrapPanel Margin="0,0,0,6">
                                 <TextBlock Text="Object:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <TextBox x:Name="ObjDbBox" Width="100" Margin="0,0,4,0" ToolTip="Database"/>
                                 <TextBox x:Name="ObjSchemaBox" Width="70" Margin="0,0,4,0" ToolTip="Schema"/>
                                 <TextBox x:Name="ObjNameBox" Width="140" Margin="0,0,6,0" ToolTip="Name"/>
                                 <Button Content="Tag this _object" Click="AddObject_Click"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal">
+                            </WrapPanel>
+                            <WrapPanel>
                                 <TextBlock Text="Applies to:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <ComboBox x:Name="AssignServerBox" Width="220" DisplayMemberPath="Name" Margin="0,0,12,0"/>
                                 <Button Content="Re_move selected" Click="RemoveAssignment_Click"/>
-                                <TextBlock Text="Query id (display only, optional):" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBox x:Name="QueryIdBox" Width="90"/>
-                            </StackPanel>
+                            </WrapPanel>
                         </StackPanel>
                         <Grid>
                         <DataGrid x:Name="AssignGrid" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"

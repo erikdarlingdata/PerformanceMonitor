@@ -28,9 +28,6 @@
          Collector Schedule editor has no store model in Darling (shown as an informational panel). -->
     <Window.Resources>
         <ResourceDictionary>
-            <Style TargetType="Hyperlink">
-                <Setter Property="Foreground" Value="#6CB6FF"/>
-            </Style>
             <!-- #5846: the one line at the top of each tab (or of each group, on a tab that mixes the two)
                  saying whether a change there reaches the whole fleet or stays on this viewer. -->
             <Style x:Key="ScopeLineStyle" TargetType="TextBlock">

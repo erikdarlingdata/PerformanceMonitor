@@ -519,10 +519,10 @@ function parentOptions(state) {
 function formNode() {
   const nameInput = el("input", { type: "text", class: "tag-input", "aria-label": "Tag name", "data-field": "name", value: form.values.name });
   nameInput.addEventListener("input", () => { form.values.name = nameInput.value; });
-  const colourInput = el("input", { type: "text", class: "tag-input", "aria-label": "Colour (#RRGGBB)", "data-field": "colour", value: form.values.colour, placeholder: "#RRGGBB, blank for none" });
+  const colourInput = el("input", { type: "text", class: "tag-input", "aria-label": "Color (#RRGGBB)", "data-field": "colour", value: form.values.colour, placeholder: "#RRGGBB, blank for none" });
   colourInput.addEventListener("input", () => { form.values.colour = colourInput.value; });
   const swatches = PALETTE.map((c) => el("button", {
-    class: "tag-swatch tag-swatch-pick", type: "button", style: "background:" + c, title: c, "aria-label": "Use colour " + c,
+    class: "tag-swatch tag-swatch-pick", type: "button", style: "background:" + c, title: c, "aria-label": "Use color " + c,
     onClick: () => { form.values.colour = c; colourInput.value = c; },
   }));
   const parentSelect = el("select", { class: "tag-input", "aria-label": "Parent tag", "data-field": "parent_id" },
@@ -535,7 +535,7 @@ function formNode() {
     el("h3", { text: form.mode === "create" ? "New Tag" : "Edit Tag" }),
     form.bannerNode,
     el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Name" }), nameInput]),
-    el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Colour" }), colourInput, el("span", {}, swatches)]),
+    el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Color" }), colourInput, el("span", {}, swatches)]),
     el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Parent" }), parentSelect]),
     el("div", { class: "form-actions" }, [
       el("button", { class: "btn primary", type: "button", text: "Save", onClick: submit }),

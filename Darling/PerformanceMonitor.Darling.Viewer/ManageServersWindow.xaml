@@ -42,7 +42,7 @@
         <!-- Header -->
         <StackPanel Grid.Row="0" Margin="0,0,0,12">
             <TextBlock Text="Manage Servers" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}"/>
-            <TextBlock Text="Add, edit, or remove monitored SQL Servers" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0"/>
+            <TextBlock Text="Add, edit, or remove monitored servers" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0"/>
             <!-- #5655: the SERVICE's version(s) from the store, beside the viewer's own, once for the whole list. Display only. -->
             <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                 <TextBlock x:Name="ServiceVersionBlock" FontSize="12" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,24,0"/>
@@ -61,7 +61,7 @@
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Display Name" Binding="{Binding DisplayNameWithIntent}" Width="*" MinWidth="110"/>
                 <DataGridTextColumn Header="Server" Binding="{Binding ServerNameDisplay}" Width="1.5*" MinWidth="150"/>
-                <DataGridTextColumn Header="Auth" Binding="{Binding AuthenticationDisplay}" Width="90"/>
+                <DataGridTextColumn Header="Auth" Binding="{Binding AuthenticationDisplay}" Width="Auto" MinWidth="90"/>
                 <DataGridTextColumn Header="Engine" Binding="{Binding EngineDisplay}" Width="Auto" MinWidth="85"/>
                 <DataGridTextColumn Header="Version" Binding="{Binding VersionDisplay}" Width="110"/>
                 <DataGridTextColumn Header="Status" Binding="{Binding StatusDisplay}" Width="80"/>

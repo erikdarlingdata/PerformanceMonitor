@@ -404,7 +404,7 @@ public partial class ManageQueryTagsWindow : Window
 
         var tag = _selected.Tag.Id;
         var server = (AssignServerBox.SelectedItem as QueryTagServerChoice)?.Id;
-        await WriteAsync(() => _model.AssignAsync(tag, "object", null, ObjDbBox.Text, ObjSchemaBox.Text, ObjNameBox.Text, server, QueryIdBox.Text));
+        await WriteAsync(() => _model.AssignAsync(tag, "object", null, ObjDbBox.Text, ObjSchemaBox.Text, ObjNameBox.Text, server, null));
     }
 
     private async void RemoveAssignment_Click(object sender, RoutedEventArgs e)

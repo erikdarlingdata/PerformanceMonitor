@@ -332,7 +332,7 @@ public partial class ManageQueryTagsWindow : Window
         if (dialog.ShowDialog() == true)
         {
             var colour = dialog.SelectedColour;
-            await WriteAsync("recolouring the tag", "Recolour tag", () => Task.Run(() => _model.RecolourTagAsync(id, colour)));
+            await WriteAsync("recoloring the tag", "Recolor tag", () => Task.Run(() => _model.RecolourTagAsync(id, colour)));
         }
     }
 

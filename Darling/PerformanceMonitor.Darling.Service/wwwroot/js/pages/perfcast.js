@@ -261,7 +261,7 @@ export function perfcastView(out, picks, go) {
       { key: "limit", label: "Limit" },
       { key: "basis", label: "Basis" },
       { key: "state_text", label: "State" },
-      { key: "headroom", label: "Headroom" },
+      { key: "headroom", label: "Headroom", wrap: true },
     ],
     rowClass: (r) => (r.state === "reached_at_today" ? "sev-warning" : null),
   }));

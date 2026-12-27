@@ -7,6 +7,11 @@
         and so follows the active theme. Body text stays at 12. Spacing is 4, 8, 12 and 16.
     -->
 
+    <!-- Every link in both apps. AccentBrush is a button fill: as text it is too pale on the light themes. -->
+    <Style TargetType="Hyperlink">
+        <Setter Property="Foreground" Value="{DynamicResource InfoTextBrush}"/>
+    </Style>
+
     <!-- The title of a page or a tab. -->
     <Style x:Key="PageTitleText" TargetType="TextBlock">
         <Setter Property="FontSize" Value="18"/>
