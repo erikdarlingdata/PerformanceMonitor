@@ -79,7 +79,7 @@ function drivesSection(data) {
   const at = data.fixed_drives_captured_at;
   return [
     el("h3", { text: "Other Fixed Drives" }),
-    captionStrip("No database files on " + (drives.length === 1 ? "this drive" : "these drives") + "." + (at ? " Captured " + relTime(at) + " (" + localTime(at) + ")." : "")),
+    captionStrip("No files of online databases on " + (drives.length === 1 ? "this drive" : "these drives") + "." + (at ? " Captured " + relTime(at) + " (" + localTime(at) + ")." : "")),
     VIZ.table({ drives }, { rowsKey: "drives", columns: DRIVE_COLUMNS }),
   ];
 }

@@ -49,9 +49,7 @@ public sealed class FixedDriveAlertReadLiveTests
         /* No size collection yet, so nothing says which drive holds database files. */
         Assert.Empty(await adapter.GetVolumeFreeSpaceAsync(key, ct));
 
-        await ExecAsync(connection, @"
-INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, volume_mount_point, volume_total_mb, volume_free_mb)
-VALUES (1, $1, $2, 'sentinel', 'D:\', 102400, 51200)", ct, at, Server);
+        await InsertVolumeAsync(connection, at, Server, ct);
         var volumes = await adapter.GetVolumeFreeSpaceAsync(key, ct);
         Assert.Equal([@"C:\", @"D:\"], volumes.Select(v => v.MountPoint).Order(StringComparer.Ordinal));
         var drive = volumes.Single(v => v.MountPoint == @"C:\");
@@ -64,6 +62,12 @@ VALUES (1, $1, $2, 'sentinel', 'D:\', 102400, 51200)", ct, at, Server);
         await InsertDriveAsync(connection, at.AddMinutes(61), @"C:\", 2048m, ct);
         Assert.Equal(2, (await adapter.GetVolumeFreeSpaceAsync(key, ct)).Single(v => v.SizeUnknown).FreeGb);
 
+        /* A server whose drives were last read days before its volumes: that run says nothing about now. */
+        const int stopped = Server + 1;
+        await InsertDriveAsync(connection, at.AddDays(-3), @"C:\", 1024m, ct, stopped);
+        await InsertVolumeAsync(connection, at, stopped, ct);
+        Assert.Equal(@"D:\", Assert.Single(await adapter.GetVolumeFreeSpaceAsync(stopped.ToString(CultureInfo.InvariantCulture), ct)).MountPoint);
+
         /* The drive read fails: this process keeps the drive it last read, a new one still gets the volumes. */
         await ExecAsync(connection, "DROP TABLE fixed_drive_stats", ct);
         var kept = await adapter.GetVolumeFreeSpaceAsync(key, ct);
@@ -71,10 +75,15 @@ VALUES (1, $1, $2, 'sentinel', 'D:\', 102400, 51200)", ct, at, Server);
         Assert.Equal(@"D:\", Assert.Single(await new DarlingAlertReadAdapter(dataSource).GetVolumeFreeSpaceAsync(key, ct)).MountPoint);
     }
 
-    private static Task InsertDriveAsync(NpgsqlConnection connection, DateTime at, string path, decimal freeMb, CancellationToken ct) =>
+    private static Task InsertDriveAsync(NpgsqlConnection connection, DateTime at, string path, decimal freeMb, CancellationToken ct, int server = Server) =>
         ExecAsync(connection, @"
 INSERT INTO fixed_drive_stats (collection_id, collection_time, server_id, server_name, drive_path, free_mb)
-VALUES ($1, $2, $3, 'sentinel', $4, $5)", ct, at.Ticks, at, Server, path, freeMb);
+VALUES ($1, $2, $3, 'sentinel', $4, $5)", ct, at.Ticks, at, server, path, freeMb);
+
+    private static Task InsertVolumeAsync(NpgsqlConnection connection, DateTime at, int server, CancellationToken ct) =>
+        ExecAsync(connection, @"
+INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, volume_mount_point, volume_total_mb, volume_free_mb)
+VALUES (1, $1, $2, 'sentinel', 'D:\', 102400, 51200)", ct, at, server);
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params object[] values)
     {

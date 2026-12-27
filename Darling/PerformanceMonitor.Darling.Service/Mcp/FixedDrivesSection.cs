@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 internal static class FixedDrivesSection
 {
     internal const string Note =
-        "fixed_drives lists the server's fixed drives with no database files on them. SQL Server reports their free space only, so the total size and the percent free are not known.";
+        "fixed_drives lists the server's fixed drives with no files of online databases on them. SQL Server reports their free space only, so the total size and the percent free are not known.";
 
     internal const string FailedNote = "The fixed drives with no database files could not be read: ";
 

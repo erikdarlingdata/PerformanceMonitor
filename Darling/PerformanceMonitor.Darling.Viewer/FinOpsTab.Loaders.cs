@@ -531,7 +531,7 @@ public partial class FinOpsTab
         FinOpsFixedDrivesPanel.Visibility = drives.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         FinOpsFixedDrivesNote.Text = drives.Count == 0
             ? ""
-            : $"No database files on {(drives.Count == 1 ? "this drive" : "these drives")}. Collected {HistoryTime.SnapshotCollected(drives[0].CollectionTimeUtc, "--")}.";
+            : $"No files of online databases on {(drives.Count == 1 ? "this drive" : "these drives")}. Collected {HistoryTime.SnapshotCollected(drives[0].CollectionTimeUtc, "--")}.";
     }
 
     /// <summary>#6388: Table &amp; Index Sizes under the database files, the same shared read as the web's <c>get_table_index_sizes</c>

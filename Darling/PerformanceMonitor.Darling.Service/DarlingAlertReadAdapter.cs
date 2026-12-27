@@ -1292,9 +1292,10 @@ ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
         }
 
         var volumePaths = items.ConvertAll(v => v.MountPoint);
+        var oldestDriveRun = items.Max(v => v.NewestSampleUtc) - FixedDriveMaxLag;
         foreach (var drive in await ReadFixedDrivesAsync(connection, serverId, serverKey, cancellationToken))
         {
-            if (!VolumeExclusions.IsExcluded(drive.DrivePath, volumePaths))
+            if (!VolumeExclusions.IsExcluded(drive.DrivePath, volumePaths) && !(drive.CollectionTimeUtc < oldestDriveRun))
             {
                 items.Add(new VolumeFreeSpaceInfo
                 {
@@ -1308,6 +1309,10 @@ ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
 
         return items;
     }
+
+    /// <summary>How far the drives may lag behind the volumes. Past it their collector stopped while the volumes went on (switched off,
+    /// or the server moved to a platform without it), and the last run says nothing about now. Two days leaves room for a daily schedule.</summary>
+    private static readonly TimeSpan FixedDriveMaxLag = TimeSpan.FromDays(2);
 
     /// <summary>The drives the last good read of each server returned.</summary>
     private readonly ConcurrentDictionary<int, IReadOnlyList<FixedDriveFreeSpace>> _lastFixedDrives = new();
