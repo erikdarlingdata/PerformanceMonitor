@@ -102,9 +102,9 @@ The list can be empty. A new install starts with `"servers": []`, and you add th
 | `pgBouncer` | *(none)* | PostgreSQL targets only: the PgBouncer consoles in front of this server, at most 5, as `host`, `host:port` or `[ipv6]:port` separated by commas. The port is 6432 when left out. An address belongs to one server entry. An RDS Proxy endpoint is refused |
 | `pgBouncerUsername` | *(none)* | The PgBouncer console login. Add it to `stats_users` in PgBouncer |
 | `pgBouncerEncryptedPassword` | *(none)* | The password of that login, as an `env:NAME` or `file:/path` reference. A stored password is refused |
-| `pgBouncerEncryptMode` | *(none)* | `Optional`, `Mandatory` or `Strict`. Left out, the connection follows the entry's TLS rule. `Optional` allows a PgBouncer without TLS |
+| `pgBouncerEncryptMode` | *(none)* | `Optional`, `Mandatory` or `Strict`. Left out, the connection follows the entry's TLS rule. `Optional` allows a PgBouncer without TLS. `Strict` always checks the certificate |
 
-**PgBouncer.** Set the first three keys together. They apply on every start, so edit `darling.json` to change them. To stop reading PgBouncer, take all four out, keep the server's entry, and restart the service. The web page, the Viewer and the MCP tools do not set them. When several PgBouncer processes share one port (`so_reuseport = 1`), each sign-in can reach another process, so Darling gives no traffic figures for that address. Give each process its own port and list one address per process. For example:
+**PgBouncer.** Set the first three keys together. They apply on every start, so edit `darling.json` to change them. To stop reading PgBouncer, take all four out, keep the server's entry, and restart the service. The web page, the Viewer and the MCP tools do not set them. When several PgBouncer processes share one port (`so_reuseport = 1`), each sign-in can reach another process, so Darling gives no traffic figures for that address, and its pools, waiting clients and client list are of one of those processes. Give each process its own port and list one address per process. For example:
 
 ```json
 "pgBouncer": "pgb-1.internal:6432, pgb-2.internal",

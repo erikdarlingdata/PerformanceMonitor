@@ -200,6 +200,17 @@ internal static partial class PgBouncerConsole
         return tls;
     }
 
+    /// <summary>
+    /// Whether a sign-in error says the server cannot serve now, not that the login is wrong. PgBouncer sends its own errors as 08P01
+    /// whatever the cause, so those are told apart by the texts of its client.c and objects.c (#13398).
+    /// </summary>
+    private static bool CannotServe(string? state, string? text) =>
+        state is ['5', '3' or '7' or '8', ..]
+        || (state == "08P01" && text is not null && CannotServeTexts.Any(t => text.Contains(t, StringComparison.OrdinalIgnoreCase)));
+
+    private static readonly string[] CannotServeTexts =
+        ["server login has been failing", "server shutting down", "pooler is shutting down", "no more connections allowed"];
+
     private static async Task SignInAsync(Stream stream, PgBouncerConsoleOptions options, CancellationToken ct)
     {
         var startup = new MemoryStream();
@@ -231,7 +242,10 @@ internal static partial class PgBouncerConsole
                 case 'E':
                     var (state, text) = ParseError(body);
                     throw new ConsoleException(
-                        state == "3D000" ? PgBouncerStatus.NoConsole : PgBouncerStatus.RefusedLogin, $"{state}: {text}");
+                        state == "3D000" ? PgBouncerStatus.NoConsole
+                            : CannotServe(state, text) ? PgBouncerStatus.Unreachable
+                            : PgBouncerStatus.RefusedLogin,
+                        $"{state}: {text}");
 
                 case 'R' when !signedIn:
                     var code = ReadInt32(body, 0);
