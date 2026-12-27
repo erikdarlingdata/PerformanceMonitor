@@ -263,6 +263,25 @@ public sealed class HotspotPayloadsTests
         Assert.Equal(HotspotPayloads.FormatUtc(start.AddMinutes(1)), obj["effective_start_utc"]!.GetValue<string>());
     }
 
+    /// <summary>#13661: one session id in two scopes (two databases of an Azure SQL Database server) is two sessions in both sections.</summary>
+    [Theory]
+    [InlineData("DbOne", "DbTwo", 2)]
+    [InlineData("", "", 1)]
+    public void TempDbSections_CountASessionIdOncePerScope(string firstScope, string secondScope, int sessions)
+    {
+        var start = AnchorEnd.AddMinutes(-30);
+        HotspotPayloads.TempDbQuerySnapshotRow Row(string database, string scope) => new(
+            start.AddMinutes(2), 51, database, "l", "h", "p", "running", null, null, 5000, 1000, 300, 350, 120, 1, "0xAAA", "SELECT 1", scope);
+
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+            "TestServer", start, AnchorEnd, sessionId: null, focus: "BOTH", bucketMinutes: 1, top: 20,
+            [Sample(start.AddMinutes(2), reservedMb: 900, unallocatedMb: 100)], [], [], [], [Row("DbOne", firstScope), Row("DbTwo", secondScope)], [],
+            earliestTempDbUtc: start.AddHours(-24), earliestQuerySnapshotUtc: start.AddHours(-24));
+
+        Assert.Equal(sessions, obj["active_requests"]!.AsArray().Count);
+        Assert.Equal(sessions, Assert.Single(obj["concurrent_statements"]!.AsArray())!["distinct_sessions"]!.GetValue<int>());
+    }
+
     [Fact]
     public void AutoAnalyzeSingle_Enforces32KbResponseBudget_AndContainsNoKillCandidates()
     {

@@ -25,14 +25,14 @@ public partial class LocalDataService
     /// touches, and the newest daily index snapshot ranks them by page latch waits. The page kind, plan pick and fallback are in
     /// <see cref="PageLatchResource"/>, shared with Darling (twin: <c>DarlingPageLatchReader</c>).
     /// </summary>
-    public async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId), PageLatchAnswer>> DescribePageLatchWaitsAsync(
+    public async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName), PageLatchAnswer>> DescribePageLatchWaitsAsync(
         int serverId, IReadOnlyList<QuerySnapshotRow> rows, CancellationToken cancellationToken = default)
     {
-        var answers = new Dictionary<(DateTime, int, int), PageLatchAnswer>();
+        var answers = new Dictionary<(DateTime, int, int, string), PageLatchAnswer>();
         var pageRows = rows.Where(r => PageLatchResource.IsPageLatchWait(r.WaitType) && PageLatchResource.TryParse(r.WaitResource, out _, out _, out _)).ToList();
         if (pageRows.Count == 0) return answers;
 
-        var keys = pageRows.Select(r => (r.CollectionTime, r.SessionId, r.RequestId)).Distinct().ToList();
+        var keys = pageRows.Select(r => (r.CollectionTime, r.SessionId, r.RequestId, r.DatabaseName)).Distinct().ToList();
         var plans = await ReadPageLatchPlansAsync(serverId, keys);
 
         var databaseIds = pageRows
@@ -40,17 +40,20 @@ public partial class LocalDataService
             .Where(db => db > 2)
             .Distinct()
             .ToList();
+        var perDatabase = false;
         DateTime? snapshotTime = null;
         var stats = new List<PageLatchIndexStat>();
         if (databaseIds.Count > 0)
         {
-            (snapshotTime, stats) = await ReadPageLatchIndexStatsAsync(serverId, databaseIds);
+            perDatabase = await SessionIdsPerDatabaseAsync(serverId);
+            var names = perDatabase ? pageRows.Select(r => r.DatabaseName).Distinct().ToList() : null;
+            (snapshotTime, stats) = await ReadPageLatchIndexStatsAsync(serverId, databaseIds, names);
         }
 
         var parsed = new Dictionary<string, IReadOnlyList<PlanIndexReference>>(StringComparer.Ordinal);
         foreach (var row in pageRows)
         {
-            var key = (row.CollectionTime, row.SessionId, row.RequestId);
+            var key = (row.CollectionTime, row.SessionId, row.RequestId, row.DatabaseName);
             if (answers.ContainsKey(key)) continue;
             var plan = plans.TryGetValue(key, out var text) ? text : null;
             var answer = PageLatchResource.Describe(
@@ -67,20 +70,21 @@ public partial class LocalDataService
                     }
 
                     return references;
-                });
+                },
+                perDatabase ? row.DatabaseName : null);
             if (answer != null) answers[key] = answer;
         }
 
         return answers;
     }
 
-    private async Task<Dictionary<(DateTime, int, int), string>> ReadPageLatchPlansAsync(
-        int serverId, List<(DateTime CollectionTime, int SessionId, int RequestId)> keys)
+    private async Task<Dictionary<(DateTime, int, int, string), string>> ReadPageLatchPlansAsync(
+        int serverId, List<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName)> keys)
     {
         var windowStart = keys.Min(k => k.CollectionTime);
         return await ReadWindowSkippingEmptyArchiveAsync("query_snapshots", "collection_time", windowStart, ReadAsync, CancellationToken.None);
 
-        async Task<Dictionary<(DateTime, int, int), string>> ReadAsync(string relation)
+        async Task<Dictionary<(DateTime, int, int, string), string>> ReadAsync(string relation)
         {
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
@@ -99,17 +103,17 @@ public partial class LocalDataService
             }
 
             command.CommandText = $@"
-SELECT collection_time, session_id, COALESCE(request_id, 0), query_plan
+SELECT collection_time, session_id, COALESCE(request_id, 0), query_plan, COALESCE(database_name, '')
 FROM {relation}
 WHERE server_id = $1
 AND   query_plan IS NOT NULL
 AND   ({where})";
 
-            var plans = new Dictionary<(DateTime, int, int), string>();
+            var plans = new Dictionary<(DateTime, int, int, string), string>();
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                plans[(reader.GetDateTime(0), reader.GetInt32(1), reader.GetInt32(2))] = reader.GetString(3);
+                plans[(reader.GetDateTime(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetString(4))] = reader.GetString(3);
             }
 
             return plans;
@@ -119,8 +123,8 @@ AND   ({where})";
     /// <summary>The newest index snapshot's time, and its rows for the given databases: every row with a page latch or page I/O latch
     /// wait, plus the highest-waiting row of each database so its id can be named even when nothing in it waited (Darling's
     /// <c>DarlingPageLatchReader.IndexStatsSql</c>). The database ids are integers parsed from wait resources, so they are written
-    /// into the statement.</summary>
-    private async Task<(DateTime? SnapshotTime, List<PageLatchIndexStat> Stats)> ReadPageLatchIndexStatsAsync(int serverId, List<int> databaseIds)
+    /// into the statement. <paramref name="databaseNames"/> is set on Azure SQL Database, where two databases can have one id (#13661).</summary>
+    private async Task<(DateTime? SnapshotTime, List<PageLatchIndexStat> Stats)> ReadPageLatchIndexStatsAsync(int serverId, List<int> databaseIds, List<string>? databaseNames)
     {
         using var connection = await OpenConnectionAsync();
         /* #7216: the hot table holds the newest snapshot of any server still collected; the view is read only for a server with no hot row. */
@@ -140,6 +144,7 @@ AND   ({where})";
 
         using var command = connection.CreateCommand();
         var ids = string.Join(", ", databaseIds.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        var ofNames = databaseNames == null ? "" : $"AND   lower(database_name) IN ({string.Join(", ", databaseNames.Select((_, i) => $"lower(${i + 3})"))})";
         command.CommandText = $@"
 SELECT database_id, database_name, schema_name, table_name, index_name,
        page_latch_wait_in_ms, page_latch_wait_count, page_io_latch_wait_in_ms, page_io_latch_wait_count
@@ -151,19 +156,21 @@ FROM (
         COALESCE(page_io_latch_wait_in_ms, 0) AS page_io_latch_wait_in_ms,
         COALESCE(page_io_latch_wait_count, 0) AS page_io_latch_wait_count,
         row_number() OVER (
-            PARTITION BY database_id
+            PARTITION BY database_id, database_name
             ORDER BY COALESCE(page_latch_wait_in_ms, 0) + COALESCE(page_io_latch_wait_in_ms, 0) DESC, schema_name, table_name, index_name
         ) AS rn
     FROM {relation}
     WHERE server_id = $1
     AND   collection_time = $2
     AND   database_id IN ({ids})
+    {ofNames}
 ) AS ranked
 WHERE rn = 1
 OR    page_latch_wait_in_ms > 0
 OR    page_io_latch_wait_in_ms > 0";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = snapshotTime.Value });
+        foreach (var name in databaseNames ?? []) command.Parameters.Add(new DuckDBParameter { Value = name });
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {

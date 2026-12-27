@@ -67,7 +67,7 @@ public partial class ViewerServerTab
                 case ViewerQuerySnapshotRow snapshot when snapshot.HasQueryPlan:
                     enrichedPlanXml = !string.IsNullOrEmpty(snapshot.QueryPlan)
                         ? snapshot.QueryPlan
-                        : await _dataService.GetQuerySnapshotPlanXmlAsync(_server.ServerId, snapshot.CollectionTime, snapshot.SessionId, snapshot.RequestId, live: false);
+                        : await _dataService.GetQuerySnapshotPlanXmlAsync(_server.ServerId, snapshot.CollectionTime, snapshot.SessionId, snapshot.RequestId, live: false, snapshot.DatabaseName);
                     break;
             }
         }

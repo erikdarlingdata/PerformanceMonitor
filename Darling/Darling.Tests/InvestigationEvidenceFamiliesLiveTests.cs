@@ -1105,6 +1105,27 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
         });
     }
 
+    /// <summary>#13661: one session id in two databases of an Azure SQL Database server is two of the tempdb users listed.</summary>
+    [Fact]
+    public async Task ATempDbRequest_OneSessionIdInTwoAzureDatabases_ListsBoth()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(setup.Connection, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1", ServerId);
+            await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 72, "etl", "host", "BulkLoader", 1800.0, 620.0, "SELECT 1");
+            await DarlingMcpTestData.ExecAsync(setup.Connection, ct, "UPDATE collect.query_snapshots SET database_name = 'Other' WHERE server_id = $1", ServerId);
+            await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 72, "etl", "host", "BulkLoader", 900.0, 620.0, "SELECT 1");
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await PlantRunAsync(setup.Connection, ct, "query_snapshots", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var row = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "tempdb"));
+            Assert.Equal(new[] { "Other", Db }, row["active_queries"]!.AsArray().Select(q => q!["database_name"]!.GetValue<string>()));
+        });
+    }
+
     private static List<JsonObject> TempDbTimelineRows(int count, int padding) => Enumerable.Range(0, count).Select(i => new JsonObject
     {
         ["collection_time"] = AlertAt.AddMinutes(-i).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),

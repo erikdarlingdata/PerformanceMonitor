@@ -1892,7 +1892,10 @@ public partial class MainWindow : Window
             isLongQueryTraceEnabled: () => _scheduleManager.GetScheduleForServer(server.Id, "long_query_completions")?.Enabled ?? false,
             queryStoreHealthSchedule: () => _scheduleManager.GetScheduleForServer(server.Id, "query_store_health"),
             sqlMajorVersion: status.SqlMajorVersion,
-            collectorRunTimes: new Mcp.McpCollectorRunTimes(_scheduleManager, _serverManager));
+            collectorRunTimes: new Mcp.McpCollectorRunTimes(_scheduleManager, _serverManager))
+        {
+            CollectorService = () => _collectorService,
+        };
         var tabHeader = CreateTabHeader(server);
         var tabItem = new TabItem
         {

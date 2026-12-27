@@ -579,6 +579,57 @@ public sealed class WhoDroveItLiveTests
         Assert.Equal(new[] { "0xHR" }, six.RootElement.GetProperty("pileups").EnumerateArray().Select(p => p.GetProperty("query_hash").GetString()));
     });
 
+    /// <summary>
+    /// #13661: each database of an Azure SQL Database server numbers its own sessions. The same id in five databases is five sessions, and
+    /// a victim's blocker is the session of its own database. On every other engine a blocker can be in another database.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public Task ASessionId_IsOneSessionPerDatabase_OnlyOnAzureSqlDatabase(int edition) => RunAsync(async (postgres, ct) =>
+    {
+        var azure = edition == 5;
+        await using (var seed = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(seed, ct, "UPDATE servers SET sql_engine_edition = $2 WHERE server_id = $1", ServerId, edition);
+        }
+
+        var at = End.AddMinutes(-10);
+        foreach (var database in new[] { "d1", "d2", "d3", "d4", "d5" })
+        {
+            await SnapshotAsync(postgres, ct, at, 51, "0xAZ", "l", "h", "p", 10, 10, database: database);
+        }
+
+        /* Session 60 of d2 is the one session 61 of d2 waits for. Session 60 of d1 is an idle WAITFOR that only shares the number. */
+        await SnapshotAsync(postgres, ct, at, 60, "0xW", "l", "h", "p", 10, 10, text: "WAITFOR DELAY '00:10:00'", database: "d1");
+        await SnapshotAsync(postgres, ct, at, 60, "0xW", "l", "h", "p", 10, 10, text: "WAITFOR DELAY '00:10:00'", database: "d2");
+        await SnapshotAsync(postgres, ct, at, 61, "0xV", "l", "h", "p", 10, 10, "LCK_M_X", blockedBy: 60, database: "d2");
+        /* Its blocker is in no row of its own database. */
+        await SnapshotAsync(postgres, ct, at, 62, "0xV", "l", "h", "p", 10, 10, "LCK_M_X", blockedBy: 60, database: "d3");
+
+        using var piles = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetQueryPileupsCore(postgres, ServerName, 4, 5, 10, AsOf, ct));
+        var found = piles.RootElement.TryGetProperty("pileups", out var list) ? list.EnumerateArray().Select(p => p.GetProperty("sessions").GetInt64()).ToArray() : [];
+        Assert.Equal(azure ? new long[] { 5 } : [], found);
+
+        var heads = azure ? new[] { "d2|60" } : new[] { "d1|60", "d2|60" };
+        var page = await DarlingSessionReader.GetActiveQueriesAsync(postgres, ServerId, End.AddHours(-1), End, 100, cancellationToken: ct);
+        Assert.Equal(heads, page.Rows.Where(r => r.SessionId == 60).Select(r => r.DatabaseName + "|" + r.SessionId).Order(StringComparer.Ordinal));
+        Assert.Equal(!azure, Assert.Single(page.Rows, r => r.SessionId == 62).BlockerInCapture);
+        Assert.True(Assert.Single(page.Rows, r => r.SessionId == 61).BlockerInCapture);
+
+        using var callers = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetLoadByCallerCore(postgres, ServerName, 4, 10, 2, AsOf, ct));
+        Assert.Equal(azure ? 7 : 3, Assert.Single(callers.RootElement.GetProperty("callers").EnumerateArray()).GetProperty("requests").GetInt64());
+
+        using var locks = JsonDocument.Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, 4, wait_type: "LCK_M_X", related: true, as_of: AsOf, cancellationToken: ct));
+        var blockers = locks.RootElement.GetProperty("queries").EnumerateArray()
+            .Select(q => (q.GetProperty("session_id").GetInt32(), q.GetProperty("blocked_session_count").GetInt32(), q.GetProperty("status").GetString() == "no running request")).Order();
+        Assert.Equal(azure ? new[] { (60, 1, false), (60, 1, true) } : new[] { (60, 2, false) }, blockers);
+
+        await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(postgres.ConnectionString);
+        var (_, grid) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, End.AddHours(-1), End, cancellationToken: ct);
+        Assert.Equal(heads, grid.Where(r => r.SessionId == 60).Select(r => r.DatabaseName + "|" + r.SessionId).Order(StringComparer.Ordinal));
+    });
+
     [Fact]
     public Task Pileups_TheHeadBlockerComesFromTheNearestBlockingSnapshot_AndSaysHowNear() => RunAsync(async (postgres, ct) =>
     {

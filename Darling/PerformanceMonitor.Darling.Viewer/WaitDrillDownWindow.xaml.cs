@@ -383,12 +383,12 @@ public partial class WaitDrillDownWindow : Window
     {
         if (row.HasLiveQueryPlan)
         {
-            var live = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: true);
+            var live = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: true, row.DatabaseName);
             if (!string.IsNullOrEmpty(live)) return (live, true);
         }
         if (row.HasQueryPlan)
         {
-            var est = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false);
+            var est = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false, row.DatabaseName);
             return (est, false);
         }
         return (null, false);

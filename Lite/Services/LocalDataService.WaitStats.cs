@@ -8,10 +8,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 
@@ -568,6 +570,7 @@ ORDER BY accumulated_wait_ms DESC";
 
         async Task<List<QuerySnapshotRow>> ReadAsync(string relation)
         {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
@@ -579,14 +582,14 @@ AND   rtrim(q.wait_type) = rtrim($4)
 
         command.CommandText = $@"
 WITH blocked_counts AS (
-    SELECT collection_time, blocking_session_id AS blocker_session_id, COUNT(DISTINCT session_id) AS blocked_session_count
+    SELECT collection_time, blocking_session_id AS blocker_session_id, /*SCOPE:*/ AS blocker_scope, COUNT(DISTINCT session_id) AS blocked_session_count
     FROM v_query_snapshots
     WHERE server_id = $1
     AND   collection_time > $2
     AND   collection_time <= $3
     AND   blocking_session_id > 0
     {MonitorSnapshotClause("program_name", false)}
-    GROUP BY collection_time, blocking_session_id
+    GROUP BY collection_time, blocking_session_id, blocker_scope
 )
 SELECT
     q.session_id,
@@ -630,10 +633,11 @@ FROM v_query_snapshots q
 LEFT JOIN blocked_counts bc
   ON  bc.collection_time = q.collection_time
   AND bc.blocker_session_id = q.session_id
+  AND bc.blocker_scope = /*SCOPE:q.*/
 WHERE {matches}
 ORDER BY q.wait_time_ms DESC NULLS LAST, q.collection_time DESC, q.session_id, q.request_id
 LIMIT 500";
-        command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
+        command.CommandText = ApplySessionScope(command.CommandText, perDatabase).Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
@@ -715,18 +719,19 @@ LIMIT 500";
         var heads = chains.ShownHeads;
         var (keys, first, last) = chains.ShownRows();
         var byKey = keys.Length == 0
-            ? new Dictionary<(DateTime, int), QuerySnapshotRow>()
+            ? new Dictionary<(DateTime, int, string), QuerySnapshotRow>()
             : (await ReadQuerySnapshotsInRangeAsync(serverId, first.AddTicks(-TimeSpan.TicksPerMicrosecond), last, includeMonitor: true, sortProperty: null, keys))
-                .GroupBy(r => (r.CollectionTime, r.SessionId)).ToDictionary(g => g.Key, g => g.First());
+                .GroupBy(r => chains.Key(r.CollectionTime, r.SessionId, r.DatabaseName)).ToDictionary(g => g.Key, g => g.First());
 
         var rows = new List<QuerySnapshotRow>(heads.Count);
         foreach (var head in heads)
         {
-            if (!byKey.TryGetValue((head.CollectionTime, head.SessionId), out var row))
+            if (!byKey.TryGetValue(chains.Key(head.CollectionTime, head.SessionId, head.DatabaseName), out var row))
                 row = new QuerySnapshotRow
                 {
                     CollectionTime = head.CollectionTime,
                     SessionId = head.SessionId,
+                    DatabaseName = head.DatabaseName,
                     Status = head.StatusWithoutRequest,
                 };
             row.IsHeadBlocker = true;
@@ -740,12 +745,13 @@ LIMIT 500";
 
         async Task<PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainRead> ReadChainsAsync(string relation)
         {
+            var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
             var dbClause = BuildDbInClause(
                 string.IsNullOrWhiteSpace(databaseName) ? null : new[] { databaseName.Trim() }, "w.database_name", 5, out var dbValues);
-            var sql = PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainSql(
-                dbClause + MonitorSnapshotClause("w.program_name", includeMonitor) + (tags is null ? "" : " " + QueryTagReadScope.HashToken("w.query_hash")))
+            var sql = ApplySessionScope(PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainSql(
+                dbClause + MonitorSnapshotClause("w.program_name", includeMonitor) + (tags is null ? "" : " " + QueryTagReadScope.HashToken("w.query_hash")), alias => $"/*SCOPE:{alias}*/"), perDatabase)
                 .Replace("query_snapshots", relation, StringComparison.Ordinal);
             command.CommandText = tags is null ? sql : tags.Apply(sql, 5 + dbValues.Count);
 
@@ -771,6 +777,7 @@ LIMIT 500";
                     BlockingSessionId = reader.GetInt32(3),
                     RowKey = reader.GetInt64(4),
                     IsWaiter = reader.GetBoolean(5),
+                    SessionScope = reader.GetString(8),
                 });
                 snapshotCount = reader.GetInt64(6);
                 waiterCount = reader.GetInt64(7);
@@ -792,6 +799,7 @@ LIMIT 500";
 
         async Task<List<QuerySnapshotRow>> ReadAsync(string relation)
         {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
@@ -807,19 +815,20 @@ AND   q.collection_time <= $3
         /* A read by row key is the head blockers' (#13459): the caller has their counts, so neither figure is worked out. */
         var blockedCounts = rowKeys != null ? "" : $@"
 WITH blocked_counts AS (
-    SELECT collection_time, blocking_session_id AS blocker_session_id, COUNT(DISTINCT session_id) AS blocked_session_count
+    SELECT collection_time, blocking_session_id AS blocker_session_id, /*SCOPE:*/ AS blocker_scope, COUNT(DISTINCT session_id) AS blocked_session_count
     FROM v_query_snapshots
     WHERE server_id = $1
     AND   collection_time > $2
     AND   collection_time <= $3
     AND   blocking_session_id > 0
     {MonitorSnapshotClause("program_name", false)}
-    GROUP BY collection_time, blocking_session_id
+    GROUP BY collection_time, blocking_session_id, blocker_scope
 )";
         var blockedJoin = rowKeys != null ? "" : @"
 LEFT JOIN blocked_counts bc
   ON  bc.collection_time = q.collection_time
-  AND bc.blocker_session_id = q.session_id";
+  AND bc.blocker_session_id = q.session_id
+  AND bc.blocker_scope = /*SCOPE:q.*/";
 
         command.CommandText = $@"{blockedCounts}
 SELECT
@@ -864,7 +873,7 @@ FROM v_query_snapshots q{blockedJoin}
 WHERE {matches}
 ORDER BY {order}
 {(rowKeys == null ? "LIMIT 2000" : "")}";
-        command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
+        command.CommandText = ApplySessionScope(command.CommandText, perDatabase).Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
@@ -991,6 +1000,13 @@ ORDER BY {order}
             ? "ORDER BY r.cpu_time_ms DESC NULLS LAST, r.total_elapsed_time_ms DESC, r.session_id"
             : "ORDER BY r.total_elapsed_time_ms DESC";
 
+        /* #13661: while the newest capture lacks a database of an Azure SQL Database server, each database is read at its own last capture.
+           One found quiet has no rows then, and one with no known capture is read at its newest past the floor. As in Darling. */
+        var lastCaptures = SnapshotPassReach.Shared.WhenNewestIsPartial(serverId);
+        var captureRule = lastCaptures is null
+            ? "r.collection_time = (SELECT MAX(vqs.collection_time) FROM v_query_snapshots AS vqs WHERE vqs.server_id = $1)"
+            : LastCaptureOfEachDatabase(lastCaptures.Databases.Count, 5 + exclusionSql.Operands.Count);
+
         command.CommandText = @$"
                 WITH candidates AS (
                     SELECT
@@ -1013,7 +1029,7 @@ ORDER BY {order}
                         {exclusionSql.DatabasePredicate} AS excluded_by_database
                     FROM v_query_snapshots AS r
                     WHERE r.server_id = $1
-                        AND r.collection_time = (SELECT MAX(vqs.collection_time) FROM v_query_snapshots AS vqs WHERE vqs.server_id = $1)
+                        AND {captureRule}
                         AND r.collection_time >= $4
                         AND r.session_id > 50
                         {MonitorSnapshotClause("r.program_name", false)}
@@ -1060,6 +1076,12 @@ ORDER BY {order}
             command.Parameters.Add(new DuckDBParameter { Value = operand });
         }
 
+        for (var i = 0; i < (lastCaptures?.Databases.Count ?? 0); i++)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = lastCaptures!.Databases[i] });
+            command.Parameters.Add(new DuckDBParameter { Value = lastCaptures.Times[i] });
+        }
+
         var items = new List<LongRunningQueryInfo>();
         int excludedByProgramPrefix = 0;
         int excludedByLogin = 0;
@@ -1099,6 +1121,30 @@ ORDER BY {order}
 
         return new LongRunningQueryReadResult(items, excludedByProgramPrefix, excludedByLogin, excludedByDatabase);
         }
+    }
+
+    /// <summary>The capture rule for <paramref name="known"/> databases, each bound as a name and a time from <paramref name="firstOrdinal"/> on (#13661).</summary>
+    private static string LastCaptureOfEachDatabase(int known, int firstOrdinal)
+    {
+        var pairs = Enumerable.Range(0, known).Select(i => FormattableString.Invariant($"(${firstOrdinal + (2 * i)}, CAST(${firstOrdinal + (2 * i) + 1} AS TIMESTAMP))"));
+        var names = Enumerable.Range(0, known).Select(i => FormattableString.Invariant($"${firstOrdinal + (2 * i)}"));
+        var knownRows = known == 0 ? "" : $@"
+                                SELECT k.database_name, k.collection_time
+                                FROM (VALUES {string.Join(", ", pairs)}) AS k(database_name, collection_time)
+                                UNION ALL";
+        var others = known == 0 ? "" : $@"
+                                AND   vqs.database_name NOT IN ({string.Join(", ", names)})";
+        return $@"EXISTS (
+                            SELECT 1
+                            FROM ({knownRows}
+                                SELECT vqs.database_name, MAX(vqs.collection_time) AS collection_time
+                                FROM v_query_snapshots AS vqs
+                                WHERE vqs.server_id = $1
+                                AND   vqs.collection_time >= $4{others}
+                                GROUP BY vqs.database_name
+                            ) AS lc
+                            WHERE lc.database_name = r.database_name
+                            AND   lc.collection_time = r.collection_time)";
     }
 }
 

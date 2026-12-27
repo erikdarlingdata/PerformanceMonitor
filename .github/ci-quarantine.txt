@@ -9,10 +9,10 @@
 #
 # - The test is spelled as the runner prints it in a failed job's log (`Darling.Tests.SomeTests.TheMethod [FAIL]`); the
 #   arguments of a theory case are left off, and the entry leaves out every case of the method. It must start with
-#   Darling.Tests. or Lite.Tests.
+#   Darling.Tests., PerformanceMonitor.Darling.Tests., Lite.Tests. or PerformanceMonitorLite.Tests.
 # - The run is a CI run that failed it (informational). The time is when the line was added.
-# - The issue is the OPEN bug filed for the test and its fix. A line with no issue, a malformed line, a name that is not a
-#   Darling.Tests. or Lite.Tests. test, and a line older than 72 hours are not honored: the test runs and counts as usual.
+# - The issue is the OPEN bug filed for the test and its fix. A line with no issue, a malformed line, a name with
+#   another start or with no method, and a line older than 72 hours are not honored: the test runs and counts as usual.
 #
 # While an entry is live (under 72 hours old, it never renews: add a new line to extend it) the plan job honors it:
 # - A pull request leaves the test out, whether or not dev's latest push failed it. When the pull request's own test map

@@ -502,7 +502,7 @@ Nothing that you must keep lives in the install directory. The managed store, th
 4. In an elevated PowerShell session, extract the new zip to the new folder.
 5. Copy `darling.json` from the old folder into the new one. Hash it on both sides and confirm the hashes match.
 6. Run `.\install-darling.ps1` from the new folder. For an existing install, it re-points the service's binPath and keeps the config, the store and the credentials.
-7. Verify with the post-start checklist. The script in step 6 already started the service. Reaching `Running` means the process started, not that it collects.
+7. Verify with the checks in [Upgrading an existing install](#upgrading-an-existing-install), after the steps for the script. `install-darling.ps1` does not print them. The script in step 6 already started the service. Reaching `Running` means the process started, not that it collects.
 8. Before you delete the old folder, make sure that no path in `darling.json` points inside it.
 
 ## Uninstall
