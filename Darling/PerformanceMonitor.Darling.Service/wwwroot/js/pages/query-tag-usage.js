@@ -174,15 +174,12 @@ export function untaggedLine(block) {
   return el("div", { class: "muted untagged-only", text: "Nothing here is tagged. " + (same ? "The total is all untagged: " : "Total: ") + keys.map((k) => measureLabel(k) + " " + fmtFigure(block.total[k])).join(", ") + "." });
 }
 
-/** #13505: the deadlocks read per call; a range with more sends scan_truncated and only the newest are summed. */
-const DEADLOCK_SCAN_CEILING = 2000;
-
-/** #13505: what the deadlock figures leave out: the graphs that count in the total only, and a scan that stopped at its ceiling. */
+/** #13505: what the deadlock figures leave out: the graphs that count in the total only, and a scan that stopped at the ceiling the reply sends. */
 export function deadlockLimits(block, tagPicked) {
   const lines = [];
   const n = Number(block.unparsed_graphs);
   if (n > 0 && !tagPicked) lines.push(fmtInt(n) + (n === 1 ? " deadlock has no readable graph and counts" : " deadlocks have no readable graph and count") + " in the total only.");
-  if (block.scan_truncated === true) lines.push("Only the newest " + fmtInt(DEADLOCK_SCAN_CEILING) + " deadlocks in the range were read.");
+  if (block.scan_truncated === true) lines.push("Only the newest " + fmtInt(block.scan_ceiling) + " deadlocks in the range were read.");
   return lines.map((text) => el("div", { class: "muted deadlock-limit", text }));
 }
 

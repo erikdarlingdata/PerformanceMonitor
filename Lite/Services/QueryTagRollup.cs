@@ -343,6 +343,7 @@ public static class QueryTagRollup
             var block = One(facts.ToList());
             block["source"] = SourceOf(QueryTagRollupSection.Deadlocks);
             block["scan_truncated"] = scanTruncated;
+            block["scan_ceiling"] = LocalDataService.QueryTagDeadlockScanCeiling;
             return block;
         }
 
@@ -359,6 +360,7 @@ public static class QueryTagRollup
             ["status"] = unavailableReason is not null ? "unavailable" : facts.Count == 0 ? "empty" : "ok",
             ["message"] = unavailableReason ?? (facts.Count == 0 ? "No deadlock graphs in the window." : null),
             ["scan_truncated"] = scanTruncated,
+            ["scan_ceiling"] = LocalDataService.QueryTagDeadlockScanCeiling,
             ["unparsed_graphs"] = facts.Count(f => f.Unparsed),
             ["rows_add_up_to_total"] = false,
             ["note"] = "A deadlock is counted once for each tag among its processes, so the deadlock rows do not add up to the total.",

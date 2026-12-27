@@ -387,6 +387,25 @@ public sealed class DarlingMcpQueryTagRuleTools
         };
     }
 
+    private const string PostgresTimeoutText =
+        "The read of the PostgreSQL session samples took too long, so these servers were not tested. Pass a smaller window_hours, or a server_id.";
+
+    /// <summary>The whole reply when only PostgreSQL servers are tested. A client timeout names the arguments that narrow the read.</summary>
+    private static async Task<string> TestOnlyPostgresAsync(
+        QueryTagRuleStore store, QueryTagRule testRule, JsonObject ruleNode, IReadOnlyList<QueryTagRuleRow> allRules,
+        bool draft, int? serverId, IReadOnlyCollection<int> serverIds, int windowHours, TimeProvider clock,
+        CancellationToken ct)
+    {
+        try
+        {
+            return Serialize(await TestOnPostgresAsync(store, testRule, ruleNode, allRules, draft, serverId, serverIds, windowHours, clock, ct));
+        }
+        catch (Exception ex) when (McpHelpers.IsClientTimeout(ex))
+        {
+            return McpHelpers.FormatError("test_query_tag_rule", new TimeoutException(PostgresTimeoutText, ex));
+        }
+    }
+
     internal static async Task<string> TestCore(
         QueryTagRuleStore store, int? ruleId, string? field, string? pattern, int? tagId, int priority, int? serverId, int windowHours,
         TimeProvider clock, CancellationToken ct = default)
@@ -461,13 +480,13 @@ public sealed class DarlingMcpQueryTagRuleTools
                PostgreSQL meaning says so instead of answering zero matches. */
             if (serverId is int pgSid && MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(pgSid, ct)))
             {
-                return Serialize(await TestOnPostgresAsync(store, testRule, ruleNode, allRules, draft, pgSid, [pgSid], requestedHours, clock, ct));
+                return await TestOnlyPostgresAsync(store, testRule, ruleNode, allRules, draft, pgSid, [pgSid], requestedHours, clock, ct);
             }
 
             (IReadOnlyList<int> Postgres, bool AnySqlServer) every = serverId is null ? await store.ReadServersByEngineAsync(ct) : ([], true);
             if (every.Postgres.Count > 0 && (testRule.Field == QueryTagRuleField.Comment || !every.AnySqlServer))
             {
-                return Serialize(await TestOnPostgresAsync(store, testRule, ruleNode, allRules, draft, null, every.Postgres, requestedHours, clock, ct));
+                return await TestOnlyPostgresAsync(store, testRule, ruleNode, allRules, draft, null, every.Postgres, requestedHours, clock, ct);
             }
 
             if (testRule.Field == QueryTagRuleField.Comment)
@@ -576,7 +595,7 @@ public sealed class DarlingMcpQueryTagRuleTools
                     postgres = new JsonObject
                     {
                         ["status"] = "not_tested",
-                        ["message"] = "The read of the PostgreSQL session samples took too long, so these servers were not tested. Pass a smaller window_hours, or a server_id.",
+                        ["message"] = PostgresTimeoutText,
                         ["server_ids"] = new JsonArray(every.Postgres.Select(id => (JsonNode?)id).ToArray()),
                     };
                 }
@@ -585,7 +604,12 @@ public sealed class DarlingMcpQueryTagRuleTools
             var nothingRead = keys == 0 && !truncated;
             var reply = new JsonObject
             {
-                ["status"] = nothingRead && (postgres is null || (string?)postgres["status"] is "empty" or "not_applicable") ? "empty" : "ok",
+                ["status"] = !nothingRead ? "ok" : (string?)postgres?["status"] switch
+                {
+                    null or "empty" or "not_applicable" => "empty",
+                    "not_tested" => "unavailable",
+                    _ => "ok",
+                },
                 ["message"] = nothingRead
                     ? "No query sightings in the window, so no SQL Server query was tested. Sightings are recorded by the collectors as they see queries." + widenedNote
                     : "Nothing was written. Saving the rule changes the tag map on the next collector pass." + cutNote + widenedNote,

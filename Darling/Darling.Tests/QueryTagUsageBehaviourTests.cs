@@ -92,7 +92,7 @@ public sealed class QueryTagUsageBehaviourTests
 
         Assert.Contains("Deadlocks 1", Assert.Single(Lines("unreadableLine")), StringComparison.Ordinal);
         Assert.Contains("1", Assert.Single(Lines("unreadableLimits")), StringComparison.Ordinal);
-        Assert.Contains("2,000", Assert.Single(Lines("cutLimits")), StringComparison.Ordinal);
+        Assert.Contains("1,500", Assert.Single(Lines("cutLimits")), StringComparison.Ordinal);
         Assert.Empty(Lines("noLimits"));
     }
 

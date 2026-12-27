@@ -375,16 +375,7 @@ public sealed class ManageQueryTagsModel
         }
 
         var sqlServerPart = await TestOnSqlServerAsync(form, testRule, withTest);
-        string postgresPart;
-        try
-        {
-            postgresPart = await TestOnPostgresAsync(testRule, withTest, postgres);
-        }
-        catch (NpgsqlException ex) when (ex.InnerException is TimeoutException)
-        {
-            postgresPart = $"Not tested: reading {CountText.Plural(postgres.Count, "PostgreSQL server")} took too long. Pick one server to test it.";
-        }
-
+        var postgresPart = await TestOnPostgresAsync(testRule, withTest, postgres);
         return string.Join(Environment.NewLine, "SQL Server:", sqlServerPart, string.Empty, "PostgreSQL:", postgresPart);
     }
 
@@ -477,7 +468,17 @@ public sealed class ManageQueryTagsModel
         }
 
         var until = DateTime.UtcNow;
-        var identities = await _rules.ReadPgSessionIdentitiesAsync(serverIds, until.AddHours(-WindowHours), until);
+        IReadOnlyList<(int ServerId, PgSessionIdentity Identity, long Samples)> identities;
+        try
+        {
+            identities = await _rules.ReadPgSessionIdentitiesAsync(serverIds, until.AddHours(-WindowHours), until);
+        }
+        catch (NpgsqlException ex) when (ex.InnerException is TimeoutException)
+        {
+            return $"Not tested: reading {CountText.Plural(serverIds.Count, "PostgreSQL server")} took too long."
+                + (serverIds.Count > 1 ? " Pick one server to test it." : string.Empty);
+        }
+
         if (identities.Count == 0)
         {
             return "No active session samples in the window, so no session was tested.";

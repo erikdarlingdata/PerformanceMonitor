@@ -434,7 +434,7 @@ cutList = true;
   const texts = (c, name) => all(c).filter((n) => new RegExp("\\b" + name + "\\b").test(n.className || "")).map((n) => n.textContent);
   out.unreadableLine = texts(card({}), "untagged-only");
   out.unreadableLimits = texts(card({}), "deadlock-limit");
-  out.cutLimits = texts(card({ unparsed_graphs: 0, scan_truncated: true }), "deadlock-limit");
+  out.cutLimits = texts(card({ unparsed_graphs: 0, scan_truncated: true, scan_ceiling: 1500 }), "deadlock-limit");
   out.noLimits = texts(card({ unparsed_graphs: 0, scan_truncated: false }), "deadlock-limit");
 }
 /* #12805: a window with nothing to show says why once above the sections; "not served" text stays with its section. */

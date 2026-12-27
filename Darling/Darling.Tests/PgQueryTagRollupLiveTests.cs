@@ -320,4 +320,41 @@ public sealed class PgQueryTagRollupLiveTests
             Assert.Contains("billing-api", await viewer.TestRuleAsync(form, null), StringComparison.Ordinal);
         });
     }
+
+    /// <summary>#13504: a read of the session samples that times out is not an answer: the reply names what narrows it, and is never "ok".</summary>
+    [Fact]
+    public async Task TestQueryTagRule_WhenTheSessionReadTimesOut_SaysNothingWasTested()
+    {
+        await WithStoreAsync(async c =>
+        {
+            var billing = await TagAsync(c, "billing");
+            var store = new QueryTagRuleStore(c.Source, commandTimeoutSeconds: 1);
+            var viewer = new ManageQueryTagsModel(c.Source, 1, readOnly: false);
+            await using var transaction = await c.Store.BeginTransactionAsync(c.Ct);
+            await ExecAsync(c.Store, "LOCK TABLE collect.pg_session_states IN ACCESS EXCLUSIVE MODE", c.Ct);
+
+            async Task<JsonElement> TestAsync(string field, string pattern, int? server)
+            {
+                using var doc = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.TestCore(
+                    store, null, field, pattern, billing, 100, server, 168, TimeProvider.System, c.Ct));
+                return doc.RootElement.Clone();
+            }
+
+            var mixed = await TestAsync("application", "billing-*", null);
+            Assert.Equal("unavailable", mixed.GetProperty("status").GetString());
+            var words = mixed.GetProperty("postgres").GetProperty("message").GetString()!;
+
+            foreach (var alone in new[] { await TestAsync("application", "billing-*", PgServer), await TestAsync("comment", "app=web", null) })
+            {
+                Assert.Equal("error", alone.GetProperty("status").GetString());
+                Assert.Contains(words, alone.GetProperty("message").GetString(), StringComparison.Ordinal);
+            }
+
+            foreach (var server in new int?[] { PgServer, null })
+            {
+                var form = new QueryTagRuleForm(QueryTagRuleField.Application, "billing-*", billing, 100, true, server);
+                Assert.Contains("Not tested", await viewer.TestRuleAsync(form, null), StringComparison.Ordinal);
+            }
+        });
+    }
 }

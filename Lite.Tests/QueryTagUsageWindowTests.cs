@@ -56,7 +56,7 @@ public sealed class QueryTagUsageWindowTests
         var window = new QueryTagUsageWindow(null!, (1, "s"), [], ServerClock.Utc);
         var picker = Field<ComboBox>(window, "_tag");
         Assert.Null(window.FillTags([Tag(1, "A"), Tag(2, "B")]));
-        picker.SelectedItem = "B";
+        StaTestThread.WithDispatcherContext(() => picker.SelectedItem = "B");
 
         Assert.Null(window.FillTags([Tag(1, "A"), Tag(2, "Renamed", 1), Tag(3, "New")]));
         Assert.EndsWith("Renamed", (string)picker.SelectedItem, StringComparison.Ordinal);
@@ -78,7 +78,7 @@ public sealed class QueryTagUsageWindowTests
             var range = Field<TimeRangePicker>(window, "_range");
             Assert.Equal(TimeSpan.FromMinutes(13 * 60 + 17), range.Zone.GetUtcOffset(Made));
 
-            Field<ComboBox>(window, "_scope").SelectedIndex = 1;
+            StaTestThread.WithDispatcherContext(() => Field<ComboBox>(window, "_scope").SelectedIndex = 1);
             Assert.Equal(TimeZoneInfo.Local, range.Zone);
         }
         finally
