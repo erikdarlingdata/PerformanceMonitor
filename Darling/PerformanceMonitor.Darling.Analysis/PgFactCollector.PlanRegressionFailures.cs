@@ -133,8 +133,12 @@ public sealed partial class PgFactCollector
         ),
         """ + s_failureTail;
 
-    /// <summary>The caveat read's first half (#11347): whether raw holds a snapshot in the margin before the window's end ($1 server, $2 end).</summary>
-    internal static readonly string PlanRegressionFailureRawReachesTheEndSql = "SELECT " + QueryStoreAsOfSplit.ReachesTheEnd("query_store_stats", "$1", "$2");
+    /// <summary>The caveat read's first half (#11347): raw's floor, NULL where raw does not reach the window's end ($1 server, $2 end).</summary>
+    internal static readonly string PlanRegressionFailureRawFloorSql = QueryStoreAsOfSplit.RawFloor("query_store_stats", "$1", "$2");
+
+    /// <summary><see cref="PlanRegressionFailureLateRowsSql"/> where raw reaches the end but its floor is near it (#13435). Same parameters.</summary>
+    internal static readonly string PlanRegressionFailureLateRowsNearFloorSql = QueryStoreAsOfSplit.LateRowsExistNearFloor(
+        "query_store_stats", "query_store_interval_wide", "$1", "$3", s_failureWideFilter, "s.execution_type_desc = t.execution_type_desc");
 
     /// <summary>The caveat read's second half (#11347): whether the wide table holds a row stored after the window's end that the late set carries ($1 server, $2 window start, $3 end).</summary>
     internal static readonly string PlanRegressionFailureLateRowsSql = QueryStoreAsOfSplit.LateRowsExist(
@@ -208,7 +212,7 @@ public sealed partial class PgFactCollector
         if (anchored && useWide)
         {
             await RecordLateSnapshotCaveatAsync(
-                connection, context, PlanRegressionFailureRawReachesTheEndSql, PlanRegressionFailureLateRowsSql,
+                connection, context, PlanRegressionFailureRawFloorSql, PlanRegressionFailureLateRowsSql, PlanRegressionFailureLateRowsNearFloorSql,
                 windowStart, null, nameof(ReadPlanRegressionFailuresAsync));
         }
 

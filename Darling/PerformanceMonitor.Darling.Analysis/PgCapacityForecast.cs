@@ -287,7 +287,7 @@ public static class PgCapacityForecast
                 var maximum = data.Cloud.Rows
                     .Where(r => r.SourceId == source.Key && r.Metric == "MaxAllocatedStorage" && r.AtUtc >= latestAllocated.AtUtc)
                     .OrderBy(r => r.AtUtc).LastOrDefault();
-                series.Add(($"RDS storage ({source.Key})", samples, maximum?.Value ?? latestAllocated.Value));
+                series.Add(($"{PgTargetAdvice.RdsStorageName} ({source.Key})", samples, maximum?.Value ?? latestAllocated.Value));
             }
 
             if (series.Count == 0 && missingLimit > 0)

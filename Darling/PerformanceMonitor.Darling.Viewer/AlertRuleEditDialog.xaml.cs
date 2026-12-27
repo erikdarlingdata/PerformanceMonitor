@@ -30,6 +30,8 @@ public partial class AlertRuleEditDialog : Window
     private readonly CustomAlertRule? _existing;
     private readonly string? _baseJson;
     private readonly IReadOnlyList<DarlingTag> _tags;
+    private readonly IReadOnlyList<RegisteredServer> _servers;
+    private IReadOnlyList<string>? _loadedServers;
     private bool _loading = true;
     private readonly Func<AlertRuleEditDialog, Task<string?>>? _save;
     private readonly DialogSave _saver;
@@ -50,8 +52,8 @@ public partial class AlertRuleEditDialog : Window
     /// <summary>Asks the service to test the rule; the argument is the body the web posts. Set by the window (#12805).</summary>
     internal Func<string, Task<AlertRuleTestAnswer>>? TestRequest { get; set; }
 
-    public AlertRuleEditDialog(
-        IReadOnlyList<string> serverNames, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null,
+    internal AlertRuleEditDialog(
+        IReadOnlyList<RegisteredServer> servers, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null,
         Func<AlertRuleEditDialog, Task<string?>>? save = null)
     {
         InitializeComponent();
@@ -62,11 +64,12 @@ public partial class AlertRuleEditDialog : Window
         _saver = new DialogSave(this, SaveButton, StatusText);
         _existing = existing;
         _tags = tags;
+        _servers = servers;
         _baseJson = existing?.DefinitionJson ?? template?.DefinitionJson;
 
         MeasureCombo.ItemsSource = AlertRuleEditorModel.Measures.Select(AlertRuleEditorModel.MeasureLabel).ToList();
         OpCombo.ItemsSource = AlertRuleEditorModel.Ops;
-        ServerList.ItemsSource = serverNames;
+        ServerList.ItemsSource = AlertRuleEditorModel.ServerChoices(servers, Array.Empty<string>());
         TagCombo.ItemsSource = tags;
         OpCombo.SelectedItem = "ge";
 
@@ -117,7 +120,13 @@ public partial class AlertRuleEditDialog : Window
         MeasureCombo.SelectedIndex = index >= 0 ? index : 0;
         FillAggregateAndUnit(form.Aggregate, form.Unit);
         HoursBox.Text = form.Hours;
-        OpCombo.SelectedItem = AlertRuleEditorModel.Ops.Contains(form.Op) ? form.Op : "ge";
+        if (form.Op.Length > 0 && !AlertRuleEditorModel.Ops.Contains(form.Op))
+        {
+            /* An operator the form does not know is offered as stored, so a save never replaces it (#13492). */
+            OpCombo.ItemsSource = AlertRuleEditorModel.Ops.Append(form.Op).ToList();
+        }
+
+        OpCombo.SelectedItem = form.Op.Length > 0 ? form.Op : null;
         WarnBox.Text = form.Warn;
         CriticalBox.Text = form.Critical;
         LowerBox.Text = form.Lower;
@@ -131,9 +140,12 @@ public partial class AlertRuleEditDialog : Window
         {
             case AlertRuleScopeKind.Servers:
                 ScopeServers.IsChecked = true;
-                foreach (var server in form.Servers)
+                _loadedServers = AlertRuleEditorModel.StoredServers(_servers, form.Servers);
+                var choices = AlertRuleEditorModel.ServerChoices(_servers, form.Servers);
+                ServerList.ItemsSource = choices;
+                foreach (var server in _loadedServers)
                 {
-                    ServerList.SelectedItems.Add(server);
+                    ServerList.SelectedItems.Add(choices.First(c => string.Equals(c.StoredName, server, StringComparison.Ordinal)));
                 }
 
                 break;
@@ -224,7 +236,7 @@ public partial class AlertRuleEditDialog : Window
         ChosenAggregate,
         ChosenUnit,
         HoursBox.Text,
-        OpCombo.SelectedItem as string ?? "ge",
+        OpCombo.SelectedItem as string ?? "",
         WarnBox.IsEnabled ? WarnBox.Text : "",
         CriticalBox.IsEnabled ? CriticalBox.Text : "",
         LowerBox.IsEnabled ? LowerBox.Text : "",
@@ -234,9 +246,12 @@ public partial class AlertRuleEditDialog : Window
         BreachBox.Text,
         ClearBox.Text,
         ScopeServers.IsChecked == true ? AlertRuleScopeKind.Servers : ScopeTag.IsChecked == true ? AlertRuleScopeKind.Tag : AlertRuleScopeKind.All,
-        ServerList.SelectedItems.Cast<string>().ToList(),
+        ServerList.SelectedItems.Cast<AlertRuleServerChoice>().Select(c => c.StoredName).ToList(),
         (TagCombo.SelectedItem as DarlingTag)?.Id,
-        IntervalBox.Text);
+        IntervalBox.Text)
+    {
+        LoadedServers = _loadedServers,
+    };
 
     /// <summary>Builds and validates the whole form; null when it is acceptable, else the text to show.</summary>
     private string? Check(out string definitionJson, out DateTime? expiry)
@@ -286,19 +301,33 @@ public partial class AlertRuleEditDialog : Window
         try
         {
             var answer = await request(args);
-            ShowTest(answer with { Rows = answer.Rows.Select(r => r.WithUnit(unit)).ToList() });
+            ShowTestFor(args, answer with { Rows = answer.Rows.Select(r => r.WithUnit(unit)).ToList() });
         }
         catch (ViewerReadOnlyException)
         {
-            ShowTest(new AlertRuleTestAnswer(AlertRuleTest.NeedEditText, Array.Empty<AlertRuleTestRow>()));
+            ShowTestFor(args, new AlertRuleTestAnswer(AlertRuleTest.NeedEditText, Array.Empty<AlertRuleTestRow>()));
         }
         catch (Exception)
         {
-            ShowTest(new AlertRuleTestAnswer(AlertRuleTest.FailedText, Array.Empty<AlertRuleTestRow>()));
+            ShowTestFor(args, new AlertRuleTestAnswer(AlertRuleTest.FailedText, Array.Empty<AlertRuleTestRow>()));
         }
         finally
         {
             TestButton.IsEnabled = true;
+        }
+    }
+
+    /// <summary>Shows the answer to <paramref name="args"/>, or drops it when the form now asks something else (#13492).</summary>
+    private void ShowTestFor(string args, AlertRuleTestAnswer answer)
+    {
+        var (now, _) = AlertRuleTest.BuildRequest(_existing?.Id, _existing?.DefinitionJson, _baseJson, ReadForm());
+        if (string.Equals(now, args, StringComparison.Ordinal))
+        {
+            ShowTest(answer);
+        }
+        else
+        {
+            ClearTest();
         }
     }
 

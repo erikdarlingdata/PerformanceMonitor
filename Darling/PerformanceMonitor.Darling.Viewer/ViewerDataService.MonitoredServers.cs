@@ -874,6 +874,9 @@ WHERE server_id = $1";
     private static string StorageKeyOf(MonitoredServerRow row) =>
         ServerIdHelper.BuildStorageName(row.Host, row.Database, row.ReadOnlyIntent, row.Engine, row.Port);
 
+    /// <summary>The row as the name matcher reads it: the stored name an alert rule's scope is compared with, and the display name.</summary>
+    internal static RegisteredServer RegisteredServerOf(MonitoredServerRow row) => new(row.ServerId, StorageKeyOf(row), row.Name);
+
     /// <summary>
     /// First steps of every identity write (#5240), in the caller's transaction: take the identity lock, then return the
     /// definition holding <paramref name="candidate"/>'s address, or null. <paramref name="exceptServerId"/> is the row
