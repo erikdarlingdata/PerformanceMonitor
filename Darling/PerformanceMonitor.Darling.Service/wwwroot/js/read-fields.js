@@ -954,7 +954,6 @@ export const READ_FIELDS = {
     line: {
       rowsKey: "blocking_duration",
       windowKey: "windows.blocking",
-      watchedKey: "windows.blocking.watched_ranges",
       xKey: "time",
       format: "ms",
       emptyText: "No blocking in this window.",

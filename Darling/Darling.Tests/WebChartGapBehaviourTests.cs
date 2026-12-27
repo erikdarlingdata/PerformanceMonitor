@@ -466,6 +466,12 @@ public sealed class WebChartGapBehaviourTests
 
         /* Minute 126 has no event: the hover names the nearest event, never a 0. */
         Assert.Equal(new[] { "2,000", "500" }, watched.GetProperty("blocking").GetProperty("hover").EnumerateArray().Select(e => e.GetString()).ToArray());
+
+        /* A zoom that leaves a large event out scales to the small one in it, a third of the way along the 180 minutes. */
+        var zoomed = Run().GetProperty("savedZoomed");
+        Assert.Equal(new[] { 120d }, Dots(zoomed));
+        Assert.InRange(zoomed.GetProperty("heights")[0].GetDouble(), 0.5, 1);
+        Assert.Equal("500", Assert.Single(zoomed.GetProperty("hover").EnumerateArray()).GetString());
     }
 
     /// <summary>#13805: with no list of watched stretches (too few runs, a failed read, an older service) the events stand alone.</summary>
@@ -480,6 +486,19 @@ public sealed class WebChartGapBehaviourTests
             Assert.Empty(Lines(answer.GetProperty("deadlocks")));
             Assert.Equal(new[] { 240d }, Dots(answer.GetProperty("deadlocks")));
         }
+
+        /* A saved cell with its own series draws the same events, in a Custom View and in an alert notebook. */
+        foreach (var scenario in new[] { "savedView", "savedNotebook", "savedDeadlocks" })
+        {
+            var saved = Run().GetProperty(scenario);
+            Assert.Equal(new[] { "0:0 59.9:0 60:1 60.1:0 120:0", "210:0 239.9:0 240:1 240.1:0 360:0" }, Lines(saved));
+            Assert.Equal(new[] { 60d, 240d }, Dots(saved));
+        }
+
+        var old = Run().GetProperty("savedOldService");
+        Assert.Empty(Lines(old));
+        Assert.Equal(new[] { 60d, 240d }, Dots(old));
+        Assert.Single(Lines(Run().GetProperty("savedOwnKey")));
     }
 
     private static string[] Lines(JsonElement panel) =>

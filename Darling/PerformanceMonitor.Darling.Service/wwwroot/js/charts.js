@@ -1929,9 +1929,11 @@ export function applyChartZoom(spec, zoom) {
   if (first < 0) return { spec, zoomed: false };
   let last = first;
   while (last + 1 < timed.length && timed[last + 1].ms <= zoom.to) last++;
-  /* One neighbour on each side of the span, so the line runs to both axis edges (the plot clips it there). */
-  const lo = first > 0 ? first - 1 : first;
-  const hi = last + 1 < timed.length ? last + 1 : last;
+  /* One neighbour on each side of the span, so the line runs to both axis edges (the plot clips it there). Events have no line between them, and
+     one outside the span would set the y axis (#13805). */
+  const events = Array.isArray(spec.watched);
+  const lo = first > 0 && !events ? first - 1 : first;
+  const hi = last + 1 < timed.length && !events ? last + 1 : last;
   const inside = timed.slice(lo, hi + 1).map((p) => p.r);
   return { spec: { ...spec, points: inside, windowStart: zoom.from, windowEnd: zoom.to, windowExact: true }, zoomed: true };
 }
