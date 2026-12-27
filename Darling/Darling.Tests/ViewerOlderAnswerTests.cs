@@ -1010,6 +1010,35 @@ public sealed class ViewerOlderAnswerTests
         Assert.Same(newFilter, ((IEnumerable)grid.ItemsSource).Cast<object>().Single());
     });
 
+    /// <summary>#13682: a newest capture with no row of the picked database keeps its time and says how far its run came. A range picked after takes both down.</summary>
+    [Fact]
+    public void AnEmptyLatestSnapshot_NamesItsCapture_UntilARangeIsPicked() => RunThemed(async () =>
+    {
+        var service = new ViewerDataService(NoStore);
+        typeof(ViewerDataService).GetProperty(nameof(ViewerDataService.IsReadOnly))!.SetValue(service, true);
+        var server = new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineEdition: CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
+        var tab = new ViewerServerTab(service, server) { SlowLoadSink = _ => { } };
+        ((HashSet<string>)typeof(ViewerServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("beta");
+        ViewerQuerySnapshotRow picked = new();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            ActiveQueriesLatest = () => Task.FromResult<(DateTime?, List<ViewerQuerySnapshotRow>)>((Day, [])),
+            ActiveQueriesLatestStop = _ => Task.FromResult<(int Reached, int Total)?>((3, 12)),
+            ActiveQueriesPick = (_, _) => Task.FromResult((1, new List<ViewerQuerySnapshotRow> { picked })),
+        };
+        var grid = (DataGrid)tab.FindName("QuerySnapshotsGrid");
+        var label = (TextBlock)tab.FindName("LatestSnapshotIndicator");
+
+        typeof(ViewerServerTab).GetMethod("LatestSnapshot_Click", Private)!.Invoke(tab, [null, new RoutedEventArgs()]);
+        await UntilAsync(() => ((Button)tab.FindName("LatestSnapshotButton")).IsEnabled);
+        Assert.Contains("3 of 12 databases", label.Text, StringComparison.Ordinal);
+        Assert.Contains("picked databases", EmptyState.GetText(grid), StringComparison.Ordinal);
+
+        typeof(ViewerServerTab).GetMethod("OnActiveQueriesSlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(Day, Day.AddHours(1))]);
+        await UntilAsync(() => grid.ItemsSource is IEnumerable rows && rows.Cast<object>().Contains(picked));
+        Assert.Equal("", label.Text);
+    });
+
     /// <summary>#13502: an older Long Queries load learns last that the trace was off, after the newer one learned that it is on.</summary>
     [Theory]
     [InlineData(false)]

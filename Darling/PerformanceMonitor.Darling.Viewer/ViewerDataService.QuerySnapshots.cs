@@ -16,6 +16,13 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
+/// <summary>The newest stored capture: its time, null when none passes the filter on the monitor's own statements, and the rows to show.</summary>
+public sealed record LatestSnapshotRead(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)
+{
+    /// <summary>True when captures are stored, and each holds only the monitor's own statements while those are left out (#13682).</summary>
+    public bool OnlyMonitorCaptures { get; init; }
+}
+
 /// <summary>
 /// One Active-Queries snapshot row, the viewer copy of Lite's <c>QuerySnapshotRow</c>, plus the #1286 triage columns.
 /// <see cref="CollectionTime"/> is naive UTC. <see cref="QueryPlan"/> / <see cref="LiveQueryPlan"/> are set only on the live path:
@@ -190,15 +197,8 @@ public sealed partial class ViewerDataService
         LIMIT {MaxLatestQuerySnapshotRows}
         """;
 
-    /// <summary>
-    /// The "Latest Snapshot" read: the newest STORED capture only (the viewer never queries the live server).
-    /// $1 server_id, $2 database filter, $3 include the monitor's statements. The MAX(collection_time) anchor applies $3 too (#7573),
-    /// so a capture holding only the monitor's statements is skipped. <c>WAITFOR</c> head blockers stay, as in
-    /// <see cref="LatestQuerySnapshotsSql"/>.
-    /// </summary>
-    public static readonly string LatestQuerySnapshotBatchSql = $"""
-        SELECT
-        {QuerySnapshotColumns}
+    /// <summary>The rows <see cref="LatestQuerySnapshotBatchSql"/> shows, the filter it shares with <see cref="EmptySnapshotBatchSql"/>.</summary>
+    private static readonly string LatestBatchRows = $"""
         FROM query_snapshots
         WHERE server_id = $1
         AND   collection_time = (SELECT MAX(collection_time) FROM query_snapshots WHERE server_id = $1
@@ -213,7 +213,51 @@ public sealed partial class ViewerDataService
                   AND   b.blocking_session_id = query_snapshots.session_id
                   AND   {SnapshotSessionScope.Of("b.")} = {SnapshotSessionScope.Of("query_snapshots.")}
                   AND   b.session_id <> b.blocking_session_id))
+        """;
+
+    /// <summary>
+    /// The "Latest Snapshot" read: the newest STORED capture only (the viewer never queries the live server).
+    /// $1 server_id, $2 database filter, $3 include the monitor's statements. The MAX(collection_time) anchor applies $3 too (#7573),
+    /// so a capture holding only the monitor's statements is skipped. <c>WAITFOR</c> head blockers stay, as in
+    /// <see cref="LatestQuerySnapshotsSql"/>.
+    /// </summary>
+    public static readonly string LatestQuerySnapshotBatchSql = $"""
+        SELECT
+        {QuerySnapshotColumns}
+        {LatestBatchRows}
         ORDER BY cpu_time_ms DESC
+        """;
+
+    /// <summary>
+    /// Why <see cref="LatestQuerySnapshotBatchSql"/> had no row (#13682), with its parameters: the newest capture $3 lets through, whether
+    /// that capture has a row to show after all (stored since), and whether the server has any capture.
+    /// </summary>
+    internal static readonly string EmptySnapshotBatchSql = $"""
+        SELECT
+            (SELECT MAX(collection_time) FROM query_snapshots WHERE server_id = $1
+             AND ($3::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})),
+            EXISTS (SELECT 1 {LatestBatchRows}),
+            EXISTS (SELECT 1 FROM query_snapshots WHERE server_id = $1)
+        """;
+
+    /// <summary>
+    /// The log note of the run that wrote the capture at $2 on server $1 (#13682). A log row is stamped when its run ends, and the runs of
+    /// one server never overlap, so the writer is the first run logged from $2 on, unless another capture lies between the two. The
+    /// row count has to agree as well: a run whose log row was lost leaves the next run in first place.
+    /// </summary>
+    internal const string SnapshotRunNoteSql = """
+        SELECT run.error_message
+        FROM (SELECT collection_time, rows_collected, error_message
+              FROM collection_log
+              WHERE server_id = $1
+              AND   collector_name = 'query_snapshots'
+              AND   collection_time >= $2
+              AND   collection_time <= $2 + INTERVAL '1 hour'
+              ORDER BY collection_time
+              LIMIT 1) AS run
+        WHERE run.error_message IS NOT NULL
+        AND   run.rows_collected = (SELECT COUNT(*) FROM query_snapshots WHERE server_id = $1 AND collection_time = $2)
+        AND   NOT EXISTS (SELECT 1 FROM query_snapshots WHERE server_id = $1 AND collection_time > $2 AND collection_time <= run.collection_time)
         """;
 
     /// <summary>Active-Queries grid rows over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], newest
@@ -333,21 +377,59 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The newest stored snapshot batch (rows at MAX(collection_time)) plus its time (null when no snapshots are stored), for the "Latest Snapshot" button.
+    /// The newest stored snapshot batch (rows at MAX(collection_time)) plus its time, for the "Latest Snapshot" button. The time is there
+    /// without rows too (#13682), and null only when no capture passes <paramref name="includeMonitor"/>.
     /// </summary>
     #pragma warning disable CA1068 // #7573: includeMonitor trails the token on purpose; putting it before would shift every positional caller
-    public async Task<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)> GetLatestQuerySnapshotBatchAsync(
+    public async Task<LatestSnapshotRead> GetLatestQuerySnapshotBatchAsync(
         int serverId, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default, bool includeMonitor = false)
     #pragma warning restore CA1068
     {
-        await using var command = _dataSource.CreateCommand(LatestQuerySnapshotBatchSql);
+        while (true)
+        {
+            await using var command = LatestBatchCommand(LatestQuerySnapshotBatchSql, serverId, databaseNames, includeMonitor);
+            var rows = await ReadQuerySnapshotsAsync(command, cancellationToken);
+            if (rows.Count > 0)
+            {
+                return new LatestSnapshotRead(rows[0].CollectionTime, rows);
+            }
+
+            await using var emptyCommand = LatestBatchCommand(EmptySnapshotBatchSql, serverId, databaseNames, includeMonitor);
+            var token = ViewerReadScope.Effective(cancellationToken);
+            await using var reader = await emptyCommand.ExecuteReaderAsync(token);
+            await reader.ReadAsync(token);
+            /* A capture with rows to show was stored between the two statements: read it. */
+            if (reader.GetBoolean(1))
+            {
+                continue;
+            }
+
+            DateTime? newest = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
+            return new LatestSnapshotRead(newest, rows) { OnlyMonitorCaptures = newest is null && reader.GetBoolean(2) };
+        }
+    }
+
+    private NpgsqlCommand LatestBatchCommand(string sql, int serverId, IReadOnlyList<string>? databaseNames, bool includeMonitor)
+    {
+        var command = _dataSource.CreateCommand(sql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(DatabaseFilterParameter(databaseNames));
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = includeMonitor });
-        var rows = await ReadQuerySnapshotsAsync(command, cancellationToken);
-        DateTime? batchTime = rows.Count > 0 ? rows[0].CollectionTime : null;
-        return (batchTime, rows);
+        return command;
+    }
+
+    /// <summary>
+    /// How many databases the run behind the capture at <paramref name="captureTimeUtc"/> reached when it stopped early (#13682). Null when
+    /// it read them all, or when no run can be tied to the capture for certain.
+    /// </summary>
+    internal async Task<(int Reached, int Total)?> GetSnapshotPassStopAsync(int serverId, DateTime captureTimeUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = _dataSource.CreateCommand(SnapshotRunNoteSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(captureTimeUtc, DateTimeKind.Unspecified) });
+        return PerformanceMonitor.Collectors.PassBudget.ReadStopNote(await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) as string);
     }
 
     /// <summary>
