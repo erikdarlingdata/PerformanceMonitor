@@ -747,7 +747,11 @@ public partial class ServerTab : UserControl
             {
                 var row = ReadLiveSnapshotRow(reader, snapshotTime, scrub);
                 /* #13661: the server's own spelling of the name comes first, as in the collector's read. */
-                row.DatabaseName = string.IsNullOrEmpty(row.DatabaseName) ? connectedDatabase : row.DatabaseName;
+                if (string.IsNullOrEmpty(row.DatabaseName) && connectedDatabase is not null)
+                {
+                    row.DatabaseName = connectedDatabase;
+                }
+
                 results.Add(row);
             }
 
