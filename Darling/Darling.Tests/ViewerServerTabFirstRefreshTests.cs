@@ -435,6 +435,43 @@ public sealed class ViewerServerTabFirstRefreshTests
         Assert.DoesNotContain(true, failed);
     }
 
+    /// <summary>The sidebar search matches only the removed server, so the reload has no sidebar row to load for, and the
+    /// Recommendations picker moves to the server that is left.</summary>
+    [Fact]
+    public void Recommendations_LoadsTheServerThePickerMovedTo_WhenNoSidebarRowIsLeft()
+    {
+        var picked = 0;
+        var loads = 0;
+        StaTestThread.Run(async () =>
+        {
+            var w = Shell();
+            typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, new ViewerDataService(ClosingStore));
+            var servers = new List<DarlingServer> { new(1, "alpha", "alpha", true, 16), new(2, "beta", "beta", true, 16) };
+            w.ReadServers = () => Task.FromResult(servers.ToList());
+            var order = (PerformanceMonitor.Ui.ReloadOrder)typeof(MainWindow).GetField("_recommendationsOrder", Instance)!.GetValue(w)!;
+            var fleet = (FleetView)typeof(MainWindow).GetField("_fleet", Instance)!.GetValue(w)!;
+            Task Reload() => (Task)typeof(MainWindow).GetMethod("LoadServersAsync", Instance)!.Invoke(w, [true])!;
+            try
+            {
+                await Reload();
+                w.RecommendationsServerSelector.SelectedItem = w.RecommendationsServerSelector.Items[0];
+                fleet.SetSearch("alpha");
+                w.MainTabs.SelectedItem = w.RecommendationsTab;
+                servers.RemoveAt(0);
+                var before = order.Begin();
+                await Reload();
+                loads = order.Begin() - before - 1;
+                picked = (w.RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId ?? 0;
+            }
+            finally
+            {
+                w.Close();
+            }
+        });
+
+        Assert.Equal((2, true), (picked, loads > 0));
+    }
+
     /// <summary>The main window, built and never shown. Its XAML asks for theme styles by StaticResource, so the Dark theme sits in the application
     /// resources for the construction only. The constructor also seeds the process-wide display mode, which is put back.</summary>
     private static MainWindow Shell()
