@@ -488,6 +488,11 @@ public class ArchiveService
                             $"{rowsNow} rows of {table} are older than the cutoff now, but the export wrote {rowCount}.");
                     }
 
+                    if (table == UngatedArchivableTable && await DismissalsChangedAsync(cutoffDate, tempParquetPath))
+                    {
+                        throw new ArchiveExportStaleException($"An alert was dismissed after the export of {table}.");
+                    }
+
                     try
                     {
                         WritePendingArchive(table, cutoffDate, Path.GetFileName(parquetPath));
@@ -1165,6 +1170,19 @@ public class ArchiveService
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync();
         return await CountRangeAsync(connection, table, timeColumn, lower: null, cutoff);
+    }
+
+    /* A dismissal updates a row and leaves the count alone, so the file would bring the alert back (#13377). */
+    private async Task<bool> DismissalsChangedAsync(DateTime cutoff, string exportPath)
+    {
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $@"
+SELECT (SELECT COUNT(*) FROM {UngatedArchivableTable} WHERE alert_time < $1 AND dismissed)
+    <> (SELECT COUNT(*) FROM read_parquet('{EscapeSqlPath(exportPath)}') WHERE dismissed)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = cutoff });
+        return (bool)(await cmd.ExecuteScalarAsync())!;
     }
 
     /* $1 is the exclusive upper bound, $2 the inclusive lower one when there is one. */
