@@ -155,7 +155,7 @@ public partial class ViewerServerTab
             emptyText = await Timed(timer, "watched range read", EmptyCaptureNoteAsync("long_query_completions", ownText, startUtc, endUtc)) ?? ownText;
         }
 
-        var dataStart = await DataStartOrNullAsync(dataStartTask, "Long Queries");
+        await Task.WhenAny(dataStartTask);
         if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
         {
             return;
@@ -170,7 +170,7 @@ public partial class ViewerServerTab
         /* #4966: the read windows on collection_time but the grid shows event_time, and a first collection stores the events
            the session still held, so the notice names the earlier of the coverage start and the earliest event shown; a full
            page (the read keeps the newest 200) names its oldest event. */
-        await ShowEventDataStartAsync(LongQueriesTruncationBanner, Task.FromResult(dataStart), "Long Queries", startUtc, rows.Select(r => r.EventTime), ViewerDataService.LongQueriesRowCap);
+        await ShowEventDataStartAsync(LongQueriesTruncationBanner, dataStartTask, "Long Queries", startUtc, rows.Select(r => r.EventTime), ViewerDataService.LongQueriesRowCap);
 
         SetDefaultSortIfNone(LongQueryCompletionsGrid, "DurationMicroseconds", ListSortDirection.Descending);
     }

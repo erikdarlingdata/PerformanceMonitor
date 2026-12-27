@@ -149,7 +149,7 @@ public partial class ViewerServerTab
         var unwatched = result.TimeBuckets.Length == 0
             ? await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_stats", startUtc, endUtc, readRaw: true)
             : null;
-        var dataStart = await DataStartOrNullAsync(dataStartTask, "Query Heatmap");
+        await Task.WhenAny(dataStartTask);
         if (_loads.Superseded(nameof(ReadAndDrawQueryHeatmapAsync), gen))
         {
             return;
@@ -157,7 +157,7 @@ public partial class ViewerServerTab
 
         UpdateQueryHeatmapChart(result);
         ChartPanel.ShowUnwatched(QueryHeatmapChart, unwatched);
-        await ShowEventDataStartAsync(QueryHeatmapTruncationBanner, Task.FromResult(dataStart), "Query Heatmap", startUtc, result.TimeBuckets.Select(t => (DateTime?)t));
+        await ShowEventDataStartAsync(QueryHeatmapTruncationBanner, dataStartTask, "Query Heatmap", startUtc, result.TimeBuckets.Select(t => (DateTime?)t));
     }
 
     private async void HeatmapMetric_SelectionChanged(object sender, SelectionChangedEventArgs e)
