@@ -85,13 +85,50 @@ public sealed class ViewerMuteRuleCustomTimeTests
         });
     }
 
+    [Fact]
+    public void ARepeatSchedule_ClearsAnUntouchedExpiry_AndAnExpiryBeforeItsFirstWindowIsRefused() => WithDialog(null, true, (dialog, save) =>
+    {
+        const int oneHour = 0, sevenDays = 2, never = 3;
+        var expiry = (ComboBox)dialog.FindName("ExpirationCombo");
+        var saturday = (CheckBox)((Panel)dialog.FindName("DaysPanel")).Children[5];
+        var preset = expiry.SelectedIndex;
+        Assert.NotEqual(never, preset);
+
+        saturday.IsChecked = true;
+        Assert.Equal(never, expiry.SelectedIndex);
+        saturday.IsChecked = false;
+        Assert.Equal(preset, expiry.SelectedIndex);
+
+        var opens = DateTime.UtcNow.AddHours(6);
+        Box(dialog, "ServerNameBox").Text = "sql01";
+        Box(dialog, "RecurZoneBox").Text = "UTC";
+        Box(dialog, "RecurStartBox").Text = opens.ToString("HH:mm", CultureInfo.InvariantCulture);
+        Box(dialog, "RecurEndBox").Text = opens.AddHours(1).ToString("HH:mm", CultureInfo.InvariantCulture);
+        Assert.Equal(never, expiry.SelectedIndex);
+        Assert.Null(save());
+        Assert.Null(dialog.Rule.ExpiresAtUtc);
+
+        expiry.SelectedIndex = oneHour;
+        Assert.NotNull(save());
+        var refusal = (TextBlock)dialog.FindName("ExpirationRefusal");
+        Assert.True(refusal.IsVisible && refusal.Text.Length > 0);
+        Assert.Same(expiry.Parent, refusal.Parent);
+
+        expiry.SelectedIndex = sevenDays;
+        Assert.Null(save());
+        Assert.False(refusal.IsVisible);
+
+        Box(dialog, "RecurStartBox").Text = Box(dialog, "RecurEndBox").Text = "";
+        Assert.Equal(sevenDays, expiry.SelectedIndex);
+    });
+
     private static TextBox Box(Window dialog, string name) => (TextBox)dialog.FindName(name);
 
     private static void Choose(Window dialog, string field) =>
         ((ComboBox)dialog.FindName(field + "Combo")).SelectedItem = dialog.FindName(field + "Custom");
 
     /// <summary>Runs <paramref name="body"/> on a shown dialog. Its save answers the refusal on screen, or null when the rule reached the store.</summary>
-    private static void WithDialog(MuteRule rule, bool schedule, Action<MuteRuleEditDialog, Func<string?>> body) => StaTestThread.Run(() =>
+    private static void WithDialog(MuteRule? rule, bool schedule, Action<MuteRuleEditDialog, Func<string?>> body) => StaTestThread.Run(() =>
     {
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var theme = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") };

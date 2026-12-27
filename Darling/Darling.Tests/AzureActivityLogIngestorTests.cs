@@ -210,7 +210,7 @@ public sealed class AzureActivityLogIngestorTests : IDisposable
                 : Answer("https://management.azure.com/page2", Event(Provider + "restart/action", "Succeeded", "2026-12-25T07:30:00Z")));
             var cut = await RunAsync(Ingestor(store, late, Now), ct);
             Assert.Equal(1, cut.Rows);
-            Assert.NotNull(cut.ReadGapNote);
+            Assert.Contains("[cloud_events_part_read=1]", cut.ReadGapNote, StringComparison.Ordinal);
         });
     }
 

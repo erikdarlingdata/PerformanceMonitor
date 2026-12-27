@@ -373,16 +373,30 @@ public static class DarlingPgSessionStatesReader
     /// sessions cannot fill the cap and blind the alert. Removed counts are attributed program, then login, then
     /// database, so they sum to the sessions removed. They are <c>count(*)</c> because <c>backend_id</c> and <c>pid</c>
     /// are NULL on a redacted target. The outer alias stays <c>s</c>: tests pin the text.</para>
+    /// <para>The table has no row for a quiet run, so a newer zero-row SUCCESS in <c>collection_log</c> means no session is running (#13388).</para>
     /// <para>$1 server_id, $2 threshold (ms), $3 recency floor (naive UTC), $4 row limit, $5 on the knob operands then
     /// database operands. A PROPERTY, not a string field: <c>DarlingPgReadSqlParsesLiveTests</c> parse-checks every
     /// static string field, and a placeholder cannot parse.</para>
     /// </summary>
     public static string CurrentLongRunningSessionsSqlTemplate => """
-        WITH recent AS (
+        WITH newest AS (
             SELECT max(collection_time) AS latest_capture
             FROM pg_session_states
             WHERE server_id = $1
             AND   collection_time >= $3
+        ),
+        recent AS (
+            SELECT n.latest_capture
+            FROM newest AS n
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM collection_log AS l
+                WHERE l.server_id = $1
+                AND   l.collector_name = 'pg_session_states'
+                AND   l.status = 'SUCCESS'
+                AND   l.rows_collected = 0
+                AND   l.collection_time >= $3
+                AND   l.collection_time > n.latest_capture)
         ),
         candidates AS (
             SELECT

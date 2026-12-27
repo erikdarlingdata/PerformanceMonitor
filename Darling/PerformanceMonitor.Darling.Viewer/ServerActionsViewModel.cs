@@ -105,8 +105,8 @@ public sealed class ServerActionViewRow
 
     public string ServerName => Server.ServerName;
 
-    /// <summary>The engine label from the shared parser, so pg, aurora and mixed-case spellings read PostgreSQL like the store treats them.</summary>
-    public string EngineDisplay => Server.EngineKind == PerformanceMonitor.Collectors.CollectorTargetEngine.PostgreSql ? "PostgreSQL" : "SQL Server";
+    /// <summary>The platform's name, as the web page words it.</summary>
+    public string EngineDisplay => Server.EngineName;
 
     /// <summary>False for a switch that is on but that the server's engine cannot run (an engine edit left it behind). It can only be turned off.</summary>
     public bool CanRun => State.Valid;
