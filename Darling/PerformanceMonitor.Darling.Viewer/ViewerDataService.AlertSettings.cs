@@ -315,6 +315,25 @@ ON CONFLICT (id) DO UPDATE SET
         var withReportFailure = await StoreHasReportFailureSettingsAsync(cancellationToken);
         await using var command = _dataSource.CreateCommand(withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure);
+        await ExecuteWriteAsync(command, cancellationToken);
+    }
+
+    /// <summary>The Settings window Save: writes only what differs between <paramref name="opened"/> and <paramref name="edited"/>
+    /// (<see cref="SaveEditsAsync"/>).</summary>
+    public async Task SaveAlertSettingsAsync(AlertSettingsRow opened, AlertSettingsRow edited, CancellationToken cancellationToken = default)
+    {
+        var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
+        var withReportFailure = await StoreHasReportFailureSettingsAsync(cancellationToken);
+        await SaveEditsAsync(
+            opened, edited, s_noGroups,
+            withReportFailure ? AlertSettingsSelectSqlV363 : withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql, ReadAlertSettingsRow,
+            withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql,
+            (command, row) => BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure), check: null, cancellationToken);
+    }
+
+    private static void BindAlertSettingsUpsert(NpgsqlCommand command, AlertSettingsRow row, bool withMaxMinutes, bool withReportFailure)
+    {
         BindAlertSettings(command, row);
         if (withMaxMinutes)
         {
@@ -329,8 +348,6 @@ ON CONFLICT (id) DO UPDATE SET
             command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.ReportFailureEnabled });                                  // $114
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ReportFailureLookback.Clamp(row.ReportFailureLookbackMinutes) });     // $115
         }
-
-        await ExecuteWriteAsync(command, cancellationToken);
     }
 
     private static void BindAlertSettings(NpgsqlCommand command, AlertSettingsRow r)
