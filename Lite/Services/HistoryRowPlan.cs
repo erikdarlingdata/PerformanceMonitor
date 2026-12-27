@@ -22,6 +22,7 @@ internal sealed record HistoryRowPlan(string? PlanXml, bool IsOther)
     /// <summary>
     /// <paramref name="fetch"/> reads the plan with the given plan hash or handle, or any plan when it is given null.
     /// <paramref name="rowPlanId"/> is the row's own, empty when the row names none.
+    /// A failed read of the row's plan is thrown: it does not mean that the plan is missing.
     /// </summary>
     internal static async Task<HistoryRowPlan> FetchAsync(string? rowPlanId, Func<string?, Task<string?>> fetch)
     {

@@ -871,23 +871,38 @@ ORDER BY captured_at DESC
 LIMIT 1;";
 
     /// <summary>
-    /// #13520: the fetched over-cap plan with one plan hash. $1 server_id, $2 query_hash, $3 database_name, $4 query_plan_hash, $5 plan_handle.
-    /// <para>The table holds no plan hash and a statement can recompile under the same handle, so the hash is read from the plan. The
-    /// handle decides only for a plan that carries no hash, such as one the statement filter withheld.</para>
+    /// #13520: the fetched over-cap plan of one <c>plan_handle</c>, when it is the plan with the asked-for hash: a primary key seek.
+    /// $1 server_id, $2 plan_handle, $3 query_hash, $4 database_name, $5 query_plan_hash.
+    /// <para>The table holds no plan hash and a statement can recompile under the same handle, so the hash is read from the plan. A plan
+    /// that carries no hash, such as one the statement filter withheld, is taken by its handle.</para>
+    /// </summary>
+    public const string QueryStatsPlanByHandleSql = @"
+SELECT plan_xml
+FROM collect.oversized_plan_backlog
+WHERE server_id = $1
+AND   collector_name = 'query_stats'
+AND   plan_handle = $2
+AND   query_hash = $3
+AND   database_name = $4
+AND   plan_xml IS NOT NULL
+AND   (strpos(plan_xml, 'QueryPlanHash=""' || $5::text || '""') > 0 OR strpos(plan_xml, 'QueryPlanHash=""') = 0)
+ORDER BY captured_at DESC
+LIMIT 1;";
+
+    /// <summary>
+    /// #13520: the fetched over-cap plan with one plan hash under any other handle. It searches every fetched plan of the query hash, so it
+    /// runs only after <see cref="QueryStatsPlanByHandleSql"/> found nothing. $1 to $5 as there, $2 may be NULL.
     /// </summary>
     public const string QueryStatsPlanByPlanHashSql = @"
 SELECT plan_xml
 FROM collect.oversized_plan_backlog
 WHERE server_id = $1
 AND   collector_name = 'query_stats'
-AND   query_hash = $2
-AND   database_name = $3
+AND   plan_handle IS DISTINCT FROM $2::text
+AND   query_hash = $3
+AND   database_name = $4
 AND   plan_xml IS NOT NULL
-AND   CASE
-          WHEN strpos(plan_xml, 'QueryPlanHash=""') > 0
-          THEN strpos(plan_xml, 'QueryPlanHash=""' || $4::text || '""') > 0
-          ELSE plan_handle = $5::text
-      END
+AND   strpos(plan_xml, 'QueryPlanHash=""' || $5::text || '""') > 0
 ORDER BY captured_at DESC
 LIMIT 1;";
 

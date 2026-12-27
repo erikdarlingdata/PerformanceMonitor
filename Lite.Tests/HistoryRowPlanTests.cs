@@ -56,6 +56,18 @@ public sealed class HistoryRowPlanTests : IDisposable
         Assert.Equal(new HistoryRowPlan(null, false), await HistoryRowPlan.FetchAsync("0xOLDER", _ => Task.FromResult<string?>(null)));
     }
 
+    [Fact]
+    public async Task AFailedReadOfTheRowsPlan_IsThrown_AndNoOtherPlanIsAskedFor()
+    {
+        var askedForAnother = false;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => HistoryRowPlan.FetchAsync("0xOWN", id =>
+        {
+            askedForAnother |= id is null;
+            return id is null ? Task.FromResult<string?>("<other />") : throw new InvalidOperationException("read failed");
+        }));
+        Assert.False(askedForAnother);
+    }
+
     private async Task RowAsync(long id, DateTime at, string planHash, string? planXml)
     {
         using var readLock = _duckDb.AcquireReadLock();

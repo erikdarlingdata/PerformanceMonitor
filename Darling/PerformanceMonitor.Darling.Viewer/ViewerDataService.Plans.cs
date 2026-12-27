@@ -53,7 +53,7 @@ public sealed partial class ViewerDataService
     /// <see cref="GetQueryStatsPlanXmlAsync"/> plus the plan hash and snapshot the read picked (#7175), and whether it is
     /// NOT the plan the caller asked for, so a history window does not save the newest plan under the row's hash.
     /// The asked-for plan is looked for among the collected plans, then among the over-cap plans fetched later (#13520).
-    /// <paramref name="planHandle"/> is the row's handle, used only for a fetched plan that carries no hash.
+    /// <paramref name="planHandle"/> is the row's handle: the fetched plan under it is tried first, and it stands for a plan that carries no hash.
     /// </summary>
     public async Task<StoredPlanRead?> GetQueryStatsPlanAsync(
         int serverId, string databaseName, string queryHash, string? queryPlanHash = null, string? planHandle = null, CancellationToken cancellationToken = default)
@@ -86,14 +86,11 @@ public sealed partial class ViewerDataService
 
         if (!string.IsNullOrEmpty(queryPlanHash))
         {
-            await using var own = _dataSource.CreateCommand(OversizedPlanBacklog.QueryStatsPlanByPlanHashSql);
-            own.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            own.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-            own.Parameters.Add(new NpgsqlParameter<string> { TypedValue = queryHash });
-            own.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
-            own.Parameters.Add(new NpgsqlParameter<string> { TypedValue = queryPlanHash });
-            own.Parameters.Add(new NpgsqlParameter { Value = string.IsNullOrEmpty(planHandle) ? DBNull.Value : planHandle, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
-            if (await ReadBacklogPlanXmlAsync(own, cancellationToken) is { } ownPlan)
+            var ownPlan = string.IsNullOrEmpty(planHandle)
+                ? null
+                : await ReadFetchedQueryPlanAsync(OversizedPlanBacklog.QueryStatsPlanByHandleSql, serverId, planHandle, queryHash, databaseName, queryPlanHash, cancellationToken);
+            ownPlan ??= await ReadFetchedQueryPlanAsync(OversizedPlanBacklog.QueryStatsPlanByPlanHashSql, serverId, planHandle, queryHash, databaseName, queryPlanHash, cancellationToken);
+            if (ownPlan is not null)
             {
                 return new StoredPlanRead(ownPlan, queryPlanHash, null, IsFallback: false);
             }
@@ -281,6 +278,22 @@ public sealed partial class ViewerDataService
         backlog.Parameters.Add(new NpgsqlParameter<string> { TypedValue = schemaName ?? "" });
         backlog.Parameters.Add(new NpgsqlParameter<string> { TypedValue = objectName });
         return StoredPlanRead.Of(await ReadBacklogPlanXmlAsync(backlog, cancellationToken), planHandle);
+    }
+
+    /// <summary>
+    /// Runs one of the two fetched-plan reads of a query row (#13520). They take the same five parameters.
+    /// </summary>
+    private async Task<string?> ReadFetchedQueryPlanAsync(
+        string sql, int serverId, string? planHandle, string queryHash, string? databaseName, string queryPlanHash, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand(sql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter { Value = string.IsNullOrEmpty(planHandle) ? DBNull.Value : planHandle, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = queryHash });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = queryPlanHash });
+        return await ReadBacklogPlanXmlAsync(command, cancellationToken);
     }
 
     /// <summary>

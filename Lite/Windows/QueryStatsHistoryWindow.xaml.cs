@@ -209,6 +209,9 @@ public partial class QueryStatsHistoryWindow : Window
                 return;
             }
 
+            /* A plan the statement filter withheld whole is the marker, not a plan: say so before any note, save nothing. */
+            if (WithheldPlanGuard.RefuseSave(plan)) return;
+
             if (read.IsOther)
             {
                 MessageBox.Show(HistoryRowPlan.OtherPlanText, "Showing Another Plan", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -310,16 +313,7 @@ public partial class QueryStatsHistoryWindow : Window
             catch { /* DuckDB lookup failed: fall through to the live server */ }
             if (!string.IsNullOrEmpty(plan) || string.IsNullOrEmpty(_connectionString)) return plan;
 
-            try
-            {
-                plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash, planHash));
-            }
-            catch (Microsoft.Data.SqlClient.SqlException) when (planHash is not null)
-            {
-                /* An unreachable server must not hide another stored plan. The read for any plan reports the error when there is none. */
-                return null;
-            }
-
+            plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash, planHash));
             if (!string.IsNullOrEmpty(plan)) onLive?.Invoke();
             return plan;
         });

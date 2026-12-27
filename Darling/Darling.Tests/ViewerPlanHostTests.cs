@@ -194,8 +194,8 @@ public sealed class ViewerPlanHostLivePostgresTests
     }
 
     /// <summary>
-    /// #13520: two plans of one query, both too large to collect and fetched later. The row's plan hash picks its plan, also when both
-    /// have the same handle (a statement recompile). The handle decides only for a plan without a hash.
+    /// #13520: two plans of one query, both too large to collect and fetched later. The row's plan hash picks its plan, under
+    /// whatever handle it is held. The handle decides only for a plan without a hash.
     /// </summary>
     [Fact]
     public async Task QueryStatsPlan_PlansFetchedLater_EachRowGetsItsOwn_AndAMissingOneIsFlagged_AgainstDevPostgres()
@@ -238,6 +238,9 @@ VALUES
 
             Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", "0xH1"));
             Assert.Equal(new StoredPlanRead(NewerXml, "0xB2", null, false), await ReadAsync("0xB2", "0xH2"));
+            /* The plan is held under another handle than the row's, or the row names none: its hash still finds it. */
+            Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", "0xH2"));
+            Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", null));
             /* The handle now holds another plan than the row ran with: that is another plan, not the row's. */
             Assert.Equal(new StoredPlanRead(NewerXml, null, null, true), await ReadAsync("0xC3", "0xH1"));
             Assert.Equal(new StoredPlanRead("<nohash />", "0xC3", null, false), await ReadAsync("0xC3", "0xH3"));

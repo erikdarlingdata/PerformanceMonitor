@@ -274,6 +274,9 @@ public partial class ProcedureHistoryWindow : Window
                 return;
             }
 
+            /* A plan the statement filter withheld whole is the marker, not a plan: say so before any note, save nothing. */
+            if (WithheldPlanGuard.RefuseSave(plan)) return;
+
             if (read.IsOther)
             {
                 MessageBox.Show(HistoryRowPlan.OtherPlanText, "Showing Another Plan", MessageBoxButton.OK, MessageBoxImage.Information);
