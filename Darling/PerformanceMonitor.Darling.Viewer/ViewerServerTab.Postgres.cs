@@ -1485,9 +1485,9 @@ public partial class ViewerServerTab
 
         PgWaitInsightsGrid.ItemsSource = null;
         ShowWaitSamplingSource(fromInsights: false);
-        /* #3604: the arm that fed the grid, off the collector's own state — the same disclosure the MCP read
+        /* #3604: the arm that wrote the grid's rows — the same disclosure the MCP read
            makes, because the same table now holds two grains and the note is where this panel says which. */
-        var instrument = await Timed(timer, "PostgreSQL wait instrument read", _dataService.GetPgWaitInstrumentAsync(_server.ServerId));
+        var instrument = await Timed(timer, "PostgreSQL wait instrument read", _dataService.GetPgWaitInstrumentAsync(_server.ServerId, startUtc, endUtc));
         var serviceTier = instrument is not null
             && string.Equals(instrument.Instrument, PgWaitInstrument.ServiceSampled, StringComparison.Ordinal);
         var waitMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_wait_sampling", 5));
@@ -1495,9 +1495,13 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitSamplingGrid.ItemsSource = PgDisplay.WaitSamplingRows(rows));
 
         var reset = rows.Any(r => r.CounterReset);
+        /* #13412: the two instruments count differently, so the grid starts at the last switch. */
+        var switched = instrument?.ChangedAtUtc is { } changedAt
+            ? $"The sampler changed at {BannerTime(changedAt)}, so the figures start there. "
+            : string.Empty;
 
-        var waitSamplingEmptyShort = "No wait samples were taken for this server in this window.";
-        var waitSamplingEmptyFull = serviceTier
+        var waitSamplingEmptyShort = switched + "No wait samples were taken for this server in this window.";
+        var waitSamplingEmptyFull = switched + (serviceTier
                     ? "No wait samples for this server in this window. This server is on the service-sampled "
                       + "tier (pg_wait_sampling is not installed or not loaded at server start), so the service polled pg_stat_activity once a "
                       + "second for a 30-second window each cycle and found nothing worth counting, the healthy "
@@ -1505,7 +1509,7 @@ public partial class ViewerServerTab
                     : "No wait samples for this server in this window. The usual cause is that "
                       + "pg_wait_sampling is not in shared_preload_libraries. Check the Extensions panel, "
                       + "which says whether it is installed, available or absent. If it IS loaded, an empty "
-                      + "grid means the server waited on nothing worth sampling, which is the healthy answer.";
+                      + "grid means the server waited on nothing worth sampling, which is the healthy answer.");
         PgWaitSamplingGridHost.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (rows.Count == 0)
         {
@@ -1514,7 +1518,7 @@ public partial class ViewerServerTab
         }
         else
         {
-            ShowNote(PgWaitSamplingNote, new PanelNoteText(PgDisplay.WaitSamplingSummary(rows, serviceTier, instrument is not null,
+            ShowNote(PgWaitSamplingNote, new PanelNoteText(switched + PgDisplay.WaitSamplingSummary(rows, serviceTier, instrument is not null,
                 CollectorCadenceText.Every(waitMinutes), reset), null));
         }
     }
