@@ -119,7 +119,11 @@ public sealed partial class McpSessionTools
             var shown = rows.Count > limit ? rows.GetRange(0, limit) : rows;
 
             /* The page's own (capture, session) pairs, so a victim can say whether its blocker made the page. */
-            var onPage = new HashSet<(DateTime, int)>(shown.Select(r => (r.CollectionTime, r.SessionId)));
+            /* #13661: on Azure SQL Database a session id is unique only inside its database, and a blocker is in its victim's. */
+            var perDatabase = shown.Any(r => r.BlockingSessionId > 0) && shown.Select(r => r.DatabaseName).Distinct().Skip(1).Any()
+                && await dataService.GetSqlEngineEditionAsync(resolved.ServerId) == PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
+            (DateTime, int, string) PageKey(QuerySnapshotRow r, int sessionId) => (r.CollectionTime, sessionId, perDatabase ? r.DatabaseName ?? "" : "");
+            var onPage = new HashSet<(DateTime, int, string)>(shown.Select(r => PageKey(r, r.SessionId)));
 
             /* #9055: a page latch wait names its page in wait_resource. The page kind, and the indexes the row's own stored plan touches
                ranked by the daily index snapshot, are read from the store here, for the page's page latch rows only (Darling's twin is
@@ -152,7 +156,7 @@ public sealed partial class McpSessionTools
                 blocking_session_id = r.BlockingSessionId > 0 ? r.BlockingSessionId : (int?)null,
                 /* #3541 A13: the two blocking disclosures — see Darling's twin. */
                 is_head_blocker = r.IsHeadBlocker && (r.BlockingSessionId <= 0 || r.BlockingSessionId == r.SessionId) ? true : (bool?)null,
-                blocker_not_shown = BlockerNotShown(r, onPage),
+                blocker_not_shown = BlockerNotShown(r, onPage.Contains(PageKey(r, r.BlockingSessionId))),
                 dop = r.Dop > 0 ? r.Dop : (int?)null,
                 parallel_worker_count = r.ParallelWorkerCount > 0 ? r.ParallelWorkerCount : (int?)null,
                 granted_query_memory_gb = r.GrantedQueryMemoryGb > 0 ? r.GrantedQueryMemoryGb : (double?)null,
@@ -265,12 +269,12 @@ public sealed partial class McpSessionTools
                     kept["newest_returned_collection_time"] = McpHelpers.FormatEffectiveStart(shown.Take(count).Max(r => r.CollectionTime));
 
                     /* A victim whose blocker was cut from the page says past_page, not nothing. */
-                    var keptOnPage = new HashSet<(DateTime, int)>(shown.Take(count).Select(r => (r.CollectionTime, r.SessionId)));
+                    var keptOnPage = new HashSet<(DateTime, int, string)>(shown.Take(count).Select(r => PageKey(r, r.SessionId)));
                     if (kept["queries"] is System.Text.Json.Nodes.JsonArray keptRows)
                     {
                         for (var i = 0; i < keptRows.Count && i < shown.Count; i++)
                         {
-                            if (keptRows[i] is System.Text.Json.Nodes.JsonObject keptRow && BlockerNotShown(shown[i], keptOnPage) is { } reason)
+                            if (keptRows[i] is System.Text.Json.Nodes.JsonObject keptRow && BlockerNotShown(shown[i], keptOnPage.Contains(PageKey(shown[i], shown[i].BlockingSessionId))) is { } reason)
                                 keptRow["blocker_not_shown"] = reason;
                         }
                     }
@@ -285,7 +289,7 @@ public sealed partial class McpSessionTools
     /// <summary>The one reason a victim's head blocker is not on the page, or null — Darling's twin's ladder:
     /// never captured beats filtered beats past the page, because each later reason presupposes the earlier
     /// one did not apply.</summary>
-    private static string? BlockerNotShown(QuerySnapshotRow row, HashSet<(DateTime, int)> onPage)
+    private static string? BlockerNotShown(QuerySnapshotRow row, bool blockerOnPage)
     {
         if (row.BlockingSessionId <= 0)
             return null;
@@ -293,7 +297,7 @@ public sealed partial class McpSessionTools
             return "not_captured";
         if (!row.BlockerInPopulation)
             return "filtered";
-        return onPage.Contains((row.CollectionTime, row.BlockingSessionId)) ? null : "past_page";
+        return blockerOnPage ? null : "past_page";
     }
 
     /// <summary>
