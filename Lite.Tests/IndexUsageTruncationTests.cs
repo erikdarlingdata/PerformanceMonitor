@@ -82,9 +82,9 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
     /// (a single capture, like Darling's <c>capture</c> reused across its <c>PlantIndexAsync</c> calls) —
     /// the "latest snapshot" read is a correlated <c>MAX(collection_time)</c>, so three rows minted a
     /// microsecond apart at <see cref="DateTime.UtcNow"/> each would leave only the newest as "latest".</summary>
-    private async Task PlantTwoDatabasesAsync()
+    private async Task PlantTwoDatabasesAsync(DateTime? taken = null)
     {
-        var capture = DateTime.UtcNow;
+        var capture = taken ?? DateTime.UtcNow;
         await InsertIndexAsync(capture, Asked, "IX_NeverRead", objectId: 100, indexId: 2, reservedMb: 1m, seeks: 0);
         await InsertIndexAsync(capture, Louder, "IX_HotOne", objectId: 200, indexId: 1, reservedMb: 5000m, seeks: 900_000);
         await InsertIndexAsync(capture, Louder, "IX_HotTwo", objectId: 201, indexId: 1, reservedMb: 4000m, seeks: 800_000);
@@ -235,29 +235,44 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
 
     /* ---- a readable secondary (#13735) ---- */
 
-    /// <summary>Usage read from a secondary holds only its own reads: the reply says so and an unused row of the procedure becomes a
-    /// review row. The forwarder of a distributed group reads PRIMARY for its own group and its Query Store is a secondary's. The
-    /// database outside the group, and every database of a primary, answer as they did.</summary>
+    /// <summary>Usage read from a secondary holds only its own reads: the reply says so, and an unused row of the procedure becomes a
+    /// review row. The database's own group decides, now and (for the stored usage) at the index snapshot. The other database, outside the
+    /// group or in a group that is primary here, answers as it did.</summary>
     [Theory]
-    [InlineData("SECONDARY", 0, true)]
-    [InlineData("PRIMARY", 8, true)]
-    [InlineData("PRIMARY", 0, false)]
-    public async Task ADatabaseThatIsAReadableSecondaryHere_CarriesTheSentence_AndItsUnusedRowsAreForReview(string role, int readonlyReason, bool secondary)
+    [InlineData("secondary", true, true)]
+    [InlineData("forwarder", true, true)]
+    [InlineData("two groups", true, true)]
+    [InlineData("failed over to", true, false)]
+    [InlineData("standby", true, true)]
+    [InlineData("primary", false, false)]
+    public async Task ADatabaseThatIsAReadableSecondaryHere_CarriesTheSentence_AndItsUnusedRowsAreForReview(string server, bool usageNote, bool secondary)
     {
-        await PlantTwoDatabasesAsync();
         var now = DateTime.UtcNow;
-        await SeedAsync("INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role) VALUES ($1,$2,$3,'s','Enterprise Edition','16.0','RTM',3,8,1,16384,$4)",
-            now.AddHours(-3), "Primary");
-        await SeedAsync("INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, role_desc, ag_name, replica_server_name, is_local) VALUES ($1,$2,$3,'s',$4,'ag','one',true)",
-            now.AddMinutes(-2), role);
-        await SeedAsync("INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, database_name, ag_name, replica_server_name, is_local) VALUES ($1,$2,$3,'s',$4,'ag','one',true)",
-            now.AddMinutes(-2), Asked);
-        await SeedAsync($"INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, desired_state, readonly_reason, current_storage_size_mb, max_storage_size_mb, size_based_cleanup_mode, stale_query_threshold_days, max_plans_per_query, interval_length_minutes) VALUES ($1,$2,$3,'s',$4,'READ_WRITE','READ_WRITE',{readonlyReason},0,1000,'AUTO',30,200,60)",
-            now.AddDays(-5), Asked);
+        await PlantTwoDatabasesAsync(now.AddDays(-1));
+        const string insertProperties = "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role) VALUES ($1,$2,$3,'s','Enterprise Edition','16.0','RTM',3,8,1,16384,$4)";
+        await SeedAsync(insertProperties, now.AddDays(-3), server == "standby" ? "Standalone" : "Primary");
+        async Task Group(DateTime at, string group, string role, string database)
+        {
+            await SeedAsync($"INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, role_desc, ag_name, replica_server_name, is_local) VALUES ($1,$2,$3,'s',$4,'{group}','one',true)", at, role);
+            await SeedAsync($"INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, database_name, ag_name, replica_server_name, is_local) VALUES ($1,$2,$3,'s',$4,'{group}','one',true)", at, database);
+        }
+
+        if (server == "failed over to") await Group(now.AddDays(-2), "ag", "SECONDARY", Asked);
+        if (server != "standby") await Group(now.AddMinutes(-2), "ag", server is "secondary" or "two groups" ? "SECONDARY" : "PRIMARY", Asked);
+        if (server == "two groups") await Group(now.AddMinutes(-2), "other", "PRIMARY", Louder);
+        if (server is "forwarder" or "primary")
+        {
+            await SeedAsync("INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,'s','dag','AG',$4,true)",
+                now.AddMinutes(-2), server == "forwarder" ? "SECONDARY" : "PRIMARY");
+        }
+
+        if (server == "standby")
+        {
+            await SeedAsync("INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,'s',$4,5,'ONLINE',true)", now.AddMinutes(-2), Asked);
+        }
 
         string? Note(JsonElement root) => root.TryGetProperty(ReadableSecondaryIndexUsage.NoteKey, out var note) ? note.GetString() : null;
-        var expected = secondary ? ReadableSecondaryIndexUsage.Note : null;
-        Assert.Equal(expected, Note(Root(await McpObjectStatsTools.GetIndexUsage(_dataService, _serverManager, ServerName))));
+        Assert.Equal(usageNote ? ReadableSecondaryIndexUsage.Note : null, Note(Root(await McpObjectStatsTools.GetIndexUsage(_dataService, _serverManager, ServerName))));
         Assert.Null(Note(Root(await McpObjectStatsTools.GetIndexUsage(_dataService, _serverManager, ServerName, Louder))));
 
         var rows = new[] { Asked, Louder }.Select(d => new IndexCleanupResultRow
@@ -266,7 +281,7 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
         }).ToList();
         rows.Add(new IndexCleanupResultRow { DatabaseName = Asked, ScriptType = "DISABLE SCRIPT", ConsolidationRule = IndexCleanupRules.ExactDuplicate, Script = "ALTER INDEX" });
 
-        Assert.Equal(expected, await _dataService.ReviewUnusedOnSecondaryAsync(_serverId, rows));
+        Assert.Equal(secondary ? ReadableSecondaryIndexUsage.Note + " " + ReadableSecondaryIndexUsage.ProcedureTotalsNote : null, await _dataService.ReviewUnusedOnSecondaryAsync(_serverId, rows));
         Assert.Equal(secondary ? ("REVIEW", "") : ("DISABLE SCRIPT", "ALTER INDEX"), (rows[0].ScriptType, rows[0].Script));
         Assert.All(rows.Skip(1), r => Assert.Equal(("DISABLE SCRIPT", "ALTER INDEX"), (r.ScriptType, r.Script)));
     }

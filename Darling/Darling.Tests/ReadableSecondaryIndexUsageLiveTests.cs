@@ -22,8 +22,8 @@ namespace Darling.Tests;
 
 /* #1776 own-store: the fact seeds its own scratch database. */
 /// <summary>
-/// #13735: index usage read from a readable secondary holds only that replica's reads. A plain secondary and the forwarder of a
-/// distributed group (its own group's PRIMARY) both list an unread index for review, with the sentence. A primary does not.
+/// #13735: index usage read from a readable secondary holds only that replica's reads, so an unread index there is listed for review,
+/// with the sentence. The database's own group decides, now and at the index snapshot, and a primary's rows stay.
 /// </summary>
 public sealed class ReadableSecondaryIndexUsageLiveTests
 {
@@ -31,7 +31,7 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
     private const string Local = "LocalOnly";
 
     [Fact]
-    public async Task AnUnreadIndex_IsAReviewRowOnASecondaryAndAForwarder_AndADisableRowOnAPrimaryAndOutsideTheGroup()
+    public async Task AnUnreadIndex_IsAReviewRowWhereTheDatabaseIsOrWasASecondary_AndADisableRowElsewhere()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live readable-secondary index test.");
@@ -42,11 +42,22 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
 
-        await SeedAsync(connection, 1373501, "ix-secondary", "SECONDARY", forwarder: false, ct);
-        await SeedAsync(connection, 1373502, "ix-forwarder", "PRIMARY", forwarder: true, ct);
-        await SeedAsync(connection, 1373503, "ix-primary", "PRIMARY", forwarder: false, ct);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var before = now.AddMinutes(-70);
+        var latest = now.AddMinutes(-2);
+        (DateTime, string, string, string) Group(DateTime at, string group, string role, string database) => (at, group, role, database);
 
-        foreach (var (server, secondary) in new[] { ("ix-secondary", true), ("ix-forwarder", true), ("ix-primary", false) })
+        await SeedAsync(connection, 1373501, "ix-secondary", now, [Group(before, "ag1", "PRIMARY", InGroup), Group(latest, "ag1", "SECONDARY", InGroup)], ct);
+        await SeedAsync(connection, 1373502, "ix-forwarder", now, [Group(latest, "ag1", "PRIMARY", InGroup)], ct, linkRole: "SECONDARY");
+        await SeedAsync(connection, 1373503, "ix-global-primary", now, [Group(latest, "ag1", "PRIMARY", InGroup)], ct, linkRole: "PRIMARY");
+        await SeedAsync(connection, 1373504, "ix-two-groups", now, [Group(latest, "ag1", "PRIMARY", Local), Group(latest, "ag2", "SECONDARY", InGroup)], ct);
+        await SeedAsync(connection, 1373505, "ix-failed-over-to", now, [Group(before, "ag1", "SECONDARY", InGroup), Group(latest, "ag1", "PRIMARY", InGroup)], ct);
+        await SeedAsync(connection, 1373506, "ix-standby", now, [], ct, standby: true);
+
+        foreach (var (server, secondary) in new[]
+        {
+            ("ix-secondary", true), ("ix-forwarder", true), ("ix-global-primary", false), ("ix-two-groups", true), ("ix-failed-over-to", true), ("ix-standby", true),
+        })
         {
             using var analysis = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(pg, "index_analysis", server, 24, 50, null, false, cancellationToken: ct));
             var root = analysis.RootElement;
@@ -63,7 +74,7 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
             Assert.Equal(2, usage.RootElement.GetProperty("returned_index_count").GetInt32());
             Assert.Equal(secondary, Note(usage.RootElement) == ReadableSecondaryIndexUsage.Note);
 
-            /* The database outside the group is judged by its own counters, so its answer carries no sentence. */
+            /* The other database, outside the group or in a group that is primary here, is judged by its own counters, so its answer carries no sentence. */
             using var local = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, server, Local, cancellationToken: ct));
             Assert.Null(Note(local.RootElement));
         }
@@ -72,33 +83,38 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
     private static string? Note(JsonElement root) =>
         root.TryGetProperty(ReadableSecondaryIndexUsage.NoteKey, out var note) ? note.GetString() : null;
 
-    private static async Task SeedAsync(NpgsqlConnection c, int id, string name, string role, bool forwarder, CancellationToken ct)
+    private static async Task SeedAsync(
+        NpgsqlConnection c, int id, string name, DateTime now, (DateTime At, string Group, string Role, string Database)[] groups, CancellationToken ct,
+        string? linkRole = null, bool standby = false)
     {
         await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
-        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var start = now.AddDays(-60);
         await DarlingMcpTestData.ExecAsync(c, ct,
-            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, product_version, sqlserver_start_time, ag_replica_role) VALUES ($1,$2,$3,$4,'Enterprise Edition',3,'16.0.1000.6',$5,'Primary')",
-            CollectionIdGenerator.Next(), now.AddHours(-3), id, name, start);
-        await DarlingMcpTestData.ExecAsync(c, ct,
-            "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, is_local, role_desc) VALUES ($1,$2,$3,$4,'ag1',$4,true,$5)",
-            CollectionIdGenerator.Next(), now.AddMinutes(-2), id, name, role);
-        await DarlingMcpTestData.ExecAsync(c, ct,
-            "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) VALUES ($1,$2,$3,$4,'ag1',$5,$4,true)",
-            CollectionIdGenerator.Next(), now.AddMinutes(-2), id, name, InGroup);
-
-        /* query_store_health writes no row for a secondary, so a capture from its days as a primary is still the newest. */
-        if (!forwarder)
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, product_version, sqlserver_start_time, ag_replica_role) VALUES ($1,$2,$3,$4,'Enterprise Edition',3,'16.0.1000.6',$5,$6)",
+            CollectionIdGenerator.Next(), now.AddHours(-3), id, name, start, groups.Length == 0 ? "Standalone" : "Primary");
+        foreach (var (at, group, role, database) in groups)
         {
             await DarlingMcpTestData.ExecAsync(c, ct,
-                "INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, desired_state, readonly_reason, interval_length_minutes) VALUES ($1,$2,$3,$4,$5,'READ_WRITE','READ_WRITE',0,60)",
-                CollectionIdGenerator.Next(), now.AddDays(-5), id, name, InGroup);
+                "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, is_local, role_desc) VALUES ($1,$2,$3,$4,$5,$4,true,$6)",
+                CollectionIdGenerator.Next(), at, id, name, group, role);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) VALUES ($1,$2,$3,$4,$5,$6,$4,true)",
+                CollectionIdGenerator.Next(), at, id, name, group, database);
         }
-        else
+
+        /* A distributed group names its member group as the replica, in the case it was typed in. */
+        if (linkRole is not null)
         {
             await DarlingMcpTestData.ExecAsync(c, ct,
-                "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message) VALUES ($1,$2,$3,$4,'query_store_hints','SUCCESS',40,0,$5)",
-                CollectionIdGenerator.Next(), now.AddMinutes(-2), id, name, CollectorRuntimePrecondition.QueryStoreAllSecondaryRunNote);
+                "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'dag','AG1',$5,true)",
+                CollectionIdGenerator.Next(), now.AddMinutes(-2), id, name, linkRole);
+        }
+
+        if (standby)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,5,'ONLINE',true), ($1,$2,$3,$4,$6,6,'ONLINE',false)",
+                CollectionIdGenerator.Next(), now.AddMinutes(-2), id, name, InGroup, Local);
         }
 
         foreach (var (database, databaseId) in new[] { (InGroup, 5), (Local, 6) })

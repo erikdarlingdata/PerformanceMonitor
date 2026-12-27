@@ -1125,4 +1125,28 @@ public class IndexCleanupAnalyzerTests
         Assert.Null(other.ReadableSecondaryNote);
         Assert.Equal(IndexCleanupAnalyzer.Analyze(inputs, Opts()).Recommendations, other.Recommendations);
     }
+
+    /// <summary>#13735: without group rows, or with a role that is neither PRIMARY nor SECONDARY, the server's one role decides, and an
+    /// unknown one claims nothing. The two groups of one server answer each for its own databases.</summary>
+    [Fact]
+    public void ADatabasesRole_IsItsOwnGroups_AndTheServersOnlyWithoutOne()
+    {
+        LocalReplicaRoles Roles(string? properties, params (string Kind, string Group, string Value)[] rows)
+        {
+            var roles = new LocalReplicaRoles();
+            roles.Add(LocalReplicaRoles.PropertiesKind, null, properties);
+            foreach (var (kind, group, value) in rows) roles.Add(kind, group, value);
+            return roles;
+        }
+
+        Assert.True(Roles("Secondary").IsSecondaryCopy("A"));
+        Assert.False(Roles("Primary").IsSecondaryCopy("A"));
+        Assert.False(Roles(null).IsSecondaryCopy("A"));
+        Assert.False(Roles(null, ("replica", "g", "RESOLVING"), ("member", "g", "A")).IsSecondaryCopy("A"));
+
+        var two = Roles("Primary", ("replica", "g1", "PRIMARY"), ("replica", "g2", "SECONDARY"), ("member", "g1", "A"), ("member", "g2", "B"));
+        Assert.False(two.IsSecondaryCopy("A"));
+        Assert.True(two.IsSecondaryCopy("B"));
+        Assert.False(two.IsSecondaryCopy("OutsideAnyGroup"));
+    }
 }

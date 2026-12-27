@@ -284,7 +284,7 @@ LIMIT $3";
         var rows = await GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName, cancellationToken);
         var names = rows.Select(r => r.DatabaseName).ToList();
         var secondary = await DarlingReadableSecondaryDatabases.ReadAsync(
-            _dataSource, serverId, names, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            _dataSource, serverId, rows.Select(r => ((string?)r.DatabaseName, r.CollectionTimeUtc)), ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         return (rows, PerformanceMonitor.Common.ReadableSecondaryIndexUsage.NoteFor(secondary, names));
     }
 }

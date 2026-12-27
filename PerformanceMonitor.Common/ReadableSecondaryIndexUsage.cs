@@ -28,17 +28,17 @@ public static class ReadableSecondaryIndexUsage
         secondaryDatabases.Count > 0 && databaseNames.Any(n => n is not null && secondaryDatabases.Contains(n)) ? Note : null;
 
     /// <summary>
-    /// Whether one database is a secondary copy here. A database with no local row in the newest Availability Group snapshot
-    /// (<paramref name="inLocalGroup"/> false) is one only when its own Query Store state says so.
+    /// Whether an index row of <paramref name="database"/> holds a secondary copy's reads: the roles now or at the index snapshot say so,
+    /// or, where the group rows do not answer, the server's Query Store does.
     /// </summary>
-    /// <param name="replicaRole">The server's stored role. Secondary means that no group here is primary.</param>
-    /// <param name="inLocalGroup">Whether the database is in a group here, null when no snapshot says.</param>
-    /// <param name="ownSecondaryBit">The readable-secondary bit of its own Query Store capture, null without a row.</param>
-    /// <param name="judgedSecondary">The answer of the Query Store tools' test, asked with this database's row.</param>
-    public static bool IsSecondaryCopy(string? replicaRole, bool? inLocalGroup, bool? ownSecondaryBit, bool judgedSecondary) => inLocalGroup switch
-    {
-        true when string.Equals(replicaRole?.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase) => true,
-        false => judgedSecondary && ownSecondaryBit == true,
-        _ => judgedSecondary,
-    };
+    /// <param name="atSnapshot">The roles at the time of the index snapshot, null for a live read.</param>
+    /// <param name="queryStoreSaysSecondary">The answer of the Query Store tools' readable-secondary test for the server.</param>
+    public static bool IsSecondaryCopy(string database, LocalReplicaRoles now, LocalReplicaRoles? atSnapshot, bool queryStoreSaysSecondary = false) =>
+        now.IsSecondaryCopy(database)
+        || atSnapshot?.IsSecondaryCopy(database) == true
+        || (queryStoreSaysSecondary && !now.GroupsAnswer(database));
+
+    /// <summary>What Lite adds to <see cref="Note"/> where the summary rows of sp_IndexCleanup are on screen.</summary>
+    public const string ProcedureTotalsNote =
+        "The summary's removable indexes and saved space still include them, as sp_IndexCleanup counted them.";
 }

@@ -12,23 +12,60 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
 /// <summary>
-/// #13735: which databases are a readable secondary on a server, for the reads that judge an index by its usage counters. The
-/// facts and the judgment are <see cref="DarlingQueryStoreReadableSecondary"/>'s, asked per database, so a forwarder counts.
+/// #13735: which databases are a readable secondary on a server, for the reads that judge an index by its usage counters. Each database's
+/// own group decides, now and at the time of the index snapshot. Where no group row answers, the test of
+/// <see cref="DarlingQueryStoreReadableSecondary"/> does.
 /// </summary>
 public static class DarlingReadableSecondaryDatabases
 {
     /// <summary>
-    /// <see cref="DarlingQueryStoreReadableSecondary.FactsSql"/> plus what that test says per database. $1 server_id, $2 the
-    /// default of the <c>query_store_health</c> schedule. A group snapshot from before the newest properties row does not count,
-    /// as for the role.
+    /// <see cref="DarlingQueryStoreReadableSecondary.FactsSql"/> repeated on one row per role fact. $1 server_id, $2 the index snapshot
+    /// times. <c>at_index</c> 0 is now, 1 the first of $2.
+    /// The newest group snapshot at or before each time counts, from one hour before the properties row of that time on.
     /// </summary>
     public const string FactsSql = @"
+WITH asof AS (
+    SELECT t.at_index, props.role, r.taken AS replicas_at, m.taken AS members_at, l.taken AS links_at
+    FROM (
+        SELECT 0 AS at_index, 'infinity'::timestamp AS at
+        UNION ALL
+        SELECT u.i, u.at FROM unnest($2::timestamp[]) WITH ORDINALITY AS u (at, i)) AS t
+    LEFT JOIN LATERAL (
+        SELECT sp.ag_replica_role AS role, sp.collection_time - INTERVAL '1 hour' AS since
+        FROM server_properties AS sp
+        WHERE sp.server_id = $1 AND sp.collection_time <= t.at
+        ORDER BY sp.collection_time DESC
+        LIMIT 1) AS props ON true
+    CROSS JOIN LATERAL (
+        SELECT MAX(n.collection_time) AS taken FROM ag_replica_states AS n
+        WHERE n.server_id = $1 AND n.collection_time <= t.at AND n.collection_time >= COALESCE(props.since, '-infinity')) AS r
+    CROSS JOIN LATERAL (
+        SELECT MAX(n.collection_time) AS taken FROM ag_database_replica_states AS n
+        WHERE n.server_id = $1 AND n.collection_time <= t.at AND n.collection_time >= COALESCE(props.since, '-infinity')) AS m
+    CROSS JOIN LATERAL (
+        SELECT MAX(n.collection_time) AS taken FROM dag_link_states AS n
+        WHERE n.server_id = $1 AND n.collection_time <= t.at AND n.collection_time >= COALESCE(props.since, '-infinity')) AS l),
+role_facts AS (
+    SELECT a.at_index, 'properties' AS kind, NULL::text AS group_name, a.role::text AS value FROM asof AS a
+    UNION ALL
+    SELECT a.at_index, 'replica', x.ag_name::text, x.role_desc::text
+    FROM asof AS a JOIN ag_replica_states AS x ON x.server_id = $1 AND x.collection_time = a.replicas_at AND x.is_local
+    UNION ALL
+    SELECT a.at_index, 'member', x.ag_name::text, x.database_name::text
+    FROM asof AS a JOIN ag_database_replica_states AS x ON x.server_id = $1 AND x.collection_time = a.members_at AND x.is_local
+    UNION ALL
+    SELECT a.at_index, 'forwarder', x.member_ag_name::text, NULL
+    FROM asof AS a JOIN dag_link_states AS x ON x.server_id = $1 AND x.collection_time = a.links_at AND x.is_local AND upper(x.role_desc) = 'SECONDARY'
+    UNION ALL
+    SELECT 0, 'standby', NULL, s.database_name::text
+    FROM database_states AS s
+    WHERE s.server_id = $1 AND s.is_in_standby
+    AND   s.collection_time = (SELECT MAX(n.collection_time) FROM database_states AS n WHERE n.server_id = $1))
 SELECT
     facts.role,
     facts.fanout,
@@ -36,58 +73,39 @@ SELECT
     facts.hints_rows,
     facts.hints_age,
     facts.hints_note,
-    COALESCE((
-        SELECT cs.enabled
-        FROM config.config_collector_schedules AS cs
-        WHERE cs.collector_name = 'query_store_health' AND (cs.server_id = $1 OR cs.server_id IS NULL)
-        ORDER BY cs.server_id NULLS LAST
-        LIMIT 1), $2),
-    health.names,
-    health.secondary_names,
-    members.names
+    role_facts.at_index::integer,
+    role_facts.kind,
+    role_facts.group_name,
+    role_facts.value
 FROM (" + DarlingQueryStoreReadableSecondary.FactsSql + @"
 ) AS facts (role, replica, health_databases, health_secondary_databases, fanout, run_exists, hints_rows, hints_age, hints_note)
-CROSS JOIN LATERAL (
-    SELECT array_agg(h.database_name::text) AS names,
-           array_agg(h.database_name::text) FILTER (WHERE (h.readonly_reason & 8) <> 0) AS secondary_names
-    FROM v_query_store_health AS h
-    WHERE h.server_id = $1
-    AND   h.capture_time = (SELECT MAX(n.capture_time) FROM v_query_store_health AS n WHERE n.server_id = $1)
-    AND   h.database_name <> 'tempdb'
-    AND   UPPER(COALESCE(h.actual_state, '')) <> 'OFF') AS health
-CROSS JOIN LATERAL (
-    SELECT array_agg(d.database_name::text) AS names
-    FROM ag_database_replica_states AS d
-    WHERE d.server_id = $1
-    AND   d.is_local
-    AND   d.collection_time = (
-        SELECT MAX(n.collection_time)
-        FROM ag_database_replica_states AS n
-        WHERE n.server_id = $1
-        AND   n.collection_time >= (SELECT MAX(sp.collection_time) FROM server_properties AS sp WHERE sp.server_id = $1))) AS members";
+CROSS JOIN role_facts";
 
-    /// <summary>The names in <paramref name="databaseNames"/> that are a readable secondary here. One read, none without a name to ask about.</summary>
+    /// <summary>
+    /// The databases among <paramref name="snapshots"/> (a name and the naive UTC time of its index snapshot) whose index usage is a
+    /// readable secondary's. One read, none without a name to ask about.
+    /// </summary>
     public static async Task<IReadOnlySet<string>> ReadAsync(
-        NpgsqlDataSource dataSource, int serverId, IEnumerable<string?> databaseNames, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+        NpgsqlDataSource dataSource, int serverId, IEnumerable<(string? Database, DateTime TakenUtc)> snapshots, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         var secondary = new HashSet<string>(StringComparer.Ordinal);
-        var asked = databaseNames.OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var asked = snapshots.Where(s => s.Database is not null)
+            .Select(s => (Database: s.Database!, TakenUtc: DateTime.SpecifyKind(s.TakenUtc, DateTimeKind.Unspecified))).Distinct().ToList();
         if (asked.Count == 0)
         {
             return secondary;
         }
 
+        var times = asked.Select(a => a.TakenUtc).Distinct().ToArray();
         await using var command = dataSource.CreateCommand(FactsSql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = CollectorScheduleDefaults.All[QueryStoreHealthCollector.Instance.Name].DefaultEnabled });
+        command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = times });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return secondary;
         }
-
-        HashSet<string>? Names(int i) => reader.IsDBNull(i) ? null : reader.GetFieldValue<string[]>(i).ToHashSet(StringComparer.Ordinal);
 
         var role = reader.IsDBNull(0) ? null : reader.GetString(0);
         long? fanout = reader.IsDBNull(1) ? null : reader.GetInt64(1);
@@ -96,19 +114,22 @@ CROSS JOIN LATERAL (
         var ownRun = DarlingQueryStoreReadableSecondary.OwnRunCapturedNothing(
             reader.IsDBNull(3) ? null : reader.GetInt64(3), reader.IsDBNull(4) ? null : reader.GetDouble(4), maxAge: null, hintsNote);
         var ownRunSaysSecondary = ownRun && DarlingQueryStoreReadableSecondary.OwnRunSaysSecondary(hintsNote);
-        var captureRefreshes = reader.GetBoolean(6);
-        var health = Names(7);
-        var healthSecondary = Names(8);
-        var members = Names(9);
+        /* The per-database Query Store rows are not asked: their collector stores none for a secondary, so an old row is from days as a
+           primary. A configured query_store_replica changes what is collected, not what the server is. */
+        var queryStoreSaysSecondary = DarlingQueryStoreReadableSecondary.Message(
+            "", role, 0, 0, replicaConfigured: false, healthCaptureRefreshes: true, fanout, runExists, ownRun, ownRunSaysSecondary) is not null;
 
-        foreach (var name in asked)
+        var roles = Enumerable.Range(0, times.Length + 1).Select(_ => new LocalReplicaRoles()).ToArray();
+        do
         {
-            bool? ownBit = health?.Contains(name) == true ? healthSecondary?.Contains(name) == true : null;
-            /* A configured query_store_replica changes what is collected, not what the server is. */
-            var judged = DarlingQueryStoreReadableSecondary.Message(
-                name, role, ownBit is null ? 0 : 1, ownBit == true ? 1 : 0, replicaConfigured: false, captureRefreshes,
-                fanout, runExists, ownRun, ownRunSaysSecondary) is not null;
-            if (ReadableSecondaryIndexUsage.IsSecondaryCopy(role, members?.Contains(name), ownBit, judged))
+            roles[reader.GetInt32(6)].Add(
+                reader.GetString(7), reader.IsDBNull(8) ? null : reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9));
+        }
+        while (await reader.ReadAsync(cancellationToken));
+
+        foreach (var (name, takenUtc) in asked)
+        {
+            if (ReadableSecondaryIndexUsage.IsSecondaryCopy(name, roles[0], roles[Array.IndexOf(times, takenUtc) + 1], queryStoreSaysSecondary))
             {
                 secondary.Add(name);
             }

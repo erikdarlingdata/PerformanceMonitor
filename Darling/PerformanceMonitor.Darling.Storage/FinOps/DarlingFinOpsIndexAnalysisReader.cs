@@ -386,10 +386,16 @@ LIMIT 1";
     /// <summary>Reads the latest per-index snapshot for the server and maps each row to the analyzer input contract.</summary>
     public static async Task<List<IndexCleanupIndexInput>> GetIndexCleanupInputsAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
+        var rows = await ReadCurrentIndexObjectStatsAsync(dataSource, serverId, commandTimeoutSeconds, logger, cancellationToken);
+        return rows.Select(MapToIndexInput).ToList();
+    }
+
+    /// <summary>#7701: a left-over database's last snapshot is not counted by the analysis or the compression recommendation.</summary>
+    private static async Task<List<IndexObjectStatsDto>> ReadCurrentIndexObjectStatsAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
+    {
         var rows = await ReadIndexObjectStatsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken, logger: logger);
-        /* #7701: a left-over database's last snapshot is not counted by the analysis or the compression recommendation. */
         var leftOver = LeftOverDatabaseIds(rows);
-        return rows.Where(r => !leftOver.Contains(r.DatabaseId)).Select(MapToIndexInput).ToList();
+        return rows.Where(r => !leftOver.Contains(r.DatabaseId)).ToList();
     }
 
     /// <summary>Runs <see cref="IndexObjectStatsLatestSql"/> and returns its rows with their snapshot stamps.</summary>
@@ -448,12 +454,12 @@ LIMIT 1";
     /// </summary>
     public static async Task<IndexCleanupAnalysisResult> GetIndexAnalysisAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
-        var inputs = await GetIndexCleanupInputsAsync(dataSource, serverId, commandTimeoutSeconds, logger, cancellationToken);
+        var rows = await ReadCurrentIndexObjectStatsAsync(dataSource, serverId, commandTimeoutSeconds, logger, cancellationToken);
         var options = await GetIndexCleanupOptionsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken: cancellationToken) with
         {
-            SecondaryDatabases = await DarlingReadableSecondaryDatabases.ReadAsync(dataSource, serverId, inputs.Select(i => i.DatabaseName), commandTimeoutSeconds, cancellationToken),
+            SecondaryDatabases = await DarlingReadableSecondaryDatabases.ReadAsync(dataSource, serverId, rows.Select(r => ((string?)r.DatabaseName, r.CollectionTime)), commandTimeoutSeconds, cancellationToken),
         };
-        return await Task.Run(() => IndexCleanupAnalyzer.Analyze(inputs, options), cancellationToken);
+        return await Task.Run(() => IndexCleanupAnalyzer.Analyze(rows.Select(MapToIndexInput).ToList(), options), cancellationToken);
     }
 
     /// <summary>
@@ -466,7 +472,7 @@ LIMIT 1";
         var rows = await ReadIndexObjectStatsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken, omitted, logger);
         var options = await GetIndexCleanupOptionsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken: cancellationToken) with
         {
-            SecondaryDatabases = await DarlingReadableSecondaryDatabases.ReadAsync(dataSource, serverId, rows.Select(r => r.DatabaseName), commandTimeoutSeconds, cancellationToken),
+            SecondaryDatabases = await DarlingReadableSecondaryDatabases.ReadAsync(dataSource, serverId, rows.Select(r => ((string?)r.DatabaseName, r.CollectionTime)), commandTimeoutSeconds, cancellationToken),
         };
         var times = new Dictionary<int, DateTime>();
         foreach (var row in rows)
