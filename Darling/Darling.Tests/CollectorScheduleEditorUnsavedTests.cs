@@ -256,4 +256,45 @@ public sealed class CollectorScheduleEditorUnsavedTests
             Assert.Equal(1, harness.Asked);
         });
     }
+    /// <summary>#13606: "Apply Default to All Servers" reads again while the opening read still runs, and the opening read ends last.</summary>
+    [Fact]
+    public void AnOlderOpeningRead_DoesNotDropWhatWasTypedAfterTheNewerOne() =>
+        StaTestThread.Run(async () =>
+        {
+            _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var reads = new List<TaskCompletionSource<List<CollectorScheduleRow>>>();
+            var window = new CollectorScheduleEditorWindow(
+                new ViewerDataService("Host=127.0.0.1;Port=1;Username=u;Database=d"),
+                new List<DarlingServer> { new(ServerId, "Sales", "Sales", true, null) })
+            {
+                ReadSchedules = () =>
+                {
+                    reads.Add(new());
+                    return reads[^1].Task;
+                },
+                ReadRunTimes = () => Task.FromResult(new List<CollectorRunTimeRow>()),
+                AskYesNo = (_, _, _) => MessageBoxResult.Yes,
+                AskLeave = () => MessageBoxResult.No,
+                ResetAllServerSchedules = () => Task.FromResult(new CollectorScheduleResetCounts(ScheduleOverrides: 1, RunTimes: 0)),
+            };
+            try
+            {
+                StaTestThread.ShowOffScreen(window);
+                await Until(() => reads.Count == 1);
+                window.ApplyDefaultToAllButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                await Until(() => reads.Count == 2);
+                reads[1].SetResult([]);
+                await Until(() => window.ScheduleGrid.Items.Count > 0);
+                Row(window, "wait_stats").FrequencyMinutes = 9;
+
+                reads[0].SetResult([new(null, "wait_stats", 7, null, null)]);
+                StaTestThread.Settle(window);
+                await Task.Yield();
+                Assert.Equal(9, Row(window, "wait_stats").FrequencyMinutes);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
 }

@@ -166,14 +166,29 @@ public partial class CollectorScheduleEditorWindow : Window
         FooterHintText.ToolTip +=
             $" Keep (days) is at least {BaselineMath.BaselineWindowDays} for {string.Join(", ", baselineNames)}, which the anomaly baselines read.";
 
-        await ReloadSchedulesAsync();
-        await ReloadRunTimesAsync();
-
         /* Default to the fleet scope (index 0). */
-        _suppressScopeReload = true;
-        ScopeCombo.SelectedIndex = 0;
-        _suppressScopeReload = false;
-        LoadScopeSchedule();
+        SelectScope(0);
+
+        /* #13606: a reload that began later shows its own answer, and typed edits may already stand on it. */
+        if (await ReloadStoredAsync())
+        {
+            LoadScopeSchedule();
+        }
+    }
+
+    private int _storedLoad;
+
+    /// <summary>Reads the stored schedules and run times. False when a later reload has taken over, whose answer then stands (#13606).</summary>
+    private async Task<bool> ReloadStoredAsync()
+    {
+        var load = ++_storedLoad;
+        await ReloadSchedulesAsync(load);
+        if (load == _storedLoad)
+        {
+            await ReloadRunTimesAsync(load);
+        }
+
+        return load == _storedLoad;
     }
 
     /// <summary>
@@ -182,15 +197,26 @@ public partial class CollectorScheduleEditorWindow : Window
     /// (<see cref="CollectorScheduleOverlay.BuildSavePlan"/>), because a Save of rows the window never read would replace
     /// them with the defaults it shows (#4938).
     /// </summary>
-    private async Task ReloadSchedulesAsync()
+    private async Task ReloadSchedulesAsync(int load)
     {
         try
         {
-            _allOverrides = await ReadSchedules();
+            var rows = await ReadSchedules();
+            if (load != _storedLoad)
+            {
+                return;
+            }
+
+            _allOverrides = rows;
             _scheduleReadWarning = "";
         }
         catch (Exception ex)
         {
+            if (load != _storedLoad)
+            {
+                return;
+            }
+
             _allOverrides = new List<CollectorScheduleRow>();
             _scheduleReadWarning = $"Could not read the current schedules: {ex.Message} A Save is refused until they are read: close this window and open it again.";
         }
@@ -202,15 +228,26 @@ public partial class CollectorScheduleEditorWindow : Window
     /// default". Any other failure is recorded as a warning that <see cref="ShowStatus"/> keeps visible, and Save sends no
     /// run-time change until a reload succeeds, because no run times shown looks the same as none stored.
     /// </summary>
-    private async Task ReloadRunTimesAsync()
+    private async Task ReloadRunTimesAsync(int load)
     {
         try
         {
-            _runTimes = await ReadRunTimes();
+            var runTimes = await ReadRunTimes();
+            if (load != _storedLoad)
+            {
+                return;
+            }
+
+            _runTimes = runTimes;
             _runTimeReadWarning = "";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            if (load != _storedLoad)
+            {
+                return;
+            }
+
             _runTimes = new List<CollectorRunTimeRow>();
             _runTimeReadWarning = $"Could not read the run times: {ex.Message} No run time is saved or cleared until they are read: close this window and open it again.";
         }
@@ -330,7 +367,10 @@ public partial class CollectorScheduleEditorWindow : Window
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            StatusText.Text += $" Could not read this server's clock: {ex.Message}";
+            if (_scopeServerId == serverId)
+            {
+                StatusText.Text += $" Could not read this server's clock: {ex.Message}";
+            }
         }
 
         if (_scopeServerId != serverId)
@@ -439,8 +479,7 @@ public partial class CollectorScheduleEditorWindow : Window
             if (answer == MessageBoxResult.No) return true;
             if (answer != MessageBoxResult.Yes || !await SaveAsync() || _closed) return false;
 
-            await ReloadSchedulesAsync();
-            await ReloadRunTimesAsync();
+            await ReloadStoredAsync();
             _shownCells = CellsAsText();
             _resetToDefaults = false;
             if (_closed) return false;
@@ -859,9 +898,10 @@ public partial class CollectorScheduleEditorWindow : Window
 
             /* Re-read the overrides so the editor reflects the reset (every per-server row is now gone) and
                reload the current scope's grid + preset detection. */
-            await ReloadSchedulesAsync();
-            await ReloadRunTimesAsync();
-            LoadScopeSchedule();
+            if (await ReloadStoredAsync())
+            {
+                LoadScopeSchedule();
+            }
 
             /* #4938: the schedule overrides and the run times it removed are counted apart and each named. */
             ShowStatus(CollectorScheduleOverlay.FormatResetStatus(removed));
