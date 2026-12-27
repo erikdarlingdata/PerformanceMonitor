@@ -237,7 +237,7 @@ GROUP BY f.queryid";
     public static Task<string> GetStoreQueryHistory(
         NpgsqlDataSource postgres,
         [Description("One statement's id, as get_store_query_stats prints it. Omit to rank the statements.")] string? query_id = null,
-        [Description("Only statements run by this role: owner, admin, viewer or mcp. Omit for every role.")] string? role = null,
+        [Description("Only statements run by this role: owner, admin, viewer, web or mcp. Omit for every role.")] string? role = null,
         [Description("Hours of history. Default 24, max 2160 (90 days).")] int hours_back = DefaultHours,
         [Description("How many statements when ranking. Default 20, max 1000.")] int top = DefaultTop,
         [Description("Ranking order when ranking: time (total time spent, the default), dirtied (shared blocks dirtied), written (shared blocks written) or wal (WAL bytes). Ignored with query_id.")] string? order_by = null,

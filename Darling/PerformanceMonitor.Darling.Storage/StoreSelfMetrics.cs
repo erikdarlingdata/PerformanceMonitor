@@ -401,6 +401,19 @@ WHERE m.metric_time = $1
 AND   m.object_kind = '{DimensionObjectKind}'
 AND   m.object_name = '{PayloadDimensions.QueryPlanDimTable}'";
 
+    /// <summary>#13741: said wherever the one <c>query_plan_dim</c> figure of the size series is shown.</summary>
+    public const string PlanContentSizeNote =
+        "The query_plan_dim size, row count and TOAST figures also count collect.plan_content.";
+
+    /// <summary>#13741: the free space is read from the dimension's TOAST alone, and only that table is rebuilt.</summary>
+    public const string PlanContentToastNote =
+        "toast_live_bytes takes off only collect.query_plan_dim's free space, and --recompress-plan-dim --vacuum-full rebuilds only that table.";
+
+    /// <summary>#13741: why the table health row of <c>query_plan_dim</c> has no growth on a store with <c>plan_content</c>.</summary>
+    public const string PlanDimGrowthNote =
+        "No 7-day growth for collect.query_plan_dim alone: the store records it together with collect.plan_content. "
+        + "get_store_metrics with object_name query_plan_dim has the two as one size with its growth.";
+
     /// <summary>
     /// The contrib module that lets the sweep measure <c>toast_live_bytes</c> (#3783). The probe and the MCP reader's
     /// NULL-column sentence both spell it, so it is named once.

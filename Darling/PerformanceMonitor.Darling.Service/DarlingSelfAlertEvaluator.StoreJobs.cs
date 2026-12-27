@@ -776,7 +776,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                             "full copy of the live data while it runs. The service never runs it by itself; this alert re-states " +
                             "itself once a day while the file stays slack and clears when the rebuild lands. The series is " +
                             "collect.store_metrics (object_kind = 'dimension', toast_bytes / toast_live_bytes) and " +
-                            "get_store_metrics publishes toast_utilisation_pct per dimension.",
+                            "get_store_metrics publishes toast_utilisation_pct per dimension." +
+                            (key == PayloadDimensions.QueryPlanDimTable
+                                ? $" {StoreSelfMetrics.PlanContentSizeNote} {StoreSelfMetrics.PlanContentToastNote}"
+                                : string.Empty),
                         /* No override: the per-metric map's declared INFO arm decides (the digest reasoning). */
                         severity: null,
                         shortMessage: $"{key} TOAST file at {pct.ToString("0.0", CultureInfo.InvariantCulture)}%: --recompress-plan-dim --vacuum-full reclaims the slack; maintenance window",

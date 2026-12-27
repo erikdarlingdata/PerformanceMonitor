@@ -1698,7 +1698,12 @@ LIMIT $2";
         internal static ToastFacts Compute(string dimension, long? toastBytes, long? toastLiveBytes)
         {
             var pct = UtilisationPercentOf(toastBytes, toastLiveBytes);
-            return new ToastFacts(toastBytes, toastLiveBytes, pct, NoteFor(dimension, toastBytes, toastLiveBytes, pct));
+            var note = NoteFor(dimension, toastBytes, toastLiveBytes, pct);
+            return new ToastFacts(
+                toastBytes, toastLiveBytes, pct,
+                dimension == PayloadDimensions.QueryPlanDimTable
+                    ? $"{note} {StoreSelfMetrics.PlanContentSizeNote} {StoreSelfMetrics.PlanContentToastNote}"
+                    : note);
         }
 
         /// <summary>The sentence, pure so the words a reader gets are assertable.</summary>

@@ -516,6 +516,8 @@ function drawTables(res, headerBox, tablesBox) {
     emptyText: "The store has no tables to show.",
   }));
   parts.push(el("div", { class: "meta store-health-note", text: ESTIMATE_NOTE }));
+  const growthNote = rows.map((r) => r.growth_note).find(Boolean);
+  if (growthNote) parts.push(el("div", { class: "meta store-health-note", text: String(growthNote) }));
   if (d.rates_known === false) parts.push(el("div", { class: "meta store-health-note", text: RATES_NOTE }));
   mount(tablesBox, parts);
   applyMeasureLock();
