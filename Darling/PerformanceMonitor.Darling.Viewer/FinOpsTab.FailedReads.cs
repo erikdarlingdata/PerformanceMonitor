@@ -56,8 +56,12 @@ public partial class FinOpsTab
             FinOpsSummaryContent.Visibility = Visibility.Collapsed;
             EmptyUtilizationGrids();
         }),
-        [FinOpsDatabaseResourcesDataGrid] = new(FinOpsDatabaseResourcesSubTabIndex, FinOpsNoDatabaseResourcesMessage, FinOpsDbResourcesCountIndicator,
-            () => EmptyRows(_finopsDbResourcesFilterMgr)),
+        [FinOpsDatabaseResourcesDataGrid] = new(FinOpsDatabaseResourcesSubTabIndex, FinOpsNoDatabaseResourcesMessage, FinOpsDbResourcesCountIndicator, () =>
+        {
+            FinOpsDbResourcesNote.Text = "";
+            FinOpsDbResourcesNote.ToolTip = null;
+            EmptyRows(_finopsDbResourcesFilterMgr);
+        }),
         [FinOpsStorageGrowthDataGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsNoStorageGrowthMessage, FinOpsStorageGrowthCountIndicator,
             () => EmptyRows(_finopsStorageGrowthFilterMgr), () => _finopsStorageLevel == FinOpsStorageDrillLevel.Parent),
         [FinOpsObjectGrowthDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectGrowthNoDataMessage, FinOpsStorageGrowthCountIndicator, () =>
