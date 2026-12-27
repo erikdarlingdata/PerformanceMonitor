@@ -127,10 +127,15 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     [InlineData("regressions", "PERMISSIONS", "SUCCESS", 3, "precondition")]
     [InlineData("analyze_window", "SUCCESS", "PERMISSIONS", 3, "empty")]
     [InlineData("analyze_window", "PERMISSIONS", "SUCCESS", 3, "precondition")]
-    public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays_AgainstDevPostgres(string read, string? then, string today, int endedDaysAgo, string status)
+    [InlineData("health", "SUCCESS", "SUCCESS", 3, "empty", "SESSION_MISSING")]
+    [InlineData("query_store_trend", "SUCCESS", "PERMISSIONS", 3, "empty", "PERMISSIONS")]
+    [InlineData("health", "SUCCESS", "SUCCESS", 3, "empty", "PERMISSIONS", true)]
+    [InlineData("query_store_trend", "SUCCESS", "PERMISSIONS", 3, "empty", "PERMISSIONS", true)]
+    public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays_AgainstDevPostgres(
+        string read, string? then, string today, int endedDaysAgo, string status, string? atItsEnd = null, bool readBackAfterIt = false)
     {
         var collector = read switch { "health" => "system_health_events", "analyze_window" => "tempdb_stats", _ => "query_store" };
-        var name = $"darling-mcp-past-{read}-{then}-{endedDaysAgo}";
+        var name = $"darling-mcp-past-{read}-{then}-{endedDaysAgo}-{atItsEnd}-{readBackAfterIt}";
         await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
         {
             var ct = TestContext.Current.CancellationToken;
@@ -140,7 +145,17 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
             await SeedRunsAsync(connection, name, "cpu_utilization", end.AddHours(-26), now, "SUCCESS", null, ct);
             if (then is not null)
             {
-                await SeedRunsAsync(connection, name, collector, end.AddHours(-26), end.AddMinutes(-2), then, then == "SUCCESS" ? null : "refused then", ct);
+                /* The refused end is longer than the gap the judge forgives. */
+                await SeedRunsAsync(connection, name, collector, end.AddHours(-26), atItsEnd is null ? end.AddMinutes(-2) : end.AddHours(-4), then, then == "SUCCESS" ? null : "refused then", ct);
+                if (atItsEnd is not null)
+                {
+                    await SeedRunsAsync(connection, name, collector, end.AddHours(-3.9), end.AddMinutes(-2), atItsEnd, "refused then", ct);
+                }
+
+                if (readBackAfterIt)
+                {
+                    await SeedRunsAsync(connection, name, collector, end.AddMinutes(10), end.AddMinutes(10), "SUCCESS", null, ct);
+                }
             }
 
             await SeedRunsAsync(connection, name, collector, now, now, today, today == "SUCCESS" ? null : "refused today", ct);
@@ -167,6 +182,17 @@ VALUES ($1, $2, $3, $4, $5, 1, 1, 'Regular', $2, 10, 1000, 1000, 1)",
 
             Assert.True(status == DarlingMcpTestData.StatusOf(json), json);
             Assert.Equal(status == "precondition" && endedDaysAgo == 0, json.Contains("refused today", StringComparison.Ordinal));
+            if (atItsEnd is not null)
+            {
+                Assert.Equal(!readBackAfterIt, json.Contains(" was watched, and nothing was found in it.", StringComparison.Ordinal));
+                Assert.DoesNotContain("refused then", json, StringComparison.Ordinal);
+            }
+
+            if (status == "precondition" && endedDaysAgo != 0)
+            {
+                Assert.Contains("In this range ", json, StringComparison.Ordinal);
+            }
+
             if (then is null)
             {
                 Assert.Contains("did not run in this range, so nothing was watched.", json, StringComparison.Ordinal);
@@ -197,6 +223,7 @@ VALUES ($1, $2, $3, $4, $5, 1, 1, 'Regular', $2, 10, 1000, 1000, 1)",
             var json = await DarlingMcpDataTools.GetQueryStoreTop(postgres, name, 24, 10, as_of: end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct);
 
             Assert.True(named == (DarlingMcpTestData.StatusOf(json) == "precondition"), json);
+            Assert.Equal(named, json.Contains("At the end of this range Query Store was not recording", StringComparison.Ordinal));
         });
     }
 

@@ -116,7 +116,7 @@ ORDER BY lower(database_name), database_name";
         CancellationToken cancellationToken = default)
     {
         var (message, status) = await ReadMessageAsync(postgres, serverId, serverName, collectorName, range, cancellationToken);
-        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message));
+        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message, WatchedRange.IsPast(range)));
     }
 
     /// <summary>
@@ -154,7 +154,7 @@ ORDER BY lower(database_name), database_name";
         var isCloudSql = CollectorRuntimePrecondition.IsNamedSkip(status)
             && CollectorRuntimePrecondition.MsdbGrantsByCollector.ContainsKey(collectorName)
             && await IsCloudSqlAsync(postgres, serverId, cancellationToken);
-        return (CollectorRuntimePrecondition.CollectionOutcomeMessage(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql), status);
+        return (CollectorRuntimePrecondition.CollectionOutcomeMessage(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql, WatchedRange.IsPast(range)), status);
     }
 
     /// <summary>Whether the last connect found the server to be Google Cloud SQL (<c>servers.is_cloud_sql</c>, #13192). NULL and a failed read are false: no claim.</summary>
@@ -509,7 +509,8 @@ ORDER BY lower(database_name), database_name";
             return null;
         }
 
-        var message = CollectorRuntimePrecondition.QueryStoreDisabledMessage(serverName, states, observedUtc);
+        var message = CollectorRuntimePrecondition.QueryStoreDisabledMessage(
+            serverName, states, observedUtc, endUtc is { } end && WatchedRange.EndsInThePast(end, DateTime.UtcNow));
         return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.QueryStoreDisabledStatusWord(states), message);
     }
 

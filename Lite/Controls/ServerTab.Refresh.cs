@@ -42,13 +42,13 @@ public partial class ServerTab : UserControl
     }
 
     private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
-        ShowGridNoteAsync(BlockedProcessReportGrid, "blocked_process_report", rowCount, "No blocked process reports in this window.", range);
+        ShowWatchedGridNoteAsync(BlockedProcessReportGrid, "blocked_process_report", rowCount, "No blocked process reports in this window.", range);
 
     private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
-        ShowGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, "No active queries in this window.", range);
+        ShowWatchedGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, "No active queries in this window.", range);
 
     private System.Threading.Tasks.Task ShowProcStatsGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
-        ShowGridNoteAsync(ProcedureStatsGrid, "procedure_stats", rowCount, "No procedure executions in this window.", range);
+        ShowWatchedGridNoteAsync(ProcedureStatsGrid, "procedure_stats", rowCount, "No procedure executions in this window.", range);
 
     /* Deadlock-graph XML parsing (XElement.Parse + deep Descendants traversal per row) is heavy
        enough to hitch the dispatcher on the Blocking tab; run it on the thread pool so only the
@@ -1455,7 +1455,7 @@ public partial class ServerTab : UserControl
                            resolves from GetTimeRange. */
                         var (windowStart7, windowEnd7) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                         await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, windowStart7, windowEnd7, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: deadlockMine);
-                        if (deadlockMine.IsNewest) await ShowGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, deadlockOwnText, (windowStart7, windowEnd7));
+                        if (deadlockMine.IsNewest) await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, deadlockOwnText, (windowStart7, windowEnd7));
                     }
                     load = null;
                     await LoadDeadlockSlicerAsync(deadlockMine);

@@ -215,7 +215,7 @@ public partial class ServerTab : UserControl
         /* Same as OnBlockingDrillDown (#4966): the banner follows the drill window's UTC pair. */
         await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, fromDate, toDate, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: mine);
         if (!mine.IsNewest) return;
-        await ShowGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, ownText, (fromDate, toDate));
+        await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, ownText, (fromDate, toDate));
         await LoadDeadlockSlicerAsync(mine);
     }
 

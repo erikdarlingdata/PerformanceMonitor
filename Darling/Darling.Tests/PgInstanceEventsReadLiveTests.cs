@@ -543,7 +543,7 @@ public sealed class PgInstanceEventsReadLiveTests
                 var full = answer.TryGetProperty("events_status", out var eventsStatus);
                 var word = full ? eventsStatus.GetString() ?? "empty" : answer.GetProperty("status").GetString();
                 var text = answer.GetProperty(full ? "events_note" : "message").GetString() ?? "";
-                Assert.Equal(!readLater ? "precondition" : expected == WatchKind.EveryRunFailed ? "unavailable" : "empty", word);
+                Assert.Equal(expected == WatchKind.EveryRunFailed ? "precondition" : "empty", word);
                 Assert.Equal(expected != WatchKind.AllClear, text.Contains(Reason, StringComparison.Ordinal));
                 Assert.Equal(expected == WatchKind.PartlyWatched, text.Contains(verdict.Sentence ?? "no sentence", StringComparison.Ordinal));
             }

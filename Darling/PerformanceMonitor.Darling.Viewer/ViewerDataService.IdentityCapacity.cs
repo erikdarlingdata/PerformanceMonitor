@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -69,7 +70,8 @@ public sealed partial class ViewerDataService
         try
         {
             var (status, errorMessage, observedUtc) = await GetLatestCollectorOutcomeAsync(server.ServerId, "identity_capacity", (windowEndUtc.AddHours(-hoursBack), windowEndUtc), cancellationToken);
-            var note = ViewerServerTab.CollectorOutcomeNote(server.DisplayName, "identity_capacity", status, errorMessage, observedUtc);
+            var note = ViewerServerTab.CollectorOutcomeNote(server.DisplayName, "identity_capacity", status, errorMessage, observedUtc,
+                pastRange: WatchedRange.EndsInThePast(windowEndUtc, DateTime.UtcNow));
             if (!string.IsNullOrEmpty(note))
             {
                 return new ViewerIdentityCapacityRead(ViewerIdentityCapacityRead.Precondition, note, read);

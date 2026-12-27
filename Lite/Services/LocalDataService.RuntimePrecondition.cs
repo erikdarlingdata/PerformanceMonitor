@@ -27,7 +27,19 @@ public partial class LocalDataService
     public async Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> GetLatestCollectorOutcomeAsync(
         int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
-        var past = range is { } asked && WatchedRange.EndsInThePast(asked.EndUtc, DateTime.UtcNow) ? range : null;
+        var past = WatchedRange.IsPast(range) ? range : null;
+        var outcome = await ReadCollectorOutcomeAsync(serverId, collectorName, past);
+
+        /* One refused run does not explain a past range that was watched in part or read back later. The caller's own watch verdict does. */
+        return past is { } judged && CollectorRuntimePrecondition.IsNamedSkip(outcome.Status)
+            && (await JudgeWatchedRangeAsync(serverId, collectorName, judged.StartUtc, judged.EndUtc)).Kind != WatchKind.EveryRunFailed
+            ? (null, null, null)
+            : outcome;
+    }
+
+    private async Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> ReadCollectorOutcomeAsync(
+        int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? past)
+    {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 

@@ -52,9 +52,10 @@ internal static class McpRuntimePrecondition
         }
 
         var message = CollectorRuntimePrecondition.CollectionOutcomeMessage(
-            serverName, collectorName, status, errorMessage, observedUtc, isCloudSql);
+            serverName, collectorName, status, errorMessage, observedUtc, isCloudSql, WatchedRange.IsPast(range));
 
-        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message));
+        return message is null ? null : McpHelpers.Status(
+            CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message, WatchedRange.IsPast(range)));
     }
 
     /// <summary>
@@ -337,7 +338,8 @@ internal static class McpRuntimePrecondition
             return null;
         }
 
-        var message = CollectorRuntimePrecondition.QueryStoreDisabledMessage(serverName, states, observedUtc);
+        var message = CollectorRuntimePrecondition.QueryStoreDisabledMessage(
+            serverName, states, observedUtc, endUtc is { } end && WatchedRange.EndsInThePast(end, DateTime.UtcNow));
         return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.QueryStoreDisabledStatusWord(states), message);
     }
 

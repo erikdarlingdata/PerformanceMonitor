@@ -483,7 +483,7 @@ public sealed class SqlServerRdsCloudLiveTests
         var word = answer.GetProperty("events_status").GetString();
         var text = answer.GetProperty("events_note").GetString() ?? "";
         var reason = status == "SUCCESS" ? "No AWS credentials were found" : "rds:DescribeEvents";
-        Assert.Equal(expected == WatchKind.AllClear ? null : !readLater ? "precondition" : expected == WatchKind.PartlyWatched ? "empty" : "unavailable", word);
+        Assert.Equal(expected == WatchKind.AllClear ? null : expected == WatchKind.PartlyWatched ? "empty" : !readLater || status == "PERMISSIONS" ? "precondition" : "unavailable", word);
         Assert.Equal(expected != WatchKind.AllClear, text.Contains(reason, StringComparison.Ordinal));
         Assert.Equal(expected == WatchKind.PartlyWatched, text.Contains(verdict.Sentence ?? "no sentence", StringComparison.Ordinal));
     });

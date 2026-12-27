@@ -298,7 +298,8 @@ public partial class ServerTab : UserControl
     {
         var (status, errorMessage, observedUtc) = await data.GetLatestCollectorOutcomeAsync(serverId, collectorName, range);
         return CollectorRuntimePrecondition.IsNamedSkip(status)
-            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc)
+            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(
+                serverName, collectorName, status, errorMessage, observedUtc, pastRange: PerformanceMonitor.Common.WatchedRange.IsPast(range))
             : null;
     }
 

@@ -238,6 +238,9 @@ public sealed record WatchedRange(
     /// answer, and the newest run of all explains one that ends now.</summary>
     public static bool EndsInThePast(DateTime endUtc, DateTime nowUtc) => endUtc < nowUtc - EndsNowTolerance;
 
+    /// <summary><see cref="EndsInThePast"/> for a read's range, false for a read without one.</summary>
+    public static bool IsPast((DateTime StartUtc, DateTime EndUtc)? range) => range is { } asked && EndsInThePast(asked.EndUtc, DateTime.UtcNow);
+
     /// <summary>Whether a run stored rows, or may have, so that where the stored rows start can change the verdict.</summary>
     public bool CanHaveLostRows =>
         RefusedRowsStored > 0 || (RowsStored != 0 && (LastOkUtc ?? PriorOkUtc) is not null);

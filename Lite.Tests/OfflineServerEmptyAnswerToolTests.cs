@@ -148,7 +148,10 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
     [InlineData("SUCCESS", "PERMISSIONS", 0, "precondition")]
     [InlineData("SUCCESS", "PERMISSIONS", 3, "empty", "tempdb_stats")]
     [InlineData("PERMISSIONS", "SUCCESS", 3, "precondition", "tempdb_stats")]
-    public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays(string? then, string today, int endedDaysAgo, string status, string collector = "deadlocks")
+    [InlineData("SUCCESS", "SUCCESS", 3, "empty", "deadlocks", "SESSION_MISSING")]
+    [InlineData("SUCCESS", "PERMISSIONS", 3, "empty", "deadlocks", "PERMISSIONS", true)]
+    public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays(string? then, string today, int endedDaysAgo, string status, string collector = "deadlocks",
+        string? atItsEnd = null, bool readBackAfterIt = false)
     {
         var end = DateTime.UtcNow.AddDays(-endedDaysAgo).AddSeconds(-30);
         for (var minutes = 0; minutes <= 180; minutes += 15)
@@ -156,8 +159,14 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
             await SeedCollectionLogAsync("cpu_utilization", end.AddMinutes(-minutes), "SUCCESS", rows: 0);
             if (then is not null)
             {
-                await SeedCollectionLogAsync(collector, end.AddMinutes(-minutes), then, rows: 0);
+                /* The refused end is longer than the gap the judge forgives. */
+                await SeedCollectionLogAsync(collector, end.AddMinutes(-minutes), minutes <= 60 && atItsEnd is not null ? atItsEnd : then, rows: 0);
             }
+        }
+
+        if (readBackAfterIt)
+        {
+            await SeedCollectionLogAsync(collector, end.AddMinutes(5), "SUCCESS", rows: 0);
         }
 
         await SeedCollectionLogAsync(collector, DateTime.UtcNow, today, rows: 0);
@@ -170,6 +179,8 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
 
         Assert.True(status == JsonDocument.Parse(answer).RootElement.GetProperty("status").GetString(), answer);
         Assert.Equal(then is null, answer.Contains("did not run in this range", StringComparison.Ordinal));
+        Assert.Equal(atItsEnd is not null && !readBackAfterIt, answer.Contains(" was watched, and nothing was found in it.", StringComparison.Ordinal));
+        Assert.Equal(status == "precondition" && endedDaysAgo != 0, answer.Contains("In this range ", StringComparison.Ordinal));
     }
 
     /// <summary>

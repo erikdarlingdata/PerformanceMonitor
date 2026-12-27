@@ -283,6 +283,12 @@ public partial class ServerTab : UserControl
         DataGrid grid, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range) =>
         ShowGridNoteAsync(grid, rowCount, ownText, () => GridNoteAsync(collectorName, range));
 
+    /// <summary>The same for a grid whose own text is an all-clear: a range that was not watched says so in its place (#13447).</summary>
+    private System.Threading.Tasks.Task ShowWatchedGridNoteAsync(
+        DataGrid grid, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range) =>
+        ShowGridNoteAsync(grid, rowCount, ownText, async () =>
+            await GridNoteAsync(collectorName, range) ?? (await JudgeCollectorAsync(collectorName, range.StartUtc, range.EndUtc))?.Sentence);
+
     /// <summary>The note of an empty grid, or null. The whole-server note wins over everything but the engine's.</summary>
     private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName, (DateTime StartUtc, DateTime EndUtc)? range)
     {
@@ -384,13 +390,14 @@ public partial class ServerTab : UserControl
     internal static (string Text, Visibility Visibility) CollectorOutcomeState(
         string serverName, bool isAzureSqlDatabase, string collectorName, int rowCount,
         string? status, string? errorMessage, DateTime? observedUtc,
-        DateTime? collectorLastRunUtc, DateTime? serverLastCollectedUtc, DateTime? serverFirstCollectedUtc)
+        DateTime? collectorLastRunUtc, DateTime? serverLastCollectedUtc, DateTime? serverFirstCollectedUtc, bool pastRange = false)
     {
         string? noRun = null;
 
         if (CollectorRuntimePrecondition.IsNamedSkip(status))
         {
-            noRun = CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc);
+            noRun = CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(
+                serverName, collectorName, status, errorMessage, observedUtc, pastRange: pastRange);
         }
         else if (collectorLastRunUtc is null && serverLastCollectedUtc is not null)
         {
@@ -451,7 +458,7 @@ public partial class ServerTab : UserControl
 
         var (text, visibility) = CollectorOutcomeState(
             _server.DisplayName, _isAzureSqlDatabase, "tempdb_stats", rowCount, status, errorMessage, observedUtc,
-            collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc);
+            collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc, PerformanceMonitor.Common.WatchedRange.IsPast(range));
 
         if (rowCount == 0 && NothingNote is { } nothing && visibility != Visibility.Visible)
             (text, visibility) = (nothing, Visibility.Visible);

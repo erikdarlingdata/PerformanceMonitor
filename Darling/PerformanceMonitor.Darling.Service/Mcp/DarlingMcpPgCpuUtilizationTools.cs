@@ -90,7 +90,7 @@ public sealed class DarlingMcpPgCpuUtilizationTools
 
                 /* #13452: a refused read is stored with the permission it lacks. */
                 if (await DarlingRuntimePrecondition.StatusAsync(
-                    postgres, resolved.ServerId, resolved.DisplayName, "pg_cpu_utilization", cancellationToken) is { } refused)
+                    postgres, resolved.ServerId, resolved.DisplayName, "pg_cpu_utilization", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken) is { } refused)
                 {
                     return refused;
                 }

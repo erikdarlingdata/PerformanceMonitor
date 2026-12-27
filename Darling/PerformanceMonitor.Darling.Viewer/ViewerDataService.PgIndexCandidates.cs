@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 
@@ -93,7 +94,8 @@ public sealed partial class ViewerDataService
 
             var (status, errorMessage, observedUtc) = await CollectorOutcomeStatements.ReadOutcomeAsync(
                 postgres, serverId, collector, (startUtc, endUtc), ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
-            if (CollectorRuntimePrecondition.CollectionOutcomeMessage(serverName, collector, status, errorMessage, observedUtc) is { } precondition)
+            if (CollectorRuntimePrecondition.CollectionOutcomeMessage(
+                    serverName, collector, status, errorMessage, observedUtc, pastRange: WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow)) is { } precondition)
                 return new PgIndexCandidateComposition.SourceResult(source, CollectorRuntimePrecondition.StatusWord, precondition, 0);
 
             /* #12963: rows were stored in the window and none is kept, so a clean run there proves nothing now. The service's tool says the same. */

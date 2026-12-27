@@ -49,14 +49,15 @@ LIMIT 1";
 
     /// <summary>
     /// The run that explains an empty answer, or all null when there is none (#13447): the newest run inside <paramref name="range"/> when that
-    /// ends in the past (<see cref="WatchedRange.EndsInThePast"/>), else the newest run of all. The one rule for the service and the viewer.
+    /// ends in the past (<see cref="WatchedRange.EndsInThePast"/>), else the newest run of all. A refused run explains a past range only when no part
+    /// of it was watched. The one rule for the service and the viewer.
     /// </summary>
     public static async Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> ReadOutcomeAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range, int commandTimeoutSeconds,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        var past = range is { } asked && WatchedRange.EndsInThePast(asked.EndUtc, DateTime.UtcNow) ? range : null;
+        var past = WatchedRange.IsPast(range) ? range : null;
         await using var command = postgres.CreateCommand(past is null ? LatestCollectorOutcomeSql : CollectorOutcomeInRangeSql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
@@ -78,10 +79,10 @@ LIMIT 1";
             }
         }
 
-        /* A cloud events collector asks its provider for a time before the run, so a good run after a refused range can cover it. The newest
-           run decides there, and after a good one the watch verdict tells how far it reached. */
-        return past is not null && CollectorRuntimePrecondition.IsNamedSkip(outcome.Status) && CloudEventsFirstLook.Serves(collectorName)
-            ? await ReadOutcomeAsync(postgres, serverId, collectorName, null, commandTimeoutSeconds, cancellationToken)
+        /* One refused run does not explain a past range that was watched in part or read back later. The caller's own watch verdict does. */
+        return past is { } judged && CollectorRuntimePrecondition.IsNamedSkip(outcome.Status)
+            && (await CollectorWatchReader.JudgeAsync(postgres, serverId, null, collectorName, judged.StartUtc, judged.EndUtc, cancellationToken: cancellationToken)).Kind != WatchKind.EveryRunFailed
+            ? (null, null, null)
             : outcome;
     }
 
