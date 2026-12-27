@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using PerformanceMonitor.Collectors;
@@ -134,7 +135,7 @@ public sealed class CollectionHealthDetachedSweepPressureTests
         var costs = rows.Select(r => (new ViewerHealthRow { CollectorName = r.CollectorName }, r.AvgDurationMs, r.P95DurationMs, r.P95DurationMs)).ToList();
 
         Assert.Equal(OneMinute, Rollup(rows).PeakCollectorName);
-        Assert.DoesNotContain("attention", JsonSerializer.Serialize(DarlingMcpDataTools.HeaviestCollectorRows(rows, null!)), StringComparison.Ordinal);
+        Assert.DoesNotContain("attention", JsonSerializer.Serialize(DarlingMcpDataTools.HeaviestCollectorRows(rows, new Dictionary<string, CollectorRunTimeReading>())), StringComparison.Ordinal);
         var report = ViewerDataService.BuildSweepPressure(costs, 1, new[] { new CollectorScheduleRow(1, "attention", null, null, false) }, null);
         Assert.Equal(OneMinute, Assert.Single(report.Heaviest).Collector);
     }
