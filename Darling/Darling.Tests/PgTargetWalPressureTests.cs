@@ -218,6 +218,7 @@ public sealed class PgTargetWalPressureTests
         Assert.Contains("wal_buffers is 8 MB now", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("wal_buffers = '16MB'", block.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("wal_buffers = -1, or", block.Remediation, StringComparison.Ordinal);   // shared_buffers is not known
+        Assert.InRange(block.Remediation.IndexOf("On a managed service", StringComparison.Ordinal), 0, block.Remediation.IndexOf("ALTER SYSTEM SET wal_buffers", StringComparison.Ordinal));
         Assert.Contains("72.0 hours", block.Remediation, StringComparison.Ordinal);
     }
 

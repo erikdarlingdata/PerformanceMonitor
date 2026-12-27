@@ -414,6 +414,9 @@ public sealed partial class AlertEngine
        database name, so `Foo|Bar` would collide with `Foo` under any delimiter a sysname can contain. */
     private readonly ConcurrentDictionary<(string Server, string Database, string State), DateTime> _lastDatabaseStateAlert = new();
 
+    /* #13544: the state each deviating database was last announced in. A host that persists it reports it as LastAlertedState. */
+    private readonly ConcurrentDictionary<(string Server, string Database), string> _announcedDatabaseState = new();
+
     /* #2157: per-PLAN active set and cooldowns. The alerting unit is one forced plan, not one server —
        two plans failing on the same database are independent conditions that resolve independently.
        Keyed by the internal plan key but VALUED with the plan's identity, because the resolution has to
@@ -656,10 +659,10 @@ public sealed partial class AlertEngine
         await CheckFileGrowthAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckAnomalousJobsAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         bool failedJobConditionPresent = await CheckFailedJobsAsync(snapshot, key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
-        await CheckDatabaseStateAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
-        await CheckForcePlanFailuresAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
+        await CheckDatabaseStateAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
+        await CheckForcePlanFailuresAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckInstanceEventsAsync(snapshot, key, serverName, snapshot.ServerId, suppressed, ct);
-        await CheckSevereErrorsAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
+        await CheckSevereErrorsAsync(snapshot, key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
 
         return new AlertSweepResult(true, lowDiskConditionPresent, failedJobConditionPresent);
     }
