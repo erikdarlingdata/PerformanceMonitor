@@ -1021,9 +1021,9 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>].
-    /// <para>#10111, #10177: follows the grid's tier (<see cref="ResolveProcedureStatsTierAsync"/>). An hourly-drawn window the io rollup
-    /// covers, or a raw-grid window with enough whole hours, reads whole hours from the rollup and edges from raw. Others read raw.
-    /// Buckets equal <see cref="ProcStatsSlicerSql"/>'s.</para>
+    /// <para>#10111, #10177, #13633: follows the grid's tier (<see cref="ResolveProcedureStatsTierAsync"/>). Past raw's retention a window with a
+    /// whole hour that the io rollup covers is answered by the hour, and a row stamped on a start that is on the hour counts. A raw-grid window
+    /// with enough whole hours reads those from the rollup too. The edges, and every other window, come from raw.</para>
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetProcStatsSlicerDataAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
@@ -1151,6 +1151,6 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.Start, DateTimeKind.Unspecified) });
         command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.End, DateTimeKind.Unspecified) });
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        return await ReadSlicerBucketsAsync(reader, cancellationToken);
+        return new HourlySlicerBuckets(await ReadSlicerBucketsAsync(reader, cancellationToken));
     }
 }

@@ -191,7 +191,9 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
 
             await using var viewer3 = new ViewerDataService(scratch.ConnectionString);
             Assert.Empty(await RawOracleAsync(connection, oneHour.Start, oneHour.End, null, 60, ct));
-            Assert.Equal(expectedHour, Lines(await viewer3.GetProcStatsSlicerDataAsync(ServerId, oneHour.Start, oneHour.End, cancellationToken: ct)));
+            var hourAnswer = await viewer3.GetProcStatsSlicerDataAsync(ServerId, oneHour.Start, oneHour.End, cancellationToken: ct);
+            Assert.Equal(expectedHour, Lines(hourAnswer));
+            Assert.Equal(60, ViewerDataService.SlicerWidthMinutes(hourAnswer, oneHour.Start, oneHour.End));
             for (var i = 0; i < windows.Length; i++)
             {
                 var w = windows[i];
