@@ -4977,9 +4977,9 @@
                         <DataGridTextColumn Header="Store Table" Binding="{Binding StoreTable}" Width="200"/>
                         <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="180"/>
                         <DataGridTextColumn Header="Last Run" Binding="{Binding LastRun}" Width="140" SortMemberPath="LastRunUtc"/>
-                        <DataGridTextColumn Header="Runs" Binding="{Binding Runs}" ElementStyle="{StaticResource NumericCell}" Width="70"/>
-                        <DataGridTextColumn Header="Failed" Binding="{Binding FailedRuns}" ElementStyle="{StaticResource NumericCell}" Width="70"/>
-                        <DataGridTextColumn Header="Rows" Binding="{Binding RowsCollected}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTextColumn Header="Runs" Binding="{Binding Runs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="70"/>
+                        <DataGridTextColumn Header="Failed" Binding="{Binding FailedRuns, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="70"/>
+                        <DataGridTextColumn Header="Rows" Binding="{Binding RowsCollected, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                         <DataGridTemplateColumn Header="Why" Width="*">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
@@ -6139,7 +6139,7 @@
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="User" Binding="{Binding Username}" Width="110"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Application" Binding="{Binding ApplicationName}" Width="160"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Client" Binding="{Binding ClientAddr}" Width="120"/>
-                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Backend Type" Binding="{Binding BackendType}" Width="120"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Backend Type" Binding="{Binding BackendType}" Width="150"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="State" Binding="{Binding LastState}" Width="130"/>
                         <!-- Immediately after the state, because it is the column that decides whether the
                              state above it means anything: "pins nothing" here and the long idle duration

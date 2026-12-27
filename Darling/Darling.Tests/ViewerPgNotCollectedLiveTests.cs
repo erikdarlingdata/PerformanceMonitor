@@ -21,7 +21,7 @@ namespace Darling.Tests;
 
 /* #1776 own-store: each live test mints its own database. */
 /// <summary>#12805: a PostgreSQL panel says nothing happened only when its collector ran in the window, and the long-query grid shows no second message while the trace is off.</summary>
-[Collection("application-theme")]
+[Collection("viewer-time-statics")]
 public sealed class ViewerPgNotCollectedLiveTests
 {
     private const int ServerId = 7;
@@ -89,7 +89,15 @@ public sealed class ViewerPgNotCollectedLiveTests
                 try
                 {
                     ((System.Windows.Controls.TabControl)tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.PgActivityInnerTabIndex;
+                    window.UpdateLayout();
                     await tab.RefreshActiveInnerTabAsync();
+                    /* The pick above can already have started a pass; the call then only asks that pass for one more. */
+                    var inFlight = typeof(ViewerServerTab).GetField("_refreshInFlight", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    while ((bool)inFlight.GetValue(tab)!)
+                    {
+                        await Task.Delay(20, ct);
+                    }
+
                     picked = tab.PgActivitySubTabs.SelectedIndex;
                     loading = PerformanceMonitor.Ui.EmptyState.IsShowingLoading(tab.PgKernelStatsGrid);
                 }
