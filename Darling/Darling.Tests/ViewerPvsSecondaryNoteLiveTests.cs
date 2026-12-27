@@ -194,4 +194,39 @@ VALUES ($1,$2,$3,$4,'master',1,TRUE,10,1000)",
         var (_, kept) = await viewer.GetPvsStatsLatestWithNoteAsync(Server(15), null, ct);
         Assert.Equal(PvsSecondaryNote.WithoutRow(new[] { "AgDb" }, Array.Empty<string>()), kept);
     }
+
+    [Fact]
+    public async Task ADistributedGroupsForwarder_GetsTheNoteInTheGrid_WithAndWithoutAFilter()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct);
+
+        /* #13738: the local role is PRIMARY, and the group is the SECONDARY member of the distributed one. */
+        var at = Naive(TimeSpan.FromMinutes(2));
+        foreach (var sql in new[]
+        {
+            "INSERT INTO pvs_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, persistent_version_store_size_mb) VALUES ($1,$2,$3,$4,'master',1,10)",
+            "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'AG1','NODE1','PRIMARY',TRUE)",
+            "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) VALUES ($1,$2,$3,$4,'AG1','AgDb','NODE1',TRUE)",
+            "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'DAG1','AG1','SECONDARY',TRUE)",
+        })
+            await DarlingMcpTestData.ExecAsync(connection, ct, sql, CollectionIdGenerator.Next(), at, ServerId, ServerName);
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var (rows, note) = await viewer.GetPvsStatsLatestWithNoteAsync(Server(), cancellationToken: ct);
+        Assert.Single(rows);
+        Assert.StartsWith("1 database", note, StringComparison.Ordinal);
+
+        var (none, filtered) = await viewer.GetPvsStatsLatestWithNoteAsync(Server(), new[] { "AgDb" }, ct);
+        Assert.Empty(none);
+        Assert.Equal(note, filtered);
+
+        Assert.Null((await viewer.GetPvsStatsLatestWithNoteAsync(Server(majorVersion: 14), cancellationToken: ct)).SecondaryNote);
+    }
 }
