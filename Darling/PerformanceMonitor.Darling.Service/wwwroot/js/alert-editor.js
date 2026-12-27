@@ -147,6 +147,7 @@ export async function renderAlertEditor(main, id, templateKey) {
     model = seed ? seededModel(seed) : blankModel();
   }
 
+  model.scopeServers = storedServerNames(model.scopeServers, fleet);
   buildAlertEditor(main, { model, editingId, loadedVersion, catalog, fleet, tags, recordKey: editingId != null ? "rule-" + editingId : "draft-" + draftNo });
 }
 
@@ -327,6 +328,18 @@ function buildDefinition(model) {
   const interval = model.intervalSeconds.trim();
   if (interval !== "") def.evaluationIntervalSeconds = Number(interval);
   return def;
+}
+
+/** The scope's saved entries as the fleet's stored names (#13492): an entry that is one server's display name becomes that
+ *  server's stored name, and any other entry stays as saved. The service reads a saved rule the same way. */
+function storedServerNames(entries, fleet) {
+  const same = (a, b) => String(a == null ? "" : a).trim().toLowerCase() === String(b).trim().toLowerCase();
+  return [...new Set(entries.map((entry) => {
+    const stored = fleet.find((s) => s.value === entry) || fleet.find((s) => same(s.value, entry));
+    if (stored) return stored.value;
+    const named = fleet.filter((s) => same(s.label, entry));
+    return named.length === 1 ? named[0].value : entry;
+  }))];
 }
 
 /** The model's scope -> the definition's scope object: all servers, a specific-server list, or a fleet tag by
@@ -657,6 +670,8 @@ function conditionSection(model, onChange) {
 
   const opSel = el("select", { class: "editor-select", "aria-label": "Comparison" });
   for (const o of OP_OPTIONS) opSel.appendChild(el("option", { value: o.value, text: o.label }));
+  /* A stored operator the form does not know is offered as stored, so a save never replaces it (#13492). */
+  if (model.op && !OP_OPTIONS.some((o) => o.value === model.op)) opSel.appendChild(el("option", { value: model.op, text: model.op }));
   opSel.value = model.op;
 
   /* The threshold inputs + help live in redrawn sub-containers so switching between a scalar and a range op swaps
@@ -785,6 +800,9 @@ function hysteresisSection(model, onChange) {
 function scopeSection(model, fleet, tags, onChange) {
   const list = el("div", { class: "scope-list" });
   const box = el("div", {});
+  const unknown = model.scopeServers
+    .filter((name) => !fleet.some((s) => s.value === name))
+    .map((name) => ({ value: name, label: name + " (unknown server)" }));
 
   const modeSel = el("select", { class: "editor-select", "aria-label": "Scope" }, [
     el("option", { value: "all", text: "All servers (fleet)" }),
@@ -811,7 +829,7 @@ function scopeSection(model, fleet, tags, onChange) {
       mount(box, noticeStrip("No servers are in the fleet yet, so a specific-server scope has nothing to pick."));
       return;
     }
-    const rows = fleet.map((s) => {
+    const rows = [...fleet, ...unknown].map((s) => {
       const on = model.scopeServers.includes(s.value);
       return checkRow(s.label, on, (checked) => {
         if (checked) {
@@ -992,7 +1010,7 @@ function alertBackHead() {
   ]);
 }
 
-/** Map a stored/loose op to one of the four select values; defaults to "gt". */
+/** A stored operator as the select's value for it. One the form does not know stays as stored. */
 function normalizeOp(raw) {
   switch (String(raw == null ? "" : raw).trim().toLowerCase()) {
     case "gt":
@@ -1012,7 +1030,7 @@ function normalizeOp(raw) {
     case "outside":
       return "outside";
     default:
-      return "gt";
+      return raw == null ? "" : String(raw);
   }
 }
 
