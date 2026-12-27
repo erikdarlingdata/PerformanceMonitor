@@ -466,7 +466,7 @@ public sealed class FinOpsServerInventoryTests : IDisposable
 
     /// <summary>A live row whose own read brought a storage total, as the live inventory read does.</summary>
     private static Task<ServerPropertyRow> LiveWithStorage(ServerConnection server) =>
-        Task.FromResult(new ServerPropertyRow { Edition = "Enterprise Edition", CpuCount = 8, StorageTotalGb = 500m });
+        Task.FromResult(new ServerPropertyRow { Edition = "Enterprise Edition", CpuCount = 8, StorageTotalGb = 500m, LastUpdated = DateTime.UtcNow });
 
     /// <summary>What a row shows from the collected overlay: its five values, and the words and tooltips of its Status and Health cells.</summary>
     private static string OverlayCells(ServerPropertyRow row) =>
@@ -540,9 +540,7 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         var servers = new[] { emptied, dropped, offline, changed };
 
         Task<ServerPropertyRow> ReadLive(ServerConnection server) =>
-            server == offline
-                ? throw new InvalidOperationException("planted live failure")
-                : Task.FromResult(new ServerPropertyRow { Edition = "Enterprise Edition", CpuCount = 8, StorageTotalGb = 500m, LastUpdated = DateTime.UtcNow });
+            server == offline ? throw new InvalidOperationException("planted live failure") : LiveWithStorage(server);
         Task<ServerPropertiesRow?> ReadCollected(ServerConnection server) =>
             Task.FromResult<ServerPropertiesRow?>(server == offline ? Collected() : null);
 
