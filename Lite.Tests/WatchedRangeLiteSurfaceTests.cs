@@ -353,7 +353,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
             var service = Service();
 
             /* The count line first: a pack of 14 ticks 12, then a Select All under a search leaves nothing out. */
-            var pack = System.Linq.Enumerable.ToList(PerformanceMonitor.Common.PerfmonPacks.Packs["Memory Pressure"]);
+            var pack = System.Linq.Enumerable.ToList(PerformanceMonitor.Ui.PerfmonPacks.Packs["Memory Pressure"]);
             var combo = Find<System.Windows.Controls.ComboBox>("PerfmonPackCombo");
             var count = Find<System.Windows.Controls.TextBlock>("PerfmonCountText");
             Invoke("PopulatePerfmonPicker", pack);
