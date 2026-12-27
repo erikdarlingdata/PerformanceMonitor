@@ -78,11 +78,11 @@ public static class JobHistoryFilterChoices
             .ToList();
     }
 
-    /// <summary>The Server filter the read takes: null for the "All" entry (index 0, or no usable tag), else the server id in the tag.</summary>
     /// <summary>The empty grid's text (#13537): with a status or category filter set, other jobs can have run.</summary>
     public static string NoRunsText(bool filtered) =>
         filtered ? "No job runs match these filters in this window." : "No job runs recorded in this window.";
 
+    /// <summary>The Server filter the read takes: null for the "All" entry (index 0, or no usable tag), else the server id in the tag.</summary>
     public static int? ServerFilter(int selectedIndex, string? tag) =>
         selectedIndex > 0 && int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : null;
 

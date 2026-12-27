@@ -44,7 +44,10 @@ public sealed class RunningJobsCollector : CollectorDefinitionBase<RunningJobsCo
     private const string QueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
-/* #13489: the server's zone name where the engine can say it (2022, Managed Instance), else NULL. */
+/* #13489: the UTC offset now, to the quarter hour so two clock reads either side of a minute do not move it. */
+DECLARE @offset_now integer = CONVERT(integer, ROUND(DATEDIFF(SECOND, GETUTCDATE(), GETDATE()) / 900.0, 0)) * 15;
+
+/* #13489: the server's zone name where the engine can say it (2022, Managed Instance) and convert it, else NULL. */
 DECLARE @time_zone_id nvarchar(128) = NULL;
 
 IF CONVERT(integer, SERVERPROPERTY(N'ProductMajorVersion')) >= 16
@@ -54,6 +57,9 @@ BEGIN
         EXEC sys.sp_executesql
             N'SELECT /* PerformanceMonitorLite */ @tz = CURRENT_TIMEZONE_ID();',
             N'@tz nvarchar(128) OUTPUT', @tz = @time_zone_id OUTPUT;
+
+        IF NOT EXISTS (SELECT 1 FROM sys.time_zone_info AS z WHERE z.name = @time_zone_id)
+            SET @time_zone_id = NULL;
     END TRY
     BEGIN CATCH
         SET @time_zone_id = NULL;
@@ -144,10 +150,13 @@ SELECT /* PerformanceMonitorLite */
             THEN CONVERT(decimal(10,1), rj.current_duration_seconds * 100.0 / jhs.avg_duration_seconds)
             ELSE NULL
         END,
-    utc_offset_now =
-        DATEDIFF(MINUTE, GETUTCDATE(), GETDATE()),
+    utc_offset_now = @offset_now,
     utc_offset_at_start =
         CASE
+            /* A start in the repeated autumn hour reads as its first pass, so the current offset is kept where it fits. */
+            WHEN rj.current_duration_seconds >= 0
+            AND  DATEPART(TZOFFSET, TODATETIMEOFFSET(rj.start_time, @offset_now) AT TIME ZONE @time_zone_id) = @offset_now
+            THEN @offset_now
             WHEN @time_zone_id IS NOT NULL
             THEN DATEPART(TZOFFSET, CONVERT(datetime2(0), rj.start_time) AT TIME ZONE @time_zone_id)
         END
@@ -215,11 +224,11 @@ OPTION(RECOMPILE);";
                 reader.IsDBNull(9) ? null : Convert.ToDecimal(reader.GetValue(9), CultureInfo.InvariantCulture));
 
             /* #13489: start_time is the server's local clock, so the seconds since it are off by the change in the UTC offset.
-               The offset at the start comes from the server's zone, else from the first run that saw this job, else from now. */
+               The offset at the start is the one the first run that saw this job kept, else the zone's answer, else today's. */
             var offsetNow = Convert.ToInt32(reader.GetValue(10), CultureInfo.InvariantCulture);
             var key = row.JobId + "@" + row.StartTime.Ticks.ToString(CultureInfo.InvariantCulture);
-            var offsetAtStart = !reader.IsDBNull(11) ? Convert.ToInt32(reader.GetValue(11), CultureInfo.InvariantCulture)
-                : known.TryGetValue(key, out var first) ? first
+            var offsetAtStart = known.TryGetValue(key, out var first) ? first
+                : !reader.IsDBNull(11) ? Convert.ToInt32(reader.GetValue(11), CultureInfo.InvariantCulture)
                 : offsetNow;
             seen.Append(key).Append('=').Append(offsetAtStart.ToString(CultureInfo.InvariantCulture)).Append(';');
             rows.Add(Corrected(row, (offsetAtStart - offsetNow) * 60L));

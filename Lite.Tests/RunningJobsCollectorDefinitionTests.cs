@@ -93,25 +93,27 @@ public sealed class RunningJobsCollectorDefinitionTests
     /// the first run saw.</summary>
     [Theory]
     [InlineData(-300, -240, 7200L, false)]
+    /* A first-pass start of the repeated hour: after the change the engine reads it on the new offset, the kept one stands. */
+    [InlineData(-240, -300, 0L, true, true)]
     [InlineData(-240, -300, 0L, false)]
     [InlineData(-300, -240, 7200L, true)]
     [InlineData(-240, -300, 0L, true)]
-    public async Task ARunningJobsDuration_IsTheRealTimePassed_AcrossAClockChange(int offsetBefore, int offsetAfter, long localSeconds, bool zoneKnown)
+    public async Task ARunningJobsDuration_IsTheRealTimePassed_AcrossAClockChange(int offsetBefore, int offsetAfter, long localSeconds, bool zoneKnown, bool zoneMovesToNow = false)
     {
         var start = new DateTime(2026, 3, 8, 1, 30, 0);
         object atStart = zoneKnown ? offsetBefore : DBNull.Value;
 
-        object[] Read(long seconds, int offsetNow) =>
-            new object[] { "Nightly ETL", "9F0C", true, start, seconds, 3600L, 3600L, 30L, seconds > 3600, 0m, offsetNow, atStart };
+        object[] Read(long seconds, int offsetNow, object zoneAnswer) =>
+            new object[] { "Nightly ETL", "9F0C", true, start, seconds, 3600L, 3600L, 30L, seconds > 3600, 0m, offsetNow, zoneAnswer };
 
         var before = CollectorTestContext.Make(s_deltas);
-        using (var reader = new FakeCollectorDataReader(Read(600L, offsetBefore)))
+        using (var reader = new FakeCollectorDataReader(Read(600L, offsetBefore, atStart)))
         {
             await RunningJobsCollector.Instance.ReadAsync(reader, before, CancellationToken.None);
         }
 
-        var after = CollectorTestContext.Make(s_deltas, state: zoneKnown ? null : before.PendingState);
-        using var second = new FakeCollectorDataReader(Read(localSeconds, offsetAfter));
+        var after = CollectorTestContext.Make(s_deltas, state: zoneKnown && !zoneMovesToNow ? null : before.PendingState);
+        using var second = new FakeCollectorDataReader(Read(localSeconds, offsetAfter, zoneMovesToNow ? offsetAfter : atStart));
         var row = Assert.Single(await RunningJobsCollector.Instance.ReadAsync(second, after, CancellationToken.None));
 
         Assert.Equal(3600L, row.CurrentDurationSeconds);

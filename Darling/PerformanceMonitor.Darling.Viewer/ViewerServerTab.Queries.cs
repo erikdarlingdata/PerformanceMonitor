@@ -601,7 +601,7 @@ public partial class ViewerServerTab
     /// </summary>
     internal static void UpdateTruncationBanner(TextBlock banner, DateTime? floor, DateTime requestedStartUtc, string? tierSuffix = null,
         HourlyServed? hourly = null, QueryStoreIntervalWide.WideReadPlan? widePlan = null, QueryStoreIntervalWide.WideReadPlan? slicerPlan = null,
-        DateTime? rangeEndUtc = null)
+        DateTime? rangeEndUtc = null, TimeZoneInfo? zone = null)
     {
         static string StartsAt(QueryStoreIntervalWide.WideReadPlan plan) =>
             $"it starts {BannerTime(plan.ReadStart)}{QueryStoreIntervalWide.BannerReason(plan.StartBound)}";
@@ -709,7 +709,10 @@ public partial class ViewerServerTab
         var truncated = RawWindowFloor.IsTruncated(floor, requestedStartUtc);
         /* #8549: raw served the grid and the interval table served the slicer (the grid's gate said raw, the slicer's
            said the table). A cut table start is the slicer's, named beside the grid's unless it is the same instant. */
-        var gridSince = truncated ? BannerTime(RawWindowFloor.EffectiveStart(floor, requestedStartUtc)) : null;
+        /* #13514: a list that is not on the open tab's clock passes its own zone. */
+        var gridSince = !truncated ? null
+            : zone is null ? BannerTime(RawWindowFloor.EffectiveStart(floor, requestedStartUtc))
+            : PerformanceMonitor.Ui.DisplayZone.Format(RawWindowFloor.EffectiveStart(floor, requestedStartUtc), zone, "yyyy-MM-dd HH:mm:ss");
         var tableSlicerSince = RawWindowFloor.IsTruncated(slicerTableStart, requestedStartUtc)
             ? BannerTime(RawWindowFloor.EffectiveStart(slicerTableStart, requestedStartUtc))
             : null;

@@ -244,6 +244,7 @@ public partial class JobHistoryTab : UserControl
             var displayCount = JobHistoryDataGrid.ItemsSource is ICollection<JobHistoryRow> coll ? coll.Count : all.Count;
             /* #12948: one server's empty range is worded once its verdict is there, not called quiet first. */
             var filtered = statusFilter is not null || categoryFilter is not null;
+            _lastReadRowCount = all.Count;
             _sharedCompleteFromUtc = serverId is null
                 ? JobHistoryCap.SharedCompleteFrom(all.Select(r => (r.ServerId, r.RunDateTimeUtc)), RowCap)
                 : null;
@@ -291,6 +292,9 @@ public partial class JobHistoryTab : UserControl
     }
 
     internal static readonly string NoJobsText = JobHistoryFilterChoices.NoRunsText(false);
+
+    /// <summary>How many runs the last read returned, before the column filters.</summary>
+    private int _lastReadRowCount;
 
     /// <summary>The time from which the cut All Servers page on screen is complete (#13514), else null.</summary>
     private DateTime? _sharedCompleteFromUtc;
@@ -727,6 +731,17 @@ public partial class JobHistoryTab : UserControl
             _filterPopup.IsOpen = false;
 
         _filterManager?.SetFilter(e.FilterState);
+
+        /* The count and the empty sentence follow the column filter. */
+        var shown = JobHistoryDataGrid.Items.Count;
+        JobCountIndicator.Text = _sharedCompleteFromUtc is null
+            ? JobHistoryCap.CountText(shown, _lastReadRowCount, RowCap)
+            : JobHistoryCap.SharedCountText(shown, RowCap);
+        if (_lastReadRowCount > 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, JobHistoryFilterChoices.NoRunsText(true));
+            NoJobsMessage.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void FilterPopup_FilterCleared(object? sender, EventArgs e)

@@ -100,8 +100,9 @@ public partial class JobHistoryTab : UserControl
     /// run in <paramref name="read"/>. The read lists the newest <see cref="RowCap"/> runs, so a full page names its oldest run. Status
     /// and Category filter in the read, ahead of the cap (#5703), so the cap label counts the same rows. A separate step so tests run it.
     /// </summary>
-    internal static Task ShowJobHistoryDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<ViewerJobHistoryRow> read) =>
-        ViewerServerTab.ShowEventDataStartAsync(banner, probe, "Job History", startUtc, read.Select(r => r.RunDateTimeUtc), RowCap);
+    internal static Task ShowJobHistoryDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<ViewerJobHistoryRow> read,
+        TimeZoneInfo? zone = null) =>
+        ViewerServerTab.ShowEventDataStartAsync(banner, probe, "Job History", startUtc, read.Select(r => r.RunDateTimeUtc), RowCap, zone: zone);
 
     /// <summary>#13514: a cut All Servers page is not complete from its oldest row, so this replaces that banner.</summary>
     internal static void ShowSharedCutNote(TextBlock banner, DateTime? completeFromUtc, DateTime startUtc)
@@ -325,7 +326,7 @@ public partial class JobHistoryTab : UserControl
             await ((Task)dataStartTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
 
-            await ShowJobHistoryDataStartAsync(JobHistoryTruncationBanner, dataStartTask, sinceUtc, all);
+            await ShowJobHistoryDataStartAsync(JobHistoryTruncationBanner, dataStartTask, sinceUtc, all, PickerZone());
             ShowSharedCutNote(JobHistoryTruncationBanner, _sharedCompleteFromUtc, sinceUtc);
             await RefreshPickerDataStartAsync(serverId, gen, pickerStartRead);
             await choicesApplied;
@@ -829,7 +830,6 @@ public partial class JobHistoryTab : UserControl
 
         _watchSentence = null;
         _readFiltered = false;
-        _lastReadRowCount = 0;
         EmptyState.SetMessage(NoJobsMessage, CurrentEmptyNote());
 
         if (IsLoaded)
