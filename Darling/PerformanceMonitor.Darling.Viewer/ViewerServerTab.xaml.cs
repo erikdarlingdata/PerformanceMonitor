@@ -400,7 +400,8 @@ public partial class ViewerServerTab : UserControl
     {
         var tab = InnerTabs.SelectedItem;
         MasterFiguresNote.Visibility = _server.ShowsMasterFigures
-            && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab)
+            && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab
+                || tab == DailySummaryTab || tab == LatchesTab)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
     }

@@ -3895,7 +3895,7 @@
              clicking a day drills into its single-day roll-up in the detail grid below (the viewer's DarkGrid
              chrome, keeping the Memory Pressure column). Leads the diagnostics tail (Daily Summary -> System
              Events -> Latches & Spinlocks -> Collection Health). -->
-        <TabItem Header="Daily Summary">
+        <TabItem x:Name="DailySummaryTab" Header="Daily Summary">
             <Grid Margin="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -4375,7 +4375,7 @@
              away. Every grid column / binding is preserved verbatim from the former sub-tabs. Grouped into
              the diagnostics tail (after System Events, before Collection Health). Loads on parent-tab
              activation (mirrors the Memory tab), so no SelectionChanged handler is needed. -->
-        <TabItem Header="Latches &amp; Spinlocks">
+        <TabItem x:Name="LatchesTab" Header="Latches &amp; Spinlocks">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="8"><!-- #7385: scrolls when the charts cannot all keep their minimum height -->
             <Grid ui:ChartGroup.IsAligned="True" MinHeight="500"><!-- The page sizes to its rows and the scroll viewer stretches it to the viewport: the charts fill a tall window, and an opened snapshot expander makes the page taller, so the page scrolls to what is under it. -->
                 <Grid.RowDefinitions>
