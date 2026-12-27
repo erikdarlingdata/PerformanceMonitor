@@ -89,11 +89,16 @@ public sealed class PgConnectionEventParser : IPgLogFamilyParser
         @"^(?:replication )?(?:connection (?:received|authenticated|authorized|ready)|disconnection):",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    /* What PostgreSQL writes after the names, taken off first: the same words inside a name belong to the name (#13662). */
+    private static readonly Regex s_tail = new(
+        @"(?: host=\S+(?: port=\S+)?|(?: SSL enabled \(protocol=[^()]*\))?(?: GSS \(authenticated=[^()]*\))?)\s*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     /* A role or database name can hold spaces, so each value runs to the next field PostgreSQL writes (#13627).
        The trust line of 17+ quotes the role, and a walsender writes an empty database. */
-    private static readonly Regex s_user = new(@"\buser=(?:""(?<v>.+?)"" method=|(?<v>\S.*?)(?= database=| application_name=| SSL enabled| GSS |$))", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex s_database = new(@"\bdatabase=(?<v>\S.*?)(?= application_name=| host=| SSL enabled| GSS |$)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex s_application = new(@"\bapplication_name=(?<v>.+?)(?: SSL enabled| GSS |$)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex s_user = new(@"\buser=(?:""(?<v>.+?)"" method=|(?<v>\S.*?)(?= database=| application_name=|$))", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex s_database = new(@"\bdatabase=(?<v>\S.*?)(?= application_name=|$)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex s_application = new(@"\bapplication_name=(?<v>.+)$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public string Family => PgLogFamilies.Connection;
 
@@ -105,16 +110,19 @@ public sealed class PgConnectionEventParser : IPgLogFamilyParser
             return false;
         }
 
-        var user = s_user.Match(entry.Message);
-        var database = s_database.Match(entry.Message);
-        var application = s_application.Match(entry.Message);
+        var names = s_tail.Replace(entry.Message, string.Empty, 1);
+        var user = s_user.Match(names);
+        var database = s_database.Match(names);
+        var application = s_application.Match(names);
 
+        /* A csvlog or jsonlog record has no prefix, and its own fields hold the whole names. A name read from a stderr prefix ends at a space. */
+        var hasFields = entry.PrefixRest.Length == 0;
         logEvent = PgLogEvent.From(
             entry,
             Family,
-            databaseName: database.Success ? database.Groups["v"].Value : null,
-            userName: user.Success ? user.Groups["v"].Value : null,
-            applicationName: application.Success ? application.Groups["v"].Value.Trim() : null);
+            databaseName: (hasFields ? entry.DatabaseName : null) ?? (database.Success ? database.Groups["v"].Value : null),
+            userName: (hasFields ? entry.UserName : null) ?? (user.Success ? user.Groups["v"].Value : null),
+            applicationName: (hasFields ? entry.ApplicationName : null) ?? (application.Success ? application.Groups["v"].Value.Trim() : null));
         return true;
     }
 }
