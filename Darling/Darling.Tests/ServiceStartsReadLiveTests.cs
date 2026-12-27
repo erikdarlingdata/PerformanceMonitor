@@ -166,6 +166,10 @@ public sealed class ServiceStartsReadLiveTests
             Assert.Equal(12, wide.GetProperty("starts_returned").GetInt32());
             Assert.False(wide.GetProperty("truncated").GetBoolean());
 
+            var past = Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, offset: 12, cancellationToken: ct));
+            Assert.Equal("empty", past.GetProperty("status").GetString());
+            Assert.Equal("invalid", Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, offset: -1, cancellationToken: ct)).GetProperty("status").GetString());
+
             foreach (var bad in new[] { 0, DarlingMcpServiceStartTools.MaxLimit + 1 })
             {
                 Assert.Equal("invalid", Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, limit: bad, cancellationToken: ct)).GetProperty("status").GetString());
@@ -212,6 +216,18 @@ public sealed class ServiceStartsReadLiveTests
             /* Newest first: the starts kept are the newest, and the oldest are the ones left off. */
             var builds = reply.GetProperty("starts").EnumerateArray().Select(s => s.GetProperty("build").GetString()).ToArray();
             Assert.Equal(Enumerable.Range(0, returned).Select(k => $"3.14.{11 - k}"), builds);
+
+            /* #13646: each reply names the offset of the next one, and together they list every start once. */
+            Assert.Contains($"offset {returned}", reply.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            var walked = new List<string?>(builds);
+            for (var next = reply.GetProperty("next_offset"); next.ValueKind == JsonValueKind.Number;)
+            {
+                var page = Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, offset: next.GetInt32(), cancellationToken: ct));
+                walked.AddRange(page.GetProperty("starts").EnumerateArray().Select(s => s.GetProperty("build").GetString()));
+                next = page.GetProperty("next_offset");
+            }
+
+            Assert.Equal(Enumerable.Range(0, 12).Select(k => $"3.14.{11 - k}"), walked);
 
             var first = reply.GetProperty("starts")[0];
             Assert.True(first.GetProperty("log_lines_truncated").GetBoolean());
