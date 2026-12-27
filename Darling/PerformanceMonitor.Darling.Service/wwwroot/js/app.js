@@ -16,7 +16,7 @@
  *   #/server/{name}     — one server's detail (Overview)
  *   #/server/{name}/{tab} — one server's detail, opened on a named sub-tab (pages/server-tabs.js)
  *   #/pg-query?server=<name>&queryid=<id>&database=<db> — one PostgreSQL statement: its series, waits, plans and findings (#12273)
- *   #/pg-logs?server=<name>&hours=<n>&...    — one PostgreSQL server's log: events over time, top lists, event lines (#12817)
+ *   #/pg-logs?server=<name>&range=<id>&...   — one PostgreSQL server's log: events over time, top lists, event lines (#12817)
  *   #/pg-compare?server=<name>&end=<time>&hours=<1-24>&with=<previous|yesterday|lastweek> — two periods of one server (#12810)
  *   #/alerts            — fleet-wide Alert History
  *   #/investigations    — agent investigation requests, their reports and journal (#5904)
