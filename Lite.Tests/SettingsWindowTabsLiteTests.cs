@@ -449,6 +449,147 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         });
     }
 
+    /// <summary>Runs <paramref name="body"/> with known live SMTP values, no login, and puts the statics back.</summary>
+    private void WithLiveSmtp(Action<SettingsWindow> body)
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null && p.Name.StartsWith("Smtp", StringComparison.Ordinal))
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                App.SmtpEnabled = true;
+                App.SmtpServer = "live.example.invalid";
+                App.SmtpPort = 2525;
+                App.SmtpUseSsl = true;
+                App.SmtpUsername = "";
+                App.SmtpFromAddress = "live@example.invalid";
+                App.SmtpRecipients = "ops@example.invalid";
+                var window = NewWindow();
+                /* Empty, so a Save in the test never writes to Credential Manager. */
+                window.SmtpPasswordBox.Password = "";
+                body(window);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+    }
+
+    private static void TypeOtherSmtpValues(SettingsWindow window)
+    {
+        window.SmtpServerBox.Text = "typed.example.invalid";
+        window.SmtpPortBox.Text = "2626";
+        window.SmtpSslCheckBox.IsChecked = false;
+        window.SmtpUsernameBox.Text = "typed-user";
+        window.SmtpFromBox.Text = "typed@example.invalid";
+        window.SmtpRecipientsBox.Text = "typed-ops@example.invalid";
+    }
+
+    private const string LiveSmtp = "live.example.invalid|2525|True||live@example.invalid|ops@example.invalid";
+    private const string TypedSmtp = "typed.example.invalid|2626|False|typed-user|typed@example.invalid|typed-ops@example.invalid";
+
+    private static string Smtp(PerformanceMonitor.Notifications.IAlertSettings s) =>
+        string.Join("|", s.SmtpServer, s.SmtpPort, s.SmtpUseSsl, s.SmtpUsername, s.SmtpFromAddress, s.SmtpRecipients);
+
+    [Fact]
+    public void ASaveDuringARunningTestEmail_KeepsTheSavedValuesLive()
+    {
+        WithLiveSmtp(window =>
+        {
+            TypeOtherSmtpValues(window);
+            var held = new System.Threading.Tasks.TaskCompletionSource<string?>();
+            var test = window.SendTestEmailFromBoxesAsync(_ => held.Task);
+            Assert.False(test.IsCompleted);
+
+            var root = new JsonObject();
+            window.ApplySmtpSettings(root, new SettingsValidationErrors());
+            held.SetResult(null);
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            _ = test.ContinueWith(_ => frame.Continue = false, System.Threading.Tasks.TaskScheduler.Default);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+
+            Assert.True(test.IsCompletedSuccessfully);
+            Assert.True(window.TestEmailButton.IsEnabled);
+            Assert.Equal("typed.example.invalid", root["smtp_server"]!.GetValue<string>());
+            Assert.Equal(TypedSmtp, Smtp(new AppAlertSettings()));
+        });
+    }
+
+    [Fact]
+    public void AnAlertDuringARunningTestEmail_ReadsTheLiveValues_AndTheTestTheTypedOnes()
+    {
+        WithLiveSmtp(window =>
+        {
+            TypeOtherSmtpValues(window);
+            window.SmtpPasswordBox.Password = "typed-value";
+            var (alert, tested, typedPasswordUsed) = ("", "", false);
+            _ = window.SendTestEmailFromBoxesAsync(settings =>
+            {
+                alert = Smtp(new AppAlertSettings());
+                tested = Smtp(settings);
+                typedPasswordUsed = settings.GetSmtpPassword() == "typed-value";
+                window.SmtpEnabledCheckBox.IsChecked = false;
+                return System.Threading.Tasks.Task.FromResult<string?>(null);
+            });
+
+            Assert.Equal(LiveSmtp, alert);
+            Assert.Equal(TypedSmtp, tested);
+            Assert.True(typedPasswordUsed, "the test email did not use the password in the box");
+            Assert.False(window.TestEmailButton.IsEnabled, "email was switched off during the send");
+        });
+    }
+
+    [Fact]
+    public void ASaveWithAWrongSmtpPort_NamesTheBox_AndKeepsTheStoredPort_ButNotWhileEmailIsOff()
+    {
+        WithLiveSmtp(window =>
+        {
+            window.SmtpServerBox.Text = "typed.example.invalid";
+            window.SmtpPortBox.Text = "2525x";
+            var root = new JsonObject();
+            var errors = new SettingsValidationErrors();
+            window.ApplySmtpSettings(root, errors);
+            Assert.Same(window.SmtpPortBox, Assert.Single(errors.Sources));
+            Assert.Equal(2525, root["smtp_port"]!.GetValue<int>());
+            Assert.Equal("typed.example.invalid", root["smtp_server"]!.GetValue<string>());
+
+            window.SmtpEnabledCheckBox.IsChecked = false;
+            var whileOff = new SettingsValidationErrors();
+            window.ApplySmtpSettings(root, whileOff);
+            Assert.Empty(whileOff.Messages);
+        });
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("")]
+    [InlineData("0")]
+    [InlineData("65536")]
+    public void ATestEmailWithAPortThatIsNone_IsNotSent_AndTheWindowSaysSo(string port)
+    {
+        WithLiveSmtp(window =>
+        {
+            window.SmtpPortBox.Text = port;
+            var sends = 0;
+            _ = window.SendTestEmailFromBoxesAsync(_ =>
+            {
+                sends++;
+                return System.Threading.Tasks.Task.FromResult<string?>(null);
+            });
+
+            Assert.Equal(0, sends);
+            Assert.NotEqual("", window.SmtpStatusText.Text);
+            Assert.Equal(LiveSmtp, Smtp(new AppAlertSettings()));
+        });
+    }
+
     [Fact]
     public void SaveValidation_OpensTheFirstTabHoldingAnInvalidValue_InTabOrder()
     {
@@ -524,124 +665,6 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
             var window = NewWindow(remembered: "NoSuchTab");
             /* Nothing selected yet (the tab strip takes its first tab when it shows) or the first tab: never another. */
             Assert.True(window.SettingsTabs.SelectedIndex <= 0, $"opened on tab {window.SettingsTabs.SelectedIndex}");
-        });
-    }
-
-    /// <summary>Runs <paramref name="body"/> with known live SMTP values, no login, and puts the statics back.</summary>
-    private void WithLiveSmtp(Action<SettingsWindow> body)
-    {
-        StaTestThread.Run(() =>
-        {
-            var before = typeof(App)
-                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
-                .Where(p => p.GetSetMethod() is not null && p.Name.StartsWith("Smtp", StringComparison.Ordinal))
-                .ToDictionary(p => p, p => p.GetValue(null));
-            try
-            {
-                App.SmtpEnabled = true;
-                App.SmtpServer = "live.example.invalid";
-                App.SmtpPort = 2525;
-                App.SmtpUseSsl = true;
-                App.SmtpUsername = "";
-                App.SmtpFromAddress = "live@example.invalid";
-                App.SmtpRecipients = "ops@example.invalid";
-                var window = NewWindow();
-                /* Empty, so a Save in the test never writes to Credential Manager. */
-                window.SmtpPasswordBox.Password = "";
-                body(window);
-            }
-            finally
-            {
-                foreach (var (setting, value) in before)
-                {
-                    setting.SetValue(null, value);
-                }
-            }
-        });
-    }
-
-    private static void TypeOtherSmtpValues(SettingsWindow window)
-    {
-        window.SmtpServerBox.Text = "typed.example.invalid";
-        window.SmtpPortBox.Text = "2626";
-        window.SmtpSslCheckBox.IsChecked = false;
-        window.SmtpUsernameBox.Text = "typed-user";
-        window.SmtpFromBox.Text = "typed@example.invalid";
-        window.SmtpRecipientsBox.Text = "typed-ops@example.invalid";
-    }
-
-    private const string LiveSmtp = "live.example.invalid|2525|True||live@example.invalid|ops@example.invalid";
-    private const string TypedSmtp = "typed.example.invalid|2626|False|typed-user|typed@example.invalid|typed-ops@example.invalid";
-
-    private static string Smtp(PerformanceMonitor.Notifications.IAlertSettings s) =>
-        string.Join("|", s.SmtpServer, s.SmtpPort, s.SmtpUseSsl, s.SmtpUsername, s.SmtpFromAddress, s.SmtpRecipients);
-
-    [Fact]
-    public void ASaveDuringARunningTestEmail_KeepsTheSavedValuesLive()
-    {
-        WithLiveSmtp(window =>
-        {
-            TypeOtherSmtpValues(window);
-            var held = new System.Threading.Tasks.TaskCompletionSource<string?>();
-            var test = window.SendTestEmailFromBoxesAsync(_ => held.Task);
-            Assert.False(test.IsCompleted);
-
-            var root = new JsonObject();
-            Assert.True(window.SaveSmtpSettings(root));
-            held.SetResult(null);
-            var frame = new System.Windows.Threading.DispatcherFrame();
-            _ = test.ContinueWith(_ => frame.Continue = false, System.Threading.Tasks.TaskScheduler.Default);
-            System.Windows.Threading.Dispatcher.PushFrame(frame);
-
-            Assert.True(test.IsCompletedSuccessfully);
-            Assert.True(window.TestEmailButton.IsEnabled);
-            Assert.Equal("typed.example.invalid", root["smtp_server"]!.GetValue<string>());
-            Assert.Equal(TypedSmtp, Smtp(new AppAlertSettings()));
-        });
-    }
-
-    [Fact]
-    public void AnAlertDuringARunningTestEmail_ReadsTheLiveValues_AndTheTestTheTypedOnes()
-    {
-        WithLiveSmtp(window =>
-        {
-            TypeOtherSmtpValues(window);
-            window.SmtpPasswordBox.Password = "typed-value";
-            var (alert, tested, typedPasswordUsed) = ("", "", false);
-            _ = window.SendTestEmailFromBoxesAsync(settings =>
-            {
-                alert = Smtp(new AppAlertSettings());
-                tested = Smtp(settings);
-                typedPasswordUsed = settings.GetSmtpPassword() == "typed-value";
-                return System.Threading.Tasks.Task.FromResult<string?>(null);
-            });
-
-            Assert.Equal(LiveSmtp, alert);
-            Assert.Equal(TypedSmtp, tested);
-            Assert.True(typedPasswordUsed, "the test email did not use the password in the box");
-        });
-    }
-
-    [Theory]
-    [InlineData("abc")]
-    [InlineData("")]
-    [InlineData("0")]
-    [InlineData("65536")]
-    public void ATestEmailWithAPortThatIsNone_IsNotSent_AndTheWindowSaysSo(string port)
-    {
-        WithLiveSmtp(window =>
-        {
-            window.SmtpPortBox.Text = port;
-            var sends = 0;
-            _ = window.SendTestEmailFromBoxesAsync(_ =>
-            {
-                sends++;
-                return System.Threading.Tasks.Task.FromResult<string?>(null);
-            });
-
-            Assert.Equal(0, sends);
-            Assert.NotEqual("", window.SmtpStatusText.Text);
-            Assert.Equal(LiveSmtp, Smtp(new AppAlertSettings()));
         });
     }
 }

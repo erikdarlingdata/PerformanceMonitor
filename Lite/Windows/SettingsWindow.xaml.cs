@@ -982,7 +982,12 @@ public partial class SettingsWindow : Window
     {
         var validationErrors = new SettingsValidationErrors();
         ApplyAlertSettings(root, validationErrors);
+        return ReportRefused(validationErrors, "alert");
+    }
 
+    /// <summary>Names the values a writer refused, in one message, and opens their tab. True when there are none.</summary>
+    private bool ReportRefused(SettingsValidationErrors validationErrors, string group)
+    {
         if (validationErrors.Count > 0)
         {
             foreach (var (message, source) in validationErrors.Messages.Zip(validationErrors.Sources))
@@ -993,7 +998,7 @@ public partial class SettingsWindow : Window
                message's tab, so the warning never points at a page the operator cannot see. */
             SelectFirstTabWithError(validationErrors);
             MessageBox.Show(
-                "Some alert settings have invalid values and were not changed:\n\n" +
+                $"Some {group} settings have invalid values and were not changed:\n\n" +
                 string.Join("\n", DescribeErrors(validationErrors)),
                 "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
@@ -1558,29 +1563,35 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Mutates the SMTP keys on the shared document (#2433). It performs no write itself.
+    /// Mutates the SMTP keys on the shared document (#2433). It performs no write itself. False when a value was refused.
     /// </summary>
-    internal bool SaveSmtpSettings(JsonNode root)
+    private bool SaveSmtpSettings(JsonNode root)
+    {
+        var validationErrors = new SettingsValidationErrors();
+        ApplySmtpSettings(root, validationErrors);
+        return ReportRefused(validationErrors, "email");
+    }
+
+    /// <summary>Applies the SMTP controls to <see cref="App"/> and <paramref name="root"/>. While email is on, a refused port or
+    /// recipient list is added to <paramref name="validationErrors"/> and keeps its stored value.</summary>
+    internal void ApplySmtpSettings(JsonNode root, SettingsValidationErrors validationErrors)
     {
         App.SmtpEnabled = SmtpEnabledCheckBox.IsChecked == true;
         App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
-        if (int.TryParse(SmtpPortBox.Text, out var port) && port > 0 && port < 65536)
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is not { } portRefusal)
             App.SmtpPort = port;
+        else if (App.SmtpEnabled)
+            validationErrors.Add(portRefusal, SmtpPortBox);
         App.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
         App.SmtpUsername = SmtpUsernameBox.Text?.Trim() ?? "";
         App.SmtpFromAddress = SmtpFromBox.Text?.Trim() ?? "";
 
         /* #7184: one recipient the send cannot parse (an Outlook-style "a@x.com;b@x.com") fails every alert email, valid
            addresses included, and "a@x.com; b@x.com" silently drops the first. An enabled channel keeps its stored recipients and says so, like the other writers do. */
-        var recipientsValid = true;
         var typedRecipients = SmtpRecipientsBox.Text?.Trim() ?? "";
         if (App.SmtpEnabled && EmailSendCore.RecipientsRefusal(typedRecipients) is { } recipientsRefusal)
         {
-            recipientsValid = false;
-            NoteInvalid("Default recipients: " + recipientsRefusal, SmtpRecipientsBox);
-            MessageBox.Show(
-                "The default email recipients were not changed:\n\n" + recipientsRefusal,
-                "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+            validationErrors.Add("Default recipients: " + recipientsRefusal, SmtpRecipientsBox);
         }
         else
         {
@@ -1603,7 +1614,6 @@ public partial class SettingsWindow : Window
         root["smtp_username"] = App.SmtpUsername;
         root["smtp_from_address"] = App.SmtpFromAddress;
         root["smtp_recipients"] = App.SmtpRecipients;
-        return recipientsValid;
     }
 
     private void SmtpEnabledCheckBox_Changed(object sender, RoutedEventArgs e)
@@ -1631,8 +1641,8 @@ public partial class SettingsWindow : Window
 
         if (string.IsNullOrWhiteSpace(SmtpServerBox.Text))
             errors.Add("SMTP server is required");
-        if (!int.TryParse(SmtpPortBox.Text, out var port) || port < 1 || port > 65535)
-            errors.Add("Port must be between 1 and 65535");
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out _) is { } portRefusal)
+            errors.Add(portRefusal);
         if (string.IsNullOrWhiteSpace(SmtpFromBox.Text))
             errors.Add("From address is required");
         else if (!SmtpFromBox.Text.Trim().Contains('@'))
@@ -1719,9 +1729,9 @@ public partial class SettingsWindow : Window
     /// during the test, and Save stays available (#13607). Sent is false when the port was refused, and the status line says so.</summary>
     internal async Task<(bool Sent, string? Error)> SendTestEmailFromBoxesAsync(Func<IAlertSettings, Task<string?>> send)
     {
-        if (!int.TryParse(SmtpPortBox.Text, out var port) || port < 1 || port > 65535)
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is { } portRefusal)
         {
-            SmtpStatusText.Text = "The test email was not sent. Port must be between 1 and 65535.";
+            SmtpStatusText.Text = "The test email was not sent. " + portRefusal;
             return (false, null);
         }
 
@@ -1743,7 +1753,7 @@ public partial class SettingsWindow : Window
         finally
         {
             TestEmailButton.Content = "Send Test _Email";
-            TestEmailButton.IsEnabled = true;
+            TestEmailButton.IsEnabled = SmtpEnabledCheckBox.IsChecked == true;
         }
     }
 

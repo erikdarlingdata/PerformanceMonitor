@@ -1979,7 +1979,7 @@ public partial class SettingsWindow : Window
     /// <summary>Builds the <see cref="NotificationRow"/> from the SMTP + webhook controls. A DISABLED channel
     /// writes EMPTY key fields so the service (which derives enablement from non-empty fields) treats it as off;
     /// an enabled SMTP channel seals the typed password (or preserves the existing blob when left unchanged).</summary>
-    private NotificationRow BuildNotificationRowFromControls(SettingsValidationErrors errors)
+    internal NotificationRow BuildNotificationRowFromControls(SettingsValidationErrors errors)
     {
         var row = new NotificationRow();
         _smtpPasswordToSeal = null;
@@ -1992,8 +1992,14 @@ public partial class SettingsWindow : Window
         if (SmtpEnabledCheckBox.IsChecked == true)
         {
             row.SmtpHost = SmtpServerBox.Text?.Trim() ?? "";
-            if (int.TryParse(SmtpPortBox.Text, out var port) && port is > 0 and < 65536)
-                row.SmtpPort = port;
+            if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is { } portRefusal)
+            {
+                errors.Add(portRefusal, SmtpPortBox);
+                /* The loaded port, so ResolveSmtpPassword does not also ask for the password again. */
+                port = _loadedNotification.SmtpPort;
+            }
+
+            row.SmtpPort = port;
             row.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
             var username = SmtpUsernameBox.Text?.Trim();
             row.SmtpUsername = string.IsNullOrWhiteSpace(username) ? null : username;
@@ -2349,8 +2355,8 @@ public partial class SettingsWindow : Window
 
         if (string.IsNullOrWhiteSpace(SmtpServerBox.Text))
             errors.Add("SMTP server is required");
-        if (!int.TryParse(SmtpPortBox.Text, out var port) || port is < 1 or > 65535)
-            errors.Add("Port must be between 1 and 65535");
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out _) is { } portRefusal)
+            errors.Add(portRefusal);
         if (string.IsNullOrWhiteSpace(SmtpFromBox.Text))
             errors.Add("From address is required");
         else if (!SmtpFromBox.Text.Trim().Contains('@'))
@@ -2416,35 +2422,51 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        if (SmtpPasswordBox.Password.Length == 0 && !string.IsNullOrEmpty(_loadedNotification.SmtpEncryptedPassword))
+        {
+            /* The saved password is never read back into this window: nothing here can send with it. */
+            InAppMessage.Show(this, "Test Email", ViewerSmtpSeal.SavedCannotTestText);
+            return;
+        }
+
+        var (sent, error) = await SendTestEmailFromBoxesAsync(settings => EmailSendCore.SendTestEmailAsync(settings, s_branding));
+        if (!sent)
+        {
+            return;
+        }
+
+        if (error == null)
+        {
+            InAppMessage.Show(this, "Test Email", "Test email sent successfully!");
+        }
+        else
+        {
+            MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>Sends a test with the values in the boxes, before they are saved. Sent is false when the port was refused, and the
+    /// status line says so: <see cref="System.Net.Mail.SmtpClient"/> takes port 0 as 25 (#13607).</summary>
+    internal async Task<(bool Sent, string? Error)> SendTestEmailFromBoxesAsync(Func<IAlertSettings, Task<string?>> send)
+    {
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out _) is { } portRefusal)
+        {
+            SmtpStatusText.Text = "The test email was not sent. " + portRefusal;
+            return (false, null);
+        }
+
+        SmtpStatusText.Text = "";
         TestEmailButton.IsEnabled = false;
         TestEmailButton.Content = "Sending...";
 
         try
         {
-            /* Build the test settings straight from the live UI (test before save), so the user verifies
-               exactly what they typed. The shared EmailSendCore renders + sends — no store/service needed. */
-            var settings = TestAlertSettings.FromUi(this);
-            if (SmtpPasswordBox.Password.Length == 0 && !string.IsNullOrEmpty(_loadedNotification.SmtpEncryptedPassword))
-            {
-                /* The saved password is never read back into this window: nothing here can send with it. */
-                InAppMessage.Show(this, "Test Email", ViewerSmtpSeal.SavedCannotTestText);
-                return;
-            }
-
-            var error = await EmailSendCore.SendTestEmailAsync(settings, s_branding);
-            if (error == null)
-            {
-                InAppMessage.Show(this, "Test Email", "Test email sent successfully!");
-            }
-            else
-            {
-                MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
-            }
+            return (true, await send(TestAlertSettings.FromUi(this)));
         }
         finally
         {
             TestEmailButton.Content = "Send Test _Email";
-            TestEmailButton.IsEnabled = true;
+            TestEmailButton.IsEnabled = SmtpEnabledCheckBox.IsChecked == true;
         }
     }
 
