@@ -717,8 +717,9 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                 error = null;
                 foreach (var dedupKey in fire.PagerDutyDedupKeys)
                 {
-                    error ??= await _webhooks.TrySendPagerDutyResolveAsync(
+                    var sendError = await _webhooks.TrySendPagerDutyResolveAsync(
                         destination, dedupKey, resolution.MetricName, resolution.ServerName, serverId, detail, cancellationToken);
+                    error ??= sendError;
                 }
             }
             else if (channel == NotificationRouter.GenericChannel && fire.GenericDedupKeys.Count > 0)
@@ -727,8 +728,9 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                 error = null;
                 foreach (var dedupKey in fire.GenericDedupKeys)
                 {
-                    error ??= await _webhooks.TrySendResolutionAsync(
+                    var sendError = await _webhooks.TrySendResolutionAsync(
                         channel, destination, facts, serverId, dedupKey, cancellationToken);
+                    error ??= sendError;
                 }
             }
             else

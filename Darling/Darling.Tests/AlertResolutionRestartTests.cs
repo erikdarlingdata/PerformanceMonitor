@@ -202,13 +202,14 @@ public sealed class AlertResolutionRestartTests
     };
 
     /// <summary>#13586: the alert fires before and after a restart under two incident keys. The clear closes both, and closes
-    /// the one memory holds when the store cannot be read.</summary>
+    /// the one memory holds when the store cannot be read. A close that fails does not stop the next key's close.</summary>
     [Theory]
-    [InlineData(false, new[] { "before", "after" })]
-    [InlineData(true, new[] { "after" })]
-    public async Task AClear_ClosesTheKeysFiredOnBothSidesOfARestart(bool failRead, string[] expected)
+    [InlineData(false, 200, new[] { "before", "after" })]
+    [InlineData(true, 200, new[] { "after" })]
+    [InlineData(false, 400, new[] { "before", "after" })]
+    public async Task AClear_ClosesTheKeysFiredOnBothSidesOfARestart(bool failRead, int firstCloseStatus, string[] expected)
     {
-        using var generic = new CapturingWebhookEndpoint();
+        using var generic = new CapturingWebhookEndpoint(statusSequence: new[] { 200, 200, firstCloseStatus, 200 });
         var config = new DarlingConfig();
         config.Webhooks.GenericUrl = generic.Url;
         config.Webhooks.GenericSendResolutions = true;
@@ -228,6 +229,8 @@ public sealed class AlertResolutionRestartTests
             .Where(e => e.GetProperty("status").GetString() == "resolved")
             .Select(e => e.GetProperty("key").GetString()!);
         Assert.Equal(expected.Order(), closed.Order());
+        Assert.Equal(
+            firstCloseStatus == 200 ? "sent" : $"failed: {NotificationRouter.GenericChannel}", store.Records[^1].ResolutionOutcome);
     }
 
     /// <summary>#13586: the fires before and after a restart went to two routes. Each gets one clear, with the episode's first
