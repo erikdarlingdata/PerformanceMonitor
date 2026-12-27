@@ -174,10 +174,22 @@ public partial class LocalDataService
 
     /// <summary>
     /// Whether the server's CPU stamps are the platform's own UTC (#13535): an Azure SQL Database, whose <c>end_time</c> needs no
-    /// correction and whose newest row can be late.
+    /// correction and whose newest row can be late. A server with no stored edition is judged by <see cref="LiveEngineEditionLookup"/>.
     /// </summary>
-    private async Task<bool> CpuStampsArePlatformUtcAsync(int serverId) =>
-        await GetSqlEngineEditionAsync(serverId) == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
+    private async Task<bool> CpuStampsArePlatformUtcAsync(int serverId)
+    {
+        var edition = await GetSqlEngineEditionAsync(serverId);
+        if (edition == CollectorEngineCapability.UnknownEngineEdition)
+        {
+            edition = LiveEngineEditionLookup?.Invoke(serverId) ?? CollectorEngineCapability.UnknownEngineEdition;
+        }
+
+        return edition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
+    }
+
+    /// <summary>The engine edition the connection check read, by storage server id (#13645). It stands in for a stored edition that is
+    /// missing because the server properties collector never ran.</summary>
+    internal Func<int, int>? LiveEngineEditionLookup { get; init; }
 
     /// <summary>
     /// The bucketed CPU trend SQL (#4234) over <see cref="CpuSamplesSql"/>, separate so its shape is testable without DuckDB. $1 to $4 as
