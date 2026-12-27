@@ -122,8 +122,10 @@ public static class PgIndexCandidateComposition
             {
                 var none = new SourceResult(PgIndexCandidates.SourceForeignKey, "empty", $"The pg_index_gaps capture of {Format(gaps.Max(g => g.CapturedAt))} lists no foreign key without an index.", 0, gaps.Max(g => g.CapturedAt));
                 /* The rows of one database say nothing for a database the run could not read, which its log row notes (#13472). */
-                if (!await HasCompleteRunAsync(postgres, serverId, ForeignKeyCollector, startUtc, endUtc, cancellationToken))
-                    sources.Add(none with { State = "unavailable", Reason = $"{none.Reason} No run in the window is logged as complete, so a database can be missing from it." });
+                /* The clean run must be the one that stored these rows, not one of an earlier day. A run logs its end up to minutes after the stamp of its rows (GapsSql has the same slack). */
+                var captureStart = gaps.Max(g => g.CapturedAt).AddMinutes(-10);
+                if (!await HasCompleteRunAsync(postgres, serverId, ForeignKeyCollector, captureStart > startUtc ? captureStart : startUtc, endUtc, cancellationToken))
+                    sources.Add(none with { State = "unavailable", Reason = $"{none.Reason} That run is not logged as complete, so a database can be missing from it." });
                 else
                     sources.Add(watch is null ? none : await watch(none, ForeignKeyCollector, startUtc, endUtc, cancellationToken));
             }
