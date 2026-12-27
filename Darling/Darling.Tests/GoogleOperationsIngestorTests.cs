@@ -238,7 +238,8 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
         {
             HttpResponseMessage Page(string start) => Fakes.Json("{\"nextPageToken\":\"more\",\"items\":[" + Sql("BACKUP", "2026-12-25T15:44:00Z", start: start) + "]}");
 
-            Assert.NotNull((await RunAsync(Ingestor(store, new Fakes.FakeHandler(_ => Page("2026-12-25T15:42:00Z"))), ct)).ReadGapNote);
+            var cut = await RunAsync(Ingestor(store, new Fakes.FakeHandler(_ => Page("2026-12-25T15:42:00Z"))), ct);
+            Assert.Contains("[cloud_events_part_read=1]", cut.ReadGapNote, StringComparison.Ordinal);
             Assert.Null((await RunAsync(Ingestor(store, new Fakes.FakeHandler(_ => Page("2026-12-01T15:42:00Z"))), ct)).ReadGapNote);
         });
     }

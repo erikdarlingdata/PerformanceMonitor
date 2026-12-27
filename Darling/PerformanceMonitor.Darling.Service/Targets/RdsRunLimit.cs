@@ -23,6 +23,12 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// </summary>
 internal static class RdsRunLimit
 {
+    private static readonly AsyncLocal<CancellationToken> s_current = new();
+
+    /// <summary>The token of the run this call is part of, or none outside a run. The AWS SDK asks for credentials without the token of the
+    /// call that needs them, so <see cref="AwsDefaultChainCredentials"/> takes it from here (#13405).</summary>
+    public static CancellationToken Current => s_current.Value;
+
     /// <summary>The read under its time limit, with the role's credentials fetched first when the server has a role.</summary>
     public static Task<T> RunAsync<T>(
         TimeSpan limit, AwsRoleCredentialCache? roles, AwsRoleKey? role, string region, RdsStorePhase? store,
@@ -46,6 +52,7 @@ internal static class RdsRunLimit
     {
         using var limited = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limited.CancelAfter(limit);
+        s_current.Value = limited.Token;
         var started = Stopwatch.GetTimestamp();
 
         try

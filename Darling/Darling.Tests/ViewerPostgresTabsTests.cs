@@ -357,7 +357,8 @@ public sealed class ViewerPostgresTabsTests
             Assert.True(row.IsPermanentGap, name);
             Assert.False(row.IsFault, name);
             Assert.Equal("Not collected on this engine", row.Status);
-            Assert.Contains("Aurora or RDS endpoint", row.Explanation, StringComparison.Ordinal);
+            Assert.Contains("Amazon RDS", row.Explanation, StringComparison.Ordinal);
+            Assert.Equal(name == "pg_cpu_utilization", row.Explanation.Contains("Google Cloud", StringComparison.Ordinal));
         }
 
         var rds = ViewerDataService.BuildPostgresCollectorHealth(
