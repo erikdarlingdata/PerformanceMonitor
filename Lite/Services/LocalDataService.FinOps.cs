@@ -466,7 +466,14 @@ public class ServerPropertyRow : System.ComponentModel.INotifyPropertyChanged
 
     public bool? IsHadrEnabled { get; set; }
     public bool? IsClustered { get; set; }
-    public string AgReplicaRole { get; set; } = "Standalone";
+
+    public string AgReplicaRole
+    {
+        get => _agReplicaRole;
+        set { if (_agReplicaRole != value) { _agReplicaRole = value; Raise(nameof(AgReplicaRole), nameof(AgReplicaRoleDisplay)); } }
+    }
+
+    private string _agReplicaRole = "Standalone";
 
     /// <summary>Set when the sys.dm_os_sys_info read failed (e.g. an Azure SQL DB login without VIEW DATABASE STATE).
     /// Shown as a non-alarming note in the Server Inventory grid (#1535).</summary>

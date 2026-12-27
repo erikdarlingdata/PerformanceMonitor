@@ -1208,6 +1208,15 @@ public partial class MainWindow : Window
                    the restore does not move the two pickers populated above to the sidebar's server. */
                 RestoreSidebarSelection(sidebarRow);
 
+                /* With no sidebar row (a search that matches no server) nothing was loaded, so a picker that had to leave a removed
+                   server loads its new one here. */
+                if (sidebarRow is null
+                    && ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab)
+                    && (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId != previousRecoServer)
+                {
+                    _ = RefreshVisibleAsync();
+                }
+
                 /* Fold the fleet tags into the sidebar (opt-in: no tags => the list stays flat). Done after
                    the selectors are populated and the initial selection is set, so the tag re-projection
                    just preserves that selection under its own suppression guard. */

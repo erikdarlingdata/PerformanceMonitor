@@ -1385,9 +1385,16 @@ public partial class MainWindow : Window
 
         var servers = _serverManager.GetAllServers();
         OverviewSortToolbar.Visibility = servers.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        if (servers.Count == 0) return;
-
         var load = _overviewOrder.Begin();
+        if (servers.Count == 0)
+        {
+            /* Shown like any answer, so an older refresh that ends later does not put the removed servers back. */
+            _overviewOrder.Show(load);
+            _overviewSummaries = [];
+            ApplyOverviewView();
+            return;
+        }
+
         await LoadServerTagsAsync();
         /* #2020 2b-i-b: fold the freshly-loaded tags into the sidebar tree — the flat SetAll in
            RefreshServerList runs before tags are known on the very first load. */
