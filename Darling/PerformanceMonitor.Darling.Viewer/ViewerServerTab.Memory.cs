@@ -458,6 +458,10 @@ public partial class ViewerServerTab
 
         var pressureRows = PressureRowsDrawn(data);
 
+        /* Settled before the bars are placed, because an hour's slot is its part of the axis (#13512). */
+        var axisStart = ChartAxisStart.XStartWith(xMin, xMax, ServerDataStartUtc, pressureRows.Count > 0 ? pressureRows[0].SampleTime : null);
+        var hoverTimes = new Dictionary<double, double>();
+
         bool hasData = false;
         int maxBarCount = 0;
 
@@ -467,7 +471,7 @@ public partial class ViewerServerTab
             var hours = MemoryPressureBars.Place(
                 pressureRows.Select(d => (d.SampleTime, d.MemoryIndicatorsProcess, d.MemoryIndicatorsSystem)),
                 ViewerTimeHelper.CurrentDisplayZone(),
-                DateTime.FromOADate(ChartXStart(xMin, xMax)),
+                DateTime.FromOADate(axisStart),
                 endUtc);
 
             var sqlMediumColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureMedium"));
@@ -489,6 +493,8 @@ public partial class ViewerServerTab
                 double sqlX = h.SqlStackPosition;
                 double osX = h.OsStackPosition;
                 double barSize = h.BarSize;
+                hoverTimes[sqlX] = h.HoverTime(sqlX);
+                hoverTimes[osX] = h.HoverTime(osX);
 
                 if (sqlMedium > 0)
                     sqlMediumBars.Add(new ScottPlot.Bar { Position = sqlX, ValueBase = 0, Value = sqlMedium, Size = barSize, FillColor = sqlMediumColor, LineWidth = 0 });
@@ -513,31 +519,31 @@ public partial class ViewerServerTab
                 {
                     var bp = MemoryPressureEventsChart.Plot.Add.Bars(sqlMediumBars);
                     bp.LegendText = "SQL Server (medium)";
-                    _memoryPressureEventsHover?.Add(bp, "SQL Server (medium)");
+                    _memoryPressureEventsHover?.Add(bp, "SQL Server (medium)", hoverTimes);
                 }
                 if (sqlSevereBars.Count > 0)
                 {
                     var bp = MemoryPressureEventsChart.Plot.Add.Bars(sqlSevereBars);
                     bp.LegendText = "SQL Server (severe)";
-                    _memoryPressureEventsHover?.Add(bp, "SQL Server (severe)");
+                    _memoryPressureEventsHover?.Add(bp, "SQL Server (severe)", hoverTimes);
                 }
                 if (osMediumBars.Count > 0)
                 {
                     var bp = MemoryPressureEventsChart.Plot.Add.Bars(osMediumBars);
                     bp.LegendText = "Operating System (medium)";
-                    _memoryPressureEventsHover?.Add(bp, "Operating System (medium)");
+                    _memoryPressureEventsHover?.Add(bp, "Operating System (medium)", hoverTimes);
                 }
                 if (osSevereBars.Count > 0)
                 {
                     var bp = MemoryPressureEventsChart.Plot.Add.Bars(osSevereBars);
                     bp.LegendText = "Operating System (severe)";
-                    _memoryPressureEventsHover?.Add(bp, "Operating System (severe)");
+                    _memoryPressureEventsHover?.Add(bp, "Operating System (severe)", hoverTimes);
                 }
             }
         }
 
         MemoryPressureEventsChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
-        MemoryPressureEventsChart.Plot.Axes.SetLimitsX(ChartXStart(MemoryPressureEventsChart.Plot, xMin, xMax), xMax);
+        MemoryPressureEventsChart.Plot.Axes.SetLimitsX(axisStart, xMax);
         ReapplyAxisColors(MemoryPressureEventsChart);
         MemoryPressureEventsChart.Plot.YLabel("events/hour");
         PerformanceMonitor.Ui.ChartStyle.UseCountAxis(MemoryPressureEventsChart); // #7606: a count, whole-number ticks

@@ -44,6 +44,17 @@ public static class StripSelection
     public static double DragEnd(double start, double end, double delta) =>
         Math.Clamp(end + delta, Math.Min(1, start + Math.Min(MinRange, end - start)), 1);
 
+    /// <summary>A selection of [start, end] made <paramref name="factor"/> times as wide around <paramref name="pivot"/>, inside the strip.</summary>
+    public static (double Start, double End) Zoom(double start, double end, double pivot, double factor)
+    {
+        var span = end - start;
+        if (span <= 0) return (start, end);
+
+        var newSpan = Math.Clamp(span * factor, Math.Min(MinRange, span), 1);
+        var newStart = Math.Clamp(pivot - (pivot - start) / span * newSpan, 0, 1 - newSpan);
+        return (newStart, Math.Min(1, newStart + newSpan));
+    }
+
     /// <summary>
     /// The whole buckets that hold a selection, cut to the window: the one range that the caption, the highlight and the grid show.
     /// </summary>
@@ -74,7 +85,8 @@ public static class StripSelection
         var last = SlicerBuckets.Ceiling(endUtc, bucketMinutes);
         var back = (first - SlicerBuckets.Floor(windowStartUtc, bucketMinutes)).Ticks / width.Ticks;
         var ahead = (SlicerBuckets.Ceiling(windowEndUtc, bucketMinutes) - last).Ticks / width.Ticks;
-        var shift = width * Math.Clamp((long)Math.Round(by / width), -Math.Max(0, back), Math.Max(0, ahead));
+        /* An origin from before a reload can lie outside the window: the limits then carry it in. */
+        var shift = width * Math.Clamp((long)Math.Round(by / width), -back, Math.Max(-back, ahead));
         first += shift;
         last += shift;
         return (first < windowStartUtc ? windowStartUtc : first, last > windowEndUtc ? windowEndUtc : last);

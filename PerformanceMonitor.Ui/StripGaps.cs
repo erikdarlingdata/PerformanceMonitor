@@ -58,10 +58,23 @@ public static class StripGaps
     /// <summary>
     /// #6651: the pieces the strip's line and area are drawn in, as (first index, count) into the filled buckets. The gap is
     /// decided on the real buckets (<paramref name="realTimes"/>), because <c>FillEmptyBuckets</c> leaves no bucket
-    /// out and hides it. Times are compared as buckets of <paramref name="bucketMinutes"/>, the width of the strip (#13506). Filled buckets between two real buckets further apart than the threshold are left out. A shorter hole keeps its zeros.
+    /// out and hides it. Times are compared as buckets of <paramref name="bucketMinutes"/>, the width of the strip (#13506).
+    /// On a strip of minutes <paramref name="collectedTimes"/>, the runs of the collector, decide with the rows. Without them it has no gap. Filled buckets between two real buckets further apart than the threshold are left out. A shorter hole keeps its zeros.
     /// </summary>
-    public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes)
+    public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null)
     {
+        /* A minute without a row is a quiet one unless the collector did not run, and only its runs tell. An hour without a row tells by itself. */
+        var minutes = bucketMinutes < 60;
+        if (minutes && collectedTimes is not { Count: > 0 })
+        {
+            return bucketTimes.Count == 0 ? new() : new() { (0, bucketTimes.Count) };
+        }
+
+        if (minutes)
+        {
+            realTimes = realTimes.Concat(collectedTimes!).ToList();
+        }
+
         var real = realTimes.Select(t => SlicerBuckets.Floor(t, bucketMinutes).Ticks).Distinct().OrderBy(t => t).ToList();
         var threshold = GapThresholdTicks(real);
         var gaps = new List<(long Lo, long Hi)>();
@@ -73,6 +86,20 @@ public static class StripGaps
                 {
                     gaps.Add((real[i], real[i + 1]));
                 }
+            }
+        }
+
+        /* The runs also tell of a collector that started late or stopped before the end of the window. */
+        if (minutes && threshold.HasValue && bucketTimes.Count > 0)
+        {
+            if (real[0] - bucketTimes[0].Ticks > threshold.Value)
+            {
+                gaps.Add((long.MinValue, real[0]));
+            }
+
+            if (bucketTimes[^1].Ticks - real[^1] > threshold.Value)
+            {
+                gaps.Add((real[^1], long.MaxValue));
             }
         }
 

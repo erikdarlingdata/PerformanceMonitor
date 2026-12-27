@@ -1497,6 +1497,7 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await StripReadAsync("BlockingSlicer", fromDate, () => Task.Run(() => _dataService.GetBlockingSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
+            var runs = await StripRunsAsync("blocked_process_report", hoursBack, fromDate, toDate, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _blockingSlicerData = data;
             _blockingSlicerMetric = "Events";
@@ -1509,7 +1510,7 @@ public partial class ServerTab : UserControl
                     () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd));
             }
             else
-                BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
 
             if (mine?.GridNeedsWholeRange(BlockingSlicer.IsNarrowed) == true)
                 OnBlockingSlicerChanged(BlockingSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -1532,6 +1533,7 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await StripReadAsync("DeadlockSlicer", fromDate, () => Task.Run(() => _dataService.GetDeadlockSlicerDataAsync(_serverId, hoursBack, fromDate, toDate)));
+            var runs = await StripRunsAsync("deadlocks", hoursBack, fromDate, toDate, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
@@ -1542,7 +1544,7 @@ public partial class ServerTab : UserControl
                     () => LossSentenceAsync("deadlocks", NoDeadlocksText, windowStart, windowEnd));
             }
             else
-                DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
 
             if (mine?.GridNeedsWholeRange(DeadlockSlicer.IsNarrowed) == true)
                 OnDeadlockSlicerChanged(DeadlockSlicer, WholeRange(hoursBack, fromDate, toDate));

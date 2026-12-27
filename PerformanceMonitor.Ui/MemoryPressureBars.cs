@@ -107,5 +107,9 @@ namespace PerformanceMonitor.Ui
 
         /// <summary>The centre of the Operating System stack, right of the slot's midpoint.</summary>
         public double OsStackPosition => SlotStartUtc.ToOADate() + SlotWidth * (0.5 + MemoryPressureBars.OffsetShare);
+
+        /// <summary>The time a hover names for a stack: its position, held inside its own hour when the slot reaches into the next one.</summary>
+        public double HoverTime(double stackPosition) =>
+            Math.Clamp(stackPosition, HourStartUtc.ToOADate(), HourStartUtc.AddHours(1).AddSeconds(-1).ToOADate());
     }
 }

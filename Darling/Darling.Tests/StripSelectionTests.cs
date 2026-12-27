@@ -98,19 +98,47 @@ public sealed class StripSelectionTests
         Assert.Equal(now.AddMinutes(-5), StripSelection.WindowEnd(now.AddMinutes(-40), now.AddMinutes(-5), now));
     }
 
-    /// <summary>
-    /// Two hours of minutes, with nothing from minute 36 to minute 84: the line stops at the last minute before and starts at the first one after.
-    /// The same buckets an hour apart, on a strip of hours, break in the same place.
-    /// </summary>
-    [Theory]
-    [InlineData(1)]
-    [InlineData(60)]
-    public void AGapInCollection_IsJudgedByTheStripsOwnBuckets(int bucketMinutes)
+    /// <summary>Two hours of minutes with no row from minute 36 to minute 84: a gap when the collector did not run then, and zeros when it did or
+    /// when its runs are not known. On a strip of hours the rows alone decide.</summary>
+    [Fact]
+    public void AGapInCollection_IsATimeWithoutARun_AndAQuietMinuteIsNot()
     {
         var start = new DateTime(2026, 10, 22, 0, 0, 0, DateTimeKind.Utc);
-        var filled = Enumerable.Range(0, 120).Select(i => start.AddMinutes(i * bucketMinutes)).ToList();
-        var real = filled.Where((_, i) => i is < 36 or >= 84).ToList();
+        var minutes = Enumerable.Range(0, 120).Select(i => start.AddMinutes(i)).ToList();
+        var rows = minutes.Where((_, i) => i is < 36 or >= 84).ToList();
+        System.Collections.Generic.List<(int, int)> Runs(Func<int, bool>? ran) =>
+            StripGaps.RunsOverFilledBuckets(minutes, rows, 1, ran is null ? null : minutes.Where((_, i) => ran(i)).Select(t => t.AddSeconds(20)).ToList());
 
-        Assert.Equal(new[] { (0, 36), (84, 36) }, StripGaps.RunsOverFilledBuckets(filled, real, bucketMinutes));
+        Assert.Equal(new[] { (0, 36), (84, 36) }, Runs(i => i is < 36 or >= 84));
+        Assert.Equal(new[] { (0, 120) }, Runs(_ => true));
+        Assert.Equal(new[] { (0, 120) }, Runs(null));
+
+        /* It started at minute 20 and stopped after minute 60: the time before and after is not a quiet one. */
+        var middle = minutes.Skip(30).Take(5).ToList();
+        Assert.Equal(new[] { (20, 41) }, StripGaps.RunsOverFilledBuckets(minutes, middle, 1, minutes.Skip(20).Take(41).ToList()));
+
+        var hours = Enumerable.Range(0, 120).Select(i => start.AddHours(i)).ToList();
+        Assert.Equal(new[] { (0, 36), (84, 36) }, StripGaps.RunsOverFilledBuckets(hours, hours.Where((_, i) => i is < 36 or >= 84).ToList(), 60));
+    }
+
+    /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>
+    [Fact]
+    public void AZoom_StaysAnOrderedPartOfTheStrip()
+    {
+        var (start, end) = StripSelection.Zoom(0.5, 0.6, 0.55, 1 / 0.85);
+        (start, end) = StripSelection.Zoom(start, end, 0.55, 0.85);
+        Assert.Equal((0.5, 0.6), (Math.Round(start, 9), Math.Round(end, 9)));
+
+        for (var i = 0; i < 40; i++) (start, end) = StripSelection.Zoom(start, end, 0.1, 1 / 0.85);
+        Assert.Equal((0.0, 1.0), (start, end));
+        Assert.Equal((0.98, 0.98), StripSelection.Zoom(0.98, 0.98, 0.3, 0.85));
+    }
+
+    /// <summary>A range that moves on during a drag leaves the drag's first position outside it: the selection comes back in as whole buckets.</summary>
+    [Fact]
+    public void AMove_FromBeforeTheWindow_ComesBackIntoIt()
+    {
+        var before = new DateTime(2026, 10, 22, 7, 0, 0, DateTimeKind.Utc);
+        Assert.Equal((DayStart, before.AddHours(4)), StripSelection.Move(before, before.AddHours(1), TimeSpan.Zero, DayStart, DayEnd, 60));
     }
 }

@@ -140,10 +140,28 @@ public sealed class MemoryPressureBarsTests
             {
                 Assert.True(centre - hour.BarSize / 2 >= right - 1e-7, $"a stack of {hour.HourStartUtc:HH:mm} starts at {At(centre - hour.BarSize / 2)}, before {At(right)}");
                 right = centre + hour.BarSize / 2;
+                Assert.Equal(hour.HourStartUtc.Hour, DateTime.FromOADate(hour.HoverTime(centre)).Hour);
             }
         }
 
         Assert.True(right <= end.ToOADate() + 1e-7, $"the last stack ends at {At(right)}, past the end of the axis");
+    }
+
+    /// <summary>
+    /// The first collection stores events from before it. The range starts at 10:50, collection began at 13:00 and the event was at 10:55: the
+    /// axis reaches back to the event, and its bar is in view. With no such event the axis still starts at the first collection.
+    /// </summary>
+    [Fact]
+    public void AnEventOlderThanTheFirstCollection_HasItsBarInView()
+    {
+        var (picked, end) = (Hour14.AddHours(-4).AddMinutes(50), Hour14.AddHours(1));
+        var (first, collection) = (Hour14.AddHours(-4).AddMinutes(55), Hour14.AddHours(-1));
+        var axis = ChartAxisStart.XStartWith(picked.ToOADate(), end.ToOADate(), collection, first);
+        var hour = Assert.Single(MemoryPressureBars.Place(new[] { (first, 2, 0) }, TimeZoneInfo.Utc, DateTime.FromOADate(axis), end));
+
+        Assert.InRange(axis, picked.ToOADate(), first.ToOADate());
+        Assert.True(hour.SqlStackPosition - hour.BarSize / 2 >= axis - 1e-7, $"the bar starts at {At(hour.SqlStackPosition - hour.BarSize / 2)}, before the axis at {At(axis)}");
+        Assert.Equal(ChartAxisStart.XStart(picked.ToOADate(), end.ToOADate(), collection), ChartAxisStart.XStartWith(picked.ToOADate(), end.ToOADate(), collection, Hour14));
     }
 
     /// <summary>The hours the chart draws for these samples on an axis that shows each of them whole.</summary>
