@@ -63,7 +63,7 @@ public sealed class DatabaseProtectionAzureLoopLiveTests
 
             var stored = new List<(string Name, DateTime At, string Platform, string ErrorLog)>();
             using (var command = new NpgsqlCommand(
-                "SELECT database_name, collection_time, platform, error_log_state FROM collect.database_protection WHERE server_id = $1", connection))
+                "SELECT database_name, collection_time, platform, errorlog_state FROM collect.database_protection WHERE server_id = $1", connection))
             {
                 command.CommandTimeout = 30;
                 command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = LiveServerId });
