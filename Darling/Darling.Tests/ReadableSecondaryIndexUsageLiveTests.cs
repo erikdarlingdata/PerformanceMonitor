@@ -78,6 +78,14 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
             using var local = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, server, Local, cancellationToken: ct));
             Assert.Null(Note(local.RootElement));
         }
+
+        /* Without group rows the Query Store collector's own note says it for the whole server. */
+        await SeedAsync(connection, 1373507, "ix-no-group-rows", now, [], ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message) VALUES ($1,$2,1373507,'ix-no-group-rows','query_store_hints','SUCCESS',40,0,$3)",
+            CollectionIdGenerator.Next(), latest, CollectorRuntimePrecondition.QueryStoreAllSecondaryRunNote);
+        using var replica = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, "ix-no-group-rows", cancellationToken: ct));
+        Assert.Equal(ReadableSecondaryIndexUsage.Note, Note(replica.RootElement));
     }
 
     private static string? Note(JsonElement root) =>

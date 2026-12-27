@@ -24,8 +24,8 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 public static class DarlingReadableSecondaryDatabases
 {
     /// <summary>
-    /// <see cref="DarlingQueryStoreReadableSecondary.FactsSql"/> repeated on one row per role fact. $1 server_id, $2 the index snapshot
-    /// times. <c>at_index</c> 0 is now, 1 the first of $2.
+    /// One row per role fact. $1 server_id, $2 the index snapshot times. <c>at_index</c> 0 is now, 1 the first of $2. A server without group
+    /// members also gets <see cref="DarlingQueryStoreReadableSecondary.FactsSql"/>, repeated on each row. With members that part does not run.
     /// The newest group snapshot at or before each time counts, from one hour before the properties row of that time on.
     /// </summary>
     public const string FactsSql = @"
@@ -65,7 +65,12 @@ role_facts AS (
     SELECT 0, 'standby', NULL, s.database_name::text
     FROM database_states AS s
     WHERE s.server_id = $1 AND s.is_in_standby
-    AND   s.collection_time = (SELECT MAX(n.collection_time) FROM database_states AS n WHERE n.server_id = $1))
+    AND   s.collection_time = (SELECT MAX(n.collection_time) FROM database_states AS n WHERE n.server_id = $1)),
+facts AS MATERIALIZED (
+    SELECT f.*
+    FROM (" + DarlingQueryStoreReadableSecondary.FactsSql + @"
+    ) AS f (role, replica, health_databases, health_secondary_databases, fanout, run_exists, hints_rows, hints_age, hints_note)
+    WHERE (SELECT COUNT(*) FROM role_facts AS m WHERE m.at_index = 0 AND m.kind = 'member') = 0)
 SELECT
     facts.role,
     facts.fanout,
@@ -77,9 +82,8 @@ SELECT
     role_facts.kind,
     role_facts.group_name,
     role_facts.value
-FROM (" + DarlingQueryStoreReadableSecondary.FactsSql + @"
-) AS facts (role, replica, health_databases, health_secondary_databases, fanout, run_exists, hints_rows, hints_age, hints_note)
-CROSS JOIN role_facts";
+FROM role_facts
+LEFT JOIN facts ON true";
 
     /// <summary>
     /// The databases among <paramref name="snapshots"/> (a name and the naive UTC time of its index snapshot) whose index usage is a
@@ -109,7 +113,7 @@ CROSS JOIN role_facts";
 
         var role = reader.IsDBNull(0) ? null : reader.GetString(0);
         long? fanout = reader.IsDBNull(1) ? null : reader.GetInt64(1);
-        var runExists = reader.GetBoolean(2);
+        var runExists = !reader.IsDBNull(2) && reader.GetBoolean(2);
         var hintsNote = reader.IsDBNull(5) ? null : reader.GetString(5);
         var ownRun = DarlingQueryStoreReadableSecondary.OwnRunCapturedNothing(
             reader.IsDBNull(3) ? null : reader.GetInt64(3), reader.IsDBNull(4) ? null : reader.GetDouble(4), maxAge: null, hintsNote);
