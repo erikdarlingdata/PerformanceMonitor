@@ -1093,7 +1093,7 @@ public sealed class DarlingObservabilityTests
             Assert.Equal(windowEnd, offlineAfterClean.Analyzed);
 
             var unseenWithoutAMessage = await AfterAsync(null, quiet: false);
-            Assert.Equal((0, false), (unseenWithoutAMessage.Cards, unseenWithoutAMessage.State.WindowEmpty));
+            Assert.Equal((0, true), (unseenWithoutAMessage.Cards, unseenWithoutAMessage.State.WindowEmpty));
             Assert.Equal(windowEnd, unseenWithoutAMessage.Analyzed);
         }
         finally

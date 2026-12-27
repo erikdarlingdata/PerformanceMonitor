@@ -237,14 +237,14 @@ ON CONFLICT (server_id) DO UPDATE SET
     analysis_time = EXCLUDED.analysis_time;";
 
     /* #13771: the state of a pass that saw nothing newer (nothing watched the window, or its end). Over a quiet pass's row it keeps that pass's time and
-       mark (QuietPass), so findings that pass had ended do not come back. Over any other row it writes like the statement above. */
+       mark (QuietPass), so findings that pass had ended do not come back, and its note when this pass has none. Over any other row it writes like the statement above. */
     internal const string WriteUnseenAnalysisStateSql = @"
 INSERT INTO analysis_state AS s (server_id, insufficient_data, message, analysis_time)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (server_id) DO UPDATE SET
     insufficient_data = EXCLUDED.insufficient_data,
     message = CASE
-        WHEN NOT s.insufficient_data AND (s.message = '' OR right(s.message, 1) = ' ') THEN COALESCE(EXCLUDED.message || ' ', '')
+        WHEN NOT s.insufficient_data AND (s.message = '' OR right(s.message, 1) = ' ') THEN COALESCE(EXCLUDED.message || ' ', s.message)
         ELSE EXCLUDED.message END,
     analysis_time = CASE
         WHEN NOT s.insufficient_data AND (s.message = '' OR right(s.message, 1) = ' ') THEN s.analysis_time
