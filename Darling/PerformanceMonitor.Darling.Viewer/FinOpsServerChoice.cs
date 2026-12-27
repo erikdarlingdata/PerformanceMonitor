@@ -103,24 +103,40 @@ internal sealed class FinOpsLoadSequence
     /// <summary>True while no load newer than <paramref name="token"/> has begun.</summary>
     internal bool IsCurrent(int token) => System.Threading.Volatile.Read(ref _latest) == token;
 
-    /// <summary>Reads, then applies the answer only while no later load has begun (#13050). A read that fails after a later load began is
-    /// dropped too: the later load reports its own result.</summary>
-    internal async System.Threading.Tasks.Task RunAsync<T>(Func<System.Threading.Tasks.Task<T>> read, Action<T> apply)
+    /// <summary>Starts a load of one read. See <see cref="ApplyAsync"/>.</summary>
+    internal System.Threading.Tasks.Task<bool> RunAsync<T>(
+        Func<System.Threading.Tasks.Task<T>> read, Action<T> apply, Func<bool>? stillPicked = null, Action? failed = null) =>
+        ApplyAsync(Begin(), read, apply, stillPicked, failed);
+
+    /// <summary>One read of the load <paramref name="token"/>: applies the answer only while no later load began (#13050) and
+    /// <paramref name="stillPicked"/> holds (#13605). A failure of a load that still counts runs <paramref name="failed"/> and
+    /// reaches the caller, any other is dropped. Reads that share a token each keep their own answer and failure.</summary>
+    /// <returns>True when the answer was applied, false when it or its failure was dropped.</returns>
+    internal async System.Threading.Tasks.Task<bool> ApplyAsync<T>(
+        int token, Func<System.Threading.Tasks.Task<T>> read, Action<T> apply, Func<bool>? stillPicked = null, Action? failed = null)
     {
-        var token = Begin();
-        T answer;
+        bool Counts() => IsCurrent(token) && stillPicked?.Invoke() != false;
+
         try
         {
-            answer = await read();
-        }
-        catch (Exception) when (!IsCurrent(token))
-        {
-            return;
-        }
+            var answer = await read();
+            if (!Counts())
+            {
+                return false;
+            }
 
-        if (IsCurrent(token))
-        {
             apply(answer);
+            return true;
+        }
+        catch (Exception)
+        {
+            if (!Counts())
+            {
+                return false;
+            }
+
+            failed?.Invoke();
+            throw;
         }
     }
 }

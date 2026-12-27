@@ -168,6 +168,20 @@ LIMIT $3", counter))
 
             Assert.Equal(expected.Select(e => e.Hash), rows.Select(r => r.QueryHash));
             Assert.Equal(expected.Select(e => e.CpuMs), rows.Select(r => r.TotalCpuMs));
+
+            /* Every listed row carries the CPU of the whole window, the statements below the cut of TopN included. */
+            await using (var whole = new NpgsqlCommand(@"
+SELECT SUM(delta_worker_time) / 1000.0
+FROM collect.query_stats
+WHERE server_id = $1 AND collection_time >= $2 AND sample_interval_seconds IS DISTINCT FROM 0", counter))
+            {
+                whole.Parameters.AddWithValue(ServerA);
+                whole.Parameters.AddWithValue(cutoff);
+                var windowCpuMs = (decimal)(await whole.ExecuteScalarAsync(ct))!;
+                Assert.True(windowCpuMs > rows.Sum(r => r.TotalCpuMs) + TopN, "the window must hold statements below the cut");
+                Assert.All(rows, r => Assert.Equal(windowCpuMs, r.WindowCpuMs, 3));
+            }
+
             Assert.All(rows, r =>
             {
                 Assert.False(string.IsNullOrEmpty(r.FullQueryText));

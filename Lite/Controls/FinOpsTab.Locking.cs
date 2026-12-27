@@ -82,6 +82,8 @@ public partial class FinOpsTab : UserControl
         try
         {
             var db = SelectedLockingDb();
+            ReadParts[IndexLockingDataGrid].Reading(db ?? "");
+            ReadParts[OptimizedLockingNoteText].Reading(db ?? "");
             /* #5312: the saved database filter and the box both apply. */
             var lockingFilter = SelectedDatabaseFilter();
             var data = await Task.Run(() => _dataService.GetIndexLockingAsync(serverId, 200, db, lockingFilter));

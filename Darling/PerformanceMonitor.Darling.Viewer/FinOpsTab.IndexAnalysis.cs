@@ -42,16 +42,23 @@ public partial class FinOpsTab
         FinOpsIndexAnalysisDetailTitle.Visibility = visibility;
     }
 
-    private async Task LoadFinOpsIndexAnalysisAsync() => await LoadFinOpsIndexAnalysisAsync(null);
+    private async Task<bool> LoadFinOpsIndexAnalysisAsync() => await LoadFinOpsIndexAnalysisAsync(null);
 
     /// <summary>#8549: the read is booked on the load's clock by name, and the projection of its rows and the grid and banner binds as a client step.</summary>
-    private async Task LoadFinOpsIndexAnalysisAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsIndexAnalysisAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
-        var read = await ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(server.ServerId));
-        ViewerServerTab.ClientStep(timer, "index analysis bind", () => BindIndexAnalysis(read));
-        MarkShown(FinOpsIndexAnalysisDetailGrid, server);
+        return await _finopsIndexAnalysisLoads.RunAsync(
+            () => ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(server.ServerId)),
+            read => ViewerServerTab.ClientStep(timer, "index analysis bind", () =>
+            {
+                BindIndexAnalysis(read);
+                MarkShown(FinOpsIndexAnalysisDetailGrid, server);
+            }),
+            () => IsPicked(server), () => ShowFailedRead(server, FinOpsIndexAnalysisDetailGrid));
     }
+
+    private readonly FinOpsLoadSequence _finopsIndexAnalysisLoads = new();
 
     private const string AllDatabasesChoice = "All Databases";
 

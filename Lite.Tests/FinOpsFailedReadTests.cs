@@ -118,6 +118,64 @@ public sealed class FinOpsFailedReadTests
         Assert.Contains("failed", count.Text, StringComparison.Ordinal);
     });
 
+    /// <summary>Each storage level has its own count and title: Back shows the level it returns to, and a drill is named after the row it began on.</summary>
+    [Fact]
+    public void BackInStorageGrowth_ShowsTheCountAndTitleOfTheLevelItReturnsTo() => WithTab(async tab =>
+    {
+        var servers = (ComboBox)tab.FindName("ServerSelector");
+        servers.ItemsSource = new[] { new ServerConnection { ServerName = "first", DisplayName = "first" } };
+        servers.SelectedIndex = 0;
+        var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
+        var title = (TextBlock)tab.FindName("StorageBreadcrumb");
+        count.Text = "12 databases";
+
+        await CallAsync(tab, "DrillToObjectsAsync", "older");
+        Assert.NotEqual("12 databases", count.Text);
+        count.Text = "3 objects";
+        await CallAsync(tab, "DrillToIndexesAsync", "newer", "dbo", "orders");
+        Assert.Contains("newer", title.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("older", title.Text, StringComparison.Ordinal);
+
+        Back(tab);
+        Assert.Equal("3 objects", count.Text);
+        Back(tab);
+        Assert.Equal("12 databases", count.Text);
+        Assert.Equal("Storage Growth", title.Text);
+    });
+
+    /// <summary>The count of an object answer that arrives after Back does not replace the count of the databases.</summary>
+    [Fact]
+    public async Task AnObjectAnswerAfterBack_KeepsTheCountOfTheDatabases()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            var servers = (ComboBox)tab.FindName("ServerSelector");
+            servers.ItemsSource = new[] { new ServerConnection { ServerName = "first", DisplayName = "first" } };
+            servers.SelectedIndex = 0;
+            var objects = (DataGrid)tab.FindName("ObjectGrowthDetailGrid");
+            var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
+            count.Text = "12 databases";
+
+            /* The answer needs this thread, so Back comes first. */
+            var drill = CallAsync(tab, "DrillToObjectsAsync", "drilldb");
+            Back(tab);
+            await drill;
+            Assert.Equal("12 databases", count.Text);
+            Assert.Null(objects.ItemsSource);
+
+            await CallAsync(tab, "DrillToObjectsAsync", "drilldb");
+            Assert.NotNull(objects.ItemsSource);
+        }, db.DuckDb);
+    }
+
+    private static Task CallAsync(FinOpsTab tab, string method, params object[] arguments) =>
+        (Task)typeof(FinOpsTab).GetMethod(method, Private)!.Invoke(tab, arguments)!;
+
+    private static void Back(FinOpsTab tab) =>
+        typeof(FinOpsTab).GetMethod("StorageGrowthBack_Click", Private)!.Invoke(tab, [tab, new RoutedEventArgs()]);
+
     /// <summary>Back shows the count of the level it returns to. A failed read of another server empties the text of its own level.</summary>
     [Fact]
     public void EachStorageLevel_KeepsItsOwnCount() => WithTab(async tab =>
@@ -179,6 +237,11 @@ public sealed class FinOpsFailedReadTests
     private static void WithTab(Func<FinOpsTab, Task> body)
     {
         using var store = StoreWithNoTables();
+        WithTab(body, store);
+    }
+
+    private static void WithTab(Func<FinOpsTab, Task> body, DuckDbInitializer store)
+    {
         StaTestThread.Run(async () =>
         {
             var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

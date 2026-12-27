@@ -1195,7 +1195,7 @@ public partial class MainWindow : Window
                back the same way, and suppresses its selector's SelectionChanged during population (like the
                Recommendations selector above), so the first FinOps load comes from tab activation, not this
                call. */
-            FinOpsContent.SetServers(servers, sidebarServerId, keepSelection: preserveSelection);
+            var finOpsMoved = FinOpsContent.SetServers(servers, sidebarServerId, keepSelection: preserveSelection);
 
             var hasServers = servers.Count > 0;
             ServersHintText.Visibility = hasServers ? Visibility.Collapsed : Visibility.Visible;
@@ -1210,9 +1210,10 @@ public partial class MainWindow : Window
 
                 /* With no sidebar row (a search that matches no server) nothing was loaded, so a picker that had to leave a removed
                    server loads its new one here. */
+                var recommendationsMoved = (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId != previousRecoServer;
                 if (sidebarRow is null
-                    && ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab)
-                    && (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId != previousRecoServer)
+                    && ((recommendationsMoved && ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))
+                        || (finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))))
                 {
                     _ = RefreshVisibleAsync();
                 }
