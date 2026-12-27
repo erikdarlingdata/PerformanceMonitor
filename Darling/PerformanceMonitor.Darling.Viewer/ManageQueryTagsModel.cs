@@ -218,16 +218,6 @@ public sealed class ManageQueryTagsModel
     private static string UnknownServer(int serverId) =>
         string.Create(CultureInfo.InvariantCulture, $"Server id {serverId} is not a monitored server. Nothing was written.");
 
-    private static string RuleErrorText(QueryTagRuleError error) => error switch
-    {
-        QueryTagRuleError.EmptyPattern => "The pattern is empty. Give 1-400 characters; * is the only wildcard.",
-        QueryTagRuleError.PatternTooLong => string.Create(CultureInfo.InvariantCulture, $"The pattern is longer than {QueryTagLimits.MaxPatternLength} characters."),
-        QueryTagRuleError.TextTagNamesTag => "A text_tag rule reads its tag from the query text, so it must not have a tag_id.",
-        QueryTagRuleError.TagMissing => "This field needs a tag_id: the tag the rule applies. Only text_tag takes none.",
-        QueryTagRuleError.TraceKeyNotKept => "The collector does not keep per-request trace keys (traceparent, tracestate), so a comment rule naming one would never match. Nothing was written.",
-        _ => "The rule is not valid.",
-    };
-
     private const string CommentIsPostgresOnly =
         "The comment field matches a tag parsed from a PostgreSQL statement comment, so it applies to PostgreSQL servers only. Nothing was written.";
 
@@ -241,7 +231,7 @@ public sealed class ManageQueryTagsModel
         var error = QueryTagRuleValidator.Validate(rule);
         if (error != QueryTagRuleError.None)
         {
-            return RuleErrorText(error);
+            return QueryTagRuleValidator.ScreenText(error);
         }
 
         if (checkTag && rule.TagId is long tag && !(await _rules.ReadTagsAsync()).Any(t => t.Id == tag))

@@ -101,7 +101,7 @@ public sealed partial class DarlingMcpServerAdminTools
         "central monitoring store, which the running service picks up within one collection sweep (no restart). " +
         "Each object: host (REQUIRED); display_name (optional, defaults to host); database (optional, set it only " +
         "to monitor a single database, e.g. one Azure SQL Database); engine (\"sqlserver\" default, or \"postgres\" " +
-        "for PostgreSQL / Amazon Aurora PostgreSQL); auth (\"Windows\" for integrated security, \"SQL\" for a SQL " +
+        "for any PostgreSQL, cloud services included); auth (\"Windows\" for integrated security, \"SQL\" for a SQL " +
         "login, or the non-interactive Microsoft Entra modes \"ServicePrincipal\" (Entra app/client id + secret) " +
         "and \"ManagedIdentity\" for Entra-authenticated Azure SQL, default \"Windows\"; a PostgreSQL target " +
         "REQUIRES \"SQL\"); username + password (REQUIRED for \"SQL\" auth, and for \"ServicePrincipal\", where " +

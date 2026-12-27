@@ -73,7 +73,9 @@
                         <StackPanel x:Name="AssignForm" DockPanel.Dock="Bottom" Margin="0,8,0,0">
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                 <TextBlock Text="Query hash:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBox x:Name="HashBox" Width="230" Margin="0,0,6,0"/>
+                                <TextBox x:Name="HashBox" Width="160" Margin="0,0,12,0"/>
+                                <TextBlock Text="Query id (optional):" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBox x:Name="QueryIdBox" Width="80" Margin="0,0,6,0" ToolTip="Shown beside the hash. It does not change what the tag matches."/>
                                 <Button Content="Tag this _hash" Click="AddHash_Click"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
@@ -87,8 +89,6 @@
                                 <TextBlock Text="Applies to:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <ComboBox x:Name="AssignServerBox" Width="220" DisplayMemberPath="Name" Margin="0,0,12,0"/>
                                 <Button Content="Re_move selected" Click="RemoveAssignment_Click"/>
-                                <TextBlock Text="Query id (display only, optional):" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBox x:Name="QueryIdBox" Width="90"/>
                             </StackPanel>
                         </StackPanel>
                         <Grid>

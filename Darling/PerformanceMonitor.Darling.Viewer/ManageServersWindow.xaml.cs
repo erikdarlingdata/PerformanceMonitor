@@ -426,7 +426,8 @@ public sealed class ManagedServerListItem
     public string ServerNameDisplay => Row.ReadOnlyIntent ? $"{Row.Host} (Read-Only)" : Row.Host;
 
     public string AuthenticationDisplay =>
-        string.Equals(Row.Auth, ServerStoreCredential.Sql, StringComparison.OrdinalIgnoreCase) ? "SQL Server" : "Windows";
+        Row.IsPostgres ? "Username and password"
+        : string.Equals(Row.Auth, ServerStoreCredential.Sql, StringComparison.OrdinalIgnoreCase) ? "SQL Server" : "Windows";
 
     /// <summary>What the collected registry says about this server (#12805), or null before its first connect.</summary>
     public DarlingServer? Registry { get; set; }

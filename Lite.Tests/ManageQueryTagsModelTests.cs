@@ -98,6 +98,7 @@ public sealed class ManageQueryTagsModelTests : IClassFixture<SharedDuckDbFixtur
         Assert.False(blank.Ok);
         Assert.Equal(QueryTagStoreCodes.BadRule, blank.Code);
         Assert.Equal(QueryTagStoreCodes.BadRule, tooLong.Code);
+        Assert.DoesNotContain(nameof(QueryTagRuleError.EmptyPattern), blank.Message);
         Assert.Empty(await _data.GetQueryTagRulesAsync());
     }
 

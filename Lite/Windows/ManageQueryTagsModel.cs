@@ -180,7 +180,7 @@ public sealed class ManageQueryTagsModel(LocalDataService data)
         ArgumentNullException.ThrowIfNull(result);
         if (result.Refused)
         {
-            return $"The rule is not valid ({result.Error}).";
+            return QueryTagRuleValidator.ScreenText(result.Error);
         }
 
         return $"Matches {result.Matches} of {result.KeysTested} sighted keys; {result.Held} already held by a hand assignment or an earlier rule." + (result.SightingsTruncated ? $" Only the newest {result.SightingsRead:N0} sighting rows were read." : string.Empty);
