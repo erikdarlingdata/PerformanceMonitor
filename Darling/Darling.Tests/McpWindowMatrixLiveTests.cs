@@ -737,24 +737,24 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
     /* ═══════════════════════════ get_query_store_regressions: 2 x 3 ═══════════════════════════ */
 
     /// <summary>What the seed says each window of the regressions read is: a regression listed, a recent side with no baseline, or a
-    /// window older than the raw data whose collector was running before it.</summary>
-    public enum Cause { Regression, NoBaseline, AgedOut }
+    /// window that ends before the server was added.</summary>
+    public enum Cause { Regression, NoBaseline, AddedLater }
 
     [Theory]
     [InlineData(24, AsOfCase.None, Cause.Regression)]
     [InlineData(168, AsOfCase.None, Cause.NoBaseline)]
     [InlineData(24, AsOfCase.PartlyInside, Cause.NoBaseline)]
     [InlineData(168, AsOfCase.PartlyInside, Cause.NoBaseline)]
-    [InlineData(24, AsOfCase.WhollyBefore, Cause.AgedOut)]
-    [InlineData(168, AsOfCase.WhollyBefore, Cause.AgedOut)]
+    [InlineData(24, AsOfCase.WhollyBefore, Cause.AddedLater)]
+    [InlineData(168, AsOfCase.WhollyBefore, Cause.AddedLater)]
     public async Task GetQueryStoreRegressions_NamesTheCauseTheSeedHolds(int hours, AsOfCase asOfCase, Cause expected)
     {
         Assert.SkipWhen(_store.DataSource is null, "Set DARLING_TEST_PG to a Postgres connection string to run the live #6984 window matrix.");
         /* Seed (McpWindowMatrixStore): Query Store rows at 3 days back (the floor, 1 ms) and 30 minutes back (the 55 ms regression), the
-           collector's logged runs from 30 days back. Recent window = hours before the end; baseline = the 7 days before that.
+           server added and its collector's first run 3.5 days back. Recent window = hours before the end; baseline = the 7 days before that.
            End now: 24 h holds both rows (baseline = the floor row, recent = the regression); 168 h holds both in the recent
            window, so no baseline. End 2 days 6 h back (inside the raw data): the floor row is the only recent row, no baseline.
-           End 4.5 days back (before the raw data): no row on either side, and the collector ran before, so the data aged out. */
+           End 4.5 days back (before the raw data): no row on either side, and the server was added after it. */
         var asOf = asOfCase == AsOfCase.None ? null
             : AsOfText(DateTime.UtcNow - EndBack(asOfCase) - (asOfCase == AsOfCase.PartlyInside ? TimeSpan.FromHours(6) : TimeSpan.Zero));
 
@@ -765,6 +765,13 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
 
         var truncated = Find(root, "window_truncated");
         Assert.True(truncated is { ValueKind: JsonValueKind.True }, "the baseline starts before the store's rows in every scenario, so window_truncated must be true: " + json);
+        if (expected == Cause.AddedLater)
+        {
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            Assert.Equal("not_watched", root.GetProperty("hints").GetProperty("window_state").GetString());
+            return;
+        }
+
         var effective = Find(root, "effective_start");
         Assert.True(effective is { ValueKind: JsonValueKind.String }, "effective_start must name where the store's rows start: " + json);
         var start = DateTime.Parse(effective!.Value.GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
@@ -779,12 +786,6 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
             case Cause.NoBaseline:
                 Assert.Equal("unavailable", root.GetProperty("status").GetString());
                 Assert.Contains("no Query Store capture in the 7-day baseline window", root.GetProperty("message").GetString(), StringComparison.Ordinal);
-                break;
-            case Cause.AgedOut:
-                Assert.Equal("unavailable", root.GetProperty("status").GetString());
-                var message = root.GetProperty("message").GetString()!;
-                Assert.Contains("is older than this server's raw Query Store data, which starts " + floor.ToString("MMM d", CultureInfo.InvariantCulture), message, StringComparison.Ordinal);
-                Assert.DoesNotContain("No Query Store data has EVER been collected", message, StringComparison.Ordinal);
                 break;
         }
     }

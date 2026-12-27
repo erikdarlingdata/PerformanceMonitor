@@ -108,7 +108,11 @@ public sealed class McpSqlRangeBeforeAddedLiveTests
 
             KeepsItsOwnAnswer(await AskAsync(added.AddHours(2)));
 
-            await WindowFloorLiveHarness.SeedRunAsync(c, Name, "wait_stats", "SUCCESS", before.AddHours(-1), ct);
+            foreach (var collector in new[] { "wait_stats", "memory_stats" })
+            {
+                await WindowFloorLiveHarness.SeedRunAsync(c, Name, collector, "SUCCESS", before.AddHours(-1), ct);
+            }
+
             KeepsItsOwnAnswer(await AskAsync(before));
             await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collection_log WHERE server_id = $1 AND collection_time < $2", id, DarlingMcpTestData.Naive(added));
 
