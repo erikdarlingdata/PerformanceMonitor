@@ -1033,6 +1033,9 @@ public sealed class ViewerPostgresTabsTests
             ["PgXminRow.IsWinner"] = "IsWinnerText — rendered as a word rather than True/False",
             ["PgXminRow.SamplesAsWinner"] = "WinnerShare — '58 of 60 captures' says more than either half alone",
             ["PgXminRow.Samples"] = "not shown: it is only the captures in which this source recorded a holder, not the window's capture count that WinnerShare divides by (#8014)",
+            ["PgXminRow.HolderPeakXminAge"] = "not shown: it grades the MCP remedy, and PeakHolder beside Holder says whether the peak is the named holder's (#13453)",
+            ["PgXminRow.PeakIsAnotherHolders"] = "PeakHolder beside Holder (#13453)",
+            ["PgXminRow.PeakMeasuredAt"] = "not shown: get_pg_xmin_horizon carries it as peak_measured_at (#13453)",
             ["PgXminRow.IsCurrent"] = "not shown: the Viewer reads with includeCleared true, lists only the IsCurrent rows, and the panel note counts the rest as cleared (ClearedRows)",
             ["PgXminRow.LatestCaptureAt"] = "not shown: it is the newest run's time for every row, which the toolbar's window already says",
 
