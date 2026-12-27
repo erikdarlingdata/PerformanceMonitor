@@ -304,7 +304,7 @@ public sealed class PgWaitInsightsLiveTests
             const string clusterHost = "duo.cluster-abc123.us-east-1.rds.amazonaws.com";
             var first = WholeSecondsNow().AddHours(-1);
             var failover = first.AddMinutes(4);
-            var second = first.AddMinutes(10);
+            var second = first.AddMinutes(16);
             var rds = new StubRds { Writer = "node-a" };
             var pi = new StubPi { AlignedEnd = second };
 
@@ -315,7 +315,7 @@ public sealed class PgWaitInsightsLiveTests
             rds.Deleted = oldWriterDeleted ? "node-a" : null;
             if (timeKnown)
             {
-                rds.Failovers.AddRange(new[] { failover, failover });
+                rds.Failovers.Add(failover);
             }
 
             var outcomes = new List<RdsIngestOutcome>();
