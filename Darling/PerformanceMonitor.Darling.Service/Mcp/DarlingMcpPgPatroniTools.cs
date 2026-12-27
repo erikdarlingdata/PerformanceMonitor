@@ -41,9 +41,9 @@ public sealed class DarlingMcpPgPatroniTools
             return McpHelpers.Refusal("limit", $"limit '{limit}' is outside 1 to 200.");
         }
 
-        var asOfError = McpHelpers.ResolveAsOf(as_of, out var end);
+        var asOfError = McpHelpers.ResolveAsOf(as_of, out var windowEnd);
         if (asOfError != null) return asOfError;
-        DateTime? endUtc = string.IsNullOrWhiteSpace(as_of) ? null : end;
+        DateTime? endUtc = string.IsNullOrWhiteSpace(as_of) ? null : windowEnd;
 
         try
         {
@@ -73,7 +73,7 @@ public sealed class DarlingMcpPgPatroniTools
                 {
                     return McpHelpers.Status(
                         "unavailable",
-                        $"No Patroni snapshot of {resolved.DisplayName} is stored at or before {McpHelpers.FormatUtcInstant(end)}.");
+                        $"No Patroni snapshot of {resolved.DisplayName} is stored at or before {McpHelpers.FormatUtcInstant(windowEnd)}.");
                 }
 
                 if (run is null)
@@ -107,7 +107,7 @@ public sealed class DarlingMcpPgPatroniTools
                 leader = leader.Name,
                 paused = snapshot.Paused,
                 collected_at = McpHelpers.FormatUtcInstant(snapshot.CollectionTimeUtc),
-                stale = end - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter,
+                stale = windowEnd - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter,
                 last_error = lastError,
                 history_error = historyRun?.Failure,
                 members = snapshot.Members.Select(m => new
