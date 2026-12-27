@@ -90,6 +90,7 @@ public sealed partial class DarlingMcpAlertTools
         /* Optional server scope: a named server resolves + scopes; omitted = the whole fleet (the viewer's
            all-servers Alert History default). Unlike the other tools this does NOT force a single server. */
         int? serverId = null;
+        string[]? coverageServers = null;
         var scope = "(all servers)";
         if (!string.IsNullOrWhiteSpace(server_name))
         {
@@ -97,6 +98,7 @@ public sealed partial class DarlingMcpAlertTools
             if (error != null) return error;
             serverId = resolved.ServerId;
             scope = resolved.DisplayName;
+            coverageServers = [resolved.ServerName];
         }
 
         try
@@ -119,19 +121,19 @@ public sealed partial class DarlingMcpAlertTools
                 ? 0L
                 : await DarlingAlertReader.CountDismissedAlertsAsync(postgres, since, windowEnd, serverId, filter, cancellationToken);
 
-            /* #7010: the window-floor notice. The floor is the fleet's collection floor (the data the store holds), never the oldest alert: a window
+            /* #7010: the window-floor notice. The floor is the collection floor of the named server, or of the fleet (#13490), never the oldest alert: a window
                that holds no alert is not truncation, a window that starts before the data is. #7309: the earliest of wait_stats (the collector every
                SQL Server target runs each cycle) and pg_database_stats (the one every PostgreSQL target runs), which DataWindowFloor combines in one read.
                A wait_stats-only floor told a PostgreSQL-only fleet its collection may have stopped, about a table that engine never writes. Lite's twin
                probes wait_stats, because Lite has no PostgreSQL targets. An empty page carries it under hints, because a window the store does not
                reach back to is not a true negative. */
-            var fleetFloorSources = new[]
+            var floorSources = new[]
             {
                 DataWindowFloor.Source.ForCollectorTable("wait_stats"),
                 DataWindowFloor.Source.ForCollectorTable("pg_database_stats"),
             };
             var notice = DarlingServerResolver.WebAllowedServerIds is not null ? McpWindowNotice.Unavailable : await DarlingMcpWindowNotice.ReadAsync(
-                () => DarlingMcpWindowNotice.ProbeScoped(postgres, fleetFloorSources, null, since, windowEnd, cancellationToken),
+                () => DarlingMcpWindowNotice.ProbeScoped(postgres, floorSources, coverageServers, since, windowEnd, cancellationToken),
                 since, windowEnd, "wait_stats or pg_database_stats", emptyAnswer: page.Count == 0, logger: logger, cancellationToken: cancellationToken);
 
             if (page.Count == 0)

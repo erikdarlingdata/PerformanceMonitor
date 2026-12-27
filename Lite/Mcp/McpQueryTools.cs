@@ -191,7 +191,9 @@ public sealed class McpQueryTools
                ratio is omitted rather than invented when a denominator piece is missing. One nowUtc
                backs the aggregate read AND the ratio math, and the two independent reads run
                concurrently (review catches; Darling has both by construction). */
-            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, requestedStart, nowUtc);
+            /* #13457: the share covers the same time as the list, which starts where the data does. */
+            var attributionStart = truncated ? effectiveStart : requestedStart;
+            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, attributionStart, nowUtc);
             var propertiesTask = dataService.GetLatestServerPropertiesAsync(resolved.ServerId);
             await Task.WhenAll(cpuAggregateTask, propertiesTask);
             var cpuAggregate = await cpuAggregateTask;
@@ -199,11 +201,24 @@ public sealed class McpQueryTools
             /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
                which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
                an elastic pool (see CpuAttribution). */
-            var attribution = CpuAttribution.Compute(
-                rows.Sum(r => r.TotalCpuMs) / 1000.0,
-                requestedStart, nowUtc,
-                cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
-                properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+            object AttributionOf(double rankedCpuMs)
+            {
+                var attribution = CpuAttribution.Compute(
+                    rankedCpuMs / 1000.0,
+                    attributionStart, nowUtc,
+                    cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
+                    properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+                var spanNote = truncated
+                    ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(attributionStart)}: ranked CPU and the measured denominator both cover the time from there."
+                    : null;
+                return new
+                {
+                    ranked_cpu_seconds = attribution.RankedCpuSeconds,
+                    sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
+                    attributed_cpu_ratio = attribution.AttributedCpuRatio,
+                    note = spanNote is null ? attribution.Note : (attribution.Note is null ? spanNote : attribution.Note + " " + spanNote)
+                };
+            }
 
             var result = rows.Select(r => new
             {
@@ -264,13 +279,7 @@ public sealed class McpQueryTools
                     : null,
                 /* #3541 A13: the filter that shaped the population, stated on the payload; null when none. */
                 filter_applied = filterApplied,
-                cpu_attribution = new
-                {
-                    ranked_cpu_seconds = attribution.RankedCpuSeconds,
-                    sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
-                    attributed_cpu_ratio = attribution.AttributedCpuRatio,
-                    note = attribution.Note
-                },
+                cpu_attribution = AttributionOf(rows.Sum(r => r.TotalCpuMs)),
                 /* #7725: disclosed, never silent (get_top_procedures_by_cpu's rule, Darling's twin): the dropped databases this read left out
                    and that have no row in the reply. Null when every one of them got rows, or the read left none out. */
                 databases_left_out = DatabasesLeftOut.Named(droppedWithoutRows),
@@ -289,7 +298,12 @@ public sealed class McpQueryTools
             payload["truncated"] = moreThanTop;
             return McpResponseBudget.CapArray(
                 payload, "queries", "heaviest first", "queries", _ => TopQueriesCutRemedy(full_text), McpResponseBudget.DefaultBytes,
-                "budget_truncated", "budget_note", (kept, count) => kept["truncated"] = moreThanTop || count < rows.Count);
+                "budget_truncated", "budget_note", (kept, count) =>
+                {
+                    kept["truncated"] = moreThanTop || count < rows.Count;
+                    /* #13490: the CPU share is that of the rows the cut leaves. */
+                    kept["cpu_attribution"] = JsonSerializer.SerializeToNode(AttributionOf(rows.Take(count).Sum(r => r.TotalCpuMs)), McpHelpers.JsonOptions);
+                });
         }
         catch (Exception ex)
         {
@@ -422,7 +436,9 @@ public sealed class McpQueryTools
 
             /* #2320: same attributed-CPU disclosure as the queries tool — one shared computation, one
                nowUtc backing aggregate and ratio, same concurrent independent reads. */
-            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, requestedStart, nowUtc);
+            /* #13457: the share covers the same time as the list, which starts where the data does. */
+            var attributionStart = truncated ? effectiveStart : requestedStart;
+            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, attributionStart, nowUtc);
             var propertiesTask = dataService.GetLatestServerPropertiesAsync(resolved.ServerId);
             await Task.WhenAll(cpuAggregateTask, propertiesTask);
             var cpuAggregate = await cpuAggregateTask;
@@ -430,11 +446,24 @@ public sealed class McpQueryTools
             /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
                which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
                an elastic pool (see CpuAttribution). */
-            var attribution = CpuAttribution.Compute(
-                rows.Sum(r => r.TotalCpuMs) / 1000.0,
-                requestedStart, nowUtc,
-                cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
-                properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+            object AttributionOf(double rankedCpuMs)
+            {
+                var attribution = CpuAttribution.Compute(
+                    rankedCpuMs / 1000.0,
+                    attributionStart, nowUtc,
+                    cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
+                    properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+                var spanNote = truncated
+                    ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(attributionStart)}: ranked CPU and the measured denominator both cover the time from there."
+                    : null;
+                return new
+                {
+                    ranked_cpu_seconds = attribution.RankedCpuSeconds,
+                    sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
+                    attributed_cpu_ratio = attribution.AttributedCpuRatio,
+                    note = spanNote is null ? attribution.Note : (attribution.Note is null ? spanNote : attribution.Note + " " + spanNote)
+                };
+            }
 
             var result = rows.Select(r => new
             {
@@ -477,13 +506,7 @@ public sealed class McpQueryTools
                 truncation_note = truncated
                     ? "The window reaches further back than this server's raw procedure_stats retains (or this server has been monitored for less time than that), so the older part of it was not read."
                     : null,
-                cpu_attribution = new
-                {
-                    ranked_cpu_seconds = attribution.RankedCpuSeconds,
-                    sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
-                    attributed_cpu_ratio = attribution.AttributedCpuRatio,
-                    note = attribution.Note
-                },
+                cpu_attribution = AttributionOf(rows.Sum(r => r.TotalCpuMs)),
                 /* #5633 review (finding D): null when the read left no database out. */
                 databases_left_out = DatabasesLeftOut.Named(leftOutWithoutRows),
                 databases_left_out_count = DatabasesLeftOut.Count(leftOutWithoutRows),
@@ -500,7 +523,9 @@ public sealed class McpQueryTools
                 node["truncated"] = moreThanTop;
             });
             /* #12909: the page ends at the last whole row that fits the response budget. */
-            return McpResponseBudget.CapProceduresReply(reply, offset, windowEnd, moreThanTop);
+            /* #13490: the CPU share is that of the rows the cut leaves. */
+            return McpResponseBudget.CapProceduresReply(reply, offset, windowEnd, moreThanTop, onKept: (kept, count) =>
+                kept["cpu_attribution"] = JsonSerializer.SerializeToNode(AttributionOf(rows.Take(count).Sum(r => r.TotalCpuMs)), McpHelpers.JsonOptions));
         }
         catch (Exception ex)
         {

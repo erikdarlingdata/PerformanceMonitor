@@ -111,4 +111,16 @@ public sealed class HourlyAttributionSpanTests
         Assert.Equal(asOf, to);
         Assert.Null(note);
     }
+
+    [Fact]
+    public void Raw_DataThatStartsLate_DividesFromWhereItStarts()
+    {
+        var start = Day.AddHours(10);
+        var asOf = Day.AddHours(20);
+        var (from, to, note) = DarlingMcpDataTools.HourlyAttributionSpan(false, start, asOf, Day.AddHours(16), null);
+
+        Assert.Equal(Day.AddHours(16), from);
+        Assert.Equal(asOf, to);
+        Assert.NotNull(note);
+    }
 }

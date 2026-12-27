@@ -244,6 +244,9 @@ public sealed class LiteMcpResponseBudget8568Tests : IDisposable
         /* Fewer rows asked for returns queries the cut page already held, and none it left out. */
         var fewer = AssertWithinBudget("get_top_queries_by_cpu fewer", await McpQueryTools.GetTopQueriesByCpu(_service, _serverManager, ServerName, top: held.Count - 1));
         Assert.All(fewer.GetProperty("queries").EnumerateArray(), r => Assert.Contains(r.GetProperty("query_hash").GetString()!, held));
+        /* #13490 and #13457: the share is that of the rows in the answer, from where the list's data starts. */
+        AssertShareCoversTheAnswer(wide, "queries");
+
         var note = wide.GetProperty("budget_note").GetString();
         Assert.DoesNotContain("row count", note, StringComparison.Ordinal);
         Assert.Contains("database_name", note, StringComparison.Ordinal);
@@ -285,6 +288,7 @@ public sealed class LiteMcpResponseBudget8568Tests : IDisposable
         Assert.InRange(seen.Count, 1, procedures - 1);
         Assert.Equal(expected.Take(seen.Count), seen);
         Assert.True(page.GetProperty("truncated").GetBoolean());
+        AssertShareCoversTheAnswer(page, "procedures");
 
         for (var calls = 0; calls < 20 && page.TryGetProperty("budget_truncated", out var budgetCut) && budgetCut.GetBoolean(); calls++)
         {
@@ -403,6 +407,14 @@ public sealed class LiteMcpResponseBudget8568Tests : IDisposable
         }
 
         Assert.Equal(Enumerable.Range(100, tasks), seen);
+    }
+
+    private static void AssertShareCoversTheAnswer(JsonElement answer, string rowsKey)
+    {
+        var share = answer.GetProperty("cpu_attribution");
+        Assert.Equal(answer.GetProperty(rowsKey).EnumerateArray().Sum(r => r.GetProperty("total_cpu_ms").GetDouble()) / 1000.0,
+            share.GetProperty("ranked_cpu_seconds").GetDouble(), 0);
+        Assert.Contains(answer.GetProperty("effective_start").GetString()!, share.GetProperty("note").GetString()!, StringComparison.Ordinal);
     }
 
     private static string ProcedureName(int i) => $"usp_{i:D3}_" + new string('n', 110);

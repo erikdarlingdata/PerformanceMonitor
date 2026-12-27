@@ -340,10 +340,15 @@ public static class McpResponseBudget
     /// #12909: get_top_procedures_by_cpu's reply held to the budget, heaviest first. A reply that fits is returned unchanged.
     /// <paramref name="moreThanTop"/> keeps <c>truncated</c> true for either cut. The note names the call that returns the rows left off.
     /// </summary>
-    public static string CapProceduresReply(string reply, int offset, DateTime windowEndUtc, bool moreThanTop, int budgetBytes = DefaultBytes)
+    public static string CapProceduresReply(string reply, int offset, DateTime windowEndUtc, bool moreThanTop, int budgetBytes = DefaultBytes,
+        Action<System.Text.Json.Nodes.JsonObject, int>? onKept = null)
     {
         return CapOffsetReply(reply, "procedures", "heaviest first", "procedures", "top", offset, AsOfArgument(windowEndUtc),
-            (payload, count, inScope) => payload["truncated"] = moreThanTop || count < inScope, budgetBytes);
+            (payload, count, inScope) =>
+            {
+                payload["truncated"] = moreThanTop || count < inScope;
+                onKept?.Invoke(payload, count);
+            }, budgetBytes);
     }
 
     /// <summary>
