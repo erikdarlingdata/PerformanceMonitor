@@ -59,6 +59,14 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)";
 VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
             CollectionIdGenerator.Next(), lastRun.AddMinutes(1), ServerId, ServerName, db, query, plan, plan * 1000 + lastRun.Minute, lastRun.AddMinutes(-30), lastRun, executions, forcedWhenSampled);
 
+    /// <summary>One stored snapshot of one interval, with its first execution apart from its last and one value for its CPU, duration and maximum duration.</summary>
+    private static Task SnapshotAsync(NpgsqlConnection c, CancellationToken ct, string db, long query, long plan, long interval, DateTime? first, DateTime last, DateTime collected, long executions, long us) =>
+        Exec(c, ct, @"INSERT INTO query_store_stats
+(collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, runtime_stats_interval_id,
+ first_execution_time, last_execution_time, execution_count, avg_cpu_time_us, avg_duration_us, max_duration_us)
+VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9::timestamp,$10,$11,$12,$12,$12)",
+            CollectionIdGenerator.Next(), collected, ServerId, ServerName, db, query, plan, interval, (object?)first ?? DBNull.Value, last, executions, us);
+
     private sealed record Rig(NpgsqlDataSource Postgres, NpgsqlConnection Connection);
 
     private static async Task<T> WithStoreAsync<T>(Func<Rig, CancellationToken, Task<T>> body)
@@ -272,6 +280,113 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
             Assert.Equal(T0.AddMinutes(15), fact.FirstSeen);
             Assert.Equal(ForcedPlanState.Working, fact.State);
             Assert.Equal(2, fact.ForcedExecutions);
+            return 0;
+        });
+    }
+
+    /// <summary>#13642: the interval that began before the force was first seen and ran after it is apart from the runs since, for the forced plan and
+    /// for the others, and still decides the state. Every force is first seen at T0.</summary>
+    [Fact]
+    public async Task TheIntervalTheForceFallsIn_IsApartFromTheRunsSince_AndStillDecidesTheState()
+    {
+        await WithStoreAsync(async (rig, ct) =>
+        {
+            const string db = "MixedDb";
+            var c = rig.Connection;
+            foreach (var minutes in new[] { 0, 30, 60 })
+                await CaptureAsync(c, ct, db, T0.AddMinutes(minutes), (11, 1, 0, null), (21, 2, 0, null), (31, 3, 0, null));
+
+            /* Query 1: plan 10 ran 5000 times in the mixed interval, stored twice while it was open, and 3 times after it. Plan 11 first ran at T0 itself. */
+            await SnapshotAsync(c, ct, db, 1, 10, 1, T0.AddMinutes(-40), T0.AddMinutes(2), T0.AddMinutes(5), 4990, 90_000);
+            await SnapshotAsync(c, ct, db, 1, 10, 1, T0.AddMinutes(-40), T0.AddMinutes(12), T0.AddMinutes(15), 5000, 90_000);
+            await SnapshotAsync(c, ct, db, 1, 10, 2, T0.AddMinutes(30), T0.AddMinutes(50), T0.AddMinutes(55), 3, 1_000);
+            await SnapshotAsync(c, ct, db, 1, 11, 1, T0, T0.AddMinutes(20), T0.AddMinutes(25), 7, 2_000);
+            /* Query 2: the forced plan has only the mixed interval. Plan 20 last ran before T0 and was collected after it. */
+            await SnapshotAsync(c, ct, db, 2, 21, 1, T0.AddMinutes(-30), T0.AddMinutes(10), T0.AddMinutes(15), 100, 5_000);
+            await SnapshotAsync(c, ct, db, 2, 20, 1, T0.AddMinutes(-30), T0.AddMinutes(-5), T0.AddMinutes(5), 800, 5_000);
+            /* Query 3: the other plan's interval has no stored first execution, so when it began is not known. */
+            await SnapshotAsync(c, ct, db, 3, 30, 1, null, T0.AddMinutes(10), T0.AddMinutes(15), 50, 5_000);
+
+            var forces = await ReadAsync(rig, ct);
+
+            var both = forces[(db, 11)];
+            Assert.Equal(ForcedPlanState.Ignored, both.State);
+            Assert.Equal(7, both.ForcedExecutions);
+            Assert.Null(both.ForcedMixed);
+            var other = Assert.Single(both.OtherPlans);
+            Assert.Equal(3, other.Executions);
+            Assert.Equal((1_000d, 1_000d, 1_000L), (other.Run!.Value.AvgCpuUs, other.Run.Value.AvgDurationUs, other.Run.Value.MaxDurationUs));
+            Assert.Equal(T0.AddMinutes(50), other.LastExecution);
+            Assert.Equal(5000, other.Mixed!.Value.Executions);
+
+            var onlyMixed = forces[(db, 21)];
+            Assert.Equal(ForcedPlanState.Working, onlyMixed.State);
+            Assert.Equal(0, onlyMixed.ForcedExecutions);
+            Assert.Null(onlyMixed.ForcedRun);
+            Assert.Equal(100, onlyMixed.ForcedMixed!.Value.Executions);
+            Assert.Equal(T0.AddMinutes(10), onlyMixed.ForcedLastExecution);
+            Assert.Empty(onlyMixed.OtherPlans);
+
+            var unknownStart = forces[(db, 31)];
+            Assert.Equal(ForcedPlanState.Ignored, unknownStart.State);
+            Assert.Null(unknownStart.ForcedMixed);
+            Assert.Equal((0L, 50L), (Assert.Single(unknownStart.OtherPlans).Executions, unknownStart.OtherPlans[0].Mixed!.Value.Executions));
+            return 0;
+        });
+    }
+
+    /// <summary>#13642: the answers of both tools. A plan that ran only in the mixed interval has a null count beside that interval's, never 0, a note
+    /// says so only where it applies, and the busiest plans since the force are listed before one whose runs can be from before it.</summary>
+    [Fact]
+    public async Task TheTools_NameTheMixedInterval_AndListTheBusiestPlansSinceTheForceFirst()
+    {
+        await WithStoreAsync(async (rig, ct) =>
+        {
+            var c = rig.Connection;
+            foreach (var db in new[] { "MixedDb", "PlainDb" })
+                await CaptureAsync(c, ct, db, T0, (11, 1, 0, null));
+            /* Plan 1 ran 9000 times in the mixed interval only. Plans 2 to 6 ran 1 to 5 times after it. */
+            await SnapshotAsync(c, ct, "MixedDb", 1, 1, 1, T0.AddMinutes(-40), T0.AddMinutes(2), T0.AddMinutes(5), 9000, 5_000);
+            for (var plan = 2; plan <= 6; plan++)
+                await SnapshotAsync(c, ct, "MixedDb", 1, plan, 2, T0.AddMinutes(30), T0.AddMinutes(40), T0.AddMinutes(45), plan - 1, 5_000);
+            await SnapshotAsync(c, ct, "MixedDb", 1, 11, 1, T0.AddMinutes(-40), T0.AddMinutes(3), T0.AddMinutes(5), 60, 5_000);
+            await SnapshotAsync(c, ct, "PlainDb", 1, 11, 2, T0.AddMinutes(30), T0.AddMinutes(40), T0.AddMinutes(45), 8, 5_000);
+
+            var asOf = AsOf.ToString("o", CultureInfo.InvariantCulture);
+            async Task<JsonElement> ForcesAsync(string db)
+            {
+                using var doc = JsonDocument.Parse(await DarlingMcpForcedPlanTools.GetForcedPlans(rig.Postgres, ServerName, 24, asOf, DatabaseFilter.One(db), ct));
+                return doc.RootElement.Clone();
+            }
+
+            async Task<JsonElement> HistoryAsync(string db)
+            {
+                using var doc = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, db, 1, ServerName, 24, asOf, cancellationToken: ct));
+                return doc.RootElement.Clone();
+            }
+
+            var mixed = await ForcesAsync("MixedDb");
+            var mixedHistory = await HistoryAsync("MixedDb");
+            foreach (var answer in new[] { mixed, mixedHistory })
+            {
+                var force = Assert.Single(answer.GetProperty("forced_plans").EnumerateArray());
+                var forced = force.GetProperty("forced_plan");
+                Assert.Equal(JsonValueKind.Null, forced.GetProperty("execution_count").ValueKind);
+                Assert.Equal(60, forced.GetProperty("mixed_interval").GetProperty("execution_count").GetInt64());
+                Assert.Equal(JsonValueKind.String, forced.GetProperty("last_execution_time").ValueKind);
+                Assert.Equal(new long[] { 6, 5, 4, 3, 2 }, force.GetProperty("other_plans").EnumerateArray().Select(p => p.GetProperty("plan_id").GetInt64()).ToArray());
+                Assert.Equal(6, force.GetProperty("other_plans_total").GetInt32());
+            }
+
+            Assert.Contains("mixed_interval", mixed.GetProperty("note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(JsonValueKind.String, mixedHistory.GetProperty("forced_plans_note").ValueKind);
+
+            var plain = await ForcesAsync("PlainDb");
+            var ran = Assert.Single(plain.GetProperty("forced_plans").EnumerateArray()).GetProperty("forced_plan");
+            Assert.Equal(8, ran.GetProperty("execution_count").GetInt64());
+            Assert.False(ran.TryGetProperty("mixed_interval", out _));
+            Assert.DoesNotContain("mixed_interval", plain.GetProperty("note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(JsonValueKind.Null, (await HistoryAsync("PlainDb")).GetProperty("forced_plans_note").ValueKind);
             return 0;
         });
     }
