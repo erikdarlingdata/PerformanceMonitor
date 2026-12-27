@@ -137,6 +137,8 @@ let putStatus = 200;
 let signedOut = false;
 let heldPut = null; /* set to an array to hold each save until the scenario releases it */
 let heldRead = null; /* the same for each read of the Database States and Collector Schedules tabs */
+let expectedState = "ONLINE"; /* what the store answers for Sales */
+let everyMinutes = 1; /* and for wait_stats */
 let serverList = ["SRV1", "SRV2"]; /* null fails the read of the list */
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(String(url), "http://viewer.test");
@@ -168,10 +170,10 @@ globalThis.fetch = async (url, init = {}) => {
   }
   if (ADMIN && u.pathname === "/api/service-flags") return reply(200, { flags: null });
   if (ADMIN && u.pathname === "/api/database-states") {
-    return reply(200, { can_edit: true, allowed_states: ["ONLINE", "OFFLINE", "RESTORING"], databases: [{ database_name: "Sales", current_state: "ONLINE", expected_state: "ONLINE", is_user_override: false }] });
+    return reply(200, { can_edit: true, allowed_states: ["ONLINE", "OFFLINE", "RESTORING"], databases: [{ database_name: "Sales", current_state: "ONLINE", expected_state: expectedState, is_user_override: false }] });
   }
   if (ADMIN && u.pathname === "/api/collector-schedules") {
-    return reply(200, { can_edit: true, collectors: [{ collector: "wait_stats", enabled: true, frequency_minutes: 1, run_at: "", retention_days: 30, default_retention_days: 30, databases: "", source: "Default" }] });
+    return reply(200, { can_edit: true, collectors: [{ collector: "wait_stats", enabled: true, frequency_minutes: everyMinutes, run_at: "", retention_days: 30, default_retention_days: 30, databases: "", source: "Default" }] });
   }
   if (u.pathname === "/api/session") return reply(200, { can_edit: true, managed_store: true });
   if (u.pathname === "/api/catalog") {
@@ -473,6 +475,75 @@ const scenarios = {
     out.after = sent();
     out.typed = box().value;
     out.unsaved = tabAsks();
+    return out;
+  },
+  /* The value on screen is put back while a reset or a save runs. */
+  async adminPutBack() {
+    window.confirm = () => true;
+    const store = (v) => { if (kind === "states") expectedState = v; else everyMinutes = v; };
+    const during = async (start, edit) => {
+      heldPut = [];
+      await start();
+      edit();
+      const held = heldPut;
+      heldPut = null;
+      return async () => { held.forEach((r) => r()); await flush(); };
+    };
+    const reset = async () => { all(main).find((n) => /^reset-/.test(n.attrs["data-action"] || "")).fire("click"); await flush(); };
+    const look = () => ({ typed: box().value, unsaved: tabAsks() });
+    const builtIn = box().value;
+    store(FIRST);
+    await redraw();
+    const out = { before: look() };
+    let answer = await during(reset, () => { type(SECOND); type(FIRST); });
+    store(builtIn);
+    await answer();
+    out.reset = look();
+    writes.length = 0;
+    /* This save stores the edit, and the value it replaces is typed again before the answer. */
+    answer = await during(save, () => { type(SECOND); type(builtIn); });
+    store(FIRST);
+    await answer();
+    out.save = look();
+    /* The edit equals what the store holds once the write is answered. */
+    answer = await during(reset, () => { type(SECOND); type(FIRST); });
+    await answer();
+    out.equal = look();
+    type(SECOND);
+    type(FIRST);
+    out.revert = look();
+    return out;
+  },
+  /* A write of the first server is answered after SRV2 was picked, and then once more with a refusal. */
+  async adminAnswerElsewhere() {
+    window.confirm = () => true;
+    const strips = () => all(main).filter((n) => /(^| )strip( |$)/.test(n.className)).map((n) => n.textContent);
+    const own = picker().value;
+    const reset = async () => { all(main).find((n) => /^reset-/.test(n.attrs["data-action"] || "")).fire("click"); await flush(); };
+    const late = async (start, status) => {
+      await pick(own);
+      heldPut = [];
+      await start();
+      await pick("SRV2");
+      const before = strips();
+      putStatus = status;
+      heldPut.forEach((r) => r());
+      heldPut = null;
+      await flush();
+      putStatus = 200;
+      return strips().filter((t) => !before.includes(t));
+    };
+    const saveEdit = async () => { type(FIRST); await save(); };
+    const out = { resetDone: await late(reset, 200), resetRefused: await late(reset, 400) };
+    /* The edit being saved is still unsaved, so the picker asks. */
+    const pickAndLeave = async () => { await saveEdit(); await pick("SRV2"); await press("Leave without saving"); };
+    out.saveDone = await late(pickAndLeave, 200);
+    out.saveRefused = await late(pickAndLeave, 400);
+    out.server = picker().value;
+    await pick(own);
+    const before = strips();
+    await reset();
+    out.sameServer = strips().filter((t) => !before.includes(t)).length;
     return out;
   },
   async adminResetOtherField() {
