@@ -153,7 +153,7 @@ public sealed class DarlingMcpPgSequenceCapacityTools
                 sequence = g.Row.SequenceName,
                 owner_table = g.Row.OwnerTable,
                 owner_column = g.Row.OwnerColumn,
-                fix = $"GRANT SELECT ON SEQUENCE {QuoteIdent(g.Row.SchemaName)}.{QuoteIdent(g.Row.SequenceName)} TO <the monitoring login>; (USAGE also works)",
+                fix = $"GRANT SELECT ON SEQUENCE {PgCommandName.Qualify(g.Row.SchemaName, g.Row.SequenceName)} TO <the monitoring login>; (USAGE also works)",
             }).ToList();
 
             if (listed.Count == 0 && notReadableNodes.Count == 0)
@@ -221,13 +221,5 @@ public sealed class DarlingMcpPgSequenceCapacityTools
         {
             return McpHelpers.FormatError("get_pg_sequence_capacity", ex);
         }
-    }
-
-    /// <summary>A name as a PostgreSQL identifier, quoted when it is not plain lowercase, so the grant in <c>fix</c> runs as written.</summary>
-    private static string QuoteIdent(string? name)
-    {
-        var n = name ?? "";
-        var plain = n.Length > 0 && (char.IsAsciiLetterLower(n[0]) || n[0] == '_') && n.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '_');
-        return plain ? n : "\"" + n.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
     }
 }

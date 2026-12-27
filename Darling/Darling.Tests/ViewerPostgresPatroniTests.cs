@@ -86,14 +86,17 @@ public sealed class ViewerPostgresPatroniTests
             serverId, DarlingMcpTestData.Naive(DateTime.UtcNow));
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
-        var read = await viewer.GetPgPatroniAsync(serverId, ct);
+        var read = await viewer.GetPgPatroniAsync(serverId, DateTime.UtcNow, ct);
 
         Assert.Equal(2, read!.Snapshot!.Members.Count);
         Assert.Contains("HTTP 500", PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated).Detail!, StringComparison.Ordinal);
         Assert.False(read.HistoryTruncated);
 
+        /* A range that ends before the snapshot shows none of it. */
+        Assert.Null((await viewer.GetPgPatroniAsync(serverId, DateTime.UtcNow.AddHours(-1), ct))!.Snapshot);
+
         await DarlingMcpPgPatroniToolsLiveTests.StoreTimelinesAsync(connection, serverId, 21);
-        var cut = await viewer.GetPgPatroniAsync(serverId, ct);
+        var cut = await viewer.GetPgPatroniAsync(serverId, DateTime.UtcNow, ct);
         Assert.Equal((20, 21L, true), (cut!.History.Count, cut.History[0].Timeline, cut.HistoryTruncated));
         var older = PgDisplay.PatroniHistoryNote(null, true);
         Assert.NotEqual("", older.Text);
@@ -101,7 +104,7 @@ public sealed class ViewerPostgresPatroniTests
         Assert.Contains(older.Text, PgDisplay.PatroniHistoryNote(cut.HistoryRun, true).Text, StringComparison.Ordinal);
 
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET patroni_urls = NULL WHERE server_id = $1", serverId);
-        Assert.Null(await viewer.GetPgPatroniAsync(serverId, ct));
+        Assert.Null(await viewer.GetPgPatroniAsync(serverId, DateTime.UtcNow, ct));
     }
 
     [Fact]
@@ -115,5 +118,8 @@ public sealed class ViewerPostgresPatroniTests
         Assert.StartsWith("Failover is paused. Last read ", note);
         Assert.EndsWith("more than 5 minutes ago. address 1: HTTP 503.", note);
         Assert.Equal("", PgDisplay.PatroniNote(old with { CollectionTimeUtc = now, Paused = false }, new("SUCCESS", null), now));
+
+        /* A range that ends later today is judged at the present time. */
+        Assert.Equal("", PgDisplay.PatroniNote(old with { CollectionTimeUtc = now, Paused = false }, new("SUCCESS", null), now.AddHours(8)));
     }
 }

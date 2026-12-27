@@ -112,7 +112,7 @@ public partial class ViewerServerTab : IDisposable
             }
         }
 
-        foreach (var (chart, _) in _pgTrendCharts.Values)
+        foreach (var (chart, _, _, _, _) in _pgTrendCharts.Values)
         {
             ChartStyle.Restyle(chart);
             chart.Refresh();

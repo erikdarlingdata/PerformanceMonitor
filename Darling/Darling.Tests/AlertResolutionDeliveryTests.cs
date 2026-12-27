@@ -565,7 +565,7 @@ public sealed class AlertResolutionDeliveryTests
             };
             Rig? rig = null;
             var deliverer = new DarlingAlertDeliverer(
-                settings, history, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => rig!.Now);
+                settings, history, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => rig?.Now ?? FiredAt);
             rig = new Rig { Deliverer = deliverer, History = history };
             return rig;
         }

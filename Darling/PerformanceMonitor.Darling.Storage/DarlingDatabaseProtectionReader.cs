@@ -86,6 +86,8 @@ public static class DarlingDatabaseProtectionReader
     /// must be in every <c>database_states</c> capture from there to <c>create_date</c>, because an id is reused after a drop.
     /// Its new name comes from the first capture after <c>create_date</c>, where the earlier name must be gone: a listener failover puts another
     /// instance, with its own ids, behind the same <c>server_id</c>.
+    /// Both names must share a file path in <c>database_size_stats</c>, on each side of <c>create_date</c> (#13587): a rename keeps the paths, and
+    /// a database created within a minute of a drop can take the dropped one's id. With no size row on one side the database counts as new.
     /// Each time and row is its own LATERAL, so it is an index seek. A time subquery as a join condition runs once per stored row.
     /// </summary>
     public const string PriorNameJoinSql = @"
@@ -123,6 +125,28 @@ LEFT JOIN LATERAL
           FROM collect.database_protection AS x
           WHERE x.server_id = d.server_id AND x.collection_time = seen.collection_time AND x.database_name = known.database_name
           LIMIT 1) AS p
+    CROSS JOIN LATERAL
+         (SELECT MAX(x.collection_time) AS collection_time
+          FROM collect.database_size_stats AS x
+          WHERE x.server_id = d.server_id
+          AND   x.collection_time > d.create_date - interval '1 day' AND x.collection_time <= d.create_date
+          AND   known.database_name IS NOT NULL) AS sized_before
+    CROSS JOIN LATERAL
+         (SELECT MAX(x.collection_time) AS collection_time
+          FROM collect.database_size_stats AS x
+          WHERE x.server_id = d.server_id
+          AND   x.collection_time > d.create_date AND x.collection_time <= d.collection_time
+          AND   sized_before.collection_time IS NOT NULL) AS sized_since
+    CROSS JOIN LATERAL
+         (SELECT array_agg(lower(x.physical_name)) AS paths
+          FROM collect.database_size_stats AS x
+          WHERE x.server_id = d.server_id AND x.collection_time = sized_before.collection_time AND x.database_name = known.database_name) AS files
+    CROSS JOIN LATERAL
+         (SELECT 1 AS found
+          FROM collect.database_size_stats AS x
+          WHERE x.server_id = d.server_id AND x.collection_time = sized_since.collection_time AND x.database_name = d.database_name
+          AND   lower(x.physical_name) = ANY (files.paths)
+          LIMIT 1) AS same_file
     WHERE NOT EXISTS (
             SELECT 1 FROM collect.database_states AS x
             WHERE x.server_id = d.server_id

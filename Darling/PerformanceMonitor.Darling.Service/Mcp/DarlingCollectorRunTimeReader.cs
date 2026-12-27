@@ -18,9 +18,9 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #4938: the service's side of <see cref="CollectorRunTimeReads"/>, for <c>get_collection_health</c>. It supplies the
-/// service's read deadline, its server clock, its log, and the worker's connect-time floor: a last run older than
-/// <see cref="DarlingWorker.WatermarkFloorLookback"/> counts as never run
-/// (<see cref="DarlingWorker.ReadCollectorWatermarksAsync"/>).
+/// service's read deadline, its server clock and its log. A last run older than
+/// <see cref="CollectorRunTimeReads.LastRunLookbackFor"/> counts as never run, as in
+/// <see cref="DarlingWorker.ReadCollectorWatermarksAsync"/>.
 /// </summary>
 internal static class DarlingCollectorRunTimeReader
 {
@@ -34,7 +34,7 @@ internal static class DarlingCollectorRunTimeReader
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorHealth> rows, DateTime nowUtc,
         Microsoft.Extensions.Logging.ILogger? logger = null, CancellationToken cancellationToken = default) =>
         CollectorRunTimeReads.ReadAsync(
-            postgres, serverId, rows.Select(ToRow).ToList(), nowUtc, DarlingWorker.WatermarkFloorLookback, McpCommandDeadlines.ReadSeconds,
+            postgres, serverId, rows.Select(ToRow).ToList(), nowUtc, McpCommandDeadlines.ReadSeconds,
             async token => (await DarlingServerClockReader.ReadAsync(postgres, serverId, token)).ToUtc,
             () => WarnDenied(WarnTo(logger)), cancellationToken);
 
@@ -71,7 +71,7 @@ internal static class DarlingCollectorRunTimeReader
     internal static IReadOnlyDictionary<string, CollectorRunTimeReading> Compute(
         int serverId, IReadOnlyList<ScheduleOverride> overrides, IEnumerable<CollectorHealth> rows,
         Func<DateTime, DateTime> localToUtc, DateTime nowUtc) =>
-        CollectorRunTimeReads.Compute(serverId, overrides, rows.Select(ToRow), localToUtc, nowUtc, DarlingWorker.WatermarkFloorLookback);
+        CollectorRunTimeReads.Compute(serverId, overrides, rows.Select(ToRow), localToUtc, nowUtc);
 
     internal static string? SkippedDayNoteFor(CollectorHealth row, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc) =>
         CollectorRunTimeReads.SkippedDayNoteFor(ToRow(row), intervalMinutes, nextRunUtc, nowUtc);

@@ -161,6 +161,35 @@ public static class ComposeCompiler
             + $"WHERE collection_time >= {startParam} AND collection_time <= {endParam} AND (collection_time < {edgeStartParam} OR collection_time >= {edgeEndParam}))";
     }
 
+    /// <summary>
+    /// The FROM item of a rollup panel whose window the rollup's whole buckets do not cover (#13400), under the fact alias and with the rollup's
+    /// column names. The casts give every arm the same types, which PostgreSQL needs to plan each arm on its own. A raw row's bucket is no
+    /// earlier than its arm's start, so the window filter keeps a partial first hour.
+    /// </summary>
+    internal static string RollupEdgesRelation(string sourceTable, ComposeRollupEdges edges, Func<DateTime, string> paramFor)
+    {
+        var groups = ComposeHybridColumns.GroupColumns[sourceTable];
+        var bases = ComposeHybridColumns.Measures;
+        var rollupCols = string.Join(", ", groups.Append(ComposeRoute.CaggTimeColumn)
+            .Concat(bases.Values.SelectMany(b => new[] { b + "_sum", b + "_min", b + "_max" }))
+            .Append("sample_count").Select(c => $"{FactAlias}.{c}"));
+        var arms = edges.Legs!.Select(leg =>
+        {
+            var from = paramFor(leg.FromUtc);
+            var to = paramFor(leg.ToUtc);
+            if (leg.FromClause is not null)
+            {
+                return $"SELECT {rollupCols} FROM {leg.FromClause} WHERE {FactAlias}.{ComposeRoute.CaggTimeColumn} >= {from} AND {FactAlias}.{ComposeRoute.CaggTimeColumn} < {to}";
+            }
+
+            var measures = string.Join(", ", bases.Select(kv => $"CAST({kv.Key} AS numeric) AS {kv.Value}_sum, {kv.Key} AS {kv.Value}_min, {kv.Key} AS {kv.Value}_max"));
+            return $"SELECT {string.Join(", ", groups)}, GREATEST(date_trunc('hour', collection_time), {from}) AS {ComposeRoute.CaggTimeColumn}, {measures}, CAST(1 AS bigint) AS sample_count"
+                + $" FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} WHERE collection_time >= {from} AND collection_time {(leg.IncludesEnd ? "<=" : "<")} {to}"
+                + (edges.KeepsUnmeasuredRows ? string.Empty : $" AND {MeasuredDeltaPredicate}");
+        });
+        return "(" + string.Join("\nUNION ALL ", arms) + $") AS {FactAlias}";
+    }
+
     /// <summary>What a <see cref="ComposeMeasure.SumPerCapture"/> panel needs from its fact relation: the measures it selects (the primary,
     /// the overlay, a ratio's operands), the grouped dimension columns, and the filter predicates, which apply to the rows before the sum.</summary>
     private sealed record PerCaptureSum(IReadOnlyList<ComposeMeasure> Measures, IReadOnlyList<string> GroupColumns, IReadOnlyList<string> Filters);
@@ -268,7 +297,7 @@ public static class ComposeCompiler
                FROM-clause item is already a complete, aliased relation, so BuildFactRelation returns it
                whole and AppendFactBody's own " AS f" suffix applies to it as a no-op repeat of the SAME
                alias the clause already carries — see the guard in DarlingComposeTests pinning that shape. */
-            return route.CaggFromClause ?? $"{PgSchemaGenerator.CollectSchema}.{route.CaggRelation!}";
+            return route.EdgesFromClause ?? route.CaggFromClause ?? $"{PgSchemaGenerator.CollectSchema}.{route.CaggRelation!}";
         }
 
         /* #5710: a cpu_scheduler_stats collection written before the collector fix is split across several rows that share a
@@ -718,6 +747,23 @@ public static class ComposeCompiler
             edgeEndParam = p.AddTimestamp(route.EdgeEndUtc!.Value);
         }
 
+        /* #13400: the partial hours at both ends, and the hours the rollup does not hold yet, come from raw. */
+        var rollupEdges = ComposeRollupEdges.For(plan.Measure.SourceTable, route, context.StartUtc, context.EndUtc, context.NowUtc, context.Rollups, context.Coverage);
+        if (rollupEdges?.Legs is not null)
+        {
+            var bound = new Dictionary<DateTime, string> { [context.StartUtc] = startParam, [context.EndUtc] = endParam };
+            route = route with
+            {
+                EdgesFromClause = RollupEdgesRelation(plan.Measure.SourceTable, rollupEdges,
+                    at => bound.TryGetValue(at, out var known) ? known : bound[at] = p.AddTimestamp(at)),
+            };
+        }
+
+        if (rollupEdges?.Notice is not null)
+        {
+            route = route with { EdgeNotice = rollupEdges.Notice };
+        }
+
         /* #11932: a fleet read of query_stats reads most of the rollup's chunk for its middle, and a panel that names no hash filter has no use for
            the rollup's hash-led covering indexes. It reads the middle by time (see HourlyRawEdgesRelation). A panel scoped to servers, or filtered to a
            query hash, keeps the index it can use. procedure_stats has no hash-led covering index, so its middle needs nothing. */
@@ -975,8 +1021,8 @@ public static class ComposeCompiler
             /* A rollup bucket is stamped at its START, so a CAGG route's window end is EXCLUSIVE: with the end
                exactly on a bucket start, `bucket <= end` would also take the whole hour (or, on the daily tier,
                the whole day) that begins there, which lies after the window. A raw route stamps a sample when it
-               was taken, so a sample at the end still counts and it keeps `<=`. */
-            var endOperator = route.IsCagg ? " < " : " <= ";
+               was taken, so a sample at the end still counts and it keeps `<=`. A rollup FROM item with raw edges ends each arm itself. */
+            var endOperator = route.IsCagg && route.EdgesFromClause is null ? " < " : " <= ";
             sql.Append(indent).Append("WHERE ").Append(FactAlias).Append('.').Append(timeColumn).Append(" >= ").Append(startParam).Append('\n');
             sql.Append(indent).Append("  AND ").Append(FactAlias).Append('.').Append(timeColumn).Append(endOperator).Append(endParam).Append('\n');
             if (hasServerScope)

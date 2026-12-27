@@ -51,11 +51,13 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     private readonly Func<AlertMuteContext, bool>? _isAlertMuted;
     private readonly Func<DateTime> _utcNow;
 
+    /// <summary>When this deliverer was built, at the precision history stores: every fire since is in memory.</summary>
+    private readonly DateTime _startedAtUtc;
+
     /* #5825: where each open alert's delivered fires went, keyed (server key, firing metric name, and the subject for a
        metric whose subjects clear one at a time, #13440), so its clear goes to
        those destinations and nowhere else. Written after a fire reaches at least one channel, removed by the clear. The
-       fast path only: a clear this memory knows nothing of (a service restart since the fire) reads the alert's delivered
-       fire rows from history instead (ReadDeliveredFireAsync). Guarded by its own lock. */
+       fires from before this deliverer was built come from history (ReadDeliveredFireAsync). Guarded by its own lock. */
     private readonly Dictionary<(string ServerKey, string MetricName, string? Subject), DeliveredFire> _deliveredFires = new();
 
     /// <param name="resolveServerOverride">
@@ -80,6 +82,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     {
         _isAlertMuted = isAlertMuted;
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
+        _startedAtUtc = AlertHistoryEscalationSeed.TruncateToMicroseconds(_utcNow());
         _investigations = investigationDispatcher;
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _historyStore = historyStore ?? throw new ArgumentNullException(nameof(historyStore));
@@ -356,11 +359,11 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         /// destination to send to, and the row's outcome says so.</summary>
         public List<string> RouteGoneChannels { get; } = new();
 
-        /// <summary>One record for the clear of a whole metric: the first fire's time and link, the newest fire's value and text,
-        /// and every destination and key.</summary>
-        public static DeliveredFire Merge(IReadOnlyList<DeliveredFire> fires)
+        /// <summary>One record for the clear of a whole metric: the first fire's time and link (or <paramref name="opening"/>'s),
+        /// the newest fire's value and text, and every destination and key.</summary>
+        public static DeliveredFire Merge(IReadOnlyList<DeliveredFire> fires, DeliveredFire? opening = null)
         {
-            var first = fires.MinBy(f => f.FiredAtUtc)!;
+            var first = opening ?? fires.MinBy(f => f.FiredAtUtc)!;
             var newest = fires.MaxBy(f => f.LastFiredAtUtc)!;
             var merged = new DeliveredFire(first.FiredAtUtc)
             {
@@ -381,9 +384,26 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
                 merged.PagerDutyDedupKeys.UnionWith(fire.PagerDutyDedupKeys);
                 merged.GenericDedupKeys.UnionWith(fire.GenericDedupKeys);
+                merged.RouteGoneChannels.AddRange(fire.RouteGoneChannels.Except(merged.RouteGoneChannels));
             }
 
             return merged;
+        }
+
+        /// <summary>Adds the open fires from before the restart to <paramref name="held"/>. A stored fire's address is its route's
+        /// current one, so an address <paramref name="held"/> reached stands. The time and link are <paramref name="held"/>'s: an
+        /// alert that ended while the service was down writes no clear, so a stored fire can belong to an ended episode.</summary>
+        public static DeliveredFire MergeStored(DeliveredFire stored, DeliveredFire held)
+        {
+            foreach (var (channel, reached) in held.Channels)
+            {
+                if (stored.Channels.TryGetValue(channel, out var list))
+                {
+                    list.RemoveAll(s => reached.Any(h => h.RouteId == s.RouteId));
+                }
+            }
+
+            return Merge(new[] { stored, held }, opening: held);
         }
     }
 
@@ -588,19 +608,12 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
         var fire = TakeDeliveredFire(resolution);
 
-        /* Memory is the fast path. A clear it knows nothing of (the service restarted since the fire, which every nightly
-           install does) reads the open episode's delivered fire rows from history. */
-        if (fire is null)
+        /* #13586: an alert can fire on both sides of a restart. Memory holds the fires since it, and history gives the earlier
+           ones that no clear has closed. With none in memory, history answers for all of them. */
+        var stored = await ReadDeliveredFireAsync(resolution, fire is null ? null : _startedAtUtc, cancellationToken);
+        if (stored is not null)
         {
-            fire = await ReadDeliveredFireAsync(resolution, cancellationToken);
-        }
-        else if (resolution.Subject is not null && fire.PagerDutyDedupKeys.Count + fire.GenericDedupKeys.Count > 0
-            && await ReadDeliveredFireAsync(resolution, cancellationToken) is { } stored)
-        {
-            /* #13544: an alert still open across an upgrade fired under a server-wide key first and under its subject's key
-               after. History holds the first key, and this clear closes both. */
-            fire.PagerDutyDedupKeys.UnionWith(stored.PagerDutyDedupKeys);
-            fire.GenericDedupKeys.UnionWith(stored.GenericDedupKeys);
+            fire = fire is null ? stored : DeliveredFire.MergeStored(stored, fire);
         }
 
         if (fire is null)
@@ -705,8 +718,9 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                 error = null;
                 foreach (var dedupKey in fire.PagerDutyDedupKeys)
                 {
-                    error ??= await _webhooks.TrySendPagerDutyResolveAsync(
+                    var sendError = await _webhooks.TrySendPagerDutyResolveAsync(
                         destination, dedupKey, resolution.MetricName, resolution.ServerName, serverId, detail, cancellationToken);
+                    error ??= sendError;
                 }
             }
             else if (channel == NotificationRouter.GenericChannel && fire.GenericDedupKeys.Count > 0)
@@ -715,8 +729,9 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                 error = null;
                 foreach (var dedupKey in fire.GenericDedupKeys)
                 {
-                    error ??= await _webhooks.TrySendResolutionAsync(
+                    var sendError = await _webhooks.TrySendResolutionAsync(
                         channel, destination, facts, serverId, dedupKey, cancellationToken);
+                    error ??= sendError;
                 }
             }
             else
@@ -834,12 +849,14 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     }
 
     /// <summary>
-    /// The open episode's delivered fires read back from history (#5825), the fallback after a restart. The row's
+    /// The open episode's delivered fires read back from history (#5825), for the fires memory lost to a restart: those before
+    /// <paramref name="firedBeforeUtc"/>, or all of them when it is null. The row's
     /// <c>Route</c> records name channel and route. The destination is the route's current one (a URL is a secret, never
-    /// stored), or the channel default. A deleted or disabled route gives none. Null when history cannot be read or no fire
-    /// is open, and the clear sends nothing.
+    /// stored), or the channel default. A deleted or disabled route gives none. Null when history cannot be read or no such
+    /// fire is open.
     /// </summary>
-    private async Task<DeliveredFire?> ReadDeliveredFireAsync(AlertResolution resolution, CancellationToken cancellationToken)
+    private async Task<DeliveredFire?> ReadDeliveredFireAsync(
+        AlertResolution resolution, DateTime? firedBeforeUtc, CancellationToken cancellationToken)
     {
         if (_historyStore is not IDeliveredFireReader reader)
         {
@@ -850,7 +867,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         try
         {
             history = await reader.GetOpenDeliveredFiresAsync(
-                resolution.ServerKey, resolution.MetricName, resolution.Title, resolution.Subject, cancellationToken);
+                resolution.ServerKey, resolution.MetricName, resolution.Title, resolution.Subject, firedBeforeUtc, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

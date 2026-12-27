@@ -356,12 +356,12 @@ public sealed class McpServerRegistryTools
         if (server.AuthenticationType == AuthenticationTypes.SqlServer)
         {
             row["username"] = username;
-            row["password"] = "<password>";
+            row["password"] = McpDataDetailMasker.PasswordPlaceholder;
         }
         else if (server.AuthenticationType == AuthenticationTypes.ServicePrincipal)
         {
             row["username"] = username ?? server.AzureClientId;
-            row["password"] = "<password>";
+            row["password"] = McpDataDetailMasker.PasswordPlaceholder;
         }
 
         row["encrypt_mode"] = server.EncryptMode;
