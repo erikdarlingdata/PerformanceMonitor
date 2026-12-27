@@ -77,7 +77,7 @@ public partial class ServerTab : UserControl
         StripReadsOverride is { } answer ? (T)await answer(what, fromUtc) : await read();
 
     /// <summary>
-    /// The successful runs of a strip's collector, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
+    /// The runs in which a strip's collector looked, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
     /// of hours, and when the read fails: the strip then shows no gap.
     /// </summary>
     private async System.Threading.Tasks.Task<List<DateTime>?> StripRunsAsync(string collectorName, int hoursBack, DateTime? fromDate, DateTime? toDate, int buckets)
@@ -86,8 +86,7 @@ public partial class ServerTab : UserControl
         if (buckets == 0 || StripReadsOverride is not null || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
         try
         {
-            var runs = await Task.Run(() => _dataService.GetCollectionLogByCollectorAsync(_serverId, collectorName, startUtc, endUtc));
-            return runs.Where(r => r.Status == "SUCCESS").Select(r => r.CollectionTime).ToList();
+            return await Task.Run(() => _dataService.GetGoodRunTimesAsync(_serverId, collectorName, startUtc, endUtc));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

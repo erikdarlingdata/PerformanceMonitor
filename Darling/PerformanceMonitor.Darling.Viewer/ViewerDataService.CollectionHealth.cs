@@ -459,6 +459,20 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
+    /// When a collector looked at a server in the window: the runs <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good (#13614).
+    /// $1 server_id, $2 collector_name, $3 window start, $4 window end (naive UTC).
+    /// </summary>
+    public const string GoodRunTimesSql = $"""
+        SELECT collection_time
+        FROM v_collection_log
+        WHERE server_id = $1
+        AND   collector_name = $2
+        AND   collection_time > $3
+        AND   collection_time <= $4
+        AND   {CollectorWatchRules.GoodRunPredicateSql}
+        """;
+
+    /// <summary>
     /// Lite's per-collector drill read (<c>GetCollectionLogByCollectorAsync</c>), bounded on both sides like
     /// <see cref="RecentCollectionLogSql"/> (#4966): every collection_log row for one collector on one server between
     /// the window's start and end, newest first. $1 server_id, $2 collector_name, $3 window start, $4 window end (naive UTC).
@@ -1167,6 +1181,26 @@ LIMIT 1";
         });
 
         return await ReadCollectionLogAsync(command, cancellationToken);
+    }
+
+    /// <summary>The times <see cref="GoodRunTimesSql"/> reads.</summary>
+    public async Task<List<DateTime>> GetGoodRunTimesAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = _dataSource.CreateCommand(GoodRunTimesSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collectorName });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+
+        var times = new List<DateTime>();
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            times.Add(reader.GetDateTime(0));
+        }
+
+        return times;
     }
 
     /// <summary>
