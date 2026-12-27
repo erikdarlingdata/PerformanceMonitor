@@ -21,9 +21,10 @@ namespace Darling.Tests;
 
 /// <summary>
 /// An Azure SQL Database server for the runner: it builds real SQL Server connection strings, records each one it opens, and
-/// answers every command in a database with that database's rows.
+/// answers every command in a database with that database's rows, then with its later result sets when the test gives any.
 /// </summary>
-internal sealed class FakeAzureTargetProvider(Func<string, bool> opens, Func<string, DataTable> rows) : ITargetProvider
+internal sealed class FakeAzureTargetProvider(
+    Func<string, bool> opens, Func<string, DataTable> rows, Func<string, DataTable[]>? laterResults = null) : ITargetProvider
 {
     public List<SqlConnectionStringBuilder> Opened { get; } = new();
 
@@ -31,8 +32,11 @@ internal sealed class FakeAzureTargetProvider(Func<string, bool> opens, Func<str
 
     public DbConnection CreateConnection(string connectionString) => new FakeConnection(this, connectionString);
 
-    public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds) =>
-        new FakeCommand(rows(new SqlConnectionStringBuilder(connection.ConnectionString).InitialCatalog));
+    public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds)
+    {
+        var database = new SqlConnectionStringBuilder(connection.ConnectionString).InitialCatalog;
+        return new FakeCommand([rows(database), .. laterResults?.Invoke(database) ?? []]);
+    }
 
     public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout) => CollectorTargetFault.Unclassified;
 
@@ -79,7 +83,7 @@ internal sealed class FakeAzureTargetProvider(Func<string, bool> opens, Func<str
         protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
     }
 
-    private sealed class FakeCommand(DataTable rows) : DbCommand
+    private sealed class FakeCommand(DataTable[] results) : DbCommand
     {
         [AllowNull]
         public override string CommandText { get; set; } = string.Empty;
@@ -95,6 +99,6 @@ internal sealed class FakeAzureTargetProvider(Func<string, bool> opens, Func<str
         public override object? ExecuteScalar() => throw new NotSupportedException();
         public override void Prepare() { }
         protected override DbParameter CreateDbParameter() => throw new NotSupportedException();
-        protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => rows.CreateDataReader();
+        protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => new DataTableReader(results);
     }
 }
