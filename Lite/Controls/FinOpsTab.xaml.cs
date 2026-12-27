@@ -1775,9 +1775,15 @@ public partial class FinOpsTab : UserControl
         }
         finally
         {
-            /* A superseded run leaves the button to the newer one, or to the server switch that enabled it. */
-            if (!_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) RunIndexAnalysisButton.IsEnabled = true;
+            ReleaseRunIndexAnalysisButton(gen);
         }
+    }
+
+    /* A superseded run leaves the button to the newer one, or to the server switch that enabled it. */
+    private void ReleaseRunIndexAnalysisButton(int gen)
+    {
+        if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
+        RunIndexAnalysisButton.IsEnabled = true;
     }
 
     #endregion
