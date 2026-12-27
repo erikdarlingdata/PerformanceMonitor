@@ -191,6 +191,39 @@ public sealed class ViewerUnsavedEditsTests
         });
     }
 
+    /// <summary>#13502: text typed while the save runs stays in the editor as an unsaved change, and a second save stores it.</summary>
+    [Fact]
+    public async Task CustomViews_TextTypedDuringASave_StaysUnsaved()
+    {
+        static string Definition(int hours) => "{\"panels\":[{\"read\":\"get_wait_stats\",\"viz\":\"table\",\"params\":{\"hours\":" + hours + "}}]}";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        var store = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        await using var viewer = new ViewerDataService(store);
+        Assert.IsType<CustomViewResult.Ok>(await viewer.CreateCustomViewAsync("One", null, Definition(4), null, ct));
+        StaTestThread.Run(async () =>
+        {
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            using var theme = new Theme();
+            var window = new CustomViewsWindow(viewer);
+            await (Task)typeof(CustomViewsWindow).GetMethod("LoadAsync", hidden)!.Invoke(window, [null])!;
+            await UntilAsync(() => window.SaveButton.IsEnabled);
+            bool Dirty() => (bool)typeof(CustomViewsWindow).GetField("_dirty", hidden)!.GetValue(window)!;
+
+            window.DefinitionBox.Text = Definition(5);
+            Click(window.SaveButton);
+            window.DefinitionBox.Text = Definition(6);
+            await UntilAsync(() => window.EditorHeader.Text.Contains("version 2", StringComparison.Ordinal));
+            Assert.Equal((Definition(6), true), (window.DefinitionBox.Text, Dirty()));
+
+            Click(window.SaveButton);
+            await UntilAsync(() => window.EditorHeader.Text.Contains("version 3", StringComparison.Ordinal));
+            Assert.False(Dirty());
+            Assert.Contains("6", window.DefinitionBox.Text, StringComparison.Ordinal);
+            window.Close();
+        });
+    }
+
     private static Button ClippedButton(DependencyObject root, string start) =>
         Logical(root).OfType<Button>().Single(b => b.Content is string s && s.StartsWith(start, StringComparison.Ordinal));
 

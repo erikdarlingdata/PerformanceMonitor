@@ -951,6 +951,28 @@ public sealed class ViewerOlderAnswerTests
         Assert.Same(captured, Row());
     });
 
+    /// <summary>#13502: the filter changes while Latest Snapshot reads. Its rows are of the old filter, so they are read again and never drawn.</summary>
+    [Fact]
+    public void AFilterChangedDuringTheLatestSnapshotRead_ReadsItAgain() => RunThemed(async () =>
+    {
+        var service = new ViewerDataService(NoStore);
+        typeof(ViewerDataService).GetProperty(nameof(ViewerDataService.IsReadOnly))!.SetValue(service, true);
+        var tab = new ViewerServerTab(service, new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        TaskCompletionSource<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)>[] reads = [new(), new()];
+        ViewerQuerySnapshotRow oldFilter = new(), newFilter = new();
+        var asked = 0;
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads { ActiveQueriesLatest = () => reads[asked++].Task };
+        var grid = (DataGrid)tab.FindName("QuerySnapshotsGrid");
+
+        typeof(ViewerServerTab).GetMethod("LatestSnapshot_Click", Private)!.Invoke(tab, [null, new RoutedEventArgs()]);
+        ((HashSet<string>)typeof(ViewerServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("beta");
+        reads[0].SetResult((Day, [oldFilter]));
+        await UntilAsync(() => asked == 2);
+        reads[1].SetResult((Day, [newFilter]));
+        await UntilAsync(() => ((Button)tab.FindName("LatestSnapshotButton")).IsEnabled);
+        Assert.Same(newFilter, ((IEnumerable)grid.ItemsSource).Cast<object>().Single());
+    });
+
     /// <summary>#13502: an older Long Queries load learns last that the trace was off, after the newer one learned that it is on.</summary>
     [Theory]
     [InlineData(false)]

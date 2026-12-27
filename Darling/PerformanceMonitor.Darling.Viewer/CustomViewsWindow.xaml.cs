@@ -420,19 +420,20 @@ public partial class CustomViewsWindow : Window
         try
         {
             CustomViewResult result;
-            var warnings = ViewerDataService.CustomViewDefinitionWarnings(DefinitionBox.Text);
+            var sent = DefinitionBox.Text;
+            var warnings = ViewerDataService.CustomViewDefinitionWarnings(sent);
             if (_pending is { } pending)
             {
-                result = await _dataService.CreateCustomViewAsync(pending.Name, pending.Description, DefinitionBox.Text, pending.Folder);
+                result = await _dataService.CreateCustomViewAsync(pending.Name, pending.Description, sent, pending.Folder);
             }
             else
             {
                 var current = _loaded!;
                 result = await _dataService.UpdateCustomViewAsync(
-                    current.Id, current.Name, current.Description, DefinitionBox.Text, current.Version, current.Folder);
+                    current.Id, current.Name, current.Description, sent, current.Version, current.Folder);
             }
 
-            if (!await ShowResultAsync(result, "saved", turn))
+            if (!await ShowResultAsync(result, "saved", turn, sent))
             {
                 return;
             }
@@ -449,8 +450,9 @@ public partial class CustomViewsWindow : Window
         }
     }
 
-    /// <summary>Shows the outcome of a write; true when it succeeded. The editor then holds the stored view, unless the operator moved on after <paramref name="turn"/>.</summary>
-    private async Task<bool> ShowResultAsync(CustomViewResult result, string verb, int turn)
+    /// <summary>Shows the outcome of a write; true when it succeeded. The editor then holds the stored view, unless the operator moved on after
+    /// <paramref name="turn"/>. Text typed after <paramref name="sent"/> was taken stays, as an unsaved change.</summary>
+    private async Task<bool> ShowResultAsync(CustomViewResult result, string verb, int turn, string? sent = null)
     {
         switch (result)
         {
@@ -460,8 +462,9 @@ public partial class CustomViewsWindow : Window
             case CustomViewResult.Ok { View: { } view }:
                 _loaded = view;
                 _pending = null;
-                SetEditor(HeaderFor(view), CustomViewsEditorModel.IndentDefinition(view.DefinitionJson), false);
-                SetStatus($"The view was {verb} (version {view.Version}).", true);
+                var typedSince = sent is not null && !string.Equals(sent, DefinitionBox.Text, StringComparison.Ordinal);
+                SetEditor(HeaderFor(view), typedSince ? DefinitionBox.Text : CustomViewsEditorModel.IndentDefinition(view.DefinitionJson), typedSince);
+                SetStatus($"The view was {verb} (version {view.Version}).{(typedSince ? " What you typed since is not saved yet." : "")}", true);
                 await LoadAsync(view.Id);
                 return true;
             case CustomViewResult.Conflict conflict:

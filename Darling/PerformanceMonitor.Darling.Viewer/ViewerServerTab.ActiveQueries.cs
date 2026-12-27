@@ -308,11 +308,21 @@ public partial class ViewerServerTab
             }
 
             LatestSnapshotIndicator.Text = "Loading...";
-            var (batchTime, rows) = await Timed(timer, "latest snapshot read", QueriesReadsOverride?.ActiveQueriesLatest?.Invoke() ?? _dataService.GetLatestQuerySnapshotBatchAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
-            if (choice != _activeQueriesChoice)
+            DateTime? batchTime;
+            List<ViewerQuerySnapshotRow> rows;
+            IReadOnlyList<string> databases;
+            bool includeMonitor;
+            do
             {
-                return;
+                databases = SelectedDatabaseFilter ?? [];
+                includeMonitor = ActiveQueriesIncludeMonitor;
+                (batchTime, rows) = await Timed(timer, "latest snapshot read", QueriesReadsOverride?.ActiveQueriesLatest?.Invoke() ?? _dataService.GetLatestQuerySnapshotBatchAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter, includeMonitor: includeMonitor));
+                if (choice != _activeQueriesChoice)
+                {
+                    return;
+                }
             }
+            while (includeMonitor != ActiveQueriesIncludeMonitor || !databases.SequenceEqual(SelectedDatabaseFilter ?? []));
 
             _activeQueriesReads.DrawWithoutStrip();
             EmptyState.SetText(QuerySnapshotsGrid, NoActiveQueriesText); /* a range's watched note does not describe the newest batch */
