@@ -93,7 +93,7 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task LoadSchedulerIssuesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        var data = await Task.Run(() => _dataService.GetSchedulerIssuesAsync(_serverId, hoursBack, fromDate, toDate));
+        var data = await StripReadAsync("SchedulerIssues", fromDate, () => Task.Run(() => _dataService.GetSchedulerIssuesAsync(_serverId, hoursBack, fromDate, toDate)));
         _seSchedulerFilterMgr!.UpdateData(data);
         SchedulerIssuesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await ShowEventPanelAsync(SchedulerIssuesNoDataMessage, SchedulerIssuesWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
@@ -303,7 +303,6 @@ public partial class ServerTab : UserControl
             : null;
     }
 
-    /* The sub-tab's own Refresh button runs only its loader, so the nothing-collected note is put back here too. */
     private void SetSkipNote(TextBlock message, string? skip)
     {
         if (message.Tag is not string ownText)
@@ -313,13 +312,6 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>The per-sub-tab Refresh button reloads the active System Events sub-tab over the toolbar's
-    /// current window (mirrors the other tabs' toolbar-driven refresh). It skips RefreshVisibleTabAsync, so it learns the
-    /// engine edition itself before the loader words its empty state.</summary>
-    private async void SystemEventsRefresh_Click(object sender, RoutedEventArgs e)
-    {
-        var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
-
-        await RefreshEngineEditionAsync();
-        await RefreshSystemEventsAsync(hoursBack, fromDate, toDate);
-    }
+    /// current window. It goes through the refresh coordinator, so an older refresh cannot end after it (#13502).</summary>
+    private async void SystemEventsRefresh_Click(object sender, RoutedEventArgs e) => await RefreshVisibleTabOnlyAsync();
 }

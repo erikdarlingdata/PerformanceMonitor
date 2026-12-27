@@ -2032,6 +2032,8 @@ public partial class MainWindow : Window
 
     // ── Recommendations tab (advise-only cards; own server selector, tab-activation refresh) ─────
 
+    private int _recommendationsLoad;
+
     /// <summary>
     /// Reads the latest analysis findings and the per-server analysis-state marker (V19) for the Recommendations tab's server and renders advise-only,
     /// incident-grouped cards. The marker separates the zero-finding cases: "still collecting" (the engine skipped for its 24h data-span gate),
@@ -2043,6 +2045,8 @@ public partial class MainWindow : Window
         {
             return;
         }
+
+        var load = ++_recommendationsLoad;
 
         if (RecommendationsServerSelector.SelectedItem is not DarlingServer server)
         {
@@ -2087,6 +2091,12 @@ public partial class MainWindow : Window
            are then null and the reason opens each force-plan card's copy-paste text. */
         var (forcePlanStates, forcePlanStateUnavailableReason) =
             await _dataService.GetForcePlanTargetStatesAsync(server.ServerId, rows);
+
+        /* #13502: Generate Now reloads beside the tab's own refresh, and the load that began later owns the tab. */
+        if (load != _recommendationsLoad)
+        {
+            return;
+        }
 
         ApplyRecommendationsViewModel(
             RecommendationsViewModel.FromFindings(

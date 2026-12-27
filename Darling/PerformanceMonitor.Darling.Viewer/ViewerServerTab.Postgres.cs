@@ -1492,7 +1492,7 @@ public partial class ViewerServerTab
 
         using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = Timed(timer, "PostgreSQL lock stats data start read", StartPgDataStartProbe("pg_lock_stats", startUtc, endUtc));
-        var rowsTask = Timed(timer, "PostgreSQL lock stats read", _dataService.GetPgLockStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        var rowsTask = Timed(timer, "PostgreSQL lock stats read", PgLockStatsReadOverride?.Invoke() ?? _dataService.GetPgLockStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         await AwaitReadWatchingProbeAsync(rowsTask, dataStartTask, "PostgreSQL Lock Stats");
         var rows = rowsTask.Result;
         readFanOut.Release();
