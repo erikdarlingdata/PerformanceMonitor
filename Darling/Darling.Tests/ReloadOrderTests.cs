@@ -40,4 +40,24 @@ public sealed class ReloadOrderTests
         order.End(order.Begin());
         Assert.True(order.RanBeside(quiet));
     }
+
+    /// <summary>#13634: for a list that draws whichever answer comes first.</summary>
+    [Fact]
+    public void Show_IsFalseOnlyOnceALaterReloadHasShown()
+    {
+        var inOrder = new ReloadOrder();
+        var older = inOrder.Begin();
+        var newer = inOrder.Begin();
+        Assert.True(inOrder.Show(older));
+        Assert.True(inOrder.Show(newer));
+
+        var crossed = new ReloadOrder();
+        older = crossed.Begin();
+        newer = crossed.Begin();
+        Assert.False(crossed.Replaced(older));
+        Assert.True(crossed.Show(newer));
+        Assert.False(crossed.Show(older));
+        Assert.True(crossed.Replaced(older));
+        Assert.False(crossed.Replaced(newer));
+    }
 }

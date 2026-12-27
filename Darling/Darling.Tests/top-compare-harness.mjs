@@ -131,7 +131,50 @@ async function whole(tc) {
   out.live = await liveBars();
   out.pickers = await pickers();
   out.finished = await finished(tc);
+  out.watched = await watched(tc, q);
   return out;
+}
+
+/* #13633: the plan for two windows of 24 hours that say how much of them was watched. `rows`: name, status and the three changes. The earlier window ran
+   0xBoth and 0xBefore, this window 0xBoth and 0xNow. */
+async function watched(tc, q) {
+  const { localTime } = await import(pathToFileURL(path.join(scratch, "util.js")).href);
+  const watch = (executions, more = {}) => ({ compare_watch: { whole: executions === "whole", sentence: executions === "whole" ? null : "Only a part was watched.", executions, hours: null, stopped_databases: [], ...more } });
+  const plan = (kind, now, before, rowsNow = [q("0xBoth", "d", 120, 10, 5), q("0xNow", "d", 5, 10, 5)], rowsBefore = [q("0xBoth", "d", 240, 10, 5), q("0xBefore", "d", 7, 10, 5)]) => {
+    const reply = (rows, more) => ({ kind: "data", data: { queries: rows.map((r) => ({ ...r, avg_duration_ms: r.avg_elapsed_ms })), truncated: false, window_truncated: false, ...more } });
+    const p = tc.planComparison(kind, reply(rowsNow, now), reply(rowsBefore, before), {}, { hours: 24, nowEnd: "2026-10-21T12:00:00Z", beforeEnd: "2026-10-20T12:00:00Z" });
+    return { note: p.note.trim(), rows: Object.fromEntries(p.rows.map((r) => [r.name.replace("select ", ""), [r.status, tc.formatDelta(r.execution_delta_pct), tc.formatDelta(r.duration_delta_pct)]])) };
+  };
+  const whole = watch("whole");
+  const only = (hash) => [q(hash, "d", 5, 10, 5)];
+  const at = "2026-10-21T02:00:00.0000000Z";
+  const until = "2026-10-21T04:00:00.0000000Z";
+  const stopped = (...more) => watch("whole", { stopped_databases: more.map((d) => ({ state: "READ_ONLY", from: at, until: null, times: 1, counts_compare: false, ...d })) });
+  /* The same names in two databases, of which "b" stopped. */
+  const two = (...hashes) => hashes.flatMap((h) => ["a", "b"].map((db) => ({ ...q(h, db, 10, 10, 5), query_text: db + " " + h })));
+  const mixed = (now, before) => plan("querystore", now, before, two("0xBoth", "0xNow"), two("0xBoth", "0xBefore"));
+  const late = { window_truncated: true, effective_start: "2026-10-21T00:00:00Z" };
+  return {
+    at: localTime(at), until: localTime(until),
+    whole: plan("queries", whole, whole),
+    endedEarly: plan("queries", watch("per_hour", { hours: 12 }), whole),
+    endedEarlyBefore: plan("queries", whole, watch("per_hour", { hours: 12 })),
+    gapSmall: plan("queries", watch("counts"), whole),
+    gapLarge: plan("queries", watch("blank"), whole),
+    gapLargeBefore: plan("queries", whole, watch("blank")),
+    unknown: plan("queries", watch("not_judged"), whole),
+    unknownBefore: plan("queries", whole, watch("not_judged")),
+    onlyGone: plan("queries", watch("blank"), whole, only("0xOther").map((r) => ({ ...r, execution_count: 0 })), only("0xBefore")),
+    onlyNew: plan("queries", whole, watch("blank"), only("0xNow"), [q("0xBoth", "d", 1, 1, 1)]),
+    lateAndGap: plan("queries", { ...watch("blank"), ...late }, whole),
+    lateAndEarlyEnd: plan("queries", { ...watch("per_hour", { hours: 6 }), ...late }, whole),
+    lateAndReadOnly: plan("querystore", { ...stopped({ database_name: "d" }), ...late }, whole),
+    readOnlyNow: mixed(stopped({ database_name: "b" }), whole),
+    readOnlyBefore: mixed(whole, stopped({ database_name: "b" })),
+    readOnlyShort: mixed(stopped({ database_name: "b", until, counts_compare: true }), whole),
+    readOnlyElsewhere: mixed(stopped({ database_name: "idle" }), whole),
+    readOnlyMany: mixed(stopped(...["a", "b"].map((database_name) => ({ database_name, from: null })), { database_name: "idle" }), whole),
+  };
 }
 
 /* #13342: a Query Store comparison whose replies end at the last finished interval. `line`: the text above the grid. `cells`: the first row.

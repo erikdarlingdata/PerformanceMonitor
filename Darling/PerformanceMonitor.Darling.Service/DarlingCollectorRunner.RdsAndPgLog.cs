@@ -180,18 +180,6 @@ public sealed partial class DarlingCollectorRunner
             : result;
     }
 
-    /// <summary>The sentence beside <see cref="PgServerLogTail.ResumeFileMissingMeasurement"/> on the RDS route (#4708):
-    /// the self-hosted sentence names <c>log_directory</c> and a 4 MB read, neither of which exists there.</summary>
-    internal const string RdsLogResumeLostNote =
-        "The RDS log file this collector had read up to is no longer listed, so this read fell back to the newest "
-        + "file's last 10,000 lines and whatever the old file received after the previous read was not collected";
-
-    /// <summary>The sentence beside <see cref="PgServerLogTail.FilesSkippedByRotationMeasurement"/> on the RDS route (#4708).</summary>
-    internal const string RdsLogFilesSkippedNote =
-        "More than one RDS log rotation happened between two reads: this read finished the file the previous read stopped "
-        + "in and read the newest one, and log_files_skipped_by_rotation counts the files between them that no read "
-        + "opened";
-
     /// <summary>
     /// <paramref name="result"/> with the resume notes of the stderr log tail merged into its host note for each resume
     /// measurement the run recorded above zero (#4699). <paramref name="managedRoute"/> is true for an Aurora or RDS target,
@@ -205,9 +193,9 @@ public sealed partial class DarlingCollectorRunner
 
         foreach (var (label, note) in new[]
         {
-            (PgServerLogTail.ResumeFileMissingMeasurement, managedRoute ? RdsLogResumeLostNote : PgServerLogTail.LogResumeLostNote),
+            (PgServerLogTail.ResumeFileMissingMeasurement, managedRoute ? PgServerLogTail.RdsLogResumeLostNote : PgServerLogTail.LogResumeLostNote),
             (PgServerLogTail.ResumeFileRecycledMeasurement, PgServerLogTail.LogResumeLostNote),
-            (PgServerLogTail.FilesSkippedByRotationMeasurement, managedRoute ? RdsLogFilesSkippedNote : PgServerLogTail.LogFilesSkippedNote),
+            (PgServerLogTail.FilesSkippedByRotationMeasurement, managedRoute ? PgServerLogTail.RdsLogFilesSkippedNote : PgServerLogTail.LogFilesSkippedNote),
             (PgServerLogTail.BytesSkippedMeasurement, PgServerLogTail.LogBytesSkippedNote),
             (PgServerLogTail.MatchesLimitedMeasurement, PgServerLogTail.LogMatchesLimitedNote),
             (PgPlanCaptureCollector.UnreadablePlanMeasurement, PgPlanCaptureCollector.UnreadablePlanNote),

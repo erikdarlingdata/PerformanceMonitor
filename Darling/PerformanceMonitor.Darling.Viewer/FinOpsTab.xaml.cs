@@ -65,6 +65,7 @@ public partial class FinOpsTab : UserControl
     public FinOpsTab()
     {
         InitializeComponent();
+        BindFinOpsStorageCount(_finopsStorageLevel);
         ((System.Collections.Specialized.INotifyCollectionChanged)FinOpsServerInventoryDataGrid.Items).CollectionChanged += (_, _) => ShowHardwareNoteColumnWhenAnyRowHasANote();
         ShowHardwareNoteColumnWhenAnyRowHasANote();
         DataGridNumberHeaders.Apply(this); // #8223: a number column's header on the same edge as its values
@@ -157,7 +158,7 @@ public partial class FinOpsTab : UserControl
     private void ResetForAnotherServer()
     {
         _chartHelper.ForgetUserViews();
-        ShowFinOpsStorageView(FinOpsStorageDrillLevel.Parent);
+        ResetFinOpsStorageDrill();
         ShowFinOpsLockingView(FinOpsLockingLevel.Parent);
         foreach (var manager in _filterManagers.Values)
         {

@@ -94,7 +94,7 @@ internal static class GoogleLogReader
         if (from < to - LongestWindow)
         {
             from = to - LongestWindow;
-            note = $"The log before {GoogleCloudClient.Iso(from)} was not read, because a read goes back at most {LongestWindow.TotalHours:0} hours.";
+            note = $"The log before {GoogleCloudClient.Iso(from)} {PgServerLogTail.GoogleLogTooOldNoteWords} {LongestWindow.TotalHours:0} hours.";
         }
 
         var body = new JsonObject
@@ -114,7 +114,7 @@ internal static class GoogleLogReader
             var inPart = false;
             cut = lines.Count == 0 ? from : StoppedAt(from, to, lines, format.LogLinePrefix, out inPart);
             note = (note is null ? "" : note + " ")
-                + $"The log held more than one run reads, so the read is {(Utc(now) - cut).TotalMinutes:0} minutes behind. The next run goes on from there."
+                + $"{PgServerLogTail.GoogleLogBehindNoteWords}, so the read is {(Utc(now) - cut).TotalMinutes:0} minutes behind. The next run goes on from there."
                 + (inPart ? " One record filled the read, so its last parts can be missing." : "");
         }
 

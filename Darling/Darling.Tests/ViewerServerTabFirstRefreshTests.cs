@@ -433,6 +433,59 @@ public sealed class ViewerServerTabFirstRefreshTests
             SlowLoadSink = _ => { },
         };
 
+    /// <summary>#13634: the server list draws the answer that comes first, and an older answer or failure never replaces a newer one.</summary>
+    [Fact]
+    public void TheServerList_KeepsTheNewestAnswerItHasShown()
+    {
+        var shown = new List<int>();
+        var failed = new List<bool>();
+        StaTestThread.Run(async () =>
+        {
+            var w = Shell();
+            var reads = new List<TaskCompletionSource<List<DarlingServer>>>();
+            typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, new ViewerDataService(ClosingStore));
+            w.ReadServers = () =>
+            {
+                reads.Add(new());
+                return reads[^1].Task;
+            };
+            var fleet = (FleetView)typeof(MainWindow).GetField("_fleet", Instance)!.GetValue(w)!;
+            var loads = Enumerable.Range(0, 4)
+                .Select(_ => (Task)typeof(MainWindow).GetMethod("LoadServersAsync", Instance)!.Invoke(w, [true])!)
+                .ToList();
+            async Task Ends(int load, int servers)
+            {
+                if (servers == 0)
+                {
+                    reads[load].SetException(new InvalidOperationException("held read"));
+                }
+                else
+                {
+                    reads[load].SetResult(Enumerable.Range(1, servers).Select(n => new DarlingServer(n, "s" + n, "S" + n, true, 16)).ToList());
+                }
+
+                await loads[load];
+                shown.Add(fleet.All.Count);
+                failed.Add((bool)typeof(MainWindow).GetField("_serverListReadFailed", Instance)!.GetValue(w)!);
+            }
+
+            try
+            {
+                await Ends(1, servers: 2);
+                await Ends(0, servers: 1);
+                await Ends(2, servers: 0);
+                await Ends(3, servers: 3);
+            }
+            finally
+            {
+                w.Close();
+            }
+        });
+
+        Assert.Equal(new List<int> { 2, 2, 2, 3 }, shown);
+        Assert.DoesNotContain(true, failed);
+    }
+
     /// <summary>The main window, built and never shown. Its XAML asks for theme styles by StaticResource, so the Dark theme sits in the application
     /// resources for the construction only. The constructor also seeds the process-wide display mode, which is put back.</summary>
     private static MainWindow Shell()
