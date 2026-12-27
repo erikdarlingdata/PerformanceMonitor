@@ -1614,8 +1614,7 @@ public partial class ServerTab : UserControl
     {
         try
         {
-            /* Not through SafeQueryAsync: that turns a failed read into an empty list, and an empty grid then says "No SQL Agent jobs are
-               running." about a read that never answered. A failed read shows its own error below instead. */
+            /* Not through SafeQueryAsync: this read says why it failed, with its own words, and keeps the empty text for later. */
             LocalDataService.RunningJobsRead read;
             try
             {
