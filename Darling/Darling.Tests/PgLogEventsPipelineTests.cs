@@ -810,6 +810,12 @@ public sealed class PgLogEventsPipelineTests
         var ended = Assert.Single(Classify(
             P + "[4102] LOG:  disconnection: session time: 0:00:03.412 user=team GSS one database=old host=copy GSS set host=192.0.2.10 port=52345\n"));
         Assert.Equal(("team GSS one", "old host=copy GSS set"), (ended.UserName, ended.DatabaseName));
+
+        /* Only a disconnection line ends with the host, and a replication line has no database. */
+        var others = Classify(
+            P + "[4103] LOG:  connection authorized: user=app database=shop application_name=job host=web1" + tail + "\n" +
+            P + "[4104] LOG:  replication connection authorized: user=repl application_name=copy of database=shop" + tail + "\n");
+        Assert.Equal(new (string?, string?)[] { ("shop", "job host=web1"), (null, "copy of database=shop") }, others.Select(e => (e.DatabaseName, e.ApplicationName)));
     }
 
     /* #13662: the message alone cannot tell where such a name ends, and the record's own fields hold it whole. */

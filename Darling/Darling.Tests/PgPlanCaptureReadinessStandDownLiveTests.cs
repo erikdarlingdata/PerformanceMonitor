@@ -257,6 +257,7 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
             Assert.Equal("every_run_failed", root.GetProperty("hints").GetProperty("window_state").GetString());
             Assert.False(root.GetProperty("hints").TryGetProperty("reason", out _), answer);
             Assert.False(root.GetProperty("message").GetString()!.StartsWith("It is not known", StringComparison.Ordinal), answer);
+            Assert.False(root.GetProperty("message").GetString()!.StartsWith(' '), answer);
         });
     }
 
