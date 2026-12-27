@@ -201,12 +201,12 @@ const IDENTITY_SCAN_COLUMNS = [
 /* #12805: the Viewer's status line and band rule (ViewerIdentityCapacityText). */
 const IDENTITY_BANDS_NOTE = "Bands: warning from 70% used or under 30 days left, critical from 90% used or under 7 days left, the worse of the two (the shipped bars, the alert's own percent bars may differ)";
 export function identitySummary(data) {
-  if (!data || !Array.isArray(data.columns) || data.databases_scanned == null) return [];
-  const count = (band) => data.columns.filter((c) => c.excluded !== true && c.band === band).length;
-  const excluded = data.columns.filter((c) => c.excluded === true).length;
-  const line = ["Critical: " + count("critical"), "Warning: " + count("warning"), excluded ? "Excluded: " + excluded : null,
-    "Columns above 10 percent: " + data.columns.length, "Databases scanned: " + data.databases_scanned,
-    "Not yet scanned: " + (data.databases_not_yet_scanned || 0), "Skipped: " + (data.databases_skipped || 0)].filter(Boolean).join("   ");
+  /* The read lists only its fullest columns, so every count comes from its summary, which covers the whole scan. */
+  const s = data && data.summary;
+  if (!s || s.databases_scanned == null) return [];
+  const line = ["Critical: " + (s.critical || 0), "Warning: " + (s.warning || 0), s.excluded ? "Excluded: " + s.excluded : null,
+    "Columns above 10 percent: " + (s.columns_above_10_percent || 0), "Databases scanned: " + s.databases_scanned,
+    "Not yet scanned: " + (s.databases_not_yet_scanned || 0), "Skipped: " + (s.databases_skipped || 0)].filter(Boolean).join("   ");
   return [el("div", { class: "muted", text: line }), el("div", { class: "muted", text: IDENTITY_BANDS_NOTE })];
 }
 export function identityCapacityPanels(server) {

@@ -49,7 +49,8 @@ WITH latest AS (
 )
 SELECT configuration_name, value_in_use
 FROM latest
-WHERE rn = 1";
+WHERE rn = 1
+ORDER BY configuration_name";
 
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });

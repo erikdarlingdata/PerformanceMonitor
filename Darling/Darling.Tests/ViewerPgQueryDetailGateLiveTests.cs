@@ -127,7 +127,7 @@ public sealed class ViewerPgQueryDetailGateLiveTests
 
             var selfHosted = await viewer.GetPgQueryDetailAsync(server, "3001", start, now, ct);
             Assert.Equal(PgQueryDetailStatus.NotCollected, selfHosted.InsightsWaits!.Status);
-            Assert.Contains("Aurora or RDS endpoint", selfHosted.InsightsWaits.Message);
+            Assert.Contains("Amazon RDS", selfHosted.InsightsWaits.Message);
 
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms) "

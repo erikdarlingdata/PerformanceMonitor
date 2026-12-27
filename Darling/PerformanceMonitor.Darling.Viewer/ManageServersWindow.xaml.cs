@@ -15,7 +15,6 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
 using PerformanceMonitor.Analysis.Baselines;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 
@@ -391,13 +390,7 @@ public sealed class ManagedServerListItem
     public DarlingServer? Registry { get; set; }
 
     /// <summary>The engine as the web page words it: the collected engine where there is one, else the configured one.</summary>
-    public string EngineDisplay => Registry?.EngineKind switch
-    {
-        null or "" => Row.IsPostgres ? "PostgreSQL" : "SQL Server",
-        MonitoredEngineKind.SqlServer => "SQL Server",
-        MonitoredEngineKind.Postgres => "PostgreSQL",
-        var other => other,
-    };
+    public string EngineDisplay => Registry?.EngineDescription ?? (Row.IsPostgres ? "PostgreSQL" : "SQL Server");
 
     public string VersionDisplay => Registry?.VersionLabel ?? "";
 

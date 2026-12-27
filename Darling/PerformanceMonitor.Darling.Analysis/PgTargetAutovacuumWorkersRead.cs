@@ -18,69 +18,8 @@ namespace PerformanceMonitor.Darling.Analysis;
 
 public sealed partial class PgTargetFactCollector
 {
-    /// <summary>
-    /// A gap between two readable samples longer than this ends a run of saturated samples, so a stopped collector never bridges two busy
-    /// stretches into one "held" claim. Five times the one-minute cadence. Unmeasured: chosen, not measured.
-    /// </summary>
-    private const double WorkersRunGapSeconds = 300.0;
-
-    /// <summary>
-    /// #12132: the longest run of consecutive readable samples with every worker slot busy, from <c>pg_autovacuum_workers</c>.
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, start exclusive), <c>$4</c> the gap in seconds that ends a run.
-    /// One row always. A sample is every row with one <c>collection_time</c>. A sample with no worker is ONE row with a NULL pid and
-    /// <c>workers_running</c> 0. A sample from a login that could not see other backends has <c>readable</c> false and a zero count that is
-    /// not a measurement, so it is left out of every count and only the gap bound ends a run across it.
-    /// </summary>
-    public const string PgTargetAutovacuumWorkersSaturationSql = @"
-WITH samples AS (
-    SELECT collection_time AS t,
-           max(workers_running) AS running,
-           max(max_workers) AS maxw,
-           bool_and(readable IS DISTINCT FROM false) AS readable
-    FROM pg_autovacuum_workers
-    WHERE server_id = $1
-    AND   collection_time > $2
-    AND   collection_time <= $3
-    GROUP BY collection_time
-),
-measured AS (
-    SELECT t, running, maxw, running >= maxw AS sat
-    FROM samples
-    WHERE readable
-    AND   maxw > 0
-    AND   running IS NOT NULL
-),
-marked AS (
-    SELECT t, running, maxw, sat, lag(sat) OVER w AS prev_sat, t - lag(t) OVER w AS gap
-    FROM measured
-    WINDOW w AS (ORDER BY t)
-),
-islands AS (
-    SELECT t, sat,
-           sum(CASE WHEN sat AND prev_sat IS TRUE AND gap <= make_interval(secs => $4) THEN 0 ELSE 1 END) OVER (ORDER BY t) AS island
-    FROM marked
-),
-runs AS (
-    SELECT island, count(*) AS samples, min(t) AS first_t, max(t) AS last_t
-    FROM islands
-    WHERE sat
-    GROUP BY island
-),
-best AS (
-    SELECT samples, first_t, last_t FROM runs ORDER BY samples DESC, last_t DESC LIMIT 1
-)
-SELECT
-    (SELECT count(*) FROM measured)::int AS measured_samples,
-    (SELECT count(*) FROM samples WHERE NOT readable)::int AS unreadable_samples,
-    (SELECT count(*) FROM measured WHERE sat)::int AS saturated_samples,
-    (SELECT coalesce(max(running), 0) FROM measured)::int AS peak_workers,
-    (SELECT maxw FROM measured ORDER BY t DESC LIMIT 1) AS max_workers,
-    b.samples::int AS run_samples,
-    extract(epoch FROM (b.last_t - b.first_t)) / 60.0 AS run_minutes,
-    b.last_t AS run_last_t,
-    (SELECT max(t) FROM measured) AS newest_t
-FROM (SELECT 1) AS one
-LEFT JOIN best AS b ON true";
+    /// <summary>The longest run of saturated samples, read as the vacuum advice reads it: <see cref="DarlingPgAutovacuumWorkersReader.SaturationSql"/>.</summary>
+    public const string PgTargetAutovacuumWorkersSaturationSql = DarlingPgAutovacuumWorkersReader.SaturationSql;
 
     /// <summary>
     /// #12132: the worker that has run longest on one relation and was still running at the newest readable sample, from its own <c>xact_start</c>.
@@ -168,7 +107,7 @@ JOIN pg_server_config AS c
                 cmd.Parameters.AddWithValue(context.ServerId);
                 cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
                 cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
-                cmd.Parameters.AddWithValue(WorkersRunGapSeconds);
+                cmd.Parameters.AddWithValue(DarlingPgAutovacuumWorkersReader.SaturatedRunGapSeconds);
                 using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
                 if (await reader.ReadAsync(context.CancellationToken) && !reader.IsDBNull(5))
                 {
