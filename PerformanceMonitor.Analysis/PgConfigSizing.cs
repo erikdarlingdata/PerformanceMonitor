@@ -261,7 +261,13 @@ public static class PgConfigSizing
             || Meta(host.Overcommit, PgTargetScorer.MemorySharedBuffersBytesKey) is not { } buffers)
             return Missing("the peak connection count");
 
-        var cap = (memory * 0.75 - buffers / Mb) / (peak * (1 + parallel));
+        /* The fixed terms of the overcommit check. An absent term counts as 0 there too. */
+        var workers = Meta(host.Overcommit, PgTargetScorer.MemoryAutovacuumMaxWorkersKey) ?? 0;
+        var perWorker = Meta(host.Overcommit, PgTargetScorer.MemoryAutovacuumWorkMemBytesKey)
+            ?? Meta(host.Overcommit, PgTargetScorer.MemoryMaintWorkMemBytesKey) ?? 0;
+        var wal = Meta(host.Overcommit, PgTargetScorer.MemoryWalBuffersBytesKey) ?? 0;
+        var taken = (buffers + Math.Max(0, workers) * perWorker + Math.Max(0, wal)) / Mb;
+        var cap = (memory * 0.75 - taken) / (peak * (1 + parallel));
         var target = Math.Floor(Math.Min(fact.Value * 2, cap));
         if (target >= 1024) target = RoundDown(target);
         if (target <= fact.Value)

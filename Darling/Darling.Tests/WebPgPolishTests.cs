@@ -131,4 +131,17 @@ public sealed class WebPgPolishTests
         Assert.Equal(JsonValueKind.Null, r.GetProperty("someFigures").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("noRows").ValueKind);
     }
+
+    /// <summary>#13399: a count is whole, a ratio keeps its decimals, and a note that only repeats the subtitle is not drawn.</summary>
+    [Fact]
+    public void CountsAreWhole_AndARepeatedClusterNoteIsNotDrawn()
+    {
+        var r = Run();
+        Assert.Matches(@"^1\D?200$", r.GetProperty("distinct")[0].GetString()!);
+        Assert.Contains("25", r.GetProperty("distinct")[1].GetString()!, StringComparison.Ordinal);
+        Assert.Equal("12", r.GetProperty("signals")[0].GetString());
+        Assert.Contains("4", r.GetProperty("signals")[1].GetString()!, StringComparison.Ordinal);
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("repeatedNote").ValueKind);
+        Assert.Equal("raw", r.GetProperty("emptyNote").GetString());
+    }
 }
