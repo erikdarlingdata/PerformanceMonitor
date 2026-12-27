@@ -65,6 +65,11 @@ namespace PerformanceMonitor.Ui
             return start == picked ? pickedStartOa : start.ToOADate();
         }
 
+        /// <summary>The axis start of a chart that has to know it before it draws: the server's data start, or its own first event when that is
+        /// older (#13512), so the axis holds every event of the picked range.</summary>
+        public static double XStartWith(double pickedStartOa, double pickedEndOa, DateTime? dataStart, DateTime? firstEvent) =>
+            XStart(pickedStartOa, pickedEndOa, dataStart is { } first && firstEvent < first ? firstEvent : dataStart);
+
         /// <summary>
         /// The earliest X a chart drew, or null. Read from the plottables, so a series reaching back past the server's data start
         /// (hourly tier, longer retention) is seen whichever reader fed it.

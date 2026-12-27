@@ -49,6 +49,7 @@ public partial class AddServerDialog : Window
 
     /// <summary>The server being edited; null when adding one.</summary>
     private readonly ServerConnection? _editing;
+    private bool _closed;
 
     /// <summary>The saved password or client secret the dialog put in its box when it opened (null when it put none), so a
     /// secret the user typed can be told apart from the saved one.</summary>
@@ -63,7 +64,7 @@ public partial class AddServerDialog : Window
         _serverManager = serverManager;
         _profileManager = profileManager;
         _isDialogOpen = true;
-        Closed += (s, e) => _isDialogOpen = false;
+        Closed += (s, e) => { _isDialogOpen = false; _closed = true; };
 
         PopulateProfilePicker();
     }
@@ -297,12 +298,7 @@ public partial class AddServerDialog : Window
 
     private string GetSelectedEncryptMode()
     {
-        return EncryptModeComboBox.SelectedIndex switch
-        {
-            1 => "Mandatory",
-            2 => "Strict",
-            _ => "Optional"
-        };
+        return ServerEntryRules.EncryptModeToSave(EncryptModeComboBox.SelectedIndex, _editing is not null, _editing?.EncryptMode);
     }
 
     /// <summary>The Test Connection builder before authentication is applied. The rule lives in <see cref="ServerEntryRules"/> (#9237) so
@@ -976,6 +972,12 @@ public partial class AddServerDialog : Window
         if (EnabledCheckBox.IsChecked == true)
         {
             var (connected, errorMessage, signInCancelled, _, brokerFailure, ambientFailure) = await RunConnectionTestAsync();
+
+            /* Closed while the test ran: nothing is saved (#13503). */
+            if (_closed)
+            {
+                return;
+            }
 
             /* #6459: the test just ran on this save; if it found an Azure SQL Database and a replica is typed, the setting is
                saved but never read, and the note is shown once the save has gone through. */

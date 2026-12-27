@@ -90,6 +90,7 @@ public partial class ViewerServerTab
         if (_server.IsPostgres)
         {
             _loadPass?.Cancel();
+            _pgActivityPass?.Cancel();
         }
 
         await RefreshActiveInnerTabAsync();
