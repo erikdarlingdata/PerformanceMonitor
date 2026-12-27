@@ -169,7 +169,7 @@ LIMIT 5";
         }
     }
 
-    public static string ActiveQuerySql => $@"
+    public const string ActiveQuerySql = $@"
 SELECT
     COUNT(*) AS total_snapshots,
     COUNT(CASE WHEN total_elapsed_time_ms > 30000 THEN 1 END) AS long_running_count,
@@ -177,7 +177,7 @@ SELECT
     MAX(total_elapsed_time_ms) AS max_elapsed_ms,
     COUNT(CASE WHEN dop > 1 THEN 1 END) AS parallel_count,
     MAX(dop) AS max_dop,
-    COUNT(DISTINCT (CAST(hashtext({SnapshotSessionScope.Of("")}) AS bigint) << 32) + session_id) AS distinct_sessions,
+    COUNT(DISTINCT session_id) AS distinct_sessions,
     {FactCollectorHelpers.PageLatchUpDatabaseColumns}
 FROM query_snapshots
 WHERE server_id = $1

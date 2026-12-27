@@ -144,7 +144,6 @@ LIMIT 5";
         {
             /* #7256: reads the hot table alone when the query_snapshots archive holds nothing at or after the window start. The read can run twice when
                an archive rebuild lands mid-read, so it returns the fact and it is added once, after a read has succeeded. */
-            var sessionScope = await new LocalDataService(_duckDb).SessionScopeAsync(context.ServerId);
             var activeQueries = await new LocalDataService(_duckDb).ReadWindowSkippingEmptyArchiveAsync(
                 "query_snapshots", "collection_time", context.TimeRangeStart, ReadAsync, context.CancellationToken);
             if (activeQueries != null)
@@ -167,14 +166,14 @@ SELECT
     MAX(total_elapsed_time_ms) AS max_elapsed_ms,
     COUNT(CASE WHEN dop > 1 THEN 1 END) AS parallel_count,
     MAX(dop) AS max_dop,
-    COUNT(DISTINCT session_id || '|' || /*SCOPE:*/) AS distinct_sessions,
+    COUNT(DISTINCT session_id) AS distinct_sessions,
     {FactCollectorHelpers.PageLatchUpDatabaseColumns}
 FROM v_query_snapshots
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
 AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}";
-            cmd.CommandText = sessionScope(cmd.CommandText).Replace("v_query_snapshots", relation, StringComparison.Ordinal);
+            cmd.CommandText = cmd.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
