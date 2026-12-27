@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using PerformanceMonitor.PlanAnalysis;
@@ -44,6 +45,22 @@ public sealed class KeyLookupSeverityTests
         var plan = new ParsedPlan { Batches = [new PlanBatch { Statements = [stmt] }] };
         PlanAnalyzer.Analyze(plan, cfg, null, CancellationToken.None);
         return Assert.Single(root.Warnings, w => w.WarningType == "Key Lookup");
+    }
+
+    /// <summary>#13740: without runtime figures nobody knows whether the predicate filters, so the advice names it.</summary>
+    [Fact]
+    public void ALookupThatOnlyChecksAPredicate_NamesIt_WhenThePlanHasNoRuntimeFigures()
+    {
+        const string predicate = "[t].[Flag]=(1)";
+        var estimated = Lookup(actual: false);
+        estimated.Predicate = predicate;
+        var actual = Lookup(actual: true, executions: 12);
+        actual.Predicate = predicate;
+
+        var advice = Analyze(estimated, statementMs: null).Message;
+        Assert.Contains(predicate, advice, StringComparison.Ordinal);
+        Assert.Contains("columns in the predicate have to be in the nonclustered index too", advice, StringComparison.Ordinal);
+        Assert.DoesNotContain(predicate, Analyze(actual, statementMs: 1_000).Message, StringComparison.Ordinal);
     }
 
     [Fact]

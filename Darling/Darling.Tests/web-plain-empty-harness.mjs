@@ -242,11 +242,11 @@ out.waitTrendEmpty = await runFanout(pgWaitTrendSpecs({ label: "last 6h" }), { s
 out.waitTrendUnavailable = await runFanout(pgWaitTrendSpecs({ label: "last 6h" }), { status: "unavailable", message: trendMessage, hints: null });
 out.durationTrendEmpty = await runFanout(pgQueryDurationTrendSpecs({ label: "last 6h" }), { status: "empty", message: trendMessage, hints: null });
 out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label: "last 6h" }), { status: "unavailable", message: trendMessage, hints: null });
-/* #7410 pass 4: the real Queries tab on a SQL Server. One fetch answers every panel; the Query Store clutter read gets a payload whose memory clerk
+/* #7410 pass 4: the real Queries tab on a SQL Server. One fetch answers every panel; the Query Store clutter read gets a payload whose memory clerks
    never appeared, the heatmap read gets a true negative. Only fetch is a stand-in. */
 {
   const { SERVER_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
-  const clerkNote = "The clerk never appeared in the window. memory_clerks stores the top 25 clerks over 1 MB per capture, so this is a RANK, not a zero.";
+  const clerkNote = "No Query Store clerk appeared in the window. memory_clerks stores the top 25 clerks over 1 MB per capture, so this is a RANK, not a zero.";
   const overviewNote = "The excluded types are sleep waits - Query Store's background tasks idling - dropped at collection by IgnoredWaitDefaults on both SKUs, and dropped again here by name if a row ever carried one. The proxy is a proxy.";
   const heatmapMessage = "Query stats WERE collected for example-sql-01 in the last 6 hour(s), but no capture recorded an execution. A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected. Delta-based collection also needs a SECOND cycle before the first non-zero row exists.";
   const clutter = { databases: [{ database_name: "d", verdict: "Healthy" }], server_note: null, qs_overhead: { wait_stats: { included: [{ wait_type: "QDS_X", total_wait_ms: 5 }], excluded_note: overviewNote }, memory_clerk: { latest_memory_mb: null, max_memory_mb_in_window: null, latest_clerk_captured_at: null, note: clerkNote } } };
@@ -267,7 +267,7 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
     const b = p.findAll((x) => String(x.className).includes("panel-body"))[0];
     return { text: b.textContent, details: b.findAll((x) => x.tag === "details").length, empties: b.findAll((x) => String(x.className).includes("strip empty")).length };
   };
-  out.qsClerk = bodyOf("Query Store Memory Clerk");
+  out.qsClerk = bodyOf("Query Store Memory Clerks");
   out.qsOverview = bodyOf("Query Store Overhead (per server)");
   out.heatmapEmpty = bodyOf("Query Heatmap");
   out.heatmapEmptyMessage = heatmapMessage;

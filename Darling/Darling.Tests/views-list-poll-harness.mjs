@@ -382,6 +382,20 @@ try {
     };
   }
 
+  /* Two databases of one server, added without a name: both show the host. The names are long, because a view's name has a limit. */
+  const host = "h".repeat(52);
+  const shared = ["Orders", "Stock"].map((name) => host + ":" + name + "_".repeat(72 - name.length));
+  setFleet(...shared.map((address, i) => ({ ...card(5 + i, address), display_name: host })));
+  await page.renderViewList(main4, { poll: true });
+  await settle();
+  out.sharedName = [];
+  for (const address of shared) {
+    pick(hero(main4), address);
+    const from = posted.length;
+    await clickAll(starterRow(hero(main4)), "hero-chip");
+    out.sharedName.push(posted.slice(from).map((v) => v.name));
+  }
+
   /* The line panels of the PostgreSQL dashboards, for the live tests of the reads they draw. */
   const { DASHBOARD_TEMPLATES } = await import(pathToFileURL(path.join(scratch, "view-templates.js")).href);
   out.postgresLines = DASHBOARD_TEMPLATES.filter((t) => t.engine === "postgres")

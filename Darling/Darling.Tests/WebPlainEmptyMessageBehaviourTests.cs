@@ -589,10 +589,10 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     public void TheQueryStoreMemoryClerk_SaysItsNoteOnce_AndTheOverheadNoteNamesNoCodeConstant()
     {
         var r = Run();
-        // The clerk never appeared: the note says why, and the panel adds no second empty sentence beneath it.
+        // No clerk appeared: the note says why, and the panel adds no second empty sentence beneath it.
         var clerk = r.GetProperty("qsClerk");
         Assert.Equal(0, clerk.GetProperty("empties").GetInt32());
-        Assert.StartsWith("The clerk never appeared in the window.", clerk.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith("No Query Store clerk appeared in the window.", clerk.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("No memory clerk figures", clerk.GetProperty("text").GetString(), StringComparison.Ordinal);
 
         // The overhead note keeps its short line, and the full text behind "More detail" no longer names the collector's constant.

@@ -205,7 +205,10 @@ SELECT
     COALESCE(SUM(total_size_mb), 0) AS total_size_mb,
     COALESCE(SUM(total_plans) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_plans,
     COALESCE(SUM(single_use_plans) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_single_use_plans,
-    COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_single_use_size_mb
+    COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_single_use_size_mb,
+    COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql} AND objtype = 'Adhoc'), 0) AS ad_hoc_single_use_size_mb,
+    COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql} AND objtype = 'Prepared'), 0) AS prepared_single_use_size_mb,
+    (SELECT c.value_in_use FROM v_server_config AS c WHERE c.server_id = $1 AND c.capture_time <= $3 AND c.configuration_name = 'optimize for ad hoc workloads' ORDER BY c.capture_time DESC LIMIT 1) AS optimize_for_ad_hoc
 FROM v_plan_cache_stats
 WHERE server_id = $1
 AND   collection_time = (SELECT mx FROM latest)";
@@ -231,7 +234,10 @@ AND   collection_time = (SELECT mx FROM latest)";
             TotalSizeMb = reader.IsDBNull(4) ? 0 : ToInt64(reader.GetValue(4)),
             CompiledPlans = reader.IsDBNull(5) ? 0 : ToInt64(reader.GetValue(5)),
             CompiledSingleUsePlans = reader.IsDBNull(6) ? 0 : ToInt64(reader.GetValue(6)),
-            CompiledSingleUseSizeMb = reader.IsDBNull(7) ? 0 : ToInt64(reader.GetValue(7))
+            CompiledSingleUseSizeMb = reader.IsDBNull(7) ? 0 : ToInt64(reader.GetValue(7)),
+            AdHocSingleUseSizeMb = ToInt64(reader.GetValue(8)),
+            PreparedSingleUseSizeMb = ToInt64(reader.GetValue(9)),
+            OptimizeForAdHocOn = reader.IsDBNull(10) ? null : ToInt64(reader.GetValue(10)) != 0
         };
     }
 
@@ -242,7 +248,9 @@ AND   collection_time = (SELECT mx FROM latest)";
     public static PlanCacheBloat ClassifyPlanCacheBloat(PlanCacheSummary summary)
     {
         var (level, recommendation) = PlanCacheBloatRule.Classify(
-            summary.TotalPlans, summary.TotalSizeMb, summary.CompiledPlans, summary.CompiledSingleUsePlans, summary.CompiledSingleUseSizeMb);
+            summary.TotalPlans, summary.TotalSizeMb, summary.CompiledPlans, summary.CompiledSingleUsePlans, summary.CompiledSingleUseSizeMb,
+            new PlanCacheSingleUseSplit(summary.AdHocSingleUseSizeMb, summary.PreparedSingleUseSizeMb,
+                summary.CompiledSingleUseSizeMb - summary.AdHocSingleUseSizeMb - summary.PreparedSingleUseSizeMb, summary.OptimizeForAdHocOn));
         return new PlanCacheBloat(level, recommendation);
     }
 }
@@ -289,6 +297,10 @@ public class PlanCacheSummary
     public long CompiledPlans { get; set; }
     public long CompiledSingleUsePlans { get; set; }
     public long CompiledSingleUseSizeMb { get; set; }
+    /// <summary>The ad hoc and prepared parts of that single-use size, and the server setting (null: not stored), which pick the advice (#13736).</summary>
+    public long AdHocSingleUseSizeMb { get; set; }
+    public long PreparedSingleUseSizeMb { get; set; }
+    public bool? OptimizeForAdHocOn { get; set; }
 }
 
 /// <summary>The plan-cache bloat classification for the summary badge: the banded severity level plus the

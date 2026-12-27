@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace PerformanceMonitor.Common;
 
@@ -105,7 +106,7 @@ internal sealed class ObjectUsageNodeStep
     internal ObjectUsageNodeStep(
         DateTime time, string? server, DateTime? start, string nodeKey, bool isBaseline, bool nodeKnown, ObjectUsageNodeState node,
         string? previousServer, DateTime? previousTime, DateTime? comparedWith, ObjectUsageResetReasons reasons, ObjectUsageNodeDecision decision,
-        DateTime? keptStart)
+        DateTime? keptStart, bool sameStart)
     {
         Time = time;
         Server = server;
@@ -120,6 +121,7 @@ internal sealed class ObjectUsageNodeStep
         Reasons = reasons;
         Decision = decision;
         KeptStart = keptStart;
+        SameStart = sameStart;
     }
 
     /// <summary>The snapshot's collection time.</summary>
@@ -163,6 +165,10 @@ internal sealed class ObjectUsageNodeStep
     /// <summary>The node's <c>sqlserver_start_time</c> after the step. A start inside the tolerance of the kept one is the same start, so the
     /// first value read is kept and a slow drift cannot add up to a restart.</summary>
     public DateTime? KeptStart { get; }
+
+    /// <summary>Both the snapshot and the node's state name a start, and it is the same one: the instance did not restart in between. False
+    /// where either is unknown.</summary>
+    public bool SameStart { get; }
 }
 
 /// <summary>The node layer: runs on per-snapshot facts only, so a replay needs no index rows.</summary>
@@ -223,13 +229,12 @@ internal sealed class ObjectUsageNodeTracker
             }
         }
 
-        var keptStart = start is { } read && node.Start is { } kept && (read - kept).Duration() <= ObjectUsageWindow.StartTimeTolerance
-            ? kept
-            : start ?? node.Start;
+        var sameStart = start is { } read && node.Start is { } kept && (read - kept).Duration() <= ObjectUsageWindow.StartTimeTolerance;
+        var keptStart = sameStart ? node.Start : start ?? node.Start;
 
         return new ObjectUsageNodeStep(
             time, server, start, nodeKey, isBaseline, nodeKnown, node, _previousServer, PreviousTime, nodeKnown ? node.LastSnapshot : null, reasons, decision,
-            keptStart);
+            keptStart, sameStart);
     }
 
     /// <summary>Moves the tracker past the snapshot. <paramref name="counters"/> is the snapshot's deduped counters, which become the node's
@@ -328,7 +333,8 @@ internal sealed class ObjectUsageStep
     /// <summary>How many indexes were found cleared on their own (fewer than half of the indexes with use) and counted whole.</summary>
     public int IndexResets { get; }
 
-    /// <summary>For a clear of the counters: the last snapshot the same instance answered before it. Null where nothing was lost.</summary>
+    /// <summary>For a clear of the counters: the last snapshot the same instance answered before it. Null otherwise: what an instance that
+    /// stopped answering held is for <see cref="ObjectUsageResetLedger"/>, because a later snapshot can still read it.</summary>
     public DateTime? BlindFrom { get; }
 
     /// <summary>The snapshot's counters per index after the Max dedupe. This becomes the node's state.</summary>
@@ -415,9 +421,8 @@ internal static class ObjectUsageCounterStep
         if (!node.IsBaseline && reasons != ObjectUsageResetReasons.None)
         {
             /* A clear on an instance already being measured wiped whatever it held since that instance's last snapshot. An instance
-               seen for the first time lost nothing: its counters are counted whole, or its stamps still stand (a baseline). */
-            var cleared = (reasons & ~(ObjectUsageResetReasons.NodeChanged | ObjectUsageResetReasons.NodeBaseline)) != ObjectUsageResetReasons.None;
-            blindFrom = cleared ? node.ComparedWith : null;
+               seen for the first time lost nothing of its own: its counters are counted whole, or its stamps still stand (a baseline). */
+            blindFrom = ObjectUsageResetLedger.IsClear(reasons) ? node.ComparedWith : null;
         }
 
         var indexes = new List<ObjectUsageIndexStep>(current.Count);
@@ -445,6 +450,114 @@ internal static class ObjectUsageCounterStep
     private static bool Cleared(DateTime? before, DateTime? now) => before is not null && now is null;
 
     private static long Delta(long now, long before) => now > before ? now - before : 0;
+}
+
+/// <summary>
+/// The window's resets and the time it could not see. The full fold and the replay both record each step here, so their answers agree.
+/// When another instance starts to answer, the one before it still holds use no snapshot has read (#13739): that time is blind until the
+/// instance answers again on the same start with no clear. It is worked out per window and never stored in the chain.
+/// </summary>
+internal sealed class ObjectUsageResetLedger
+{
+    private readonly List<ObjectUsageReset?> _entries = new();
+
+    /* Per instance that stopped answering: the entries whose blind time its next answers can take back. */
+    private readonly Dictionary<string, List<int>> _unread = new(StringComparer.OrdinalIgnoreCase);
+    private string _previousNodeKey = "";
+    private DateTime? _previousStart;
+
+    /// <summary>Whether the reasons say an instance already being measured lost its counters.</summary>
+    public static bool IsClear(ObjectUsageResetReasons reasons) =>
+        (reasons & (ObjectUsageResetReasons.Restart | ObjectUsageResetReasons.CounterDecreased | ObjectUsageResetReasons.LastAccessCleared))
+        != ObjectUsageResetReasons.None;
+
+    /// <summary>Records one snapshot, in order, the baseline included.</summary>
+    /// <param name="step">The node layer's step.</param>
+    /// <param name="reasons">Every reset reason of the snapshot, the evidence from the rows included.</param>
+    /// <param name="blindFrom">For a clear: the same instance's last snapshot before it.</param>
+    public void Record(ObjectUsageNodeStep step, ObjectUsageResetReasons reasons, DateTime? blindFrom)
+    {
+        var clear = IsClear(reasons);
+        if (_unread.TryGetValue(step.NodeKey, out var unread))
+        {
+            /* An unknown start proves neither, so the time stays blind and a later snapshot can still settle it. */
+            if (!clear && step.SameStart)
+            {
+                foreach (var i in unread)
+                {
+                    _entries[i] = _entries[i] is { Reasons: not ObjectUsageResetReasons.NodeReturned } entry ? entry with { BlindFrom = null } : null;
+                }
+            }
+
+            if (clear || step.SameStart)
+            {
+                _unread.Remove(step.NodeKey);
+            }
+        }
+
+        var instanceLeft = !step.IsBaseline && step.ComparedWith != step.PreviousTime;
+        if (clear || !instanceLeft)
+        {
+            /* A clear on a return reaches back past the other instance's last snapshot, so its entry covers that time too. */
+            if (reasons != ObjectUsageResetReasons.None)
+            {
+                _entries.Add(new ObjectUsageReset(step.Time, reasons, step.PreviousServer, step.Server, blindFrom));
+            }
+        }
+        else
+        {
+            /* With no start known for the instance that left, no later start can show that it did not restart: its time stays blind. */
+            if (_previousStart is not null)
+            {
+                if (!_unread.TryGetValue(_previousNodeKey, out var left))
+                {
+                    _unread.Add(_previousNodeKey, left = new());
+                }
+
+                left.Add(_entries.Count);
+            }
+
+            _entries.Add(new ObjectUsageReset(
+                step.Time, reasons == ObjectUsageResetReasons.None ? ObjectUsageResetReasons.NodeReturned : reasons, step.PreviousServer, step.Server,
+                step.PreviousTime));
+        }
+
+        _previousNodeKey = step.NodeKey;
+        _previousStart = step.KeptStart;
+    }
+
+    /// <summary>Every reset so far, oldest first. A return whose blind time was read later is left out.</summary>
+    public List<ObjectUsageReset> Resets()
+    {
+        var resets = new List<ObjectUsageReset>(_entries.Count);
+        foreach (var entry in _entries)
+        {
+            if (entry is not null)
+            {
+                resets.Add(entry);
+            }
+        }
+
+        return resets;
+    }
+
+    /// <summary>The time the resets could not see. Time that more than one of them covers counts once.</summary>
+    public static TimeSpan BlindTime(IEnumerable<ObjectUsageReset> resets)
+    {
+        var total = TimeSpan.Zero;
+        var seenTo = DateTime.MinValue;
+        foreach (var reset in resets.Where(r => r.BlindFrom is not null).OrderBy(r => r.BlindFrom))
+        {
+            var from = reset.BlindFrom!.Value > seenTo ? reset.BlindFrom.Value : seenTo;
+            if (reset.CollectionTime > from)
+            {
+                total += reset.CollectionTime - from;
+                seenTo = reset.CollectionTime;
+            }
+        }
+
+        return total;
+    }
 }
 
 /// <summary>Both layers in one: resolve the node, count the snapshot, commit. The full fold, the chain builder and any caller that has the

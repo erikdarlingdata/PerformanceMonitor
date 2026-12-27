@@ -434,9 +434,13 @@ async function createFromTemplate(template, select, status) {
 async function loadServerNames() {
   const res = await apiGetFleet();
   if (res.kind !== "data" || !res.data) return [];
-  return orderServers(res.data.cards || [])
+  const servers = orderServers(res.data.cards || [])
     .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name || c.server_name, engine: isPostgresRow(c) ? "postgres" : "sqlserver" }))
     .filter((o) => o.value);
+  /* Two databases of one Azure SQL server both show the host when no name was typed, so a shared name carries its address
+     (host:database), which already starts with that host. */
+  const addressed = (s) => (s.value.startsWith(s.label) ? s.value : s.label + " (" + s.value + ")");
+  return servers.map((s) => (servers.some((o) => o !== s && o.label === s.label) ? { ...s, label: addressed(s) } : s));
 }
 
 function viewCard(v) {

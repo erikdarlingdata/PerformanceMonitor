@@ -493,7 +493,7 @@ public sealed partial class DarlingMcpDataTools
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_file_io_stats"), Description("Gets the latest per-database-file I/O stats: read/write counts, bytes, stall times, calculated latency. LATEST IS A TIME: the newest snapshot, not a window (with as_of, the newest at or before it); captured_at is when it was collected, and the deltas cover the sample_interval_seconds ending there. For latency over time use get_file_io_trend. sample_interval_seconds 0 means no delta was knowable for that file (first sighting, counter reset, a gap) and that row's latencies are null, not 0. <<GUIDE>> Gets the latest file I/O statistics per database file: read/write counts, bytes, stall times, and calculated latency. High read latency (>20ms) or write latency (>10ms for data, >2ms for log) often indicates storage bottlenecks. Each row carries sample_interval_seconds, the measured seconds its deltas accrued over; a 0 means no delta was knowable for that file at this collection (first sighting, counter reset, or a gap past the delta policy, typically a restart) and its latencies are null rather than 0. LATEST IS A TIME: this reads the newest file-I/O snapshot, not a window, and captured_at is the instant it was collected; the deltas cover the sample_interval_seconds ending there.")]
+    [McpServerTool(Name = "get_file_io_stats"), Description("Gets the latest per-database-file I/O stats: read/write counts, bytes, stall times, calculated latency. LATEST IS A TIME: the newest snapshot, not a window (with as_of, the newest at or before it); captured_at is when it was collected, and the deltas cover the sample_interval_seconds ending there. For latency over time use get_file_io_trend. sample_interval_seconds 0 means no delta was knowable for that file (first sighting, counter reset, a gap) and that row's latencies are null, not 0. <<GUIDE>> Gets the latest file I/O statistics per database file: read/write counts, bytes, stall times, and calculated latency. High read latency (>20ms) or write latency (>10ms for data, >2ms for log) often indicates storage bottlenecks. Each row carries sample_interval_seconds, the measured seconds its deltas accrued over; a 0 means no delta was knowable for that file at this collection (first sighting, counter reset, or a gap past the delta policy, typically a restart) and its latencies are null rather than 0. A file with no reads has a null read latency, and one with no writes a null write latency. LATEST IS A TIME: this reads the newest file-I/O snapshot, not a window, and captured_at is the instant it was collected; the deltas cover the sample_interval_seconds ending there.")]
     public static Task<string> GetFileIoStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -586,8 +586,9 @@ public sealed partial class DarlingMcpDataTools
            are null for it rather than the "0.00 ms" a restart used to read as. null on the interval
            itself is a pre-V127 row that never recorded one. */
         sample_interval_seconds = r.SampleIntervalSeconds,
-        avg_read_latency_ms = r.IsUnknowable ? (double?)null : Math.Round(r.DeltaReads > 0 ? (double)r.DeltaStallReadMs / r.DeltaReads : 0, 2),
-        avg_write_latency_ms = r.IsUnknowable ? (double?)null : Math.Round(r.DeltaWrites > 0 ? (double)r.DeltaStallWriteMs / r.DeltaWrites : 0, 2)
+        /* #13737: no operations is no latency, never 0 ms. */
+        avg_read_latency_ms = r.IsUnknowable || r.DeltaReads <= 0 ? (double?)null : Math.Round((double)r.DeltaStallReadMs / r.DeltaReads, 2),
+        avg_write_latency_ms = r.IsUnknowable || r.DeltaWrites <= 0 ? (double?)null : Math.Round((double)r.DeltaStallWriteMs / r.DeltaWrites, 2)
     };
 
     [DarlingToolAccess(ToolAccess.Read)]

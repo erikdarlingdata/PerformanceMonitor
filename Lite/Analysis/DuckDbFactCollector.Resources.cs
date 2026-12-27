@@ -457,7 +457,7 @@ ORDER BY counter_name";
             using var cmd = connection.CreateCommand();
             cmd.CommandText = $@"
 WITH ranked AS (
-    SELECT cacheobjtype, total_plans, single_use_plans, total_size_mb, single_use_size_mb,
+    SELECT cacheobjtype, objtype, total_plans, single_use_plans, total_size_mb, single_use_size_mb,
            DENSE_RANK() OVER (ORDER BY collection_time DESC) AS rnk
     FROM v_plan_cache_stats
     WHERE server_id = $1
@@ -468,7 +468,10 @@ SELECT
     COALESCE(SUM(total_size_mb), 0) AS total_size_mb,
     COALESCE(SUM(total_plans) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_plans,
     COALESCE(SUM(single_use_plans) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_single_use_plans,
-    COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_single_use_size_mb
+    COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_single_use_size_mb,
+    COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql} AND objtype = 'Adhoc'), 0) AS ad_hoc_single_use_size_mb,
+    COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql} AND objtype = 'Prepared'), 0) AS prepared_single_use_size_mb,
+    (SELECT c.value_in_use FROM v_server_config AS c WHERE c.server_id = $1 AND c.capture_time <= $3 AND c.configuration_name = 'optimize for ad hoc workloads' ORDER BY c.capture_time DESC LIMIT 1) AS optimize_for_ad_hoc
 FROM ranked
 WHERE rnk = 1";
 
@@ -495,20 +498,25 @@ WHERE rnk = 1";
 
             var singleUsePercent = singleUsePlans * 100.0 / totalPlans;
 
+            var metadata = new Dictionary<string, double>
+            {
+                ["single_use_plans"] = singleUsePlans,
+                ["total_plans"] = totalPlans,
+                ["single_use_size_mb"] = singleUseSizeMb,
+                ["total_size_mb"] = totalSizeMb,
+                ["single_use_percent"] = singleUsePercent,
+                ["ad_hoc_single_use_size_mb"] = ToInt64(reader.GetValue(4)),
+                ["prepared_single_use_size_mb"] = ToInt64(reader.GetValue(5))
+            };
+            if (!reader.IsDBNull(6)) metadata["optimize_for_ad_hoc_workloads"] = ToInt64(reader.GetValue(6));
+
             facts.Add(new Fact
             {
                 Source = "memory",
                 Key = "PLAN_CACHE_BLOAT",
                 Value = singleUsePercent,
                 ServerId = context.ServerId,
-                Metadata = new Dictionary<string, double>
-                {
-                    ["single_use_plans"] = singleUsePlans,
-                    ["total_plans"] = totalPlans,
-                    ["single_use_size_mb"] = singleUseSizeMb,
-                    ["total_size_mb"] = totalSizeMb,
-                    ["single_use_percent"] = singleUsePercent
-                }
+                Metadata = metadata
             });
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))

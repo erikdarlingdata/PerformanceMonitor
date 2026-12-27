@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
@@ -27,7 +28,8 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// </summary>
 public readonly record struct FinOpsEditionFacts(
     string Edition, int MajorVersion, int CpuCount, string AgReplicaRole, bool IsHadrEnabled,
-    int? SocketCount = null, int? CoresPerSocket = null, string? VirtualMachineType = null);
+    int? SocketCount = null, int? CoresPerSocket = null, string? VirtualMachineType = null,
+    double? BufferPoolMb = null, double? MaxServerMemoryMb = null, bool IsDistributedAgForwarder = false);
 
 /// <summary>
 /// The SQL behind the FinOps recommendation checks. Each statement reads already-collected Postgres data; the
@@ -39,6 +41,8 @@ public static class DarlingFinOpsRecommendationsReader
     /// The server's latest collected edition / product version / logical CPU count for the license audit, plus the
     /// collected AG replica role + Always On master switch that drive the AG-aware branches. $1 server_id.
     /// </summary>
+    /// <remarks>#13736: the largest buffer pool since 7 days before the properties row (it is small after a restart), max server memory, and whether the newest distributed AG
+    /// snapshot (no more than an hour older than the properties row) has this server as a secondary, which makes it a forwarder.</remarks>
     public const string EditionFactsSql = @"
 SELECT
     props.edition,
@@ -48,7 +52,10 @@ SELECT
     props.is_hadr_enabled,
     props.socket_count,
     props.cores_per_socket,
-    props.virtual_machine_type
+    props.virtual_machine_type,
+    mem.buffer_pool_mb,
+    max_memory.value_in_use AS max_server_memory_mb,
+    COALESCE(dag.is_forwarder, false) AS is_dag_forwarder
 FROM (
     SELECT server_id, collection_time, edition, product_version, cpu_count, ag_replica_role, is_hadr_enabled, socket_count, cores_per_socket, virtual_machine_type
     FROM server_properties
@@ -56,7 +63,33 @@ FROM (
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props
-" + DarlingFinOpsInventoryReader.NewestAgRoleJoin;
+" + DarlingFinOpsInventoryReader.NewestAgRoleJoin + @"
+LEFT JOIN LATERAL (
+    SELECT MAX(m.buffer_pool_mb) AS buffer_pool_mb
+    FROM v_memory_stats AS m
+    WHERE m.server_id = props.server_id
+    AND   m.collection_time >= props.collection_time - INTERVAL '7 days'
+) AS mem ON true
+LEFT JOIN LATERAL (
+    SELECT c.value_in_use
+    FROM server_config AS c
+    WHERE c.server_id = props.server_id
+    AND   c.configuration_name = 'max server memory (MB)'
+    ORDER BY c.capture_time DESC
+    LIMIT 1
+) AS max_memory ON true
+LEFT JOIN LATERAL (
+    SELECT bool_or(d.is_local AND d.role_desc = 'SECONDARY') AS is_forwarder
+    FROM dag_link_states AS d
+    WHERE d.server_id = props.server_id
+    AND   d.collection_time =
+    (
+        SELECT MAX(n.collection_time)
+        FROM dag_link_states AS n
+        WHERE n.server_id = props.server_id
+        AND   n.collection_time >= props.collection_time - INTERVAL '1 hour'
+    )
+) AS dag ON true";
 
     /// <summary>7-day P95 of Total Server Memory (MB) + sample count, for the memory right-sizing checks. $1 server_id, $2 cutoff (naive UTC).</summary>
     public const string MemoryP95Sql = @"
@@ -187,7 +220,10 @@ AND   p.create_date > (SELECT capture_time FROM config)";
         return new FinOpsEditionFacts(edition, DarlingFinOpsIndexAnalysisReader.ParseMajorVersion(productVersion), cpuCount, agReplicaRole, isHadrEnabled,
             reader.IsDBNull(5) ? null : Convert.ToInt32(reader.GetValue(5), CultureInfo.InvariantCulture),
             reader.IsDBNull(6) ? null : Convert.ToInt32(reader.GetValue(6), CultureInfo.InvariantCulture),
-            reader.IsDBNull(7) ? null : reader.GetString(7));
+            reader.IsDBNull(7) ? null : reader.GetString(7),
+            reader.IsDBNull(8) ? null : Convert.ToDouble(reader.GetValue(8), CultureInfo.InvariantCulture),
+            reader.IsDBNull(9) ? null : Convert.ToDouble(reader.GetValue(9), CultureInfo.InvariantCulture),
+            reader.GetBoolean(10));
     }
 
     /// <summary>
@@ -442,7 +478,9 @@ AND   p.create_date > (SELECT capture_time FROM config)";
                     recommendations.AddRange(
                         FinOpsRecommendationFigures.EditionAudit(
                             f.Edition, f.MajorVersion, f.CpuCount, tdeDbNames, monthlyCost, f.AgReplicaRole, f.IsHadrEnabled,
-                            LicensedCores.For(f.CpuCount, f.SocketCount, f.CoresPerSocket, f.VirtualMachineType), notCaptured));
+                            LicensedCores.For(f.CpuCount, f.SocketCount, f.CoresPerSocket, f.VirtualMachineType), notCaptured,
+                            StandardEditionFit.For(f.MajorVersion, f.CpuCount, f.SocketCount, f.CoresPerSocket, f.VirtualMachineType, f.BufferPoolMb, f.MaxServerMemoryMb),
+                            f.IsDistributedAgForwarder));
             }
 
             FinOpsRecommendationFigures.NameTdeReadTime(recommendations, tdeReadAtUtc);

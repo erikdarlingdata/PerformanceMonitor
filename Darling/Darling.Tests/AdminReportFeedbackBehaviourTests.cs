@@ -163,7 +163,7 @@ public sealed class AdminReportFeedbackBehaviourTests
     [Fact]
     public void APanelThatNamesNoteQuiet_DrawsACaption_AndAPanelThatDoesNot_KeepsTheYellowStrip()
     {
-        // #7558: four panels name noteQuiet because their note explains why the table is blank: Query Store Overhead waits, Query Store Memory Clerk,
+        // #7558: four panels name noteQuiet because their note explains why the table is blank: Query Store Overhead waits, Query Store Memory Clerks,
         // PostgreSQL Sampled Waits and Checkpoints and WAL. Every other panel's note warns about data. (Memory Pressure Events per Hour and the
         // System Events intro are captions too, but through captionStrip directly, not this flag.)
         var page = AdminServerEditBehaviourTests.Run("noteStrips");
