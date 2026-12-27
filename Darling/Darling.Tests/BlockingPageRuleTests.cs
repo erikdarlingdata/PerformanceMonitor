@@ -140,11 +140,11 @@ public class BlockingPageRuleTests
     [Fact]
     public void TheLongestChain_CountsBlockedSessionsBehindARoot_AndSurvivesALoop()
     {
-        Assert.Equal(0, BlockingPageRule.LongestChain(Array.Empty<(int, int)>()));
-        Assert.Equal(1, BlockingPageRule.LongestChain(new[] { (10, 1), (11, 2) }));
-        Assert.Equal(3, BlockingPageRule.LongestChain(new[] { (10, 1), (20, 10), (30, 20), (99, 98) }));
-        Assert.Equal(0, BlockingPageRule.LongestChain(new[] { (5, 5) })); /* a self-wait is not a chain */
-        Assert.Equal(1, BlockingPageRule.LongestChain(new[] { (1, 2), (2, 1) }));
+        Assert.Equal(0, BlockingPageRule.LongestChain(Array.Empty<(string, int, int)>()));
+        Assert.Equal(1, BlockingPageRule.LongestChain(new[] { ("", 10, 1), ("", 11, 2) }));
+        Assert.Equal(3, BlockingPageRule.LongestChain(new[] { ("", 10, 1), ("", 20, 10), ("", 30, 20), ("", 99, 98) }));
+        Assert.Equal(0, BlockingPageRule.LongestChain(new[] { ("", 5, 5) })); /* a self-wait is not a chain */
+        Assert.Equal(1, BlockingPageRule.LongestChain(new[] { ("", 1, 2), ("", 2, 1) }));
     }
 
     private static DarlingPgBlockingReader.PgBlockingChainRow PgRoot(long backendId, long worstWaitMs, int depth) =>
