@@ -101,21 +101,24 @@ public sealed class PgTargetWalPressureTests
         Assert.DoesNotContain(facts, f => f.Key == PgTargetFactKeys.BackendFsync);   // a flat counter emits nothing
     }
 
-    /// <summary>#13615: 12,000 syncs, half of them at 4 ms while track_wal_io_timing was on and half untimed. Minutes from the window's start.</summary>
+    /// <summary>#13615: 12,000 syncs, half of them at 4 ms while track_wal_io_timing was on and half untimed. Minutes from the window's start.
+    /// In the last case another node answers from minute 124, between the two settings, and the step to it counts no sync (#13421).</summary>
     [Theory]
     [InlineData(120, 240, "-60 off,110 off,120 on,240 on", 6_000)]
     [InlineData(0, 120, "-60 on,120 on,130 off,240 off", 6_000)]
     [InlineData(60, 120, "-60 off,50 off,60 on,120 on,130 off,240 off", 3_000)]
     [InlineData(120, 240, "", 6_000)]
-    public async Task WalBuffersFull_WhenTimingWasSwitched_AveragesTheTimedSyncs(int timedFrom, int timedTo, string history, int timedSyncs)
+    [InlineData(0, 120, "-60 on,120 on,130 off,240 off", 6_000, 125)]
+    public async Task WalBuffersFull_WhenTimingWasSwitched_AveragesTheTimedSyncs(int timedFrom, int timedTo, string history, int timedSyncs, int nodeFrom = int.MaxValue)
     {
-        var facts = await CollectAsync(TimedId, TimedName, major: 16, fullPerMinute: 2, fsyncPerMinute: 0, syncPerMinute: 50, syncMsPerMinute: 200, eventAtMinute: int.MaxValue,
+        var facts = await CollectAsync(TimedId, TimedName, major: 16, fullPerMinute: 2, fsyncPerMinute: 0, syncPerMinute: 50, syncMsPerMinute: 200, eventAtMinute: nodeFrom,
             syncTimedFrom: timedFrom, syncTimedTo: timedTo, walTimingHistory: history);
 
         var full = Assert.Single(facts, f => f.Key == PgTargetFactKeys.WalBuffersFull);
         Assert.Equal(4.0, full.Metadata["avg_wal_sync_ms"], precision: 6);
         Assert.Equal(timedSyncs, full.Metadata["timed_wal_sync_count"]);
-        Assert.Equal(50 * 240, full.Metadata["wal_sync_count"]);
+        Assert.Equal(50 * (nodeFrom == int.MaxValue ? 240 : 239), full.Metadata["wal_sync_count"]);
+        Assert.Equal(nodeFrom != int.MaxValue, full.Metadata.ContainsKey("io_timing_change_1_other_node"));
         Assert.False(full.Metadata.ContainsKey("wal_io_timing_off"));
         var text = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = full })!.Investigation;
         Assert.Contains(timedSyncs.ToString("N0", System.Globalization.CultureInfo.InvariantCulture), text, StringComparison.Ordinal);

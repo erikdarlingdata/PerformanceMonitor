@@ -46,7 +46,9 @@ WITH differenced AS (
         writes        - LAG(writes)        OVER series AS raw_writes,
         write_time_ms - LAG(write_time_ms) OVER series AS raw_write_ms,
         LAG(collection_time) OVER series AS previous_time,
-        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
+        CASE WHEN NOT {PostmasterRestart.OtherNodeByStatsResetSql}
+             THEN extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) END AS interval_sec,
+        {PostmasterRestart.OtherNodeByStatsResetSql} AS other_node,
         (ROW_NUMBER() OVER series > 1
          AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here,
         (reads IS NOT NULL)  AS reads_tracked,
@@ -66,6 +68,8 @@ sampled AS (
        out, as the coverage witness leaves its seconds out of the observed time. */
     SELECT
         collection_time,
+        previous_time,
+        other_node,
         backend_type,
         context,
         reset_here,
@@ -95,7 +99,8 @@ SELECT
     CAST(coalesce(SUM(GREATEST(raw_reads, 0)) FILTER (WHERE raw_read_ms > 0 AND time_counts), 0) AS bigint)   AS timed_reads,
     coalesce(SUM(raw_read_ms) FILTER (WHERE raw_read_ms > 0 AND time_counts), 0)                              AS timed_read_ms,
     CAST(coalesce(SUM(GREATEST(raw_writes, 0)) FILTER (WHERE raw_write_ms > 0 AND time_counts), 0) AS bigint) AS timed_writes,
-    coalesce(SUM(raw_write_ms) FILTER (WHERE raw_write_ms > 0 AND time_counts), 0)                            AS timed_write_ms
+    coalesce(SUM(raw_write_ms) FILTER (WHERE raw_write_ms > 0 AND time_counts), 0)                            AS timed_write_ms,
+    array_agg(DISTINCT ARRAY[previous_time, collection_time]) FILTER (WHERE other_node) AS node_steps
 FROM sampled";
 
     /// <summary>
@@ -173,15 +178,16 @@ FROM sampled";
             var writesTracked = !reader.IsDBNull(5) && reader.GetBoolean(5);
             var resetCount = reader.IsDBNull(6) ? 0 : Convert.ToInt32(reader.GetValue(6));
             var identityCount = reader.IsDBNull(9) ? 0 : Convert.ToInt32(reader.GetValue(9));
+            var nodeSteps = reader.IsDBNull(14) ? null : reader.GetFieldValue<DateTime[,]>(14);
 
             if (readsTracked)
             {
-                facts.Add(LatencyFact(context, PgTargetFactKeys.IoReadLatencyMs, reads, timing, resetCount, sampleCount, identityCount, major, isAurora, timingKnob));
+                facts.Add(LatencyFact(context, PgTargetFactKeys.IoReadLatencyMs, reads, timing, nodeSteps, resetCount, sampleCount, identityCount, major, isAurora, timingKnob));
             }
 
             if (writesTracked)
             {
-                facts.Add(LatencyFact(context, PgTargetFactKeys.IoWriteLatencyMs, writes, timing, resetCount, sampleCount, identityCount, major, isAurora, timingKnob));
+                facts.Add(LatencyFact(context, PgTargetFactKeys.IoWriteLatencyMs, writes, timing, nodeSteps, resetCount, sampleCount, identityCount, major, isAurora, timingKnob));
             }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -201,7 +207,7 @@ FROM sampled";
     /// untimed, ops = 0 is "no operations" (a zero rate, not a latency), anything else is a measured quotient.
     /// </summary>
     private static Fact LatencyFact(
-        AnalysisContext context, string key, IoSums sums, DarlingPgIoTiming.Summary timing, int resetCount, int sampleCount, int identityCount,
+        AnalysisContext context, string key, IoSums sums, DarlingPgIoTiming.Summary timing, DateTime[,]? nodeSteps, int resetCount, int sampleCount, int identityCount,
         int major, bool isAurora, Fact? timingKnob)
     {
         var observedSeconds = context.ObservedDurationMs / 1000.0;
@@ -242,13 +248,14 @@ FROM sampled";
         if (timingOff && sums.Ms > 0)
             fact.Metadata[PgTargetScorer.IoUncountedTimeMsKey] = sums.Ms;
 
-        StampTimingHistory(fact, timing);
+        StampTimingHistory(fact, timing, nodeSteps);
         StampTimingKnob(fact, timingKnob);
         return fact;
     }
 
-    /// <summary>The parts of the window that the timing setting was switched in or is not known for, for the advice to name (#13574).</summary>
-    private static void StampTimingHistory(Fact fact, DarlingPgIoTiming.Summary timing)
+    /// <summary>The parts of the window that the timing setting was switched in or is not known for, for the advice to name (#13574).
+    /// A change with one of <paramref name="nodeSteps"/> in it (previous sample, sample) can be the difference between two nodes (#13421).</summary>
+    private static void StampTimingHistory(Fact fact, DarlingPgIoTiming.Summary timing, DateTime[,]? nodeSteps)
     {
         static double Unix(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();
         if (timing.Changes.Count > 0)
@@ -261,6 +268,11 @@ FROM sampled";
                 fact.Metadata[PgTargetScorer.IoTimingChangeKey(i, "after_unix")] = Unix(change.AfterUtc);
                 fact.Metadata[PgTargetScorer.IoTimingChangeKey(i, "seen_unix")] = Unix(change.SeenUtc);
                 fact.Metadata[PgTargetScorer.IoTimingChangeKey(i, "on")] = change.On ? 1 : 0;
+                for (var step = 0; step < (nodeSteps?.GetLength(0) ?? 0); step++)
+                {
+                    if (nodeSteps![step, 0] < change.SeenUtc && nodeSteps[step, 1] > change.AfterUtc)
+                        fact.Metadata[PgTargetScorer.IoTimingChangeKey(i, "other_node")] = 1;
+                }
             }
         }
 

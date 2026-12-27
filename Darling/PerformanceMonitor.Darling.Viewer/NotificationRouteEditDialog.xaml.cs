@@ -112,6 +112,8 @@ public partial class NotificationRouteEditDialog : Window
     {
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, ValidationText);
+        MakeSigningKey = MakeSigningKeyAsync;
+        Closing += (_, e) => e.Cancel |= _makingKey;
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
@@ -361,9 +363,33 @@ public partial class NotificationRouteEditDialog : Window
         SigningKeyTestNoteText.Text = _signingState is { HasKey: true } ? ViewerWebhookSigningKeys.UnsignedTestText : "";
     }
 
+    /* A key is shown once, so the window stays open from the click until it is on the screen (#13503). */
+    private bool _makingKey;
+
+    /// <summary>Makes and stores the route's key, and answers it, or null when the person was told why not. Settable for tests.</summary>
+    internal Func<int, Task<string?>> MakeSigningKey { get; set; }
+
+    private async Task<string?> MakeSigningKeyAsync(int routeId)
+    {
+        var key = await ViewerPasswordKey.GetSealKeyAsync(_dataService!, this);
+        if (key.Notice is { } notice)
+        {
+            MessageBox.Show(notice, "Signing key", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
+        if (key.Sealer is null)
+        {
+            MessageBox.Show(key.Refusal ?? ViewerPasswordKey.NoKeyText, "Signing key", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return null;
+        }
+
+        return await _dataService!.GenerateRouteSigningKeyAsync(routeId, key.Sealer);
+    }
+
     private async void SigningKeyButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null || _stored is null)
+        /* Save closes the window, so a key is not made while one runs, and Save is off while the key is made. */
+        if (_dataService is null || _stored is null || !SaveButton.IsEnabled)
         {
             return;
         }
@@ -384,22 +410,19 @@ public partial class NotificationRouteEditDialog : Window
         }
 
         SigningKeyButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
+        SigningKeyStatusText.Text = "Making the key…";
+        _makingKey = true;
         try
         {
-            var key = await ViewerPasswordKey.GetSealKeyAsync(_dataService, this);
-            if (key.Notice is { } notice)
+            var made = await MakeSigningKey(_stored.RouteId);
+            if (made is null)
             {
-                MessageBox.Show(notice, "Signing key", MessageBoxButton.OK, MessageBoxImage.Information);
-            }
-
-            if (key.Sealer is null)
-            {
-                MessageBox.Show(key.Refusal ?? ViewerPasswordKey.NoKeyText, "Signing key", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
             /* Shown once, in a box to copy from. Not logged, not copied for the person, gone when the dialog closes. */
-            SigningKeyShownBox.Text = await _dataService.GenerateRouteSigningKeyAsync(_stored.RouteId, key.Sealer);
+            SigningKeyShownBox.Text = made;
             SigningKeyShownText.Text = ViewerWebhookSigningKeys.ShownOnceText;
             SigningKeyShownPanel.Visibility = Visibility.Visible;
             SigningKeyShownBox.SelectAll();
@@ -422,6 +445,8 @@ public partial class NotificationRouteEditDialog : Window
         }
         finally
         {
+            _makingKey = false;
+            SaveButton.IsEnabled = true;
             await RefreshSigningKeyAsync();
         }
     }

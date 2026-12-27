@@ -85,7 +85,8 @@ public static partial class PgTargetScorer
     /// <summary>The newest settings snapshot stops speaking here (unix seconds), before the window's end.</summary>
     public const string IoTimingUnknownAfterKey = "io_timing_unknown_after_unix";
 
-    /// <summary>One field of a named change, oldest first: <c>after_unix</c> and <c>seen_unix</c> are the snapshots around it, <c>on</c> the new value.</summary>
+    /// <summary>One field of a named change, oldest first: <c>after_unix</c> and <c>seen_unix</c> are the snapshots around it, <c>on</c> the new value.
+    /// <c>other_node</c> is there when another node took over between them.</summary>
     public static string IoTimingChangeKey(int index, string field) =>
         FormattableString.Invariant($"io_timing_change_{index + 1}_{field}");
 

@@ -303,7 +303,8 @@ public static partial class PgTargetAdvice
         {
             DateTime At(string field) =>
                 DateTimeOffset.FromUnixTimeSeconds((long)fact.Metadata.GetValueOrDefault(PgTargetScorer.IoTimingChangeKey(i, field))).UtcDateTime;
-            changes.Add(new(At("after_unix"), At("seen_unix"), fact.Metadata.GetValueOrDefault(PgTargetScorer.IoTimingChangeKey(i, "on")) >= 1));
+            changes.Add(new(At("after_unix"), At("seen_unix"), fact.Metadata.GetValueOrDefault(PgTargetScorer.IoTimingChangeKey(i, "on")) >= 1,
+                fact.Metadata.ContainsKey(PgTargetScorer.IoTimingChangeKey(i, "other_node"))));
         }
 
         return PgIoTimingText.ChangeSentence(setting, changes, total, IoTime) is { } sentence ? " " + sentence : string.Empty;

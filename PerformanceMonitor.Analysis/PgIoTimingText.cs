@@ -19,8 +19,9 @@ public static class PgIoTimingText
     /// <summary>How many of the newest changes a sentence names.</summary>
     public const int NamedChanges = 3;
 
-    /// <summary>The value moved to <paramref name="On"/> somewhere between two settings snapshots.</summary>
-    public readonly record struct Change(DateTime AfterUtc, DateTime SeenUtc, bool On);
+    /// <summary>The value moved to <paramref name="On"/> somewhere between two settings snapshots. <paramref name="OtherNode"/>: another
+    /// node of the cluster took over in that time, so the two snapshots can be of two servers (#13421).</summary>
+    public readonly record struct Change(DateTime AfterUtc, DateTime SeenUtc, bool On, bool OtherNode = false);
 
     /// <summary>When the setting changed, or null when it did not. <paramref name="newest"/> is oldest first and may leave out changes
     /// before the last <see cref="NamedChanges"/>, <paramref name="total"/> counts all of them.</summary>
@@ -34,7 +35,9 @@ public static class PgIoTimingText
         }
 
         var parts = newest.TakeLast(NamedChanges)
-            .Select(c => $"switched {(c.On ? "on" : "off")} between {formatTime(c.AfterUtc)} and {formatTime(c.SeenUtc)}");
+            .Select(c => c.OtherNode
+                ? $"{(c.On ? "off" : "on")} at {formatTime(c.AfterUtc)} and {(c.On ? "on" : "off")} at {formatTime(c.SeenUtc)}, with a step to another node between them"
+                : $"switched {(c.On ? "on" : "off")} between {formatTime(c.AfterUtc)} and {formatTime(c.SeenUtc)}");
         var earlier = total - NamedChanges;
         return $"{setting} was {string.Join(", then ", parts)}."
             + (earlier > 0 ? $" It also changed {(earlier == 1 ? "once" : earlier + " times")} before that." : "");
