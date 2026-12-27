@@ -207,6 +207,63 @@ public sealed class AttentionCollectorDefinitionTests
         Assert.Equal(expected, context.Measurements.Any(m => m.Label == "xe_session_restarted" && m.Value == 1));
     }
 
+    /* #13385: the create time says the session restarted, also when the new count is already above the stored one. */
+    [Theory]
+    [InlineData(100L, 3600, 120L, 120L)]
+    [InlineData(100L, 0, 120L, 20L)]
+    [InlineData(100L, null, 120L, 20L)]
+    [InlineData(100L, 0, 30L, 30L)]
+    [InlineData(null, 3600, 120L, null)]
+    public async Task ReadAsync_TakesTheWholeCount_WhenTheStoredCreateTimeDiffers(long? prior, int? priorSecondsEarlier, long current, long? expected)
+    {
+        var created = new DateTime(2026, 9, 1, 8, 30, 0);
+        var state = new Dictionary<string, string>();
+        if (prior is { } count)
+        {
+            state[AttentionCollector.CountKeyFor(null)] = count.ToString();
+        }
+
+        if (priorSecondsEarlier is { } seconds)
+        {
+            state[XeShredGate.CreatedKeyFor(null)] = created.AddSeconds(-seconds).ToString("o");
+        }
+
+        using var reader = FakeCollectorDataReader.WithResultSets(
+            Array.Empty<object[]>(), new[] { new object[] { 9L, current, false, created, false } });
+        var rows = await AttentionCollector.Instance.ReadAsync(reader, MakeContext(state: state), CancellationToken.None);
+
+        Assert.Equal(expected, rows.SingleOrDefault(r => r.EventKind == AttentionCollector.KindCount)?.AttentionCount);
+    }
+
+    /* #13385: the restart is seen by a run whose counter is unreadable, and the run after it still takes the whole count. */
+    [Fact]
+    public async Task ReadAsync_TakesTheWholeCount_WhenTheRunThatSawTheRestartCouldNotReadTheCounter()
+    {
+        var created = new DateTime(2026, 9, 1, 8, 30, 0);
+        var state = new Dictionary<string, string>
+        {
+            [AttentionCollector.CountKeyFor(null)] = "100",
+            [XeShredGate.CreatedKeyFor(null)] = created.AddHours(-1).ToString("o"),
+        };
+
+        var unreadable = MakeContext(state: state);
+        using var first = FakeCollectorDataReader.WithResultSets(
+            Array.Empty<object[]>(), new[] { new object[] { 9L, DBNull.Value, false, created, false } });
+        Assert.Empty(await AttentionCollector.Instance.ReadAsync(first, unreadable, CancellationToken.None));
+
+        var next = new Dictionary<string, string>(state);
+        foreach (var (key, value) in unreadable.StagedItemState)
+        {
+            next[key] = value;
+        }
+
+        using var second = FakeCollectorDataReader.WithResultSets(
+            Array.Empty<object[]>(), new[] { new object[] { 10L, 120L, false, created, false } });
+        var rows = await AttentionCollector.Instance.ReadAsync(second, MakeContext(state: next), CancellationToken.None);
+
+        Assert.Equal(120, Assert.Single(rows).AttentionCount);
+    }
+
     [Theory]
     [InlineData(10L, 4L, 6L)]
     [InlineData(4L, 4L, 0L)]
