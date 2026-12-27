@@ -537,6 +537,37 @@ ORDER BY h.collector_name";
     }
 
     /// <summary>
+    /// #13491: the newest run (any status) and newest success of each named collector, however old. A collector the log
+    /// does not hold has no entry.
+    /// </summary>
+    public async Task<Dictionary<string, (DateTime LastRun, DateTime? LastSuccess)>> GetCollectorLastRunsAsync(
+        int serverId, IReadOnlyList<string> collectors, CancellationToken cancellationToken = default)
+    {
+        var result = new Dictionary<string, (DateTime, DateTime?)>(StringComparer.OrdinalIgnoreCase);
+        using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
+        using var command = connection.CreateCommand();
+        command.CommandText = $@"
+SELECT collector_name, MAX(collection_time), MAX(collection_time) FILTER (WHERE status IN ('SUCCESS', 'SKIPPED'))
+FROM v_collection_log
+WHERE server_id = $1
+AND   collector_name IN ({string.Join(", ", collectors.Select((_, i) => "$" + (i + 2)))})
+GROUP BY collector_name";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        foreach (var name in collectors)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = name });
+        }
+
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            result[reader.GetString(0)] = (reader.GetDateTime(1), reader.IsDBNull(2) ? null : reader.GetDateTime(2));
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// #6254: the newest Query Store run's <c>read_source</c> in the trailing 7 days. The newest run, not the newest with one,
     /// so turning the replica setting off clears it.
     /// </summary>
@@ -1618,7 +1649,7 @@ public class CollectorHealthRow
     /// The shared ladder's band with #3819's regression floor over it. The floor is outside <c>Classify</c> because tests pin
     /// that its signature takes no output or currency facts.
     /// </summary>
-    public string HealthStatus => CollectorHealthClassifier.BandWithRegression(
+    public string HealthStatus => NoRunInWindow && LastRunTime.HasValue ? NoRecentRunStatus : CollectorHealthClassifier.BandWithRegression(
         CollectorHealthClassifier.Classify(
             TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
             HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote, TrailingSuccessRuns),
@@ -1627,12 +1658,23 @@ public class CollectorHealthRow
            would return HEALTHY forever. */
         AnyRegression);
 
-    public string AvgDurationFormatted => AvgDurationMs < 1000
+    /// <summary>#13491: an enabled collector with a run time and no run in the health window. The row has no figures.</summary>
+    public bool NoRunInWindow { get; set; }
+
+    /// <summary>#13491: the status of such a row when the log holds an older run. It is not a health band.</summary>
+    internal const string NoRecentRunStatus = "NO_RECENT_RUN";
+
+    /// <summary>#13491: the sentence such a row carries, or null on every other row.</summary>
+    public string? NoRunInWindowMessage => !NoRunInWindow ? null
+        : LastRunTime.HasValue ? $"No run in the last {CollectionHealthWindow.Days} days."
+        : "No run recorded.";
+
+    public string AvgDurationFormatted => NoRunInWindow ? "" : AvgDurationMs < 1000
         ? $"{AvgDurationMs:F0} ms"
         : $"{AvgDurationMs / 1000:F1} s";
 
     /// <summary>#12805: the grid's p95 cell, worded as <see cref="AvgDurationFormatted"/> is.</summary>
-    public string P95DurationFormatted => P95DurationMs < 1000 ? $"{P95DurationMs:F0} ms" : $"{P95DurationMs / 1000:F1} s";
+    public string P95DurationFormatted => NoRunInWindow ? "" : P95DurationMs < 1000 ? $"{P95DurationMs:F0} ms" : $"{P95DurationMs / 1000:F1} s";
 
     /// <summary>
     /// The clock of the server this row belongs to (#4766), stamped by the tab that lists it. Null (a row built without one)
@@ -1677,7 +1719,7 @@ public class CollectorHealthRow
     /// <see cref="HealthStatus"/>.
     /// </summary>
     public string NoteFormatted =>
-        EngineGated && EngineNotCollectedMessage is not null ? EngineNotCollectedMessage : CollectorHealthClassifier.FormatCollectionNoteForDisplay(LastNote, NoteCount, TotalRuns, CollectorName, TargetHasUserDatabases, RecoveredNote, ReadSource);
+        NoRunInWindowMessage ?? (EngineGated && EngineNotCollectedMessage is not null ? EngineNotCollectedMessage : CollectorHealthClassifier.FormatCollectionNoteForDisplay(LastNote, NoteCount, TotalRuns, CollectorName, TargetHasUserDatabases, RecoveredNote, ReadSource));
 
     /// <summary>#6254: where the newest Query Store run read its rows from (for example <c>replica 12, primary 2</c>), shown in the Note column.
     /// Null for every collector but Query Store and for every server with the replica setting off. Informational only: it never feeds <see cref="HealthStatus"/>.</summary>

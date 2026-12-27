@@ -1789,8 +1789,11 @@ public partial class ServerTab : UserControl
             var tabClock = _serverClock;
             var healthRows = collectionHealthTask.Result ?? [];
             var logRows = collectionLogTask.Result ?? [];
+            /* #13491: not after a failed health read, which would call every run-time collector missing. */
+            if (!healthReadFailed) await AddMissedRunTimeRowsAsync(healthRows, ct);
             foreach (var row in healthRows) row.Clock = tabClock;
             ApplyEngineGate(healthRows, _server.DisplayName, _engineEdition, _awsRdsKind, _sqlMajorVersion);
+            healthRows.RemoveAll(row => row.NoRunInWindow && row.EngineGated);
             foreach (var row in logRows) row.Clock = tabClock;
 
             SkippedCyclesSummary.Text = (await skippedCyclesTask)?.SummaryLine(tabClock) ?? "Skipped cycles in 24 h: could not be read";
@@ -1828,6 +1831,24 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshCollectionHealthAsync failed: {ex}");
+        }
+    }
+
+    /// <summary>#13491: appends the run-time collectors the health window holds no run of. A failed read adds none and is logged.</summary>
+    private async System.Threading.Tasks.Task AddMissedRunTimeRowsAsync(List<CollectorHealthRow> rows, CancellationToken ct)
+    {
+        if (_collectorRunTimes is null) return;
+        try
+        {
+            rows.AddRange(await Task.Run(() => _collectorRunTimes.MissingRowsAsync(_dataService, _serverId, rows, ct), ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] missed collector runs could not be read: {ex.Message}");
         }
     }
 
