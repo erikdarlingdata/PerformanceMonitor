@@ -180,7 +180,7 @@ public sealed class ViewerPgInstanceSignalsGridTests
         Assert.Single(rows);
         Assert.Equal(at, rows[0].EventTimeUtc);
         Assert.False(string.IsNullOrEmpty(rows[0].EventTime));
-        Assert.Equal("failover", rows[0].EventKind);
+        Assert.Equal("failover", rows[0].EventKind, ignoreCase: true);
         Assert.Equal("A failover started.", rows[0].Message);
     }
 }

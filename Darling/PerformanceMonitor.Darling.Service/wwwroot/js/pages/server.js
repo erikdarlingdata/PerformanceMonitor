@@ -657,7 +657,7 @@ function paintTabs(tabsSlot, server, tabId, card) {
   tabNotePostgres = isPostgresTarget(card);
   settleNoteHeight(tabsSlot, tabNoteSlot, tab, tabNotePostgres);
   /* A card whose registry draws no note for a tab it does not mark as always noted gives up the room the slot held for one before the card arrived. */
-  if (card && !tabNoteSlot.firstChild && !tabAlwaysHasNote(tab.id, tabNotePostgres)) releaseNoteHeight(tabsSlot);
+  if (card && !tabNoteSlot.firstChild && !tabAlwaysHasNote(tab.id, tabNotePostgres, serverIsAurora(server))) releaseNoteHeight(tabsSlot);
   redrawPanels();
   return tabs;
 }
@@ -669,7 +669,7 @@ let tabNoteKey = null;
 
 /** Put the tab's note in `slot`, unless the note already there says the same: that node stays where it is (#11981). True when the note was drawn again. */
 function showTabNote(slot, tab, reach) {
-  const note = tabNote(tab, reach);
+  const note = tabNote(tab, reach, serverIsAurora(current.server));
   const key = note ? note.textContent + "\u0000" + (tab.noteInfo || "") : "";
   if (key === tabNoteKey) return false;
   tabNoteKey = key;

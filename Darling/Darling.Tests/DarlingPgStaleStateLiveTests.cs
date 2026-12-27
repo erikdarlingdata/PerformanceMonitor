@@ -390,4 +390,25 @@ public sealed class DarlingPgStaleStateLiveTests
             Assert.Empty(root.GetProperty("omitted_databases").EnumerateArray());
         });
     }
+
+    /// <summary>#13399: PostgreSQL 14 to 18 warn 40 million IDs before the wrap limit and 19 warns 100 million before it. An unknown version has no figure.</summary>
+    [Fact]
+    public async Task Wraparound_TheServerWarningPoint_FollowsTheServersVersion_AgainstDevPostgres()
+    {
+        const string Name = "pg13399-wrap-warn";
+        await RunAsync(Name, "pg_wraparound_stats", "pg_wraparound_stats", async (c, ds, end) =>
+        {
+            await SeedDatabase(c, Name, end.AddMinutes(-5), "appdb");
+            await Run(c, Name, "pg_wraparound_stats", end.AddMinutes(-5));
+
+            foreach (var (major, expected) in new (int? Major, double? Expected)[] { (14, 98.1), (18, 98.1), (19, 95.3), (null, null) })
+            {
+                await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
+                    "UPDATE servers SET postgres_major_version = $2::int WHERE server_name = $1", Name, (object?)major ?? DBNull.Value);
+                var root = WindowFloorLiveHarness.Parse(await DarlingMcpPgWraparoundTools.GetPgWraparoundRisk(ds, Name, 24, as_of: AsOf(end)));
+                var point = root.GetProperty("thresholds").GetProperty("server_warnings_begin_around_pct");
+                Assert.Equal(expected, point.ValueKind == System.Text.Json.JsonValueKind.Null ? null : point.GetDouble());
+            }
+        });
+    }
 }

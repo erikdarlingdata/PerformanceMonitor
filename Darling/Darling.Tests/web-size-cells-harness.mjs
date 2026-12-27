@@ -73,6 +73,8 @@ const sizes = [
 out.byIndexSize = cells(storage.PG_INDEX_USAGE_COLUMNS, storage.PG_INDEX_USAGE_ROWS(sizes), "Size");
 out.bloatSize = cells(storage.PG_INDEX_BLOAT_COLUMNS, sizes, "Size");
 out.bloatReclaimable = cells(storage.PG_INDEX_BLOAT_COLUMNS, sizes, "Reclaimable");
+const { PG_SLOT_COLUMNS } = await imp("pages/server-tabs/pg-replication.js");
+out.slotSafeWal = cells(PG_SLOT_COLUMNS, [{ safe_wal_size_bytes: 4194304 }, { safe_wal_size_bytes: null }], "Safe WAL");
 
 const tables = [
   { heap_bytes: 466944, heap_mb: 0.45, bloat_bytes_estimate: 8192, bloat_mb_estimate: 0.01 },

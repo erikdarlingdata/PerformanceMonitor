@@ -257,6 +257,20 @@ RETURNING id, name, definition, description, enabled, version, created_at, updat
         return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 
+    /// <summary>Every registered server, enabled or not: the names a rule's saved scope entries are resolved against (#13492).</summary>
+    internal async Task<IReadOnlyList<RegisteredServer>> ListRegisteredServersAsync(CancellationToken cancellationToken = default)
+    {
+        var servers = new List<RegisteredServer>();
+        await using var command = NewCommand("SELECT server_id, server_name, display_name FROM servers ORDER BY server_id");
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            servers.Add(new RegisteredServer(reader.GetInt32(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+        }
+
+        return servers;
+    }
+
     /// <summary>Lists every rule as a lightweight summary (no <c>definition</c>), ordered by name.</summary>
     public async Task<IReadOnlyList<CustomAlertRuleSummary>> ListAsync(CancellationToken cancellationToken = default)
     {

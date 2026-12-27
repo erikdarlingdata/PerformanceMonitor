@@ -219,6 +219,8 @@ public sealed class DarlingMcpInstanceEventsTools
                     await CollectorWatchReader.PartReadNoteAsync(
                         postgres, resolved.ServerId, "instance_cloud_events", windowStart, windowEnd,
                         onFailure: ex => logger?.LogWarning(ex, "Whether a read of {Collector} was cut could not be read.", "instance_cloud_events"), cancellationToken: cancellationToken));
+                (_, failedNote, _) = await Shared.FailedRunsAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", windowStart, windowEnd, source.Provider, source.EventLog, logger, cancellationToken, hasRows: true);
             }
 
             var truncated = page.Rows.Count > limit;
