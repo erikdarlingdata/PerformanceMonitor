@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -110,6 +111,17 @@ public sealed class FleetSilenceBehaviourTests
         var urls = r.GetProperty("writes").EnumerateArray().Select(w => w.GetProperty("method").GetString() + " " + w.GetProperty("url").GetString()).ToArray();
         Assert.Equal(new[] { "DELETE /api/mute-rules/own-1", "DELETE /api/mute-rules/hand-built" }, urls);
         Assert.Equal(new[] { "Silence" }, Labels(r, "after"));
+    }
+
+    /// <summary>#13439: a digest rule survives the click, and with a repeating mute open the page neither deletes it nor claims
+    /// the server is unsilenced. The card marks the repeating mute.</summary>
+    [Fact]
+    public void Unsilence_KeepsDigestAndRepeatingRules_AndSaysARepeatingMuteIsStillActive()
+    {
+        if (!TryRun("unsilenceRepeating", out var r)) return;
+        Assert.Equal(new[] { "DELETE /api/mute-rules/own-1" }, Labels(r, "writes"));
+        Assert.DoesNotContain("Unsilenced", Labels(r, "notice").Single(), StringComparison.Ordinal);
+        Assert.Equal(1, r.GetProperty("repeatingMarks").GetInt32());
     }
 
     [Fact]
