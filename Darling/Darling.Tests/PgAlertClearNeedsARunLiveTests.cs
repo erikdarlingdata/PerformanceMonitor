@@ -207,7 +207,7 @@ public sealed class PgAlertClearNeedsARunLiveTests
             await ExecAsync($"DELETE FROM collect.{Shape.Table} WHERE server_id = $1", ServerId);
             await ExecAsync("DELETE FROM collect.collection_log WHERE server_id = $1", ServerId);
             await PlantReadingAsync(Naive(at));
-            await LogRunAtAsync(at.AddSeconds(5), "SUCCESS");
+            await LogRunAtAsync(at.AddSeconds(5), "SUCCESS", rows: 1);
 
             var remembered = Field<DateTime>(Shape.ReadingField);
             if (remembered.ContainsKey(Key))
@@ -216,7 +216,7 @@ public sealed class PgAlertClearNeedsARunLiveTests
             }
         }
 
-        public Task LogRunAsync(int minutesAgo, string status) => LogRunAtAsync(DateTime.UtcNow.AddMinutes(-minutesAgo), status);
+        public Task LogRunAsync(int minutesAgo, string status) => LogRunAtAsync(DateTime.UtcNow.AddMinutes(-minutesAgo), status, rows: 0);
 
         public async Task<long> ResolutionsAsync()
         {
@@ -230,12 +230,12 @@ public sealed class PgAlertClearNeedsARunLiveTests
         private ConcurrentDictionary<string, T> Field<T>(string name) =>
             (ConcurrentDictionary<string, T>)typeof(DarlingWorker).GetField(name, Flags)!.GetValue(_worker)!;
 
-        private Task LogRunAtAsync(DateTime at, string status) => ExecAsync(
+        private Task LogRunAtAsync(DateTime at, string status, int rows) => ExecAsync(
             """
             INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-            VALUES ($1, $2, $3, $4, $5, 10, $6, 0)
+            VALUES ($1, $2, $3, $4, $5, 10, $6, $7)
             """,
-            CollectionIdGenerator.Next(), ServerId, ServerName, Shape.Collector, Naive(at), status);
+            CollectionIdGenerator.Next(), ServerId, ServerName, Shape.Collector, Naive(at), status, rows);
 
         private async Task PlantReadingAsync(DateTime at)
         {
