@@ -488,6 +488,7 @@ VALUES ($1, $2, $3, $4, 4242, 'appdb', 16400, 'public.orders', false, 'scanning 
             var snapshot = DarlingMcpTestData.Naive(MinutesAgo(5));
             await SeedConfigAsync(connection, ct, snapshot, "autovacuum_max_workers", "3");
             await SeedConfigAsync(connection, ct, snapshot, "autovacuum_vacuum_cost_limit", "-1");
+            await SeedConfigAsync(connection, ct, snapshot, "vacuum_cost_limit", "200");
 
             var self = JsonDocument.Parse(
                 await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4)).RootElement.GetProperty("recommendations");
@@ -514,6 +515,67 @@ VALUES ($1, $2, $3, $4, 4242, 'appdb', 16400, 'public.orders', false, 'scanning 
                 Assert.Equal(JsonValueKind.Null, i.GetProperty("sql").ValueKind);
                 Assert.Contains("parameter group", i.GetProperty("summary").GetString(), StringComparison.Ordinal);
             });
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /* #13420: -1 follows vacuum_cost_limit, so that value decides. #13482: twelve busy samples with an idle one between each are no run. */
+    [Theory]
+    [InlineData(false, "200", true, true)]
+    [InlineData(false, "5000", false, false)]
+    [InlineData(false, null, true, false)]
+    [InlineData(true, "200", false, false)]
+    public async Task ServerAdvice_NeedsAnUnbrokenBusyRun_AndACostLimitInForceBelowTheTarget(
+        bool idleBetween, string? vacuumCostLimit, bool costItem, bool costCommand)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live vacuum recommendations test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await SeedAsync(connection, ct, MinutesAgo(20), "orders", deadTuples: 300_000, vacuumThreshold: 200_050);
+
+            for (var i = 0; i < 24; i++)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_autovacuum_workers
+    (collection_id, collection_time, server_id, server_name, pid, datname, relid, relation, is_analyze, phase, workers_running, max_workers, autovacuum_on, readable)
+VALUES ($1, $2, $3, $4, 4242, 'appdb', 16400, 'public.orders', false, 'scanning heap', $5, 3, true, true)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(MinutesAgo(60 - i)), ServerId, ServerName, idleBetween && i % 2 == 1 ? 1 : 3);
+            }
+
+            var snapshot = DarlingMcpTestData.Naive(MinutesAgo(5));
+            await SeedConfigAsync(connection, ct, snapshot, "autovacuum_max_workers", "3");
+            await SeedConfigAsync(connection, ct, snapshot, "autovacuum_vacuum_cost_limit", "-1");
+            if (vacuumCostLimit is not null)
+                await SeedConfigAsync(connection, ct, snapshot, "vacuum_cost_limit", vacuumCostLimit);
+
+            var items = JsonDocument.Parse(await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4))
+                .RootElement.GetProperty("recommendations").GetProperty("items").EnumerateArray().ToList();
+
+            Assert.Equal(!idleBetween, items.Any(i => i.GetProperty("kind").GetString() == "workers"));
+            var cost = items.Where(i => i.GetProperty("kind").GetString() == "cost_limit").ToList();
+            Assert.Equal(costItem ? 1 : 0, cost.Count);
+            Assert.All(cost, i => Assert.Equal(costCommand, i.GetProperty("sql").ValueKind == JsonValueKind.String));
+            if (costCommand)
+                Assert.Contains(vacuumCostLimit!, cost[0].GetProperty("summary").GetString(), StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

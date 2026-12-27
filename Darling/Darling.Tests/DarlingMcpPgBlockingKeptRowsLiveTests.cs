@@ -123,4 +123,37 @@ public sealed class DarlingMcpPgBlockingKeptRowsLiveTests
             Assert.Equal(0, (root.TryGetProperty(read.Count, out _) ? root : root.GetProperty("hints")).GetProperty(read.Count).GetInt64());
         });
     }
+
+    /* #13449: pg_blocking_pids() gives 0 for a prepared transaction, and pid 0 has no row in pg_stat_activity. A real pid without a state has gone. */
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(7001, false)]
+    public async Task ABlockerWithPidZero_IsAPreparedTransaction_AndAGoneSessionIsNot_AgainstDevPostgres(int blockingPid, bool prepared)
+    {
+        var read = Of("get_pg_blocking");
+        var name = "pgblock-prepared-" + blockingPid;
+        await RunAsync(read, name, async (c, ds, end) =>
+        {
+            var at = end.AddMinutes(-10);
+            await LogAsync(read, c, name, "SUCCESS", at, rows: 1);
+            await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken, @"
+INSERT INTO pg_blocking_edges
+    (collection_id, collection_time, server_id, server_name, blocked_backend_id, blocked_pid, blocking_backend_id, blocking_pid,
+     database_name, blocked_state, blocked_wait_event_type, blocked_wait_event, blocked_query, blocked_xact_duration_ms,
+     blocked_query_duration_ms, blocking_xact_duration_ms, blocking_query_duration_ms, blocked_pid_count,
+     blocking_is_idle_in_transaction, query_text_may_be_truncated)
+SELECT $1, $2, s.server_id, s.server_name, 9001001, 9001, 0, $4, 'appdb', 'active', 'Lock', 'transactionid', 'select 1', 100, 1500, -1, -1, 1, FALSE, FALSE
+FROM servers AS s WHERE s.server_name = $3",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), name, blockingPid);
+
+            var root = await ReadAsync(read, ds, name, 1, end);
+
+            var chain = Assert.Single(root.GetProperty("chains").EnumerateArray());
+            Assert.Equal(blockingPid, chain.GetProperty("root_pid").GetInt32());
+            Assert.Equal(prepared ? "prepared transaction" : null, chain.GetProperty("root_state").GetString());
+            var action = root.GetProperty("recommended_action").GetString()!;
+            Assert.Equal(prepared, action.Contains("pg_prepared_xacts", StringComparison.Ordinal));
+            Assert.Equal(prepared, action.Contains("ROLLBACK PREPARED", StringComparison.Ordinal));
+        });
+    }
 }

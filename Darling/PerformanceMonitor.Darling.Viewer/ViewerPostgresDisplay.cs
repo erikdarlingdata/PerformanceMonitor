@@ -770,6 +770,10 @@ internal static class PgDisplay
     internal static ChainRow Chain(DarlingPgBlockingReader.PgBlockingChainRow row)
     {
         var caveats = new List<string>();
+        if (row.RootPid == 0)
+        {
+            caveats.Add(PgBlockingTreeBuilder.PreparedTransactionAction);
+        }
         if (row.ChainMayBeTruncated)
         {
             caveats.Add("chain hit the 32-level walk cap");
