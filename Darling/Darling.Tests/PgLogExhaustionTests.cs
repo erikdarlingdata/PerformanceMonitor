@@ -112,6 +112,7 @@ public sealed class PgLogExhaustionScoringTests
         Assert.Contains("Never delete files from pg_wal", disk.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("move old WAL", disk.Remediation, StringComparison.Ordinal);
         Assert.Contains("ALTER SYSTEM SET temp_file_limit", disk.Remediation, StringComparison.Ordinal);
+        Assert.InRange(disk.Remediation.IndexOf("size it under the free space", StringComparison.Ordinal), 0, disk.Remediation.IndexOf("ALTER SYSTEM SET temp_file_limit", StringComparison.Ordinal));
         Assert.Contains("first at 2026-09-21", disk.Headline, StringComparison.Ordinal);
 
         var diskLimited = Advise(Make(PgTargetFactKeys.PgLogDiskFull, 3, (PgTargetScorer.LogSettingTempFileLimitKbKey, 52428800)));
@@ -374,6 +375,12 @@ public sealed class PgLogExhaustionFactLiveTests
             var advice = PgTargetAdvice.Compose(fact.Key, new Dictionary<string, Fact> { [fact.Key] = fact })!;
             Assert.Equal(locks, advice.Remediation.Contains("ALTER SYSTEM SET max_locks_per_transaction = 128;", StringComparison.Ordinal));
             Assert.Equal(memory, advice.Remediation.Contains("Lower work_mem", StringComparison.Ordinal));
+            /* The check that picks the setting comes before the command (#13627). */
+            if (locks)
+            {
+                var check = advice.Remediation.IndexOf("max_pred_locks_per_transaction", StringComparison.Ordinal);
+                Assert.InRange(check, 0, advice.Remediation.IndexOf("ALTER SYSTEM SET max_locks_per_transaction", StringComparison.Ordinal));
+            }
             Assert.Equal(locks && memory, advice.Investigation.Contains("HINT", StringComparison.Ordinal));
             /* The split reads the message, so it does depend on the language. */
             Assert.Equal(locks && memory, !advice.Investigation.Contains("language does not matter", StringComparison.Ordinal));

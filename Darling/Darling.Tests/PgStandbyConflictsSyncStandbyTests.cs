@@ -97,6 +97,7 @@ public sealed class SyncStandbyFindingTests
         var sync = PgTargetAdvice.Compose(PgTargetFactKeys.SyncStandbyMissing, Lookup(SyncStandbyFinding.ToFact(SyncStandbyFinding.Decide("FIRST 2 (a, b)", 1), 7)!))!;
         Assert.Contains("1 of 2", sync.Headline);
         Assert.Contains("synchronous_standby_names = ''", sync.Remediation);
+        Assert.InRange(sync.Remediation.IndexOf("a failover can lose", StringComparison.Ordinal), 0, sync.Remediation.IndexOf("ALTER SYSTEM SET synchronous_standby_names", StringComparison.Ordinal));
         Assert.Contains("lose transactions", sync.Remediation);
 
         var snapshot = ConflictAdvice(snapshot: 4, feedback: 0, streamingMs: 30_000);
