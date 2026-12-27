@@ -161,9 +161,13 @@ public static class SameStatementPileupDetector
     /// (database, statement identity) (#3474).
     /// <para><b>Clock basis</b>: <c>CollectionTime</c> is naive UTC, compared directly with <paramref name="utcNow"/>. A batch
     /// shares one stamp, so equality defines an instant.</para>
+    /// <para><paramref name="lastCaptures"/> (#13698) is the last capture of each database while the newest instant did not read every one,
+    /// else null. A database the newest instant lacks is judged at its own last capture, unless that was judged before
+    /// (<paramref name="judgedThrough"/>, the newest instant of the last evaluation). No row is copied, so each baseline stays its own.</para>
     /// </summary>
     public static List<Detection> Evaluate(
-        string serverName, IReadOnlyList<SnapshotRow> rows, DateTime utcNow)
+        string serverName, IReadOnlyList<SnapshotRow> rows, DateTime utcNow,
+        IReadOnlyDictionary<string, DateTime>? lastCaptures = null, DateTime judgedThrough = default)
     {
         var detections = new List<Detection>();
         if (rows is null || rows.Count == 0)
@@ -186,16 +190,16 @@ public static class SameStatementPileupDetector
             return detections;
         }
 
-        var baselineFloor = latest.AddMinutes(-BaselineLookbackMinutes);
+        var ownInstants = OwnInstants(rows, latest, utcNow, lastCaptures, judgedThrough);
 
-        /* The candidate groups: the newest instant's rows, by (database, statement identity). The
+        /* The candidate groups: the rows of the newest instant (or of the database's own one), by (database, statement identity). The
            conflation the database key closes is measured, not hypothetical: within the same hour as
            the incident, the same statement text ran 9.7 s in a DIFFERENT tenant database on the same
            server — under the server-wide key, one snapshot's timing away from joining the incident's
            pack and rewriting its severity arithmetic with a session that never touched its plan
            (#3474; the review on #3469 predicted the shape, the store's snapshots confirmed it). */
         foreach (var group in usable
-            .Where(r => r.CollectionTime == latest && StatementIdentity(r) is not null)
+            .Where(r => r.CollectionTime == ownInstants.GetValueOrDefault(DatabaseScope(r), latest) && StatementIdentity(r) is not null)
             .GroupBy(r => (Database: DatabaseScope(r), Identity: StatementIdentity(r)!)))
         {
             var pack = group.ToList();
@@ -249,8 +253,10 @@ public static class SameStatementPileupDetector
                episode. */
             var identity = group.Key.Identity;
             var databaseScope = group.Key.Database;
+            var instant = pack[0].CollectionTime;
+            var baselineFloor = instant.AddMinutes(-BaselineLookbackMinutes);
             var baseline = usable
-                .Where(r => r.CollectionTime < latest
+                .Where(r => r.CollectionTime < instant
                             && r.CollectionTime >= baselineFloor
                             && DatabaseScope(r) == databaseScope
                             && StatementIdentity(r) == identity)
@@ -274,10 +280,35 @@ public static class SameStatementPileupDetector
             var databaseName = databaseScope.Length == 0 ? null : databaseScope;
 
             detections.Add(BuildDetection(
-                serverName, identity, databaseName, pack, baseline, minElapsedMs, sessions, ioWaiters, latest));
+                serverName, identity, databaseName, pack, baseline, minElapsedMs, sessions, ioWaiters, instant));
         }
 
         return detections;
+    }
+
+    /* The databases without a row at the newest instant that are judged at their own last capture: older than that instant, not judged yet, not
+       stale, and with the whole baseline in the read (a read at its row cap can end inside it). */
+    private static Dictionary<string, DateTime> OwnInstants(
+        IReadOnlyList<SnapshotRow> rows, DateTime latest, DateTime utcNow, IReadOnlyDictionary<string, DateTime>? lastCaptures, DateTime judgedThrough)
+    {
+        var instants = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        if (lastCaptures is null)
+        {
+            return instants;
+        }
+
+        var inNewest = rows.Where(r => r.CollectionTime == latest).Select(DatabaseScope).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var cutAt = rows.Count >= WindowRowCap ? rows.Min(r => r.CollectionTime) : DateTime.MinValue;
+        foreach (var (database, last) in lastCaptures)
+        {
+            if (last < latest && last > judgedThrough && last >= utcNow.AddMinutes(-StaleSnapshotCutoffMinutes)
+                && cutAt < last.AddMinutes(-BaselineLookbackMinutes) && !inNewest.Contains(database.Trim()))
+            {
+                instants[database.Trim()] = last;
+            }
+        }
+
+        return instants;
     }
 
     /// <summary>

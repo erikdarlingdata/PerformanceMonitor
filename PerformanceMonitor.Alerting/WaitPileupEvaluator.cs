@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 
@@ -32,7 +33,10 @@ public sealed record WaitPileupCount(DateTime CollectionTime, string WaitType, s
 /// only proof a run with no active request happened.</param>
 /// <param name="Counts">Waiting rows from <see cref="WaitPileupEvaluator.CountsFloor"/> on, grouped per
 /// (collection_time, wait_type, database_name).</param>
-public sealed record WaitPileupWindow(IReadOnlyList<DateTime> RunTimes, IReadOnlyList<WaitPileupCount> Counts)
+/// <param name="PartialPasses">The runs that did not read every database (#13698), by their collection time. Null or empty: every run is
+/// the whole server.</param>
+public sealed record WaitPileupWindow(
+    IReadOnlyList<DateTime> RunTimes, IReadOnlyList<WaitPileupCount> Counts, IReadOnlyList<SnapshotPassReach.PartialPass>? PartialPasses = null)
 {
     /// <summary>A read that found no run and no row.</summary>
     public static WaitPileupWindow Empty { get; } = new(Array.Empty<DateTime>(), Array.Empty<WaitPileupCount>());
@@ -52,23 +56,33 @@ public sealed record WaitPileupRequest(
     long ElapsedMs);
 
 /// <summary>
+/// The last capture of a database the newest judged run did not read (#13698), when it takes part in the newest counts.
+/// </summary>
+/// <param name="CollectionTime">The capture's <c>collection_time</c>.</param>
+/// <param name="DatabaseName">The database.</param>
+/// <param name="WaitTypes">The wait types it adds requests to.</param>
+public sealed record WaitPileupLastCapture(DateTime CollectionTime, string DatabaseName, IReadOnlyCollection<string> WaitTypes);
+
+/// <summary>
 /// The runs <see cref="WaitPileupEvaluator.Read"/> judged and the requests per wait type in each.
 /// </summary>
 /// <param name="RunCount">Runs covered.</param>
 /// <param name="SpanMinutes">Whole minutes from the oldest run to the evaluation, at least 1.</param>
 /// <param name="NewestRunTime">The newest run (naive UTC, log time), the fresh-sample guard.</param>
 /// <param name="NewestCollectionTime">That run's snapshot <c>collection_time</c>, or null when it stored no waiting
-/// request. The detail read takes exactly this collection.</param>
+/// request. The detail read takes this collection, and <paramref name="LastCaptures"/> for the databases it lacks.</param>
 /// <param name="FewestRequests">Per wait type, the fewest requests in any run (absent counts 0). The bars compare
 /// with this.</param>
-/// <param name="NewestRequests">Per wait type, the requests in the newest run.</param>
+/// <param name="NewestRequests">Per wait type, the requests in the newest run, with those of <paramref name="LastCaptures"/>.</param>
+/// <param name="LastCaptures">The databases the newest run did not read, each at its own last capture.</param>
 public sealed record WaitPileupReading(
     int RunCount,
     int SpanMinutes,
     DateTime NewestRunTime,
     DateTime? NewestCollectionTime,
     IReadOnlyDictionary<string, int> FewestRequests,
-    IReadOnlyDictionary<string, int> NewestRequests);
+    IReadOnlyDictionary<string, int> NewestRequests,
+    IReadOnlyList<WaitPileupLastCapture> LastCaptures);
 
 /// <summary>
 /// Grades the Wait Pile-up alert (#10153): many active requests on one server waiting on the same wait type in every
@@ -78,6 +92,8 @@ public sealed record WaitPileupReading(
 /// and no clear.</para>
 /// <para>Lite logs a run at start and Darling at end, so each run takes the snapshot collection nearest to it within
 /// <see cref="MatchTolerance"/>. No match counts 0. A wait fires on its fewest requests across the runs.</para>
+/// <para>A run that did not read a database (#13698) is left out for that database: it counts there the fewest requests of the runs that did
+/// read it. See <see cref="AddMissedDatabases"/>.</para>
 /// <para>Not counted: <see cref="ExcludedWaitTypes"/>, <see cref="ExcludedWaitTypePrefixes"/>, excluded databases,
 /// the monitor's own sessions.</para>
 /// </summary>
@@ -205,14 +221,19 @@ public static class WaitPileupEvaluator
                 perCollection[count.CollectionTime] = waits;
             }
 
-            if (count.Requests <= 0 || IsExcludedWait(count.WaitType)
-                || (excludedDatabases is { Count: > 0 } && DatabaseNamePattern.MatchesAnyTrimmed(excludedDatabases, count.DatabaseName)))
+            if (!IsCounted(count, excludedDatabases))
             {
                 continue;
             }
 
             var wait = count.WaitType.Trim();
             waits[wait] = waits.TryGetValue(wait, out var sum) ? sum + count.Requests : count.Requests;
+        }
+
+        /* A run that read only quiet databases stored no row, and its record is what says which ones it read. */
+        foreach (var pass in window.PartialPasses ?? [])
+        {
+            perCollection.TryAdd(pass.CollectionTime, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
         }
 
         /* Each judged run takes its nearest collection inside the tolerance; a run with none stored no waiting request. A collection
@@ -239,10 +260,13 @@ public static class WaitPileupEvaluator
             list.Add(collection);
         }
 
-        var matched = used
-            .Select(r => owned.TryGetValue(r, out var own) ? NearestCollection(own, r, tolerance) : null)
-            .ToList();
+        DateTime? CollectionOf(DateTime run) => owned.TryGetValue(run, out var own) ? NearestCollection(own, run, tolerance) : null;
+        var matched = used.Select(CollectionOf).ToList();
         var usedCounts = matched.Select(c => c is { } t ? perCollection[t] : empty).ToList();
+        var newestRequests = new Dictionary<string, int>(usedCounts[0], StringComparer.OrdinalIgnoreCase);
+        var lastCaptures = window.PartialPasses is { Count: > 0 }
+            ? AddMissedDatabases(window, excludedDatabases, runs, used, CollectionOf, usedCounts, newestRequests)
+            : [];
 
         /* A wait type has to be in every judged run, so the candidates are the newest run's wait types. */
         var fewest = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -268,20 +292,122 @@ public static class WaitPileupEvaluator
             used[0],
             matched[0],
             fewest,
-            new Dictionary<string, int>(usedCounts[0], StringComparer.OrdinalIgnoreCase));
+            newestRequests,
+            lastCaptures);
+    }
+
+    private static bool IsCounted(WaitPileupCount count, IReadOnlyList<string>? excludedDatabases) =>
+        count.Requests > 0 && !IsExcludedWait(count.WaitType)
+        && (excludedDatabases is not { Count: > 0 } || !DatabaseNamePattern.MatchesAnyTrimmed(excludedDatabases, count.DatabaseName));
+
+    /// <summary>
+    /// Adds to each judged run the databases it did not read (#13698), each with the fewest requests of the runs that did read it. That needs
+    /// <see cref="MinimumRuns"/> of those, older runs included, so a copy of one busy snapshot never pages, and one of them at most
+    /// <see cref="SnapshotPassReach.LastCaptureMinutes"/> from the run. Otherwise the database counts nothing there.
+    /// </summary>
+    private static List<WaitPileupLastCapture> AddMissedDatabases(
+        WaitPileupWindow window, IReadOnlyList<string>? excludedDatabases, List<DateTime> runs, List<DateTime> used,
+        Func<DateTime, DateTime?> collectionOf, List<Dictionary<string, int>> usedCounts, Dictionary<string, int> newestRequests)
+    {
+        var lastCaptures = new List<WaitPileupLastCapture>();
+        var missedAt = window.PartialPasses!
+            .GroupBy(p => p.CollectionTime)
+            .ToDictionary(g => g.Key, g => g.SelectMany(p => p.Missed).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        bool Missed(DateTime run, string database) =>
+            collectionOf(run) is { } at && missedAt.TryGetValue(at, out var missed) && missed.Contains(database);
+
+        var databases = used
+            .SelectMany(r => collectionOf(r) is { } at && missedAt.TryGetValue(at, out var missed) ? missed : [])
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (databases.Count == 0)
+        {
+            return lastCaptures;
+        }
+
+        var limit = TimeSpan.FromMinutes(SnapshotPassReach.LastCaptureMinutes);
+        var older = runs.Where(r => r < used[^1] && r >= used[^1] - limit).ToList();
+        foreach (var rows in window.Counts
+            .Where(c => c.DatabaseName is not null && databases.Contains(c.DatabaseName) && IsCounted(c, excludedDatabases))
+            .GroupBy(c => c.DatabaseName!, StringComparer.OrdinalIgnoreCase))
+        {
+            var database = rows.Key;
+            /* Newest first. */
+            var readBy = used.Where(r => !Missed(r, database)).ToList();
+            readBy.AddRange(older.Where(r => !Missed(r, database)).Take(Math.Max(0, MinimumRuns - readBy.Count)));
+            if (readBy.Count < MinimumRuns)
+            {
+                continue;
+            }
+
+            var byCollection = rows.ToLookup(c => c.CollectionTime);
+            Dictionary<string, int> WaitsOf(DateTime run) => (collectionOf(run) is { } at ? byCollection[at] : [])
+                .GroupBy(c => c.WaitType.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Sum(c => c.Requests), StringComparer.OrdinalIgnoreCase);
+
+            var newest = WaitsOf(readBy[0]);
+            var fewest = new Dictionary<string, int>(newest, StringComparer.OrdinalIgnoreCase);
+            foreach (var waits in readBy.Skip(1).Select(WaitsOf))
+            {
+                foreach (var wait in fewest.Keys.ToList())
+                {
+                    fewest[wait] = Math.Min(fewest[wait], waits.GetValueOrDefault(wait));
+                }
+            }
+
+            var piled = fewest.Where(f => f.Value > 0).ToList();
+            if (piled.Count == 0)
+            {
+                continue;
+            }
+
+            for (var i = 0; i < used.Count; i++)
+            {
+                if (!Missed(used[i], database) || !readBy.Any(r => (r - used[i]).Duration() <= limit))
+                {
+                    continue;
+                }
+
+                var counts = new Dictionary<string, int>(usedCounts[i], StringComparer.OrdinalIgnoreCase);
+                foreach (var (wait, requests) in piled)
+                {
+                    counts[wait] = counts.GetValueOrDefault(wait) + requests;
+                }
+
+                usedCounts[i] = counts;
+                if (i == 0)
+                {
+                    foreach (var (wait, _) in piled)
+                    {
+                        newestRequests[wait] = newestRequests.GetValueOrDefault(wait) + newest[wait];
+                    }
+
+                    lastCaptures.Add(new WaitPileupLastCapture(collectionOf(readBy[0])!.Value, database, piled.Select(p => p.Key).ToList()));
+                }
+            }
+        }
+
+        return lastCaptures;
     }
 
     /// <summary>
     /// The oldest snapshot <c>collection_time</c> that <see cref="Read"/> can match at <paramref name="now"/>: the oldest
     /// judged run less <see cref="MatchTolerance"/>, so a collection stamped a moment before the run's start is still found.
     /// Null when <see cref="Read"/> makes no evaluation. The adapters floor the counts read here instead of reading the
-    /// whole lookback (#10153).
+    /// whole lookback (#10153). When one of these runs is in <paramref name="partialPasses"/> it is
+    /// <see cref="SnapshotPassReach.LastCaptureMinutes"/> earlier, for the older captures of the databases that run lacks (#13698).
     /// </summary>
-    public static DateTime? CountsFloor(IReadOnlyList<DateTime> runTimes, DateTime now, int windowMinutes)
+    public static DateTime? CountsFloor(
+        IReadOnlyList<DateTime> runTimes, DateTime now, int windowMinutes, IReadOnlyList<SnapshotPassReach.PartialPass>? partialPasses = null)
     {
         var runs = runTimes.Distinct().OrderByDescending(t => t).ToList();
         var used = JudgedRuns(runs, now, windowMinutes);
-        return used is null ? null : used[^1] - MatchTolerance(runs);
+        if (used is null)
+        {
+            return null;
+        }
+
+        var floor = used[^1] - MatchTolerance(runs);
+        return partialPasses?.Any(p => p.CollectionTime >= floor) == true ? floor.AddMinutes(-SnapshotPassReach.LastCaptureMinutes) : floor;
     }
 
     /* The runs the window rule judges at now, newest first, or null when there is no evaluation. runs is distinct and newest first. */

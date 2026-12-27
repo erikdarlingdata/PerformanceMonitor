@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitorLite.Services;
@@ -79,7 +80,8 @@ GROUP BY collection_time, trim(wait_type), database_name
         }
 
         /* Only the collections the rule can match: from the oldest judged run less the match tolerance. No evaluation, no counts read. */
-        var countsFloor = WaitPileupEvaluator.CountsFloor(runs, now, windowMinutes);
+        var partialPasses = SnapshotPassReach.Shared.PartialPasses(serverId);
+        var countsFloor = WaitPileupEvaluator.CountsFloor(runs, now, windowMinutes, partialPasses);
         if (countsFloor is null)
         {
             return runs.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, Array.Empty<WaitPileupCount>());
@@ -90,7 +92,7 @@ GROUP BY collection_time, trim(wait_type), database_name
         /* #7256: a floor newer than the newest archived snapshot reads the hot table alone. The read can run twice, so it keeps no state outside its return value. */
         var counts = await ReadWindowSkippingEmptyArchiveAsync("query_snapshots", "collection_time", countsFrom, ReadCountsAsync, CancellationToken.None);
 
-        return runs.Count == 0 && counts.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, counts);
+        return runs.Count == 0 && counts.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, counts, partialPasses);
 
         async Task<List<WaitPileupCount>> ReadCountsAsync(string relation)
         {

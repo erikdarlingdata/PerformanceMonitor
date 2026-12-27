@@ -1383,7 +1383,9 @@ public class CollectionBackgroundService : BackgroundService
                     continue;
                 }
 
-                var detections = SameStatementPileupDetector.Evaluate(serverName, rows, DateTime.UtcNow);
+                var detections = SameStatementPileupDetector.Evaluate(
+                    serverName, rows, DateTime.UtcNow,
+                    PerformanceMonitor.Collectors.SnapshotPassReach.Shared.WhenNewestIsPartial(serverId)?.ByDatabase(), evaluated);
                 if (detections.Count == 0)
                 {
                     _lastPileupSnapshotEvaluated[serverId] = latest;

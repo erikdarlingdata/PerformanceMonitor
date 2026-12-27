@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -633,6 +634,80 @@ public sealed class WaitPileupAlertTests
         Assert.Equal(new[] { Clr, "PAGEIOLATCH_SH" },
             fired.Context.Details.Where(d => d.Heading is Clr or "PAGEIOLATCH_SH").Select(d => d.Heading));
         Assert.Equal(new[] { Clr, "PAGEIOLATCH_SH" }, h.Adapter.LastWaitPileupRequestsWaitTypes);
+    }
+
+    /// <summary>
+    /// #13698: a run that did not read a database says nothing about it. <paramref name="billing"/> is what each run, newest first and a minute
+    /// apart, found in Billing: a request count, or x for a run that did not read it. Every run read the quiet Crm.
+    /// </summary>
+    [Theory]
+    [InlineData("12 x 12 12 12", 12)]
+    [InlineData("x 14 12 13 12", 12)]
+    [InlineData("x x 12 12 x 12", 12)]                      /* An older run gives the third capture. */
+    [InlineData("x x 12 12 x 0", null)]                     /* And counts when it was quiet. */
+    [InlineData("x 0 12 12 12", null)]                      /* Read and quiet, though it was busy before. */
+    [InlineData("0 x 12 12 12", null)]
+    [InlineData("x x 12 x x", null)]                        /* One busy capture does not page by standing for other runs. */
+    [InlineData("x x x x x x x x x x 12 12 12", 12)]        /* The last capture is 10 minutes old. */
+    [InlineData("x x x x x x x x x x x 12 12 12", null)]    /* 11 minutes. */
+    public void Read_ARunThatDidNotReadADatabase_IsLeftOutForIt(string billing, int? expected)
+    {
+        const int server = 1;
+        var reach = new SnapshotPassReach();
+        for (var pass = 300; pass > 0; pass--)
+        {
+            reach.PassEnded(server, ["Billing", "Crm"], ["Crm"], T0.AddMinutes(-20).AddSeconds(-10 * pass), storedRows: false);
+        }
+
+        Assert.InRange(reach.PartialPasses(server).Count, 0, 120);
+
+        var found = billing.Split(' ');
+        var times = found.Select((_, i) => T0.AddMinutes(-i)).ToList();
+        var counts = new List<WaitPileupCount>();
+        for (var i = found.Length - 1; i >= 0; i--)
+        {
+            var collected = times[i].AddSeconds(2);
+            var requests = found[i] == "x" ? 0 : int.Parse(found[i], System.Globalization.CultureInfo.InvariantCulture);
+            if (requests > 0)
+            {
+                counts.Add(new WaitPileupCount(collected, Clr, "Billing", requests));
+            }
+
+            reach.PassEnded(server, ["Billing", "Crm"], found[i] == "x" ? ["Crm"] : ["Billing", "Crm"], collected, storedRows: requests > 0);
+        }
+
+        Assert.Equal(expected, Grade(new WaitPileupWindow(times, counts, reach.PartialPasses(server))).SingleOrDefault()?.FewestRequests);
+
+        /* A server whose passes stopped leaves the record when another one's pass ends. */
+        reach.PassEnded(server + 1, ["Crm"], ["Crm"], T0.AddHours(3), storedRows: false);
+        Assert.Empty(reach.PartialPasses(server));
+    }
+
+    [Fact]
+    public async Task TheCard_WhenTheNewestRunDidNotReadTheBusyDatabase_ListsItsLastCapture()
+    {
+        var h = Armed();
+        var newestRun = h.Now.AddSeconds(-10);
+        var times = Enumerable.Range(0, 5).Select(i => newestRun.AddMinutes(-i)).ToList();
+        var counts = times.Select(t => new WaitPileupCount(t, Clr, "Crm", 3)).ToList();
+        counts.AddRange(times.Skip(1).Select((t, i) => new WaitPileupCount(t, Clr, "Billing", i == 0 ? 14 : 12)));
+        var reach = new SnapshotPassReach();
+        reach.PassEnded(1, ["Billing", "Crm"], ["Crm"], newestRun, storedRows: true);
+        h.Adapter.WaitPileup = new WaitPileupWindow(times, counts, reach.PartialPasses(1));
+
+        static IEnumerable<WaitPileupRequest> Requests(string database, int count) =>
+            Enumerable.Range(1, count).Select(i => new WaitPileupRequest(Clr, database, "app_user", "BillingService", "0xAA", "EXEC dbo.usp_Calc", i * 60_000L));
+        h.Adapter.WaitPileupRequestsByCollection = new()
+        {
+            [times[0]] = Requests("Crm", 3).ToList(),
+            [times[1]] = [.. Requests("Billing", 14), .. Requests("Crm", 3)],
+        };
+
+        await h.Build().EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        var item = Assert.Single(Assert.Single(h.Deliverer.Outcomes).Context!.Details, d => d.Heading == Clr);
+        Assert.Contains(("Active requests", "17 now, at least 15 in each of the last 5 collections (4 min)"), item.Fields);
+        Assert.Contains(("Databases", "Billing (14), Crm (3)"), item.Fields);
     }
 
     [Fact]

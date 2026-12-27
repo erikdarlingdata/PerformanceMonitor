@@ -11,6 +11,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -186,6 +187,37 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         var hour = await service.GetWaitPileupWindowAsync(ServerId, WaitPileupEvaluator.ReadLookbackMinutes, now, 60);
         Assert.Equal(60, hour.Counts.Select(c => c.CollectionTime).Distinct().Count());
         Assert.Equal(12, Assert.Single(WaitPileupEvaluator.Evaluate(WaitPileupEvaluator.Read(hour, Naive(now), 60, null), 10, 20)).FewestRequests);
+    }
+
+    /// <summary>#13698: the newest run and one before it did not read the busy database of an Azure SQL Database server. The read hands the
+    /// evaluator that record and the older capture it needs.</summary>
+    [Fact]
+    public async Task ARunThatDidNotReadTheBusyDatabase_KeepsItsPileup()
+    {
+        const int partialServer = 13698001;
+        var service = new LocalDataService(_duckDb);
+        var now = DateTime.UtcNow;
+        now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+
+        for (var i = 5; i >= 0; i--)
+        {
+            var run = now.AddSeconds(-40).AddMinutes(-i);
+            /* Finer than the store keeps, as a collector's clock is. */
+            var collected = run.AddSeconds(1).AddTicks(7);
+            var missed = i is 0 or 2;
+            for (var s = 0; s < 12 && !missed; s++)
+            {
+                await SnapshotAsync(partialServer, collected, 100 + s, Clr, "Billing", "BillingService", 60_000);
+            }
+
+            SnapshotPassReach.Shared.PassEnded(partialServer, ["Billing", "Crm"], missed ? ["Crm"] : ["Billing", "Crm"], collected, storedRows: !missed);
+            await LogAsync(partialServer, "query_snapshots", run, "SUCCESS");
+        }
+
+        /* The window judges three runs, and two of them did not read Billing. */
+        var window = await service.GetWaitPileupWindowAsync(partialServer, WaitPileupEvaluator.ReadLookbackMinutes, now, 3);
+        var finding = Assert.Single(WaitPileupEvaluator.Evaluate(WaitPileupEvaluator.Read(window, Naive(now), 3, null), 10, 20));
+        Assert.Equal(12, finding.FewestRequests);
     }
 
     private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);

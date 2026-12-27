@@ -100,7 +100,9 @@ public sealed partial class DarlingWorker
                 return;
             }
 
-            var detections = SameStatementPileupDetector.Evaluate(runtime.StorageName, rows, DateTime.UtcNow);
+            var detections = SameStatementPileupDetector.Evaluate(
+                runtime.StorageName, rows, DateTime.UtcNow,
+                PerformanceMonitor.Collectors.SnapshotPassReach.Shared.WhenNewestIsPartial(runtime.ServerId)?.ByDatabase(), server.LastPileupSnapshotEvaluated);
             if (detections.Count == 0)
             {
                 server.LastPileupSnapshotEvaluated = latest;
