@@ -2407,6 +2407,15 @@ function clearSettingsDrafts() {
   clearSectionDrafts();
 }
 
+/* The last save's answer on every tab that keeps one, which belongs to the visit that saved. */
+function clearAnswers() {
+  notesStatus = null;
+  resetAgentChangesStatus();
+  resetServerActionsStatus();
+  resetPeopleStatus();
+  resetSchedulesStatus();
+}
+
 /* The tabs whose editors keep typed work in module drafts, which the page asks about before it is lost (#12805). */
 const DRAFT_TABS = ["settings", "schedules", "states"];
 /* True when the open edit form differs from what was read or has text in a password box (#12805). A number typed wrong counts:
@@ -2428,13 +2437,19 @@ function discardDrafts() {
 /* The one hashchange listener (D6, review finding 6). Another Admin tab is seen by renderAdmin, but leaving the page for
    another one is seen by nothing else, because no render of this page follows it. A hash that no longer shows the Servers
    tab discards the open form, password first, and drops a by-id read still in flight. Discarding twice is harmless.
-   A hash that leaves Admin also drops the Alert Settings editors' unsaved text (#7951). The router's listener runs first, and puts
+   A hash that leaves Admin also drops the Alert Settings editors' unsaved text (#7951) and every tab's last answer. The router's listener runs first, and puts
    the address back when it asks about unsaved edits (#12805), so this one then sees the tab
    that asked and drops nothing. */
 function onHashChange() {
   const hash = routeHash();
   if (!showsServers(hash)) closeEdit();
-  if (!showsAdmin(hash)) clearSettingsDrafts();
+  if (!showsAdmin(hash)) {
+    clearSettingsDrafts();
+    clearAnswers();
+    setNotice(null);
+    /* The body is shown again at once on the way back, before its read answers, and it holds the last answer's strip. */
+    if (shownBody && shownTab !== "servers") mount(shownBody, [loadingStrip("Loading " + findTab(shownTab).label.toLowerCase())]);
+  }
 }
 
 /* #7951: input types a person clicks rather than types in. A click leaves the focus on one, and a poll while it has the focus still draws. */
@@ -2475,11 +2490,7 @@ export function renderAdmin(main, tabId, opts) {
     clearSettingsDrafts();
     layout = null;
     summary = null;
-    notesStatus = null;
-    resetAgentChangesStatus();
-    resetServerActionsStatus();
-    resetPeopleStatus();
-    resetSchedulesStatus();
+    clearAnswers();
     notice = tab.id === "servers" ? held : null;
     if (tab.id === "servers") held = null;
   }

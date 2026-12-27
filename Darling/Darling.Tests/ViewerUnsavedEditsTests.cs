@@ -75,6 +75,7 @@ public sealed class ViewerUnsavedEditsTests
             var window = new DatabaseStateOverridesWindow(viewer, TwoServers);
             window.AskUnsaved = () => { asked++; return answer; };
             await UntilAsync(() => window.StatesGrid.Items.Count == 2);
+            var notSet = StateRow(window, "alpha").ExpectedState;
             StateRow(window, "alpha").ExpectedState = "OFFLINE";
 
             window.ServerCombo.SelectedIndex = 1;
@@ -92,7 +93,7 @@ public sealed class ViewerUnsavedEditsTests
             window.ServerCombo.SelectedIndex = 1;
             await UntilAsync(() => window.StatesGrid.Items.Count == 2);
             Assert.Equal((5, 1), (asked, window.ServerCombo.SelectedIndex));
-            Assert.Equal("ONLINE", StateRow(window, "alpha").ExpectedState);
+            Assert.Equal(notSet, StateRow(window, "alpha").ExpectedState);
             window.Close();
         });
     }
@@ -102,6 +103,41 @@ public sealed class ViewerUnsavedEditsTests
 
     private static System.Collections.Generic.IEnumerable<DependencyObject> Logical(DependencyObject root) =>
         LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().SelectMany(c => Logical(c).Prepend(c));
+
+    [Fact]
+    public async Task DatabaseStates_ADatabaseWithNoExpectedState_ShowsNoState_AndCanGetItsCurrentOne()
+    {
+        await using var scratch = await MigratedStoreAsync(TestContext.Current.CancellationToken);
+        await SeedStatesAsync(scratch);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        await viewer.SetDatabaseStateExpectedAsync(1, "beta", "ONLINE");
+        StaTestThread.Run(async () =>
+        {
+            using var theme = new Theme();
+            var window = new DatabaseStateOverridesWindow(viewer, TwoServers) { AskUnsaved = () => MessageBoxResult.No };
+            StaTestThread.ShowOffScreen(window);
+            ComboBox? Box(string name) => window.StatesGrid.Items.Count == 2 ? window.ExpectedColumn.GetCellContent(StateRow(window, name)) as ComboBox : null;
+            await UntilAsync(() => Box("alpha")?.SelectedItem is not null && Box("beta")?.SelectedItem is not null);
+
+            var notSet = Assert.IsType<string>(Box("alpha")!.SelectedItem);
+            Assert.NotEqual("ONLINE", notSet);
+            Assert.Equal("ONLINE", Box("beta")!.SelectedItem);
+            Assert.Contains(notSet, Box("alpha")!.Items.OfType<string>());
+            Assert.DoesNotContain(notSet, Box("beta")!.Items.OfType<string>());
+
+            /* Nothing was touched, so nothing is written. */
+            Assert.True(await window.SaveAsync());
+            Assert.True(string.IsNullOrEmpty((await viewer.GetDatabaseStateExpectationsAsync(1)).Single(r => r.DatabaseName == "alpha").ExpectedState));
+
+            window.StatesGrid.CurrentCell = new DataGridCellInfo(StateRow(window, "alpha"), window.ExpectedColumn);
+            Assert.True(window.StatesGrid.BeginEdit());
+            Box("alpha")!.SelectedItem = "ONLINE";
+            Assert.True(await window.SaveAsync());
+            var stored = (await viewer.GetDatabaseStateExpectationsAsync(1)).Single(r => r.DatabaseName == "alpha");
+            Assert.Equal(("ONLINE", true), (stored.ExpectedState, stored.IsUserOverride));
+            window.Close();
+        });
+    }
 
     [Fact]
     public async Task DatabaseStates_ASave_LeavesAStateThatChangedSinceTheRead_AndNamesIt()
