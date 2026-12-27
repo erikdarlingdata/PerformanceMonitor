@@ -401,7 +401,7 @@ public sealed class PgTargetWalPressureTests
 
     /// <summary>One-minute cumulative rows. NULL per-minute arguments plant NULL columns (the shape a major without the column stores).
     /// At <paramref name="eventAtMinute"/> both reset stamps move and the full and fsync counters jump by 1,000.</summary>
-    private static async Task PlantSeriesAsync(
+    internal static async Task PlantSeriesAsync(
         NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes,
         long? fullPerMinute, long? fsyncPerMinute, long? syncPerMinute, double? syncMsPerMinute, int eventAtMinute,
         int restartAtMinute, int gapFromMinute, int gapToMinute, int syncTimedFromRow, int syncTimedToRow, CancellationToken ct)
@@ -446,7 +446,7 @@ WHERE n NOT BETWEEN $12 AND $13", connection) { CommandTimeout = 120 };
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task PlantConfigAsync(
+    internal static async Task PlantConfigAsync(
         NpgsqlConnection connection, int serverId, string serverName, DateTime collectionTime, string name, string setting, string? unit, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(@"

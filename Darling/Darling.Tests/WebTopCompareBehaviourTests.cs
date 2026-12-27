@@ -489,6 +489,7 @@ public sealed class WebTopCompareBehaviourTests
     [InlineData("readOnlyNow", "|—|+0.0%", "NEW|—|—", "|—|—", "In this window, the Query Store of b was READ_ONLY from {at} on;not known to be gone", "of a was")]
     [InlineData("readOnlyBefore", "|—|+0.0%", "|—|—", "GONE|—|-100.0%", "In the earlier window, the Query Store of b was READ_ONLY from {at} on;not known to be new", "of a was")]
     [InlineData("readOnlyShort", "|+0.0%|+0.0%", "NEW|—|—", "|—|—", "from {at} to {until}, so it stored nothing in that time;does not allow for the part of this window", "is blank for")]
+    [InlineData("offThenReadOnly", "|—|+0.0%", "NEW|—|—", "|—|—", "In this window, the Query Store of b stored nothing from {at} on", " was ")]
     [InlineData("readOnlyElsewhere", "|+0.0%|+0.0%", "NEW|—|—", "GONE|-100.0%|-100.0%", "", "idle")]
     public void ADatabaseWhoseQueryStoreStoppedInOneWindow_IsNamed_AndTheOtherOneIsComparedAsBefore(string name, string both, string onlyNow, string onlyBefore, string says, string never)
     {
