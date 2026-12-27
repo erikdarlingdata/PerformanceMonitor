@@ -789,7 +789,9 @@ public partial class RemoteCollectorService
 
             context.CurrentDatabaseName = null;
 
-            if (passRows is not null && passReached.Count < databases.Count)
+            /* The record is of the query snapshots alone: another collector's pass must not stand for the last capture of a database. */
+            var recordsReach = passRows is not null && definition.Name == QuerySnapshotsCollector.Instance.Name;
+            if (recordsReach && passReached.Count < databases.Count)
             {
                 SnapshotPassReach.Shared.PartialPassWrites(serverId);
             }
@@ -801,10 +803,10 @@ public partial class RemoteCollectorService
                 storageMs += passStorage.ElapsedMilliseconds;
             }
 
-            if (passRows is not null)
+            if (recordsReach)
             {
                 SnapshotPassReach.Shared.PassEnded(
-                    serverId, databases, passReached, collectionTime, storedRows: passRows.Count > 0);
+                    serverId, databases, passReached, collectionTime, storedRows: passRows!.Count > 0);
             }
 
             if (passNote is null)

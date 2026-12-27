@@ -26,7 +26,7 @@ namespace PerformanceMonitor.Collectors;
 /// <para>Platform: <c>native</c>, <c>platform_managed</c> (Azure SQL Database and Managed Instance) or
 /// <c>native_only</c> (Amazon RDS and Cloud SQL: backupset holds only native backups, so backups are not judged, CHECKDB is,
 /// #6902). Cloud SQL refuses CHECKDB on master, model and msdb, so theirs reads <c>not_expected</c> without a time (#13258).</para>
-/// <para>Azure SQL Database reads the current database without msdb; backups come from
+/// <para>Azure SQL Database is read once in each database (<see cref="RunsPerDatabase"/>), without msdb; backups come from
 /// <c>sys.dm_database_backups</c> (needs VIEW DATABASE PERFORMANCE STATE).</para>
 /// <para>Times are UTC: a backup converts with its <c>backupset.time_zone</c>, CHECKDB and create times with today's
 /// offset, so they can be an hour off after a clock change.</para>
@@ -329,6 +329,15 @@ OPTION(RECOMPILE);";
     /// <summary>Darling stores and reads it; Lite has no twin (new collection is Darling-only).</summary>
     public override bool IsDarlingOnly => true;
 
+    /// <summary>
+    /// Azure SQL Database answers for the connected database only, so the statement runs once in each (#13721). There is no
+    /// pass budget: readers take the newest capture whole, so a pass that stopped early would hide the databases it left.
+    /// </summary>
+    public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
+
+    /// <summary>One capture is one write with one time: readers take the newest capture of the server (#13721).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
     /* AppliesTo stays true on every SQL Server shape: Azure SQL Database, Managed Instance and RDS all have rows to show, labelled by
        platform, so none of them reads as "not collected". */
 
@@ -337,8 +346,7 @@ OPTION(RECOMPILE);";
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        /* Azure SQL Database reads one database, the target itself, so there is nothing to leave out: an excluded name there is a database the
-           user chose to connect to (#8775). */
+        /* On Azure SQL Database the host leaves excluded databases out of its list, except the one a server was added with (#8775, #13721). */
         if (context.Target.IsAzureSqlDb)
         {
             return new CollectorQuery(AzureSqlDbQueryText);

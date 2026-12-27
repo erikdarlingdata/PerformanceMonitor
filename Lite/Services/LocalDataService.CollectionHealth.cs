@@ -25,6 +25,9 @@ public partial class LocalDataService
     /// <c>GetFleetCollectionHealthByServerAsync</c> uses, not a lock: a refresh racing a cold entry may run the scan twice.</summary>
     private static readonly TimeSpan PermissionDeniedCountMemoLifetime = TimeSpan.FromSeconds(20);
 
+    /// <summary>The clock the memo's age is read from. A test sets it.</summary>
+    internal Func<DateTime> PermissionDeniedMemoUtcNow { get; set; } = () => DateTime.UtcNow;
+
     private readonly Dictionary<int, (List<string> Collectors, DateTime AtUtc)> _permissionDeniedCollectorsByServer = new();
 
     /// <summary>
@@ -35,10 +38,10 @@ public partial class LocalDataService
     public async Task<int> GetPermissionDeniedCollectorCountAsync(int serverId, Func<string, bool>? isEngineGated = null)
     {
         if (!_permissionDeniedCollectorsByServer.TryGetValue(serverId, out var cached) ||
-            DateTime.UtcNow - cached.AtUtc >= PermissionDeniedCountMemoLifetime)
+            PermissionDeniedMemoUtcNow() - cached.AtUtc >= PermissionDeniedCountMemoLifetime)
         {
             var collectors = await ReadDeniedSinceLastSuccessCollectorsAsync(serverId);
-            cached = (collectors, DateTime.UtcNow);
+            cached = (collectors, PermissionDeniedMemoUtcNow());
             _permissionDeniedCollectorsByServer[serverId] = cached;
         }
 

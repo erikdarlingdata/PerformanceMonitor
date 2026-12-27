@@ -1355,7 +1355,9 @@ public sealed partial class DarlingCollectorRunner
 
             context.CurrentDatabaseName = null;
 
-            if (passRows is not null && passReached.Count < databases.Count)
+            /* The record is of the query snapshots alone: another collector's pass must not stand for the last capture of a database. */
+            var recordsReach = passRows is not null && definition.Name == QuerySnapshotsCollector.Instance.Name;
+            if (recordsReach && passReached.Count < databases.Count)
             {
                 SnapshotPassReach.Shared.PartialPassWrites(server.ServerId);
             }
@@ -1367,10 +1369,10 @@ public sealed partial class DarlingCollectorRunner
                 storageMs += passStorage.ElapsedMilliseconds;
             }
 
-            if (passRows is not null)
+            if (recordsReach)
             {
                 SnapshotPassReach.Shared.PassEnded(
-                    server.ServerId, databases, passReached, collectionTime, storedRows: passRows.Count > 0);
+                    server.ServerId, databases, passReached, collectionTime, storedRows: passRows!.Count > 0);
             }
 
             await PersistQueryStoreLandedAsync(server.ServerId, azureLandedChanges, cancellationToken, pgConnection);
