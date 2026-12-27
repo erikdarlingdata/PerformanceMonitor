@@ -39,6 +39,7 @@ default_trace_events,collected,yes,
 dmv_blocking_baseline,derived,derived,plain view over the raw table
 dmv_blocking_snapshots,collected,yes,
 file_io_stats,collected,yes,
+fixed_drive_stats,collected,yes,one row per fixed drive of a SQL Server host
 fleet_sweep_runs,internal,no,fleet sweep runs
 fleet_sweep_server_verdicts,internal,no,fleet sweep verdicts
 fleet_sweep_watch_items,internal,no,fleet sweep watch items
