@@ -7,6 +7,7 @@
  */
 
 using System;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Service.Targets;
 
@@ -26,7 +27,7 @@ public sealed class PerformanceInsightsOffException : Exception
     /// reading is not an idle host, so it reads as a setup step and not as a failure.
     /// </summary>
     public const string Sentence =
-        "Performance Insights is off on this instance. Instance CPU and host memory are not collected until it is turned on "
+        CollectorRuntimePrecondition.PerformanceInsightsOffText + ". Instance CPU and host memory are not collected until it is turned on "
         + "for the instance (the RDS or Aurora instance setting, which needs no IAM change). Nothing was read this cycle: "
         + "this is NOT 'CPU is idle'.";
 
@@ -37,7 +38,7 @@ public sealed class PerformanceInsightsOffException : Exception
 
     /// <summary>The sentence for a collector that reads Performance Insights for something other than CPU and host memory (#12055).</summary>
     public const string WaitsSentence =
-        "Performance Insights is off on this instance. Waits by statement are not collected until it is turned on "
+        CollectorRuntimePrecondition.PerformanceInsightsOffText + ". Waits by statement are not collected until it is turned on "
         + "for the instance (the RDS or Aurora instance setting, which needs no IAM change). Nothing was read this cycle: "
         + "this is NOT 'there were no waits'.";
 
