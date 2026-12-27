@@ -137,7 +137,7 @@ public sealed class FinOpsSecondaryReplicaTests : IClassFixture<SharedDuckDbFixt
         var detail = Idle(rows);
         Assert.DoesNotContain("OldReportsDB", detail, StringComparison.Ordinal);
         Assert.Contains("ArchiveDB", detail, StringComparison.Ordinal);
-        Assert.Equal(AgReplicaScope.SkippedNote(1), note);
+        Assert.Equal("1 database skipped: this server holds a secondary copy of it in a distributed availability group. Check the global primary for its findings.", note);
     }
 
     [Fact]

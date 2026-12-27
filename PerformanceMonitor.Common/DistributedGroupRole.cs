@@ -17,6 +17,11 @@ public static class DistributedGroupRole
     /// <summary>The replica role shown for a server that is a secondary only through a distributed group.</summary>
     public const string SecondaryRole = "Secondary (distributed group)";
 
+    /// <summary>The edition advice for such a server: its own group reads PRIMARY, so the text names the global primary.</summary>
+    public const string EditionDetail =
+        "This is a secondary replica in a distributed Availability Group, and every replica must run the same SQL Server edition, so decide edition and licensing on the global primary. " +
+        "A failover-only secondary may be covered by Software Assurance rather than separately licensed.";
+
     /// <summary>
     /// The CTEs that give one server's role at each group snapshot (<c>ag_role_rows</c>) and at each link snapshot (<c>dag_role_rows</c>), for
     /// both stores. The caller defines <c>ag_local</c> and <c>dag_local</c> (collection_time, ag, role_desc) first: this server's own rows, PRIMARY

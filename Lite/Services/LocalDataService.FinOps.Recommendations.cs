@@ -302,10 +302,12 @@ AND   collection_time >= $2";
             if (EditionNeedsLicensingAdvice(edition))
             {
                 var agRole = await GetAgReplicaRoleAsync(sqlConn, CheckFailed);
+                var isForwarder = false;
                 try
                 {
                     /* #13748: the forwarder of a distributed group reads Primary in its own group, and gets a secondary's advice. */
-                    if (agRole == "Primary" && await IsDistributedForwarderAsync(serverId)) agRole = "Secondary";
+                    isForwarder = agRole == "Primary" && await IsDistributedForwarderAsync(serverId);
+                    if (isForwarder) agRole = "Secondary";
                 }
                 catch (Exception ex)
                 {
@@ -352,8 +354,10 @@ AND   collection_time >= $2";
                         Severity = "Low",
                         Confidence = "High",
                         Finding = "Enterprise Edition: Availability Group secondary replica",
-                        Detail = "This is an Availability Group secondary replica, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
-                                 "A failover-only secondary may be covered by Software Assurance rather than separately licensed."
+                        Detail = isForwarder
+                            ? DistributedGroupRole.EditionDetail
+                            : "This is an Availability Group secondary replica, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
+                              "A failover-only secondary may be covered by Software Assurance rather than separately licensed."
                     });
                 }
                 /* #13736: over a limit there is no saving to name, and TDE does not have to be read first. */

@@ -42,7 +42,7 @@ public static class DarlingFinOpsRecommendationsReader
     /// collected AG replica role + Always On master switch that drive the AG-aware branches. $1 server_id.
     /// </summary>
     /// <remarks>#13736: the largest buffer pool since 7 days before the properties row (it is small after a restart), max server memory, and whether the newest distributed AG
-    /// snapshot (no more than an hour older than the properties row) has this server as a secondary, which makes it a forwarder.</remarks>
+    /// snapshot (no more than an hour older than the newest group snapshot, or than the properties row without one) has this server as a secondary, which makes it a forwarder.</remarks>
     public const string EditionFactsSql = @"
 SELECT
     props.edition,
@@ -87,7 +87,7 @@ LEFT JOIN LATERAL (
         SELECT MAX(n.collection_time)
         FROM dag_link_states AS n
         WHERE n.server_id = props.server_id
-        AND   n.collection_time >= props.collection_time - INTERVAL '1 hour'
+        AND   n.collection_time >= COALESCE(ag_role.taken, props.collection_time) - INTERVAL '1 hour'
     )
 ) AS dag ON true";
 

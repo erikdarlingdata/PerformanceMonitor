@@ -246,8 +246,10 @@ public static class FinOpsRecommendationFigures
                 Severity = "Low",
                 Confidence = "High",
                 Finding = "Enterprise Edition: Availability Group secondary replica",
-                Detail = "This is an Availability Group secondary replica, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
-                         "A failover-only secondary may be covered by Software Assurance rather than separately licensed."
+                Detail = agRole == DistributedGroupRole.SecondaryRole
+                    ? DistributedGroupRole.EditionDetail
+                    : "This is an Availability Group secondary replica, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
+                      "A failover-only secondary may be covered by Software Assurance rather than separately licensed."
             });
         }
         /* #13736: a server over a limit gets that finding in every version. TDE that blocks a downgrade is still named below, without its saving. */

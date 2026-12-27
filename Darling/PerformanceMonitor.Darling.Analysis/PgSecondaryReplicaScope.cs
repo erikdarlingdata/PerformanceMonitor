@@ -74,17 +74,25 @@ public static class PgSecondaryReplicaScope
                 }
             }
 
+            var forwarders = new List<string>();
             if (withForwarders)
             {
-                using var cmd = new NpgsqlCommand(ForwarderGroupsSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
-                cmd.Parameters.AddWithValue(serverId);
-                cmd.Parameters.AddWithValue(asOf);
-                cmd.Parameters.AddWithValue(DateTime.SpecifyKind(replicaTime!.Value, DateTimeKind.Unspecified) - AgReplicaScope.SnapshotFreshness);
-                using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-                var forwarders = new List<string>();
-                while (await reader.ReadAsync(cancellationToken))
-                    forwarders.Add(reader.GetString(0));
-                replicas = AgReplicaScope.WithForwarders(replicas, forwarders);
+                try
+                {
+                    using var cmd = new NpgsqlCommand(ForwarderGroupsSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
+                    cmd.Parameters.AddWithValue(serverId);
+                    cmd.Parameters.AddWithValue(asOf);
+                    cmd.Parameters.AddWithValue(DateTime.SpecifyKind(replicaTime!.Value, DateTimeKind.Unspecified) - AgReplicaScope.SnapshotFreshness);
+                    using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                    while (await reader.ReadAsync(cancellationToken))
+                        forwarders.Add(reader.GetString(0));
+                }
+                catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
+                {
+                    /* Without the link rows an ordinary secondary copy is still skipped. */
+                    forwarders.Clear();
+                    logger?.LogWarning(ex, "Distributed Availability Group lookup failed for server {ServerId}; a forwarder's databases are not skipped this pass", serverId);
+                }
             }
 
             var databases = new List<AgDatabaseMembership>();
@@ -103,7 +111,7 @@ public static class PgSecondaryReplicaScope
                 }
             }
 
-            return AgReplicaScope.SecondaryDatabases(replicas, databases);
+            return AgReplicaScope.SecondaryDatabases(replicas, databases, forwarders);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
         {

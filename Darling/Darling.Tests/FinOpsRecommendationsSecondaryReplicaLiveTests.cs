@@ -257,7 +257,9 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
             Assert.Contains(ProvisioningVerdict.NotJudgedSecondaryFinding, findings);
             Assert.Contains("Enterprise Edition: Availability Group secondary replica", findings);
         }
-        Assert.Equal(AgReplicaScope.SkippedNote(4), note);
+        const string Expected = "4 databases skipped: this server holds a secondary copy of them in a distributed availability group. Check the global primary for their findings.";
+        Assert.Equal(Expected, note);
+        Assert.Equal(Expected, payload.GetProperty("secondary_replica_note").GetString());
     }
 
     private static async Task<JsonElement> FinOpsAsync(NpgsqlDataSource dataSource, CancellationToken ct)

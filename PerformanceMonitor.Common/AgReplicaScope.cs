@@ -28,7 +28,7 @@ public readonly record struct AgDatabaseMembership(string AgName, string Databas
 /// role for its group is explicitly SECONDARY. The role is per group, so never use
 /// <c>server_properties.ag_replica_role</c> (one per instance).</para>
 /// <para>A distributed AG forwarder's database is local PRIMARY in its own group and SECONDARY in the distributed one. Any
-/// non-secondary local role keeps it.</para>
+/// non-secondary local role keeps it, unless the caller names its group as a forwarder's (#13748).</para>
 /// <para>Names match ordinally, here and in <c>FactReplicaScope</c> and <c>PgSecondaryReplicaScope</c>: on a case-sensitive
 /// collation <c>SalesDb</c> and <c>salesdb</c> differ. A case-only rename not yet re-collected only shows a finding.</para>
 /// </summary>
@@ -60,9 +60,11 @@ public static class AgReplicaScope
     }
 
     /// <summary>The secondary databases from two snapshots already judged fresh. A database is in the set only
-    /// when its group has exactly one distinct local role and that role is SECONDARY.</summary>
+    /// when its group has exactly one distinct local role and that role is SECONDARY, or when its group is in
+    /// <paramref name="forwarderGroups"/>: the local groups that are the secondary of a distributed group (#13748).</summary>
     public static IReadOnlySet<string> SecondaryDatabases(
-        IReadOnlyList<AgReplicaReading>? replicas, IReadOnlyList<AgDatabaseMembership>? databases)
+        IReadOnlyList<AgReplicaReading>? replicas, IReadOnlyList<AgDatabaseMembership>? databases,
+        IReadOnlyCollection<string>? forwarderGroups = null)
     {
         if (replicas is not { Count: > 0 } || databases is not { Count: > 0 }) return Empty();
 
@@ -82,29 +84,33 @@ public static class AgReplicaScope
             }
         }
 
-        var secondary = Empty();
+        var secondary = new SecondaryDatabaseSet();
+        var forwarderCopies = Empty();
         var notSecondary = Empty();
         foreach (var database in databases)
         {
             if (database.IsLocal != true || string.IsNullOrWhiteSpace(database.DatabaseName)
                 || string.IsNullOrWhiteSpace(database.AgName)) continue;
-            var isSecondary = roleByGroup.TryGetValue(database.AgName, out var localRole)
-                && string.Equals(localRole, SecondaryRole, StringComparison.Ordinal);
-            if (isSecondary) secondary.Add(database.DatabaseName);
+            var hasRole = roleByGroup.TryGetValue(database.AgName, out var localRole);
+            var isSecondary = hasRole && string.Equals(localRole, SecondaryRole, StringComparison.Ordinal);
+            var isForwarderCopy = hasRole && !isSecondary && forwarderGroups?.Contains(database.AgName, StringComparer.OrdinalIgnoreCase) == true;
+            if (isForwarderCopy) forwarderCopies.Add(database.DatabaseName);
+            if (isSecondary || isForwarderCopy) secondary.Add(database.DatabaseName);
             else notSecondary.Add(database.DatabaseName);
         }
 
         /* A name that also reads as not-secondary (two groups claiming one name, a torn snapshot) is not skipped. */
         secondary.ExceptWith(notSecondary);
+        secondary.ForwarderCopies = forwarderCopies.Count(secondary.Contains);
         return secondary;
     }
 
-    /// <summary>#13748: <paramref name="replicas"/> with the local role SECONDARY for each group in <paramref name="forwarderGroups"/>, the local
-    /// groups that are the secondary of a distributed group. Such a group reports PRIMARY, and its databases are read-only.</summary>
-    public static List<AgReplicaReading> WithForwarders(IEnumerable<AgReplicaReading> replicas, IReadOnlyCollection<string> forwarderGroups) =>
-        replicas.Select(r => r.IsLocal == true && forwarderGroups.Contains(r.AgName, StringComparer.OrdinalIgnoreCase)
-            ? r with { RoleDesc = SecondaryRole }
-            : r).ToList();
+    /// <summary>The set of <see cref="SecondaryDatabases(IReadOnlyList{AgReplicaReading}, IReadOnlyList{AgDatabaseMembership}, IReadOnlyCollection{string})"/>
+    /// with the count of its databases that are a forwarder's copies, which the note names apart (#13748).</summary>
+    private sealed class SecondaryDatabaseSet() : HashSet<string>(StringComparer.Ordinal)
+    {
+        public int ForwarderCopies { get; set; }
+    }
 
     /// <summary>The one-sentence note shown wherever databases were skipped, or null for none. Plain English;
     /// the same sentence on every surface.</summary>
@@ -116,9 +122,24 @@ public static class AgReplicaScope
             $"{count} databases skipped: this server holds a secondary copy of them in an availability group. Check the primary replica for their findings."),
     };
 
-    /// <summary>The note for a set, or null when it is null or empty.</summary>
-    public static string? SkippedNote(IReadOnlyCollection<string>? secondaryDatabases) =>
-        secondaryDatabases is null ? null : SkippedNote(secondaryDatabases.Count);
+    /// <summary>The note for the databases of a forwarder (#13748): their primary is the global primary of the distributed group.</summary>
+    private static string? ForwarderSkippedNote(int count) => count switch
+    {
+        <= 0 => null,
+        1 => "1 database skipped: this server holds a secondary copy of it in a distributed availability group. Check the global primary for its findings.",
+        _ => string.Create(CultureInfo.InvariantCulture,
+            $"{count} databases skipped: this server holds a secondary copy of them in a distributed availability group. Check the global primary for their findings."),
+    };
+
+    /// <summary>The note for a set, or null when it is null or empty. A set with both kinds of copy gets both sentences.</summary>
+    public static string? SkippedNote(IReadOnlyCollection<string>? secondaryDatabases)
+    {
+        if (secondaryDatabases is null) return null;
+        var forwarderCopies = (secondaryDatabases as SecondaryDatabaseSet)?.ForwarderCopies ?? 0;
+        var note = SkippedNote(secondaryDatabases.Count - forwarderCopies);
+        var forwarderNote = ForwarderSkippedNote(forwarderCopies);
+        return note is null || forwarderNote is null ? note ?? forwarderNote : note + " " + forwarderNote;
+    }
 
     /// <summary>True when <paramref name="databaseName"/> is in the skipped set (an exact, ordinal match: see
     /// <see cref="AgReplicaScope"/>, "Name matching"). A null or empty set, or a null/blank name, is false: fail open.</summary>

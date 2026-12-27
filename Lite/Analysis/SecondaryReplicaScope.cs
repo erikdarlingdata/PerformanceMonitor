@@ -75,10 +75,13 @@ AND   collection_time = $2";
             }
 
             /* #13748: the databases of a group that is the forwarder of a distributed group count too. */
+            var forwarders = new List<string>();
             if (withForwarders)
             {
-                using var cmd = connection.CreateCommand();
-                cmd.CommandText = @"
+                try
+                {
+                    using var cmd = connection.CreateCommand();
+                    cmd.CommandText = @"
 SELECT DISTINCT d.member_ag_name
 FROM v_dag_link_states AS d
 WHERE d.server_id = $1
@@ -93,14 +96,20 @@ AND   d.collection_time = (
 AND   d.is_local
 AND   d.role_desc = 'SECONDARY'
 AND   d.member_ag_name IS NOT NULL";
-                cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified) });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(replicaTime!.Value, DateTimeKind.Unspecified) - AgReplicaScope.SnapshotFreshness });
-                using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-                var forwarders = new List<string>();
-                while (await reader.ReadAsync(cancellationToken))
-                    forwarders.Add(reader.GetString(0));
-                replicas = AgReplicaScope.WithForwarders(replicas, forwarders);
+                    cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified) });
+                    cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(replicaTime!.Value, DateTimeKind.Unspecified) - AgReplicaScope.SnapshotFreshness });
+                    using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                    while (await reader.ReadAsync(cancellationToken))
+                        forwarders.Add(reader.GetString(0));
+                }
+                catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, cancellationToken))
+                {
+                    /* Without the link rows an ordinary secondary copy is still skipped. */
+                    forwarders.Clear();
+                    AppLogger.Warn("SecondaryReplicaScope",
+                        $"Distributed Availability Group lookup failed for server {serverId}; a forwarder's databases are not skipped this pass: {ex.Message}");
+                }
             }
 
             var databases = new List<AgDatabaseMembership>();
@@ -122,7 +131,7 @@ AND   collection_time = $2";
                 }
             }
 
-            return AgReplicaScope.SecondaryDatabases(replicas, databases);
+            return AgReplicaScope.SecondaryDatabases(replicas, databases, forwarders);
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, cancellationToken))
         {
