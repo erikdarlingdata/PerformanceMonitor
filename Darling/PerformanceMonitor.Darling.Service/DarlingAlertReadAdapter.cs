@@ -1057,54 +1057,59 @@ ORDER BY collection_time DESC
     /* ---------------- database file growth (#2349) ---------------- */
 
     /// <summary>
-    /// Per-file size, growth over the lookback window (newest minus oldest) and volume. Both sides bound
-    /// <c>collection_time</c> so chunks prune. <c>observed_at</c> (#3636) lets the rise gate fire once per collection.
-    /// Old Azure SQL Database sibling rows report used space as total (<see cref="AzureSiblingDatabaseSize"/>), a false
-    /// rise, so both CTEs leave them out. $1 server_id, $2 window start (naive UTC).
+    /// Per-file newest size, its growth since the earlier size nearest to one lookback before it (#13788), and the volume.
+    /// <c>observed_at</c> (#3636) lets the rise gate fire once per collection. Old Azure SQL Database sibling rows report used
+    /// space as total (<see cref="AzureSiblingDatabaseSize"/>), a false rise, so they are left out. One pass over the rows, no
+    /// self-join. $1 server_id, $2 oldest earlier size, $3 oldest newest size (both naive UTC), $4 lookback minutes.
     /// </summary>
     public const string DatabaseFileGrowthSql = @"
-WITH current_files AS (
-    SELECT DISTINCT ON (database_name, file_name)
+WITH sized AS (
+    SELECT
         database_name, file_name, physical_name, file_type_desc, collection_time,
         total_size_mb, auto_growth_mb, is_percent_growth, growth_pct, max_size_mb,
-        " + VolumeKey.Sql + @" AS volume_mount_point, volume_total_mb, volume_free_mb
+        " + VolumeKey.Sql + @" AS volume_mount_point, volume_total_mb, volume_free_mb,
+        ROW_NUMBER() OVER (PARTITION BY database_name, file_name ORDER BY collection_time DESC) AS newest_rank,
+        MAX(collection_time) OVER (PARTITION BY database_name, file_name) AS newest_time
     FROM database_size_stats
     WHERE server_id = $1
     AND   collection_time >= $2
     AND   " + AzureSiblingDatabaseSize.ExcludePreFixRows + @"
-    ORDER BY database_name, file_name, collection_time DESC
 ),
-baseline AS (
-    SELECT DISTINCT ON (database_name, file_name)
-        database_name, file_name, collection_time, total_size_mb
-    FROM database_size_stats
-    WHERE server_id = $1
-    AND   collection_time >= $2
-    AND   " + AzureSiblingDatabaseSize.ExcludePreFixRows + @"
-    ORDER BY database_name, file_name, collection_time ASC
+paired AS (
+    SELECT
+        sized.*,
+        LEAD(total_size_mb) OVER nearest AS earlier_size_mb,
+        LEAD(collection_time) OVER nearest AS earlier_time
+    FROM sized
+    WINDOW nearest AS (
+        PARTITION BY database_name, file_name
+        ORDER BY
+            CASE WHEN newest_rank = 1 THEN 0 ELSE 1 END,
+            ABS(EXTRACT(EPOCH FROM (newest_time - collection_time)) - $4 * 60),
+            collection_time
+    )
 )
 SELECT
-    c.database_name,
-    c.file_name,
-    COALESCE(c.physical_name, '') AS physical_name,
-    COALESCE(c.file_type_desc, '') AS file_type_desc,
-    COALESCE(c.total_size_mb, 0) AS total_size_mb,
-    COALESCE(c.total_size_mb, 0) - COALESCE(b.total_size_mb, c.total_size_mb, 0) AS growth_mb,
-    COALESCE(EXTRACT(EPOCH FROM (c.collection_time - b.collection_time)) / 60.0, 0) AS growth_window_minutes,
-    c.volume_mount_point,
-    c.volume_total_mb,
-    c.volume_free_mb,
-    c.auto_growth_mb,
-    COALESCE(c.is_percent_growth, false) AS is_percent_growth,
-    c.growth_pct,
-    c.max_size_mb,
-    c.collection_time AS observed_at
-FROM current_files c
-LEFT JOIN baseline b
-  ON  b.database_name = c.database_name
-  AND b.file_name = c.file_name
-WHERE c.total_size_mb IS NOT NULL
-ORDER BY c.database_name, c.file_name";
+    database_name,
+    file_name,
+    COALESCE(physical_name, '') AS physical_name,
+    COALESCE(file_type_desc, '') AS file_type_desc,
+    COALESCE(total_size_mb, 0) AS total_size_mb,
+    COALESCE(total_size_mb, 0) - COALESCE(earlier_size_mb, total_size_mb, 0) AS growth_mb,
+    COALESCE(EXTRACT(EPOCH FROM (collection_time - earlier_time)) / 60.0, 0) AS growth_window_minutes,
+    volume_mount_point,
+    volume_total_mb,
+    volume_free_mb,
+    auto_growth_mb,
+    COALESCE(is_percent_growth, false) AS is_percent_growth,
+    growth_pct,
+    max_size_mb,
+    collection_time AS observed_at
+FROM paired
+WHERE newest_rank = 1
+AND   collection_time >= $3
+AND   total_size_mb IS NOT NULL
+ORDER BY database_name, file_name";
 
     public Task<List<DatabaseFileGrowthInfo>> GetDatabaseFileGrowthAsync(
         string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default)
@@ -1122,14 +1127,17 @@ ORDER BY c.database_name, c.file_name";
         string serverKey, int lookbackMinutes, CancellationToken cancellationToken)
     {
         var serverId = ParseServerKey(serverKey);
-        var windowStart = DateTime.SpecifyKind(
-            DateTime.UtcNow.AddMinutes(-Math.Max(1, lookbackMinutes)), DateTimeKind.Unspecified);
+        var lookback = Math.Max(1, lookbackMinutes);
+        var reach = FileGrowthWindow.ReachMinutes(lookback);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
 
         var items = new List<DatabaseFileGrowthInfo>();
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         using var command = new NpgsqlCommand(DatabaseFileGrowthSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(windowStart);
+        command.Parameters.AddWithValue(now.AddMinutes(-2 * reach));
+        command.Parameters.AddWithValue(now.AddMinutes(-reach));
+        command.Parameters.AddWithValue(lookback);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

@@ -18,63 +18,79 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// Lite's file-growth read (#2349), the DuckDB twin of <c>DarlingAlertReadAdapter.DatabaseFileGrowthSql</c>.
-/// <para>Growth is the newest row per (database, file) minus the oldest in the window, so one sample reads as 0.</para>
+/// <para>Growth is the newest row per (database, file) minus the earlier row nearest to one lookback before it (#13788), so one
+/// sample reads as 0.</para>
 /// <para>The newest <c>collection_time</c> is appended last as <c>observed_at</c> (#3636), so bound ordinals do not move and
 /// the rise gate fires once per collection. Darling's twin carries it at the same position (pinned in Lite.Tests).</para>
 /// </summary>
 public partial class LocalDataService
 {
     /// <summary>The file-growth read's text, exposed like <see cref="ForcePlanFailuresSql"/> so tests can pin it against
-    /// Darling's twin. $1 server_id, $2 window start.
+    /// Darling's twin. $1 server_id, $2 oldest earlier size, $3 oldest newest size, $4 lookback minutes.
     /// <para>Older-shape Azure SQL Database rows hold a sibling's USED space as total, not ALLOCATED
-    /// (<see cref="AzureSiblingDatabaseSize"/>), and would read as a rise of the whole allocation. The window leaves them out:
-    /// growth 0 until two new-shape samples are inside it, and no row while it holds only old ones.</para></summary>
+    /// (<see cref="AzureSiblingDatabaseSize"/>), and would read as a rise of the whole allocation. The read leaves them out:
+    /// growth 0 until there are two new-shape samples, and no row while there are only old ones.</para></summary>
     public const string DatabaseFileGrowthSql = @"
-WITH windowed AS (
+WITH sized AS (
     SELECT
         database_name, file_name, physical_name, file_type_desc, collection_time,
         total_size_mb, auto_growth_mb, is_percent_growth, growth_pct, max_size_mb,
         " + VolumeKey.Sql + @" AS volume_mount_point, volume_total_mb, volume_free_mb,
-        ROW_NUMBER() OVER (PARTITION BY database_name, file_name ORDER BY collection_time DESC) AS rn_new,
-        ROW_NUMBER() OVER (PARTITION BY database_name, file_name ORDER BY collection_time ASC)  AS rn_old
+        ROW_NUMBER() OVER (PARTITION BY database_name, file_name ORDER BY collection_time DESC) AS newest_rank,
+        MAX(collection_time) OVER (PARTITION BY database_name, file_name) AS newest_time
     FROM v_database_size_stats
     WHERE server_id = $1
     AND   collection_time >= $2
     AND   " + AzureSiblingDatabaseSize.ExcludePreFixRows + @"
+),
+paired AS (
+    SELECT
+        sized.*,
+        LEAD(total_size_mb) OVER nearest AS earlier_size_mb,
+        LEAD(collection_time) OVER nearest AS earlier_time
+    FROM sized
+    WINDOW nearest AS (
+        PARTITION BY database_name, file_name
+        ORDER BY
+            CASE WHEN newest_rank = 1 THEN 0 ELSE 1 END,
+            ABS(date_diff('microsecond', collection_time, newest_time) - CAST($4 AS BIGINT) * 60000000),
+            collection_time
+    )
 )
 SELECT
-    c.database_name,
-    c.file_name,
-    COALESCE(c.physical_name, '') AS physical_name,
-    COALESCE(c.file_type_desc, '') AS file_type_desc,
-    COALESCE(c.total_size_mb, 0) AS total_size_mb,
-    COALESCE(c.total_size_mb, 0) - COALESCE(b.total_size_mb, c.total_size_mb, 0) AS growth_mb,
-    COALESCE(date_diff('second', b.collection_time, c.collection_time) / 60.0, 0) AS growth_window_minutes,
-    c.volume_mount_point,
-    c.volume_total_mb,
-    c.volume_free_mb,
-    c.auto_growth_mb,
-    COALESCE(c.is_percent_growth, false) AS is_percent_growth,
-    c.growth_pct,
-    c.max_size_mb,
-    c.collection_time AS observed_at
-FROM windowed c
-LEFT JOIN windowed b
-  ON  b.database_name = c.database_name
-  AND b.file_name = c.file_name
-  AND b.rn_old = 1
-WHERE c.rn_new = 1
-AND   c.total_size_mb IS NOT NULL
-ORDER BY c.database_name, c.file_name";
+    database_name,
+    file_name,
+    COALESCE(physical_name, '') AS physical_name,
+    COALESCE(file_type_desc, '') AS file_type_desc,
+    COALESCE(total_size_mb, 0) AS total_size_mb,
+    COALESCE(total_size_mb, 0) - COALESCE(earlier_size_mb, total_size_mb, 0) AS growth_mb,
+    COALESCE(date_diff('second', earlier_time, collection_time) / 60.0, 0) AS growth_window_minutes,
+    volume_mount_point,
+    volume_total_mb,
+    volume_free_mb,
+    auto_growth_mb,
+    COALESCE(is_percent_growth, false) AS is_percent_growth,
+    growth_pct,
+    max_size_mb,
+    collection_time AS observed_at
+FROM paired
+WHERE newest_rank = 1
+AND   collection_time >= $3
+AND   total_size_mb IS NOT NULL
+ORDER BY database_name, file_name";
 
-    /* #7256: reads the hot table alone when the Parquet archive of database_size_stats holds nothing inside the lookback,
+    /* #7256: reads the hot table alone when the Parquet archive of database_size_stats holds nothing the read can reach,
        instead of opening every archive file on each alert tick. */
     public async Task<List<DatabaseFileGrowthInfo>> GetDatabaseFileGrowthAsync(int serverId, int lookbackMinutes)
     {
         using var _q = TimeQuery("GetDatabaseFileGrowthAsync", "v_database_size_stats file growth");
-        var windowStart = DateTime.UtcNow.AddMinutes(-Math.Max(1, lookbackMinutes));
-        return await ReadWindowSkippingEmptyArchiveAsync("database_size_stats", "collection_time", windowStart,
-            view => ReadDatabaseFileGrowthAsync(DatabaseFileGrowthSql.Replace("v_database_size_stats", view, StringComparison.Ordinal), serverId, windowStart),
+        var lookback = Math.Max(1, lookbackMinutes);
+        var reach = FileGrowthWindow.ReachMinutes(lookback);
+        var now = DateTime.UtcNow;
+        var earliest = now.AddMinutes(-2 * reach);
+        return await ReadWindowSkippingEmptyArchiveAsync("database_size_stats", "collection_time", earliest,
+            view => ReadDatabaseFileGrowthAsync(DatabaseFileGrowthSql.Replace("v_database_size_stats", view, StringComparison.Ordinal),
+                serverId, earliest, now.AddMinutes(-reach), lookback),
             CancellationToken.None);
     }
 
@@ -143,7 +159,8 @@ ORDER BY file_id";
         return items;
     }
 
-    private async Task<List<DatabaseFileGrowthInfo>> ReadDatabaseFileGrowthAsync(string sql, int serverId, DateTime windowStart)
+    private async Task<List<DatabaseFileGrowthInfo>> ReadDatabaseFileGrowthAsync(
+        string sql, int serverId, DateTime earliest, DateTime newestFloor, int lookbackMinutes)
     {
         using var connection = await OpenConnectionAsync(timer: null, CancellationToken.None, holderMember: nameof(GetDatabaseFileGrowthAsync));
         using var command = connection.CreateCommand();
@@ -151,7 +168,9 @@ ORDER BY file_id";
         command.CommandText = sql;
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+        command.Parameters.Add(new DuckDBParameter { Value = earliest });
+        command.Parameters.Add(new DuckDBParameter { Value = newestFloor });
+        command.Parameters.Add(new DuckDBParameter { Value = lookbackMinutes });
 
         var items = new List<DatabaseFileGrowthInfo>();
         using var reader = await command.ExecuteReaderAsync();

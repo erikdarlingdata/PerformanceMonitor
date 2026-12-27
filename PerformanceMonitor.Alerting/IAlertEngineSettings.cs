@@ -305,8 +305,8 @@ public interface IAlertEngineSettings
     int FileGrowthVolumePercent { get; }
 
     /// <summary>The window the rise rate is averaged over (#2349, #3539 A8c). It does not rescale the per-hour threshold.
-    /// The span the samples cover inside it is measured, so a gap in collection cannot make a slow rise look fast.
-    /// Growth observed over less than the window is held to the whole window's bar.</summary>
+    /// The growth is between a file's newest size and the earlier size nearest to this long before it (#13788). Two sizes
+    /// further apart are held to a bar over the measured time, two that are closer to the whole window's bar.</summary>
     int FileGrowthLookbackMinutes { get; }
 
     /// <summary>Fire when a running job exceeds this multiple of its historical average duration.</summary>

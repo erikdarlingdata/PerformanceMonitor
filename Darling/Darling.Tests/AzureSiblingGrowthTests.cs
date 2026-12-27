@@ -6,10 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -23,61 +20,11 @@ namespace Darling.Tests;
 /// rows side by side would report a 10,121 MB rise.
 ///
 /// <para>A growth read leaves the old-shape rows out, at read time, so the database reads like one added inside the
-/// window: a blank past size and growth 0. This store is PostgreSQL, whose tests are live-only, so here the text is the
-/// proof. Lite's <c>AzureSiblingGrowthTests</c> run the twin query and the same predicate on a real DuckDB store, with
-/// the upgrade history seeded.</para>
+/// window: a blank past size and growth 0. <c>DatabaseFileGrowthReadTests</c> runs the file-growth read on such rows.
+/// Lite's <c>AzureSiblingGrowthTests</c> run the twin query and the same predicate on a real DuckDB store.</para>
 /// </summary>
 public sealed class AzureSiblingGrowthTests
 {
-    private static string Squash(string sql) => Regex.Replace(sql, @"\s+", " ").Trim();
-
-    /// <summary>The body of one CTE of a WITH statement: the text inside its <c>name AS ( ... )</c>.</summary>
-    private static string CteBody(string sql, string name)
-    {
-        var head = "\n" + name + " AS (";
-        var start = sql.IndexOf(head, StringComparison.Ordinal);
-        if (start < 0)
-        {
-            head = "WITH " + name + " AS (";
-            start = sql.IndexOf(head, StringComparison.Ordinal);
-        }
-
-        Assert.True(start >= 0, $"The SQL has no CTE named {name}.");
-        var open = start + head.Length - 1;
-        var depth = 0;
-        for (var i = open; i < sql.Length; i++)
-        {
-            if (sql[i] == '(')
-            {
-                depth++;
-            }
-            else if (sql[i] == ')' && --depth == 0)
-            {
-                return sql.Substring(open + 1, i - open - 1);
-            }
-        }
-
-        throw new InvalidOperationException($"The CTE {name} is never closed.");
-    }
-
-    /// <summary>
-    /// The file-growth alert's read takes the newest row and the oldest row of a window, one CTE each. Both leave the
-    /// old-shape rows out: with only one of them filtered, the newest row (10,240 MB, the allocation) would be set
-    /// against an old-shape baseline (119 MB, the used space) and read as a rise.
-    /// </summary>
-    [Fact]
-    public void DatabaseFileGrowthSql_LeavesTheOldShapeRowsOutOfBothCtes()
-    {
-        var sql = DarlingAlertReadAdapter.DatabaseFileGrowthSql;
-
-        foreach (var cte in new[] { "current_files", "baseline" })
-        {
-            Assert.True(
-                Squash(CteBody(sql, cte)).Contains(AzureSiblingDatabaseSize.ExcludePreFixRows, StringComparison.Ordinal),
-                $"The {cte} CTE does not leave the old-shape sibling rows out.");
-        }
-    }
-
     /// <summary>
     /// A Hyperscale sibling row holds 10,240 MB allocated and 119 MB used. Its free space is the difference and its used
     /// share rounds to one place. It is a data row (<c>ROWS</c>, no file id), so it is not read as a log file and it adds

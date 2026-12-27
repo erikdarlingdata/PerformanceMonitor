@@ -1068,8 +1068,7 @@ public sealed partial class AlertEngine
             readClock.Restart();
 
             /* #3539 A8c: the rise knob is MB per HOUR and the lookback is the window that rate is averaged over,
-               so the builder scales the bar to the window rather than comparing the raw in-window delta against
-               a number whose meaning would otherwise change with the other knob. */
+               so the builder scales the bar to that window, or to the time between the two sizes when it is longer. */
             var breached = AlertContextBuilders.GetBreachedFiles(
                 files, f => FileGrowthBars(key, f.DatabaseName), fileGrowthLookback);
 
@@ -1082,6 +1081,7 @@ public sealed partial class AlertEngine
             {
                 var worst = breached[0];
                 _activeFileGrowthAlert[key] = true;
+                _breachedFileGrowthDatabases[key] = breached.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).ToList();
 
                 /* #3636: the observation guard, per file. A file that leaves the breached set loses its memory
                    here (a later re-entry is a new episode, like a forced plan that recovers and fails again); a
@@ -1172,20 +1172,17 @@ public sealed partial class AlertEngine
                         + $"({(worst.VolumeTotalMb is double worstTotal && worstTotal > 0 ? $"{worst.VolumePercent:F0}% of {(string.IsNullOrEmpty(worst.VolumeMountPoint) ? "(unknown)" : worst.VolumeMountPoint)}" : "volume unknown")}), "
                         + $"grew {worst.GrowthGb:F1} GB in {worst.GrowthWindowMinutes:F0} min";
 
-                    /* The threshold line states the rate AND the window it was averaged over, in the same unit
-                       phrase the Settings windows and the card use (#3539 A8c) — and the megabytes that rate
-                       amounts to inside the window, which is the number the card's "Growth" figure was held to.
-                       The card's own rate is over the MEASURED span, which can be narrower than the window on a
-                       server that started collecting recently; naming the in-window bar is what lets the two be
-                       compared without knowing that. */
+                    /* The threshold line states the rate, the minutes the worst file's bar covers and the megabytes that
+                       makes (#3539 A8c), which is what the card's "Growth" figure was held to. The card's own rate is over
+                       the measured span, which can be shorter on a server that started collecting recently. */
                     /* #5910: the threshold line states the bars the worst file's database was held to. */
                     var worstBars = FileGrowthBars(key, worst.DatabaseName);
-                    var riseBarMb = AlertContextBuilders.FileGrowthRiseBarMb(
-                        worstBars.RiseMbPerHour, fileGrowthLookback);
+                    var barMinutes = FileGrowthWindow.BarMinutes(worst, fileGrowthLookback);
+                    var riseBarMb = AlertContextBuilders.FileGrowthRiseBarMb(worstBars.RiseMbPerHour, barMinutes);
                     var delivery = await FireAsync(new AlertOutcome(
                         key, serverName, "Database File Growth",
                         headline,
-                        $"rise ≥ {worstBars.RiseMbPerHour} {AlertContextBuilders.FileGrowthRiseUnit} averaged over {fileGrowthLookback} min "
+                        $"rise ≥ {worstBars.RiseMbPerHour} {AlertContextBuilders.FileGrowthRiseUnit} averaged over {barMinutes:F0} min "
                         + $"(≥ {riseBarMb:F0} MB in the window) or file ≥ {worstBars.VolumePercent}% of volume",
                         context, detailText,
                         NumericCurrentValue: worst.VolumePercent,
@@ -1222,6 +1219,7 @@ public sealed partial class AlertEngine
                    that recovers and later grows again is a new episode and starts with no memory, exactly as
                    the cooldown clock beside it does when the condition next fires. */
                 _lastAlertedFileGrowthObservation.TryRemove(key, out _);
+                _breachedFileGrowthDatabases.TryRemove(key, out var breachedDatabases);
                 await ClearOccurrencesAsync(key, FileGrowthWatermarkMetric);
                 readClock.Restart();
 
@@ -1230,7 +1228,7 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, "Database File Growth",
                         "Database File Growth Resolved",
-                        $"{serverName}: no file is growing past the threshold or filling its volume"), ct);
+                        $"{serverName}: {FileGrowthWindow.UnreadReason(breachedDatabases, files, fileGrowthLookback) ?? "no file is growing past the threshold or filling its volume"}"), ct);
                 }
             }
             _checkFailures.Succeeded((key, "database file growth"));

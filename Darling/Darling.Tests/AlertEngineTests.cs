@@ -4917,6 +4917,57 @@ public sealed class AlertEngineTests
         Assert.Contains(AlertContextBuilders.FileGrowthRiseUnit, fired.ThresholdValue, StringComparison.Ordinal);
     }
 
+    /// <summary>#13788: hourly sizes on a five-minute lookback are held to an hour's bar, and the threshold line names that hour.</summary>
+    [Fact]
+    public async Task FileGrowth_SizesFurtherApartThanTheLookback_TheThresholdNamesTheMeasuredTimesBar()
+    {
+        var h = new Harness();
+        h.Settings.FileGrowthEnabled = true;
+        h.Settings.FileGrowthLookbackMinutes = 5;
+        h.Adapter.Files.Add(GrowingFile(20_480, windowMinutes: 60));
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Contains("60 min", fired.ThresholdValue, StringComparison.Ordinal);
+        Assert.Contains("10240 MB in", fired.ThresholdValue, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13788: when the sizes of the file's database stop coming, the one resolution names that database and the minutes
+    /// without a size. When the database is still read, the file recovered or is gone and the resolution says neither.</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("Sales", true)]
+    [InlineData("tempdb", false)]
+    public async Task FileGrowth_TheResolution_SaysWhenTheFileCouldNotBeReChecked(string? databaseStillRead, bool unread)
+    {
+        var h = new Harness();
+        h.Settings.FileGrowthEnabled = true;
+        h.Adapter.Files.Add(GrowingFile(20_480, windowMinutes: 60));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Adapter.Files.Clear();
+        if (databaseStillRead is not null)
+        {
+            var other = GrowingFile(0, windowMinutes: 60);
+            other.DatabaseName = databaseStillRead;
+            other.FileName = "other_file";
+            h.Adapter.Files.Add(other);
+        }
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            h.Now = h.Now.AddMinutes(6);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        var resolution = Assert.Single(h.Resolutions);
+        Assert.Equal("Database File Growth Resolved", resolution.Title);
+        Assert.Equal(unread, resolution.Message.Contains("tempdb", StringComparison.Ordinal));
+        Assert.Equal(unread, resolution.Message.Contains("90 minutes", StringComparison.Ordinal));
+    }
+
     /// <summary>An Azure SQL Database file has no volume: the fired headline says so, instead of a made-up
     /// "0% of" an empty mount point.</summary>
     [Fact]
