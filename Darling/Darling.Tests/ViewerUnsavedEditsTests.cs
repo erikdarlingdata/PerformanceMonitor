@@ -110,7 +110,8 @@ public sealed class ViewerUnsavedEditsTests
         await using var scratch = await MigratedStoreAsync(TestContext.Current.CancellationToken);
         await SeedStatesAsync(scratch);
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
-        await viewer.SetDatabaseStateExpectedAsync(1, "beta", "ONLINE");
+        /* The read learns no baseline from RESTORING, and learns ONLINE for beta. */
+        await ExecAsync(scratch, "UPDATE collect.database_states SET state_desc = 'RESTORING' WHERE database_name = 'alpha'");
         StaTestThread.Run(async () =>
         {
             using var theme = new Theme();
@@ -120,7 +121,7 @@ public sealed class ViewerUnsavedEditsTests
             await UntilAsync(() => Box("alpha")?.SelectedItem is not null && Box("beta")?.SelectedItem is not null);
 
             var notSet = Assert.IsType<string>(Box("alpha")!.SelectedItem);
-            Assert.NotEqual("ONLINE", notSet);
+            Assert.NotEqual("RESTORING", notSet);
             Assert.Equal("ONLINE", Box("beta")!.SelectedItem);
             Assert.Contains(notSet, Box("alpha")!.Items.OfType<string>());
             Assert.DoesNotContain(notSet, Box("beta")!.Items.OfType<string>());
@@ -131,10 +132,10 @@ public sealed class ViewerUnsavedEditsTests
 
             window.StatesGrid.CurrentCell = new DataGridCellInfo(StateRow(window, "alpha"), window.ExpectedColumn);
             Assert.True(window.StatesGrid.BeginEdit());
-            Box("alpha")!.SelectedItem = "ONLINE";
+            Box("alpha")!.SelectedItem = "RESTORING";
             Assert.True(await window.SaveAsync());
             var stored = (await viewer.GetDatabaseStateExpectationsAsync(1)).Single(r => r.DatabaseName == "alpha");
-            Assert.Equal(("ONLINE", true), (stored.ExpectedState, stored.IsUserOverride));
+            Assert.Equal(("RESTORING", true), (stored.ExpectedState, stored.IsUserOverride));
             window.Close();
         });
     }
