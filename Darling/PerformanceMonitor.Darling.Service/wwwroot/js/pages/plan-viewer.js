@@ -70,8 +70,10 @@ const SOURCES = {
       session_id: s.session_id,
       request_id: s.request_id == null ? 0 : s.request_id,
       live: s.live ? "true" : null,
+      /* #13661: a session id is unique only inside its database on Azure SQL Database. */
+      database_name: s.database_name || null,
     }),
-    key: (s) => [s.collection_time, s.session_id, s.request_id == null ? 0 : s.request_id, s.live ? "live" : "est"],
+    key: (s) => [s.collection_time, s.session_id, s.request_id == null ? 0 : s.request_id, s.live ? "live" : "est", s.database_name || ""],
     stem: (s) => "active-" + s.session_id + "-" + s.collection_time + (s.live ? "-live" : ""),
     /* The script is built from the row's stored text and its estimated plan; a live plan row sends no `live`. */
     repro: true,
@@ -80,6 +82,7 @@ const SOURCES = {
       collection_time: s.collection_time,
       session_id: s.session_id,
       request_id: s.request_id == null ? 0 : s.request_id,
+      database_name: s.database_name || null,
     }),
   },
   query_store: {
@@ -552,6 +555,7 @@ export function activePlanColumns(server) {
     collection_time: row.collection_time,
     session_id: row.session_id,
     request_id: row.request_id == null ? 0 : row.request_id,
+    database_name: row.database_name || null,
     live,
   });
   return [

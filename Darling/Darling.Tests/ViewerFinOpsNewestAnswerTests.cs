@@ -19,7 +19,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#13605: only the newest answer for what is picked writes to a FinOps panel. The reads go to a store that answers every
-/// statement with no rows, or an error, and only when the test lets it.</summary>
+/// statement with no rows, or an error, and only when the test lets it. #13676: a switch of the server cancels the reads of the server that was left.</summary>
 [Collection("application-theme")]
 public sealed class ViewerFinOpsNewestAnswerTests
 {
@@ -111,15 +111,17 @@ public sealed class ViewerFinOpsNewestAnswerTests
         });
     }
 
-    /// <summary>A failure marks the panels its load began for, not the sub-tab picked since, and marks nothing once another server is picked.</summary>
+    /// <summary>A failure marks the panels its load began for, not the sub-tab picked since, and marks nothing once another server is picked. A read
+    /// that failed before the switch, while the read beside it was still out, says nothing afterwards either (#13676).</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ALateFailure_MarksThePanelsOfItsOwnLoad(bool serverChanged)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ALateFailure_MarksThePanelsOfItsOwnLoad(bool serverChanged, bool failedBefore)
     {
         StaTestThread.Run(async () =>
         {
-            using var store = new HeldStore { Failing = "SELECT" };
+            using var store = new HeldStore { Failing = failedBefore ? "v_database_size_stats" : "SELECT", FailsAtOnce = failedBefore };
             var tab = NewTab(store, 4);
             var sizes = (DataGrid)tab.FindName("FinOpsDatabaseSizesDataGrid");
             var versionStore = (DataGrid)tab.FindName("FinOpsPvsStatsDataGrid");
@@ -132,6 +134,11 @@ public sealed class ViewerFinOpsNewestAnswerTests
             var held = store.Hold();
             var load = Load(tab);
             await held.Reached;
+            while (failedBefore && ReferenceEquals(rows, sizes.ItemsSource))
+            {
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            }
+
             ((TabControl)tab.FindName("FinOpsSubTabControl")).SelectedIndex = 5;
             if (serverChanged)
             {
@@ -200,6 +207,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
     {
         StaTestThread.Run(async () =>
         {
+            using var patience = LongReads();
             using var store = new HeldStore();
             var tab = NewTab(store, 8);
             var grid = (DataGrid)tab.FindName("FinOpsApplicationConnectionsDataGrid");
@@ -215,16 +223,175 @@ public sealed class ViewerFinOpsNewestAnswerTests
             tab.SelectServer(Second.ServerId);
             var rows = Plant([grid]);
             store.LetThrough();
-            held.Open();
-            await refresh;
+            await Within(refresh);
             Assert.Same(rows, grid.ItemsSource);
 
             await tab.RefreshActiveSubTabAsync();
             Assert.NotSame(rows, grid.ItemsSource);
             Assert.True(oneLoad > 0);
-            Assert.Equal(opened + 3 * oneLoad, store.Statements);
+            /* The cancelled load got as far as its first statement. */
+            Assert.Equal(opened + 2 * oneLoad + 1, store.Statements);
         });
     }
+
+    /// <summary>The new server's read starts while the old one's answer is still out, whichever control switched and whichever started the old
+    /// load, and the cancelled read says nothing, also when the driver reports it as a lost connection.</summary>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public void ASwitchDuringALoad_StartsTheNewServersRead(bool bySidebar, bool byRefreshButton, bool lostConnection)
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore { HangsUpOnCancel = lostConnection };
+            var tab = NewTab(store, 8);
+            await tab.RefreshActiveSubTabAsync();
+            var status = new List<string>();
+            var said = new TaskCompletionSource();
+            tab.StatusChanged += line =>
+            {
+                status.Add(line);
+                said.TrySetResult();
+            };
+
+            var held = store.Hold();
+            var refresh = Task.CompletedTask;
+            if (byRefreshButton)
+            {
+                typeof(FinOpsTab).GetMethod("FinOpsRefreshApplicationConnections_Click", Hidden)!.Invoke(tab, [tab, new RoutedEventArgs()]);
+            }
+            else
+            {
+                refresh = tab.RefreshActiveSubTabAsync();
+            }
+
+            await held.Reached;
+            var next = store.Hold();
+            if (bySidebar)
+            {
+                /* The shell's lane waits for the running refresh and then asks again. */
+                tab.SelectServer(Second.ServerId);
+                await Within(refresh);
+                refresh = tab.RefreshActiveSubTabAsync();
+            }
+            else
+            {
+                ((ComboBox)tab.FindName("ServerSelector")).SelectedItem = Second;
+            }
+
+            await Within(next.Reached);
+            Assert.Empty(status);
+            store.LetThrough();
+            next.Open();
+            await Within(said.Task);
+            await Within(refresh);
+
+            Assert.StartsWith(Second.DisplayName + ": refreshed", Assert.Single(status), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>A switch empties every panel, on screen or not, and one read later the panel has its own empty text again.</summary>
+    [Fact]
+    public void ASwitch_LeavesNoPanelWithRowsOfTheServerBefore()
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var store = new HeldStore();
+            var tab = NewTab(store, 4);
+            var grids = Panels().SelectMany(row => row.Data.Item3.Split(',')).Distinct().Append("FinOpsDbSizeChart").Select(n => (ItemsControl)tab.FindName(n)).ToList();
+            var rows = Plant(grids);
+            var summary = (FrameworkElement)tab.FindName("FinOpsSummaryContent");
+            summary.Visibility = Visibility.Visible;
+            var message = (TextBlock)tab.FindName("FinOpsNoDbSizesMessage");
+            var own = message.Text;
+            message.Visibility = Visibility.Collapsed;
+            string[] counts = ["FinOpsDbSizeCountIndicator", "FinOpsTableSizesNote", "FinOpsStorageGrowthCountIndicator", "FinOpsHighImpactCountIndicator"];
+            foreach (var count in counts)
+            {
+                ((TextBlock)tab.FindName(count)).Text = "12 of the server before";
+            }
+
+            tab.SelectServer(Second.ServerId);
+
+            Assert.All(grids, g => Assert.NotSame(rows, g.ItemsSource));
+            Assert.Equal(Visibility.Collapsed, summary.Visibility);
+            Assert.All(counts, c => Assert.Equal("", ((TextBlock)tab.FindName(c)).Text));
+            Assert.Equal(Visibility.Visible, message.Visibility);
+            Assert.NotEqual(own, message.Text);
+
+            await tab.RefreshActiveSubTabAsync();
+            Assert.Equal(own, message.Text);
+        });
+    }
+
+    /// <summary>Ten switches while the first read is out leave one load, the last one, also when it is of the server the first read was for.</summary>
+    [Fact]
+    public void FastSwitches_LeaveOneLoad()
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore();
+            var tab = NewTab(store, 8);
+            await tab.RefreshActiveSubTabAsync();
+            var opened = store.Statements;
+            await tab.RefreshActiveSubTabAsync();
+            var oneLoad = store.Statements - opened;
+            var status = new List<string>();
+            tab.StatusChanged += status.Add;
+
+            var held = store.Hold();
+            var refresh = tab.RefreshActiveSubTabAsync();
+            await held.Reached;
+            store.LetThrough();
+            var before = store.Statements;
+            var picker = (ComboBox)tab.FindName("ServerSelector");
+            for (var click = 1; click <= 10; click++)
+            {
+                picker.SelectedItem = click % 2 == 0 ? First : Second;
+            }
+
+            await Within(refresh);
+
+            Assert.Equal(before + oneLoad, store.Statements);
+            Assert.StartsWith(First.DisplayName + ": refreshed", Assert.Single(status), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>The picked server is removed during its load: the refresh ends, and the next one loads.</summary>
+    [Fact]
+    public void ARefresh_LoadsAgain_AfterItsServerWasRemovedDuringALoad()
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore();
+            var tab = NewTab(store, 8);
+            var held = store.Hold();
+            var refresh = tab.RefreshActiveSubTabAsync();
+            await held.Reached;
+            tab.SetServers([], null);
+            await Within(refresh);
+            Assert.Equal(PerformanceMonitor.Ui.ReadPart.NoServerText, ((TextBlock)tab.FindName("FinOpsNoAppConnectionsMessage")).Text);
+
+            store.LetThrough();
+            tab.SetServers([Second], Second.ServerId);
+            var status = new List<string>();
+            tab.StatusChanged += status.Add;
+            await Within(tab.RefreshActiveSubTabAsync());
+
+            Assert.StartsWith(Second.DisplayName + ": refreshed", Assert.Single(status), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>Reads that wait far longer than <see cref="Within"/>, so a held read ends by the switch and not by its own time limit.</summary>
+    private static ViewerReadFanOut.Scope LongReads() => ViewerReadFanOut.Of(ViewerReadFanOut.MaxConcurrentReads);
+
+    /// <summary>A guard against a wait that never ends. A test that passes does not come near it.</summary>
+    private static Task Within(Task wait) => wait.WaitAsync(TimeSpan.FromSeconds(20));
 
     /// <summary>An object answer that arrives after Back changes neither the object rows nor the count over the databases.</summary>
     [Fact]

@@ -18,6 +18,12 @@ namespace PerformanceMonitor.Ui;
 /// </summary>
 public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, Action empty)
 {
+    /// <summary>What a panel says from a switch of the server until its read ends.</summary>
+    public const string LoadingText = "Loading…";
+
+    /// <summary>What a panel says while no server is picked, because the last one was removed.</summary>
+    public const string NoServerText = "No server is picked.";
+
     private readonly ShownServer _shown = new();
     private string? _ownMessage;
     private int _boundAt;
@@ -41,7 +47,7 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
         _shown.Read(serverId);
         _boundAt = at;
         _shownPick = _readingPick;
-        if (_ownMessage is not null && message!.Text == ShownServer.EmptiedText)
+        if (_ownMessage is not null && message!.Text is (ShownServer.EmptiedText or LoadingText or NoServerText))
         {
             message.Text = _ownMessage;
         }
@@ -64,7 +70,7 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
 
         if (message is not null)
         {
-            if (_ownMessage is not null && message.Text == ShownServer.EmptiedText)
+            if (_ownMessage is not null && message.Text is (ShownServer.EmptiedText or LoadingText or NoServerText))
             {
                 message.Text = _ownMessage;
             }
@@ -72,6 +78,13 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
             _ownMessage = null;
             message.Visibility = Visibility.Collapsed;
         }
+    }
+
+    /// <summary>The server was left: the panel holds nothing and says that it is loading, or that no server is picked, until a read binds or fails (#13676).</summary>
+    public void Left(bool anotherIsPicked)
+    {
+        _shown.Forget();
+        Empty(anotherIsPicked ? LoadingText : NoServerText);
     }
 
     /// <summary>
@@ -96,6 +109,11 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
             return;
         }
 
+        Empty(ShownServer.EmptiedText);
+    }
+
+    private void Empty(string text)
+    {
         empty();
         if (count is not null)
         {
@@ -105,7 +123,7 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
         if (message is not null)
         {
             _ownMessage ??= message.Text;
-            message.Text = ShownServer.EmptiedText;
+            EmptyState.SetMessage(message, text);
             message.Visibility = Visibility.Visible;
         }
     }

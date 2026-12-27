@@ -2726,6 +2726,16 @@ if ($AddOperator) {
 }
 
 # -- 4. Create or upgrade the service -------------------------------------------------------------
+# Runs sc.exe with one command line, handed over verbatim, and returns its exit code. Process.Start keeps the handle of the process,
+# where the one from Start-Process -PassThru can have no exit code when sc.exe ends at once (#13690). Kept byte-identical in
+# install-darling.ps1 and upgrade-darling.ps1.
+function Invoke-ScLine([string]$argLine) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo("$env:SystemRoot\System32\sc.exe", $argLine)
+    $info.UseShellExecute = $false
+    $process = [System.Diagnostics.Process]::Start($info)
+    try { $process.WaitForExit(); return $process.ExitCode } finally { $process.Dispose() }
+}
+
 # $existing was resolved back at 1b, which needs to know fresh-versus-upgrade before it decides whether a
 # bad install location is a refusal or a question. Nothing between there and here creates or removes the
 # service, so it is the same answer.
@@ -2733,11 +2743,10 @@ if ($AddOperator) {
 # parses its command line, which is why "`"$serviceExe`"" registered the path bare, so the value has to go in as
 # "\"path\"" (the outer pair is stripped, the \" pair is kept). How PowerShell turns a quoted native argument into a
 # command line differs between Windows PowerShell 5.1 and PowerShell 7.x (and by $PSNativeCommandArgumentPassing), so
-# the command line is handed over verbatim as ONE string through Start-Process, which behaves the same in all of them.
+# the command line is handed over verbatim as ONE string, which behaves the same in all of them.
 function Invoke-ScWithQuotedBinPath([string]$verb, [string]$restOfLine) {
     $argLine = "$verb `"$serviceName`" binPath= `"\`"$serviceExe\`"`" $restOfLine".TrimEnd()
-    $p = Start-Process -FilePath "$env:SystemRoot\System32\sc.exe" -ArgumentList $argLine -Wait -PassThru -NoNewWindow
-    return $p.ExitCode
+    return Invoke-ScLine $argLine
 }
 
 # #11703: the service stops the managed PostgreSQL store when Windows sends it SERVICE_CONTROL_PRESHUTDOWN, which arrives before

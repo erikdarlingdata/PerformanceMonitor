@@ -118,6 +118,22 @@ public sealed class QueriesAtSpikeDistinctRequestsTests : IClassFixture<SharedDu
         Assert.Equal(4000L, entries[0].Cpu);
     }
 
+    /// <summary>#13661: one session id in two databases of an Azure SQL Database server is two requests. Elsewhere it is one that changed database.</summary>
+    [Theory]
+    [InlineData(5, new[] { 4000L, 3000L })]
+    [InlineData(3, new[] { 4000L })]
+    public async Task OneSessionIdInTwoDatabases_IsTwoRequests_OnlyOnAzureSqlDatabase(int edition, long[] expected)
+    {
+        var peak = await SeedPeakAsync();
+        await ExecAsync("INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES ($1, $2, $3, $4, 'E', '16.0.1000.6', 'RTM', $5, 0)",
+            _nextId--, Naive(peak), _serverId, ServerName, edition);
+        await SnapshotAsync(peak, sessionId: 70, cpuTimeMs: 3000, elapsedMs: 60_000, "SELECT one");
+        await ExecAsync("UPDATE query_snapshots SET database_name = 'OtherDb'");
+        await SnapshotAsync(peak, sessionId: 70, cpuTimeMs: 4000, elapsedMs: 60_000, "SELECT two");
+
+        Assert.Equal(expected, (await QueriesAtSpikeAsync(peak)).Select(e => e.Cpu));
+    }
+
     private async Task<DateTime> SeedPeakAsync()
     {
         var now = DateTime.UtcNow;

@@ -332,7 +332,9 @@ public static class HotspotPayloads
         double? TranLogUsedMb,
         int? OpenTransactionCount,
         string? QueryHash,
-        string? QueryText);
+        string? QueryText,
+        /* What SessionId is unique in beside its capture (#13661): the database on Azure SQL Database, else empty. */
+        string SessionScope = "");
 
     public sealed record TempDbDefaultTraceGrowthEvent(
         DateTime? EventTimeUtc,
@@ -1383,7 +1385,7 @@ public static class HotspotPayloads
         List<JsonObject> BuildActiveRequests(int maxRows, int previewLen)
         {
             var grouped = filteredSnapshots
-                .GroupBy(q => q.SessionId)
+                .GroupBy(q => (q.SessionId, q.SessionScope))
                 .Select(g =>
                 {
                     var ordered = (focus == "LOG"
@@ -1395,12 +1397,12 @@ public static class HotspotPayloads
                     var peakTempDbCurrent = g.Max(x => x.TempDbCurrentMb ?? 0);
                     var peakTempDbAlloc = g.Max(x => x.TempDbAllocationsMb ?? 0);
                     var peakTranLog = g.Max(x => x.TranLogUsedMb ?? 0);
-                    var isLogHolder = holderBytesBySession.TryGetValue(g.Key, out var holderPeakBytes);
+                    var isLogHolder = holderBytesBySession.TryGetValue(g.Key.SessionId, out var holderPeakBytes);
                     var queryText = peak.QueryText;
 
                     return new
                     {
-                        SessionId = g.Key,
+                        SessionId = g.Key.SessionId,
                         IsLogHolder = isLogHolder,
                         HolderPeakBytes = holderPeakBytes,
                         PeakTempDbCurrent = peakTempDbCurrent,
@@ -1408,7 +1410,7 @@ public static class HotspotPayloads
                         Samples = g.Count(),
                         Node = new JsonObject
                         {
-                            ["session_id"] = g.Key,
+                            ["session_id"] = g.Key.SessionId,
                             ["database_name"] = peak.DatabaseName,
                             ["login_name"] = peak.LoginName,
                             ["host_name"] = peak.HostName,
@@ -1457,12 +1459,12 @@ public static class HotspotPayloads
                         PeakSum = peakSumAtSnapshot,
                         PeakTempDbCurrent = peakTempDbCurrent,
                         PeakTranLog = peakTranLog,
-                        DistinctSessions = g.Select(x => x.SessionId).Distinct().Count(),
+                        DistinctSessions = g.Select(x => (x.SessionId, x.SessionScope)).Distinct().Count(),
                         Node = new JsonObject
                         {
                             ["query_hash"] = g.Key,
                             ["database_name"] = sample.DatabaseName,
-                            ["distinct_sessions"] = g.Select(x => x.SessionId).Distinct().Count(),
+                            ["distinct_sessions"] = g.Select(x => (x.SessionId, x.SessionScope)).Distinct().Count(),
                             ["samples"] = g.Count(),
                             ["peak_tempdb_current_mb"] = Math.Round(peakTempDbCurrent, 2),
                             ["sum_tempdb_current_mb_at_peak_snapshot"] = Math.Round(peakSumAtSnapshot, 2),

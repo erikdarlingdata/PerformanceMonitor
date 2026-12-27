@@ -86,7 +86,7 @@ public partial class FinOpsTab
         var server = _server;
         /* The answer binds behind an open drill too: Back shows these rows and starts no read. */
         return await _finopsStorageGrowthLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter)),
+            () => ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current)),
             data => ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
             {
                 _finopsStorageGrowthFilterMgr!.UpdateData(data);
@@ -231,8 +231,8 @@ public partial class FinOpsTab
             {
                 /* The heatmap's columns are days of the selected time display on this server's clock, the days the FinOps day tables count. The
                    heatmap read needs the zone, so these two reads follow each other. */
-                var dayZone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId));
-                return await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days));
+                var dayZone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
+                return await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days, cancellationToken: ViewerReadScope.Current));
             },
             answer =>
             {
@@ -282,7 +282,7 @@ public partial class FinOpsTab
         ReadParts[FinOpsObjectIndexDetailGrid].Reading((databaseName, schemaName, tableName));
         var drilled = (_finopsStorageLevel, _finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable);
         return await _finopsObjectIndexLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "index detail read", _dataService.GetObjectIndexDetailAsync(server.ServerId, databaseName, schemaName, tableName)),
+            () => ViewerServerTab.Timed(timer, "index detail read", _dataService.GetObjectIndexDetailAsync(server.ServerId, databaseName, schemaName, tableName, cancellationToken: ViewerReadScope.Current)),
             data => ViewerServerTab.ClientStep(timer, "index detail bind", () =>
             {
                 FinOpsObjectIndexDetailGrid.ItemsSource = data;

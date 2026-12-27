@@ -196,6 +196,7 @@ public sealed class PlanViewerBehaviourTests
         Assert.Equal("2026-03-04T05:06:07.1234560", Str(est, "collection_time"));
         Assert.Equal("57", Str(est, "session_id"));
         Assert.Equal("3", Str(est, "request_id"));
+        Assert.Equal("Orders", Str(est, "database_name"));
         Assert.False(est.TryGetProperty("live", out _));
 
         var live = r.GetProperty("liveQuery");
