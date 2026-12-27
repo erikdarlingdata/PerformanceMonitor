@@ -509,3 +509,4 @@
 {"kind":"classes","run_id":52089799824,"attempt":1,"created_at":"2026-12-27T09:43:01Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":52089844255,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"fe10c7f665d742c75864fb1a7dfa6595c0d58134","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-27T09:43:25Z","finished_at":"2026-12-27T09:58:09Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":52089844255,"attempt":1,"created_at":"2026-12-27T09:43:25Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":52090168596,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/13634-main-window-reads","head_sha":"fe72c0da755e98489c4c6c40f1833ce952173a8d","pr":13678,"fork":false,"conclusion":"success","created_at":"2026-12-27T09:46:19Z","finished_at":"2026-12-27T10:04:09Z","failed_jobs":[],"failed":[],"logs":"none"}
