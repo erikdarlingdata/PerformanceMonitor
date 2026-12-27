@@ -552,7 +552,7 @@ public sealed class WebTopCompareByQueryLiveTests
                 var answer = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(
                     source, SteadyQueryStoreSeed.ServerName, hours, DatabaseFilter.Of(null), end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), 0, 1,
                     (databases, _, _) => Task.FromResult((databases.Names is { Count: > 0 }) == lateFails
-                        ? """{"status":"error","message":"timed out"}""" : """{"queries":[{"database_name":"x"}]}"""), ct)).RootElement;
+                        ? """{"status":"error","message":"timed out"}""" : """{"queries":[{"database_name":"x"}]}"""), null, null, ct)).RootElement;
                 Assert.Equal("error", answer.GetProperty("status").GetString());
             }
 
@@ -562,10 +562,26 @@ public sealed class WebTopCompareByQueryLiveTests
                 var answer = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(
                     source, SteadyQueryStoreSeed.ServerName, hours, DatabaseFilter.Of(null), end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), 0, 1,
                     (databases, _, _) => Task.FromResult(databases.Names is { Count: > 0 }
-                        ? """{"queries":[{"database_name":"d"}]}""" : $$"""{"status":"{{status}}","message":"nothing here"}"""), ct)).RootElement;
+                        ? """{"queries":[{"database_name":"d"}]}""" : $$"""{"status":"{{status}}","message":"nothing here"}"""), null, null, ct)).RootElement;
                 Assert.Equal("d", Assert.Single(answer.GetProperty("queries").EnumerateArray()).GetProperty("database_name").GetString());
                 Assert.Equal("d", Assert.Single(answer.GetProperty("compared_databases").EnumerateArray()).GetString());
             }
+
+            /* The other databases have no rows and the late one has: the window's facts are the first read's, as a read by keys answers them. */
+            async Task<JsonElement> FirstHalfAsync(string more) => JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top",
+                Query(SteadyQueryStoreSeed.ServerName, hours, end) + "&with_window_end=true&compare_shift_days=1&finished_shift_days=0" + more)).RootElement;
+            var listed = await FirstHalfAsync("");
+            var keyed = await FirstHalfAsync("&keys=" + Uri.EscapeDataString("""[["d","0x0000000000000001"]]"""));
+            Assert.Equal(keyed.GetProperty("effective_start").GetString(), listed.GetProperty("effective_start").GetString());
+
+            /* Two lists of two are one list of two, ranked by total duration. */
+            static string Listed(params (string Database, int Duration)[] rows) =>
+                JsonSerializer.Serialize(new { queries = rows.Select(r => new { database_name = r.Database, execution_count = 1, avg_duration_ms = r.Duration }) });
+            var cut = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(
+                source, SteadyQueryStoreSeed.ServerName, hours, DatabaseFilter.Of(null), end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), 0, 1,
+                (databases, _, _) => Task.FromResult(databases.Names is { Count: > 0 } ? Listed(("d", 30), ("d", 1)) : Listed(("x", 40), ("x", 20))), null, 2, ct)).RootElement;
+            Assert.Equal([40, 30], cut.GetProperty("queries").EnumerateArray().Select(row => row.GetProperty("avg_duration_ms").GetInt32()));
+            Assert.True(cut.GetProperty("truncated").GetBoolean());
 
             /* A second database whose Query Store went read-only, with nothing stored in the range, that the newest run did not read either. */
             await SteadyQueryStoreSeed.AddLateReadOnlyDatabaseAsync(connection, "full", ct);
