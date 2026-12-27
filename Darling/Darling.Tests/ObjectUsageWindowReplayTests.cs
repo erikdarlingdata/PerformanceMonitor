@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -84,9 +85,11 @@ public sealed class ObjectUsageWindowReplayTests
         Assert.Equal(Day(2), boundary.Time);
         Assert.True(boundary.CountedWhole);
         Assert.Equal(new[] { Day(0), Day(2) }, replay.RawTimes);
-        var reset = Assert.Single(replay.Resets);
-        Assert.Equal(new ObjectUsageReset(Day(2), ObjectUsageResetReasons.NodeChanged, "A", "B"), reset);
-        Assert.Equal(TimeSpan.Zero, reset.BlindTime);
+        /* A answers again on the same start, so what it did after day 1 is read. What B did after day 2 is not (#13739). */
+        Assert.Equal(2, replay.Resets.Count);
+        Assert.Equal(new ObjectUsageReset(Day(2), ObjectUsageResetReasons.NodeChanged, "A", "B"), replay.Resets[0]);
+        Assert.Equal((Day(3), Day(2), "B", "A"),
+            (replay.Resets[1].CollectionTime, replay.Resets[1].BlindFrom, replay.Resets[1].FromServerName, replay.Resets[1].ToServerName));
         Assert.Equal(new[] { "A", "B" }, replay.AnsweringServerNames);
     }
 
@@ -226,6 +229,63 @@ public sealed class ObjectUsageWindowReplayTests
         var replay = Run(1, facts.Skip(1).ToArray());
 
         Assert.Equal("the window's restart decision differs from the chain step's", replay.FallbackReason);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(3, 1)]
+    [InlineData(4, 2)]
+    public void TheBlindTimeOfAFailover_IsTheSameFromTheFoldTheChainAndAPrefix(int lastDay, int blindDays)
+    {
+        /* A, B, B, A, B, one snapshot a day but for the last, which is two days after the one before it (#13739). */
+        var recent = Day(1).AddHours(-3);
+        var rows = new[]
+        {
+            Raw(0, 100, 1, seeks: 5),
+            Raw(1, 100, 1, seeks: 2) with { AnsweringServerName = "B", SqlServerStartTime = recent },
+            Raw(3, 100, 1, seeks: 4) with { AnsweringServerName = "B", SqlServerStartTime = recent },
+            Raw(4, 100, 1, seeks: 9),
+            Raw(6, 100, 1, seeks: 6) with { AnsweringServerName = "B", SqlServerStartTime = recent },
+        }.Take(lastDay + 1).ToArray();
+        if (lastDay == 2)
+        {
+            /* A comes back at day 3 in B's place. */
+            rows[2] = Raw(3, 100, 1, seeks: 9);
+        }
+
+        var stepper = new ObjectUsageStepper();
+        var facts = new List<ObjectUsageSnapshotFact>();
+        foreach (var row in rows)
+        {
+            var step = stepper.Step(row.CollectionTime, [row]);
+            facts.Add(new(row.CollectionTime, Version, row.AnsweringServerName, row.SqlServerStartTime, step.Node.ComparedWith, step.Reasons, step.IndexResets, step.BlindFrom));
+        }
+
+        var fold = Fold(rows);
+        Assert.Equal(TimeSpan.FromDays(blindDays), fold.Complete().BlindTime);
+
+        for (var from = 0; from < rows.Length; from++)
+        {
+            var prefix = from == 0 ? null : Fold(rows.Take(from + 1)).CompletePrefix();
+            var replay = ObjectUsageWindowReplay.Run(facts.Skip(from).ToList(), Day(0), rows[^1].CollectionTime, Version, prefix);
+            Assert.Null(replay.FallbackReason);
+            var result = replay.Assemble(
+                [], [new ObjectUsageRun(100, 1, Day(0), null, "dbo", "T100", false, false)], rows.Where(r => replay.RawTimes.Contains(r.CollectionTime)).ToList(), out _);
+            Assert.Equal(fold.Complete().Resets, result!.Resets);
+            Assert.Equal(TimeSpan.FromDays(blindDays), result.BlindTime);
+        }
+    }
+
+    private static ObjectUsageWindow Fold(IEnumerable<ObjectUsageSample> rows)
+    {
+        var window = new ObjectUsageWindow();
+        foreach (var row in rows)
+        {
+            window.Add(row);
+        }
+
+        return window;
     }
 
     // ── Assemble ────────────────────────────────────────────────────────────────────────────

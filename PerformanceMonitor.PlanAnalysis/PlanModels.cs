@@ -513,6 +513,10 @@ public class MemoryGrantInfo
     public long SerialDesiredMemoryKB { get; set; }
     public long RequiredMemoryKB { get; set; }
     public long DesiredMemoryKB { get; set; }
+    /// <summary>False when the plan has no RequiredMemory attribute, as in a cached plan: its 0 is then unknown (#13740).</summary>
+    public bool HasRequiredMemory { get; set; }
+    /// <summary>False when the plan has no DesiredMemory attribute, as in a cached plan: its 0 is then unknown (#13740).</summary>
+    public bool HasDesiredMemory { get; set; }
     public long RequestedMemoryKB { get; set; }
     public long GrantedMemoryKB { get; set; }
     public long MaxUsedMemoryKB { get; set; }

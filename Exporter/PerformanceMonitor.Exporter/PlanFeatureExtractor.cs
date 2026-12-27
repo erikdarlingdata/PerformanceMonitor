@@ -90,7 +90,7 @@ public static class PlanFeatureExtractor
     /// Bump when the rows for the same plan XML change (a warning message or its number format, an analyzer or parser rule,
     /// the PlanAnalysis build), so each digest is parsed again and old and new rows stay apart in the lake.
     /// </summary>
-    public const int FeatureVersion = 8;
+    public const int FeatureVersion = 9;
 
     /// <summary>
     /// Parse cap (16 MiB). Measured real plans top out at 3.6 MB; this guards against a runaway document: it is never
@@ -270,7 +270,7 @@ public static class PlanFeatureExtractor
                 QueryPlanHash: statement.QueryPlanHash,
                 QueryHash: statement.QueryHash,
                 StatementType: statement.StatementType,
-                CardinalityEstimationModel: statement.CardinalityEstimationModelVersion,
+                CardinalityEstimationModel: statement.CardinalityEstimationModelVersion > 0 ? statement.CardinalityEstimationModelVersion : null, // #13740: 0 is a plan that names no model
                 CompileTimeMs: statement.CompileTimeMs,
                 CompileMemoryKb: statement.CompileMemoryKB,
                 CompileCpuMs: statement.CompileCPUMs,

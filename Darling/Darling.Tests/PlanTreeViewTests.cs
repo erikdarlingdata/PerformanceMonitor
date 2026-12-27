@@ -82,4 +82,27 @@ public sealed class PlanTreeViewTests
 
         Assert.Equal(0, (long)Grant(Xml("key_lookup_plan.sqlplan"))["max_used_kb"]!);
     }
+
+    /// <summary>#13740: a cached plan carries only the serial grant figures.</summary>
+    [Fact]
+    public void ThePlanTools_GiveTheSerialGrant_AndNoDesiredFigure_ForACachedPlan()
+    {
+        static JsonNode Statement(string grantAttributes, bool withModel)
+        {
+            var xml = Regex.Replace(Xml("capped-key-lookup-cost.sqlplan"), "<QueryPlan [^>]*>", "$0<MemoryGrantInfo " + grantAttributes + " />");
+            if (!withModel) xml = Regex.Replace(xml, " CardinalityEstimationModelVersion=\"[^\"]*\"", "");
+            return JsonNode.Parse(McpPlanAnalysisFormatter.BuildAnalysisResult(xml, "s", "xml", null))!["statements"]![0]!;
+        }
+
+        const string serial = "SerialRequiredMemory=\"1024\" SerialDesiredMemory=\"173008\"";
+        var cached = Statement(serial, withModel: false);
+        Assert.Null(cached["memory_grant"]!["desired_kb"]);
+        Assert.Equal(173008, (long)cached["memory_grant"]!["serial_desired_kb"]!);
+        Assert.Equal(1024, (long)cached["memory_grant"]!["serial_required_kb"]!);
+        Assert.Null(cached["cardinality_model"]);
+
+        var stated = Statement(serial + " DesiredMemory=\"0\"", withModel: true);
+        Assert.Equal(0, (long)stated["memory_grant"]!["desired_kb"]!);
+        Assert.True((int)stated["cardinality_model"]! > 0);
+    }
 }
