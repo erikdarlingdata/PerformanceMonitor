@@ -79,6 +79,10 @@ public class PgBouncerConsoleLiveTests
         Assert.Equal(
             ["default_pool_size", "max_client_conn", "query_wait_timeout", "so_reuseport"],
             reading.Results[PgBouncerCommand.Config].Rows.Select(r => r.GetText("key")).Order(StringComparer.Ordinal));
+        /* The running client's wait is not zero: SHOW CLIENTS counts it from the start of its query (#13398). */
+        var clients = reading.Results[PgBouncerCommand.Clients].Rows.Where(r => r.GetText("user") == "pgb_app").ToList();
+        Assert.Equal(["active", "waiting"], clients.Select(r => r.GetText("state")).Order(StringComparer.Ordinal));
+        Assert.All(clients, r => Assert.True((r.GetLong("wait") * 1_000_000) + r.GetLong("wait_us") > 0));
         var database = Assert.Single(reading.Results[PgBouncerCommand.Databases].Rows, r => r.GetText("name") == target.Database);
         Assert.Equal(1, database.GetLong("pool_size"));
         Assert.Contains(reading.Results[PgBouncerCommand.Stats].Rows, r => r.GetText("database") == target.Database && r.GetLong("total_query_count") is not null);
