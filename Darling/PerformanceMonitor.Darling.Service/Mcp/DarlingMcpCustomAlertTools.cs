@@ -227,11 +227,15 @@ public sealed class DarlingMcpCustomAlertTools
     /// <summary>A <c>scope.servers</c> entry no registered server carries as its registry name. <paramref name="RegistryName"/> is the one
     /// server it resolves to the way <c>server_name</c> does (exact, then partial, display names included); <paramref name="RegistryNames"/>
     /// are the candidates when several servers answer to it; both are null when it matches nothing.</summary>
-    internal sealed record UnmatchedScopeServer(string Entry, string? RegistryName, IReadOnlyList<string>? RegistryNames);
+    internal sealed record UnmatchedScopeServer(string Entry, string? RegistryName, IReadOnlyList<string>? RegistryNames)
+    {
+        /// <summary>Whether the sweep still reads the entry, because it is exactly one server's display name.</summary>
+        internal bool IsDisplayName { get; init; }
+    }
 
     /// <summary>
-    /// The <c>scope.servers</c> entries of a servers-scoped rule that the sweep would never match. The sweep compares each entry to the registry
-    /// name alone (<see cref="CustomAlertRuleDefinition.AppliesTo"/>), so a display name or partial name validates, saves, and never fires. Each miss
+    /// The <c>scope.servers</c> entries of a servers-scoped rule that are not registry names. The sweep reads a display name only while exactly one
+    /// server has it (<see cref="CustomAlertRuleDefinition.WithStoredServerNames"/>), so a new rule is asked for registry names. Each miss
     /// is matched as a <c>server_name</c> argument would be, so the answer can name the registry name or the candidates.
     /// </summary>
     internal static List<UnmatchedScopeServer> UnmatchedScopeServers(CustomAlertRuleDefinition definition, IReadOnlyList<RegisteredServer> registry)
@@ -245,12 +249,19 @@ public sealed class DarlingMcpCustomAlertTools
             misses.Add(match.Candidates.Count switch
             {
                 0 => new UnmatchedScopeServer(entry, null, null),
-                1 => new UnmatchedScopeServer(entry, match.Candidates[0].ServerName, null),
+                1 => new UnmatchedScopeServer(entry, match.Candidates[0].ServerName, null) { IsDisplayName = match.MatchedBy == "exact" },
                 _ => new UnmatchedScopeServer(entry, null, match.Candidates.Select(c => c.ServerName).ToList()),
             });
         }
         return misses;
     }
+
+    /// <summary>The definition with its scope read as the sweep reads it, or as saved when the registry read fails.</summary>
+    private static async Task<CustomAlertRuleDefinition> AsSweptAsync(
+        CustomAlertRuleDefinition definition, NpgsqlDataSource postgres, CancellationToken cancellationToken) =>
+        definition.ScopeMode == CustomAlertScopeMode.Servers && await LoadRegistryOrNullAsync(postgres, cancellationToken) is { } registry
+            ? definition.WithStoredServerNames(registry)
+            : definition;
 
     private static IEnumerable<object> UnmatchedNodes(IReadOnlyList<UnmatchedScopeServer> unmatched) =>
         unmatched.Select(u => new { entry = u.Entry, registry_name = u.RegistryName, registry_names = u.RegistryNames });
@@ -261,12 +272,13 @@ public sealed class DarlingMcpCustomAlertTools
             u.RegistryNames is { } several ? $"'{u.Entry}' matches several servers ({string.Join(", ", several)}): pass one of those registry names"
             : u.RegistryName is { } one ? $"'{u.Entry}' is not a registry name (it resolves to '{one}': use that)"
             : $"'{u.Entry}' matches no registered server");
-        var consequence = unmatched.Count >= scopeEntries
-            ? "saved as written this rule would never fire"
-            : "saved as written this rule will not evaluate on those servers";
-        return "scope.servers names servers the rule would never evaluate: " + string.Join("; ", parts)
-            + ". The sweep matches each entry against the registry name alone (not a display name or a partial name), so "
-            + consequence + ". unmatched_servers lists each entry with the registry name it points at, or the candidates when several match.";
+        var missed = unmatched.Count(u => !u.IsDisplayName);
+        var consequence = missed == 0 ? string.Empty
+            : missed >= scopeEntries ? "Saved as written this rule would never fire. "
+            : "Saved as written this rule will not evaluate on those servers. ";
+        return "scope.servers has entries that are not registry names: " + string.Join("; ", parts)
+            + ". Pass registry names. The sweep reads a display name only while exactly one server has it, and it never evaluates a partial name. "
+            + consequence + "unmatched_servers lists each entry with the registry name it points at, or the candidates when several match.";
     }
 
     [DarlingToolAccess(ToolAccess.Write)]
@@ -632,6 +644,7 @@ public sealed class DarlingMcpCustomAlertTools
                 tagServerIds = members.TryGetValue(tagId, out var ids) ? ids : null;
             }
 
+            def = await AsSweptAsync(def, postgres, limit.Token);
             var inScope = servers
                 .Where(s => CustomAlertEvaluator.RuleAppliesToServer(def, tagServerIds, s.ServerId, s.ServerName))
                 .ToList();
@@ -906,6 +919,7 @@ public sealed class DarlingMcpCustomAlertTools
                     tagServerIds = members.TryGetValue(tagId, out var ids) ? ids : null;
                 }
 
+                def = await AsSweptAsync(def, postgres, cancellationToken);
                 targets.AddRange(registered
                     .Where(s => CustomAlertEvaluator.RuleAppliesToServer(def, tagServerIds, s.ServerId, s.ServerName))
                     .Select(s => new CustomAlertBacktest.Target(s.ServerId, s.ServerName, s.DisplayName ?? s.ServerName)));

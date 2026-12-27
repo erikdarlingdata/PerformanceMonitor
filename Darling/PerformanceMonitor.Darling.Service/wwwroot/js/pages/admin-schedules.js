@@ -8,12 +8,14 @@
      POST /api/collector-schedules/apply-default-to-all
 
    The service checks every value with the MCP tools' own rules, and its refusal is shown as written. A blank cell clears the
-   stored value, so the next level applies. */
+   stored value, so the next level applies. One server's databases differ: null clears them, and blank means no list on that
+   server even when all servers have one. */
 
 import { el, mount, showRefusal, apiGet, apiWrite, readTool, errorStrip, noticeStrip, plainEmptyStrip, captionStrip } from "../util.js";
 import { askBeforeLeaving } from "../unsaved-edits.js";
 
 const IGNORE = "(ignore)";
+const NOT_SET = "(not set)";
 
 export const APPLY_ALL_CONFIRM = "Reset EVERY server to the fleet-wide default schedule?\n\n" +
   "This removes all per-server schedule overrides and run times; the fleet-wide default schedule and run times are not changed. This can't be undone.";
@@ -124,7 +126,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
   }
 
   const allowed = (res.data.allowed_states || []).filter((s) => s !== "CLEAR").map((s) => (s === "IGNORE" ? IGNORE : s));
-  const shown = res.data.databases.map((d) => ({ ...d, shownState: d.expected_state || d.current_state }));
+  const shown = res.data.databases.map((d) => ({ ...d, shownState: d.expected_state || "" }));
   const canEdit = res.data.can_edit === true;
   if (!canEdit && res.data.edit_note) head.push(captionStrip(res.data.edit_note));
   const options = [...new Set([...allowed, IGNORE, ...shown.flatMap((d) => [d.shownState, d.current_state])])].filter(Boolean);
@@ -137,7 +139,9 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
 
   const rows = shown.map((d) => {
     const chosen = states.draft.has(d.database_name) ? states.draft.get(d.database_name) : d.shownState;
-    const box = select("Expected state of " + d.database_name, options.map((o) => [o, o]), chosen, (v) => {
+    const choices = options.map((o) => [o, o]);
+    if (!d.shownState) choices.unshift(["", NOT_SET]);
+    const box = select("Expected state of " + d.database_name, choices, chosen, (v) => {
       if (v === d.shownState) states.draft.delete(d.database_name);
       else states.draft.set(d.database_name, v);
     });
@@ -150,7 +154,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     return el("tr", {}, [
       el("td", { text: d.database_name }),
       el("td", { text: d.current_state || "--" }),
-      canEdit ? el("td", {}, [box]) : el("td", { text: d.shownState || "--" }),
+      canEdit ? el("td", {}, [box]) : el("td", { text: d.shownState || NOT_SET }),
       el("td", { text: stateSource(d.expected_state, d.is_user_override) }),
       canEdit ? el("td", {}, [reset]) : null,
     ]);
@@ -171,6 +175,13 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
 }
 
 /* ── Collector Schedules ── */
+
+/* One server's list in words, for a page that cannot edit. */
+function databasesText(c, server) {
+  if (!server) return c.databases;
+  if (c.databases_inherited) return c.databases && c.databases + " (all servers)";
+  return c.databases || "(no list)";
+}
 
 /* The changed cells of one collector as the PUT's entry, or { error }. `draft` holds only what a person typed or ticked. */
 export function scheduleChange(collector, draft) {
@@ -234,9 +245,9 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
   if (!canEdit && res.data.edit_note) head.push(captionStrip(res.data.edit_note));
   const rows = res.data.collectors.map((c) => {
     const edits = () => schedules.draft.get(c.collector) || {};
-    const edit = (field, value) => {
+    const edit = (field, value, same = String(value) === String(c[field])) => {
       const next = { ...edits() };
-      if (value === c[field] || String(value) === String(c[field])) delete next[field];
+      if (same) delete next[field];
       else next[field] = value;
       if (Object.keys(next).length) schedules.draft.set(c.collector, next);
       else schedules.draft.delete(c.collector);
@@ -255,17 +266,38 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
       keep.disabled = true;
       keep.setAttribute("title", "Days kept are one value for every server. Change it under All servers.");
     }
+    const databases = text("databases", "Databases", "18");
+    const databasesCell = [databases];
+    if (server) {
+      /* A null edit is "use the all-servers list". Typing in the box gives the server its own list. */
+      const shared = el("input", { type: "checkbox", "aria-label": "Use the all-servers list for " + c.collector, "data-field": "databases_inherited" });
+      const inherits = () => ("databases" in edits() ? edits().databases === null : c.databases_inherited);
+      shared.checked = inherits();
+      if ("databases" in edits() && shared.checked) databases.value = c.shared_databases;
+      databases.addEventListener("input", () => { shared.checked = inherits(); });
+      shared.addEventListener("change", () => {
+        if (shared.checked) {
+          edit("databases", null, c.databases_inherited);
+          databases.value = c.shared_databases;
+        } else {
+          if (!c.databases_inherited) databases.value = c.databases;
+          edit("databases", databases.value, !c.databases_inherited);
+        }
+      });
+      databasesCell.push(el("label", { title: "Clear this and leave the box blank for no list on this server." },
+        [shared, el("span", { text: " Use the all-servers list" })]));
+    }
     return {
       collector: c.collector,
       enabled: c.enabled,
-      node: el("tr", { "data-collector": c.collector }, !canEdit ? [c.collector, c.enabled ? "Yes" : "No", c.frequency_minutes, c.run_at, c.retention_days, c.databases, c.source]
+      node: el("tr", { "data-collector": c.collector }, !canEdit ? [c.collector, c.enabled ? "Yes" : "No", c.frequency_minutes, c.run_at, c.retention_days, databasesText(c, server), c.source]
         .map((v) => el("td", { text: String(v) })) : [
         el("td", { text: c.collector }),
         el("td", {}, [enabled]),
         el("td", {}, [text("frequency_minutes", "Every (min)", "5")]),
         el("td", {}, [text("run_at", "Run at", "6")]),
         el("td", {}, [keep]),
-        el("td", {}, [text("databases", "Databases", "18")]),
+        el("td", {}, databasesCell),
         el("td", { text: c.source }),
       ]),
     };

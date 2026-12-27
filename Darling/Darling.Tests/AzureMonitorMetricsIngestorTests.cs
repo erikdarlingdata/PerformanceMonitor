@@ -227,6 +227,40 @@ public sealed class AzureMonitorMetricsIngestorTests : IDisposable
             u => Assert.Contains("metricnames=cpu_percent,connection_failed&", u, StringComparison.Ordinal));
     });
 
+    /// <summary>#13409: a count can be published after a newer minute's.</summary>
+    [Fact]
+    public Task ALateMinuteOfACount_IsStoredOnce() => WithStoreAsync(async (store, ct) =>
+    {
+        var minutes = new[] { 0, 2, 3 };
+        var ingestor = Ingestor(store, new FakeHandler(url => url.Contains("/databases?", StringComparison.Ordinal) ? Databases("orders")
+            : url.Contains("metricDefinitions", StringComparison.Ordinal) ? Offered("connection_failed")
+            : Json(Totals("connection_failed", minutes))), new FakeCredential(), Now);
+
+        Assert.Equal(3, (await RunSqlAsync(ingestor, ct)).Rows);
+        minutes = [0, 1, 2, 3];
+        Assert.Equal(1, (await RunSqlAsync(ingestor, ct)).Rows);
+        Assert.Equal(0, (await RunSqlAsync(ingestor, ct)).Rows);
+    });
+
+    /// <summary>#13407: each run continues where the last run of the same server stopped.</summary>
+    [Fact]
+    public Task EveryDatabaseOfALargeServer_GetsItsTurn() => WithStoreAsync(async (store, ct) =>
+    {
+        var handler = new FakeHandler(url => url.Contains("/databases?", StringComparison.Ordinal)
+            ? Databases(Enumerable.Range(1, 120).Select(i => $"db{i:000}").ToArray())
+            : url.Contains("metricDefinitions", StringComparison.Ordinal) ? Offered("cpu_percent") : Json(Metric("cpu_percent", (At(4), "20"))));
+        var ingestor = Ingestor(store, handler, new FakeCredential(), Now);
+        Task<RdsIngestOutcome> OtherServerAsync() => ingestor.IngestAsync(91303, "orders-too", SqlHost, SqlServerId, ct, InstanceCloudMetricsCollector.Instance);
+
+        Assert.Equal(50, (await RunSqlAsync(ingestor, ct)).Rows);
+        Assert.Equal(50, (await OtherServerAsync()).Rows);
+        var second = await RunSqlAsync(ingestor, ct);
+        Assert.Equal(50, second.Rows);
+        Assert.Contains("120", second.ReadGapNote, StringComparison.Ordinal);
+        Assert.Equal(20, (await RunSqlAsync(ingestor, ct)).Rows);
+        Assert.Equal(120, (await StoredAsync(store, 91301, ct, "instance_cloud_metrics")).Select(r => r.Source).Distinct().Count());
+    });
+
     [Fact]
     public Task ARefusedDatabase_KeepsTheRowsOfTheOthers_AndIsNoted_AndOneDatabaseIsReadAlone() => WithStoreAsync(async (store, ct) =>
     {

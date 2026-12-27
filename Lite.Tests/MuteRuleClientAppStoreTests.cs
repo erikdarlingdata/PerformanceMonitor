@@ -67,6 +67,31 @@ public class MuteRuleClientAppStoreTests : IDisposable
         Assert.Null((await store.LoadAllAsync()).Single(r => r.Id == withApp.Id).ClientAppPattern);
     }
 
+    /// <summary>#13493: an edit that was opened before a pause does not start the rule again, in the store or in the service's list.</summary>
+    [Fact]
+    public async Task AnEditOpenedBeforeAPause_KeepsTheRulePaused()
+    {
+        using var initializer = new PerformanceMonitorLite.Database.DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var store = new DuckDbMuteRuleStore(initializer);
+        var service = new MuteRuleService(store, new AppLoggerAdapter<MuteRuleService>());
+        var rule = new MuteRule { Id = "r", ServerName = "srv", MetricName = "High CPU" };
+        await service.AddRuleAsync(rule);
+        var opened = rule.Clone();
+
+        Assert.True(await service.SetRuleEnabledAsync("r", false));
+        opened.Reason = "edited";
+        Assert.True(await service.UpdateRuleAsync(opened));
+
+        var stored = (await store.LoadAllAsync()).Single();
+        Assert.Equal(("edited", false), (stored.Reason, stored.Enabled));
+        var listed = service.GetRules().Single();
+        Assert.Equal(("edited", false), (listed.Reason, listed.Enabled));
+
+        Assert.True(await service.SetRuleEnabledAsync("r", true));
+        Assert.True((await store.LoadAllAsync()).Single().Enabled);
+    }
+
     [Theory]
     [InlineData("Management Studio", "Microsoft SQL Server Management Studio", true)]
     [InlineData("management studio", "Microsoft SQL Server Management Studio", true)]

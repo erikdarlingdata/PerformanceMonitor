@@ -23,6 +23,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Hosting;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using static Darling.Tests.RepoFile;
@@ -31,9 +32,9 @@ namespace Darling.Tests;
 
 /// <summary>
 /// The web's Database States and Collector Schedules editors (#12805): the shipped page is run by node
-/// (<c>web-schedule-editors-harness.mjs</c>), and the write routes are asked on a test host. The live test is #1776 own-store.
+/// (<c>web-schedule-editors-harness.mjs</c>), and the write routes are asked on a test host. The live tests are #1776 own-store.
 /// </summary>
-/* #1776 own-store: the one live test makes its own database. */
+/* #1776 own-store: each live test makes its own database. */
 public sealed class WebScheduleEditorsBehaviourTests
 {
     private static JsonElement Run(string scenario)
@@ -84,6 +85,36 @@ public sealed class WebScheduleEditorsBehaviourTests
         Assert.Equal(2, sent.Length);
         Assert.Equal("{\"server_name\":\"SRV1\",\"database_name\":\"Sales\",\"expected_state\":\"RESTORING\"}", sent[0].GetProperty("body").GetRawText());
         Assert.Equal("{\"server_name\":\"SRV1\",\"database_name\":\"Sales\",\"reset\":true}", sent[1].GetProperty("body").GetRawText());
+    }
+
+    [Fact]
+    public void DatabaseStates_ADatabaseWithNoExpectedState_ShowsNoState_AndCanGetItsCurrentOne()
+    {
+        var page = Run("pending");
+
+        Assert.Equal("", page.GetProperty("shown").GetString());
+        var choices = page.GetProperty("choices");
+        Assert.Contains("", Texts(choices.GetProperty("Sales")));
+        Assert.DoesNotContain("", Texts(choices.GetProperty("Learned")));
+        Assert.Equal(0, page.GetProperty("sentAfterPutBack").GetInt32());
+        var sent = Assert.Single(page.GetProperty("sent").EnumerateArray());
+        Assert.Equal("{\"server_name\":\"SRV1\",\"database_name\":\"Sales\",\"expected_state\":\"RESTORING\"}", sent.GetProperty("body").GetRawText());
+    }
+
+    [Fact]
+    public void CollectorSchedules_OneServersDatabases_TellNoListFromTheSharedList_AndSendOnlyTouchedCells()
+    {
+        var page = Run("databases");
+
+        const string Read = "{\"wait_stats\":\"shared:app, crm\",\"query_store\":\"own:own\",\"query_stats\":\"own:\",\"file_io\":\"shared:app, crm\"}";
+        Assert.Equal(Read, page.GetProperty("read").GetRawText());
+        Assert.Equal(Read, page.GetProperty("putBack").GetRawText());
+        Assert.Equal(0, page.GetProperty("sentAfterPutBack").GetInt32());
+        Assert.Equal("{\"wait_stats\":\"own:\",\"query_store\":\"shared:app, crm\",\"query_stats\":\"own:\",\"file_io\":\"shared:app, crm\"}",
+            page.GetProperty("edited").GetRawText());
+        var sent = Assert.Single(page.GetProperty("sent").EnumerateArray());
+        Assert.Equal("{\"server_name\":\"SRV1\",\"changes\":[{\"collector\":\"wait_stats\",\"databases\":\"\"},{\"collector\":\"query_store\",\"databases\":null}]}",
+            sent.GetProperty("body").GetRawText());
     }
 
     [Fact]
@@ -188,6 +219,23 @@ public sealed class WebScheduleEditorsBehaviourTests
         }
     }
 
+    /* A migrated store with one server, SRV1. */
+    private static async Task<NpgsqlDataSource> SeededStoreAsync(ScratchPostgres scratch)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using (var owner = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await owner.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(owner, ct);
+        }
+
+        var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var seed = store.CreateCommand(
+            "INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) VALUES (1, 'SRV1', 'SRV1', TRUE, 16, now(), now())");
+        await seed.ExecuteNonQueryAsync(ct);
+        return store;
+    }
+
     [Fact]
     public async Task ResettingADatabaseThatIsNotListed_Is404()
     {
@@ -195,21 +243,75 @@ public sealed class WebScheduleEditorsBehaviourTests
         Assert.SkipWhen(string.IsNullOrWhiteSpace(baseConnectionString), "DARLING_TEST_PG is not set.");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
-        await using (var owner = new NpgsqlConnection(scratch.ConnectionString))
+        await using var store = await SeededStoreAsync(scratch);
+        await using var app = await HostAsync(store, canEdit: true);
+        var (status, body) = await SendAsync(app, HttpMethod.Put, "/api/database-states", "{\"server_name\":\"SRV1\",\"database_name\":\"nope\",\"reset\":true}");
+        Assert.True(status == HttpStatusCode.NotFound, status + " " + body);
+    }
+
+    [Fact]
+    public async Task OneServer_CanHaveNoDatabaseListUnderASharedOne_AndGoBackToTheSharedOne()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(baseConnectionString), "DARLING_TEST_PG is not set.");
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, TestContext.Current.CancellationToken);
+        await using var store = await SeededStoreAsync(scratch);
+        await using var app = await HostAsync(store, canEdit: true);
+
+        async Task<JsonElement> SaveAsync(string scope, string databases)
         {
-            await owner.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(owner, ct);
+            var (saved, answer) = await SendAsync(app, HttpMethod.Put, "/api/collector-schedules",
+                "{" + scope + "\"changes\":[{\"collector\":\"query_store\",\"databases\":" + databases + "}]}");
+            Assert.True(saved == HttpStatusCode.OK, saved + " " + answer);
+            var (_, body) = await SendAsync(app, HttpMethod.Get, "/api/collector-schedules" + (scope.Length > 0 ? "?server_name=SRV1" : ""), "");
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.GetProperty("collectors").EnumerateArray().Single(c => c.GetProperty("collector").GetString() == "query_store").Clone();
         }
-        await using (var seed = store.CreateCommand(
-            "INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) VALUES (1, 'SRV1', 'SRV1', TRUE, 16, now(), now())"))
+
+        const string Server = "\"server_name\":\"SRV1\",";
+        Assert.Equal("app, crm", (await SaveAsync("", "\"app, crm\"")).GetProperty("databases").GetString());
+
+        var none = await SaveAsync(Server, "\"\"");
+        Assert.Equal("", none.GetProperty("databases").GetString());
+        Assert.False(none.GetProperty("databases_inherited").GetBoolean());
+        Assert.Equal("app, crm", none.GetProperty("shared_databases").GetString());
+
+        var shared = await SaveAsync(Server, "null");
+        Assert.Equal("app, crm", shared.GetProperty("databases").GetString());
+        Assert.True(shared.GetProperty("databases_inherited").GetBoolean());
+
+        Assert.Equal("", (await SaveAsync("", "\"\"")).GetProperty("databases").GetString());
+        await using var stored = store.CreateCommand("SELECT count(*) FROM config.config_collector_schedules WHERE databases IS NOT NULL");
+        Assert.Equal(0L, await stored.ExecuteScalarAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task TheStatesRoute_ListsEveryDatabase_AndTheToolKeepsItsLimit()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(baseConnectionString), "DARLING_TEST_PG is not set.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var store = await SeededStoreAsync(scratch);
+        await using (var seed = store.CreateCommand("""
+            INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby)
+            SELECT 1, (now() AT TIME ZONE 'UTC'), 1, 'SRV1', 'db' || n, n, 'ONLINE', false FROM generate_series(1, 501) n
+            """))
         {
             await seed.ExecuteNonQueryAsync(ct);
         }
 
         await using var app = await HostAsync(store, canEdit: true);
-        var (status, body) = await SendAsync(app, HttpMethod.Put, "/api/database-states", "{\"server_name\":\"SRV1\",\"database_name\":\"nope\",\"reset\":true}");
-        Assert.True(status == HttpStatusCode.NotFound, status + " " + body);
+        var (_, route) = await SendAsync(app, HttpMethod.Get, "/api/database-states?server_name=SRV1", "");
+        foreach (var (json, count, truncated) in new[]
+        {
+            (route, 501, false),
+            (await DarlingMcpDatabaseStateTools.GetDatabaseStateExpectations(store, "SRV1", null, ct), 500, true),
+        })
+        {
+            using var doc = JsonDocument.Parse(json);
+            Assert.Equal((count, truncated), (doc.RootElement.GetProperty("databases").GetArrayLength(), doc.RootElement.GetProperty("truncated").GetBoolean()));
+        }
     }
 
     [Fact]
