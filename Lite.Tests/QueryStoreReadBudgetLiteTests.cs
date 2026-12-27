@@ -190,6 +190,45 @@ public sealed class QueryStoreReadBudgetLiteTests : IDisposable
         Assert.Equal(1, cut.ItemCount);
     }
 
+    /// <summary>
+    /// #13785: an enumerated run leaves which databases it read, for the forced plan alert's clear. One whose read failed or whose probe
+    /// failed is not read, and a run that finds no database with Query Store on has read the server.
+    /// </summary>
+    [Fact]
+    public async Task TheEnumeratedArm_RecordsTheDatabasesItRead()
+    {
+        var fixture = await BuildFixtureAsync(engineEdition: 3);
+        var listed = new DataTable();
+        listed.Columns.Add("database_name", typeof(string));
+        listed.Rows.Add(Alpha);
+        listed.Rows.Add("beta");
+        var probeFailures = new DataTable();
+        probeFailures.Columns.Add("item_name", typeof(string));
+        probeFailures.Columns.Add("error_text", typeof(string));
+        probeFailures.Rows.Add("gamma", "offline");
+        fixture.Service.ServerReaderOverrideForTests = plan =>
+            plan.Parameters?.Any(static p => p.Name == "@cutoff_time") != true ? new DataTableReader([listed, probeFailures])
+            : plan.Text.Contains("[beta]", StringComparison.Ordinal) ? throw new InvalidOperationException("no answer")
+            : new DataTable().CreateDataReader();
+
+        await fixture.Service.RunCollectorAsync(fixture.Server, QueryStoreCollector.Instance.Name, CancellationToken.None);
+
+        var reach = SnapshotPassReach.For(QueryStoreCollector.Instance.Name);
+        Assert.NotNull(reach);
+        var reads = reach.DatabaseReads(fixture.ServerId);
+        Assert.NotNull(reads);
+        Assert.NotNull(reads[Alpha]);
+        Assert.Null(reads["beta"]);
+        Assert.Null(reads["gamma"]);
+
+        var partial = reach.NewestRead(fixture.ServerId);
+        listed.Rows.Clear();
+        probeFailures.Rows.Clear();
+        await fixture.Service.RunCollectorAsync(fixture.Server, QueryStoreCollector.Instance.Name, CancellationToken.None);
+        Assert.Null(reach.DatabaseReads(fixture.ServerId));
+        Assert.True(reach.NewestRead(fixture.ServerId) > partial);
+    }
+
     private sealed record Fixture(RemoteCollectorService Service, ServerConnection Server, int ServerId, DuckDbInitializer DuckDb, ServerManager Servers);
 
     /// <summary>

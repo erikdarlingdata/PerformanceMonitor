@@ -220,6 +220,33 @@ public sealed class StandingGrainRestartSeedTests
         Assert.Equal(0, Cards(h, ForcePlanTokens.MetricName));
     }
 
+    /// <summary>#13785: a clear that gives a reason closes its own plan's fire at a restart, and leaves plan 2's open.</summary>
+    [Fact]
+    public async Task APlanClearedUnread_IsNewsAfterARestart_AndAnotherPlanStaysOpen()
+    {
+        var before = Armed();
+        SetPlans(before, 22);
+        before.OpenFireReader = (_, _) => Task.FromResult(AlertHistoryStanding.Of(new AlertHistoryFire(T0.AddDays(-1), 0, PlanContext(22))));
+        before.Adapter.CollectorReadsOf = c => new CollectorReads(c, T0.AddDays(-2), 1);
+        var engine = before.Build();
+        await SweepAsync(before, engine);
+        before.Adapter.ForcePlanFailures.Clear();
+        await SweepAsync(before, engine);
+        before.Now = before.Now.AddHours(1);
+        await SweepAsync(before, engine);
+        var resolution = Assert.Single(before.Resolutions, r => r.MetricName == ForcePlanTokens.MetricName);
+        Assert.DoesNotContain("no longer failing", resolution.Message, StringComparison.Ordinal);
+
+        var h = Armed();
+        SetPlans(h, 2, 22);
+        h.OpenFireReader = History(
+            ForcePlanTokens.MetricName, PlanContext(22), PlanContext(2), new AlertHistoryClear(T0.AddHours(-12), null, resolution.Message));
+        await SweepAsync(h, h.Build());
+
+        var card = Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == ForcePlanTokens.MetricName);
+        Assert.Contains("plan 22", card.ShortMessage ?? string.Empty, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task AFileWithTheSameNameInAnotherDatabase_IsNews()
     {

@@ -5840,6 +5840,80 @@ public sealed class AlertEngineTests
         Assert.Equal(3, h.Deliverer.Outcomes.Count);
     }
 
+    private static PvsPressureInfo PvsRow(string database, double pvsMb, DateTime sampled) => new()
+    {
+        DatabaseName = database, PvsSizeMb = pvsMb, DatabaseDataSizeMb = 10_240, NewestSampleUtc = sampled
+    };
+
+    /// <summary>#13785: a database that the newest collection has no row for is below the threshold only when a run read it since.</summary>
+    [Theory]
+    [InlineData("no later run", true)]
+    [InlineData("a later run missed the database", true)]
+    [InlineData("a later run read the database", false)]
+    [InlineData("a later run missed the database, and the threshold is raised", false)]
+    public async Task PvsPressure_ClearsOnlyAfterItsDatabaseWasReadAgain(string then, bool waits)
+    {
+        var h = new Harness();
+        h.Settings.PvsEnabled = true;
+        var firstRun = h.Now.AddMinutes(-5);
+        h.Adapter.PvsDatabases.Add(PvsRow("shop", 6144, firstRun));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddMinutes(60);
+        var newestRun = then == "no later run" ? firstRun : h.Now.AddMinutes(-5);
+        var shopRead = then == "a later run read the database" ? newestRun : firstRun;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, newestRun, 60, new Dictionary<string, DateTime?> { ["shop"] = shopRead, ["ledger"] = newestRun });
+        h.Adapter.PvsDatabases.Clear();
+        h.Adapter.PvsDatabases.Add(PvsRow("ledger", 100, newestRun));
+        if (then.EndsWith("raised", StringComparison.Ordinal))
+        {
+            h.Settings.PvsThresholdPercent = 80;
+        }
+
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(waits ? 0 : 1, h.Resolutions.Count);
+
+        for (var check = 0; check < 2; check++)
+        {
+            h.Now = h.Now.AddMinutes(121);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        var resolution = Assert.Single(h.Resolutions);
+        Assert.Equal(waits, !resolution.Message.Contains("below threshold", StringComparison.Ordinal));
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    /// <summary>#13785: a database that a run missed while another one breaches, and pages, comes back at the level that was told: no page.</summary>
+    [Fact]
+    public async Task PvsPressure_ADatabaseThatARunMissed_DoesNotPageAgainAtTheSameLevel()
+    {
+        var h = new Harness();
+        h.Settings.PvsEnabled = true;
+        var firstRun = h.Now.AddMinutes(-5);
+        h.Adapter.PvsDatabases.Add(PvsRow("shop", 6144, firstRun));
+        h.Adapter.PvsDatabases.Add(PvsRow("ledger", 5120, firstRun));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddMinutes(60);
+        var secondRun = h.Now.AddMinutes(-5);
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, secondRun, 60, new Dictionary<string, DateTime?> { ["shop"] = firstRun, ["ledger"] = secondRun });
+        h.Adapter.PvsDatabases.Clear();
+        h.Adapter.PvsDatabases.Add(PvsRow("ledger", 7168, secondRun));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        h.Now = h.Now.AddMinutes(60);
+        h.Adapter.PvsDatabases.Add(PvsRow("shop", 6144, h.Now.AddMinutes(-5)));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.Resolutions);
+    }
+
     [Fact]
     public async Task PvsPressure_FloorKeepsSmallDatabasesQuiet_AndZeroFloorRemovesIt()
     {
@@ -7453,6 +7527,49 @@ public sealed class AlertEngineTests
         Assert.Single(h.Deliverer.Outcomes);
         var resolution = Assert.Single(h.Resolutions, r => r.MetricName == ForcePlanTokens.MetricName);
         Assert.Contains("plan 22 no longer failing to force", resolution.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13785: a plan that is gone from the read clears once query_store has read its database again. Without such a read the
+    /// alert stays open, and past the limit it resolves with a reason.</summary>
+    [Theory]
+    [InlineData("no later run", true)]
+    [InlineData("a later run missed the database", true)]
+    [InlineData("a later run read the database", false)]
+    [InlineData("no later run, and the database is excluded", false)]
+    public async Task ForcePlanFailure_ClearsOnlyAfterItsDatabaseWasReadAgain(string then, bool waits)
+    {
+        var h = new Harness();
+        h.Settings.ForcePlanFailureEnabled = true;
+        h.Now = Collection0418.AddSeconds(53);
+        h.Adapter.ForcePlanFailures.Add(ForcePlanRow(Collection0418));
+        var engine = h.Build();
+        await HoldTheFirstForcePlanFailureAsync(h, engine, Collection0402);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        var newestRun = DateTime.SpecifyKind(then.StartsWith("no later run", StringComparison.Ordinal) ? Collection0418 : Collection0450, DateTimeKind.Unspecified);
+        var salesRead = DateTime.SpecifyKind(then == "a later run read the database" ? Collection0450 : Collection0418, DateTimeKind.Unspecified);
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, newestRun, 5, new Dictionary<string, DateTime?> { ["Sales"] = salesRead, ["Crm"] = newestRun });
+        if (then.EndsWith("excluded", StringComparison.Ordinal))
+        {
+            h.Settings.ExcludedDatabasesList.Add("Sales");
+        }
+
+        h.Adapter.ForcePlanFailures.Clear();
+        h.Now = Collection0450.AddSeconds(40);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(waits ? 0 : 1, h.Resolutions.Count);
+
+        for (var check = 0; check < 2; check++)
+        {
+            h.Now = h.Now.AddMinutes(31);
+            await engine.EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        var resolution = Assert.Single(h.Resolutions);
+        Assert.Equal(waits, !resolution.Message.Contains("no longer failing", StringComparison.Ordinal));
+        Assert.Contains("plan 22", resolution.Message, StringComparison.Ordinal);
+        Assert.Single(h.Deliverer.Outcomes);
     }
 
     [Fact]
