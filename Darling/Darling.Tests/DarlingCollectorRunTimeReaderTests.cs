@@ -241,15 +241,23 @@ public sealed class DarlingCollectorRunTimeReaderTests
             () => throw new PostgresException("boom", "ERROR", "ERROR", "XX000"), warnings.Add));
     }
 
-    /* #13609: a stored run counts until its own slot and the grace have passed. A missed slot waits for the next day's. */
+    /* #13609: a stored run counts until its own slot and the grace have passed. A missed slot waits for the next day's, in the
+       read and in a service that was running when it passed. */
     [Theory]
     [InlineData(5, 2)]
     [InlineData(9, 1)]
     public void AWeeklyCollectorsNextRun_IsItsOwnSlot_AndTheNextDaysOnceThatSlotWasMissed(int ranDaysAgo, int nextInDays)
     {
         /* 03:00 on that day: past the slot and its spread. */
-        var reading = Compute([Fleet(Daily, TwoAm, frequency: 7 * 1440)], Row(Daily, Ago(ranDaysAgo * 24 + 9)))[Daily];
-
+        const int weekly = 7 * 1440;
+        var ran = Ago(ranDaysAgo * 24 + 9);
+        var reading = Compute([Fleet(Daily, TwoAm, frequency: weekly)], Row(Daily, ran))[Daily];
         Assert.Equal(Now.Date.AddDays(nextInDays), reading.NextRunUtc!.Value.Date);
+
+        var ranUtc = DateTime.SpecifyKind(ran, DateTimeKind.Utc);
+        var due = CollectorRunTime.NextDue(ranUtc, ranUtc, TwoAm, weekly, ServerId, CollectorRunTime.LocalIsUtc);
+        var step = DarlingWorker.StepRunTimeCollector(
+            due, Now, due, weekly, new DarlingWorker.RunTimeRule(TwoAm, ServerId, CollectorRunTime.LocalIsUtc), TimeSpan.Zero);
+        Assert.Equal(reading.NextRunUtc, step.NextDue);
     }
 }
