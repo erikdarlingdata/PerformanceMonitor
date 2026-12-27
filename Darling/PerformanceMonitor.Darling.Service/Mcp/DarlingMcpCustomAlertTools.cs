@@ -167,7 +167,7 @@ public sealed class DarlingMcpCustomAlertTools
             return JsonSerializer.Serialize(new
             {
                 valid = false,
-                error = UnmatchedScopeSentence(unmatched),
+                error = UnmatchedScopeSentence(unmatched, parsed!.ScopeServers.Count),
                 unmatched_servers = UnmatchedNodes(unmatched),
             }, McpHelpers.JsonOptions);
         }
@@ -195,7 +195,7 @@ public sealed class DarlingMcpCustomAlertTools
         return JsonSerializer.Serialize(new
         {
             status = "invalid",
-            message = UnmatchedScopeSentence(unmatched),
+            message = UnmatchedScopeSentence(unmatched, parsed.ScopeServers.Count),
             unmatched_servers = UnmatchedNodes(unmatched),
         }, McpHelpers.JsonOptions);
     }
@@ -227,7 +227,11 @@ public sealed class DarlingMcpCustomAlertTools
     /// <summary>A <c>scope.servers</c> entry no registered server carries as its registry name. <paramref name="RegistryName"/> is the one
     /// server it resolves to the way <c>server_name</c> does (exact, then partial, display names included); <paramref name="RegistryNames"/>
     /// are the candidates when several servers answer to it; both are null when it matches nothing.</summary>
-    internal sealed record UnmatchedScopeServer(string Entry, string? RegistryName, IReadOnlyList<string>? RegistryNames);
+    internal sealed record UnmatchedScopeServer(string Entry, string? RegistryName, IReadOnlyList<string>? RegistryNames)
+    {
+        /// <summary>Whether the sweep still reads the entry, because it is exactly one server's display name.</summary>
+        internal bool IsDisplayName { get; init; }
+    }
 
     /// <summary>
     /// The <c>scope.servers</c> entries of a servers-scoped rule that are not registry names. The sweep reads a display name only while exactly one
@@ -245,7 +249,7 @@ public sealed class DarlingMcpCustomAlertTools
             misses.Add(match.Candidates.Count switch
             {
                 0 => new UnmatchedScopeServer(entry, null, null),
-                1 => new UnmatchedScopeServer(entry, match.Candidates[0].ServerName, null),
+                1 => new UnmatchedScopeServer(entry, match.Candidates[0].ServerName, null) { IsDisplayName = match.MatchedBy == "exact" },
                 _ => new UnmatchedScopeServer(entry, null, match.Candidates.Select(c => c.ServerName).ToList()),
             });
         }
@@ -262,15 +266,19 @@ public sealed class DarlingMcpCustomAlertTools
     private static IEnumerable<object> UnmatchedNodes(IReadOnlyList<UnmatchedScopeServer> unmatched) =>
         unmatched.Select(u => new { entry = u.Entry, registry_name = u.RegistryName, registry_names = u.RegistryNames });
 
-    private static string UnmatchedScopeSentence(List<UnmatchedScopeServer> unmatched)
+    private static string UnmatchedScopeSentence(List<UnmatchedScopeServer> unmatched, int scopeEntries)
     {
         var parts = unmatched.Select(u =>
             u.RegistryNames is { } several ? $"'{u.Entry}' matches several servers ({string.Join(", ", several)}): pass one of those registry names"
             : u.RegistryName is { } one ? $"'{u.Entry}' is not a registry name (it resolves to '{one}': use that)"
             : $"'{u.Entry}' matches no registered server");
+        var missed = unmatched.Count(u => !u.IsDisplayName);
+        var consequence = missed == 0 ? string.Empty
+            : missed >= scopeEntries ? "Saved as written this rule would never fire. "
+            : "Saved as written this rule will not evaluate on those servers. ";
         return "scope.servers has entries that are not registry names: " + string.Join("; ", parts)
             + ". Pass registry names. The sweep reads a display name only while exactly one server has it, and it never evaluates a partial name. "
-            + "unmatched_servers lists each entry with the registry name it points at, or the candidates when several match.";
+            + consequence + "unmatched_servers lists each entry with the registry name it points at, or the candidates when several match.";
     }
 
     [DarlingToolAccess(ToolAccess.Write)]
@@ -649,7 +657,7 @@ public sealed class DarlingMcpCustomAlertTools
                     status = "no_in_scope_servers",
                     rule_id = resolvedId,
                     name = ruleName,
-                    note = unmatched.Count > 0 ? UnmatchedScopeSentence(unmatched) + " " + HysteresisNote : HysteresisNote,
+                    note = unmatched.Count > 0 ? UnmatchedScopeSentence(unmatched, def.ScopeServers.Count) + " " + HysteresisNote : HysteresisNote,
                     unmatched_servers = unmatched.Count > 0 ? UnmatchedNodes(unmatched) : null,
                     results = Array.Empty<object>(),
                 }, McpHelpers.JsonOptions);
