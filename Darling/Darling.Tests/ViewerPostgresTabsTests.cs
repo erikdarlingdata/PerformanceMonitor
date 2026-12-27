@@ -163,13 +163,6 @@ public sealed class ViewerPostgresTabsTests
         Assert.Equal(expected, Server(engineKind).IsPostgres);
     }
 
-    /// <summary>
-    /// The engine badge has three answers, and the asymmetry is the point: NO badge for a server the store
-    /// makes no claim about (the tabs it gets are a default, not a finding), the describer's words for a
-    /// recognised token, and the RAW TOKEN for one this build does not recognise — because the describer's
-    /// "an unrecognised engine" is worded to sit mid-sentence in the capability messages and reads wrong as
-    /// a label, while the literal string is what an operator would search their store for.
-    /// </summary>
     [Theory]
     [InlineData("An upgrade is available", "An upgrade is available.")]
     [InlineData("An upgrade is available.", "An upgrade is available.")]
@@ -185,6 +178,13 @@ public sealed class ViewerPostgresTabsTests
         Assert.True(detail.Length > expected.Length, "the apply date is missing");
     }
 
+    /// <summary>
+    /// The engine badge has three answers, and the asymmetry is the point: NO badge for a server the store
+    /// makes no claim about (the tabs it gets are a default, not a finding), the describer's words for a
+    /// recognised token, and the RAW TOKEN for one this build does not recognise — because the describer's
+    /// "an unrecognised engine" is worded to sit mid-sentence in the capability messages and reads wrong as
+    /// a label, while the literal string is what an operator would search their store for.
+    /// </summary>
     [Fact]
     public void TheEngineBadge_ShowsNothingRatherThanGuessing()
     {
