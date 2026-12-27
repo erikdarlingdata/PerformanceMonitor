@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Shapes;
 
 using PerformanceMonitor.Darling.Storage;
@@ -144,6 +145,39 @@ public class ViewerPgTimelineTests
         Assert.Contains("None logged in this window.", texts);
         Assert.Single(all.OfType<ScottPlot.WPF.WpfPlot>());
         Assert.Equal(2, all.OfType<Canvas>().SelectMany(c => c.Children.OfType<Rectangle>()).Count());
+    });
+
+    /// <summary>#13725: a series name is read as text, so it does not take its line's color, which is too pale on a light theme.</summary>
+    [Fact]
+    public void ASeriesName_IsNotInItsLinesColor_WhichAMarkBesideItHas() => StaTestThread.Run(async () =>
+    {
+        var view = new PgTimelineView();
+        await view.LoadTimelineAsync(new PgTimelineView.Source(
+            () => Task.FromResult(new PgTimelineModel.Read<DarlingPgTrendReader.PgWaitLoadBucket>(
+                [new(Start.AddHours(1), 1, 60, 0, 30, [new("IO", 1, 20, 20), new("Lock", 1, 10, 10)])])),
+            () => Task.FromResult(None<DarlingPgCpuUtilizationReader.CpuSample>()),
+            () => Task.FromResult(None<DarlingPgTrendReader.PgServerTrendPoint>()),
+            () => Task.FromResult(None<DarlingPgWriteStatsReader.PgCheckpointTrendPoint>()),
+            () => Task.FromResult(None<DarlingPgBlockingReader.PgBlockingChainRow>()),
+            () => Task.FromResult(None<DarlingPgDeadlockReader.PgDeadlockRow>()),
+            () => Task.FromResult(None<DarlingPgServerConfigReader.PgConfigChangeRow>()),
+            () => Task.FromResult(None<DarlingPgSchemaChangesReader.PgSchemaChangeRow>()),
+            () => Task.FromResult(None<DarlingPgLogEventReader.PgLogEventRow>()),
+            () => Task.FromResult(None<DarlingPgLogEventReader.PgLogEventRow>()),
+            () => Task.FromResult(None<DarlingPgInstanceEventsReader.PgInstanceEventRow>()),
+            () => Task.FromResult(None<ViewerAlertRow>())), Start, End);
+
+        var marks = new List<Color>();
+        foreach (var name in new[] { "IO", "Lock" })
+        {
+            var label = Assert.Single(Descendants(view).OfType<TextBlock>(), t => t.Text == name);
+            var row = (Panel)label.Parent;
+            var mark = Assert.IsType<Border>(row.Children[row.Children.IndexOf(label) - 1]);
+            marks.Add(((SolidColorBrush)mark.Background).Color);
+            Assert.NotEqual(marks[^1], (label.Foreground as SolidColorBrush)?.Color);
+        }
+
+        Assert.NotEqual(marks[0], marks[1]);
     });
 
     [Fact]

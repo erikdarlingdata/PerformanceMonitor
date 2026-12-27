@@ -26,6 +26,13 @@ public static class DataGridNumberHeaders
     public static bool GetIsNumberColumn(DependencyObject obj) => (bool)obj.GetValue(IsNumberColumnProperty);
     public static void SetIsNumberColumn(DependencyObject obj, bool value) => obj.SetValue(IsNumberColumnProperty, value);
 
+    /// <summary>A number column's header tooltip. A column that sets its own <c>HeaderStyle</c> for one keeps the left alignment and the old theme's colors.</summary>
+    public static readonly DependencyProperty HeaderToolTipProperty =
+        DependencyProperty.RegisterAttached("HeaderToolTip", typeof(string), typeof(DataGridNumberHeaders), new PropertyMetadata(null));
+
+    public static string? GetHeaderToolTip(DependencyObject obj) => (string?)obj.GetValue(HeaderToolTipProperty);
+    public static void SetHeaderToolTip(DependencyObject obj, string? value) => obj.SetValue(HeaderToolTipProperty, value);
+
     /// <summary>Right-aligns the header of each number column of every grid under <paramref name="root"/>.</summary>
     public static void Apply(DependencyObject root)
     {
@@ -75,9 +82,10 @@ public static class DataGridNumberHeaders
                 continue;
             }
 
-            right ??= RightHeaderStyle(basedOn);
-            column.SetValue(OwnHeaderStyleProperty, right);
-            column.HeaderStyle = right;
+            var tip = GetHeaderToolTip(column);
+            var style = tip is null ? right ??= RightHeaderStyle(basedOn, null) : RightHeaderStyle(basedOn, tip);
+            column.SetValue(OwnHeaderStyleProperty, style);
+            column.HeaderStyle = style;
         }
     }
 
@@ -110,10 +118,15 @@ public static class DataGridNumberHeaders
         return null;
     }
 
-    private static Style RightHeaderStyle(Style? basedOn)
+    private static Style RightHeaderStyle(Style? basedOn, string? toolTip)
     {
         var style = new Style(typeof(System.Windows.Controls.Primitives.DataGridColumnHeader), basedOn);
         style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Right));
+        if (toolTip is not null)
+        {
+            style.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, toolTip));
+        }
+
         return style;
     }
 
@@ -132,6 +145,14 @@ public static class DataGridNumberHeaders
             _grid = grid;
             grid.Loaded += (_, _) => { Align(_grid); Subscribe(); };
             grid.Unloaded += (_, _) => Unsubscribe();
+            /* A grid loaded inside a collapsed panel has no text header to match until the panel is shown and laid out. */
+            grid.IsVisibleChanged += (_, e) =>
+            {
+                if (e.NewValue is true)
+                {
+                    _grid.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => Align(_grid));
+                }
+            };
             if (grid.IsLoaded)
             {
                 Subscribe();

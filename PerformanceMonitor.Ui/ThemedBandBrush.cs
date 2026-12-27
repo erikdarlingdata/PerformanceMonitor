@@ -72,7 +72,7 @@ namespace PerformanceMonitor.Ui
                     }
                 }
 
-                for (var step = 0; step < 12 && surfaces.Exists(surface => WcagContrast.Ratio(color, surface) < WcagContrast.TextMinimum); step++)
+                for (var step = 0; step < 24 && surfaces.Exists(surface => WcagContrast.Ratio(color, surface) < WcagContrast.TextMinimum); step++)
                 {
                     color = Color.FromRgb((byte)(color.R * 0.94), (byte)(color.G * 0.94), (byte)(color.B * 0.94));
                 }

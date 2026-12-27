@@ -419,6 +419,55 @@ public sealed class ViewerGridPolishRound2Tests
         Empty(problems, "Number headers that do not match the text header after a theme switch:");
     }
 
+    /// <summary>
+    /// #13725: the number headers of a grid that was loaded in a collapsed panel (Patroni) and of a column with a header tooltip look like the text
+    /// header beside them once the grid is shown, and end on the right like their values.
+    /// </summary>
+    [Theory]
+    [InlineData("Light", "PgPatroniGrid", "Lag", "Member", false)]
+    [InlineData("CoolBreeze", "PgPatroniGrid", "Lag", "Member", false)]
+    [InlineData("Light", "PgAutovacuumGrid", "Past Threshold", "Autovacuum", true)]
+    [InlineData("Light", "PgTopQueriesGrid", "WAL", "Statement", true)]
+    public void ANumberHeader_ShownLateOrWithATooltip_LooksLikeTheTextHeader(string theme, string gridName, string number, string text, bool hasTip)
+    {
+        var (looks, align, tip) = StaTestThread.Run(() => WithTheme("DarkTheme", () =>
+        {
+            var previous = ThemeManager.CurrentTheme;
+            ThemeManager.ThemeUriProvider = name => new Uri($"pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/{name}Theme.xaml");
+            ViewerServerTab? tab = null;
+            Window? window = null;
+            try
+            {
+                ThemeManager.Apply(theme);
+                tab = NewServerTab();
+                var grid = GridColumnLayoutProbe.Detach(tab, gridName);
+                grid.EnableColumnVirtualization = false;
+                var panel = new Grid { Visibility = Visibility.Collapsed };
+                panel.Children.Add(grid);
+                window = new Window { Content = panel, Width = 3000, Height = 600, Left = 0, Top = 0 };
+                StaTestThread.ShowOffScreen(window);
+                ClippedTextProbe.Settle(window);
+                panel.Visibility = Visibility.Visible;
+                ClippedTextProbe.Settle(window);
+                var header = ClippedTextProbe.Descendants(grid).OfType<System.Windows.Controls.Primitives.DataGridColumnHeader>()
+                    .First(h => h.Column is { } column && column == grid.Columns.Single(c => c.Header as string == number));
+                return (GridPolishProbe.ReadHeaderLooks(grid), header.HorizontalContentAlignment, header.ToolTip as string);
+            }
+            finally
+            {
+                window?.Close();
+                tab?.Dispose();
+                ThemeManager.Apply(previous);
+                ThemeManager.ThemeUriProvider = ThemeManager.ThemeUri;
+            }
+        }));
+
+        var like = looks.First(l => l.Header == text);
+        Assert.Equal(like with { Header = number }, looks.First(l => l.Header == number));
+        Assert.Equal(HorizontalAlignment.Right, align);
+        Assert.Equal(hasTip, !string.IsNullOrEmpty(tip));
+    }
+
     private static object? ToolTipOf(DependencyObject block)
     {
         for (var p = System.Windows.Media.VisualTreeHelper.GetParent(block); p is not null; p = System.Windows.Media.VisualTreeHelper.GetParent(p))

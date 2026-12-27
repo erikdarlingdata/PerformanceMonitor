@@ -13,6 +13,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
@@ -52,6 +53,39 @@ public sealed class ViewerOfflineCardThemeFillTests
         /* Two days back for the dark card, so its Last Collect carries a date. */
         LastCollectionTime = online ? DateTime.UtcNow.AddMinutes(-1) : DateTime.UtcNow.AddDays(-2),
     };
+
+    /// <summary>#13725: the band words of the "Needs attention" list read on every fill of the page in each theme, as a card's do.</summary>
+    [Theory]
+    [InlineData("Dark")]
+    [InlineData("Light")]
+    [InlineData("CoolBreeze")]
+    public void ANeedsAttentionRowsBand_ReadsOnThePage(string theme) => StaTestThread.Run(() =>
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var before = app.Resources.MergedDictionaries.ToList();
+        var previous = ThemeManager.CurrentTheme;
+        ThemeManager.ThemeUriProvider = name => ThemeUri(name);
+        try
+        {
+            ThemeManager.Apply(theme);
+            var page = ColorOf((Brush)app.FindResource("BackgroundDarkBrush"));
+            foreach (var row in new FleetRankedServer[] { new() { Band = FleetHealthBand.Critical }, new() { Band = FleetHealthBand.Warning }, new() { Band = FleetHealthBand.Offline }, new() { HasAdvisoryTile = true } })
+            {
+                Assert.True(WcagContrast.Ratio(row.BandBrush.Color, page) >= WcagContrast.TextMinimum, $"{theme}: '{row.BandLabel}' is {Hex(row.BandBrush.Color)} on {Hex(page)}");
+            }
+        }
+        finally
+        {
+            ThemeManager.Apply(previous);
+            app.Resources.MergedDictionaries.Clear();
+            foreach (var dictionary in before)
+            {
+                app.Resources.MergedDictionaries.Add(dictionary);
+            }
+
+            ThemeManager.ThemeUriProvider = ThemeManager.ThemeUri;
+        }
+    });
 
     /// <summary>What one rendered card shows: the fill sampled beside three rows, and the ink of the two texts.</summary>
     private sealed record Sample(Color FillAtStatus, Color FillAtLastCollect, Color FillAtMemory, Color StatusInk, Color LastCollectInk, string StatusText, string LastCollectText);
