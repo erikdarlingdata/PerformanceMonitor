@@ -27,16 +27,17 @@ public static class BlockingChainViewerProjection
 
     /// <summary>
     /// Builds the model for the one chain that contains the clicked session (apex, mid-level blocker or leaf victim), rooted
-    /// at its apex. Null when the session is in no reconstructed chain. Internal because
-    /// <see cref="BlockingReconstruction"/> is.
+    /// at its apex. Null when the session is in no reconstructed chain. <paramref name="scope"/> is the clicked row's
+    /// <see cref="BlockingChainReconstructor.ScopeOf"/>. Internal because <see cref="BlockingReconstruction"/> is.
     /// </summary>
     internal static BlockingChainModel? BuildModelForSession(
         BlockingReconstruction reconstruction,
         int? monitorLoop, int spid, int ecid,
-        Func<DateTime, DateTime>? tranStampForDisplay = null)
+        Func<DateTime, DateTime>? tranStampForDisplay = null,
+        string? scope = null)
     {
         var chain = BlockingChainReconstructor.FindChainForSession(
-            reconstruction, monitorLoop, spid, ecid);
+            reconstruction, monitorLoop, spid, ecid, scope);
         if (chain == null)
             return null;
 
