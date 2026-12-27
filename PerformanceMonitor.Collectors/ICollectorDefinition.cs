@@ -164,6 +164,12 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     ValueTask<List<TRow>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Turns the rows of all databases of one per-database pass into the rows to store, for a table that has no database
+    /// column (#13667). Called only with <see cref="ICollectorSchemaInfo.StoresPassAsOneBatch"/>, and never with zero rows.
+    /// </summary>
+    List<TRow> MergePassRows(List<TRow> rows);
+
+    /// <summary>
     /// Emits one row's payload through the writer in <see cref="PayloadColumns"/> order,
     /// computing any deltas via <see cref="CollectorContext.Deltas"/>.
     /// </summary>

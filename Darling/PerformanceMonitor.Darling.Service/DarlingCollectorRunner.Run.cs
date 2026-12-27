@@ -1368,6 +1368,7 @@ public sealed partial class DarlingCollectorRunner
 
             if (passRows is { Count: > 0 })
             {
+                passRows = definition.MergePassRows(passRows);
                 var passStorage = Stopwatch.StartNew();
                 rowsWritten += await WriteBatchAsync(pgConnection, definition, passRows, server, collectionTime, context, cancellationToken);
                 storageMs += passStorage.ElapsedMilliseconds;
