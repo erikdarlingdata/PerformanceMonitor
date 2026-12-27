@@ -208,7 +208,8 @@ public sealed class DarlingMcpPgXminAgeFloorLiveTests
             Assert.Equal(earlier, holder.GetProperty("peak_holder").GetString());
             var action = root.GetProperty("recommended_action").GetString()!;
             Assert.DoesNotContain(DarlingMcpPgXminTools.RemedyFor(source), action, StringComparison.Ordinal);
-            Assert.Contains(earlier, action, StringComparison.Ordinal);
+            /* The holder can be a client address, so the sentence leaves the name to the masked field. */
+            Assert.DoesNotContain(earlier, action, StringComparison.Ordinal);
 
             var start = end.AddHours(-4);
             var row = Assert.Single(await DarlingPgXminReader.GetPgXminHorizonAsync(ds, ServerIdHelper.GetDeterministicHashCode(name), start, end));
