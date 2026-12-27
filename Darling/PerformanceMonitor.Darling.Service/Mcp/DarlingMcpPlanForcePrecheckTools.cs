@@ -766,7 +766,9 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 .Where(f => string.Equals(f.RootFactKey, "PLAN_REGRESSION", StringComparison.Ordinal) && f.Remediation?.Targets is { Count: > 0 })
                 .OrderByDescending(f => f.AnalysisTime)
                 .SelectMany(f => f.Remediation!.Targets)
-                .FirstOrDefault(t => t.QueryId == queryId && string.Equals(t.Database, database, StringComparison.OrdinalIgnoreCase));
+                .Where(t => t.QueryId == queryId && string.Equals(t.Database, database, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(t => string.Equals(t.Database, database, StringComparison.Ordinal))
+                .FirstOrDefault();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

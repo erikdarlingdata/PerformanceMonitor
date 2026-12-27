@@ -409,6 +409,39 @@ public sealed class DarlingMcpSchemaToolsLiveTests
         });
     }
 
+    /// <summary>#13444: of two databases that differ by case alone, the exact spelling answers, in the state rows and in the group sightings.</summary>
+    [Fact]
+    public async Task GetObjectDefinition_NamesThatDifferByCase_TheExactOneAnswers()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            var lower = Db.ToLowerInvariant();
+            var upper = Db.ToUpperInvariant();
+            foreach (var name in new[] { Db, lower })
+            {
+                var write = Write(new[] { Table(10, "Orders", new[] { "Id", "In_" + name }) }, s_t0, baseline: true, by: "baseline");
+                await SchemaVersionStore.ApplyAsync(s.Connection, write with { DatabaseName = name, NewState = write.NewState with { DatabaseName = name } }, ct);
+            }
+
+            /* The third spelling is only a group's: it is exact there, so the state rows that match ignoring case do not answer. */
+            var agKey = new SchemaHistoryKey(null, Guid.NewGuid(), "SalesAg");
+            var other = ServerIdHelper.GetDeterministicHashCode("schema-primary");
+            var group = Write(new[] { Table(10, "Orders", new[] { "Id", "In_" + upper }) }, s_t0, baseline: true, by: "baseline", key: agKey, server: other);
+            await SchemaVersionStore.ApplyAsync(s.Connection, group with { DatabaseName = upper, NewState = group.NewState with { DatabaseName = upper } }, ct);
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct,
+                "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, group_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), s_serverId, ServerName, "SalesAg", upper, agKey.AgGroupId!.Value.ToString("D"));
+
+            foreach (var name in new[] { Db, lower, upper })
+            {
+                var answer = await Parse(Definition(s, ct, "dbo.Orders", database: name));
+                Assert.Equal(name, answer.GetProperty("database_name").GetString());
+                Assert.Contains("In_" + name, Names(answer.GetProperty("columns"), "name"));
+            }
+        });
+    }
+
     /// <summary>An availability group dropped and recreated within the week leaves two group ids for one database: the newest sighting wins.</summary>
     [Fact]
     public async Task AgMemberships_NewestSightingFirst()
