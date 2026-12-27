@@ -637,6 +637,7 @@ public partial class FinOpsTab : UserControl
     {
         if (data == null)
         {
+            ProvisioningStatusBorder.Visibility = Visibility.Visible;
             ProvisioningStatusText.Text = "No Data";
             ProvisioningStatusBorder.Background = new SolidColorBrush(Colors.Gray);
             AvgCpuText.Text = P95CpuText.Text = MaxCpuText.Text = CpuSamplesText.Text = "-";
@@ -658,6 +659,7 @@ public partial class FinOpsTab : UserControl
         }
 
         UtilizationContent.Visibility = Visibility.Visible;
+        ProvisioningStatusBorder.Visibility = Visibility.Visible;
 
         /* An empty status is "no verdict" (no CPU sample in the window), not a blank label. */
         ProvisioningStatusText.Text = ProvisioningVerdict.StatusLabel(data.ProvisioningStatus, data.CpuSamples);
@@ -1496,7 +1498,7 @@ public partial class FinOpsTab : UserControl
             manager.ClearFilters();
         }
 
-        /* #5639: empty the per-server grids BEFORE the reload starts. Until the reload paints, the grids would keep
+        /* #5639: empty the per-server parts BEFORE the reload starts. Until the reload paints, the grids would keep
            server A's rows under server B's selection, and a "Get Actual Plan" click in that window would pair the
            selected server B with A's row. */
         ClearPerServerGrids();
@@ -1512,27 +1514,55 @@ public partial class FinOpsTab : UserControl
         await LoadPerServerDataAsync();
     }
 
+    /* Every load that paints a part of the selected server. The Server Inventory lists the whole fleet and is not one. */
+    private static readonly string[] PerServerLoads =
+    [
+        nameof(PopulateIndexAnalysisDatabasesAsync), nameof(RunIndexAnalysis_Click), nameof(LoadRecommendationsAsync),
+        nameof(LoadUtilizationAsync), nameof(LoadDatabaseResourcesAsync), nameof(LoadApplicationConnectionsAsync),
+        nameof(LoadDatabaseSizesAsync), nameof(LoadPvsStatsAsync), nameof(LoadStorageGrowthAsync),
+        nameof(LoadObjectGrowthAsync), nameof(LoadObjectIndexDetailAsync), nameof(PopulateLockingDbSelectorAsync),
+        nameof(LoadIndexLockingGridAsync), nameof(LoadIdleDatabasesAsync), nameof(LoadTempdbSummaryAsync),
+        nameof(LoadHighImpactQueriesAsync), nameof(LoadWaitCategorySummaryAsync), nameof(LoadExpensiveQueriesAsync),
+        nameof(LoadMemoryGrantEfficiencyAsync),
+    ];
+
     /// <summary>
-    /// Empties every grid that <see cref="LoadPerServerDataAsync"/> refills for the selected server. The fleet-wide
-    /// server inventory and the on-demand index analysis grids are not part of that reload and are left alone.
+    /// Empties every part that shows the selected server (#13689). The reads still running for the server before are
+    /// superseded, also when the tab is hidden and no new load starts. The fleet-wide server inventory stays.
     /// </summary>
     private void ClearPerServerGrids()
     {
-        _dbResourcesFilterMgr?.UpdateData(new List<DatabaseResourceUsageRow>());
-        _appConnectionsFilterMgr?.UpdateData(new List<ApplicationConnectionRow>());
-        _dbSizesFilterMgr?.UpdateData(new List<DatabaseSizeRow>());
-        _pvsStatsFilterMgr?.UpdateData(new List<PvsStatsRow>());
-        _storageGrowthFilterMgr?.UpdateData(new List<StorageGrowthRow>());
-        _indexLockingFilterMgr?.UpdateData(new List<IndexLockingRow>());
-        IndexLockingDataGrid.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
-        _idleDbsFilterMgr?.UpdateData(new List<IdleDatabaseRow>());
-        _tempdbFilterMgr?.UpdateData(new List<TempdbSummaryRow>());
-        _waitCategoryFilterMgr?.UpdateData(new List<WaitCategorySummaryRow>());
-        _expensiveQueriesFilterMgr?.UpdateData(new List<ExpensiveQueryRow>());
-        _memoryGrantFilterMgr?.UpdateData(new List<MemoryGrantEfficiencyRow>());
-        _highImpactFilterMgr?.UpdateData(new List<HighImpactQueryRow>());
-        _recommendationsFilterMgr?.UpdateData(new List<RecommendationRow>());
-        ForgetClearedGrids();
+        foreach (var load in PerServerLoads)
+        {
+            _loads.Claim(load);
+        }
+
+        foreach (var part in ReadParts.Values)
+        {
+            part.Clear();
+        }
+
+        /* Emptying a grid's rows puts "No data" over it, and nothing has been read for the new server yet. */
+        foreach (var grid in _filterManagers.Keys)
+        {
+            if (grid != ServerInventoryDataGrid)
+            {
+                PerformanceMonitor.Ui.EmptyState.Show(grid, false);
+            }
+        }
+
+        ProvisioningStatusBorder.Visibility = Visibility.Collapsed;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(ExpensiveQueriesNoDataMessage, ExpensiveQueriesNoneFound);
+        DatabaseSizesNoteColumn.Visibility = StorageGrowthNoteColumn.Visibility = Visibility.Collapsed;
+        RecommendationsCountIndicator.Text = "";
+        RecommendationsNoCostNote.Visibility = Visibility.Collapsed;
+        ShowLockingView(LockingLevel.Parent);
+
+        /* The Index Analysis reload is the user's click, so the panel says that none has run. */
+        IndexAnalysisStatusText.Text = "";
+        IndexAnalysisNotInstalledMessage.Visibility = Visibility.Collapsed;
+        IndexAnalysisNoDataMessage.Visibility = Visibility.Visible;
+        RunIndexAnalysisButton.IsEnabled = true;
     }
 
     private async void RefreshRecommendations_Click(object sender, RoutedEventArgs e)
@@ -1743,7 +1773,8 @@ public partial class FinOpsTab : UserControl
         }
         finally
         {
-            RunIndexAnalysisButton.IsEnabled = true;
+            /* A superseded run leaves the button to the newer one, or to the server switch that enabled it. */
+            if (!_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) RunIndexAnalysisButton.IsEnabled = true;
         }
     }
 

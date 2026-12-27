@@ -36,6 +36,8 @@ public partial class FinOpsTab : UserControl
         if (_dataService == null) return;
         ShowLockingView(LockingLevel.Parent);
         await PopulateLockingDbSelectorAsync(serverId);
+        /* #13689: a grid read for a server that was left meanwhile would supersede the picked server's read. */
+        if (GetSelectedServerId() != serverId) return;
         await LoadIndexLockingGridAsync(serverId);
     }
 

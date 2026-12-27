@@ -36,18 +36,6 @@ public partial class FinOpsTab
         }
     }
 
-    /// <summary>A server switch empties these grids before their reload, so a failed reload has no rows of its own server to keep.</summary>
-    private void ForgetClearedGrids()
-    {
-        foreach (var grid in _filterManagers.Keys)
-        {
-            if (grid != IndexAnalysisDetailGrid && ReadParts.TryGetValue(grid, out var part))
-            {
-                part.Forget();
-            }
-        }
-    }
-
     private static void EmptyRows<T>(DataGridFilterManager<T>? manager) where T : class => manager!.UpdateData(new List<T>());
 
     private static void HideNote(TextBlock note)

@@ -170,6 +170,125 @@ public sealed class FinOpsFailedReadTests
         }, db.DuckDb);
     }
 
+    /// <summary>#13689: no grid, count, card, note or message of the server before stays after a pick of another one.</summary>
+    [Fact]
+    public void APickOfAnotherServer_LeavesNoPartOfTheServerBefore() => WithTab(async tab =>
+    {
+        var servers = PickFirstOfTwo(tab);
+        string[] managers =
+        [
+            "_dbResourcesFilterMgr", "_storageGrowthFilterMgr", "_dbSizesFilterMgr", "_pvsStatsFilterMgr", "_indexSummaryFilterMgr",
+            "_indexDetailFilterMgr", "_appConnectionsFilterMgr", "_highImpactFilterMgr", "_idleDbsFilterMgr", "_tempdbFilterMgr",
+            "_waitCategoryFilterMgr", "_expensiveQueriesFilterMgr", "_memoryGrantFilterMgr", "_indexLockingFilterMgr",
+            "_recommendationsFilterMgr",
+        ];
+        foreach (var manager in managers)
+        {
+            ShowOneRow(tab, manager);
+        }
+
+        TextBlock[] counts = [.. new[]
+        {
+            "DbResourcesCountIndicator", "RecommendationsCountIndicator", "IndexLockingCountIndicator", "DbSizeCountIndicator",
+            "PvsCountIndicator", "IdleDatabasesCountIndicator", "ExpensiveQueriesCountIndicator", "HighImpactCountIndicator",
+            "AppConnectionsCountIndicator", "StorageGrowthCountIndicator", "IndexAnalysisStatusText",
+        }.Select(n => (TextBlock)tab.FindName(n))];
+        foreach (var count in counts)
+        {
+            count.Text = "7 of the server before";
+        }
+
+        TextBlock[] messages = [.. new[]
+        {
+            "NoUtilizationMessage", "NoDatabaseResourcesMessage", "NoStorageGrowthMessage", "ObjectGrowthNoDataMessage",
+            "ObjectIndexNoDataMessage", "NoIndexLockingMessage", "NoDbSizesMessage", "NoPvsStatsMessage",
+            "IndexAnalysisNotInstalledMessage", "RecommendationsNoDataMessage", "IdleDatabasesNoDataMessage",
+            "TempdbPressureNoDataMessage", "WaitCategorySummaryNoDataMessage", "ExpensiveQueriesNoDataMessage",
+            "MemoryGrantEfficiencyNoDataMessage", "HighImpactNoDataMessage", "NoAppConnectionsMessage",
+        }.Select(n => (TextBlock)tab.FindName(n))];
+        Call(tab, "UpdateUtilizationSummary", new UtilizationEfficiencyRow { MonthlyCost = 100m });
+        FrameworkElement[] parts = [.. new[]
+        {
+            "SummaryContent", "UtilizationContent", "ProvisioningStatusBorder", "HealthScoreBorder", "ComputeCostCard",
+            "TotalCostCard", "DbSizeChartGroup", "DbSizeChartCaption", "PvsTrendCard", "PvsSecondaryNoteText",
+            "RecommendationsNoCostNote", "RecommendationsSecondaryNoteText", "LockingSeparatelyMonitoredNoteText",
+            "OptimizedLockingNoteText", "LockingDetailView",
+        }.Select(n => (FrameworkElement)tab.FindName(n))];
+        foreach (var part in parts.Concat(messages))
+        {
+            part.Visibility = Visibility.Visible;
+        }
+
+        ItemsControl[] lists = [.. new[]
+        {
+            "TopTotalGrid", "TopAvgGrid", "DbSizeChart", "ProvisioningTrendGrid", "ObjectGrowthDetailGrid", "ObjectIndexDetailGrid",
+        }.Select(n => (ItemsControl)tab.FindName(n))];
+        foreach (var list in lists)
+        {
+            list.ItemsSource = new[] { "row" };
+        }
+
+        var inventory = (TextBlock)tab.FindName("ServerInventoryCountIndicator");
+        inventory.Text = "2 servers";
+        var run = (Button)tab.FindName("RunIndexAnalysisButton");
+        run.IsEnabled = false;
+        var loads = typeof(FinOpsTab).GetField("_loads", Private)!.GetValue(tab)!;
+        var claim = loads.GetType().GetMethod("Claim", Private | BindingFlags.Public, [typeof(string)])!;
+        var running = (int)claim.Invoke(loads, ["RunIndexAnalysis_Click"])!;
+
+        /* The tab is hidden, so no new load starts: what is left is what the switch itself left. */
+        servers.SelectedIndex = 1;
+
+        Assert.All(counts, c => Assert.Equal("", c.Text));
+        Assert.All(parts, p => Assert.NotEqual(Visibility.Visible, p.Visibility));
+        Assert.All(messages, m => Assert.NotEqual(Visibility.Visible, m.Visibility));
+        Assert.All(lists, l => Assert.Empty(l.Items));
+        Assert.All(managers, m => Assert.Empty(GridOf(tab, m).Items));
+        Assert.DoesNotContain(Descendants(tab).OfType<TextBlock>(),
+            t => t.Name.StartsWith(EmptyState.ElementName, StringComparison.Ordinal) && t.Visibility == Visibility.Visible);
+        Assert.Equal(Visibility.Visible, ((TextBlock)tab.FindName("IndexAnalysisNoDataMessage")).Visibility);
+        Assert.Equal("2 servers", inventory.Text);
+        Assert.True(run.IsEnabled);
+        Assert.NotEqual(running + 1, (int)claim.Invoke(loads, ["RunIndexAnalysis_Click"])!);
+    });
+
+    /// <summary>#13689: the Locking load of a server that was left reads no grid under the picked one.</summary>
+    [Fact]
+    public void ALockingLoadOfAServerThatWasLeft_ReadsNoGrid() => WithTab(async tab =>
+    {
+        var servers = PickFirstOfTwo(tab);
+        var first = RemoteCollectorService.GetDeterministicHashCode(
+            RemoteCollectorService.GetServerNameForStorage((ServerConnection)servers.SelectedItem));
+
+        /* The list read needs this thread to resume, so the pick comes first. */
+        var load = CallAsync(tab, "LoadIndexLockingAsync", first);
+        servers.SelectedIndex = 1;
+        await load;
+
+        Assert.NotEqual(Visibility.Visible, ((TextBlock)tab.FindName("NoIndexLockingMessage")).Visibility);
+    });
+
+    private static ComboBox PickFirstOfTwo(FinOpsTab tab)
+    {
+        var servers = (ComboBox)tab.FindName("ServerSelector");
+        servers.ItemsSource = new[]
+        {
+            new ServerConnection { ServerName = "first", DisplayName = "first" },
+            new ServerConnection { ServerName = "second", DisplayName = "second" },
+        };
+        servers.SelectedIndex = 0;
+        return servers;
+    }
+
+    private static DataGrid GridOf(FinOpsTab tab, string managerName)
+    {
+        var manager = typeof(FinOpsTab).GetField(managerName, Private)!.GetValue(tab)!;
+        return (DataGrid)manager.GetType().GetField("_dataGrid", Private)!.GetValue(manager)!;
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root) =>
+        LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().SelectMany(c => Descendants(c).Prepend(c));
+
     private static Task CallAsync(FinOpsTab tab, string method, params object[] arguments) =>
         (Task)typeof(FinOpsTab).GetMethod(method, Private)!.Invoke(tab, arguments)!;
 
