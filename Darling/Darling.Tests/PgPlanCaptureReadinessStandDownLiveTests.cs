@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -178,6 +179,55 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
             /* #12948: the one capture run stood down, so nothing was watched. The text is still the one for a target whose capture is set up. */
             Assert.Equal("unavailable", plans.GetProperty("status").GetString());
             Assert.Contains("Capture is configured on this server", plans.GetProperty("message").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// #13641: the range is (7 h ago, 6 h ago]. The newest reading up to its end decides, and a later one does not.
+    /// Each seed is minutes ago and whether <c>library_loaded</c> was met.
+    /// </summary>
+    [Theory]
+    [InlineData("off then, on today", new[] { 480 }, new[] { false }, new[] { 30 }, "precondition", "plan_capture_not_ready")]
+    [InlineData("on then, off today", new[] { 480 }, new[] { true }, new[] { 30 }, "empty", null)]
+    [InlineData("switched on inside the range", new[] { 480, 390 }, new[] { false, true }, new[] { 30 }, "empty", null)]
+    [InlineData("switched off inside the range", new[] { 480, 390 }, new[] { true, false }, new[] { 30 }, "precondition", "plan_capture_not_ready")]
+    [InlineData("no reading up to the end", new int[0], new bool[0], new[] { 30 }, "unavailable", "plan_capture_not_known")]
+    public async Task APastRange_IsJudgedByTheReadingsStoredUpToItsEnd(
+        string name, int[] minutesAgo, bool[] met, int[] laterMinutesAgo, string status, string? reason)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live plan-capture stand-down test.");
+
+        /* The later reading says the opposite of the expected answer, so a read with no bound on time gives the wrong one. */
+        var seeds = new List<Seed>();
+        for (var i = 0; i < minutesAgo.Length; i++)
+        {
+            seeds.Add(new Seed(minutesAgo[i], met[i]));
+        }
+
+        foreach (var later in laterMinutesAgo)
+        {
+            seeds.Add(new Seed(later, reason is not null));
+        }
+
+        await WithStoreAsync(cs!, seeds, async (postgres, connection, ct) =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+VALUES ($1, $2, $3, $4, $5, 'SUCCESS')",
+                CollectionIdGenerator.Next(), ServerId, ServerName, Collector, DarlingMcpTestData.Naive(now.AddMinutes(-390)));
+
+            var answer = await DarlingMcpPgPlanTools.GetPgPlans(
+                postgres, ServerName, 1, 10, as_of: now.AddHours(-6).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct);
+            var root = JsonDocument.Parse(answer).RootElement;
+
+            Assert.True(root.GetProperty("status").GetString() == status, name + ": " + answer);
+            if (reason is not null)
+            {
+                Assert.Equal(reason, root.GetProperty("hints").GetProperty("reason").GetString());
+                Assert.True(root.GetProperty("hints").GetProperty("past_range").GetBoolean());
+            }
         });
     }
 

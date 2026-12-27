@@ -244,7 +244,7 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
         ("get_pg_query_duration_trend", "pg_statement_stats", "empty", ["query_duration_trend"], [], "DarlingMcpPgTrendTools.cs"),
         ("get_pg_wait_trend", "pg_wait_sampling", "empty", ["wait_trend"], [], "DarlingMcpPgTrendTools.cs"),
         ("get_pg_io_trend", "pg_io_stats", "empty", ["io_trend"], [], "DarlingMcpPgTrendTools.cs"),
-        ("get_pg_plans", "pg_plan_capture", "empty", [], ["precondition"], "DarlingMcpPgPlanTools.cs"),
+        ("get_pg_plans", "pg_plan_capture", "empty", [], ["precondition", "unavailable"], "DarlingMcpPgPlanTools.cs"),
 
         /* The vacuum, horizon, slot and write tiles. Only the horizon read admits a word: empty is answered after the log shows the
            collector captured in the window, and unavailable (no capture logged) is kept. The other four answer their healthy-or-empty
