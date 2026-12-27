@@ -124,9 +124,8 @@ public sealed class ViewerFailedReadAfterServerChangeTests
                 ((TabControl)tab.FindName("FinOpsSubTabControl")).SelectedIndex = 2;
                 tab.SetServers(servers, picked.ServerId, keepSelection: false);
 
-                var levelField = typeof(FinOpsTab).GetField("_finopsStorageLevel", hidden)!;
-                levelField.SetValue(tab, Enum.ToObject(levelField.FieldType, level));
                 typeof(FinOpsTab).GetField("_finopsObjDrillDb", hidden)!.SetValue(tab, "drilldb");
+                ShowStorageLevel(tab, level);
                 var count = (TextBlock)tab.FindName("FinOpsStorageGrowthCountIndicator");
                 count.Text = shownCount;
                 tab.MarkShown((DataGrid)tab.FindName(gridName), First);
@@ -163,6 +162,45 @@ public sealed class ViewerFailedReadAfterServerChangeTests
             Assert.Empty(objects.Items);
             Assert.Contains("12 databases", count.Text, StringComparison.Ordinal);
         });
+    }
+
+    /// <summary>Back shows the count of the level it returns to, and a server change leaves none of the server before.</summary>
+    [Fact]
+    public void EachStorageLevel_KeepsItsOwnCount_UntilTheServerChanges()
+    {
+        StaTestThread.Run(() =>
+        {
+            LoadTheme();
+            var tab = new FinOpsTab();
+            tab.Initialize(FailingStore(), null);
+            tab.SetServers([First, Second], First.ServerId, keepSelection: false);
+            var count = (TextBlock)tab.FindName("FinOpsStorageGrowthCountIndicator");
+            count.Text = "12 databases";
+            ShowStorageLevel(tab, 1);
+            count.Text = "5 objects";
+            ShowStorageLevel(tab, 2);
+            count.Text = "3 indexes";
+
+            Back(tab);
+            Assert.Equal("5 objects", count.Text);
+            Back(tab);
+            Assert.Equal("12 databases", count.Text);
+
+            tab.SetServers([First, Second], Second.ServerId, keepSelection: false);
+            Assert.Equal("", count.Text);
+            ShowStorageLevel(tab, 1);
+            Assert.Equal("", count.Text);
+            return Task.CompletedTask;
+        });
+    }
+
+    private static void Back(FinOpsTab tab) =>
+        typeof(FinOpsTab).GetMethod("FinOpsStorageGrowthBack_Click", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tab, [tab, new RoutedEventArgs()]);
+
+    private static void ShowStorageLevel(FinOpsTab tab, int level)
+    {
+        var show = typeof(FinOpsTab).GetMethod("ShowFinOpsStorageView", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        show.Invoke(tab, [Enum.ToObject(show.GetParameters()[0].ParameterType, level)]);
     }
 
     private static void LoadTheme()

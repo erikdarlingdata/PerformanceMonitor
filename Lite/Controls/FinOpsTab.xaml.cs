@@ -119,6 +119,7 @@ public partial class FinOpsTab : UserControl
     public FinOpsTab()
     {
         InitializeComponent();
+        BindStorageCount(_storageLevel);
         ((System.Collections.Specialized.INotifyCollectionChanged)ServerInventoryDataGrid.Items).CollectionChanged += (_, _) => ShowHardwareNoteColumnWhenAnyRowHasANote();
         ShowHardwareNoteColumnWhenAnyRowHasANote();
         DataGridNumberHeaders.Apply(this); // #8223: a number column's header on the same edge as its values
@@ -1231,7 +1232,7 @@ public partial class FinOpsTab : UserControl
             _storageGrowthFilterMgr!.UpdateData(data);
             _storageGrowthNeedReload = data.Count == 0;
             NoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            StorageGrowthCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "database") : "";
+            StorageCount(StorageDrillLevel.Parent).Text = data.Count > 0 ? CountText.Plural(data.Count, "database") : "";
 
             /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets
                no empty column. */

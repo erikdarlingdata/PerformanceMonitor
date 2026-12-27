@@ -65,6 +65,7 @@ public partial class FinOpsTab : UserControl
     public FinOpsTab()
     {
         InitializeComponent();
+        BindFinOpsStorageCount(_finopsStorageLevel);
         ((System.Collections.Specialized.INotifyCollectionChanged)FinOpsServerInventoryDataGrid.Items).CollectionChanged += (_, _) => ShowHardwareNoteColumnWhenAnyRowHasANote();
         ShowHardwareNoteColumnWhenAnyRowHasANote();
         DataGridNumberHeaders.Apply(this); // #8223: a number column's header on the same edge as its values
@@ -143,7 +144,7 @@ public partial class FinOpsTab : UserControl
            server's grids (#2306). */
         if (previousId is not null && servers.Count > 0 && ServerSelector.SelectedItem is DarlingServer now && now.ServerId != previousId)
         {
-            ShowFinOpsStorageView(FinOpsStorageDrillLevel.Parent);
+            ResetFinOpsStorageDrill();
             ShowFinOpsLockingView(FinOpsLockingLevel.Parent);
             foreach (var manager in _filterManagers.Values)
             {
@@ -221,7 +222,7 @@ public partial class FinOpsTab : UserControl
 
         /* A new server invalidates any open Storage Growth / Locking drill (their breadcrumbs + detail views
            belong to the previous server), so reset both to their parent view before reloading. */
-        ShowFinOpsStorageView(FinOpsStorageDrillLevel.Parent);
+        ResetFinOpsStorageDrill();
         ShowFinOpsLockingView(FinOpsLockingLevel.Parent);
 
         /* #2306: column filters belong to the previous server too. A DatabaseName filter set against

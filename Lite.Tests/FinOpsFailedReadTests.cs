@@ -118,6 +118,39 @@ public sealed class FinOpsFailedReadTests
         Assert.Contains("failed", count.Text, StringComparison.Ordinal);
     });
 
+    /// <summary>Back shows the count of the level it returns to. A failed read of another server empties the text of its own level.</summary>
+    [Fact]
+    public void EachStorageLevel_KeepsItsOwnCount() => WithTab(async tab =>
+    {
+        var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
+        count.Text = "12 databases";
+        tab.MarkShown((DataGrid)tab.FindName("StorageGrowthDataGrid"), First, 0);
+        ShowStorageLevel(tab, 1);
+        count.Text = "5 objects";
+        tab.MarkShown((DataGrid)tab.FindName("ObjectGrowthDetailGrid"), First, 0);
+        ShowStorageLevel(tab, 2);
+        count.Text = "3 indexes";
+
+        Call(tab, "StorageGrowthBack_Click", tab, new RoutedEventArgs());
+        Assert.Equal("5 objects", count.Text);
+        Call(tab, "StorageGrowthBack_Click", tab, new RoutedEventArgs());
+        Assert.Equal("12 databases", count.Text);
+
+        await LoadAsync(tab, "LoadObjectGrowthAsync", Second);
+        Assert.Equal("12 databases", count.Text);
+        ShowStorageLevel(tab, 1);
+        Assert.Equal("", count.Text);
+
+        Call(tab, "ResetStorageDrill");
+        Assert.Equal("", count.Text);
+    });
+
+    private static void Call(FinOpsTab tab, string method, params object[] arguments) =>
+        typeof(FinOpsTab).GetMethod(method, Private)!.Invoke(tab, arguments);
+
+    private static void ShowStorageLevel(FinOpsTab tab, int level) =>
+        Call(tab, "ShowStorageView", Enum.ToObject(typeof(FinOpsTab).GetMethod("ShowStorageView", Private)!.GetParameters()[0].ParameterType, level));
+
     /// <summary>A switch empties the grids, so going back to the first server finds no rows of it to keep.</summary>
     [Fact]
     public void AFailedReadAfterTheGridsWereEmptied_SaysSo() => WithTab(async tab =>

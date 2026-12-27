@@ -58,17 +58,17 @@ public partial class FinOpsTab
         }),
         [FinOpsDatabaseResourcesDataGrid] = new(FinOpsDatabaseResourcesSubTabIndex, FinOpsNoDatabaseResourcesMessage, FinOpsDbResourcesCountIndicator,
             () => EmptyRows(_finopsDbResourcesFilterMgr)),
-        [FinOpsStorageGrowthDataGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsNoStorageGrowthMessage, FinOpsStorageGrowthCountIndicator,
-            () => EmptyRows(_finopsStorageGrowthFilterMgr), () => _finopsStorageLevel == FinOpsStorageDrillLevel.Parent),
-        [FinOpsObjectGrowthDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectGrowthNoDataMessage, FinOpsStorageGrowthCountIndicator, () =>
+        [FinOpsStorageGrowthDataGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsNoStorageGrowthMessage, FinOpsStorageCount(FinOpsStorageDrillLevel.Parent),
+            () => EmptyRows(_finopsStorageGrowthFilterMgr)),
+        [FinOpsObjectGrowthDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectGrowthNoDataMessage, FinOpsStorageCount(FinOpsStorageDrillLevel.Objects), () =>
         {
             if (FinOpsObjectGrowthDetailGrid.ItemsSource is not null)
             {
                 BindFinOpsObjectGrowth(_finopsObjDrillDb ?? "", [], []);
             }
-        }, () => _finopsStorageLevel == FinOpsStorageDrillLevel.Objects),
-        [FinOpsObjectIndexDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectIndexNoDataMessage, FinOpsStorageGrowthCountIndicator,
-            () => FinOpsObjectIndexDetailGrid.ItemsSource = null, () => _finopsStorageLevel == FinOpsStorageDrillLevel.Indexes),
+        }),
+        [FinOpsObjectIndexDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectIndexNoDataMessage, FinOpsStorageCount(FinOpsStorageDrillLevel.Indexes),
+            () => FinOpsObjectIndexDetailGrid.ItemsSource = null),
         [FinOpsIndexLockingDataGrid] = new(FinOpsLockingSubTabIndex, FinOpsNoIndexLockingMessage, FinOpsIndexLockingCountIndicator, () =>
         {
             EmptyRows(_finopsIndexLockingFilterMgr);
