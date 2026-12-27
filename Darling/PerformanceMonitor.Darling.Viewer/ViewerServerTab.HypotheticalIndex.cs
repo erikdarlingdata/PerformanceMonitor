@@ -47,9 +47,9 @@ public partial class ViewerServerTab
         /* Said BEFORE the round trip, not after. The grid separates the two reasons a column looks
            interesting and only one of them is this experiment's business; letting somebody spend a
            planner round trip to be told that is a worse way to learn it. */
-        var estimateWarning = row.WorstEstimateErrorRatio is >= 10 and var worstError
+        var estimateWarning = row.WorstEstimateErrorRatio >= 10
             ? "\n\nNote: this predicate's worst estimate error is "
-              + worstError.ToString("N1", CultureInfo.CurrentCulture)
+              + row.WorstEstimateErrorRatio.ToString("N1", CultureInfo.CurrentCulture)
               + "x, so the planner is working from a wrong row count. An index will not fix that, and the test may answer no."
             : string.Empty;
 

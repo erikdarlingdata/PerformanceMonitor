@@ -6952,7 +6952,7 @@
                             <DataGridTextColumn Header="Rows Evaluated" Binding="{Binding RowsEvaluated}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                             <!-- Large means the plan was built on a wrong row count, which an index alone
                                  will not fix - a different problem from poor selectivity. -->
-                            <DataGridTextColumn Header="Est. Error x" Binding="{Binding WorstEstimateErrorRatio, StringFormat=N1, TargetNullValue=—}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <DataGridTextColumn Header="Est. Error x" Binding="{Binding WorstEstimateErrorRatio, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                             <!-- Usually NOT 1: the extension defaults to 1/max_connections, so these counts
                                  are a sample and the panel has to say so. -->
                             <DataGridTextColumn Header="Sample Rate" Binding="{Binding SampleRate}" ElementStyle="{StaticResource NumericCell}" Width="110"/>

@@ -2511,27 +2511,6 @@ internal static class PgDisplay
         public DateTime? EstimatedAtUtc { get; init; }
     }
 
-    /// <summary>The first sentence above the grid, without its full stop. A skipped index is in none of its counts.</summary>
-    internal static string IndexBloatSummary(IReadOnlyList<DarlingPgIndexBloatReader.PgIndexBloatRow> rows, long reclaimableBytes)
-    {
-        ArgumentNullException.ThrowIfNull(rows);
-
-        var estimated = rows.Count(r => r.EstimatedAt is not null);
-        var measured = rows.Count(r => r.MeasuredAt is not null);
-        if (estimated + measured == 0)
-        {
-            return "No index shown has a bloat figure, see Skipped Reason";
-        }
-
-        var basis = (estimated, measured) switch
-        {
-            (_, 0) => $"{CountText.Plural(estimated, "index", "indexes")}, estimated from catalog statistics",
-            (0, _) => $"{CountText.Plural(measured, "index", "indexes")}, from older exact measurements",
-            _ => $"{CountText.Plural(estimated + measured, "index", "indexes")}, {estimated:N0} estimated from catalog statistics and {measured:N0} from older exact measurements",
-        };
-        return $"About {Bytes(reclaimableBytes)} looks reclaimable across {basis}";
-    }
-
     internal static List<IndexBloatRow> IndexBloatRows(IReadOnlyList<DarlingPgIndexBloatReader.PgIndexBloatRow> rows)
     {
         ArgumentNullException.ThrowIfNull(rows);
@@ -3068,7 +3047,7 @@ internal static class PgDisplay
         public string? Operator { get; init; }
         public double? FilteredPct { get; init; }
         public long RowsEvaluated { get; init; }
-        public double? WorstEstimateErrorRatio { get; init; }
+        public double WorstEstimateErrorRatio { get; init; }
         public double SampleRate { get; init; }
         public long QueryId { get; init; }
         /// <summary>#7428: what the Query ID cell shows: "no statement" for 0, else the id. The column sorts by <see cref="QueryId"/>, the number.</summary>
