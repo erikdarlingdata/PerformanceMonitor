@@ -65,7 +65,7 @@ public sealed partial class PgFactCollector
     /// <summary>
     /// #11356: the current max degree of parallelism the high-DOP test is held to, $1 server, $2 the window's end. The hourly rollup keeps one
     /// <c>max_dop</c> per hour, and a test against that maximum differs from the per-row test only when the setting is above the floor, so a
-    /// read for such a server stays on raw. An unlimited or unknown setting caps nothing.
+    /// read for such a server stays on raw. An unlimited or unknown setting does not force raw (#13799: the scheduler cap reads the hourly maximum).
     /// </summary>
     internal const string CurrentMaxDopSql = @"
 SELECT value_in_use
