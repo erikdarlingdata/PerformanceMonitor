@@ -1285,7 +1285,47 @@ ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
             return newest;
         });
 
+        /* Checked again here, because the drives of a failed read can be older than the volumes. */
+        var volumePaths = items.ConvertAll(v => v.MountPoint);
+        foreach (var drive in await ReadFixedDrivesAsync(connection, serverId, serverKey, cancellationToken))
+        {
+            if (!VolumeExclusions.IsExcluded(drive.DrivePath, volumePaths))
+            {
+                items.Add(new VolumeFreeSpaceInfo
+                {
+                    MountPoint = drive.DrivePath,
+                    FreeMb = (double)drive.FreeMb,
+                    SizeUnknown = true,
+                    NewestSampleUtc = DateTime.SpecifyKind(drive.CollectionTimeUtc, DateTimeKind.Utc)
+                });
+            }
+        }
+
         return items;
+    }
+
+    /// <summary>The drives the last good read of each server returned.</summary>
+    private readonly ConcurrentDictionary<int, IReadOnlyList<FixedDriveFreeSpace>> _lastFixedDrives = new();
+
+    /// <summary>
+    /// The server's fixed drives that hold no database files (#13309). A failed read answers with the drives of the last good one,
+    /// so it neither loses the volumes read before it nor resolves an open alert for a drive.
+    /// </summary>
+    private async Task<IReadOnlyList<FixedDriveFreeSpace>> ReadFixedDrivesAsync(
+        NpgsqlConnection connection, int serverId, string serverKey, CancellationToken cancellationToken)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            return _lastFixedDrives[serverId] = await FixedDriveReader.ReadNewestAsync(
+                connection, serverId, AlertPassCommandTimeoutSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            _logger?.LogDebug(ex, "The fixed drive read failed for server {ServerId}: {Message}", serverId, ex.Message);
+            _readFailures?.RecordReadFailure(serverKey, "fixed drive free space", clock.ElapsedMilliseconds);
+            return _lastFixedDrives.GetValueOrDefault(serverId, []);
+        }
     }
 
     /* ---------------- persistent version store (#1984) ---------------- */
