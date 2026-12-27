@@ -92,12 +92,17 @@ public sealed partial class ViewerDataService
         int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken = default) =>
         (await JudgeEmptyRangeAsync(serverId, collectorName, startUtc, endUtc, readRaw, cancellationToken)).Sentence;
 
+    /// <summary>#13522: how much of a comparison's current range was watched. <paramref name="overRows"/> is for a range that has rows.</summary>
+    internal Task<WatchVerdict> JudgeComparedRangeAsync(
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, bool overRows, CancellationToken cancellationToken = default) =>
+        JudgeEmptyRangeAsync(serverId, collectorName, startUtc, endUtc, readRaw, cancellationToken, PerformanceMonitor.Ui.ComparisonBaselineNote.SpokenCollector(collectorName), overRows);
+
     /// <summary>The verdict behind <see cref="EmptyRangeClaimAsync"/>.</summary>
     private Task<WatchVerdict> JudgeEmptyRangeAsync(
-        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken, string? spokenName = null) =>
+        int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken, string? spokenName = null, bool overRows = false) =>
         CollectorWatchReader.JudgeAsync(
             _dataSource, serverId, null, collectorName, startUtc, endUtc,
-            at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
+            at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat), overRows,
             onFailure: ex => ViewerLogger.Warn("Viewer", $"{collectorName} watched range read failed: {ex.Message}"),
             heldElsewhere: !readRaw, spokenName: spokenName, cancellationToken: cancellationToken);
 

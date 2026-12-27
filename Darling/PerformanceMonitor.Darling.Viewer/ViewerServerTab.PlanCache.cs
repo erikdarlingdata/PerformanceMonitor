@@ -60,7 +60,7 @@ public partial class ViewerServerTab
 
         ClientStep(timer, "Plan Cache chart draw", () => RenderPlanCacheChart(trendTask.Result));
         ClientStep(timer, "Plan Cache summary build", () => RenderPlanCacheSummary(summaryTask.Result));
-        await RenderPlanCacheByTypeAsync(byTypeTask.Result, timer);
+        await RenderPlanCacheByTypeAsync(byTypeTask.Result, startUtc, endUtc, timer);
     }
 
     private void RenderPlanCacheChart(List<PlanCacheTrendPoint> data)

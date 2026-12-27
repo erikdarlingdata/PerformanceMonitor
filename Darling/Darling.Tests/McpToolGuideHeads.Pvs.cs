@@ -31,7 +31,7 @@ public sealed class McpToolGuideHeadsPvsTests
     [
         ("get_pvs_stats", "cleaner times (a start with no end = mid-run)"),
         ("get_pvs_stats", "LATEST IS A TIME: the newest snapshot, not a window; as_of is when it was taken."),
-        ("get_pvs_stats", "looks back from now, not from as_of, over the top-5 databases by current size"),
+        ("get_pvs_stats", "ends there, else now: the top-5 databases by size"),
         ("get_pvs_stats", "Cleaner times are de-skewed to UTC, like as_of."),
         ("get_pvs_stats", "pct_of_database is null only if PVS size is unmeasured (pvs_measured false) or database size is missing or 0"),
         ("get_pvs_stats", "else measured 0 MB = 0.00"),

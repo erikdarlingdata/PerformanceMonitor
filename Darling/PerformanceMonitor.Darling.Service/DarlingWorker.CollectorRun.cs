@@ -73,11 +73,32 @@ public sealed partial class DarlingWorker
                 return;
             }
 
-            server.RunTimeSlots[name] = current with { LastRunUtc = now };
-            server.NextDue[name] = ComputeSeededNextDue(
-                now, current.IntervalMinutes, now, SeedJitter(serverId, current.IntervalMinutes * 60),
-                new RunTimeRule(current.RunAtMinute, serverId, server.Clock.ToUtc));
+            MoveHeldSlot(server, serverId, name, current, now);
         }
+    }
+
+    /// <summary>
+    /// #13585: a run the operator asked for, once its row is written, moves the held slot as a restart would from that row, so the
+    /// reads name the slot the service holds. A failed run counts too, as a failed scheduled run does.
+    /// </summary>
+    private static void RecordOperatorRun(ServerLoopState server, int serverId, string name)
+    {
+        lock (server.ScheduleLock)
+        {
+            if (server.RunTimeSlots.TryGetValue(name, out var current) && server.NextDue.ContainsKey(name))
+            {
+                MoveHeldSlot(server, serverId, name, current, DateTime.UtcNow);
+            }
+        }
+    }
+
+    /// <summary>Counts a run at <paramref name="ranUtc"/> in the held slot and sets the next one. The caller holds the schedule lock.</summary>
+    private static void MoveHeldSlot(ServerLoopState server, int serverId, string name, RunTimeSlot current, DateTime ranUtc)
+    {
+        server.RunTimeSlots[name] = current with { LastRunUtc = ranUtc };
+        server.NextDue[name] = ComputeSeededNextDue(
+            ranUtc, current.IntervalMinutes, ranUtc, SeedJitter(serverId, current.IntervalMinutes * 60),
+            new RunTimeRule(current.RunAtMinute, serverId, server.Clock.ToUtc));
     }
 
     /// <summary>The later of two optional last-run times; null only when both are.</summary>
@@ -108,6 +129,10 @@ public sealed partial class DarlingWorker
             _postgres!, runtime, collectorName, status, rowsCollected, sqlMs, storageMs, errorMessage, fanout, phases, drain,
             fetchPhases, sweepPeerMaxMs, logger, cancellationToken, readSource);
         RecordRunForBackoff(server, runtime, collectorName, status, errorMessage, timedOut);
+        if (DarlingSnapshotScope.IsActive)
+        {
+            RecordOperatorRun(server, runtime.ServerId, collectorName);
+        }
 
         /* #8528: a written row is the collector's own reading after any session start the ensure made, so the Capture Down
            self-alert judges it as it stands. Without the row the newest stored one is still from before the start (#13426). */

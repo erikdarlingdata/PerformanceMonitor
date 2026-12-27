@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
@@ -34,6 +35,56 @@ WHERE server_id = $1
 AND   collector_name = $2
 ORDER BY collection_time DESC, log_id DESC
 LIMIT 1";
+
+    /// <summary>The same read for the runs inside a range that ends in the past (#13447). $3 (exclusive) and $4 are the range.</summary>
+    public const string CollectorOutcomeInRangeSql = @"
+SELECT status, error_message, collection_time
+FROM collection_log
+WHERE server_id = $1
+AND   collector_name = $2
+AND   collection_time > $3
+AND   collection_time <= $4
+ORDER BY collection_time DESC, log_id DESC
+LIMIT 1";
+
+    /// <summary>
+    /// The run that explains an empty answer, or all null when there is none (#13447): the newest run inside <paramref name="range"/> when that
+    /// ends in the past (<see cref="WatchedRange.EndsInThePast"/>), else the newest run of all. A refused run explains a past range unless the watch
+    /// verdict outweighs it (<see cref="WatchVerdict.OutweighsRefusal"/>). The one rule for the service and the viewer.
+    /// </summary>
+    public static async Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> ReadOutcomeAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range, int commandTimeoutSeconds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var past = WatchedRange.IsPast(range) ? range : null;
+        await using var command = postgres.CreateCommand(past is null ? LatestCollectorOutcomeSql : CollectorOutcomeInRangeSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collectorName });
+        if (past is { } bounds)
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(bounds.StartUtc, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlDbType.Timestamp });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(bounds.EndUtc, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlDbType.Timestamp });
+        }
+
+        (string? Status, string? ErrorMessage, DateTime? ObservedUtc) outcome = (null, null, null);
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                outcome = (reader.IsDBNull(0) ? null : reader.GetString(0),
+                    reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
+            }
+        }
+
+        /* One refused run does not explain a past range that was watched in part or read back later. The caller's own watch verdict does. */
+        return past is { } judged && CollectorRuntimePrecondition.IsNamedSkip(outcome.Status)
+            && (await CollectorWatchReader.JudgeAsync(postgres, serverId, null, collectorName, judged.StartUtc, judged.EndUtc, cancellationToken: cancellationToken)).OutweighsRefusal
+            ? (null, null, null)
+            : outcome;
+    }
 
     /// <summary>The same read up to the end of a window (#13242). $3 is the window's end.</summary>
     public const string CollectorOutcomeAsOfSql = @"

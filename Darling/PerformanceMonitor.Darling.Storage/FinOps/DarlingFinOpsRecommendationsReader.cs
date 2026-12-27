@@ -415,7 +415,8 @@ AND   p.create_date > (SELECT capture_time FROM config)";
 
                     tdeDbNames = hasCapture && notCaptured.Count == 0 ? tdeHere : null;
                     tdeSecondaryOnly = tdeAllNames.Count > 0 && tdeHere.Count == 0
-                        && !string.Equals(f.AgReplicaRole.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase);
+                        && !string.Equals(f.AgReplicaRole.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase)
+                        && tdeAllNames.Exists(name => !CurrentDatabaseScope.IsDropped(currentDatabases, name));
                 }
 
                 if (!tdeSecondaryOnly)

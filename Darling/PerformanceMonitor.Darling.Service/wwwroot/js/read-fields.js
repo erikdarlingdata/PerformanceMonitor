@@ -95,7 +95,7 @@ export const READ_FIELDS = {
         { key: "note_summary", label: "Note", wrap: true, localizeText: true, plain: true },
         { key: "recovered_note", label: "Recovered", wrap: true, localizeText: true, plain: true, hideWhenEmpty: true },
         { key: "read_source", label: "Read source", wrap: true, hideWhenEmpty: true },
-        { key: "message", label: "Why not collected", wrap: true, localizeText: true, plain: true },
+        { key: "message", label: "Message", wrap: true, localizeText: true, plain: true },
       ],
     },
   },

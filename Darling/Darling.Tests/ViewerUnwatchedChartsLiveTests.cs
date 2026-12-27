@@ -259,6 +259,18 @@ public sealed class ViewerUnwatchedChartsLiveTests
                 await (Task)Call(tab, load, end.AddHours(-24), end, null)!;
                 await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded); // the bindings land
                 var over = compare == 1;
+                if (over)
+                {
+                    /* #13522: nobody watched the range, so a query that ran only in the baseline is not GONE, and the banner names the range. */
+                    await tab.BaselineNoteLanded;
+                    var said = ((System.Windows.Controls.TextBlock)tab.FindName(name + "ComparisonBanner")).Text;
+                    var row = ((System.Windows.Controls.DataGrid)tab.FindName(name + "ComparisonGrid")).Items.Cast<ComparisonItemBase>().Single();
+                    if (row.StatusBadge != "" || row.ExecutionDeltaPct is not null || !said.Contains("current range: ", StringComparison.Ordinal))
+                    {
+                        problems.Add($"{id} {name} baseline rows of an unwatched range: badge '{row.StatusBadge}', {row.ExecutionDeltaPct}, banner {said}");
+                    }
+                }
+
                 if (stripMessage.Opacity != (over ? 0 : 1) || note.Visibility != (over ? Visibility.Visible : Visibility.Collapsed)
                     || noteText.Visibility != Visibility.Visible || !noteText.Text.Contains(NoRun, StringComparison.Ordinal))
                 {

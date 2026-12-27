@@ -16,6 +16,16 @@ namespace PerformanceMonitor.Common;
 /// </summary>
 public static class CollectorDetailNote
 {
+    /// <summary>#13491: the status of a listed collector with a run time and no run in the health window, when the log holds an older run. It is not a health band.</summary>
+    public const string NoRecentRunStatus = "NO_RECENT_RUN";
+
+    /// <summary>#13491: the status of such a row: <see cref="NoRecentRunStatus"/>, or NEVER_RUN when the log holds no run.</summary>
+    public static string NoRunStatus(bool everRan) => everRan ? NoRecentRunStatus : CollectorHealthClassifier.NeverRun;
+
+    /// <summary>#13491: the sentence such a row carries.</summary>
+    public static string NoRunMessage(bool everRan) =>
+        everRan ? $"No run in the last {CollectionHealthWindow.Days} days." : "No run recorded.";
+
     /// <summary>The note when <c>full_detail=true</c>: nothing was cut.</summary>
     public const string FullDetail = "full_detail=true: every field is served for every collector below.";
 

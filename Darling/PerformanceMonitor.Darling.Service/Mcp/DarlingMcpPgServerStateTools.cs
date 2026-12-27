@@ -86,7 +86,7 @@ public sealed class DarlingMcpPgServerStateTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_buffer_usage", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_buffer_usage", cancellationToken)
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_buffer_usage", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
                     ?? McpHelpers.Status(
                         "empty",
                         $"No buffer pool contents recorded for {resolved.DisplayName} "

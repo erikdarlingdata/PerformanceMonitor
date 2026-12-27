@@ -274,7 +274,7 @@ public partial class ViewerServerTab
         var data = SystemHealthEntryRow.NewestFirst(dataReadTask.Result);
         ClientStep(timer, "system_health Entries grid build", () => ShowSystemHealthEntries(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
-        await ShowEngineGapAsync(SystemHealthEntriesNoDataMessage, "system_health_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(SystemHealthEntriesNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
     }
 
     internal const string SystemHealthEntriesEmptyText = "No system_health entries in this window.";

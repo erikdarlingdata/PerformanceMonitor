@@ -31,6 +31,9 @@ public partial class ViewerServerTab
 {
     private ChartHoverHelper? _collectorDurationHover;
 
+    /// <summary>#13585: the rows the last load listed for collectors with a run time and no run in the window.</summary>
+    private List<CollectorHealthRow> _noRunRows = [];
+
     /// <summary>
     /// Applies the shared chrome to the Duration Trends chart and wires its hover, before its first load so it does not flash white.
     /// </summary>
@@ -101,6 +104,8 @@ public partial class ViewerServerTab
         ApplyEngineGate(
             healthTask.Result, _server.DisplayName, _server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0,
             _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery, _collectorAddresses);
+        /* #13585: the last load's rows with no run stay until the run time read below replaces them, so they do not blink. */
+        healthTask.Result.AddRange(_noRunRows.Where(r => healthTask.Result.All(h => h.CollectorName != r.CollectorName)).ToList());
         await ShowCollectionHealthAsync(
             healthTask.Result, logTask.Result, durationTask.Result, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
             _collectionHealthFilterMgr!.UpdateData, _collectionLogFilterMgr!.UpdateData, RenderCollectorDurationChart, ShowCollectionCaveats,
@@ -123,6 +128,7 @@ public partial class ViewerServerTab
             return;
         }
 
+        _noRunRows = healthTask.Result.Where(r => r.NoRunInWindow).ToList();
         _collectionHealthFilterMgr!.UpdateData(healthTask.Result);
         CollapseEmptyCollectorColumns(healthTask.Result, runTimesRead: true);
         /* #8549: the two reads that follow the join are store reads too, so they are named rather than counted as client work. */

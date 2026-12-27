@@ -327,7 +327,7 @@ public sealed class McpStorageDatabaseNameFilterToolTests : IClassFixture<Shared
         })
         {
             var parameters = type.GetMethod(method)!.GetParameters();
-            var last = parameters[^1];
+            var last = parameters.Last(p => p.Name != "as_of");
             Assert.Equal("database_name", last.Name);
             Assert.Equal(Sentence, ((System.ComponentModel.DescriptionAttribute)last.GetCustomAttributes(typeof(System.ComponentModel.DescriptionAttribute), false).Single()).Description);
         }

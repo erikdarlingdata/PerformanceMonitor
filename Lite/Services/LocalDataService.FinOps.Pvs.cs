@@ -88,28 +88,24 @@ ORDER BY
     /// <para>#5312: <paramref name="databaseNames"/> is the saved database filter (null or empty = all). The top 5 rank among the
     /// chosen.</para>
     /// </summary>
-    public async Task<List<PvsTrendPoint>> GetPvsTrendAsync(int serverId, DateTime sinceUtc, IReadOnlyList<string>? databaseNames = null)
+    public async Task<List<PvsTrendPoint>> GetPvsTrendAsync(int serverId, DateTime sinceUtc, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        /* $1 server, $2 since, so the optional database list starts at $3. */
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 3, out var dbValues);
+        /* $1 server, $2 since, then the two as-of bounds when given, then the optional database list. */
+        var dbClause = BuildDbInClause(databaseNames, "database_name", asOfUtc is null ? 3 : 5, out var dbValues);
         /* #7216: the newest-row lookup below has no time bound, so through the v_ view it read every archived row of
            pvs_stats. The hot table holds the newest row of any server that is still being collected, so the view is read
            only for a server with no hot row (collection stopped and archival moved every row out), which still shows the
            last values it had (the same shape as #7000's memory and properties reads). */
-        var pvsRelation = await HotTableHasServerAsync(connection, "pvs_stats", serverId) ? "pvs_stats" : "v_pvs_stats";
+        var pvsRelation = asOfUtc is null && await HotTableHasServerAsync(connection, "pvs_stats", serverId) ? "pvs_stats" : "v_pvs_stats";
         /* The chart's own points stay on the view: they are bounded by the window ($2), so the archive is pruned. */
         command.CommandText = $@"
 WITH top_dbs AS (
     SELECT database_name
     FROM {pvsRelation}
     WHERE server_id = $1
-    AND   collection_time = (
-        SELECT MAX(collection_time)
-        FROM {pvsRelation}
-        WHERE server_id = $1
-    ){dbClause}
+    AND   {NewestSnapshotClause(pvsRelation, asOfUtc, 3)}{dbClause}
     ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name
     LIMIT 5
 )
@@ -123,10 +119,11 @@ SELECT
 FROM v_pvs_stats p
 JOIN top_dbs t ON t.database_name = p.database_name
 WHERE p.server_id = $1
-AND   p.collection_time >= $2
+AND   p.collection_time >= $2{(asOfUtc is null ? "" : " AND p.collection_time <= $4")}
 ORDER BY lower(p.database_name), p.database_name, p.collection_time";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified) });
+        AddAsOf(command, asOfUtc, PerformanceMonitor.Common.AsOfSnapshot.HourlyLookback);
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 
@@ -171,9 +168,9 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     /// <returns><c>UnfilteredRows</c> is the newest snapshot with every database, read only when a filter matched nothing in it
     /// (null otherwise).</returns>
     public async Task<PvsLatestRead> ReadPvsStatsLatestAsync(
-        int serverId, ServerManager serverManager, IReadOnlyList<string>? databaseNames = null)
+        int serverId, ServerManager serverManager, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
-        var rows = await GetPvsStatsLatestAsync(serverId, databaseNames);
+        var rows = await GetPvsStatsLatestAsync(serverId, databaseNames, asOfUtc);
 
         /* The anchor is the snapshot the rows came from. A filter that matched none of the newest snapshot has no row to read it from, so
            the unfiltered newest snapshot supplies it (and the tool's "other databases" probe reuses it). */
@@ -181,7 +178,7 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
         List<PvsStatsRow>? unfiltered = null;
         if (snapshot is null && databaseNames is { Count: > 0 })
         {
-            unfiltered = await GetPvsStatsLatestAsync(serverId);
+            unfiltered = await GetPvsStatsLatestAsync(serverId, asOfUtc: asOfUtc);
             if (unfiltered.Count > 0) snapshot = unfiltered[0].CollectionTime;
         }
 
@@ -200,16 +197,16 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     /// <para>#5312: <paramref name="databaseNames"/> is the saved database filter (null or empty = all). It narrows the outer rows only,
     /// so the newest snapshot is still the server's.</para>
     /// </summary>
-    public async Task<List<PvsStatsRow>> GetPvsStatsLatestAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
+    public async Task<List<PvsStatsRow>> GetPvsStatsLatestAsync(int serverId, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 2, out var dbValues);
+        var dbClause = BuildDbInClause(databaseNames, "database_name", asOfUtc is null ? 2 : 4, out var dbValues);
         /* #7216: the newest-row lookups below have no time bound, so through the v_ view they read every archived row of
            pvs_stats. The hot table holds the newest row of any server that is still being collected, so the view is read
            only for a server with no hot row (collection stopped and archival moved every row out), which still shows the
            last values it had (the same shape as #7000's memory and properties reads). */
-        var pvsRelation = await HotTableHasServerAsync(connection, "pvs_stats", serverId) ? "pvs_stats" : "v_pvs_stats";
+        var pvsRelation = asOfUtc is null && await HotTableHasServerAsync(connection, "pvs_stats", serverId) ? "pvs_stats" : "v_pvs_stats";
         command.CommandText = $@"
 SELECT
     database_name,
@@ -230,14 +227,11 @@ SELECT
     collection_time
 FROM {pvsRelation}
 WHERE server_id = $1
-AND   collection_time = (
-    SELECT MAX(collection_time)
-    FROM {pvsRelation}
-    WHERE server_id = $1
-){dbClause}
+AND   {NewestSnapshotClause(pvsRelation, asOfUtc)}{dbClause}
 ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        AddAsOf(command, asOfUtc, PerformanceMonitor.Common.AsOfSnapshot.HourlyLookback);
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 

@@ -337,7 +337,7 @@ public sealed class DarlingMcpQueryHeatmapTools
         /* #10212: the collector's newest run speaks only where the window holds no measured answer. A window with captures, all of them idle,
            is measured (the answer at the end), so today's run does not replace it. The rest says nothing was measured: a named skip is
            asked before the window notice, the healthy-empty message and the unavailable text. Lite's twin. */
-        if (!(hasAny && hasInWindow) && await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } precondition)
+        if (!(hasAny && hasInWindow) && await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_stats", (start, end), cancellationToken) is { } precondition)
         {
             return precondition;
         }

@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -25,7 +26,7 @@ public sealed class PgStatementWaitsInsightsNoteTests
 {
     private const long QueryId = 3301;
 
-    private static string Json(bool? insightsRows, string? latestStatus = null)
+    private static string Json(bool? insightsRows, string? latestStatus = null, bool pastRange = false)
     {
         var row = new DarlingPgStatementReader.PgStatementRow(
             QueryId: QueryId, DatabaseId: 16384, Calls: 100, TotalExecTimeMs: 5000, RowsReturned: 250, MaxExecTimeMs: 91.5,
@@ -39,7 +40,7 @@ public sealed class PgStatementWaitsInsightsNoteTests
         return DarlingMcpPgStatementTools.BuildTopQueriesJson(
             "pg-target-01", 24, page, 20,
             statementWaits: new DarlingPgWaitSamplingReader.StatementWaitsRead("ok", "service_sampled", byQuery, InsightsRows: insightsRows),
-            insightsLatestStatus: latestStatus);
+            insightsLatestStatus: latestStatus, pastRange: pastRange);
     }
 
     private static JsonElement Source(string json) => JsonDocument.Parse(json).RootElement.GetProperty("waits_source").Clone();
@@ -77,11 +78,16 @@ public sealed class PgStatementWaitsInsightsNoteTests
     [Theory]
     [InlineData("PERMISSIONS", "permissions", "pi:DescribeDimensionKeys")]
     [InlineData("EXTENSION_MISSING", "off", "Performance Insights is off")]
-    public void AWindowWithNoPerformanceInsightsRows_SaysWhatItsNewestRunFound(string latest, string status, string noteHas)
+    [InlineData("PERMISSIONS", "permissions", "were not read in this range: the monitoring role lacked pi:DescribeDimensionKeys", true)]
+    [InlineData("EXTENSION_MISSING", "off", "were not read in this range: Performance Insights was off", true)]
+    public void AWindowWithNoPerformanceInsightsRows_SaysWhatItsNewestRunFound(string latest, string status, string noteHas, bool pastRange = false)
     {
-        var insights = Source(Json(insightsRows: false, latestStatus: latest)).GetProperty("performance_insights");
+        var insights = Source(Json(insightsRows: false, latestStatus: latest, pastRange)).GetProperty("performance_insights");
         Assert.Equal(status, insights.GetProperty("status").GetString());
-        Assert.Contains(noteHas, insights.GetProperty("note").GetString());
+        var note = insights.GetProperty("note").GetString()!;
+        Assert.Contains(noteHas, note);
+        Assert.Equal(!pastRange, note.Contains(" are not read", StringComparison.Ordinal));
+        Assert.Equal(!pastRange, note.Contains(" lacks ", StringComparison.Ordinal) || note.Contains(" is off", StringComparison.Ordinal));
     }
 
     [Fact]

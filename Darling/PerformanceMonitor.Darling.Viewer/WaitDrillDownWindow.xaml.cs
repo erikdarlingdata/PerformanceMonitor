@@ -118,9 +118,9 @@ public partial class WaitDrillDownWindow : Window
     private async Task LoadCorrelatedDataAsync(WaitClassification classification)
     {
         /* Fetch ALL queries in the range (no wait-type filter) — the correlated waits are too brief to
-           show as the waiter's own wait_type. #4239: capped to the newest 1,000 of the window; TotalCount is
-           the pre-cap match count so the note below only appears when the cap actually trimmed something. */
-        var (totalCount, data) = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc);
+           show as the waiter's own wait_type. The read is cut by the figure this window sorts by (#13459); TotalCount
+           is the count before the cap, so the note appears only when the cap left rows out. */
+        var (totalCount, data) = await _dataService.GetRankedQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc, classification.SortProperty);
         if (data.Count == 0)
         {
             PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync("No query snapshots found in this window."));
@@ -130,61 +130,31 @@ public partial class WaitDrillDownWindow : Window
         data = SortByProperty(data, classification.SortProperty);
         _filterManager.UpdateData(data);
         SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(data)}" +
-            (data.Count < totalCount ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", showing newest 1,000 of {totalCount:N0}") : "");
+            Appended(RankedCutText(classification.SortProperty, data.Count, totalCount));
         ApplyInitialSort(classification.SortProperty);
     }
 
     private async Task LoadChainDataAsync(WaitClassification classification)
     {
-        var waiters = await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
-        if (waiters.Count == 0)
-        {
-            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
-            return;
-        }
-
-        /* #7573: includeMonitor, so a chain headed by a monitor session still walks to its head.
-           #4239: allSnapshots is now capped to the newest 1,000 of the window (see LoadCorrelatedDataAsync) —
-           the chain walk below only sees those rows, so a head blocker whose own snapshot falls outside the
-           newest 1,000 is missed. truncationNote surfaces that instead of silently absorbing it. */
-        var (allTotalCount, allSnapshots) = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc, includeMonitor: true);
-        var truncationNote = allSnapshots.Count < allTotalCount ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", showing newest 1,000 of {allTotalCount:N0} snapshots") : "";
-
-        var headBlockerInfos = WalkBlockingChains(waiters.Select(ToSnapshotInfo), allSnapshots.Select(ToSnapshotInfo));
-
-        if (headBlockerInfos.Count == 0)
-        {
-            _filterManager.UpdateData(waiters);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(waiters)}, No blocking chains found, showing waiters{truncationNote}";
-            return;
-        }
-
-        /* Look up the original full rows for each head blocker and stamp the chain metadata. */
-        var snapshotLookup = allSnapshots
-            .GroupBy(s => (s.CollectionTime, s.SessionId))
-            .ToDictionary(g => g.Key, g => g.First());
-
-        var headBlockerRows = new List<ViewerQuerySnapshotRow>();
-        foreach (var hb in headBlockerInfos)
-        {
-            if (snapshotLookup.TryGetValue((hb.CollectionTime, hb.SessionId), out var row))
-            {
-                row.BlockedSessionCount = hb.BlockedSessionCount;
-                row.ChainBlockingPath = hb.BlockingPath;
-                headBlockerRows.Add(row);
-            }
-        }
+        var (chains, headBlockerRows) = await _dataService.GetHeadBlockersAsync(_serverId, _waitType, _fromUtc, _toUtc);
 
         if (headBlockerRows.Count == 0)
         {
+            var waiters = chains.WaiterCount == 0 ? [] : await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
+            if (waiters.Count == 0)
+            {
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
+                return;
+            }
+
             _filterManager.UpdateData(waiters);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(waiters)}, Head blockers not in snapshots, showing waiters{truncationNote}";
+            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(waiters)}, No blocking chains found, showing waiters{Appended(chains.CutText())}";
             return;
         }
 
         InsertChainColumn();
         _filterManager.UpdateData(headBlockerRows);
-        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(waiters.Count, "waiting session")}, {classification.Description}, {GetTimeRangeDescription(headBlockerRows)}{truncationNote}";
+        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(chains.WalkedWaiterCount, "waiting request")}, {classification.Description}, {GetTimeRangeDescription(headBlockerRows)}{Appended(chains.CutText())}";
     }
 
     /// <summary>Inserts the "Blocking Path" chain column at the front (Lite's InsertChainColumns —
@@ -237,21 +207,7 @@ public partial class WaitDrillDownWindow : Window
         WarningText.SetResourceReference(TextBlock.ForegroundProperty, "InfoTextBrush");
     }
 
-    private static SnapshotInfo ToSnapshotInfo(ViewerQuerySnapshotRow row) => new()
-    {
-        SessionId = row.SessionId,
-        BlockingSessionId = row.BlockingSessionId,
-        CollectionTime = row.CollectionTime,
-        DatabaseName = row.DatabaseName,
-        Status = row.Status,
-        QueryText = row.QueryText,
-        WaitType = row.WaitType,
-        WaitTimeMs = row.WaitTimeMs,
-        CpuTimeMs = row.CpuTimeMs,
-        Reads = row.Reads,
-        Writes = row.Writes,
-        LogicalReads = row.LogicalReads,
-    };
+    private static string Appended(string cut) => cut.Length == 0 ? "" : ", " + cut;
 
     /// <summary>Sorts the rows by the classified metric (Lite's SortByProperty). Pure, unit-tested.</summary>
     internal static List<ViewerQuerySnapshotRow> SortByProperty(List<ViewerQuerySnapshotRow> data, string property) =>
@@ -420,7 +376,7 @@ public partial class WaitDrillDownWindow : Window
 
     /// <summary>
     /// Fetches this row's plan by its natural key, preferring the stored actual (live) plan and falling back to the estimated one.
-    /// The rows come only from the two store reads (<c>GetQuerySnapshotsByWaitTypeAsync</c>, <c>GetLatestQuerySnapshotsAsync</c>),
+    /// The rows come only from store reads,
     /// never the live DMV path, so there is no in-row plan to check first (#4239).
     /// </summary>
     private async Task<(string? PlanXml, bool IsActual)> FetchSnapshotPlanAsync(ViewerQuerySnapshotRow row)

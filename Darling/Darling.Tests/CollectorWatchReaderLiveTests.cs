@@ -91,7 +91,7 @@ FROM (VALUES ('deadlocks', 0), ('query_stats', 5)) AS r (collector, stored), gen
             {
                 var single = await CollectorWatchReader.JudgeAsync(store, server, null, collector, end.AddHours(-hours), end, cancellationToken: ct);
                 var batched = many.GetValueOrDefault((server, collector)) ?? WatchVerdict.Unknown;
-                Assert.Equal((server, collector, hours, single.State, single.Sentence), (server, collector, hours, batched.State, batched.Sentence));
+                Assert.Equal((server, collector, hours, single.State, single.Sentence, single.UnwatchedGaps), (server, collector, hours, batched.State, batched.Sentence, batched.UnwatchedGaps));
                 states.Add(batched.State);
             }
         }

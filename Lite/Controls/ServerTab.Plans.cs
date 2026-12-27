@@ -406,12 +406,6 @@ public partial class ServerTab : UserControl
                 if (string.IsNullOrEmpty(planXml))
                     planXml = await FetchPlanByHash(stats.QueryHash, stats.DatabaseName);
                 break;
-            case QueryStatsHistoryRow hist:
-                label = "Est Plan - History";
-                // History rows no longer carry per-row plan XML — fetch on demand by hash
-                if (!string.IsNullOrEmpty(hist.QueryHash))
-                    planXml = await FetchPlanByHash(hist.QueryHash, databaseName: null);
-                break;
             case ProcedureStatsRow proc:
                 label = $"Est Plan - {proc.FullName}";
                 queryText = proc.FullName;
@@ -772,7 +766,8 @@ public partial class ServerTab : UserControl
         if (grid?.CurrentItem is not DeadlockProcessDetail row) return;
 
         await ViewDeadlockProcessPlanAsync(
-            row.DeadlockGraphXml, row.ProcessId, row.IsVictim, row.Spid, row.DatabaseName, row.SqlText);
+            row.DeadlockGraphXml, row.ProcessId, row.IsVictim, row.Spid,
+            row.PlanDatabaseName(row.DatabaseName, _engineEdition), row.SqlText);
     }
 
     /* The deadlock-process plan lookup behind both the grid's context item and the graph viewer's Properties

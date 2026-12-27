@@ -15,7 +15,8 @@ namespace PerformanceMonitor.Analysis;
 /// <summary>
 /// <c>pg_write</c>: checkpoint / WAL pressure. <c>PG_CHECKPOINT_PRESSURE</c> grades the requested-vs-timed checkpoint ratio, as a rate.
 ///
-/// <para>A requested checkpoint means WAL reached <c>max_wal_size</c> first, but the finding share is not an engine line, so the fact
+/// <para>WAL that reaches <c>max_wal_size</c>, a <c>CHECKPOINT</c> statement and a base backup each request a
+/// checkpoint, and the counters do not say which. The finding share is not an engine line, so the fact
 /// carries <c>threshold_lineage = 0</c>. One-minute counters cannot resolve the <c>checkpoint_warning</c> spacing, so it is not a
 /// bar.</para>
 ///

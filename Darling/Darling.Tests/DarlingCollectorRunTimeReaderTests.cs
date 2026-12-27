@@ -251,4 +251,21 @@ public sealed class DarlingCollectorRunTimeReaderTests
         /* The slot of the run's own date plus seven days, with this server's spread. */
         Assert.Equal(lastRun.Date.AddDays(7).AddMinutes(TwoAm) + CollectorRunTime.Spread(ServerId), next);
     }
+
+    /* #13609: a missed slot waits for the next day's, in the read and in a service that was running when it passed. */
+    [Fact]
+    public void AWeeklySlotThatWasMissed_IsFollowedByTheNextDaysSlot_InTheReadAndInTheRunningService()
+    {
+        /* 03:00 nine days ago: past that day's slot and its spread. */
+        const int weekly = 7 * 1440;
+        var ran = Ago(9 * 24 + 9);
+        var reading = Compute([Fleet(Daily, TwoAm, frequency: weekly)], Row(Daily, ran))[Daily];
+        Assert.Equal(Now.Date.AddDays(1), reading.NextRunUtc!.Value.Date);
+
+        var ranUtc = DateTime.SpecifyKind(ran, DateTimeKind.Utc);
+        var due = CollectorRunTime.NextDue(ranUtc, ranUtc, TwoAm, weekly, ServerId, CollectorRunTime.LocalIsUtc);
+        var step = DarlingWorker.StepRunTimeCollector(
+            due, Now, due, weekly, new DarlingWorker.RunTimeRule(TwoAm, ServerId, CollectorRunTime.LocalIsUtc), TimeSpan.Zero);
+        Assert.Equal(reading.NextRunUtc, step.NextDue);
+    }
 }
