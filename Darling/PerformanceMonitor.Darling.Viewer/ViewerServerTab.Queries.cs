@@ -224,6 +224,8 @@ public partial class ViewerServerTab
         public Func<Task<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLatest { get; init; }
         /* #13682, #13703: what the run behind that batch did not read, handed the batch's time. */
         public Func<DateTime, Task<SnapshotRunReach?>>? ActiveQueriesLatestReach { get; init; }
+        /* #13720: what the runs of a range did not read, handed (start, end) and the picked databases. */
+        public Func<DateTime, DateTime, IReadOnlyList<string>, Task<PerformanceMonitor.Collectors.SnapshotRangeReach>>? ActiveQueriesRangeReach { get; init; }
         public Func<Task<bool>>? LongQueryTraceEnabled { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? LongQueriesDataStart { get; init; }
         public Func<DateTime, DateTime, Task<List<ViewerLongQueryRow>>>? LongQueries { get; init; }

@@ -411,6 +411,11 @@ public sealed partial class ViewerDataService
     internal Task<SnapshotRunReach?> GetSnapshotRunReachAsync(int serverId, DateTime captureTimeUtc, CancellationToken cancellationToken = default) =>
         SnapshotRunNotes.ReadAsync(_dataSource, serverId, captureTimeUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
 
+    /// <summary>What the snapshot runs of the range did not read of the picked databases, empty for every database (#13720).</summary>
+    internal Task<PerformanceMonitor.Collectors.SnapshotRangeReach> GetSnapshotRangeReachAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string> picked, CancellationToken cancellationToken = default) =>
+        SnapshotRunNotes.ReadRangeAsync(_dataSource, serverId, startUtc, endUtc, picked, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+
     /// <summary>
     /// The stored estimated plan for one snapshot row. query_snapshots enforces no key uniqueness, so <c>IS NOT NULL</c> and
     /// <c>LIMIT 1</c> keep a duplicate from shadowing the real one.

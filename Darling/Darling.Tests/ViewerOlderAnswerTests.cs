@@ -1099,6 +1099,26 @@ public sealed class ViewerOlderAnswerTests
         Assert.Equal("", label.Text);
     });
 
+    /// <summary>#13720: an empty range whose runs all missed the picked database says so in the grid, not that nothing ran.</summary>
+    [Fact]
+    public void AnEmptyRangeThatNoRunRead_NamesThePickedDatabaseInTheGrid() => RunThemed(async () =>
+    {
+        var server = new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineEdition: CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), server) { SlowLoadSink = _ => { } };
+        ((HashSet<string>)typeof(ViewerServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("beta");
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            ActiveQueriesPick = (_, _) => Task.FromResult((0, new List<ViewerQuerySnapshotRow>())),
+            ActiveQueriesRangeReach = (_, _, picked) => Task.FromResult(
+                SnapshotRangeReach.Of([(EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, ["beta"], "timeout"), 3)], picked)),
+        };
+        var grid = (DataGrid)tab.FindName("QuerySnapshotsGrid");
+
+        typeof(ViewerServerTab).GetMethod("OnActiveQueriesSlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(Day, Day.AddHours(1))]);
+        await UntilAsync(() => EmptyState.GetText(grid) is { } text && text.Contains("beta", StringComparison.Ordinal));
+        Assert.Contains("3 of 3", EmptyState.GetText(grid), StringComparison.Ordinal);
+    });
+
     /// <summary>#13502: an older Long Queries load learns last that the trace was off, after the newer one learned that it is on.</summary>
     [Theory]
     [InlineData(false)]

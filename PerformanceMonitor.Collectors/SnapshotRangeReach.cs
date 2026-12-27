@@ -44,6 +44,13 @@ public sealed record SnapshotRangeReach(bool EveryRunMissed, string? Text)
     }
 
     /// <summary>
+    /// What an empty grid or strip over the range says. <paramref name="note"/> is why the range is no all-clear, or null, and
+    /// <paramref name="ownText"/> is the surface's own sentence.
+    /// </summary>
+    public string EmptyText(string? note, string ownText) =>
+        Text is null ? note ?? ownText : EveryRunMissed ? Text : $"{note ?? ownText} {Text}";
+
+    /// <summary>
     /// The reach of the runs in <paramref name="notes"/>, each distinct collection_log note with its number of runs, for the
     /// <paramref name="picked"/> databases (empty = every database).
     /// </summary>

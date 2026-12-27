@@ -195,7 +195,8 @@ public partial class ServerTab : UserControl
                 var text = EmptyPanelText("query_snapshots", data.Count, ownText);
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 await ShowEmptyStripWatchedAsync(ActiveQueriesSlicer, load, ActiveQueriesWindowTruncatedBanner, ownText, text == ownText ? null : text,
-                    () => JudgeRelationForBannerAsync(QueryWindowRelation.QuerySnapshots, windowStart, windowEnd, overRows: false));
+                    () => JudgeRelationForBannerAsync(QueryWindowRelation.QuerySnapshots, windowStart, windowEnd, overRows: false),
+                    async () => (await SnapshotRangeReachAsync(windowStart, windowEnd, SelectedDatabaseFilter ?? [])).EmptyText(null, ownText));
             }
             else
                 ActiveQueriesSlicer.LoadData(data, "Sessions", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
@@ -235,6 +236,7 @@ public partial class ServerTab : UserControl
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc, overRows: snapshots.Count > 0, mine: mine);
             if (!mine.IsNewest) return;
             HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
+            await ShowSnapshotGridNoteAsync(snapshots.Count, (e.StartUtc, e.EndUtc));
         }),
             ex => AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnActiveQueriesSlicerChanged failed: {ex.Message}"));
     }
