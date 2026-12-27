@@ -217,6 +217,7 @@ public partial class ViewerServerTab
         if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
         {
             _ = TraceEnabledOrNullAsync(traceTask);
+            _ = DataStartAnswerAsync(dataStartTask, "Long Queries");
             return;
         }
 
@@ -236,6 +237,7 @@ public partial class ViewerServerTab
 
         if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
         {
+            _ = DataStartAnswerAsync(dataStartTask, "Long Queries");
             return;
         }
 
@@ -256,6 +258,7 @@ public partial class ViewerServerTab
         await Task.WhenAny(dataStartTask);
         if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
         {
+            _ = DataStartAnswerAsync(dataStartTask, "Long Queries");
             return;
         }
 

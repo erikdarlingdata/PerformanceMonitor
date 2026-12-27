@@ -110,7 +110,8 @@ public partial class InvestigationPracticePanel : UserControl
         try
         {
             var (rows, _) = await _dataService.GetInvestigationFeedbackListAsync(days);
-            /* #13606: a load that began later, for another range perhaps, owns the lists. */
+            var scores = await _dataService.GetInvestigationPracticeScoresAsync(days);
+            /* #13606: a load that began later owns the lists. Both are filled together, so they are always of one range. */
             if (load != _practiceLoad)
             {
                 return;
@@ -120,12 +121,6 @@ public partial class InvestigationPracticePanel : UserControl
             foreach (var row in rows.Where(r => r.Feedback.Count > 0))
             {
                 _cases.Add(new PracticeCaseItem(row));
-            }
-
-            var scores = await _dataService.GetInvestigationPracticeScoresAsync(days);
-            if (load != _practiceLoad)
-            {
-                return;
             }
 
             PracticeScoresGrid.ItemsSource = scores.Select(s => new PracticeScoreItem(s)).ToList();
