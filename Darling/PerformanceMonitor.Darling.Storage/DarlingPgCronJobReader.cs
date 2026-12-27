@@ -178,18 +178,19 @@ public static class DarlingPgCronJobReader
         return await reader.ReadAsync(cancellationToken) ? (reader.GetInt64(0), reader.GetInt64(1)) : (0, 0);
     }
 
-    /* $1 server_id, $2/$3 window (naive UTC). No row when no run is logged in the window. */
+    /* $1 server_id, $2/$3 window (naive UTC). No row when no run succeeded in the window. A failed run stores no jobs and logs no such note. */
     private const string CronJobsHiddenSql =
         "SELECT coalesce(strpos(error_message, '" + PgCronJobRunsCollector.JobsHiddenMeasurement + "=') > 0, false)\n"
         + "FROM collect.collection_log\n"
         + "WHERE server_id = $1\n"
         + "AND   collector_name = 'pg_cron_job_runs'\n"
+        + "AND   status = '" + CollectorRuntimePrecondition.CollectorSuccessStatus + "'\n"
         + "AND   collection_time > $2\n"
         + "AND   collection_time <= $3\n"
         + "ORDER BY collection_time DESC\n"
         + "LIMIT 1";
 
-    /// <summary>#13217: whether the newest run in the window recorded that row security may hide jobs of other logins.</summary>
+    /// <summary>#13217: whether the newest run that succeeded in the window recorded that row security may hide jobs of other logins.</summary>
     public static async Task<bool> ReadJobsHiddenAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {

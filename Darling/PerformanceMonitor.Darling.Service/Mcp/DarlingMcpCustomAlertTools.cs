@@ -565,13 +565,17 @@ public sealed class DarlingMcpCustomAlertTools
         "current_value is no-data (an empty window, or a measure that is NULL for that server) and never breaches. " +
         "When no monitored server is in scope for the rule (an empty tag, or a servers list matching none), the answer is " +
         "{status:\"no_in_scope_servers\", rule_id, name, note, results:[]} instead of the per-server list; a normal run's " +
-        "response carries no top-level status field at all, so an empty results array only ever means " +
-        "no_in_scope_servers, never a run that quietly skipped every server.")]
+        "response carries no top-level status field at all. One call takes at most 40 seconds: a test that runs out of time answers " +
+        "status:\"partial\" with the servers read so far in results and the names of the others in servers_not_reached. Nothing is known " +
+        "about a server not reached, so an empty results array under partial is not an all-clear.")]
     public static async Task<string> TestCustomAlertRule(
         NpgsqlDataSource postgres,
         [Description("The id of a SAVED rule to test (from list_custom_alert_rules). Provide this OR definition, not both.")] long? rule_id = null,
-        [Description("A rule definition JSON to test WITHOUT saving it (same shape as validate_custom_alert_rule). Provide this OR rule_id.")] string? definition = null)
+        [Description("A rule definition JSON to test WITHOUT saving it (same shape as validate_custom_alert_rule). Provide this OR rule_id.")] string? definition = null,
+        CancellationToken cancellationToken = default)
     {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(RuleTestTimeLimit);
         try
         {
             // Exactly one input: rule_id XOR definition (== is true when both provided or both omitted).
@@ -587,7 +591,7 @@ public sealed class DarlingMcpCustomAlertTools
             if (rule_id.HasValue)
             {
                 var store = new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds);
-                var got = await store.GetAsync(rule_id.Value);
+                var got = await store.GetAsync(rule_id.Value, limit.Token);
                 if (got is not CustomAlertRuleResult.Ok ok || ok.Rule is null)
                 {
                     return Outcome("not_found", $"No custom alert rule with id {rule_id.Value}.");
@@ -620,11 +624,11 @@ public sealed class DarlingMcpCustomAlertTools
             // uses (#3350). A tag-scoped rule resolves its tag's current members from config.server_tag_map on
             // this same least-privilege mcp/viewer pool (which carries SELECT on the config tag tables); an
             // All/Servers rule is decided purely from the storage name and never hits the tag tables.
-            var servers = await DarlingServerResolver.LoadEnabledAsync(postgres);
+            var servers = await DarlingServerResolver.LoadEnabledAsync(postgres, limit.Token);
             IReadOnlySet<int>? tagServerIds = null;
             if (def.ScopeMode == CustomAlertScopeMode.Tag && def.ScopeTagId is int tagId)
             {
-                var members = await new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds).ListTagMembersAsync(new[] { tagId });
+                var members = await new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds).ListTagMembersAsync(new[] { tagId }, limit.Token);
                 tagServerIds = members.TryGetValue(tagId, out var ids) ? ids : null;
             }
 
@@ -650,52 +654,113 @@ public sealed class DarlingMcpCustomAlertTools
             // SHARED per-server scalar seam the evaluator's sweep uses, so the value can never diverge. The
             // mcp-role `postgres` is the least-privilege pool (statement_timeout + ACL) — never the owner pool.
             var now = DateTime.UtcNow;
-            var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, CancellationToken.None);
-            var composedSeconds = await McpCommandDeadlines.ResolveComposedQuerySecondsAsync(postgres, CancellationToken.None);
-
-            var results = new List<object>(inScope.Count);
-            foreach (var server in inScope)
-            {
-                var value = await CustomAlertEvaluator.EvaluateScalarNowAsync(
-                    postgres, def, server.ServerName, now, rollups, coverage, composedSeconds, logger: null, CancellationToken.None);
-                var (breaching, severity) = CustomAlertEvaluator.ClassifyTestValue(def, value);
-
-                // #10165: a labelBy rule that would fire names the dimension value behind its max or min, the one extra read a live fire makes.
-                // A failed or empty read leaves the answer without a label, as it leaves a live fire, and label_status says which.
-                string? label = null;
-                string? labelStatus = null;
-                if (breaching && def.LabelBy is not null)
+            (RollupAvailability Rollups, RollupCoverage Coverage, int Seconds)? context = null;
+            var run = await TestServersAsync(
+                def,
+                inScope.Select(s => (s.ServerName, s.DisplayName ?? s.ServerName)).ToList(),
+                async (storageName, ct) =>
                 {
-                    (label, labelStatus) = await ReadLabelWithStatusAsync(() => CustomAlertEvaluator.ReadExtremeLabelAsync(
-                        postgres, def, server.ServerName, now, rollups, coverage, composedSeconds, logger: null, CancellationToken.None));
-                }
+                    if (context is null)
+                    {
+                        var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, ct);
+                        context = (rollups, coverage, await McpCommandDeadlines.ResolveComposedQuerySecondsAsync(postgres, ct));
+                    }
 
-                results.Add(new
+                    var c = context.Value;
+                    return await CustomAlertEvaluator.EvaluateScalarNowAsync(
+                        postgres, def, storageName, now, c.Rollups, c.Coverage, c.Seconds, logger: null, ct);
+                },
+                (storageName, ct) =>
                 {
-                    server = server.DisplayName ?? server.ServerName,
-                    current_value = value,
-                    breaching,
-                    severity = severity?.ToString(),
-                    no_data = value is null,
-                    label_status = labelStatus,
-                    label_by = label is null ? null : def.LabelBy!.Name,
-                    label = label is null ? null : CustomAlertEvaluator.SanitizeDisplayText(label, CustomAlertEvaluator.MaxLabelValueLength),
-                });
-            }
-
-            return JsonSerializer.Serialize(new
-            {
-                rule_id = resolvedId,
-                name = ruleName,
-                note = HysteresisNote,
-                results,
-            }, McpHelpers.JsonOptions);
+                    var c = context!.Value;
+                    return CustomAlertEvaluator.ReadExtremeLabelAsync(
+                        postgres, def, storageName, now, c.Rollups, c.Coverage, c.Seconds, logger: null, ct);
+                },
+                limit.Token,
+                cancellationToken);
+            return FormatRuleTest(resolvedId, ruleName, run);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return McpHelpers.FormatError("test_custom_alert_rule", new TimeoutException(
+                $"the {RuleTestTimeLimit.TotalSeconds:0}-second limit ended the test before it had the rule and its servers, so no server was tested."));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return McpHelpers.FormatError("test_custom_alert_rule", ex);
         }
     }
+
+    /// <summary>The time one rule test may take. It is under the Viewer's 45-second wait for a command, so the answer arrives while
+    /// the Viewer still listens (#13393).</summary>
+    internal static readonly TimeSpan RuleTestTimeLimit = TimeSpan.FromSeconds(40);
+
+    /// <summary>One tested server's row, named as the answer writes it.</summary>
+    internal sealed record RuleTestRow(
+        string server, double? current_value, bool breaching, string? severity, bool no_data, string? label_status, string? label_by, string? label);
+
+    /// <summary>The servers a rule test read, and the names of those the time limit left unread.</summary>
+    internal sealed record RuleTestRun(IReadOnlyList<RuleTestRow> Results, IReadOnlyList<string> NotReached);
+
+    /// <summary>
+    /// Reads the rule on each server in turn. When <paramref name="timeLimit"/> fires, the server being read and those after it are
+    /// not reached. When <paramref name="cancellationToken"/> fires, nobody waits for the answer and the test throws.
+    /// </summary>
+    internal static async Task<RuleTestRun> TestServersAsync(
+        CustomAlertRuleDefinition def, IReadOnlyList<(string StorageName, string Label)> servers,
+        Func<string, CancellationToken, Task<double?>> readValue, Func<string, CancellationToken, Task<string?>> readLabel,
+        CancellationToken timeLimit, CancellationToken cancellationToken)
+    {
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(timeLimit, cancellationToken);
+        var results = new List<RuleTestRow>(servers.Count);
+        foreach (var (storageName, name) in servers)
+        {
+            double? value;
+            try
+            {
+                either.Token.ThrowIfCancellationRequested();
+                value = await readValue(storageName, either.Token);
+            }
+            catch (Exception) when (timeLimit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            var (breaching, severity) = CustomAlertEvaluator.ClassifyTestValue(def, value);
+
+            // #10165: a labelBy rule that would fire names the dimension value behind its max or min, the one extra read a live fire makes.
+            // A failed or empty read leaves the answer without a label, as it leaves a live fire, and label_status says which.
+            string? label = null;
+            string? labelStatus = null;
+            if (breaching && def.LabelBy is not null)
+            {
+                (label, labelStatus) = await ReadLabelWithStatusAsync(() => readLabel(storageName, either.Token));
+            }
+
+            results.Add(new RuleTestRow(
+                name, value, breaching, severity?.ToString(), value is null, labelStatus,
+                label is null ? null : def.LabelBy!.Name,
+                label is null ? null : CustomAlertEvaluator.SanitizeDisplayText(label, CustomAlertEvaluator.MaxLabelValueLength)));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return new RuleTestRun(results, servers.Skip(results.Count).Select(s => s.Label).ToList());
+    }
+
+    /// <summary>The rule test's answer. The note names the servers not reached too, since the Viewer and the web page show the note.</summary>
+    internal static string FormatRuleTest(long? ruleId, string? ruleName, RuleTestRun run) =>
+        run.NotReached.Count == 0
+            ? JsonSerializer.Serialize(new { rule_id = ruleId, name = ruleName, note = HysteresisNote, results = run.Results }, McpHelpers.JsonOptions)
+            : JsonSerializer.Serialize(new
+            {
+                status = "partial",
+                rule_id = ruleId,
+                name = ruleName,
+                note = $"The test stopped at its {RuleTestTimeLimit.TotalSeconds:0}-second limit. Servers not reached, so not known to breach or not: " +
+                    string.Join(", ", run.NotReached) + ". " + HysteresisNote,
+                servers_not_reached = run.NotReached,
+                results = run.Results,
+            }, McpHelpers.JsonOptions);
 
     [FrontDoorClass(FrontDoorToolClass.StoreRequired)]
     [DarlingToolAccess(ToolAccess.Read)]

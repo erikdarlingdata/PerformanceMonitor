@@ -61,6 +61,20 @@ public sealed class PgBouncerSignInTests
         Assert.Equal(target, connection.SslMode);
     }
 
+    [Theory]
+    [InlineData("Strict", "Mandatory", (int)PgBouncerTlsMode.VerifyFull)]
+    [InlineData(" strict ", "Optional", (int)PgBouncerTlsMode.VerifyFull)]
+    [InlineData(null, "Strict", (int)PgBouncerTlsMode.Require)]
+    public void AnExplicitStrict_ChecksTheCertificateOnATrustingEntry(string? bouncerMode, string entryMode, int expected)
+    {
+        var entry = Entry();
+        entry.PgBouncerEncryptMode = bouncerMode;
+        entry.EncryptMode = entryMode;
+        entry.TrustServerCertificate = true;
+
+        Assert.All(PgBouncerSignIn.ConsoleOptions(entry, _ => Password), o => Assert.Equal((PgBouncerTlsMode)expected, o.TlsMode));
+    }
+
     [Fact]
     public void EachAddressGetsItsOptions_AndThePasswordIsReadOnce()
     {

@@ -194,6 +194,23 @@ VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'bytes')",
         }, config => config.Alerts.ExcludedVolumes.Add("/scratch/"));
     }
 
+    /// <summary>#13387: after a failover the old instance's last datapoint stays in the window while the new instance reports. It counts once, not at each new datapoint of the other.</summary>
+    [Fact]
+    public async Task Storage_OneLowDatapointOfAnInstanceThatStoppedReporting_PagesNothing_WhileAnotherInstanceReports()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await h.ObserveManagedAsync(now.AddMinutes(-6), "old-writer", "FreeLocalStorage", 1);
+            for (var i = 5; i >= 2; i--)
+            {
+                await h.ObserveManagedAsync(now.AddMinutes(-i), "new-writer", "FreeLocalStorage", 200);
+            }
+
+            Assert.Equal(0, await h.RowsAsync(Metric));
+        });
+    }
+
     [Fact]
     public async Task Rds_WithAnAllocatedSize_PagesOnPercent_AndWithAutoscalingOnIsJudgedOnTheGbFloorOnly()
     {

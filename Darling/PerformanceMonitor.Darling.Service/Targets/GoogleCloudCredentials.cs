@@ -42,13 +42,14 @@ internal sealed class GoogleCloudTimeoutException : Exception
 /// </summary>
 internal sealed class GoogleCloudCredentials
 {
-    /// <summary>What the token may do: read metrics, logs, the operations of Cloud SQL (Google has no narrower scope for them) and AlloyDB's.</summary>
+    /// <summary>The scopes of the token. The Cloud SQL and AlloyDB APIs list no read-only scope, and AlloyDB lists only cloud-platform, so the
+    /// roles of the service account set the limit on what the token may do.</summary>
     internal static readonly string[] Scopes =
     [
         "https://www.googleapis.com/auth/monitoring.read",
         "https://www.googleapis.com/auth/logging.read",
         "https://www.googleapis.com/auth/sqlservice.admin",
-        "https://www.googleapis.com/auth/alloydb.readonly",
+        "https://www.googleapis.com/auth/cloud-platform",
     ];
 
     /// <summary>The credential in use, set once by the worker from darling.json next to <see cref="GoogleProjectAllowlist.Current"/>.</summary>
