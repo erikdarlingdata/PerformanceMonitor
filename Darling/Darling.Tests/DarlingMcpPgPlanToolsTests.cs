@@ -500,7 +500,7 @@ public sealed class DarlingMcpPgPlanQueryIdLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
 VALUES ((SELECT COALESCE(MAX(log_id), 0) + 1 FROM collection_log), $1, $2, 'pg_plan_capture', $3, 10, 'PERMISSIONS', 'refused today', 0)",
-                ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow));
+                ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(1)));
             var past = await DarlingMcpPgPlanTools.GetPgPlans(
                 postgres, ServerName, 1, 2, as_of: earlier.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
             Assert.True(DarlingMcpTestData.StatusOf(past) == "empty", past);
