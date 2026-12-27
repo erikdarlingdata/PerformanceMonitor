@@ -1264,6 +1264,7 @@ export const SERVER_TABS = [
           subtitle: "trailing 7 days",
           viz: "table",
           rowsKey: "collectors",
+          rowsWhenUnavailable: true,
           columns: [...COLLECTOR_COLUMNS, ...runNowColumns(server)],
           /* Click-through 10: worst first, not A to Z. */
           orderRows: worstFirst,
@@ -1454,6 +1455,7 @@ export const POSTGRES_TABS = [
           subtitle: "trailing 7 days",
           viz: "table",
           rowsKey: "collectors",
+          rowsWhenUnavailable: true,
           columns: [...COLLECTOR_COLUMNS, ...runNowColumns(server)],
           /* Click-through 10: worst first, not A to Z. */
           orderRows: worstFirst,

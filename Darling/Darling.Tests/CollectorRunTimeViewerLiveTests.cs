@@ -596,4 +596,49 @@ VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
         }
     }
+
+    /* #13585: the grid lists a collector with a run time and no run in the 7 days, once however often the run times are read. */
+    [Fact]
+    public async Task TheGrid_ListsACollectorWithARunTimeAndNoRunInTheWindow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var lastRun = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-9), DateTimeKind.Unspecified);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message)
+VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), lastRun, ServerId, ServerName, ServerConfig);
+            await ExecAsync(connection, RunTimeRows + $"({ServerId}, '{ServerConfig}', 120)", ct);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var rows = await viewer.GetCollectionHealthAsync(ServerId, ct);
+            Assert.Empty(rows);
+            await viewer.ApplyCollectorRunTimesAsync(ServerId, rows, ct);
+            await viewer.ApplyCollectorRunTimesAsync(ServerId, rows, ct);
+
+            var row = Assert.Single(rows);
+            Assert.Equal("NO_RECENT_RUN", row.DisplayStatus);
+            Assert.Equal(PerformanceMonitor.Common.CollectorDetailNote.NoRunMessage(everRan: true), row.NoteFormatted);
+            Assert.True(Math.Abs((row.LastRunTime!.Value - lastRun).TotalSeconds) < 1);
+            Assert.Equal("02:00", row.RunAt);
+            Assert.NotNull(row.NextRunUtc);
+            Assert.Empty(row.AvgDurationFormatted);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
 }

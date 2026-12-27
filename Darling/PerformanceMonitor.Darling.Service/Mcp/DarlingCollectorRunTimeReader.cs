@@ -38,6 +38,15 @@ internal static class DarlingCollectorRunTimeReader
             async token => (await DarlingServerClockReader.ReadAsync(postgres, serverId, token)).ToUtc,
             () => WarnDenied(WarnTo(logger)), cancellationToken);
 
+    /// <summary>#13585: <see cref="ReadAsync"/>, plus the enabled collectors with a run time that <paramref name="rows"/> does not hold.</summary>
+    public static Task<(IReadOnlyDictionary<string, CollectorRunTimeReading> Readings, IReadOnlyList<CollectorNoRunRow> NoRun)> ReadWithNoRunAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorHealth> rows, DateTime nowUtc,
+        Microsoft.Extensions.Logging.ILogger? logger = null, CancellationToken cancellationToken = default) =>
+        CollectorRunTimeReads.ReadWithNoRunAsync(
+            postgres, serverId, rows.Select(ToRow).ToList(), nowUtc, DarlingWorker.WatermarkFloorLookback, McpCommandDeadlines.ReadSeconds,
+            async token => (await DarlingServerClockReader.ReadAsync(postgres, serverId, token)).ToUtc,
+            () => WarnDenied(WarnTo(logger)), cancellationToken);
+
     /// <summary><see cref="CollectorRunTimeReads.ReadRunTimesAsync(NpgsqlDataSource,int?,int,Action,CancellationToken)"/>.</summary>
     internal static Task<IReadOnlyList<RunTimeOverride>> ReadRunTimesAsync(
         NpgsqlDataSource postgres, int? serverId, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken) =>

@@ -584,4 +584,117 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
         }
     }
+
+    private static async Task SetScheduleAsync(NpgsqlConnection connection, int serverId, string collector, int frequencyMinutes, bool enabled, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, enabled) VALUES ($1, $2, $3, $4)", connection);
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(collector);
+        command.Parameters.AddWithValue(frequencyMinutes);
+        command.Parameters.AddWithValue(enabled);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /* #13585: a collector with a run time and no run in the 7 days is listed and counted nowhere. */
+    [Fact]
+    public async Task ACollectorWithARunTimeAndNoRunInTheWindow_IsListedWithItsLastAndNextRun_AndCountsAsNothing()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            const int serverId = 480_081;
+            const string server = "runtime-health-norun";
+            const string neverRan = "object_inventory";
+            const string disabled = "object_dependencies";
+            const string otherEngine = "pg_index_bloat";
+            await RegisterServerAsync(connection, serverId, server, ct);
+
+            var now = DateTime.UtcNow;
+            var runAt = RunTimeHalfADayAway(now);
+            var lastRun = now.AddDays(-9);
+            await LogRunAsync(connection, serverId, server, MinuteCollector, now.AddMinutes(-1), ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            using var before = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, server, cancellationToken: ct));
+
+            await LogRunAsync(connection, serverId, server, DailyCollector, lastRun, ct);
+            await SetScheduleAsync(connection, serverId, DailyCollector, 7 * 1440, enabled: true, ct);
+            await SetFleetRunTimeAsync(connection, DailyCollector, runAt, ct);
+            await SetFleetRunTimeAsync(connection, neverRan, runAt, ct);
+            await SetRunTimeAsync(connection, serverId, disabled, runAt, ct, enabled: false);
+            await SetFleetRunTimeAsync(connection, otherEngine, runAt, ct);
+
+            using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, server, cancellationToken: ct));
+            var rows = doc.RootElement.GetProperty("collectors").EnumerateArray().ToDictionary(r => r.GetProperty("collector").GetString()!);
+            Assert.Equal(new[] { DailyCollector, neverRan, MinuteCollector }.Order(), rows.Keys.Order());
+
+            var missed = rows[DailyCollector];
+            Assert.Equal("NO_RECENT_RUN", missed.GetProperty("status").GetString());
+            Assert.True(Math.Abs((ParseUtc(missed.GetProperty("last_run")) - lastRun).TotalSeconds) < 1);
+            Assert.True(Math.Abs((ParseUtc(missed.GetProperty("last_success")) - lastRun).TotalSeconds) < 1);
+            Assert.Equal(CollectorRunTime.Format(runAt), missed.GetProperty("run_at").GetString());
+            Assert.True(ParseUtc(missed.GetProperty("next_run_utc")) > now);
+
+            Assert.Equal("NEVER_RUN", rows[neverRan].GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, rows[neverRan].GetProperty("last_run").ValueKind);
+            Assert.Equal(JsonValueKind.Null, rows[neverRan].GetProperty("run_time_note").ValueKind);
+
+            Assert.Equal(before.RootElement.GetProperty("sweep_pressure").GetRawText(), doc.RootElement.GetProperty("sweep_pressure").GetRawText());
+            Assert.Equal(CollectorDetailNote.Build(1, 1, 0, 0, noRunCount: 2), doc.RootElement.GetProperty("collector_detail_note").GetString());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
+    /* #13585: with no run at all the answer stays unavailable, and a disabled server lists nothing. */
+    [Fact]
+    public async Task WithNoRunInTheWindowAtAll_TheAnswerStaysUnavailable_AndADisabledServerListsNoCollector()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            const int serverId = 480_091;
+            const string server = "runtime-health-norows";
+            await RegisterServerAsync(connection, serverId, server, ct);
+            var now = DateTime.UtcNow;
+            await LogRunAsync(connection, serverId, server, DailyCollector, now.AddDays(-9), ct);
+            await SetFleetRunTimeAsync(connection, DailyCollector, RunTimeHalfADayAway(now), ct);
+
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, server, cancellationToken: ct));
+            Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
+            Assert.False(doc.RootElement.TryGetProperty("sweep_pressure", out _));
+            Assert.Equal(DailyCollector, Assert.Single(doc.RootElement.GetProperty("collectors").EnumerateArray()).GetProperty("collector").GetString());
+
+            await using (var disable = new NpgsqlCommand("UPDATE servers SET is_enabled = FALSE", connection))
+            {
+                await disable.ExecuteNonQueryAsync(ct);
+            }
+
+            var (_, noRun) = await CollectorRunTimeReads.ReadWithNoRunAsync(
+                postgres, serverId, [], now, CollectorRunTimeReads.LastRunLookback, 30,
+                _ => Task.FromResult<Func<DateTime, DateTime>>(CollectorRunTime.LocalIsUtc), () => { }, ct);
+            Assert.Empty(noRun);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
 }
