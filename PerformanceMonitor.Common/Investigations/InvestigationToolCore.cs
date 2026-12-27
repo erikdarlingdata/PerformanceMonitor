@@ -383,21 +383,24 @@ internal static class InvestigationToolCore
         /* #8983: a request is the unit. The newest requests that fit the budget are kept, each with all its journal rows, its
            report and its feedback, and the rest are left off whole. A reply that fits is the same bytes as without a budget. */
         var total = read.Requests.Count;
+        /* One server's requests can carry several labels, so the server is told apart by its id. */
+        string Rest(int kept) => McpResponseBudget.RestRemedy(kept, total, "take a request_id from list_investigation_requests and pass it here",
+            new McpResponseBudget.ReadOnFilter("server_name", i => read.Requests[i].ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         string Reply(int kept) => kept >= total
             ? BuildReportsAnswer(read, hoursBack, mode, key, null)
-            : BuildReportsAnswer(FirstRequests(read, kept), hoursBack, mode, key, new BudgetCut(total, kept, false, budget));
+            : BuildReportsAnswer(FirstRequests(read, kept), hoursBack, mode, key, new BudgetCut(total, kept, false, budget, Rest(kept)));
         var fit = McpResponseBudget.FitPrefix(total, Reply, budget);
         if (System.Text.Encoding.UTF8.GetByteCount(fit.Json) <= budget)
             return fit.Json;
 
         /* One request alone is over the budget: it is kept, so the reply is never empty, and the note says so. */
         return BuildReportsAnswer(fit.Count >= total ? read : FirstRequests(read, fit.Count), hoursBack, mode, key,
-            new BudgetCut(total, fit.Count, true, budget));
+            new BudgetCut(total, fit.Count, true, budget, Rest(fit.Count)));
     }
 
     /// <summary>What a budget cut left out (#8983): the requests the read held, the requests kept, and whether the newest request alone
     /// is over the budget.</summary>
-    private sealed record BudgetCut(int Total, int Kept, bool NewestAloneOverBudget, int BudgetBytes);
+    private sealed record BudgetCut(int Total, int Kept, bool NewestAloneOverBudget, int BudgetBytes, string Remedy);
 
     /// <summary><paramref name="read"/> with its first <paramref name="kept"/> requests (newest first), and only their reports, feedback
     /// and journal rows. Family counts and the brief describe the window and stay.</summary>
@@ -533,11 +536,10 @@ internal static class InvestigationToolCore
     /// A request that is alone over the budget is kept whole, and the note says so.</summary>
     private static string BudgetNote(BudgetCut cut)
     {
-        const string remedy = "Read the rest with a narrower call: pass server_name or request_id, or a smaller hours_back.";
         if (cut.Total == cut.Kept)
             return string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"This one request is over the {cut.BudgetBytes:#,0}-byte response budget on its own. It is kept whole: its journal rows, report and feedback are never split from it.");
-        var note = McpResponseBudget.PageCutNote(cut.Total, cut.Kept, "newest first", "requests", remedy);
+        var note = McpResponseBudget.PageCutNote(cut.Total, cut.Kept, "newest first", "requests", cut.Remedy);
         return cut.NewestAloneOverBudget
             ? note + " The newest request is over the budget on its own, so it is kept whole, with its journal rows, report and feedback."
             : note;

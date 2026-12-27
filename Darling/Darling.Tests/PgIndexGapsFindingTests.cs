@@ -96,6 +96,10 @@ public sealed class PgIndexGapsFindingTests
         Assert.DoesNotContain("DROP INDEX CONCURRENTLY public.ix_unknown", advice.Remediation);
         Assert.Contains("ix_used has 9,000 scans, so queries read it: check which queries use it first", advice.Remediation);
         Assert.Contains("ix_unknown has no scan count stored", advice.Remediation);
+        /* A young statistics reset is said before the DROP it qualifies (#13627). */
+        var young = PgIndexGapsFinding.DuplicateFact([Dup("ix_new", "ix_keeper", 300 * Mb, 0, reset: s_now.AddDays(-3))], NoRates, s_now, 7)!;
+        var youngText = PgTargetAdvice.Compose(young.Key, Lookup(young))!.Remediation;
+        Assert.InRange(youngText.IndexOf("statistics were reset only", StringComparison.Ordinal), 0, youngText.IndexOf("DROP INDEX CONCURRENTLY public.ix_new", StringComparison.Ordinal));
         Assert.False(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.DuplicateIndex));
         Assert.NotNull(PgTargetAdvice.Static(PgTargetFactKeys.DuplicateIndex));
         Assert.Contains(PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.DuplicateIndex)!, r => r.Tool == "get_pg_index_gaps");

@@ -46,7 +46,7 @@ public partial class GraphViewerWindow : Window
     /// <summary>
     /// Opens a new, owned, non-modal graph window hosting <paramref name="content"/>. A new window per
     /// call lets the user compare graphs side by side; owned so it stays usable above a modal host window.
-    /// Null, with nothing shown, when the owner closed while the caller was reading (#13503).
+    /// Null, with nothing shown, when the owner, or the tab that asked, closed while the caller was reading (#13503, #13614).
     /// </summary>
     public static GraphViewerWindow? ShowGraph(Window? owner, FrameworkElement content, string title)
     {

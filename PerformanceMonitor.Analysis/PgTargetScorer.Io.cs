@@ -44,12 +44,15 @@ public static partial class PgTargetScorer
     public const string IoReasonTrackIoTimingOffKey = "reason_track_io_timing_off";
     /// <summary>The registry major is below <see cref="IoStatIoMinimumMajor"/> — there is no <c>pg_stat_io</c> to read.</summary>
     public const string IoReasonPgStatIoAbsentKey = "reason_pg_stat_io_absent";
-    /// <summary>1 when timing is on but fewer than <see cref="IoMinimumOps"/> operations fell in the window — the
+    /// <summary>1 when timing is on but fewer than <see cref="IoMinimumOps"/> timed operations fell in the window — the
     /// quotient is stated, not graded.</summary>
     public const string IoInsufficientOpsKey = "insufficient_ops";
     /// <summary>Δ operations (reads for the read fact, writes for the write fact) summed over identities.</summary>
     public const string IoOpsKey = "ops";
-    /// <summary>Δ operation time in milliseconds, summed over identities.</summary>
+    /// <summary>The part of <see cref="IoOpsKey"/> that <see cref="Fact.Value"/> divides by: the operations counted while
+    /// <c>track_io_timing</c> was on (#13574), and those with a recorded time where the setting is not known.</summary>
+    public const string IoTimedOpsKey = "timed_ops";
+    /// <summary>Δ operation time of <see cref="IoTimedOpsKey"/> in milliseconds, summed over identities.</summary>
     public const string IoOpTimeMsKey = "op_time_ms";
     /// <summary>Operations per second of OBSERVED time (<c>context.ObservedDurationMs</c>), never the nominal window.</summary>
     public const string IoOpsPerSecKey = "ops_per_sec";
@@ -71,6 +74,28 @@ public static partial class PgTargetScorer
     /// <summary>The <c>track_io_timing</c> knob's value (0/1) when the config fact was collected; absent otherwise.
     /// Corroboration for the data-side decision, never the decision itself.</summary>
     public const string IoTrackIoTimingConfigKey = "track_io_timing_config";
+    /// <summary>Operation time recorded where the settings history does not show timing on, when it is all the time there is. Not in the value.</summary>
+    public const string IoUncountedTimeMsKey = "uncounted_op_time_ms";
+    /// <summary>How often the timing setting (<c>track_wal_io_timing</c> on the WAL buffers fact) changed inside the window. Absent when it did not.</summary>
+    public const string IoTimingChangesKey = "io_timing_changes";
+    /// <summary>1 when no settings snapshot speaks for any part of the window.</summary>
+    public const string IoTimingUnknownKey = "io_timing_unknown";
+    /// <summary>The settings history starts here (unix seconds), after the window's start.</summary>
+    public const string IoTimingUnknownBeforeKey = "io_timing_unknown_before_unix";
+    /// <summary>The newest settings snapshot stops speaking here (unix seconds), before the window's end.</summary>
+    public const string IoTimingUnknownAfterKey = "io_timing_unknown_after_unix";
+
+    /// <summary>One field of a named change, oldest first: <c>after_unix</c> and <c>seen_unix</c> are the snapshots around it, <c>on</c> the new value.
+    /// <c>other_node</c> is there when another node took over between them.</summary>
+    public static string IoTimingChangeKey(int index, string field) =>
+        FormattableString.Invariant($"io_timing_change_{index + 1}_{field}");
+
+    /// <summary>The operations the latency rests on. A fact without <see cref="IoTimedOpsKey"/> timed all of them.</summary>
+    public static double IoTimedOps(Fact fact)
+    {
+        ArgumentNullException.ThrowIfNull(fact);
+        return fact.Metadata.TryGetValue(IoTimedOpsKey, out var timed) ? timed : fact.Metadata.GetValueOrDefault(IoOpsKey);
+    }
 
     /// <summary>
     /// The read-latency bars, milliseconds per read. measured: WARNING near the fleet p90 of per-server p99 and CRITICAL near

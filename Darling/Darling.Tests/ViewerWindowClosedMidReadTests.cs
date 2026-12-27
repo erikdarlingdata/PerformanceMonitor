@@ -136,6 +136,19 @@ public sealed class ViewerWindowClosedMidReadTests
         return Task.CompletedTask;
     });
 
+    /// <summary>#13614: a control whose tab was closed has no window, so the graph it asked for does not open on its own.</summary>
+    [Fact]
+    public void AGraph_WhoseTabWasClosed_IsNotShown() => WithTheme(_ =>
+    {
+        var graph = GraphViewerWindow.ShowGraph(Window.GetWindow(new UserControl()), new TextBlock(), "Plan");
+        graph?.Close();
+        Assert.Null(graph);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void NoWindow_CountsAsGone() => Assert.True(((Window?)null).IsGone());
+
     /// <summary>#13516: Cancel while the password key is read. Nothing is added, and the count the caller reads is the truth.</summary>
     [Fact]
     public void BulkAdd_CancelledWhileTheKeyIsRead_AddsNothing() => WithTheme(async dir =>

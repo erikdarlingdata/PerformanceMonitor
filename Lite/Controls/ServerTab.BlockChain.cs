@@ -99,8 +99,15 @@ public partial class ServerTab : UserControl
             {
                 var zone = GetPickerZone();
                 var text = await Task.Run(() => _dataService.NoBlockChainTextAsync(_serverId, spid, pairRows, start, end, zone));
+                /* A message box throws without an owner, and a closed tab has none (#13614). */
+                var asker = Window.GetWindow(this);
+                if (asker.IsGone())
+                {
+                    return;
+                }
+
                 MessageBox.Show(
-                    Window.GetWindow(this)!,
+                    asker,
                     text,
                     "No Block Chain",
                     MessageBoxButton.OK,
@@ -117,8 +124,14 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
+            var owner = Window.GetWindow(this);
+            if (owner.IsGone())
+            {
+                return;
+            }
+
             MessageBox.Show(
-                Window.GetWindow(this)!,
+                owner,
                 $"Failed to build the blocking-chain view:\n\n{ex.Message}",
                 "Block Chain Error",
                 MessageBoxButton.OK,

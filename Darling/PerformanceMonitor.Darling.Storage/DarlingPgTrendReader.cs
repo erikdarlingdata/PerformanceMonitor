@@ -1406,8 +1406,7 @@ public static class DarlingPgTrendReader
                 (object_type = 'wal' OR EXISTS (
                     SELECT 1
                     FROM unnest($7::timestamp[], $8::timestamp[]) AS span(from_time, to_time)
-                    WHERE previous_time   >= span.from_time
-                    AND   collection_time <= span.to_time)) AS time_counts,
+                    WHERE {DarlingPgIoTiming.StepInSpanSql})) AS time_counts,
                 /* LEAST ignores NULLs, so an Aurora target's absent write side does not mask a rewind on the
                    read side, and the first sample of a series - every raw NULL - yields NULL rather than
                    false, which the coalesce below turns into "no reset seen". */
@@ -2178,7 +2177,6 @@ public static class DarlingPgTrendReader
         DateTime startUtc, DateTime endUtc, int bucketMinutes, DarlingPgIoTiming timing, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(timing);
-        var spans = timing.TimedSpans();
         var points = new List<PgIoTrendPoint>();
         await using var command = postgres.CreateCommand(IoTrendSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
@@ -2191,8 +2189,7 @@ public static class DarlingPgTrendReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(bucketMinutes);
-        command.Parameters.AddWithValue(spans.Select(p => DateTime.SpecifyKind(p.FromUtc, DateTimeKind.Unspecified)).ToArray());
-        command.Parameters.AddWithValue(spans.Select(p => DateTime.SpecifyKind(p.ToUtc, DateTimeKind.Unspecified)).ToArray());
+        timing.AddTimedSpans(command.Parameters);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

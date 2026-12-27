@@ -284,7 +284,9 @@ public sealed class DarlingMcpInstanceEventsTools
 
             var json = responseByteBudget is not int budget ? payload.ToJsonString(McpHelpers.JsonOptions) : McpResponseBudget.CapArray(
                 payload, "events", "newest first", "events",
-                _ => "Lower limit, set event_kind, or narrow hours_back, or move as_of back to the oldest_returned_at to read the older events.",
+                fit => McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.EventTimeUtc).ToList(), fit, "oldest_returned_at", "events",
+                    null,
+                    new McpResponseBudget.ReadOnFilter("event_kind", i => rows[i].EventKind)),
                 budget, "budget_truncated", "budget_note",
                 (kept, count) =>
                 {
