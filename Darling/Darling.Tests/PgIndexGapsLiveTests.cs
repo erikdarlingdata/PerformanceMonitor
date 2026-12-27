@@ -339,7 +339,7 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
             "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', ARRAY['left_out', 'scratch_*'])", 913617, "idxgap-past");
         foreach (var (at, databases) in new[]
         {
-            (now.AddMinutes(-210), new[] { "collected", "left_out", "scratch_1", "dropped_since" }),
+            (now.AddMinutes(-185), new[] { "collected", "left_out", "scratch_1", "dropped_since" }),
             (now.AddMinutes(-1), new[] { "collected", "left_out", "scratch_1", "created_since" }),
         })
         {
