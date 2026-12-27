@@ -81,8 +81,8 @@ public static partial class DarlingWebEndpoints
         app.MapGet("/api/database-states", async (HttpContext context) =>
         {
             return await AnswerEditorAsync(context, "/api/database-states", logger, async () =>
-                await WithAccessAsync(context, StateTables, ToolAnswer(await DarlingMcpDatabaseStateTools.GetDatabaseStateExpectations(
-                    postgres, context.Request.Query["server_name"].ToString(), null, context.RequestAborted))));
+                await WithAccessAsync(context, StateTables, ToolAnswer(await DarlingMcpDatabaseStateTools.ReadExpectationsAsync(
+                    postgres, context.Request.Query["server_name"].ToString(), null, int.MaxValue, context.RequestAborted))));
         });
 
         app.MapPut("/api/database-states", async (HttpContext context) =>
@@ -336,7 +336,8 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>Every collector as the scope runs it: this server's value, else the all-servers one, else the built-in default.
-    /// Days kept are the all-servers value only, which is the one the purge reads.</summary>
+    /// Days kept are the all-servers value only, which is the one the purge reads. <c>databases_inherited</c> is false for a server
+    /// with its own list, an empty one included, and <c>shared_databases</c> is the all-servers list.</summary>
     internal static JsonObject EffectiveSchedules(
         IReadOnlyList<DarlingCliCommands.CollectorScheduleReadbackRow> rows, IReadOnlyList<DarlingCliCommands.CollectorRunTimeReadbackRow> times, int? serverId)
     {
@@ -358,6 +359,8 @@ public static partial class DarlingWebEndpoints
                 ["retention_days"] = fleet?.RetentionDays ?? def.RetentionDays,
                 ["default_retention_days"] = def.RetentionDays,
                 ["databases"] = databases is null ? "" : string.Join(", ", databases),
+                ["databases_inherited"] = serverId is not null && own?.Databases is null,
+                ["shared_databases"] = fleet?.Databases is null ? "" : string.Join(", ", fleet.Databases),
                 ["source"] = own is not null || ownTime is not null ? "This server" : fleet is not null || fleetTime is not null ? "All servers" : "Default",
             });
         }
@@ -420,9 +423,12 @@ public static partial class DarlingWebEndpoints
                 calls.Add(("run_at", () => DarlingMcpCollectorScheduleTools.SetCollectorRunAt(source, collector, runAt.Length == 0 ? "default" : runAt, server, logger, ct)));
             }
 
-            if (Text(change, "databases") is { } databases)
+            /* null clears the scope's own list. A blank text does so for all servers, and on one server it is stored as an empty list,
+               which keeps the all-servers list out, as the Viewer stores it. */
+            if (change.TryGetPropertyValue("databases", out var list) && (list is null || list.GetValueKind() == JsonValueKind.String))
             {
-                var clear = databases.Trim().Length == 0;
+                var databases = list?.GetValue<string>();
+                var clear = databases is null || (string.IsNullOrWhiteSpace(server) && databases.Trim().Length == 0);
                 calls.Add(("databases", () => DarlingMcpCollectorScheduleTools.SetCollectorDatabases(source, collector, clear ? null : databases, clear, server, logger, ct)));
             }
 

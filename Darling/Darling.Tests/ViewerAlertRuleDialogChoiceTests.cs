@@ -22,7 +22,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerAlertRuleDialogChoiceTests
 {
-    private static AlertRuleEditDialog NewDialog() => new(Array.Empty<string>(), Array.Empty<DarlingTag>());
+    private static AlertRuleEditDialog NewDialog() => new(Array.Empty<RegisteredServer>(), Array.Empty<DarlingTag>());
 
     [Fact]
     public void ANewRule_ShowsARealAggregateAndUnit_ForTheFirstMetric()

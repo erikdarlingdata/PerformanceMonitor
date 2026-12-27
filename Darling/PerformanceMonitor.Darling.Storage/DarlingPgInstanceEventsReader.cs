@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -72,6 +73,27 @@ public static class DarlingPgInstanceEventsReader
     {
         /// <summary>Whether the run read the maintenance list. Any status but SUCCESS stored the members only, and so did a run whose note says it did not look (#13242).</summary>
         public bool ReadMaintenance => string.Equals(Status, "SUCCESS", StringComparison.Ordinal) && !CollectorHealthClassifier.IsDidNotLookNote(ErrorMessage);
+    }
+
+    /// <summary>How many databases of an Azure SQL logical server one run of the metrics collector reads. The runs take turns (#13407).</summary>
+    public const int AzureSqlDatabasesPerRun = 50;
+
+    /// <summary>Why a database of a large Azure SQL server can have no figures in a window.</summary>
+    public static readonly string DatabaseTurnsNote =
+        $"One run reads the metrics of at most {AzureSqlDatabasesPerRun} databases, and the next run continues with the next names. "
+        + "A database without figures may not have had its turn in this window.";
+
+    /// <summary>How many databases of the newest state list have no figures in the window, or null when all have, or when one run reads the whole server.</summary>
+    public static int? DatabasesWithoutSignals(IReadOnlyList<PgInstanceSignalRow> signals, PgInstanceClusterSnapshot? state)
+    {
+        if (state is null || state.Members.Count <= AzureSqlDatabasesPerRun)
+        {
+            return null;
+        }
+
+        var read = signals.Select(s => s.SourceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var without = state.Members.Count(m => !read.Contains(m.MemberId));
+        return without == 0 ? null : without;
     }
 
     /// <summary>The rows plus the window's event count under the same kind filter.</summary>

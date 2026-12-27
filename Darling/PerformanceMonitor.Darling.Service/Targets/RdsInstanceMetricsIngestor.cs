@@ -24,8 +24,8 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// Stores CloudWatch signals of an Aurora or RDS PostgreSQL target (#12056) into <c>collect.pg_instance_metrics</c> via
-/// <see cref="RdsCloudWatchReader"/>. A datapoint at or before the newest stored one for its metric is dropped: CloudWatch's
-/// newest does not change within a publishing period.
+/// <see cref="RdsCloudWatchReader"/>. A datapoint is stored once, also one that CloudWatch
+/// publishes after a newer one of its metric (<see cref="NotStoredAsync"/>).
 ///
 /// <para>A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set and the worker
 /// stores PERMISSIONS naming <c>cloudwatch:GetMetricData</c>. The RDS ownership check is wrapped the same way, naming its own
@@ -238,9 +238,11 @@ public sealed class RdsInstanceMetricsIngestor
         /* A SQL Server's shape is read again every 15 minutes, and each new answer is stored, so a resize does not leave free space above the size. */
         var sizeRefresh = isSqlServer ? TimeSpan.FromSeconds(1) : SizeRowRefresh;
 
-        var rows = points
-            .Where(p => !stored.TryGetValue((p.MemberId ?? parsed.Identifier, p.MetricName), out var at) || p.TimestampUtc > at)
+        var signalRows = points
             .Select(p => new PgInstanceMetricsCollector.Row(p.TimestampUtc, p.MemberId ?? parsed.Identifier, p.MetricName, p.Value, p.Unit))
+            .ToList();
+        var rows = (await store.TimeAsync(() => NotStoredAsync(
+                _postgres, into, serverId, signalRows, stored, TimeSpan.FromSeconds(RdsCloudWatchReader.PeriodSeconds), cancellationToken)))
             .Concat(sizeRows.Where(r => !stored.TryGetValue((r.SourceId, r.MetricName), out var at) || r.MetricTime - at >= sizeRefresh))
             .ToList();
 
@@ -280,6 +282,50 @@ public sealed class RdsInstanceMetricsIngestor
         {
             yield return new PgInstanceMetricsCollector.Row(observedUtc, identifier, "ProvisionedThroughput", mib * 1024.0 * 1024.0, "bytes_per_second");
         }
+    }
+
+    /// <summary>
+    /// The rows that the store does not have: each one newer than its series' newest stored point, and each older one with no stored point
+    /// less than one <paramref name="period"/> away (#13409). The distance matters because a series can hold points of a window that did not
+    /// start on a period boundary, and such a point covers the same time as the one a few minutes beside it.
+    /// </summary>
+    internal static async Task<List<PgInstanceMetricsCollector.Row>> NotStoredAsync(
+        NpgsqlDataSource postgres, ICollectorSchemaInfo collector, int serverId, IReadOnlyList<PgInstanceMetricsCollector.Row> rows,
+        IReadOnlyDictionary<(string SourceId, string MetricName), DateTime> newest, TimeSpan period, CancellationToken cancellationToken)
+    {
+        bool IsOlder(PgInstanceMetricsCollector.Row row) => newest.TryGetValue((row.SourceId, row.MetricName), out var at) && row.MetricTime < at;
+        bool IsNewest(PgInstanceMetricsCollector.Row row) => newest.TryGetValue((row.SourceId, row.MetricName), out var at) && row.MetricTime == at;
+
+        var older = rows.Where(IsOlder).Select(r => r.MetricTime).ToList();
+        var bySeries = new Dictionary<(string, string), List<DateTime>>();
+
+        if (older.Count > 0)
+        {
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+            await using var command = new NpgsqlCommand(
+                $"SELECT source_id, metric_name, metric_time FROM collect.{collector.TargetTable} WHERE server_id = $1"
+                + " AND metric_time > $2 AND metric_time < $3 AND collection_time > $2", connection);
+            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(older.Min() - period, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(older.Max() + period, DateTimeKind.Unspecified));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var key = (reader.IsDBNull(0) ? string.Empty : reader.GetString(0), reader.GetString(1));
+                if (!bySeries.TryGetValue(key, out var series))
+                {
+                    bySeries[key] = series = [];
+                }
+
+                series.Add(reader.GetDateTime(2));
+            }
+        }
+
+        return rows.Where(row => !IsNewest(row)
+            && (!IsOlder(row) || !bySeries.TryGetValue((row.SourceId, row.MetricName), out var series)
+                || !series.Any(at => (at - row.MetricTime).Duration() < period))).ToList();
     }
 
     /// <summary>The newest stored datapoint time of each metric of each source of this server (#12119: a cluster member is its own source).
