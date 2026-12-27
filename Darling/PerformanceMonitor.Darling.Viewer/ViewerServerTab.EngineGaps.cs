@@ -269,13 +269,13 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// For a grid whose only message is its empty text (#12805): with no rows it says the gap note in place of
-    /// <paramref name="ownText"/>. A grid with rows reads nothing.
+    /// <paramref name="ownText"/>. A grid with rows reads nothing. A late note is dropped once <paramref name="ownsGrid"/> says no.
     /// </summary>
-    private Task ShowGridNoteAsync(DataGrid grid, string collectorName, int rowCount, string ownText) =>
-        ShowGridNoteAsync(grid, rowCount, ownText, () => EngineGapStateAsync(collectorName, 0));
+    private Task ShowGridNoteAsync(DataGrid grid, string collectorName, int rowCount, string ownText, Func<bool> ownsGrid) =>
+        ShowGridNoteAsync(grid, rowCount, ownText, () => EngineGapStateAsync(collectorName, 0), ownsGrid);
 
     internal static async Task ShowGridNoteAsync(
-        DataGrid grid, int rowCount, string ownText, Func<Task<(string Text, Visibility Visibility)>> readGap)
+        DataGrid grid, int rowCount, string ownText, Func<Task<(string Text, Visibility Visibility)>> readGap, Func<bool>? ownsGrid = null)
     {
         if (rowCount > 0)
         {
@@ -286,7 +286,7 @@ public partial class ViewerServerTab
         var (text, visibility) = await readGap();
 
         /* A newer read may have filled the grid meanwhile. */
-        if (grid.Items.Count > 0)
+        if (grid.Items.Count > 0 || ownsGrid?.Invoke() == false)
         {
             return;
         }

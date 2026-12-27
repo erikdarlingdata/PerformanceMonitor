@@ -51,6 +51,27 @@ public sealed class ViewerSmallDefects8576Tests : IDisposable
         Assert.Equal("Captured Queries", ViewerActiveQueriesText.SectionHeader);
     }
 
+    /// <summary>#13682: "No snapshots stored" is for a server without a capture. Any other state names what it found.</summary>
+    [Fact]
+    public void TheLatestSnapshotWords_DenyACaptureOnlyWhenNoneIsStored()
+    {
+        const string time = "2026-10-28 12:00:00";
+        Assert.Equal("No snapshots stored", ViewerActiveQueriesText.LatestSnapshotLabel(null, onlyMonitorCaptures: false, stop: null));
+        Assert.Contains("monitor's own", ViewerActiveQueriesText.LatestSnapshotLabel(null, onlyMonitorCaptures: true, stop: null), StringComparison.Ordinal);
+        Assert.EndsWith(time, ViewerActiveQueriesText.LatestSnapshotLabel(time, onlyMonitorCaptures: false, stop: null), StringComparison.Ordinal);
+        var stopped = ViewerActiveQueriesText.LatestSnapshotLabel(time, onlyMonitorCaptures: false, stop: (3, 1200));
+        Assert.Contains(time, stopped, StringComparison.Ordinal);
+        Assert.Contains("3 of 1,200 databases", stopped, StringComparison.Ordinal);
+
+        /* The grid shows the first sentence of a long text, so what matters has to be in it. */
+        static string Shown(bool hasCapture, bool onlyMonitor, bool picked) => PerformanceMonitor.Common.ShortText.FirstSentence(
+            ViewerActiveQueriesText.LatestSnapshotEmptyText(hasCapture, onlyMonitor, picked, includeMonitor: false, stop: (3, 1200)));
+        Assert.Contains("picked databases", Shown(hasCapture: true, onlyMonitor: false, picked: true), StringComparison.Ordinal);
+        Assert.Contains("WAITFOR and the monitor's own", Shown(hasCapture: true, onlyMonitor: false, picked: true), StringComparison.Ordinal);
+        Assert.DoesNotContain("picked", Shown(hasCapture: true, onlyMonitor: false, picked: false), StringComparison.Ordinal);
+        Assert.Contains("monitor's own", Shown(hasCapture: false, onlyMonitor: true, picked: false), StringComparison.Ordinal);
+    }
+
     // ── 3: Generate now on a read-only seat ────────────────────────────────────
 
     [Fact]
