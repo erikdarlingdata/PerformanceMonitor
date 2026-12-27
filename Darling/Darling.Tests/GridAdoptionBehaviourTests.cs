@@ -20,7 +20,7 @@ public sealed class GridAdoptionBehaviourTests
 {
     private static readonly NodeScenarios Scenarios = new(
         "web-grid-adoption-harness.mjs",
-        "composed", "alert", "sweeps", "viz", "twoPanels", "composedInto", "vizEdges");
+        "composed", "alert", "sweeps", "viz", "twoPanels", "composedInto", "vizEdges", "alertPartial");
 
     private static JsonElement Run(string scenario)
     {
@@ -69,6 +69,16 @@ public sealed class GridAdoptionBehaviourTests
         Assert.Equal("none", Str(r, "otherRuleSort"));
         Assert.Equal("ascending", Str(r, "draftSort"));
         Assert.Equal("none", Str(r, "nextDraftSort"));
+    }
+
+    /// <summary>#13393: a test that reached no server names them, and does not say that no server matches the scope.</summary>
+    [Fact]
+    public void AlertRuleTestResult_ThatReachedNoServer_DoesNotSayNoneMatched()
+    {
+        var r = Run("alertPartial");
+        Assert.NotEmpty(Str(r, "noScope"));
+        Assert.Contains("srv-x", Str(r, "partial"));
+        Assert.DoesNotContain(Str(r, "noScope"), Str(r, "partial"));
     }
 
     [Fact]
