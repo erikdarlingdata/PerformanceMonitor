@@ -10,6 +10,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -222,10 +223,12 @@ public sealed class ViewsListPollBehaviourTests
     [Fact]
     public void TwoServersWithOneDisplayName_GetDashboardsWithDifferentNames()
     {
-        var names = Strings(Run().GetProperty("sharedName"));
-        Assert.Equal(2, names.Distinct().Count());
-        Assert.Contains("Orders", names[0], System.StringComparison.Ordinal);
-        Assert.Contains("Stock", names[1], System.StringComparison.Ordinal);
+        var names = Run().GetProperty("sharedName").EnumerateArray().Select(Strings).ToArray();
+        Assert.Equal(2, names.Length);
+        Assert.All(names, Assert.NotEmpty);
+        Assert.All(names[0], n => Assert.Contains("Orders", n, System.StringComparison.Ordinal));
+        Assert.All(names[1], n => Assert.Contains("Stock", n, System.StringComparison.Ordinal));
+        Assert.All(names.SelectMany(n => n), n => Assert.True(n.Length <= CustomViewStore.MaxNameLength, n));
     }
 
     [Fact]

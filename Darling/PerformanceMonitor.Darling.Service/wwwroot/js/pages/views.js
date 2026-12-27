@@ -437,10 +437,10 @@ async function loadServerNames() {
   const servers = orderServers(res.data.cards || [])
     .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name || c.server_name, engine: isPostgresRow(c) ? "postgres" : "sqlserver" }))
     .filter((o) => o.value);
-  /* Two databases of one Azure SQL server share a display name when none was typed, so a shared name carries its address. */
-  return servers.map((s) =>
-    s.label !== s.value && servers.some((o) => o !== s && o.label === s.label) ? { ...s, label: s.label + " (" + s.value + ")" } : s
-  );
+  /* Two databases of one Azure SQL server both show the host when no name was typed, so a shared name carries its address
+     (host:database), which already starts with that host. */
+  const addressed = (s) => (s.value.startsWith(s.label) ? s.value : s.label + " (" + s.value + ")");
+  return servers.map((s) => (servers.some((o) => o !== s && o.label === s.label) ? { ...s, label: addressed(s) } : s));
 }
 
 function viewCard(v) {

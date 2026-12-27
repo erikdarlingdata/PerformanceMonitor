@@ -382,17 +382,18 @@ try {
     };
   }
 
-  /* Two databases of one server, added without a name: both show the host. */
-  setFleet({ ...card(5, "sql.example:Orders"), display_name: "sql.example" }, { ...card(6, "sql.example:Stock"), display_name: "sql.example" });
+  /* Two databases of one server, added without a name: both show the host. The names are long, because a view's name has a limit. */
+  const host = "h".repeat(52);
+  const shared = ["Orders", "Stock"].map((name) => host + ":" + name + "_".repeat(72 - name.length));
+  setFleet(...shared.map((address, i) => ({ ...card(5 + i, address), display_name: host })));
   await page.renderViewList(main4, { poll: true });
   await settle();
   out.sharedName = [];
-  for (const address of ["sql.example:Orders", "sql.example:Stock"]) {
+  for (const address of shared) {
     pick(hero(main4), address);
     const from = posted.length;
-    fire(withClass(main4, "hero-chip")[0], "click");
-    await settle();
-    out.sharedName.push(...posted.slice(from).map((v) => v.name));
+    await clickAll(starterRow(hero(main4)), "hero-chip");
+    out.sharedName.push(posted.slice(from).map((v) => v.name));
   }
 
   /* The line panels of the PostgreSQL dashboards, for the live tests of the reads they draw. */
