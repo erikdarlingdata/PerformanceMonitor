@@ -895,7 +895,7 @@ VALUES ({_nextId++}, {Literal(collectedAtUtc)}, {ServerId}, '{ServerName}', {Lit
     /// </summary>
     [Theory]
     [InlineData("private async System.Threading.Tasks.Task RefreshCollectionHealthAsync(", "ServerTab.Refresh.cs", "CollectionLog", "CollectionLogWindowTruncatedBanner",
-        "collectionLogTask.Result, LocalDataService.CollectionLogGridCap, row => row.CollectionTime, ct: ct")]
+        "logRows, LocalDataService.CollectionLogGridCap, row => row.CollectionTime, ct: ct")]
     [InlineData("private async Task RefreshLongQueriesAsync(", "ServerTab.LongQueries.cs", "LongQueryCompletions", "LongQueriesWindowTruncatedBanner",
         "task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc")]
     public void CappedSurfaces_RefreshTheirBanner_ThroughTheCapAwareStep_AfterTheRowsAreBound(
