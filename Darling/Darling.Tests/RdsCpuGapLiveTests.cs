@@ -56,7 +56,7 @@ public sealed class RdsCpuGapLiveTests
             {
                 Events = new[] { failover, Ended }.OfType<DateTime>().Select(at => new Event
                 {
-                    Date = at, SourceIdentifier = request.SourceIdentifier, SourceType = request.SourceType, EventCategories = new List<string> { "failover" },
+                    Date = at, SourceIdentifier = request.SourceIdentifier, SourceType = request.SourceType, EventCategories = new List<string> { "failover" }, Message = "failover",
                 }).ToList(),
             });
 
