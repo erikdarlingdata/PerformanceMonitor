@@ -815,8 +815,8 @@ SELECT
     SUM(delta_stall_read_ms) AS total_stall_read_ms,
     SUM(delta_writes) AS total_writes,
     SUM(delta_stall_write_ms) AS total_stall_write_ms,
-    MIN(collection_time) AS first_sample,
-    MAX(collection_time) AS last_sample,
+    MIN(collection_time) FILTER (WHERE delta_reads > 0) AS first_sample,
+    MAX(collection_time) FILTER (WHERE delta_reads > 0) AS last_sample,
     COUNT(*) FILTER (WHERE delta_reads > 0) AS window_samples
 FROM v_file_io_stats
 WHERE server_id = $1

@@ -225,11 +225,11 @@ public static class PeopleText
         "Read-only connection: people can be viewed but not changed here. ";
 
     public const string NoPeopleNote =
-        "No people yet. Add a person, then add the sign-ins they use and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names. The other grants are not read yet.";
+        "No people yet. Add a person, then add the sign-ins they use and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names. An approve grant counts on the web page and in Slack. The other grants count in Slack: asking the agent, requesting Level 2 changes or server actions, undoing agent changes, deciding agent notes and giving report feedback.";
 
     /// <summary>#8115: the empty state on a read-only seat, which hides every Add button, so it does not give a step this seat cannot take.</summary>
     public const string NoPeopleReadOnlyNote =
-        "No people yet. A read-write connection can add a person, add the sign-ins they use and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names.";
+        "No people yet. A read-write connection can add a person, add the sign-ins they use and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names. An approve grant counts on the web page and in Slack. The other grants count in Slack: asking the agent, requesting Level 2 changes or server actions, undoing agent changes, deciding agent notes and giving report feedback.";
 
     /// <summary>The empty-list sentence for the seat: <see cref="NoPeopleReadOnlyNote"/> when the connection is read-only, else <see cref="NoPeopleNote"/>.</summary>
     public static string EmptyNote(bool readOnly) => readOnly ? NoPeopleReadOnlyNote : NoPeopleNote;

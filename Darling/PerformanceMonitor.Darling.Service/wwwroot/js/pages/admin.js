@@ -2364,7 +2364,7 @@ const peopleContext = {
 const buildPeopleTab = (body, generation) => buildPeople(body, generation, peopleContext);
 
 /* Database States and Collector Schedules (#12805) live in admin-schedules.js. */
-const scheduleEditorTab = (tabId, build) => (body, generation) => build(body, () => generation === renderGeneration,
+const scheduleEditorTab = (tabId, build) => (body, generation) => build(body, () => onAdmin && generation === renderGeneration,
   () => (shownTab === tabId && shownBody ? startBuilder(tabId, shownBody, ++renderGeneration) : undefined));
 
 const BUILDERS = { states: scheduleEditorTab("states", buildDatabaseStates), schedules: scheduleEditorTab("schedules", buildCollectorSchedules), servers: buildServers, routes: buildRoutes, settings: buildSettings, feedback: buildFeedback, practice: buildPractice, pending: buildPending, overrides: buildOverrides, "agent-changes": buildAgentChangesTab, profiles: buildProfilesTab, "server-actions": buildServerActionsTab, people: buildPeopleTab };

@@ -2770,11 +2770,11 @@ internal static class PgDisplay
         _ => checkName,
     };
 
-    /// <summary>Warning and review: what it means, the first 3 items and how many more, then the fix (#13184). Else the stored reason, and nothing for ok.</summary>
+    /// <summary>Warning and review: what it means, the first 3 items and how many more, then the fix (#13184). Else the stored reason, and for ok what it leaves open.</summary>
     internal static string SecurityDetails(DarlingPgSecurityChecksReader.PgSecurityCheckRow row)
     {
         if (row.State is "not_visible" or "not_applicable") return row.Reason ?? "";
-        if (row.State is not ("warning" or "review")) return "";
+        if (row.State is not ("warning" or "review")) return PgSecurityCheckText.WhenOk(row.CheckName);
 
         var shown = new List<string>();
         if (!string.IsNullOrEmpty(row.Items))
