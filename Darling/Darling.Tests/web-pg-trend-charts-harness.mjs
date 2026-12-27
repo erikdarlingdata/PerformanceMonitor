@@ -256,6 +256,7 @@ const scenarios = {
       changed: await note({ io_timing_changes: [{ switched_on: true, after: "2026-03-05T10:00:00Z", seen_at: "2026-03-05T11:00:00Z" }] }),
       unknown: await note({ io_timing_changes: null, io_timing_unknown_before: "2026-03-05T10:00:00Z" }),
       steady: await note({ io_timing_changes: null }),
+      unread: await note({ io_timing_changes: null, io_timing_read_failed: true, io_timing_source: "inferred from the data" }),
     };
   },
   /* A new server with timing off, whose first I/O snapshot is older than its first settings snapshot. */

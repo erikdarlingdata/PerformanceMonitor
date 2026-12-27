@@ -59,11 +59,13 @@ public sealed class ExplainingReadTests
 [Collection("live-postgres")]
 public sealed class ExplainingReadWalFactsLiveTests
 {
-    /// <summary><c>vartype</c> breaks the history of <c>track_wal_io_timing</c> alone, <c>setting</c> breaks the settings snapshot too.</summary>
+    /// <summary><c>vartype</c> breaks the history of <c>track_wal_io_timing</c> alone, <c>setting</c> breaks the settings snapshot too, and
+    /// null makes every read of the table lose its connection.</summary>
     [Theory]
     [InlineData("vartype", true)]
     [InlineData("setting", false)]
-    public async Task AnUnreadableSettingsTable_KeepsTheFactsThatDoNotNeedIt(string column, bool walBuffersKnown)
+    [InlineData(null, false)]
+    public async Task AnUnreadableSettingsTable_KeepsTheFactsThatDoNotNeedIt(string? column, bool walBuffersKnown)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the WAL facts test.");
@@ -85,7 +87,9 @@ public sealed class ExplainingReadWalFactsLiveTests
         await PgTargetWalPressureTests.PlantSeriesAsync(connection, serverId, name, start.AddMinutes(-1), 241, 2, 2, 50, 200,
             int.MaxValue, int.MaxValue, int.MaxValue, int.MaxValue, -1, 241, ct);
         await PgTargetWalPressureTests.PlantConfigAsync(connection, serverId, name, end, "wal_buffers", "1024", "8kB", ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, $"ALTER TABLE pg_server_config RENAME COLUMN {column} TO {column}_gone");
+        await DarlingMcpTestData.ExecAsync(connection, ct, column is null
+            ? "ALTER TABLE pg_server_config RENAME TO pg_server_config_kept; CREATE VIEW pg_server_config AS SELECT * FROM pg_server_config_kept WHERE pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1) IS NOT NULL OFFSET 0"
+            : $"ALTER TABLE pg_server_config RENAME COLUMN {column} TO {column}_gone");
 
         var context = new AnalysisContext
         {
@@ -95,6 +99,7 @@ public sealed class ExplainingReadWalFactsLiveTests
         var facts = (await new PgTargetFactCollector(postgres).CollectFactsAsync(context)).ToList();
 
         Assert.Equal(480, Assert.Single(facts, f => f.Key == PgTargetFactKeys.BackendFsync).Value);
+        Assert.Contains(context.CollectionFailures, f => f.Family == "write");
         var full = facts.SingleOrDefault(f => f.Key == PgTargetFactKeys.WalBuffersFull);
         Assert.Equal(walBuffersKnown, full is not null);
         if (full is not null)
