@@ -159,8 +159,8 @@ public sealed class PostgresEngineGateBehaviorTests
             Assert.False(state.Insufficient, "a real pass over 25 hours of pg_database_stats must clear the gate");
             Assert.Equal(string.Empty, state.Message);
 
-            /* #13771: that pass saw the server up to now and found nothing, so it ends the findings stored before it. */
-            Assert.NotNull(await QuietPass.ReadTimeAsync(postgres, serverId, ct));
+            /* #13771: that pass saw the server up to its window's end and found nothing, so it ends the findings stored before it. */
+            Assert.NotNull(await QuietPass.ReadAsync(postgres, serverId, ct));
 
             bodySucceeded = true;
         }

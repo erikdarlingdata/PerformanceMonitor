@@ -884,6 +884,18 @@ public sealed class ViewerRecommendationGroupingTests
         Assert.Null(PerformanceMonitor.Darling.Service.DarlingWorker.ZeroFindingNote(1, coverage, caveat));
     }
 
+    /// <summary>#13771: a pass whose mute rules could not be read has no finding whatever it found, so it must be told from a quiet one.</summary>
+    [Fact]
+    public void APassWhoseMuteRulesCouldNotBeRead_SaysSo()
+    {
+        using var postgres = NpgsqlDataSource.Create("Host=localhost");
+        var context = new AnalysisContext { ServerId = 1, ServerName = "server" };
+
+        Assert.Empty(new PgFindingStore(postgres).FilterMuted([new AnalysisStory { Severity = 1.0, StoryPathHash = "h" }], context, null));
+
+        Assert.True(context.MuteRulesUnread);
+    }
+
     /// <summary>#13771: a quiet pass ends the findings up to its time. A later batch and a repeated-statement finding written after it stay.</summary>
     [Theory]
     [InlineData("SAME_STATEMENT_PILEUP", 5, 1, 0)]

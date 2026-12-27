@@ -411,8 +411,10 @@ public sealed class PgQueryDetailLiveTests
     }
 
     /// <summary>#13771: a later pass that found nothing stores no batch, so the statement's old finding is not the latest pass's.</summary>
-    [Fact]
-    public async Task AFindingOlderThanAPassThatFoundNothing_IsNotListed()
+    [Theory]
+    [InlineData("", PgQueryDetailStatus.Empty)]
+    [InlineData("1 of 30 fact families could not be read. ", PgQueryDetailStatus.Unavailable)]
+    public async Task AFindingOlderThanAPassThatFoundNothing_IsNotListed(string stateMessage, string status)
     {
         await RunAsync(async (connection, postgres, ct) =>
         {
@@ -425,10 +427,13 @@ public sealed class PgQueryDetailLiveTests
             Assert.Single((await ReadAsync(postgres, Flipped, now, NoGate, ct)).Findings.Value);
 
             await DarlingMcpTestData.ExecAsync(connection, ct,
-                "INSERT INTO analysis_state (server_id, insufficient_data, message, analysis_time) VALUES ($1, FALSE, '', $2)",
-                ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow));
+                "INSERT INTO analysis_state (server_id, insufficient_data, message, analysis_time) VALUES ($1, FALSE, $2, $3)",
+                ServerId, stateMessage, DarlingMcpTestData.Naive(DateTime.UtcNow));
 
-            Assert.Empty((await ReadAsync(postgres, Flipped, now, NoGate, ct)).Findings.Value);
+            var findings = (await ReadAsync(postgres, Flipped, now, NoGate, ct)).Findings;
+            Assert.Empty(findings.Value);
+            Assert.Equal(status, findings.Status);
+            Assert.Contains(stateMessage.TrimEnd(), findings.Message, StringComparison.Ordinal);
         });
     }
 

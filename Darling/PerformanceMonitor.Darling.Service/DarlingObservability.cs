@@ -824,12 +824,14 @@ ON CONFLICT (server_id) DO UPDATE SET
     /// </summary>
     /// <param name="quiet">#13771, for a pass with no finding: true when it saw the server's present state, which stores the message as a
     /// <see cref="QuietPass"/>, false when it did not (<see cref="WriteUnseenAnalysisStateSql"/>). Null for every other pass.</param>
+    /// <param name="readUpToUtc">The row's time: the window's end of a quiet pass, so a finding stored while the pass ran stays. Null is now.</param>
     public static async Task WriteAnalysisStateAsync(
         NpgsqlDataSource postgres,
         int serverId,
         bool insufficientData,
         string? message,
         bool? quiet,
+        DateTime? readUpToUtc,
         ILogger? logger,
         CancellationToken cancellationToken)
     {
@@ -843,7 +845,7 @@ ON CONFLICT (server_id) DO UPDATE SET
             command.Parameters.AddWithValue(insufficientData);
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)message ?? DBNull.Value });
             /* Naive-UTC storage: Npgsql 6+ rejects Kind=Utc against `timestamp` — see PgCollectorRowWriter. */
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(readUpToUtc ?? DateTime.UtcNow, DateTimeKind.Unspecified));
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

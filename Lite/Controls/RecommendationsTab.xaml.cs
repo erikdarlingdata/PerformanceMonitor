@@ -224,7 +224,7 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>The hours one analysis pass looks back, on this tab and in the background.</summary>
-    private const int AnalysisHours = 4;
+    private const int AnalysisHours = QuietPasses.WindowHours;
 
     /// <summary>
     /// Why an empty list is not "All clear" (#12948): what the waits collector, which measures a pass's coverage, watched of the last

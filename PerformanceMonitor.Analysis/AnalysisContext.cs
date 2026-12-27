@@ -219,6 +219,9 @@ public class AnalysisContext
     /// </summary>
     public bool WindowEndsAtClock { get; set; }
 
+    /// <summary>True when the mute rules could not be read, which leaves the pass without findings whatever it found (#13771).</summary>
+    public bool MuteRulesUnread { get; set; }
+
     /// <summary>
     /// Whether findings are written. False only for a window anchored in the past: a row is identified by
     /// <c>analysis_time</c>, so a backdated pass would replace the server's current state and inflate occurrence stats.

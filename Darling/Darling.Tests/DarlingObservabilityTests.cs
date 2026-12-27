@@ -972,7 +972,7 @@ public sealed class DarlingObservabilityTests
         /* Insufficient-data pass: the marker upserts insufficient_data = true with the engine's message. */
         await DarlingObservability.WriteAnalysisStateAsync(
             postgres, TestServerId, insufficientData: true, "Not enough data for reliable analysis. Need 1.0 days.",
-            quiet: null, null, TestContext.Current.CancellationToken);
+            quiet: null, readUpToUtc: null, null, TestContext.Current.CancellationToken);
 
         var (insufficient1, message1) = await ReadAnalysisStateAsync(connection);
         Assert.True(insufficient1);
@@ -981,7 +981,7 @@ public sealed class DarlingObservabilityTests
         /* A real pass on enough data: the SAME row (server_id PK) flips to false and clears the message —
            the upsert overwrites rather than inserting a second row. */
         await DarlingObservability.WriteAnalysisStateAsync(
-            postgres, TestServerId, insufficientData: false, null, quiet: null, null, TestContext.Current.CancellationToken);
+            postgres, TestServerId, insufficientData: false, null, quiet: null, readUpToUtc: null, null, TestContext.Current.CancellationToken);
 
         var (insufficient2, message2) = await ReadAnalysisStateAsync(connection);
         Assert.False(insufficient2);
@@ -1023,7 +1023,7 @@ public sealed class DarlingObservabilityTests
            message. */
         await DarlingObservability.WriteAnalysisStateAsync(
             postgres, TestServerId, insufficientData: false, "No facts were collected in the analysis window.",
-            quiet: null, null, TestContext.Current.CancellationToken);
+            quiet: null, readUpToUtc: null, null, TestContext.Current.CancellationToken);
 
         var windowEmptyMarker = await viewer.GetAnalysisStateAsync(TestServerId);
         Assert.NotNull(windowEmptyMarker);
@@ -1034,7 +1034,7 @@ public sealed class DarlingObservabilityTests
         /* The next facts-bearing pass (false, null) upserts the SAME row — the window-empty marker
            self-heals rather than sticking to a recovered server. */
         await DarlingObservability.WriteAnalysisStateAsync(
-            postgres, TestServerId, insufficientData: false, null, quiet: null, null, TestContext.Current.CancellationToken);
+            postgres, TestServerId, insufficientData: false, null, quiet: null, readUpToUtc: null, null, TestContext.Current.CancellationToken);
 
         var healedMarker = await viewer.GetAnalysisStateAsync(TestServerId);
         Assert.NotNull(healedMarker);
@@ -1062,11 +1062,12 @@ public sealed class DarlingObservabilityTests
         await DeleteTestRowsAsync(connection);
         await using var postgres = NpgsqlDataSource.Create(connectionString!);
         await using var viewer = new ViewerDataService(connectionString!);
-        var batch = ViewerDataService.MapFindings([new AnalysisFinding { RootFactKey = "FILE_GROWTH", AnalysisTime = DateTime.UtcNow }]);
+        var windowEnd = new DateTime(2026, 9, 1, 12, 0, 0, DateTimeKind.Utc);
+        var batch = ViewerDataService.MapFindings([new AnalysisFinding { RootFactKey = "FILE_GROWTH", AnalysisTime = windowEnd.AddMinutes(-30) }]);
 
         async Task<(int Cards, DateTime? Analyzed, AnalysisStateMarker State)> AfterAsync(string? message, bool? quiet)
         {
-            await DarlingObservability.WriteAnalysisStateAsync(postgres, TestServerId, insufficientData: false, message, quiet, null, ct);
+            await DarlingObservability.WriteAnalysisStateAsync(postgres, TestServerId, insufficientData: false, message, quiet, quiet == true ? windowEnd : null, null, ct);
             var state = await viewer.GetAnalysisStateAsync(TestServerId, ct);
             var (rows, analyzed) = RecommendationsViewModel.CurrentFindings(batch, state);
             return (rows.Count, analyzed, state!);
@@ -1085,11 +1086,15 @@ public sealed class DarlingObservabilityTests
 
             var clean = await AfterAsync(null, quiet: true);
             Assert.Equal((0, false), (clean.Cards, clean.State.WindowEmpty));
-            Assert.Equal(clean.State.AnalysisTimeUtc, clean.Analyzed);
+            Assert.Equal(windowEnd, clean.Analyzed);
 
             var offlineAfterClean = await AfterAsync("Nothing was collected.", quiet: false);
             Assert.Equal((0, true), (offlineAfterClean.Cards, offlineAfterClean.State.WindowEmpty));
-            Assert.Equal(clean.Analyzed, offlineAfterClean.Analyzed);
+            Assert.Equal(windowEnd, offlineAfterClean.Analyzed);
+
+            var unseenWithoutAMessage = await AfterAsync(null, quiet: false);
+            Assert.Equal((0, false), (unseenWithoutAMessage.Cards, unseenWithoutAMessage.State.WindowEmpty));
+            Assert.Equal(windowEnd, unseenWithoutAMessage.Analyzed);
         }
         finally
         {

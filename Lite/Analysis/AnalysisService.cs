@@ -596,9 +596,11 @@ public class AnalysisService
             LastAnalysisTime = DateTime.UtcNow;
 
             /* #13771: nothing is stored for a pass with no finding, so the tab learns here that the stored batch is out of date. */
-            if (context.PersistFindings && findings.Count == 0 && context.Coverage?.ReachesEnd(context.TimeRangeEnd) == true)
+            if (context.PersistFindings && findings.Count == 0
+                && context.TimeRangeEnd - context.TimeRangeStart >= TimeSpan.FromHours(QuietPasses.WindowHours)
+                && context.Coverage?.ReachesEnd(context.TimeRangeEnd) == true)
             {
-                QuietPasses.For(_duckDb).Record(context.ServerId, LastAnalysisTime.Value, WindowCoverage.NotAllClearNote(
+                QuietPasses.For(_duckDb).Record(context.ServerId, context.TimeRangeEnd, WindowCoverage.NotAllClearNote(
                     context.Coverage, CollectionCaveats.Describe(context.CollectionFailures, LastCollectionFamilyCount)));
             }
 
