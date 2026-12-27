@@ -109,6 +109,7 @@ public sealed class MuteRuleRecurrenceToolTests
             RecurEndTime = TimeOnly.FromDateTime(now.AddHours(7)),
             RecurTimeZone = "UTC",
         };
+        Assert.True(stored.TryNormalizeRecurrence(out _));   // a stored zone is always an IANA id
         await store.InsertAsync(stored);
         async Task<string> Update(string changes) =>
             Parse(await DarlingMcpAlertTools.UpdateMuteRuleCore(store, stored.Id, changes))["status"]!.GetValue<string>();
