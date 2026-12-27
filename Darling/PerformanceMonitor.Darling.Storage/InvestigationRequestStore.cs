@@ -279,7 +279,8 @@ UPDATE config.investigation_requests SET follow_up_condition = $2 WHERE request_
     /// </summary>
     internal const string DeployReadWindowMinutes = "30";
 
-    /// <summary>#6009: how far before a module's change the counts' "before" side reaches.</summary>
+    /// <summary>#6009: how far before a module's change the counts' "before" side reaches, and how far back the due read looks
+    /// for the exact name before it takes a match by letter case (#13608).</summary>
     internal const string DeployCountsBeforeHours = "24";
 
     /* #6008: the reported requests whose follow-up is due and not yet opened, oldest first. Locked, so two passes never open one twice. $1 now.
@@ -288,12 +289,16 @@ UPDATE config.investigation_requests SET follow_up_condition = $2 WHERE request_
        altered, so a later one means a deploy since the report, and no baseline is needed. Column 2 is that date (the newest), NULL for a
        request with no condition or no change; the time rule keeps its own end for a deploy that never comes.
        #13608: one module is chosen per request, before its date is looked at. The three names spelled exactly win, else the names that match
-       without regard to case, the newest change first. Columns 3 to 5 are its stored names, which DeployCountsSql reads. */
+       without regard to case, the newest change first. An idle module has no row, so a match by case also needs the exact name to have none
+       in DeployCountsBeforeHours (its full name serves idx_procedure_stats_server_db_name_time). Columns 3 to 5 go to DeployCountsSql. */
     internal const string DueFollowUpsSql = @"
 SELECT r.request_id, d.changed_to, d.database_name, d.schema_name, d.object_name
 FROM config.investigation_requests AS r
 LEFT JOIN LATERAL (
-    SELECT p.database_name, p.schema_name, p.object_name, max(p.module_modify_date) AS changed_to
+    SELECT p.database_name, p.schema_name, p.object_name, max(p.module_modify_date) AS changed_to,
+           (p.database_name = split_part(substr(r.follow_up_condition, 8), '.', 1)
+            AND p.schema_name = split_part(substr(r.follow_up_condition, 8), '.', 2)
+            AND p.object_name = split_part(substr(r.follow_up_condition, 8), '.', 3)) AS is_exact
     FROM collect.procedure_stats AS p
     WHERE p.server_id = r.server_id
       AND p.collection_time >= ($1 AT TIME ZONE 'UTC') - INTERVAL '" + DeployReadWindowMinutes + @" minutes'
@@ -301,12 +306,19 @@ LEFT JOIN LATERAL (
       AND lower(p.schema_name) = lower(split_part(substr(r.follow_up_condition, 8), '.', 2))
       AND lower(p.object_name) = lower(split_part(substr(r.follow_up_condition, 8), '.', 3))
     GROUP BY p.database_name, p.schema_name, p.object_name
-    ORDER BY (p.database_name = split_part(substr(r.follow_up_condition, 8), '.', 1)
-              AND p.schema_name = split_part(substr(r.follow_up_condition, 8), '.', 2)
-              AND p.object_name = split_part(substr(r.follow_up_condition, 8), '.', 3)) DESC,
-             max(p.module_modify_date) DESC NULLS LAST, p.database_name COLLATE ""C"", p.schema_name COLLATE ""C"", p.object_name COLLATE ""C""
+    ORDER BY is_exact DESC, max(p.module_modify_date) DESC NULLS LAST, p.database_name COLLATE ""C"", p.schema_name COLLATE ""C"", p.object_name COLLATE ""C""
     LIMIT 1
 ) AS d ON r.follow_up_condition IS NOT NULL AND d.changed_to > (r.reported_at AT TIME ZONE 'UTC')
+  AND (d.is_exact OR (
+    SELECT true
+    FROM collect.procedure_stats AS e
+    WHERE e.server_id = r.server_id
+      AND e.collection_time >= ($1 AT TIME ZONE 'UTC') - INTERVAL '" + DeployCountsBeforeHours + @" hours'
+      AND e.database_name = split_part(substr(r.follow_up_condition, 8), '.', 1)
+      AND e.schema_name = split_part(substr(r.follow_up_condition, 8), '.', 2)
+      AND e.object_name = split_part(substr(r.follow_up_condition, 8), '.', 3)
+      AND " + DurationTrendRouting.ProcedureFullNameSql + @" = split_part(substr(r.follow_up_condition, 8), '.', 2) || '.' || split_part(substr(r.follow_up_condition, 8), '.', 3)
+    LIMIT 1) IS NULL)
 WHERE r.state = 'reported'
   AND r.practice_of IS NULL
   AND r.follow_up_at IS NOT NULL

@@ -302,8 +302,32 @@ VALUES ($1, $2, 7, 'srv-7', $7, $8, $9, $3, $4, $5, 300, $6)", connection)
         });
     }
 
-    /// <summary>#13608: nothing in the sweep's read is spelled as asked, so a match by letter case opens the follow-up. The counts read that same
-    /// module, also when their longer window holds the exact name, and never add two modules up.</summary>
+    /// <summary>#13608: a module that did not run has no row. The named one, idle for longer than the sweep's 30-minute read, still keeps a module
+    /// that differs by case from opening its follow-up, and its own deploy opens it later.</summary>
+    [Theory]
+    [InlineData(-31)]
+    [InlineData(-23 * 60)]
+    public async Task AnIdleModule_IsNotReplacedByOneThatDiffersOnlyByCase(int lastRunMinutes)
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var earlier = await ReportedAsync(store, ct);
+            await SeedAsync(connection, 1, SweepAt.AddMinutes(lastRunMinutes), Deployed1, 100, 10, 20, ct);
+            await SeedAsync(connection, 2, RecentCollection, Deployed2, 7, 50, 60, ct, name: "USP_ORDERS");
+
+            var later = new InvestigationRequestStore(dataSource, 30, () => SweepAt);
+            Assert.Equal(0, (await later.SweepAsync(ct)).FollowUps);
+
+            await SeedAsync(connection, 3, RecentCollection.AddMinutes(5), Deployed2, 300, 4, 8, ct);
+            Assert.Equal(1, (await later.SweepAsync(ct)).FollowUps);
+            var content = await DeploySectionAsync(dataSource, connection, earlier, ct);
+            Assert.Equal("Shop.dbo.usp_Orders", content.GetProperty("module").GetString());
+            Assert.Equal(400, content.GetProperty("before").GetProperty("executions").GetInt64() + content.GetProperty("after").GetProperty("executions").GetInt64());
+        });
+    }
+
+    /// <summary>#13608: no row of the last 24 hours is spelled as asked, so a match by letter case opens the follow-up. The counts read that same
+    /// module, also when their window reaches back to an older row of the exact name, and never add two modules up.</summary>
     [Theory]
     [InlineData("Shop", "dbo", "usp_Orders")]
     [InlineData("SHOP", "dbo", "usp_Orders")]
@@ -313,7 +337,8 @@ VALUES ($1, $2, 7, 'srv-7', $7, $8, $9, $3, $4, $5, 300, $6)", connection)
         {
             var earlier = await ReportedAsync(store, ct);
             await SeedAsync(connection, 1, _now.AddHours(-1), Deployed1, 100, 10, 20, ct, name: "USP_ORDERS");
-            await SeedAsync(connection, 2, _now.AddHours(-1), Deployed1, 7, 50, 60, ct, otherDatabase, otherSchema, otherName);
+            /* Past the 24 hours before the sweep, and still inside the 24 hours before the change. */
+            await SeedAsync(connection, 2, SweepAt.AddHours(-24.5), Deployed1, 7, 50, 60, ct, otherDatabase, otherSchema, otherName);
             await SeedAsync(connection, 3, RecentCollection, Deployed2, 300, 4, 8, ct, name: "USP_ORDERS");
             if (otherDatabase != "Shop")
             {
