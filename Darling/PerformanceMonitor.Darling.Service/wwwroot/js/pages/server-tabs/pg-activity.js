@@ -414,7 +414,7 @@ export const pgClusterNote = (data, short) => (!data || (hasRows(data, "cluster_
 export function pgPendingMaintenanceNoteShort(data) {
   if (!data || !Array.isArray(data.pending_maintenance)) return null;
   const at = data.pending_maintenance_read_at ? " at " + data.pending_maintenance_read_at : "";
-  if (data.pending_maintenance.length > 0) return !at ? null : "Work the provider has queued or offers, as of the newest snapshot" + at + ".";
+  if (data.pending_maintenance.length > 0) return "Work the provider has queued or offers, as of the newest snapshot" + at + ".";
   return at ? "Nothing is queued, as of the newest snapshot" + at + "." : null;
 }
 

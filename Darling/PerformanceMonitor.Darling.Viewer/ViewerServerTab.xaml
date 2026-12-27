@@ -4943,7 +4943,7 @@
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding State}" Value="outdated">
-                                            <Setter Property="Foreground" Value="{Binding Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                                            <Setter Property="Foreground" Value="{Binding State, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -5392,13 +5392,13 @@
                                             <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding Severity}" Value="ERROR">
-                                                        <Setter Property="Foreground" Value="{Binding Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                                                        <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding Severity}" Value="FATAL">
-                                                        <Setter Property="Foreground" Value="{Binding Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Critical}"/>
+                                                        <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Critical}"/>
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding Severity}" Value="PANIC">
-                                                        <Setter Property="Foreground" Value="{Binding Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Critical}"/>
+                                                        <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Critical}"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -6224,7 +6224,7 @@
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource TrimmedCell}">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding IsUnready}" Value="True">
-                                            <Setter Property="Foreground" Value="{Binding Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                                            <Setter Property="Foreground" Value="{Binding IsUnready, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -7173,7 +7173,7 @@
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource NumericCell}">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding HasFailures}" Value="True">
-                                            <Setter Property="Foreground" Value="{Binding Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                                            <Setter Property="Foreground" Value="{Binding HasFailures, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -7186,7 +7186,7 @@
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding Outcome}" Value="failed">
-                                            <Setter Property="Foreground" Value="{Binding Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                                            <Setter Property="Foreground" Value="{Binding Outcome, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
