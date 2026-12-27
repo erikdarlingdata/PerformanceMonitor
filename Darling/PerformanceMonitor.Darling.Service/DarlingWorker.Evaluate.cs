@@ -1868,7 +1868,11 @@ public sealed partial class DarlingWorker
             }
 
             var wasActive = wasActiveBefore;
-            _activePgBlockingAlert[key] = decision.Active;
+            _activePgBlockingAlert[key] = decision.Active || wasActive;
+            if (decision.Active)
+            {
+                RememberPgReading(_newestPgBlockingReading, key, worstPerRoot.Max(r => (DateTime?)r.CapturedAt));
+            }
 
             if (decision.Fire)
             {
@@ -1939,8 +1943,10 @@ public sealed partial class DarlingWorker
             }
             else if (!decision.Active && wasActive)
             {
-                await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, OpenEngineAlerts.BlockingClearedTitle,
-                    BlockingPageRule.ClearedMessage(snapshot.ServerName, threshold, waitBarSeconds));
+                await ResolvePgWhenRecheckedAsync(
+                    _activePgBlockingAlert, _newestPgBlockingReading, snapshot, runtime.ServerId, metricName,
+                    OpenEngineAlerts.BlockingClearedTitle, BlockingPageRule.ClearedMessage(snapshot.ServerName, threshold, waitBarSeconds),
+                    PgBlockingCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, cancellationToken);
                 readClock.Restart();
             }
             else if (BlockingPageRule.IsHeldBack(count, threshold, worstWaitMs, waitBarSeconds, wasActive, suppressed: false))
