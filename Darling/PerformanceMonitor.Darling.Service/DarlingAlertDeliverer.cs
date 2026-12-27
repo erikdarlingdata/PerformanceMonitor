@@ -746,7 +746,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
         try
         {
-            var history = await reader.GetOpenDeliveredFiresAsync(serverKey, firing, recovery, cancellationToken);
+            var history = await reader.GetOpenDeliveredFiresAsync(serverKey, firing, recovery, cancellationToken: cancellationToken);
             if (history is null || history.Rows.Count == 0)
             {
                 return null;
@@ -783,7 +783,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         try
         {
             history = await reader.GetOpenDeliveredFiresAsync(
-                resolution.ServerKey, resolution.MetricName, resolution.Title, cancellationToken);
+                resolution.ServerKey, resolution.MetricName, resolution.Title, cancellationToken: cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

@@ -32,8 +32,8 @@ public interface IDeliveredFireReader
     /// rows. With a <paramref name="subjectDedupKey"/> only that subject's fires count, and another subject's resolution row
     /// does not close them (#13440). Throws on a read failure.</summary>
     Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
-        string serverKey, string metricName, string resolutionTitle, CancellationToken cancellationToken = default,
-        string? subjectDedupKey = null);
+        string serverKey, string metricName, string resolutionTitle, string? subjectDedupKey = null,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>
