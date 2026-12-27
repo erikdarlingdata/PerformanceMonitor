@@ -25,16 +25,16 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class DarlingBlockingReaderServerClockTests
 {
-    /* The XE select is 38 columns wide: event_time first, the six server-local stamps at 25..30, the row's store key at 35 and 36 (collection_time, blocked_report_id; #5236) and the report's own head open transaction count last (37; #7497). */
+    /* The XE select has event_time first, the six server-local stamps at 25..30, the row's store key at 35 and 36 (collection_time, blocked_report_id; #5236) and the report's own head open transaction count last (37; #7497). */
     private static readonly int[] XeStamps = [25, 26, 27, 28, 29, 30];
 
-    /* The DMV select is 24 columns wide: event_time first, the two transaction stamps at 18 and 19, then (#5632) the head blocker's sign-in
+    /* The DMV select has event_time first, the two transaction stamps at 18 and 19, then (#5632) the head blocker's sign-in
        time and last request end time at 20 and 21 (both server-local), its open transaction count at 22 and its log bytes at 23. */
     private static readonly int[] DmvStamps = [18, 19, 20, 21];
 
-    private static DataTable XeTable() => Table(39, [0, .. XeStamps]);
+    private static DataTable XeTable() => Table(40, [0, .. XeStamps]);
 
-    private static DataTable DmvTable() => Table(25, [0, .. DmvStamps]);
+    private static DataTable DmvTable() => Table(26, [0, .. DmvStamps]);
 
     private static DarlingBlockingReader.BlockedProcessReadRow ReadXe(DataTable table, ServerClock clock)
     {
@@ -187,6 +187,7 @@ public sealed class DarlingBlockingReaderServerClockTests
             table.Columns.Add("c36", typeof(long));
             table.Columns.Add("c37", typeof(int));
             table.Columns.Add("c38", typeof(bool));
+            table.Columns.Add("c39", typeof(string));
             AddRow(table, [(0, Naive(2026, 11, 2, 15)), .. values]);
             return table;
         }
@@ -223,6 +224,7 @@ public sealed class DarlingBlockingReaderServerClockTests
             var table = Table(37, [0, .. XeStamps]);
             table.Columns.Add("c37", typeof(int));
             table.Columns.Add("c38", typeof(bool));
+            table.Columns.Add("c39", typeof(string));
             AddRow(table, [(0, Naive(2026, 11, 2, 15)), .. values]);
             return table;
         }

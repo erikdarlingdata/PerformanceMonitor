@@ -1167,7 +1167,7 @@ public partial class AddServerDialog : Window
                 ViewerDataService.BuildTestConnectArgs(args),
                 requestedBy: "viewer");
 
-            StatusText.Text = DescribeTestResult(result);
+            StatusText.Text = DescribeTestResult(result, row.Database);
             if (result?.Status == ViewerDataService.StatusSucceeded && string.Equals(ServerNameBox.Text.Trim(), row.Host, StringComparison.Ordinal))
             {
                 ApplyProbedPlatform(result.ResultJson);
@@ -1249,7 +1249,7 @@ public partial class AddServerDialog : Window
 
     /// <summary>Turns a polled <c>test_connect</c> result into a one-line status: the probed facts on success,
     /// the service's error on failure, or a still-running note on timeout.</summary>
-    private static string DescribeTestResult(CommandResult? result)
+    internal static string DescribeTestResult(CommandResult? result, string? databaseName)
     {
         if (result is null)
         {
@@ -1258,7 +1258,7 @@ public partial class AddServerDialog : Window
 
         if (result.Status == ViewerDataService.StatusSucceeded)
         {
-            return DescribeProbeFacts(result.ResultJson);
+            return DescribeProbeFacts(result.ResultJson, databaseName);
         }
 
         var error = TryReadJsonString(result.ResultJson, "error");
@@ -1267,7 +1267,7 @@ public partial class AddServerDialog : Window
             : $"Connection failed: {error}";
     }
 
-    private static string DescribeProbeFacts(string? resultJson)
+    private static string DescribeProbeFacts(string? resultJson, string? databaseName)
     {
         if (string.IsNullOrWhiteSpace(resultJson))
         {
@@ -1301,8 +1301,13 @@ public partial class AddServerDialog : Window
                 parts.Add("no msdb access (SQL Agent job data unavailable)");
             }
 
+            var masterNote = root.TryGetProperty("engineEdition", out var number) && number.ValueKind == JsonValueKind.Number
+                && AzureMasterFigures.AppliesTo(number.GetInt32(), databaseName)
+                    ? " " + AzureMasterFigures.Detail
+                    : "";
+
             /* #6254: the Query Store replica's own result, after the primary's. */
-            return string.Join(", ", parts) + "." + (ViewerDataService.ProbeReplicaNote(root) is { } replicaNote ? " " + replicaNote : "") + (ViewerDataService.ProbeMissingGrantsNote(root) is { } grantsNote ? " " + grantsNote : "");
+            return string.Join(", ", parts) + "." + masterNote + (ViewerDataService.ProbeReplicaNote(root) is { } replicaNote ? " " + replicaNote : "") + (ViewerDataService.ProbeMissingGrantsNote(root) is { } grantsNote ? " " + grantsNote : "");
         }
         catch (JsonException)
         {

@@ -58,6 +58,7 @@ public sealed partial class ViewerDataService
         await AttachAwsRdsAsync(servers, cancellationToken);
         await AttachCloudSqlAsync(servers, cancellationToken);
         await AttachAzureResourceIdAsync(servers, cancellationToken);
+        await AttachMasterFiguresAsync(servers, cancellationToken);
         await AttachGoogleResourceNameAsync(servers, cancellationToken);
         return servers;
     }

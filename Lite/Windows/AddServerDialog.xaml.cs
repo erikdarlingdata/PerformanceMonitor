@@ -406,6 +406,10 @@ public partial class AddServerDialog : Window
     /// <summary>#6459: SERVERPROPERTY('EngineEdition') the last connection test read, or 0 before one succeeded.</summary>
     private int _testedEngineEdition;
 
+    /// <summary>#13667: what a tested Azure SQL Database server without a database name shows, or null for any other server.</summary>
+    internal static string? MasterFiguresNote(int testedEngineEdition, string? databaseName) =>
+        AzureMasterFigures.AppliesTo(testedEngineEdition, databaseName) ? AzureMasterFigures.Detail : null;
+
     /// <summary>#9099: the SQL Server major version the last connection test read (0 before one succeeded), for <see cref="SupportedVersionConnectionNote"/>.</summary>
     private int _testedMajorVersion;
 
@@ -732,6 +736,11 @@ public partial class AddServerDialog : Window
                 message += "\n\n" + versionNote;
             }
 
+            if (MasterFiguresNote(_testedEngineEdition, DatabaseNameBox.Text) is { } masterNote)
+            {
+                message += "\n\n" + masterNote;
+            }
+
             /* #6254: a server that names a Query Store replica is tested on both connections, and the two results are shown apart. A
                replica that does not open is a warning and not a failed test: collection reads Query Store from the primary. */
             var replicaTest = !string.IsNullOrWhiteSpace(QueryStoreReplicaBox.Text) && ConfirmConnectWithUnconfirmedSettings(replica: true) ? await RunReplicaConnectionTestAsync() : null;
@@ -969,6 +978,7 @@ public partial class AddServerDialog : Window
 
         // Test connection when data collection is enabled
         string? azureReplicaNote = null;
+        string? masterFiguresNote = null;
         if (EnabledCheckBox.IsChecked == true)
         {
             var (connected, errorMessage, signInCancelled, _, brokerFailure, ambientFailure) = await RunConnectionTestAsync();
@@ -984,6 +994,7 @@ public partial class AddServerDialog : Window
             if (connected)
             {
                 azureReplicaNote = QueryStoreReplicaConnectionTest.IgnoredOnAzureSqlDatabaseNote(_testedEngineEdition, QueryStoreReplicaBox.Text);
+                masterFiguresNote = MasterFiguresNote(_testedEngineEdition, DatabaseNameBox.Text);
             }
 
             if (!connected)
@@ -1102,7 +1113,13 @@ public partial class AddServerDialog : Window
 
             if (azureReplicaNote is not null)
             {
-                MessageBox.Show(azureReplicaNote, "Server saved, replica setting not used", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(
+                    masterFiguresNote is null ? azureReplicaNote : azureReplicaNote + "\n\n" + masterFiguresNote,
+                    "Server saved, replica setting not used", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else if (masterFiguresNote is not null)
+            {
+                MessageBox.Show(masterFiguresNote, "Server saved", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             DialogResult = true;

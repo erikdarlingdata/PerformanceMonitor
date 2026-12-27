@@ -75,19 +75,19 @@ public sealed class McpHealthTools
                 resolved.ServerId, resolved.ServerName, ServerResolver.RegisteredAtUtc(serverManager, resolved.ServerId), asOfUtc);
             if (asOfUtc is { } at && summary is null or { ShownCpuPercent: null, MemoryMb: null, LastCollectionTime: null })
             {
-                return McpHelpers.Status(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, McpHelpers.Status(
                     "unavailable",
-                    AsOfSnapshot.NoneMessage("CPU, memory or collection", AsOfSnapshot.ServerSummaryLookback, at));
+                    AsOfSnapshot.NoneMessage("CPU, memory or collection", AsOfSnapshot.ServerSummaryLookback, at)));
             }
 
             if (summary == null)
             {
-                return McpHelpers.Status(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, McpHelpers.Status(
                     "unavailable",
-                    $"No data available for {resolved.DisplayName}. The collector may not have run yet.");
+                    $"No data available for {resolved.DisplayName}. The collector may not have run yet."));
             }
 
-            return ServerSummaryPayload(resolved.DisplayName, summary);
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, ServerSummaryPayload(resolved.DisplayName, summary));
         }
         catch (Exception ex)
         {

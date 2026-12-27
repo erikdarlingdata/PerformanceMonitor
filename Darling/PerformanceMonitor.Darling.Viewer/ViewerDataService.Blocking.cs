@@ -139,7 +139,7 @@ public sealed partial class ViewerDataService
     /// <see cref="EventWindowFloor"/> on the partition column <c>collection_time</c>, with no upper bound because a
     /// late-collected event is still in the window.
     /// </summary>
-    public const string BlockedProcessReportsSql = """
+    public static readonly string BlockedProcessReportsSql = $"""
         SELECT
             collection_time,
             event_time,
@@ -180,7 +180,8 @@ public sealed partial class ViewerDataService
             monitor_loop,
             blocked_query_plan_xml,
             blocking_query_plan_xml,
-            blocking_open_transaction_count
+            blocking_open_transaction_count,
+            {SnapshotSessionScope.OfRow("")} AS session_scope
         FROM blocked_process_reports
         WHERE server_id = $1
         AND   event_time > $2
@@ -195,7 +196,7 @@ public sealed partial class ViewerDataService
     /// The always-on DMV blocking-snapshot fallback read for the grid, Lite's <c>AppendDmvBlockedProcessGridRowsAsync</c> SELECT
     /// ported to Postgres (dmv_blocking_snapshots carries no report XML). Same parameters as <see cref="BlockedProcessReportsSql"/>.
     /// </summary>
-    public const string DmvBlockingSnapshotsSql = """
+    public static readonly string DmvBlockingSnapshotsSql = $"""
         SELECT
             collection_time,
             event_time,
@@ -222,7 +223,8 @@ public sealed partial class ViewerDataService
             blocking_login_time,
             blocking_last_request_end_time,
             blocking_open_transaction_count,
-            blocking_tran_log_bytes_used
+            blocking_tran_log_bytes_used,
+            {SnapshotSessionScope.OfRow("")} AS session_scope
         FROM v_dmv_blocking_snapshots
         WHERE server_id = $1
         AND   collection_time > $2
@@ -436,7 +438,7 @@ public sealed partial class ViewerDataService
              AND   ($4::text[] IS NULL OR b.database_name = ANY($4)))
         """;
 
-    /// <summary>Maps the full 37-column blocked-process-report read into the widened grid row.</summary>
+    /// <summary>Maps the blocked-process-report read into the widened grid row.</summary>
     private async Task<List<ViewerBlockedProcessRow>> ReadBlockedProcessRowsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
     {
@@ -493,6 +495,7 @@ public sealed partial class ViewerDataService
                 BlockingQueryPlanXml = reader.IsDBNull(38) ? null : reader.GetString(38),
                 /* #7497: the report's own trancount for the blocking process; NULL on a row stored before V241 and on a report without the attribute. */
                 BlockingOpenTransactionCount = reader.IsDBNull(39) ? null : reader.GetInt32(39),
+                SessionScope = reader.IsDBNull(40) ? "" : reader.GetString(40),
                 Source = BlockedProcessAlertRow.XeReportSource,
             });
         }
@@ -500,7 +503,7 @@ public sealed partial class ViewerDataService
         return rows;
     }
 
-    /// <summary>Maps the 26-column DMV blocking-snapshot fallback read into the widened grid row.</summary>
+    /// <summary>Maps the DMV blocking-snapshot fallback read into the widened grid row.</summary>
     private async Task<List<ViewerBlockedProcessRow>> ReadDmvBlockedProcessRowsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
     {
@@ -519,7 +522,7 @@ public sealed partial class ViewerDataService
         return rows;
     }
 
-    /// <summary>Maps one row of <see cref="DmvBlockingSnapshotsSql"/> (26 columns, in the SELECT's order).</summary>
+    /// <summary>Maps one row of <see cref="DmvBlockingSnapshotsSql"/> (in the SELECT's order).</summary>
     internal static ViewerBlockedProcessRow MapDmvRow(System.Data.Common.DbDataReader reader)
     {
         return new ViewerBlockedProcessRow
@@ -553,6 +556,7 @@ public sealed partial class ViewerDataService
             BlockingLastRequestEndTime = reader.IsDBNull(23) ? null : reader.GetDateTime(23),
             BlockingOpenTransactionCount = reader.IsDBNull(24) ? null : reader.GetInt32(24),
             BlockingTranLogBytesUsed = reader.IsDBNull(25) ? null : reader.GetInt64(25),
+            SessionScope = reader.IsDBNull(26) ? "" : reader.GetString(26),
             Source = BlockedProcessAlertRow.DmvSnapshotSource,
         };
     }
