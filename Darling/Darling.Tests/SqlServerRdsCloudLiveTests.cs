@@ -393,7 +393,7 @@ public sealed class SqlServerRdsCloudLiveTests
         var now = DateTime.UtcNow;
         async Task<bool> PartAsync(int minutesAgo) =>
             (await CollectorWatchReader.JudgeAsync(store, ServerId, null, Events, now.AddMinutes(-minutesAgo).AddHours(-24), now.AddMinutes(-minutesAgo), cancellationToken: ct)).ReadInPart;
-        Assert.Equal([true, true, false], new[] { await PartAsync(0), await PartAsync(30), await PartAsync(90) });
+        Assert.Equal((true, true, false), (await PartAsync(0), await PartAsync(30), await PartAsync(90)));
 
         var full = await ToolAsync(store, ct);
         Assert.Equal("unavailable", full.GetProperty("events_status").GetString());
