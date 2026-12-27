@@ -509,6 +509,11 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO config.config_collector_schedules (server_id, collector_name, databases) SELECT $1, c, ARRAY['collected'] FROM unnest(ARRAY['pg_index_gaps', 'pg_predicate_stats', 'pg_function_stats']) AS c", server);
         await ExpectAsync("limited tool collectors", ("collected", "empty"), ("created_then", "unavailable"));
+        using (var current = JsonDocument.Parse(await DarlingMcpPgFunctionTools.GetPgTopFunctions(dataSource, name, hours_back: 48, database_name: "created_then", cancellationToken: ct)))
+        {
+            Assert.Equal("not_collected", current.RootElement.GetProperty("status").GetString());
+        }
+
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config.config_collector_schedules WHERE collector_name <> 'pg_extension_availability'");
 
         /* A stored finding of one kind proves that the database was read, so another kind is a clean answer. */
