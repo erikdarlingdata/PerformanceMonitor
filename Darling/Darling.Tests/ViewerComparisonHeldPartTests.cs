@@ -190,8 +190,6 @@ public sealed class ViewerComparisonHeldPartTests
             })];
             ComparisonItemBase.StampWindows(rows, current.From, current.To, baseline.From, baseline.To);
             ComparisonBaselineNote.Bind("banner", rows, readsQueryStore: true);
-            Assert.All(rows, row => Assert.Equal("", row.StatusBadge));
-            Assert.Equal([1, 0, 2, 1, 0, 2], rows.Select(r => r.SortGroup));
             return rows;
         }
 
@@ -222,6 +220,11 @@ public sealed class ViewerComparisonHeldPartTests
 
         /* Nothing is known of the whole server: that still decides for every row. */
         Assert.Equal((",NEW,,,NEW,", null, null), Say(new([], []), new WatchVerdict(WatchKind.NotWatched, "why.")) is var none ? (none.Marks, none.A, none.B) : default);
+
+        /* Before the answer no row has a mark, and each has its place already. */
+        var waiting = Rows();
+        Assert.All(waiting, row => Assert.Equal("", row.StatusBadge));
+        Assert.Equal([1, 0, 2, 1, 0, 2], waiting.Select(r => r.SortGroup));
 
         /* No row has a baseline: a whole baseline makes the rows NEW, but not those of the stopped database. */
         List<QueryStatsComparisonItem> alone = [new() { DatabaseName = "a", ExecutionCount = 5 }, new() { DatabaseName = "b", ExecutionCount = 5 }];

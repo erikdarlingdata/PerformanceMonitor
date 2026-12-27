@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -50,7 +49,7 @@ stopped AS
     AND   COALESCE(next_time, $3) > $2
 )
 SELECT
-    database_name, ARG_MAX(state, from_time), MIN(from_time), MAX(until_time), SUM(EPOCH_MS(until_time) - EPOCH_MS(from_time)),
+    database_name, ARG_MAX(state, from_time), MIN(from_time), MAX(until_time), CAST(SUM(EPOCH_MS(until_time) - EPOCH_MS(from_time)) AS BIGINT),
     COUNT(*) FILTER (WHERE from_start OR previous_state NOT IN ('READ_ONLY', 'OFF', 'ERROR'))
 FROM stopped
 GROUP BY database_name
@@ -71,7 +70,7 @@ ORDER BY database_name";
             {
                 stops.Add(QueryStoreStop.Of(
                     reader.GetString(0), reader.GetString(1), reader.GetDateTime(2), reader.GetDateTime(3),
-                    TimeSpan.FromMilliseconds(Convert.ToDouble(reader.GetValue(4), CultureInfo.InvariantCulture)), reader.GetInt64(5), (start, end)));
+                    TimeSpan.FromMilliseconds((double)reader.GetInt64(4)), reader.GetInt64(5), (start, end)));
             }
 
             return stops;
