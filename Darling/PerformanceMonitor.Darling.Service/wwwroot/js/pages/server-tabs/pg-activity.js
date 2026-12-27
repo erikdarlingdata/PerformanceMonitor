@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { fmtMs, fmtInt, fmtNum, fmtPct, fmtBytes, fmtStatusWord, groupDigits, el, disclosure, trendSubject } from "../../util.js";
+import { fmtMs, fmtInt, fmtNum, fmtPct, fmtBytes, fmtStatusWord, groupDigits, sevClass, el, disclosure, trendSubject } from "../../util.js";
 import { detailColumn, logFamilyWord, firstSentence, spillWord, eventWords, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal, drawController } from "../../panels.js";
@@ -571,7 +571,7 @@ export const PG_PROGRESS_COLUMNS = [
   { key: "done", label: "Done", align: "right", display: progressAmount("done"), sortValue: (row) => row.done },
   { key: "total", label: "Total", align: "right", display: progressAmount("total"), sortValue: (row) => row.total },
   { key: "unit", label: "Unit" },
-  { key: "unmoved_seconds", label: "Not Moved For", display: (row) => (row.unmoved_seconds == null ? "—" : fmtMs(row.unmoved_seconds * 1000)), sortValue: (row) => row.unmoved_seconds },
+  { key: "unmoved_seconds", label: "Not Moved For", align: "right", display: (row) => (row.unmoved_seconds == null ? "—" : fmtMs(row.unmoved_seconds * 1000)), sortValue: (row) => row.unmoved_seconds },
   { key: "waiting_on_pid", label: "Waiting On PID", format: "id" },
   { key: "pid", label: "PID", format: "id" },
   { key: "started_seen_at", label: "First Seen", format: "time" },
@@ -675,7 +675,7 @@ export const PG_SEQUENCE_CAPACITY_COLUMNS = [
   { key: "owner_column", label: "Owner Column" },
   { key: "column_type", label: "Column Type" },
   { key: "percent_used", label: "% Used", format: "num2" },
-  { key: "band", label: "Band", format: "status", small: true, display: (row) => fmtStatusWord(row.band) },
+  { key: "band", label: "Band", cellClass: (row) => (["warning", "critical"].includes(row.band) ? sevClass(row.band) : null), display: (row) => fmtStatusWord(row.band) },
   { key: "values_remaining", label: "Values Left", align: "right", display: (row) => (row.values_remaining == null ? "\u2014" : groupDigits(row.values_remaining)), sortValue: (row) => (row.values_remaining == null ? -1 : Number(row.values_remaining)) },
   { key: "days_to_exhaustion", label: "Days Left", format: "num1" },
 ];
