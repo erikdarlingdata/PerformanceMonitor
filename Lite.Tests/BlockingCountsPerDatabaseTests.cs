@@ -1,0 +1,186 @@
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #13667: each database of an Azure SQL Database server (edition 5) numbers its own sessions, so one pair of ids blocked at one time in
+/// two databases is two waits there. On any other engine (edition 3) the same rows are one wait.
+/// </summary>
+[Collection(SeparatelyMonitoredProviderCollection.Name)]
+public sealed class BlockingCountsPerDatabaseTests : IClassFixture<SharedDuckDbFixture>
+{
+    private const int ServerId = -13_667_01;
+    private const int OtherServerId = -13_667_02;
+    private const int Blocked = 82;
+    private const int Blocker = 61;
+    private const int AzureSqlDatabase = 5;
+    private const int Enterprise = 3;
+
+    private readonly DuckDbInitializer _duckDb;
+    private readonly DateTime _end;
+    private long _nextId = -1;
+
+    public BlockingCountsPerDatabaseTests(SharedDuckDbFixture fixture)
+    {
+        fixture.ResetData();
+        _duckDb = fixture.DuckDb;
+        var now = DateTime.UtcNow;
+        _end = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
+    }
+
+    private DateTime EventTime => _end.AddMinutes(-30);
+
+    private async Task ExecAsync(string sql, params object[] args)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        foreach (var arg in args)
+            cmd.Parameters.Add(new DuckDBParameter { Value = arg });
+        await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
+    private Task EditionAsync(int edition, int serverId = ServerId) => ExecAsync(
+        "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES ($1, $2, $3, 'TestServer', 'E', '16.0.1000.6', 'RTM', $4, 0)",
+        _nextId--, _end.AddHours(-1), serverId, edition);
+
+    private Task ReportAsync(string database, int serverId = ServerId) => ExecAsync(
+        "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, wait_time_ms, blocked_spid, blocking_spid, lock_mode) VALUES ($1, $2, $2, $3, 'TestServer', $4, 10000, $5, $6, 'S')",
+        _nextId--, EventTime, serverId, database, Blocked, Blocker);
+
+    private Task SnapshotAsync(string database) => ExecAsync(
+        "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, event_time, server_id, server_name, database_name, monitor_loop, wait_time_ms, blocked_spid, blocking_spid, lock_mode) VALUES ($1, $2, $2, $3, 'TestServer', $4, 1, 10000, $5, $6, 'S')",
+        _nextId--, EventTime, ServerId, database, Blocked, Blocker);
+
+    private AnalysisContext Context() => new()
+    {
+        ServerId = ServerId, ServerName = "TestServer", TimeRangeStart = _end.AddHours(-4), TimeRangeEnd = _end,
+    };
+
+    private async Task<JsonElement[]> DrillAsync(string factKey, string section)
+    {
+        var finding = new AnalysisFinding { ServerId = ServerId, RootFactKey = factKey, StoryPath = factKey, PathKeys = [factKey], Severity = 1.0 };
+        await new DrillDownCollector(_duckDb).EnrichFindingsAsync([finding], Context());
+        return JsonSerializer.SerializeToElement(finding.DrillDown![section]).EnumerateArray().ToArray();
+    }
+
+    /* The tab badge, the daily summary, the overview card and the slicer's distinct sessions, in that order. */
+    private async Task<int[]> CountsAsync()
+    {
+        var service = new LocalDataService(_duckDb);
+        var badge = (await service.GetAlertCountsAsync(ServerId, hoursBack: 2, fromDate: null, toDate: null)).blockingCount;
+        var days = await service.GetDailySummaryRangeAsync(ServerId, _end.Date.AddDays(-1), _end.Date.AddDays(2));
+        var overview = await service.GetServerSummaryAsync(ServerId, "TestServer", registeredAtUtc: null);
+        var slice = Assert.Single(await service.GetBlockingSlicerDataAsync(ServerId, hoursBack: 2));
+        return [badge, (int)days.Sum(d => d.BlockingEvents), overview!.BlockingCount, (int)slice.TotalElapsed, (int)slice.TotalReads];
+    }
+
+    [Theory]
+    [InlineData(AzureSqlDatabase, 2)]
+    [InlineData(Enterprise, 1)]
+    public async Task OnePairOfIdsReportedInTwoDatabases_IsAWaitPerDatabaseOnlyOnAzureSqlDatabase(int edition, int expected)
+    {
+        await EditionAsync(edition);
+        await ReportAsync("DbA");
+        await ReportAsync("DbB");
+        /* The fact needs an observed window. */
+        for (var i = 0; i <= 16; i++)
+            await ExecAsync(
+                "INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, wait_time_ms, signal_wait_time_ms, waiting_tasks_count, delta_wait_time_ms, delta_signal_wait_time_ms, delta_waiting_tasks) VALUES ($1, $2, $3, 'TestServer', 'CXPACKET', 1000, 0, 1, 1000, 0, 1)",
+                _nextId--, _end.AddHours(-4).AddMinutes(15 * i), ServerId);
+
+        Assert.Equal(Enumerable.Repeat(expected, 5), await CountsAsync());
+
+        var fact = (await new DuckDbFactCollector(_duckDb).CollectFactsAsync(Context())).First(f => f.Key == "BLOCKING_EVENTS");
+        Assert.Equal(expected, (int)fact.Metadata["event_count"]);
+        Assert.Equal(expected, (int)fact.Metadata["distinct_head_blockers"]);
+
+        Assert.Equal(expected, (await DrillAsync("BLOCKING_EVENTS", "top_blocking_chains")).Length);
+    }
+
+    [Theory]
+    [InlineData(AzureSqlDatabase, 2)]
+    [InlineData(Enterprise, 1)]
+    public async Task OnePairOfIdsSampledInTwoDatabases_IsAWaitPerDatabaseOnlyOnAzureSqlDatabase(int edition, int expected)
+    {
+        await EditionAsync(edition);
+        await SnapshotAsync("DbA");
+        await SnapshotAsync("DbB");
+
+        Assert.Equal(Enumerable.Repeat(expected, 5), await CountsAsync());
+        Assert.Equal(expected, (await DrillAsync("BLOCKING_EVENTS", "top_blocking_chains")).Length);
+    }
+
+    /// <summary>A report of one database covers a snapshot row of its own database only.</summary>
+    [Theory]
+    [InlineData(AzureSqlDatabase, new[] { "DbA", "DbB" })]
+    [InlineData(Enterprise, new[] { "DbA" })]
+    public async Task AReportInOneDatabase_DoesNotHideTheSnapshotOfAnother(int edition, string[] expected)
+    {
+        await EditionAsync(edition);
+        await ReportAsync("DbA");
+        await SnapshotAsync("DbA");
+        await SnapshotAsync("DbB");
+
+        var rows = await new LocalDataService(_duckDb).GetRecentBlockedProcessReportsAsync(ServerId, hoursBack: 2);
+
+        Assert.Equal(expected, rows.Select(r => r.DatabaseName).Order().ToArray());
+    }
+
+    [Fact]
+    public async Task TheTagRollUpOverTwoServers_ScopesOnlyTheAzureSqlDatabase()
+    {
+        await EditionAsync(AzureSqlDatabase);
+        await EditionAsync(Enterprise, OtherServerId);
+        foreach (var server in new[] { ServerId, OtherServerId })
+        {
+            await ReportAsync("DbA", server);
+            await ReportAsync("DbB", server);
+        }
+
+        var data = await new LocalDataService(_duckDb).GetQueryTagRollupDataAsync([ServerId, OtherServerId], _end.AddHours(-2), _end);
+
+        /* Values: blocked_ms, caused_ms, blocked_reports, caused_reports. */
+        double[] Totals(int server)
+        {
+            var facts = data.Sections["blocking_reports"].Where(f => f.ServerId == server).ToList();
+            return [facts.Sum(f => f.Values[2]), facts.Sum(f => f.Values[3])];
+        }
+
+        Assert.Equal([2, 2], Totals(ServerId));
+        Assert.Equal([1, 1], Totals(OtherServerId));
+    }
+
+    [Theory]
+    [InlineData(AzureSqlDatabase, 2)]
+    [InlineData(Enterprise, 1)]
+    public async Task TheRcsiFigures_CountTheWaitOfEachDatabaseOnlyOnAzureSqlDatabase(int edition, int expected)
+    {
+        await EditionAsync(edition);
+        await ReportAsync("DbA");
+        await ReportAsync("DbB");
+        using (_duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            foreach (var database in new[] { "DbA", "DbB" })
+                await LatestValueSeed.InsertDatabaseConfigAsync(connection, ServerId, _end.AddHours(-1), database, autoShrink: false, rcsiOn: false);
+        }
+
+        var issues = await DrillAsync("DB_CONFIG", "config_issues");
+
+        Assert.Equal(2, issues.Length);
+        Assert.Equal(expected, issues.Sum(i => i.GetProperty("rcsi_blocking_events").GetInt32()));
+    }
+}

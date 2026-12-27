@@ -51,7 +51,8 @@ internal static class DarlingFleetReader
     /// PostgreSQL target reads edition 0, so <c>engine_kind</c> tells the engines apart (#2530).
     /// <para><c>is_silenced</c> (#2031) mirrors <c>ViewerDataService.IsWholeServerSilence</c>: an enabled, unexpired,
     /// server-scoped mute rule with no narrowing pattern and no external source (#5654), not repeating and not a digest rule.
-    /// <c>repeating_mute_active</c> (#13439) is a repeating one whose window is open. No parameters.</para></summary>
+    /// <c>repeating_mute_active</c> (#13439) is a repeating one whose window is open. <c>entry_database</c> (#13667) is the registry
+    /// entry's database: empty when it names none, null when there is no entry. No parameters.</para></summary>
     public static readonly string FleetServersSql = $@"
 SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.server_name, s.sql_engine_edition, s.engine_kind,
        EXISTS
@@ -93,7 +94,8 @@ SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.s
            AND   m.job_name_pattern IS NULL
            AND   m.client_app_pattern IS NULL
            AND   m.action <> 'digest'
-       ) AS repeating_mute_active
+       ) AS repeating_mute_active,
+       (SELECT COALESCE(c.database, '') FROM config_monitored_servers AS c WHERE c.server_id = s.server_id) AS entry_database
 FROM servers s
 WHERE s.is_enabled
 ORDER BY s.server_name";
@@ -1192,6 +1194,7 @@ AND   c.column_name IS NOT NULL";
             HasHourOfHistory = pgCpu.HasHourOfHistory,
             IsAzureSqlDb = isAzureSqlDb,
             IsAzureManagedInstance = isAzureManagedInstance,
+            MasterFigures = server.EntryDatabase is not null && AzureMasterFigures.AppliesTo(server.EngineEdition, server.EntryDatabase),
             IsSilenced = server.IsSilenced,
             RepeatingMuteActive = server.RepeatingMuteActive,
             Tags = tags ?? (IReadOnlyList<FleetTag>)Array.Empty<FleetTag>(),
@@ -1685,7 +1688,8 @@ AND   c.column_name IS NOT NULL";
                 reader.IsDBNull(7) ? null : reader.GetString(7),
                 !reader.IsDBNull(8) && reader.GetBoolean(8),
                 !reader.IsDBNull(9) && reader.GetBoolean(9),
-                !reader.IsDBNull(10) && reader.GetBoolean(10)));
+                !reader.IsDBNull(10) && reader.GetBoolean(10),
+                reader.IsDBNull(11) ? null : reader.GetString(11)));
         }
 
         return rows;
@@ -2601,7 +2605,8 @@ FROM (
     /* ─────────────────────────── raw-read carriers (internal) ─────────────────────────── */
 
     internal readonly record struct FleetServerRow(int ServerId, string DisplayName, string ServerName, int? EngineEdition, string? EngineKind, bool IsSilenced,
-        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false, bool HasGoogleResourceName = false, bool RepeatingMuteActive = false);
+        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false, bool HasGoogleResourceName = false, bool RepeatingMuteActive = false,
+        string? EntryDatabase = null);
     internal readonly record struct CpuRow(double? SqlCpu, double? OtherCpu);
 
     /// <summary>A PostgreSQL target's newest CPU row (#3281), one struct so capacity cannot be dropped from CPU.</summary>
@@ -2849,6 +2854,18 @@ public sealed class FleetServerCard
     /// <summary>True when this server is Azure SQL Managed Instance (engine edition 8) — reliable, derived from
     /// <see cref="EngineEdition"/>.</summary>
     [JsonPropertyName("is_azure_mi")] public bool IsAzureManagedInstance { get; init; }
+
+    /// <summary>True when this server's CPU, waits, memory and tempdb are those of its <c>master</c> database (#13667). This key and the two
+    /// texts below are absent for every other server.</summary>
+    [JsonPropertyName("master_figures")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool MasterFigures { get; init; }
+
+    /// <summary>The one line a page shows for <see cref="MasterFigures"/>.</summary>
+    [JsonPropertyName("master_figures_line")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MasterFiguresLine => MasterFigures ? AzureMasterFigures.ScreenNote : null;
+
+    /// <summary>The whole text, under the key the metric tools use.</summary>
+    [JsonPropertyName(AzureMasterFiguresReply.Key)] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MasterFiguresNote => MasterFigures ? AzureMasterFigures.Detail : null;
 
     /// <summary>True when a whole-server alert silence (an enabled, unexpired mute rule scoped to this server
     /// with no narrowing pattern) is active (#2031) — so a silenced server stops looking like a

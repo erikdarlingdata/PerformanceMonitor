@@ -181,6 +181,24 @@ public sealed class WebTileTruthsTests
         Assert.Equal("subtabs-slot", NoteSlot().GetProperty("pgQueries").GetString());
     }
 
+    /// <summary>#13667: the four tabs whose figures are master's say so with the card's own texts. Another tab keeps only its own note.</summary>
+    [Fact]
+    public void TheServerPage_SaysTheFiguresAreMasters_OnTheFourTabs_OnlyWhenTheCardSaysSo()
+    {
+        var x = Run().GetProperty("masterFigures");
+        Assert.False(x.TryGetProperty("error", out var error), "the master-figures cases of the tile-truths harness failed: " + error);
+        foreach (var tab in new[] { "overview", "waits", "cpu", "memory" })
+        {
+            var strip = Assert.Single(x.GetProperty("marked").GetProperty(tab).EnumerateArray());
+            Assert.Contains("LINE", strip.GetProperty("text").GetString(), StringComparison.Ordinal);
+            Assert.Equal("WHOLE", strip.GetProperty("title").GetString());
+            Assert.Equal(0, x.GetProperty("plain").GetProperty(tab).GetArrayLength());
+        }
+
+        Assert.DoesNotContain("LINE", x.GetProperty("marked").GetProperty("queries").GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(1, x.GetProperty("marked").GetProperty("queries").GetArrayLength());
+    }
+
     private static JsonElement NoteHeight(string section = "noteHeight")
     {
         var x = Run().GetProperty(section);
