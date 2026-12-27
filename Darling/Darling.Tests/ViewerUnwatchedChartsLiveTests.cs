@@ -190,29 +190,33 @@ public sealed class ViewerUnwatchedChartsLiveTests
         })
         {
             ((System.Windows.Controls.TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = index;
+            var pass = 0;
             foreach (var compare in new[] { 0, 1, 0 })
             {
+                pass++;
                 tab.SetCompareSelectionWithoutReload(compare);
                 var timer = new ViewerLoadTimer();
                 await (Task)Call(tab, load, end.AddHours(-24), end, timer)!;
                 /* #13050: the procedures strip takes the answer its empty grid already read. */
                 if (name != "QueryStore" && timer.TrackedNames.Contains("watched range read") != (name == "QueryStats"))
                 {
-                    problems.Add($"{id} {name}, compare {compare}, read: {string.Join(", ", timer.TrackedNames)}");
+                    problems.Add($"{id} {name}, pass {pass}, compare {compare}, read: {string.Join(", ", timer.TrackedNames)}");
                 }
 
+                await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded); // the bindings land
                 var strip = ((TimeRangeSlicerControl)tab.FindName(name + "Slicer")).EmptyText;
-                var drawn = new[] { name + "EmptyMessage", name + "ComparisonEmptyText" }.Select(n => (System.Windows.Controls.TextBlock)tab.FindName(n))
+                var blocks = new[] { name + "EmptyMessage", name + "ComparisonEmptyText" }.Select(n => (System.Windows.Controls.TextBlock)tab.FindName(n)).ToList();
+                var drawn = blocks
                     .Where(t => t.Visibility == Visibility.Visible && t.Opacity > 0).Select(t => t.Text).ToList();
                 var expected = compare == 0 ? own : ComparisonBaselineNote.NoRowsInEither;
                 if (id == Watched ? strip != own : strip?.Contains(NoRun, StringComparison.Ordinal) != true)
                 {
-                    problems.Add($"{id} {name} strip, compare {compare}, said: {strip}");
+                    problems.Add($"{id} {name} strip, pass {pass}, compare {compare}, said: {strip}");
                 }
 
                 if (drawn.Count != 1 || (id == Watched ? drawn[0] != expected : !drawn[0].Contains(NoRun, StringComparison.Ordinal)))
                 {
-                    problems.Add($"{id} {name} grid, compare {compare}, said: {string.Join(" | ", drawn)}");
+                    problems.Add($"{id} {name} grid, pass {pass}, compare {compare}, blocks: {string.Join(" | ", blocks.Select(t => $"{t.Name} {t.Visibility}, opacity {t.Opacity}: '{t.Text}'"))}");
                 }
             }
 
