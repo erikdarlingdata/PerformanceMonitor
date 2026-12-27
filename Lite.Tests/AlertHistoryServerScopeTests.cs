@@ -152,7 +152,7 @@ public sealed class AlertHistoryServerScopeTests : IDisposable
         using (var connection = new DuckDBConnection($"Data Source={_dbPath}"))
         {
             await connection.OpenAsync(TestContext.Current.CancellationToken);
-            foreach (var (id, serverId, hoursAgo) in new[] { (1L, _quietId, 1), (2L, _chattyId, 100) })
+            foreach (var (id, serverId, hoursAgo) in new[] { (1L, _quietId, 1), (2L, _chattyId, 100), (3L, _chattyId, 1) })
             {
                 using var command = connection.CreateCommand();
                 command.CommandText = "INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type) VALUES ($1, $2, $3, 'x', 'SOS_SCHEDULER_YIELD')";

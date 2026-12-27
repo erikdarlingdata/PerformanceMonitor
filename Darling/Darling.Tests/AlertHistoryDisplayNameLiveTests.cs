@@ -140,7 +140,7 @@ VALUES ($1, $2, $3, $4, 1, 1, FALSE, 'none', NULL, FALSE, FALSE, NULL, NULL)",
             await CleanAsync(connection, ct);
             await SeedAsync(connection, now, ct);
             await DarlingMcpTestData.RegisterServerAsync(connection, olderServer, "host-482202", ct);
-            foreach (var (id, name, at) in new[] { (ServerId, StorageName, now.AddHours(-1)), (olderServer, "host-482202", now.AddHours(-100)) })
+            foreach (var (id, name, at) in new[] { (ServerId, StorageName, now.AddHours(-1)), (olderServer, "host-482202", now.AddHours(-100)), (olderServer, "host-482202", now.AddHours(-1)) })
             {
                 await DarlingMcpTestData.ExecAsync(connection, ct,
                     "INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type) VALUES ($1,$2,$3,$4,'SOS_SCHEDULER_YIELD')",
