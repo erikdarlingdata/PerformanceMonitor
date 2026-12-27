@@ -152,6 +152,27 @@ public sealed class BlockingCountsPerDatabaseTests : IClassFixture<SharedDuckDbF
         Assert.Equal(Enumerable.Repeat(expected, 3), (await CountsAsync()).Take(3));
     }
 
+    [Theory]
+    [InlineData(AzureSqlDatabase, 2)]
+    [InlineData(Enterprise, 1)]
+    public async Task TheActiveQueriesFact_CountsOneSessionIdInTwoDatabases_OnlyOnAzureSqlDatabase(int edition, int expected)
+    {
+        await EditionAsync(edition);
+        foreach (var database in new[] { "DbA", "DbB" })
+        {
+            /* The row without a session id is no session. */
+            foreach (var session in new[] { "57", "57", "NULL" })
+                await ExecAsync(
+                    "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, total_elapsed_time_ms, program_name) VALUES ($1, $2, $3, 'TestServer', " + session + ", $4, 'SELECT 1', 'running', 1000, 'Orders.Api')",
+                    _nextId--, EventTime, ServerId, database);
+        }
+
+        var fact = (await new DuckDbFactCollector(_duckDb).CollectFactsAsync(Context())).Single(f => f.Key == "ACTIVE_QUERIES");
+
+        Assert.Equal(6, (int)fact.Metadata["total_snapshots"]);
+        Assert.Equal(expected, (int)fact.Metadata["distinct_sessions"]);
+    }
+
     [Fact]
     public async Task TheTagRollUpOverTwoServers_ScopesOnlyTheAzureSqlDatabase()
     {
