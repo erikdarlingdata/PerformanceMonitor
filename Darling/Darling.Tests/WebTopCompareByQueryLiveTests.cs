@@ -622,4 +622,125 @@ public sealed class WebTopCompareByQueryLiveTests
             Assert.All(withFull, half => Assert.Contains("1 database has no Query Store data", half.GetProperty("no_data_note").GetString(), StringComparison.Ordinal));
         }
     }
+
+    /// <summary>
+    /// #13633: each half of a Compare says how much of its window was watched: whole, ended early, with one short gap, with two gaps that only together
+    /// pass the limit, and when the runs could not be read. A read by keys and a read that is no half of a Compare say nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("get_top_queries_by_cpu", "query_stats")]
+    [InlineData("get_top_procedures_by_cpu", "procedure_stats")]
+    public async Task AHalf_SaysHowMuchOfItsWindowWasWatched(string read, string collector)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #13633 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        const int server = 13633;
+        var end = new DateTime(2026, 9, 20, 16, 0, 0, DateTimeKind.Unspecified);
+        await DarlingMcpTestData.RegisterServerAsync(connection, server, "watched", ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", server, end.AddDays(-30));
+        var named = collector == "query_stats" ? ("query_hash", "'0x01'") : ("schema_name, object_name, sql_handle", "'dbo', 'p', '0x01'");
+        await DarlingMcpTestData.ExecAsync(connection, ct, $"""
+            INSERT INTO collect.{collector} (collection_id, collection_time, server_id, server_name, database_name, {named.Item1}, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+            SELECT row_number() OVER (), t, $1, 'watched', 'd', {named.Item2}, 1, 1000, 1000, 60
+            FROM generate_series($2::timestamp - interval '30 hours', $2::timestamp, interval '5 minutes') AS runs(t)
+            """, server, end);
+
+        async Task<JsonElement> ReadAsync(string more)
+        {
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            return JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, read, Query("watched", 24, end) + more)).RootElement;
+        }
+
+        /* Runs every 5 minutes, but for the hours before the end that are given. */
+        async Task<JsonElement> WatchAsync(params (double From, double To)[] pauses)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1", server);
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                SELECT row_number() OVER (), $1, 'watched', $3, t, 1, 'SUCCESS', 1
+                FROM generate_series($2::timestamp - interval '30 hours', $2::timestamp, interval '5 minutes') AS runs(t)
+                """, server, end, collector);
+            foreach (var (from, to) in pauses)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3", server, end.AddHours(-from), end.AddHours(-to));
+            }
+
+            return (await ReadAsync("&with_window_end=true")).GetProperty("compare_watch");
+        }
+
+        static (bool, string?) Said(JsonElement watch) => (watch.GetProperty("whole").GetBoolean(), watch.GetProperty("executions").GetString());
+
+        var whole = await WatchAsync();
+        Assert.Equal((true, "whole"), Said(whole));
+        Assert.Equal(JsonValueKind.Null, whole.GetProperty("sentence").ValueKind);
+
+        var early = await WatchAsync((8, 0));
+        Assert.Equal((false, "per_hour"), Said(early));
+        Assert.Equal(16, early.GetProperty("hours").GetDouble(), 1);
+        Assert.Contains("2026-09-20 08:00:00", early.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+
+        Assert.Equal((false, "counts"), Said(await WatchAsync((12, 10))));
+        Assert.Equal((false, "blank"), Said(await WatchAsync((18, 16), (12, 10))));
+
+        Assert.False((await ReadAsync("")).TryGetProperty("compare_watch", out _));
+        Assert.False((await ReadAsync("&with_window_end=true&keys=" + Uri.EscapeDataString("""[["d","0x01","dbo.p"]]"""))).TryGetProperty("compare_watch", out _));
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.collection_log RENAME TO collection_log_gone");
+        var unread = (await ReadAsync("&with_window_end=true")).GetProperty("compare_watch");
+        Assert.Equal((false, "not_judged"), Said(unread));
+        Assert.False(string.IsNullOrEmpty(unread.GetProperty("sentence").GetString()));
+    }
+
+    /// <summary>
+    /// #13633: two databases of one group of finished intervals, one of them read-only from noon of this window on. Its half names it with that time,
+    /// and the earlier half names nothing. A range that begins later has no row of it, and says that it stored nothing at all.
+    /// </summary>
+    [Fact]
+    public async Task ADatabaseThatWentReadOnlyInOneHalf_IsNamedInThatHalfOnly()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #13633 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseConnectionString!, 60, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var end = SteadyQueryStoreSeed.PickedEnd;
+        var noon = end.Date.AddHours(12);
+        await SteadyQueryStoreSeed.LogRunsAsync(connection, end.AddDays(-3), end, failed: false, ct);
+        await SteadyQueryStoreSeed.AddDatabaseReadOnlyFromAsync(connection, "full", noon, ct);
+
+        async Task<JsonElement> HalfAsync(int hours, int days)
+        {
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            return JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top", Query(SteadyQueryStoreSeed.ServerName, hours, end.AddDays(-days))
+                + "&with_window_end=true&compare_shift_days=1&finished_shift_days=" + days.ToString(CultureInfo.InvariantCulture))).RootElement;
+        }
+
+        static string[] Databases(JsonElement half) => half.GetProperty("queries").EnumerateArray().Select(r => r.GetProperty("database_name").GetString()!).Order(StringComparer.Ordinal).ToArray();
+        static JsonElement[] Stopped(JsonElement half) => half.GetProperty("compare_watch").GetProperty("stopped_databases").EnumerateArray().ToArray();
+
+        foreach (var hours in new[] { 24, 1 })
+        {
+            var now = await HalfAsync(hours, 0);
+            var before = await HalfAsync(hours, 1);
+            Assert.Equal(["d", "full"], Databases(before));
+            Assert.Equal(hours == 24 ? ["d", "full"] : ["d"], Databases(now));
+            Assert.Empty(Stopped(before));
+            Assert.True(before.GetProperty("compare_watch").GetProperty("whole").GetBoolean(), before.GetProperty("compare_watch").ToString());
+            Assert.True(now.GetProperty("compare_watch").GetProperty("whole").GetBoolean(), now.GetProperty("compare_watch").ToString());
+
+            var full = Assert.Single(Stopped(now));
+            Assert.Equal("full", full.GetProperty("database_name").GetString());
+            Assert.Equal("READ_ONLY", full.GetProperty("state").GetString());
+            Assert.Equal(1, full.GetProperty("times").GetInt32());
+            Assert.False(full.GetProperty("counts_compare").GetBoolean());
+            Assert.Equal(hours == 24 ? noon : null, full.GetProperty("from").ValueKind == JsonValueKind.Null ? null : full.GetProperty("from").GetDateTime().ToUniversalTime());
+            Assert.Equal(JsonValueKind.Null, full.GetProperty("until").ValueKind);
+        }
+    }
 }

@@ -36,7 +36,7 @@ namespace Darling.Tests;
 /// route.</para>
 ///
 /// <para>Settings and the value pairs covered: window edges (both on the hour, both inside an hour, one of each), rollup ceiling
-/// (inside the window, past its end), database filter (off, one database), bucket width (hour, minute), io rollup (covers the window,
+/// (inside the window, past its end), database filter (off, one database), range length (days, under two hours, exactly one hour), io rollup (covers the window,
 /// starts after the window's start, absent), store (TimescaleDB, plain PostgreSQL), restart row (in a whole hour, in the start edge,
 /// in the end edge, on the raw route).</para>
 ///
@@ -120,6 +120,8 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
             /* Restart rows sit in this window's start edge (hour 27), in its whole hours (hour 40) and in its end edge (hour 62). */
             var restartEdges = (Start: D.AddHours(27).AddMinutes(10), End: D.AddHours(62).AddMinutes(30));
             var windows = new[] { aligned, unaligned, mixed };
+            /* #13633: exactly one hour, on the hour. */
+            var oneHour = (Start: D.AddDays(1).AddHours(5), End: D.AddDays(1).AddHours(6));
 
             /* The restart-only database holds its four rows, so an empty strip for it is not an empty table. */
             await using (var planted = new NpgsqlCommand(
@@ -137,12 +139,12 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
             {
                 /* A restart row in the start edge, in a whole hour and in the hours past the ceiling: no part of the strip counts it. */
                 Assert.Empty(await viewer.GetProcStatsSlicerDataAsync(ServerId, restartEdges.Start, restartEdges.End, [RestartOnlyDatabase], ct));
-                await AssertEqualsRawAsync(viewer, connection, restartEdges.Start, restartEdges.End, null, 60, ct);
+                await AssertEqualsRawAsync(viewer, connection, restartEdges.Start, restartEdges.End, null, 60, fromStart: true, ct);
 
                 foreach (var w in windows)
                 {
-                    await AssertEqualsRawAsync(viewer, connection, w.Start, w.End, null, 60, ct);
-                    await AssertEqualsRawAsync(viewer, connection, w.Start, w.End, ["DbA"], 60, ct);
+                    await AssertEqualsRawAsync(viewer, connection, w.Start, w.End, null, 60, fromStart: true, ct);
+                    await AssertEqualsRawAsync(viewer, connection, w.Start, w.End, ["DbA"], 60, fromStart: true, ct);
                 }
             }
 
@@ -151,18 +153,18 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
             await using var viewer2 = new ViewerDataService(scratch.ConnectionString);
             foreach (var w in windows)
             {
-                await AssertEqualsRawAsync(viewer2, connection, w.Start, w.End, null, 60, ct);
-                await AssertEqualsRawAsync(viewer2, connection, w.Start, w.End, ["DbA"], 60, ct);
-                await AssertEqualsRawAsync(viewer2, connection, w.Start, w.End, ["DbB"], 60, ct);
+                await AssertEqualsRawAsync(viewer2, connection, w.Start, w.End, null, 60, fromStart: true, ct);
+                await AssertEqualsRawAsync(viewer2, connection, w.Start, w.End, ["DbA"], 60, fromStart: true, ct);
+                await AssertEqualsRawAsync(viewer2, connection, w.Start, w.End, ["DbB"], 60, fromStart: true, ct);
             }
 
             /* A restart row in a whole hour, in the start edge and in the end edge: no part of the strip counts it. */
-            await AssertEqualsRawAsync(viewer2, connection, restartEdges.Start, restartEdges.End, null, 60, ct);
+            await AssertEqualsRawAsync(viewer2, connection, restartEdges.Start, restartEdges.End, null, 60, fromStart: true, ct);
             Assert.Empty(await viewer2.GetProcStatsSlicerDataAsync(ServerId, restartEdges.Start, restartEdges.End, [RestartOnlyDatabase], ct));
 
-            /* A window of two hours or less is drawn by the minute, a grain the rollup does not have: the read stays on raw. */
-            await AssertEqualsRawAsync(viewer2, connection, minuteWide.Start, minuteWide.End, null, 1, ct);
-            /* The raw route leaves the restart row at 06:23 of that window out too. */
+            /* Past raw's retention a window of two hours or less is drawn by the hour too, the rollup's grain (#13633). */
+            await AssertEqualsRawAsync(viewer2, connection, minuteWide.Start, minuteWide.End, null, 60, fromStart: true, ct);
+            /* The restart row at 06:23 of that window is left out too. */
             Assert.Empty(await viewer2.GetProcStatsSlicerDataAsync(ServerId, minuteWide.Start, minuteWide.End, [RestartOnlyDatabase], ct));
             /* The io rollup starts at the first hour that holds data, an hour after this window's start: it does not cover it, so the read is raw. */
             await AssertEqualsRawAsync(viewer2, connection, beforeFloor.Start, beforeFloor.End, null, 60, ct);
@@ -171,10 +173,13 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
             var expected = new List<List<(DateTime, long, double, double, double, double, double)>>();
             foreach (var w in windows)
             {
-                expected.Add(Lines(await RawOracleAsync(connection, w.Start, w.End, null, 60, ct)));
+                expected.Add(Lines(await RawOracleAsync(connection, FromStart(w.Start), w.End, null, 60, ct)));
             }
 
             var expectedDbA = Lines(await RawOracleAsync(connection, unaligned.Start, unaligned.End, ["DbA"], 60, ct));
+            /* The row stamped on the end is raw's, in the next bucket. */
+            var expectedHour = Lines(await RawOracleAsync(connection, FromStart(oneHour.Start), oneHour.End.AddSeconds(-1), null, 60, ct));
+            Assert.Single(expectedHour);
             await using (var purge = new NpgsqlCommand(
                 "DELETE FROM collect.procedure_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3 AND sample_interval_seconds IS DISTINCT FROM 0", connection))
             {
@@ -185,11 +190,13 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
             }
 
             await using var viewer3 = new ViewerDataService(scratch.ConnectionString);
+            Assert.Empty(await RawOracleAsync(connection, oneHour.Start, oneHour.End, null, 60, ct));
+            Assert.Equal(expectedHour, Lines(await viewer3.GetProcStatsSlicerDataAsync(ServerId, oneHour.Start, oneHour.End, cancellationToken: ct)));
             for (var i = 0; i < windows.Length; i++)
             {
                 var w = windows[i];
                 /* The raw statement has lost those hours' sums; the strip still shows every bucket as it was. */
-                Assert.NotEqual(expected[i], Lines(await RawOracleAsync(connection, w.Start, w.End, null, 60, ct)));
+                Assert.NotEqual(expected[i], Lines(await RawOracleAsync(connection, FromStart(w.Start), w.End, null, 60, ct)));
                 Assert.Equal(expected[i], Lines(await viewer3.GetProcStatsSlicerDataAsync(ServerId, w.Start, w.End, cancellationToken: ct)));
             }
 
@@ -248,14 +255,21 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
         await AssertEqualsRawAsync(viewer, connection, D.AddDays(1).AddHours(5).AddMinutes(30), D.AddDays(1).AddHours(7).AddMinutes(20), null, 1, ct);
     }
 
+    private static Task AssertEqualsRawAsync(
+        ViewerDataService viewer, NpgsqlConnection connection, DateTime start, DateTime end, IReadOnlyList<string>? databases, int minutes, CancellationToken ct) =>
+        AssertEqualsRawAsync(viewer, connection, start, end, databases, minutes, fromStart: false, ct);
+
     private static async Task AssertEqualsRawAsync(
-        ViewerDataService viewer, NpgsqlConnection connection, DateTime start, DateTime end, IReadOnlyList<string>? databases, int minutes, CancellationToken ct)
+        ViewerDataService viewer, NpgsqlConnection connection, DateTime start, DateTime end, IReadOnlyList<string>? databases, int minutes, bool fromStart, CancellationToken ct)
     {
-        var expected = Lines(await RawOracleAsync(connection, start, end, databases, minutes, ct));
+        var expected = Lines(await RawOracleAsync(connection, fromStart ? FromStart(start) : start, end, databases, minutes, ct));
         Assert.NotEmpty(expected);
         var actual = Lines(await viewer.GetProcStatsSlicerDataAsync(ServerId, start, end, databases, ct));
         Assert.Equal(expected, actual);
     }
+
+    /// <summary>The start for the oracle of a window past raw's retention: a start on the hour takes that whole hour, its first row included (#13633).</summary>
+    private static DateTime FromStart(DateTime start) => start.Minute == 0 ? start.AddMicroseconds(-1) : start;
 
     /// <summary>The raw statement over raw rows, at the bucket width given.</summary>
     private static async Task<List<TimeSliceBucket>> RawOracleAsync(

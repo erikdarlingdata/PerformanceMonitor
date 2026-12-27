@@ -43,6 +43,12 @@ public static partial class DarlingWebEndpoints
     private static Task<string> QueryStoreTopRead(HttpContext c, NpgsqlDataSource pg, DatabaseFilter databases, TopKeyFilter? keys, string? asOf, int? hours = null, bool listWhenEmpty = false) =>
         DarlingMcpDataTools.GetQueryStoreTop(pg, Server(c), hours ?? Hours(c, 24), Rows(c, "top", 20), databases, as_of: asOf, execution_type: Str(c, "execution_type"), module_name: Str(c, "module_name"), full_text: QueryBool(c, "full_text", false), previewLength: 2000, cancellationToken: c.RequestAborted, tag: Str(c, "tag"), responseByteBudget: null, roundAverages: false, byQuery: QueryBool(c, "by_query", false), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false), listWhenEmpty: listWhenEmpty);
 
+    /// <summary>#13633: a list read of the Compare grid (with_window_end, without keys) also says how much of its window was collected.</summary>
+    private static Task<string> CompareHalf(HttpContext c, NpgsqlDataSource pg, string collector, DatabaseFilter databases, TopKeyFilter? keys, Task<string> answer) =>
+        keys is null && QueryBool(c, "with_window_end", false)
+            ? DarlingMcpDataTools.WithCompareWatchAsync(answer, pg, Server(c), collector, Hours(c, 24), databases, c.RequestAborted)
+            : answer;
+
     /// <summary>
     /// The endpoint-name to tool-call table for <c>/api/read/*</c> (no reflection). The parity test asserts the keys equal the
     /// <c>[McpServerTool]</c> catalog minus <see cref="ExcludedToolNames"/>.
@@ -259,11 +265,11 @@ public static partial class DarlingWebEndpoints
                #13236: so are keys (the rows of those keys only) and with_window_end, here and on the two reads by CPU below. */
             ["get_query_store_top"] = (c, pg, an) => DatabaseNames(c) is not { } databases ? DatabaseNamesRefusal(c)
                 : !TopKeyFilter.TryBind(c.Request.Query[TopKeyFilter.QueryKey], out var keys, out var keysRefusal) ? Task.FromResult(keysRefusal!)
-                : QueryNullableInt(c, "finished_shift_days") is { } shiftDays
+                : CompareHalf(c, pg, "query_store", databases, keys, QueryNullableInt(c, "finished_shift_days") is { } shiftDays
                     /* #13342: one half of a Compare, over finished intervals only, this many days before the current half. */
                     ? DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(pg, Server(c), Hours(c, 24), databases, AsOf(c), shiftDays, QueryNullableInt(c, "compare_shift_days") ?? shiftDays, (compared, hours, end) => QueryStoreTopRead(c, pg, compared, keys, end, hours),
                         (compared, hours, end) => QueryStoreTopRead(c, pg, compared, keys, end, hours, listWhenEmpty: true), keys is null ? Rows(c, "top", 20) : null, c.RequestAborted)
-                    : QueryStoreTopRead(c, pg, databases, keys, AsOf(c)),
+                    : QueryStoreTopRead(c, pg, databases, keys, AsOf(c))),
             ["get_long_query_completions"] = (c, pg, an) => DatabaseNames(c) is { } databases
                 ? DarlingMcpLongQueryTools.GetLongQueryCompletions(pg, Server(c), Hours(c, 24), Rows(c, "limit", 30), AsOf(c), databases, logger, c.RequestAborted, tag: Str(c, "tag"), include_monitor: QueryBool(c, "include_monitor", false), responseByteBudget: null)
                 : DatabaseNamesRefusal(c),
@@ -273,10 +279,10 @@ public static partial class DarlingWebEndpoints
                 : UnparseableParam("bucket_minutes"),
             ["get_top_procedures_by_cpu"] = (c, pg, an) => DatabaseNames(c) is not { } databases ? DatabaseNamesRefusal(c)
                 : !TopKeyFilter.TryBind(c.Request.Query[TopKeyFilter.QueryKey], out var keys, out var keysRefusal) ? Task.FromResult(keysRefusal!)
-                : DarlingMcpDataTools.GetTopProceduresRanked(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, as_of: AsOf(c), detail: Str(c, "detail") ?? "summary", order_by: Str(c, "order_by"), cancellationToken: c.RequestAborted, logger: logger, tag: Str(c, "tag"), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false)),
+                : CompareHalf(c, pg, "procedure_stats", databases, keys, DarlingMcpDataTools.GetTopProceduresRanked(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, as_of: AsOf(c), detail: Str(c, "detail") ?? "summary", order_by: Str(c, "order_by"), cancellationToken: c.RequestAborted, logger: logger, tag: Str(c, "tag"), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false))),
             ["get_top_queries_by_cpu"] = (c, pg, an) => DatabaseNames(c) is not { } databases ? DatabaseNamesRefusal(c)
                 : !TopKeyFilter.TryBind(c.Request.Query[TopKeyFilter.QueryKey], out var keys, out var keysRefusal) ? Task.FromResult(keysRefusal!)
-                : DarlingMcpDataTools.GetTopQueriesRanked(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, QueryBool(c, "parallel_only", false), QueryInt(c, "min_dop", null, 0), group_by: "query_hash", as_of: AsOf(c), detail: Str(c, "detail") ?? "summary", order_by: Str(c, "order_by"), cancellationToken: c.RequestAborted, tag: Str(c, "tag"), logger: logger, byQuery: QueryBool(c, "by_query", false), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false)),
+                : CompareHalf(c, pg, "query_stats", databases, keys, DarlingMcpDataTools.GetTopQueriesRanked(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, QueryBool(c, "parallel_only", false), QueryInt(c, "min_dop", null, 0), group_by: "query_hash", as_of: AsOf(c), detail: Str(c, "detail") ?? "summary", order_by: Str(c, "order_by"), cancellationToken: c.RequestAborted, tag: Str(c, "tag"), logger: logger, byQuery: QueryBool(c, "by_query", false), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false))),
             ["get_pg_top_queries"] = (c, pg, an) => DarlingMcpPgStatementTools.GetPgTopQueriesPage(pg, Server(c), QueryNullableInt(c, "hours") ?? QueryNullableInt(c, "hours_back"), Rows(c, "limit", 20), full_text: QueryBool(c, "full_text", true), as_of: AsOf(c), group_by: Str(c, "group_by") ?? "query_id", window_start: Str(c, "window_start"), window_end: Str(c, "window_end"), cancellationToken: c.RequestAborted),
             ["get_pg_query_detail"] = (c, pg, an) => DarlingMcpPgStatementTools.GetPgQueryDetail(pg, Server(c), Str(c, "queryid"), Str(c, "database"), Hours(c, 24), AsOf(c), cancellationToken: c.RequestAborted),
             /* query_id arrives as TEXT and is passed through as text (#2548): a queryid that made a
