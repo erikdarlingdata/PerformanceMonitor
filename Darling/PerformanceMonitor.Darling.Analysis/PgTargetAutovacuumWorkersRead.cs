@@ -119,7 +119,7 @@ LIMIT 1";
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
-            ReportCollectionFailure(ex, context, record: false);
+            ReportCollectionFailure(ex, context);
             return null;
         }
     }
