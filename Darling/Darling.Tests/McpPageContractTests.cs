@@ -483,7 +483,8 @@ public sealed class McpPageContractTests
         {
             Assert.True(WindowTotalColumn.IsMatch(sql),
                 $"{name} has no `... OVER () AS window_total_*` column, so the tool has nothing but the page to divide by");
-            Assert.False(LiteralLimit.IsMatch(sql), $"{name} caps with a literal: {LiteralLimit.Match(sql).Value}");
+            /* LIMIT 1 picks one row inside a subquery. It is never a page's cap. */
+            Assert.DoesNotContain(LiteralLimit.Matches(sql), m => m.Value != "LIMIT 1");
             Assert.True(ParameterLimit.IsMatch(sql.TrimEnd()), $"{name} does not end in a parameterised LIMIT");
             /* Before the cap, so it is the window's and not the page's: the OVER () sits above the LIMIT. */
             Assert.True(sql.IndexOf("OVER ()", StringComparison.Ordinal) < sql.LastIndexOf("LIMIT", StringComparison.Ordinal));

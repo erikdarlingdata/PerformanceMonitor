@@ -237,6 +237,7 @@ AND   h.interval_length_minutes > 0;";
         NpgsqlConnection connection, QueryStoreIntervalPartitions.IntervalTable table, CancellationToken cancellationToken)
     {
         var leaves = new List<LeafState>();
+        await QueryStoreIntervalPartitions.UseIsoDatesAsync(connection, null, cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(StateSql, connection) { CommandTimeout = CatalogTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = table.Parent });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = IndexPrefix });
