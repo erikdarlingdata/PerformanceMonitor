@@ -194,4 +194,118 @@ VALUES ($1,$2,$3,'pvs_stats',$4,12,'SUCCESS',0)",
         Assert.Equal("empty", StatusOf(reply));
         Assert.Equal(PvsSecondaryNote.WithoutRow(new[] { "AgDb" }, Array.Empty<string>()), NoteOf(reply));
     }
+
+    /// <summary>One distributed group snapshot: the local group AG1 has <paramref name="role"/> in it.</summary>
+    internal static Task SeedDagLinkAsync(NpgsqlConnection connection, string role, TimeSpan age, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'DAG1','AG1',$5,TRUE)",
+            CollectionIdGenerator.Next(), Naive(age), ServerId, ServerName, role);
+
+    private static string MessageOf(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.GetProperty("message").GetString() ?? "";
+    }
+
+    [Fact]
+    public async Task ADistributedGroupsForwarder_CarriesTheNote_UntilItIsTheGlobalPrimary()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await OpenAsync(baseConnectionString!, ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedPvsAsync(connection, "master", TimeSpan.FromMinutes(1), ct);
+        await SeedAgAsync(connection, "PRIMARY", TimeSpan.FromMinutes(20), ct, "AgDb", "AgDb2");
+
+        /* #13738: a group's own primary with no distributed group holds no secondary copy. */
+        Assert.Null(NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct)));
+
+        /* The same local role, but the group is the SECONDARY member of a distributed one. */
+        await SeedDagLinkAsync(connection, "SECONDARY", TimeSpan.FromMinutes(20), ct);
+        Assert.StartsWith("2 databases", NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct)), StringComparison.Ordinal);
+
+        var empty = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "AgDb", cancellationToken: ct);
+        Assert.Equal("empty", StatusOf(empty));
+        Assert.StartsWith("1 database", NoteOf(empty), StringComparison.Ordinal);
+        Assert.Contains("global primary", NoteOf(empty), StringComparison.Ordinal);
+        Assert.DoesNotContain("primary replica", NoteOf(empty), StringComparison.Ordinal);
+        Assert.DoesNotContain("Check the database", MessageOf(empty), StringComparison.Ordinal);
+
+        var misspelled = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "AgDbb", cancellationToken: ct);
+        Assert.Contains("Check the database name", MessageOf(misspelled), StringComparison.Ordinal);
+        Assert.Null(NoteOf(misspelled));
+
+        /* After a failover of the distributed group the newest snapshot decides. */
+        await SeedDagLinkAsync(connection, "PRIMARY", TimeSpan.FromMinutes(15), ct);
+        Assert.Null(NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct)));
+
+        /* A forwarder that is also a plain secondary of a second group: each copy's sentence names its own server. */
+        await SeedDagLinkAsync(connection, "SECONDARY", TimeSpan.FromMinutes(10), ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) SELECT $1, MAX(collection_time), $2, $3, 'AG2', 'NODE1', 'SECONDARY', TRUE FROM ag_replica_states WHERE server_id = $2",
+            CollectionIdGenerator.Next(), ServerId, ServerName);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) SELECT $1, MAX(collection_time), $2, $3, 'AG2', 'PlainDb', 'NODE1', TRUE FROM ag_database_replica_states WHERE server_id = $2",
+            CollectionIdGenerator.Next(), ServerId, ServerName);
+        var both = NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct));
+        Assert.Contains("1 database has", both, StringComparison.Ordinal);
+        Assert.Contains("2 databases have", both, StringComparison.Ordinal);
+        var plain = NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "PlainDb", cancellationToken: ct));
+        Assert.Contains("primary replica", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("global primary", plain, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AChosenDatabaseOnTheNewestList_IsNotQuestioned_AndOneThatLeftItIs()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await OpenAsync(baseConnectionString!, ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedPvsAsync(connection, "master", TimeSpan.FromMinutes(1), ct);
+        var now = Naive(TimeSpan.Zero);
+        foreach (var (database, adr, age) in new (string, bool?, int)[] { ("GoneDb", true, 120), ("AdrOffDb", false, 60), ("AdrOnDb", true, 60), ("UnknownAdrDb", null, 60), ("OfflineDb", false, 60) })
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO database_config (config_id, capture_time, server_id, server_name, database_name, state_desc, is_accelerated_database_recovery_on) VALUES ($1,$2,$3,$4,$5,CASE WHEN $5 = 'OfflineDb' THEN 'OFFLINE' ELSE 'ONLINE' END,$6::boolean)",
+                CollectionIdGenerator.Next(), now.AddMinutes(-age), ServerId, ServerName, database, (object?)adr ?? DBNull.Value);
+
+        async Task<string> AskAsync(string database)
+        {
+            var reply = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, database, cancellationToken: ct);
+            Assert.Equal("empty", StatusOf(reply));
+            Assert.Null(NoteOf(reply));
+            return MessageOf(reply);
+        }
+
+        foreach (var database in new[] { "AdrOffDb", "AdrOnDb", "UnknownAdrDb", "OfflineDb" })
+        {
+            var message = await AskAsync(database);
+            Assert.DoesNotContain("Check the database", message, StringComparison.Ordinal);
+            Assert.Equal(database == "AdrOffDb", message.Contains("recovery is off", StringComparison.Ordinal));
+            Assert.Equal(database == "OfflineDb", message.Contains("OFFLINE", StringComparison.Ordinal));
+        }
+
+        foreach (var database in new[] { "GoneDb", "adronDB" })
+            Assert.Contains("Check the database name", await AskAsync(database), StringComparison.Ordinal);
+
+        /* A filter of several names questions only the one that is not on the list. */
+        var several = MessageOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, DatabaseFilter.Of(["AdrOnDb", "GoneDb"]), cancellationToken: ct));
+        Assert.Contains("Check the database name 'GoneDb'", several, StringComparison.Ordinal);
+
+        /* At a time before the newest list, the list of that time answers. */
+        await SeedPvsAsync(connection, "master", TimeSpan.FromMinutes(100), ct);
+        var asOf = now.AddMinutes(-90).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        foreach (var (database, questioned) in new[] { ("GoneDb", false), ("AdrOnDb", true) })
+        {
+            var past = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, database, as_of: asOf, cancellationToken: ct);
+            Assert.Equal("empty", StatusOf(past));
+            Assert.Equal(questioned, MessageOf(past).Contains("Check the database name", StringComparison.Ordinal));
+        }
+    }
 }
