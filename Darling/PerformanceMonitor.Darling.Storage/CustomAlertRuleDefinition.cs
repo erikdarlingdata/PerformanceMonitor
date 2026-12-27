@@ -107,6 +107,13 @@ public sealed record CustomAlertRuleDefinition(
         ScopeMode == CustomAlertScopeMode.All
         || ScopeServers.Any(s => string.Equals(s, storageName, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>This rule with each scope entry that is exactly one server's display name replaced by that server's stored name, the
+    /// name <see cref="AppliesTo"/> compares (#13492). An entry that names no server, or several, stays as saved.</summary>
+    internal CustomAlertRuleDefinition WithStoredServerNames(IReadOnlyList<RegisteredServer> registry) =>
+        ScopeMode == CustomAlertScopeMode.Servers
+            ? this with { ScopeServers = ScopeServers.Select(s => ServerNameMatcher.StoredNameOf(registry, s) ?? s).ToList() }
+            : this;
+
     /// <summary>
     /// Whether a value breaches the predicate. A scalar op crosses its warning bar (<see cref="Compare"/>). A range op falls IN
     /// (<see cref="CustomAlertOp.Between"/>) or OUT (<see cref="CustomAlertOp.Outside"/>) of the inclusive band
@@ -635,6 +642,17 @@ public sealed record CustomAlertRuleDefinition(
 
         return (dimension, null);
     }
+
+    /// <summary>The wire name of an operator the validator reads (<c>&lt;</c> is <c>lt</c>), or null for one it does not know.</summary>
+    internal static string? OpWireName(string? raw) => !TryParseOp(raw, out var op) ? null : op switch
+    {
+        CustomAlertOp.GreaterThan => "gt",
+        CustomAlertOp.GreaterOrEqual => "ge",
+        CustomAlertOp.LessThan => "lt",
+        CustomAlertOp.LessOrEqual => "le",
+        CustomAlertOp.Between => "between",
+        _ => "outside",
+    };
 
     private static bool TryParseOp(string? raw, out CustomAlertOp op)
     {

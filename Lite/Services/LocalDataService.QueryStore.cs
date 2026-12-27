@@ -202,6 +202,10 @@ ORDER BY bucket";
     }
         }
 
+    /// <summary>#13415: Query Store has physical I/O reads, log bytes and tempdb space from SQL Server 2017, and the store holds 0 for them on a
+    /// 2016 server, so the grid and history reads give null there. An unknown version keeps the stored figures.</summary>
+    private async Task<bool> IsSql2016Async(int serverId) => await GetSqlMajorVersionAsync(serverId) == 13;
+
     public async Task<List<QueryStoreRow>> GetQueryStoreTopQueriesAsync(int serverId, int hoursBack = 24, int top = 50, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, string? executionType = null, string? moduleName = null, QueryTagReadScope? tags = null, bool untilExhausted = false, Action<TimeSpan>? onClockAhead = null, CancellationToken ct = default)
     {
         /* #11757: the grid read of a pass a newer request superseded stops. The token reaches the read lock wait, the connection open and each
@@ -223,7 +227,18 @@ ORDER BY bucket";
         if (clockAhead is { } ahead) onClockAhead?.Invoke(ahead);
         var collectionFloorTime = startTime.AddDays(-1) - (clockAhead ?? TimeSpan.Zero);
         /* #11695: a window that reaches into the archive reads the hot table and the archive files that can hold a row at or after the floor. */
-        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloorTime, ReadAsync, ct);
+        var pageRows = await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloorTime, ReadAsync, ct);
+        if (pageRows.Count > 0 && await IsSql2016Async(serverId))
+        {
+            foreach (var row in pageRows)
+            {
+                row.AvgNumPhysicalIoReads = row.MinNumPhysicalIoReads = row.MaxNumPhysicalIoReads = null;
+                row.AvgLogBytesUsed = row.MinLogBytesUsed = row.MaxLogBytesUsed = null;
+                row.AvgTempdbSpaceUsed = row.MinTempdbSpaceUsed = row.MaxTempdbSpaceUsed = null;
+            }
+        }
+
+        return pageRows;
 
         async Task<List<QueryStoreRow>> ReadAsync(string relation)
         {
@@ -513,8 +528,8 @@ ORDER BY p.page_ord";
                 ExecutionTypeDesc = reader.IsDBNull(19) ? "" : reader.GetString(19),
                 FirstExecutionTime = reader.IsDBNull(20) ? (DateTime?)null : reader.GetDateTime(20),
                 AvgClrTimeMs = reader.IsDBNull(21) ? 0 : ToDouble(reader.GetValue(21)),
-                AvgTempdbSpaceUsed = reader.IsDBNull(22) ? 0 : ToDouble(reader.GetValue(22)),
-                AvgLogBytesUsed = reader.IsDBNull(23) ? 0 : ToDouble(reader.GetValue(23)),
+                AvgTempdbSpaceUsed = reader.IsDBNull(22) ? null : ToDouble(reader.GetValue(22)),
+                AvgLogBytesUsed = reader.IsDBNull(23) ? null : ToDouble(reader.GetValue(23)),
                 PlanType = reader.IsDBNull(24) ? "" : reader.GetString(24),
                 ForceFailureCount = reader.IsDBNull(25) ? 0 : Convert.ToInt64(reader.GetValue(25)),
                 LastForceFailureReason = reader.IsDBNull(26) ? "" : reader.GetString(26),
@@ -533,16 +548,16 @@ ORDER BY p.page_ord";
                 MaxClrTimeMs = reader.IsDBNull(39) ? 0 : ToDouble(reader.GetValue(39)),
                 MinRowcount = reader.IsDBNull(40) ? 0 : ToDouble(reader.GetValue(40)),
                 MaxRowcount = reader.IsDBNull(41) ? 0 : ToDouble(reader.GetValue(41)),
-                MinLogBytesUsed = reader.IsDBNull(42) ? 0 : ToDouble(reader.GetValue(42)),
-                MaxLogBytesUsed = reader.IsDBNull(43) ? 0 : ToDouble(reader.GetValue(43)),
-                MinTempdbSpaceUsed = reader.IsDBNull(44) ? 0 : ToDouble(reader.GetValue(44)),
-                MaxTempdbSpaceUsed = reader.IsDBNull(45) ? 0 : ToDouble(reader.GetValue(45)),
+                MinLogBytesUsed = reader.IsDBNull(42) ? null : ToDouble(reader.GetValue(42)),
+                MaxLogBytesUsed = reader.IsDBNull(43) ? null : ToDouble(reader.GetValue(43)),
+                MinTempdbSpaceUsed = reader.IsDBNull(44) ? null : ToDouble(reader.GetValue(44)),
+                MaxTempdbSpaceUsed = reader.IsDBNull(45) ? null : ToDouble(reader.GetValue(45)),
                 AvgMemoryMb = reader.IsDBNull(46) ? 0 : ToDouble(reader.GetValue(46)),
                 MinMemoryMb = reader.IsDBNull(47) ? 0 : ToDouble(reader.GetValue(47)),
                 MaxMemoryMb = reader.IsDBNull(48) ? 0 : ToDouble(reader.GetValue(48)),
-                AvgNumPhysicalIoReads = reader.IsDBNull(49) ? 0 : ToDouble(reader.GetValue(49)),
-                MinNumPhysicalIoReads = reader.IsDBNull(50) ? 0 : ToDouble(reader.GetValue(50)),
-                MaxNumPhysicalIoReads = reader.IsDBNull(51) ? 0 : ToDouble(reader.GetValue(51)),
+                AvgNumPhysicalIoReads = reader.IsDBNull(49) ? null : ToDouble(reader.GetValue(49)),
+                MinNumPhysicalIoReads = reader.IsDBNull(50) ? null : ToDouble(reader.GetValue(50)),
+                MaxNumPhysicalIoReads = reader.IsDBNull(51) ? null : ToDouble(reader.GetValue(51)),
                 ReplicaRole = reader.IsDBNull(52) ? null : reader.GetString(52)
             };
             candidateRows.Add(candidate);
@@ -1038,7 +1053,18 @@ ORDER BY point_time";
         var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, startTime);
 
         /* #7256, #11695: the hot table, and the archive files that can hold a row at or after the floor. */
-        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
+        var snapshots = await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
+        if (snapshots.Count > 0 && await IsSql2016Async(serverId))
+        {
+            foreach (var row in snapshots)
+            {
+                row.AvgNumPhysicalReads = row.MinNumPhysicalReads = row.MaxNumPhysicalReads = null;
+                row.AvgLogMb = row.MinLogMb = row.MaxLogMb = null;
+                row.AvgTempdbMb = row.MinTempdbMb = row.MaxTempdbMb = null;
+            }
+        }
+
+        return snapshots;
 
         async Task<List<QueryStoreHistoryRow>> ReadAsync(string relation)
         {
@@ -1137,15 +1163,15 @@ ORDER BY collection_time";
                 ExecutionTypeDesc = reader.IsDBNull(11) ? "" : reader.GetString(11),
                 FirstExecutionTime = reader.IsDBNull(12) ? (DateTime?)null : reader.GetDateTime(12),
                 ModuleName = reader.IsDBNull(13) ? "" : reader.GetString(13),
-                AvgNumPhysicalReads = reader.IsDBNull(14) ? 0 : ToDouble(reader.GetValue(14)),
-                MinNumPhysicalReads = reader.IsDBNull(15) ? 0 : ToDouble(reader.GetValue(15)),
-                MaxNumPhysicalReads = reader.IsDBNull(16) ? 0 : ToDouble(reader.GetValue(16)),
+                AvgNumPhysicalReads = reader.IsDBNull(14) ? null : ToDouble(reader.GetValue(14)),
+                MinNumPhysicalReads = reader.IsDBNull(15) ? null : ToDouble(reader.GetValue(15)),
+                MaxNumPhysicalReads = reader.IsDBNull(16) ? null : ToDouble(reader.GetValue(16)),
                 AvgClrTimeMs = reader.IsDBNull(17) ? 0 : ToDouble(reader.GetValue(17)),
                 MinClrTimeMs = reader.IsDBNull(18) ? 0 : ToDouble(reader.GetValue(18)),
                 MaxClrTimeMs = reader.IsDBNull(19) ? 0 : ToDouble(reader.GetValue(19)),
-                AvgLogMb = reader.IsDBNull(20) ? 0 : ToDouble(reader.GetValue(20)),
-                MinLogMb = reader.IsDBNull(21) ? 0 : ToDouble(reader.GetValue(21)),
-                MaxLogMb = reader.IsDBNull(22) ? 0 : ToDouble(reader.GetValue(22)),
+                AvgLogMb = reader.IsDBNull(20) ? null : ToDouble(reader.GetValue(20)),
+                MinLogMb = reader.IsDBNull(21) ? null : ToDouble(reader.GetValue(21)),
+                MaxLogMb = reader.IsDBNull(22) ? null : ToDouble(reader.GetValue(22)),
                 PlanId = reader.IsDBNull(23) ? 0 : reader.GetInt64(23),
                 MinDurationMs = reader.IsDBNull(24) ? 0 : ToDouble(reader.GetValue(24)),
                 MaxDurationMs = reader.IsDBNull(25) ? 0 : ToDouble(reader.GetValue(25)),
@@ -1162,9 +1188,9 @@ ORDER BY collection_time";
                 AvgMemoryMb = reader.IsDBNull(36) ? 0 : ToDouble(reader.GetValue(36)),
                 MinMemoryMb = reader.IsDBNull(37) ? 0 : ToDouble(reader.GetValue(37)),
                 MaxMemoryMb = reader.IsDBNull(38) ? 0 : ToDouble(reader.GetValue(38)),
-                AvgTempdbMb = reader.IsDBNull(39) ? 0 : ToDouble(reader.GetValue(39)),
-                MinTempdbMb = reader.IsDBNull(40) ? 0 : ToDouble(reader.GetValue(40)),
-                MaxTempdbMb = reader.IsDBNull(41) ? 0 : ToDouble(reader.GetValue(41)),
+                AvgTempdbMb = reader.IsDBNull(39) ? null : ToDouble(reader.GetValue(39)),
+                MinTempdbMb = reader.IsDBNull(40) ? null : ToDouble(reader.GetValue(40)),
+                MaxTempdbMb = reader.IsDBNull(41) ? null : ToDouble(reader.GetValue(41)),
                 PlanType = reader.IsDBNull(42) ? "" : reader.GetString(42),
                 IsForcedPlan = !reader.IsDBNull(43) && reader.GetBoolean(43),
                 ForceFailureCount = reader.IsDBNull(44) ? 0 : reader.GetInt64(44),
@@ -1687,8 +1713,8 @@ public class QueryStoreRow
     public string ExecutionTypeDesc { get; set; } = "";
     public DateTime? FirstExecutionTime { get; set; }
     public double AvgClrTimeMs { get; set; }
-    public double AvgTempdbSpaceUsed { get; set; }
-    public double AvgLogBytesUsed { get; set; }
+    public double? AvgTempdbSpaceUsed { get; set; }
+    public double? AvgLogBytesUsed { get; set; }
     public string PlanType { get; set; } = "";
     public long ForceFailureCount { get; set; }
     public string LastForceFailureReason { get; set; } = "";
@@ -1710,16 +1736,16 @@ public class QueryStoreRow
     public double MaxClrTimeMs { get; set; }
     public double MinRowcount { get; set; }
     public double MaxRowcount { get; set; }
-    public double MinLogBytesUsed { get; set; }
-    public double MaxLogBytesUsed { get; set; }
-    public double MinTempdbSpaceUsed { get; set; }
-    public double MaxTempdbSpaceUsed { get; set; }
+    public double? MinLogBytesUsed { get; set; }
+    public double? MaxLogBytesUsed { get; set; }
+    public double? MinTempdbSpaceUsed { get; set; }
+    public double? MaxTempdbSpaceUsed { get; set; }
     public double AvgMemoryMb { get; set; }
     public double MinMemoryMb { get; set; }
     public double MaxMemoryMb { get; set; }
-    public double AvgNumPhysicalIoReads { get; set; }
-    public double MinNumPhysicalIoReads { get; set; }
-    public double MaxNumPhysicalIoReads { get; set; }
+    public double? AvgNumPhysicalIoReads { get; set; }
+    public double? MinNumPhysicalIoReads { get; set; }
+    public double? MaxNumPhysicalIoReads { get; set; }
     /// <summary>
     /// Whether the row's plan can be asked for: it names a plan. The grid's read carries no plan text, so the inline View
     /// button fetches the plan from the monitored server's Query Store by this plan id when it is clicked.
@@ -1755,9 +1781,9 @@ public class QueryStoreHistoryRow
     public string ModuleName { get; set; } = "";
 
     // Number of physical IO reads (avg/min/max)
-    public double AvgNumPhysicalReads { get; set; }
-    public double MinNumPhysicalReads { get; set; }
-    public double MaxNumPhysicalReads { get; set; }
+    public double? AvgNumPhysicalReads { get; set; }
+    public double? MinNumPhysicalReads { get; set; }
+    public double? MaxNumPhysicalReads { get; set; }
 
     // CLR time, already converted to ms in SQL (avg/min/max)
     public double AvgClrTimeMs { get; set; }
@@ -1765,9 +1791,9 @@ public class QueryStoreHistoryRow
     public double MaxClrTimeMs { get; set; }
 
     // Log bytes used, already converted to MB in SQL (avg/min/max)
-    public double AvgLogMb { get; set; }
-    public double MinLogMb { get; set; }
-    public double MaxLogMb { get; set; }
+    public double? AvgLogMb { get; set; }
+    public double? MinLogMb { get; set; }
+    public double? MaxLogMb { get; set; }
 
     // Per-plan identity + min/max spreads + memory/tempdb + plan-forcing metadata,
     // for parity with the Dashboard Query Store drilldown (QueryExecutionHistoryWindow).
@@ -1787,9 +1813,9 @@ public class QueryStoreHistoryRow
     public double AvgMemoryMb { get; set; }
     public double MinMemoryMb { get; set; }
     public double MaxMemoryMb { get; set; }
-    public double AvgTempdbMb { get; set; }
-    public double MinTempdbMb { get; set; }
-    public double MaxTempdbMb { get; set; }
+    public double? AvgTempdbMb { get; set; }
+    public double? MinTempdbMb { get; set; }
+    public double? MaxTempdbMb { get; set; }
     public string PlanType { get; set; } = "";
     public bool IsForcedPlan { get; set; }
     public long ForceFailureCount { get; set; }
