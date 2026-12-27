@@ -34,6 +34,13 @@ public sealed partial class ViewerDataService
             cancellationToken: ViewerReadScope.Effective(default));
     }
 
+    /// <summary>Over the rows of a cloud events grid: what a read that left a part of the events unread says, or null (#13386).</summary>
+    internal Task<string?> GetEventsPartReadNoteAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        CollectorWatchReader.PartReadNoteAsync(
+            _dataSource, serverId, collectorName, startUtc, endUtc, formatTime,
+            onFailure: ex => ViewerLogger.Warn("ViewerDataService", $"The {collectorName} partly read runs could not be read | {ex.GetType().Name}: {ex.Message}"),
+            cancellationToken: ViewerReadScope.Effective(default));
+
     /// <summary>
     /// What an empty surface of a capture-session collector says in place of <paramref name="ownText"/>, or null to keep it (#13066): the
     /// watched-range sentence alone, else <see cref="LossSentenceAsync"/>.

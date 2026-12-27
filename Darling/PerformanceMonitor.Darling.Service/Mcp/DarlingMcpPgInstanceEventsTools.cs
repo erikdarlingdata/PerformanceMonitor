@@ -148,7 +148,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 {
                     var verdict = judged ?? await JudgeAsync(postgres, resolved.ServerId, "pg_instance_events", windowStart, windowEnd, logger, cancellationToken);
                     eventsNote = WithFailure(verdict.Sentence, failedNote);
-                    eventsStatus = verdict.Sentence is null ? null : verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable";
+                    eventsStatus = verdict.Sentence is null ? null : verdict is { Kind: WatchKind.PartlyWatched, ReadInPart: false } ? "empty" : "unavailable";
                 }
                 else
                 {
@@ -181,6 +181,12 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     failedNote = offline ? null : failedNote;
                     eventsStatus = read.WindowState is null or "all_clear" ? null : StatusWord(answer);
                 }
+            }
+            else
+            {
+                eventsNote = await CollectorWatchReader.PartReadNoteAsync(
+                    postgres, resolved.ServerId, "pg_instance_events", windowStart, windowEnd,
+                    onFailure: ex => logger?.LogWarning(ex, "Whether a read of {Collector} was cut could not be read.", "pg_instance_events"), cancellationToken: cancellationToken);
             }
 
             var truncated = page.Rows.Count > limit;
@@ -439,14 +445,17 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// <summary>An empty answer's hints with <c>failed_run_note</c>, which the web page shows beside its quiet sentence (#13326).</summary>
     internal static object? HintsWithFailure(McpWindowNotice notice, string? failure)
     {
-        if (failure is null)
+        /* The page shows range_line as it is. Its own short text for `unavailable` says that nothing was collected, which is not so here. */
+        var partRead = notice.WindowState == "partly_read" ? notice.WatchSentence : null;
+        if (failure is null && partRead is null)
         {
             return notice.AsHints();
         }
 
         var hints = new Dictionary<string, object?>();
         notice.AddTo(hints);
-        hints["failed_run_note"] = failure;
+        if (partRead is not null) hints["range_line"] = partRead;
+        if (failure is not null) hints["failed_run_note"] = failure;
         return hints;
     }
 
@@ -623,6 +632,6 @@ public sealed class DarlingMcpPgInstanceEventsTools
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, CancellationToken cancellationToken) =>
         DarlingPgRdsOnlyStatus.StatusAsync(
             postgres, serverId, serverName, windowEnd, "pg_instance_events",
-            "That collector reads the AWS control plane, which only an Aurora or Amazon RDS instance has",
-            "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance", cancellationToken);
+            "That collector reads the cloud provider's own event list, which a self-hosted server does not have",
+            "the failover, restart, parameter-change and maintenance events a cloud provider reports", cancellationToken);
 }

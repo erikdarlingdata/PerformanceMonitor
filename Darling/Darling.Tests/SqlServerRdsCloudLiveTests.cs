@@ -364,10 +364,51 @@ public sealed class SqlServerRdsCloudLiveTests
 
             var answer = await ToolAsync(store, ct);
             Assert.Equal(2, answer.GetProperty("events").GetArrayLength());
-            Assert.Null(answer.GetProperty("events_note").GetString());
+            Assert.NotNull(answer.GetProperty("events_note").GetString());
+            Assert.Null(answer.GetProperty("events_status").GetString());
         }
 
         Assert.Equal(["2"], await RowsAsync(connection, $"SELECT count(*)::text FROM collect.collection_log WHERE {CollectorWatchRules.GoodRunPredicateSql}", ct));
+    });
+
+    /// <summary>#13386: a read that left pages unread proves no quiet range, also for a range that ended just before it. A range that ends before
+    /// a whole read stays quiet.</summary>
+    [Fact]
+    public Task AnEmptyRangeThatACutReadCovers_IsNotEmpty() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        const string Events = "instance_cloud_events";
+        for (var hour = 50; hour >= 1; hour--)
+        {
+            foreach (var collector in new[] { "wait_stats", Events })
+            {
+                await InsertRunAsync(connection, collector, hour, rows: 0, null, ct);
+            }
+        }
+
+        var aws = new FakeAws();
+        aws.Rds.Events.Clear();
+        aws.Rds.Marker = "more";
+        await Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask))(Events, Host, null, ct);
+
+        var now = DateTime.UtcNow;
+        async Task<bool> PartAsync(int minutesAgo) =>
+            (await CollectorWatchReader.JudgeAsync(store, ServerId, null, Events, now.AddMinutes(-minutesAgo).AddHours(-24), now.AddMinutes(-minutesAgo), cancellationToken: ct)).ReadInPart;
+        Assert.Equal([true, true, false], new[] { await PartAsync(0), await PartAsync(30), await PartAsync(90) });
+
+        var full = await ToolAsync(store, ct);
+        Assert.Equal("unavailable", full.GetProperty("events_status").GetString());
+        Assert.NotNull(full.GetProperty("events_note").GetString());
+        Assert.Null((await ToolAsync(store, ct, asOf: now.AddMinutes(-90))).GetProperty("events_status").GetString());
+
+        for (var hour = 50; hour >= 0; hour--)
+        {
+            await InsertRunAsync(connection, "instance_cloud_metrics", hour, rows: 0, null, ct);
+            await InsertRunAsync(connection, "instance_cloud_state", hour, rows: 0, null, ct);
+        }
+
+        var brief = await ToolAsync(store, ct);
+        Assert.Equal(("unavailable", "partly_read"), (brief.GetProperty("status").GetString(), brief.GetProperty("hints").GetProperty("window_state").GetString()));
+        Assert.Equal("empty", (await ToolAsync(store, ct, asOf: now.AddMinutes(-90))).GetProperty("status").GetString());
     });
 
     /// <summary>#13326: the rule calls a day watched when its last good run is an hour old. The failure since then is named until a run has made up for it.</summary>
