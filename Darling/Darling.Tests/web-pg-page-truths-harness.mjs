@@ -168,7 +168,7 @@ try {
   console.log(JSON.stringify({
     notCollected: Object.fromEntries(titles.map((t) => [t, hiddenState(panelTitled(waitsGone, t))])),
     withRows: Object.fromEntries(titles.map((t) => [t, hiddenState(panelTitled(waitsFull, t))])),
-    wait: { note: tabOf("waits").note, noteInfo: tabOf("waits").noteInfo },
+    wait: { note: tabOf("waits").note(168, false), auroraNote: tabOf("waits").note(168, true), noteInfo: tabOf("waits").noteInfo },
     ioNothing: tiles(panelTitled(ioNothing, "I/O Summary")),
     ioByReads: tiles(panelTitled(ioByReads, "I/O Summary")),
     ioByTime: tiles(panelTitled(ioByTime, "I/O Summary")),

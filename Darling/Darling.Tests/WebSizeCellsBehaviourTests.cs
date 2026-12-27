@@ -98,6 +98,10 @@ public sealed class WebSizeCellsBehaviourTests
         Assert.Equal(new[] { "456.0 KB", "16.0 KB", "—", "21.4 MB" }, Texts(r, "byIndexSize"));
     }
 
+    /// <summary>#13399: the WAL a slot can still keep reads as a size, not as a count of bytes.</summary>
+    [Fact]
+    public void TheSafeWalOfASlot_ReadsAsASize() => Assert.Equal(new[] { "4.0 MB", "—" }, Texts(Run(), "slotSafeWal"));
+
     [Fact]
     public void IndexBloatSizeAndReclaimable_ShowTheirBytes()
     {
