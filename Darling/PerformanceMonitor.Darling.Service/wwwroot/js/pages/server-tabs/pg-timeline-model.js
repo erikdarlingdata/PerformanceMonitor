@@ -194,11 +194,7 @@ export function buildTimeline(reads, window) {
     ...marksOf(serverRows.filter((p) => p.counter_reset === true), "collection_time", () => "Stats reset or crash restart"),
     ...marksOf(rowsOf(reads.events, "events").filter((e) => e.event_kind === "restart" || e.event_kind === "failover"), "event_time", (e) => eventWords(e.event_kind) + " (instance event)"),
   ].sort((a, b) => a.t - b.t);
-  /* "None" needs an answered checkpoint read or a whole list of instance events. A clean restart resets no statistics, so the server trend
-     alone cannot say it. */
-  const events = withEventsStatus(reads.events);
-  const eventsAnswered = !!events && (foundNothing(events) || (events.kind === "data" && events.data.truncated !== true));
-  const restartRes = timelineStatusSentence(reads.checkpoints, "restarts") && !eventsAnswered ? reads.checkpoints : { kind: "data", data: {} };
+  /* Only the checkpoint read can say "None". A clean restart resets no statistics, and a cloud's event list leaves out crashes. */
 
   const rows = [
     markerRow("blocking", "Blocking roots", "#2a78d6", reads.blocking, "blocking",
@@ -209,7 +205,7 @@ export function buildTimeline(reads, window) {
       marksOf(rowsOf(reads.config, "changes"), "changed_at", (r) => r.name + (r.new_value != null ? " = " + r.new_value : ""))),
     markerRow("schema", "Schema changes", "#64b5f6", reads.schema, "schema changes",
       marksOf(rowsOf(reads.schema, "changes"), "detected_at", (r) => (pgSchemaChangeKind(r) + " " + pgSchemaObject(r)).trim()), TIMELINE_READ_PARAMS.schema.limit),
-    markerRow("restarts", "Restarts", "#ef5350", restartRes, "restarts", restartMarks),
+    markerRow("restarts", "Restarts", "#ef5350", reads.checkpoints, "restarts", restartMarks),
     markerRow("logs", "Log errors", "#ef5350", reads.logs, "log errors",
       marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + logFamilyWord(r.family) : "")), TIMELINE_READ_PARAMS.logs.limit),
     markerRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.vacuum, "autovacuum runs",

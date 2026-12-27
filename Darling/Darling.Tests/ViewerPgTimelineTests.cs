@@ -109,7 +109,8 @@ public class ViewerPgTimelineTests
             events, None<ViewerAlertRow>()), Start, End).Rows.Single(r => r.Key == "restarts");
 
         Assert.Equal("Checkpoints were not read.", Restarts(new([], "Not collected.")).Note);
-        Assert.NotEqual("Checkpoints were not read.", Restarts(new([])).Note);
+        Assert.Equal("Checkpoints were not read.", Restarts(new([])).Note);
+        Assert.Equal("Checkpoints were not read.", Restarts(new([new(Start.AddHours(3), "db-instance", "db1", "low_storage", "low storage", "m")])).Note);
         Assert.Equal(Start.AddHours(2), Assert.Single(Restarts(new([
             new(Start.AddHours(2), "db-instance", "db1", "failover", "failover", "m"),
             new(Start.AddHours(3), "db-instance", "db1", "low_storage", "low storage", "m")])).Marks).TimeUtc);

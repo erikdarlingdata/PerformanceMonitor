@@ -7,7 +7,7 @@
  */
 
 import { fmtMs } from "../../util.js";
-import { codeDisclosure, pgQueryIdText, pgSeverityWord } from "./shared.js";
+import { codeDisclosure, PG_XMIN_SOURCES, pgQueryIdText, pgSeverityWord } from "./shared.js";
 
 /**
  * A cell over a column whose store writes -1 for "there was none of this".
@@ -153,14 +153,6 @@ export const PG_WRAPAROUND_TABLE_COLUMNS = [
 /* Every cause, not only the current winner. Four unrelated things produce "autovacuum runs, reports success,
    reclaims nothing", each with a different fix, so `source` and `remedy` are the columns that matter and
    `xmin_age` on its own is the one that leaves the reader where they started. */
-const PG_XMIN_SOURCES = {
-  session: "Session",
-  replication_slot: "Replication slot",
-  replication_slot_catalog: "Replication slot (catalog)",
-  standby_feedback: "Standby feedback",
-  prepared_transaction: "Prepared transaction",
-};
-
 export const PG_XMIN_COLUMNS = [
   { key: "source", label: "Source", display: (r) => PG_XMIN_SOURCES[r.source] || r.source },
   { key: "is_currently_winning", label: "Winning", format: "bool" },

@@ -82,10 +82,10 @@ public sealed class WebSizeCellsBehaviourTests
     public void AnInstanceSignalInBytes_ReadsAsASize_WithNoSecondUnit_AndSortsByItsNumber()
     {
         var r = Run();
-        Assert.Equal(new[] { "32.0 GB", "40.50", "5,000.00" }, Texts(r, "signalValue"));
+        Assert.Equal(new[] { "32.0 GB", "40.50", "5,000" }, Texts(r, "signalValue"));
         Assert.All(r.GetProperty("signalValue").GetProperty("aligned").EnumerateArray(), a => Assert.True(a.GetBoolean()));
         Assert.Equal(new[] { "", "percent", "count" }, Texts(r, "signalUnit"));
-        Assert.Equal(new[] { "40.50", "5,000.00", "32.0 GB" }, Texts(r, "signalSortedAsc"));
+        Assert.Equal(new[] { "40.50", "5,000", "32.0 GB" }, Texts(r, "signalSortedAsc"));
         Assert.Equal(new[] { "12.0 MB/s", "2.0 KB/s", "850 µs", "12 ms", "350 ms" }, Texts(r, "signalRateValue"));
         Assert.Equal(new[] { "", "", "", "", "" }, Texts(r, "signalRateUnit"));
     }
