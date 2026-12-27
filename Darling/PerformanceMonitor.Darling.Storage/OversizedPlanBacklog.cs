@@ -856,6 +856,41 @@ AND   b.plan_xml IS NOT NULL
 ORDER BY ps.collection_time DESC
 LIMIT 1;";
 
+    /// <summary>
+    /// #13520: the fetched over-cap plan of one procedure <c>plan_handle</c> ($2) on server $1. A history row names its handle, and
+    /// the handle leads the primary key after the server and collector.
+    /// </summary>
+    public const string ProcedureStatsPlanByHandleSql = @"
+SELECT plan_xml
+FROM collect.oversized_plan_backlog
+WHERE server_id = $1
+AND   collector_name = 'procedure_stats'
+AND   plan_handle = $2
+AND   plan_xml IS NOT NULL
+ORDER BY captured_at DESC
+LIMIT 1;";
+
+    /// <summary>
+    /// #13520: the fetched over-cap plan with one plan hash. $1 server_id, $2 query_hash, $3 database_name, $4 query_plan_hash, $5 plan_handle.
+    /// <para>The table holds no plan hash and a statement can recompile under the same handle, so the hash is read from the plan. The
+    /// handle decides only for a plan that carries no hash, such as one the statement filter withheld.</para>
+    /// </summary>
+    public const string QueryStatsPlanByPlanHashSql = @"
+SELECT plan_xml
+FROM collect.oversized_plan_backlog
+WHERE server_id = $1
+AND   collector_name = 'query_stats'
+AND   query_hash = $2
+AND   database_name = $3
+AND   plan_xml IS NOT NULL
+AND   CASE
+          WHEN strpos(plan_xml, 'QueryPlanHash=""') > 0
+          THEN strpos(plan_xml, 'QueryPlanHash=""' || $4::text || '""') > 0
+          ELSE plan_handle = $5::text
+      END
+ORDER BY captured_at DESC
+LIMIT 1;";
+
     /// <summary>One claimed backlog row: its identity, and what the cap measured.</summary>
     /// <param name="CollectorName">Which collector saw it. The outcome statements address the full key.</param>
     /// <param name="Observation">The cache coordinates and the measured size.</param>

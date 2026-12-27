@@ -266,11 +266,17 @@ public partial class ProcedureHistoryWindow : Window
         btn.Content = "...";
         try
         {
-            var plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(_connectionString, _databaseName, _schemaName, _objectName));
+            var read = await FetchRowPlanAsync(RowOf(sender));
+            var plan = read.PlanXml;
             if (string.IsNullOrEmpty(plan))
             {
                 MessageBox.Show("No plan found in the plan cache for this procedure. The plan may have been evicted.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
+            }
+
+            if (read.IsOther)
+            {
+                MessageBox.Show(HistoryRowPlan.OtherPlanText, "Showing Another Plan", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             FileSaveHelper.SavePlanFile(plan, $"proc_plan_{_objectName}");
@@ -293,16 +299,29 @@ public partial class ProcedureHistoryWindow : Window
 
     // Procedures are View Plan only — re-executing a proc without parameter values is unsafe,
     // matching the main Procedure grid (no Get Actual case in its switch).
-    private async System.Threading.Tasks.Task<string?> FetchPlanAsync()
+    private async System.Threading.Tasks.Task<HistoryRowPlan> FetchRowPlanAsync(ProcedureStatsHistoryRow? row)
     {
-        if (string.IsNullOrEmpty(_connectionString) || string.IsNullOrEmpty(_objectName)) return null;
-        return await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(_connectionString, _databaseName, _schemaName, _objectName));
+        if (string.IsNullOrEmpty(_connectionString) || string.IsNullOrEmpty(_objectName)) return new HistoryRowPlan(null, IsOther: false);
+        return await HistoryRowPlan.FetchAsync(row?.PlanHandle, async planHandle =>
+            await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(_connectionString, _databaseName, _schemaName, _objectName, planHandle)));
     }
+
+    /// <summary>The row a plan action was raised for: the Download button's own row, else the grid's current one.</summary>
+    private ProcedureStatsHistoryRow? RowOf(object sender) =>
+        (sender as Button)?.DataContext as ProcedureStatsHistoryRow
+        ?? (HistoryDataGrid.CurrentItem ?? HistoryDataGrid.SelectedItem) as ProcedureStatsHistoryRow;
 
     private async void ViewPlan_Click(object sender, RoutedEventArgs e)
     {
         var fullName = string.IsNullOrEmpty(_schemaName) ? _objectName : $"{_schemaName}.{_objectName}";
-        await _planActions.ViewPlanAsync(FetchPlanAsync, $"Est Plan - {fullName}", queryText: null);
+        var row = RowOf(sender);
+        var isOther = false;
+        await _planActions.ViewPlanAsync(async () =>
+        {
+            var read = await FetchRowPlanAsync(row);
+            isOther = read.IsOther;
+            return read.PlanXml;
+        }, $"Est Plan - {fullName}", queryText: null, () => isOther ? HistoryRowPlan.OtherPlanText : null);
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
