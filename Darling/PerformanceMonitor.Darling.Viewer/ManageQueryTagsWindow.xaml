@@ -71,20 +71,20 @@
                         <TextBlock x:Name="AssignHeader" DockPanel.Dock="Top" Text="Select a tag" FontWeight="Bold" Margin="0,0,0,6"
                                    Foreground="{DynamicResource ForegroundBrush}"/>
                         <StackPanel x:Name="AssignForm" DockPanel.Dock="Bottom" Margin="0,8,0,0">
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            <WrapPanel Margin="0,0,0,6">
                                 <TextBlock Text="Query hash:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <TextBox x:Name="HashBox" Width="160" Margin="0,0,12,0"/>
                                 <TextBlock Text="Query id (optional):" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <TextBox x:Name="QueryIdBox" Width="80" Margin="0,0,6,0" ToolTip="Shown beside the hash. It does not change what the tag matches."/>
                                 <Button Content="Tag this _hash" Click="AddHash_Click"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            </WrapPanel>
+                            <WrapPanel Margin="0,0,0,6">
                                 <TextBlock Text="Object:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <TextBox x:Name="ObjDbBox" Width="100" Margin="0,0,4,0" ToolTip="Database"/>
                                 <TextBox x:Name="ObjSchemaBox" Width="70" Margin="0,0,4,0" ToolTip="Schema"/>
                                 <TextBox x:Name="ObjNameBox" Width="140" Margin="0,0,6,0" ToolTip="Name"/>
                                 <Button Content="Tag this _object" Click="AddObject_Click"/>
-                            </StackPanel>
+                            </WrapPanel>
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="Applies to:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <ComboBox x:Name="AssignServerBox" Width="220" DisplayMemberPath="Name" Margin="0,0,12,0"/>

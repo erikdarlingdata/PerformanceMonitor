@@ -37,9 +37,11 @@ public sealed class ViewerDialogReadabilityTests
             AssertBoxesInside(dialog);
         });
 
-    [Fact]
-    public void EveryBoxOfManageQueryTags_StandsInsideTheWindow() => InDialog(
-        (_, _) => new ManageQueryTagsWindow(new ViewerDataService(NoStore), []),
+    [Theory]
+    [InlineData(980)]
+    [InlineData(780)]
+    public void EveryBoxOfManageQueryTags_StandsInsideTheWindow(double width) => InDialog(
+        (_, _) => new ManageQueryTagsWindow(new ViewerDataService(NoStore), []) { Width = width },
         window =>
         {
             Assert.True(window.QueryIdBox.IsVisible);
@@ -109,7 +111,7 @@ public sealed class ViewerDialogReadabilityTests
     {
         var content = (FrameworkElement)window.Content;
         var cut = ClippedTextProbe.Descendants(content).OfType<Control>()
-            .Where(c => c.IsVisible && c is TextBox or PasswordBox or CheckBox or ComboBox)
+            .Where(c => c.IsVisible && c is TextBox or PasswordBox or CheckBox or ComboBox or Button)
             .Where(c => c.TransformToAncestor(content).TransformBounds(new Rect(c.RenderSize)).Right > content.ActualWidth + 0.5)
             .Select(c => $"{c.GetType().Name} {c.Name}");
         Assert.Empty(cut);
