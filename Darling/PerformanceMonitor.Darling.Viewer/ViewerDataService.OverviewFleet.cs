@@ -150,7 +150,7 @@ SELECT
     (SELECT MAX(deadlock_time) FROM v_deadlocks WHERE server_id = s.server_id)
 FROM unnest($1::int[]) AS s(server_id)";
 
-    private const string FleetSummaryPgDeadlockSql = @"
+    internal const string FleetSummaryPgDeadlockSql = @"
 SELECT s.server_id, d.cnt, d.last_seen, d.intervals
 FROM unnest($1::int[]) AS s(server_id)
 CROSS JOIN LATERAL
