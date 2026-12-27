@@ -159,9 +159,12 @@ public static class PgVacuumRecommendations
 
     /// <param name="MeasuredSamples">Readable worker samples in the window.</param>
     /// <param name="SaturatedSamples">Samples where every worker slot was busy.</param>
+    /// <param name="LongestBusyRun">The most of those samples in a row, as the saturation finding counts them (#13482).</param>
     /// <param name="MaxWorkers">The current <c>autovacuum_max_workers</c>, or null when no config snapshot is stored.</param>
     /// <param name="CostLimit">The current <c>autovacuum_vacuum_cost_limit</c> (-1 means "inherit vacuum_cost_limit"), or null when not stored.</param>
-    public sealed record ServerBasis(int MeasuredSamples, int SaturatedSamples, long? MaxWorkers, long? CostLimit);
+    /// <param name="VacuumCostLimit">The current <c>vacuum_cost_limit</c>, in force when <paramref name="CostLimit"/> is -1 (#13420), or null when not stored.</param>
+    public sealed record ServerBasis(
+        int MeasuredSamples, int SaturatedSamples, int LongestBusyRun, long? MaxWorkers, long? CostLimit, long? VacuumCostLimit);
 
     /// <param name="Relation">The worker's relation as <c>schema.table</c>.</param>
     /// <param name="IndexPhaseSamples">Of the samples that showed this table's vacuum, those in "vacuuming indexes" or "cleaning up indexes".</param>
@@ -505,16 +508,18 @@ public static class PgVacuumRecommendations
 
     internal static IEnumerable<Recommendation> ForServer(ServerBasis s, bool managed)
     {
-        if (s.SaturatedSamples <= 0 || s.SaturatedSamples < PgTargetScorerFloor)
+        if (s.LongestBusyRun < PgTargetScorerFloor)
             yield break;
 
         var numbers = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["measured_samples"] = s.MeasuredSamples,
             ["saturated_samples"] = s.SaturatedSamples,
+            ["longest_busy_run_samples"] = s.LongestBusyRun,
         };
         var basis = "autovacuum worker samples (pg_autovacuum_workers): every worker slot was busy at "
-            + s.SaturatedSamples.ToString(CultureInfo.InvariantCulture) + " of " + s.MeasuredSamples.ToString(CultureInfo.InvariantCulture) + " readable samples";
+            + s.SaturatedSamples.ToString(CultureInfo.InvariantCulture) + " of " + s.MeasuredSamples.ToString(CultureInfo.InvariantCulture) + " readable samples, "
+            + s.LongestBusyRun.ToString(CultureInfo.InvariantCulture) + " of them in a row";
 
         if (s.MaxWorkers is { } workers)
         {
@@ -523,22 +528,36 @@ public static class PgVacuumRecommendations
             numbers["autovacuum_max_workers_advised"] = raised;
             yield return new Recommendation("workers", "server", null, "autovacuum_max_workers",
                 string.Create(CultureInfo.InvariantCulture,
-                    $"Every autovacuum worker was busy in {s.SaturatedSamples:N0} of {s.MeasuredSamples:N0} samples. Raise autovacuum_max_workers from {workers} to {raised}. It needs a restart (before PostgreSQL 18). Cost: more concurrent vacuum I/O and memory, and the cost limit is shared across workers, so see the cost limit item.")
+                    $"Every autovacuum worker was busy in {s.SaturatedSamples:N0} of {s.MeasuredSamples:N0} samples, {s.LongestBusyRun:N0} of them in a row. Raise autovacuum_max_workers from {workers} to {raised}. It needs a restart (before PostgreSQL 18). Cost: more concurrent vacuum I/O and memory, and the cost limit is shared across workers, so see the cost limit item.")
                 + (managed ? " Set it " + PgTargetAdvice.ManagedSettings + "." : string.Empty),
                 managed ? null : string.Create(CultureInfo.InvariantCulture, $"ALTER SYSTEM SET autovacuum_max_workers = {raised};"),
                 basis, new Dictionary<string, double>(numbers, StringComparer.Ordinal));
         }
 
-        if (s.CostLimit is { } cost && (cost == -1 || cost < CostLimitRaiseBelow))
+        if (s.CostLimit is not { } cost)
+            yield break;
+
+        if (cost == -1 && s.VacuumCostLimit is null)
+        {
+            yield return new Recommendation("cost_limit", "server", null, "autovacuum_vacuum_cost_limit",
+                "autovacuum_vacuum_cost_limit is -1, so vacuum_cost_limit is in force, and its value is not known here. Check it with SHOW vacuum_cost_limit; before you change the cost limit."
+                + (managed ? " Set it " + PgTargetAdvice.ManagedSettings + "." : string.Empty),
+                null, basis, new Dictionary<string, double>(numbers, StringComparer.Ordinal) { ["autovacuum_vacuum_cost_limit"] = cost });
+            yield break;
+        }
+
+        if (cost == -1 ? s.VacuumCostLimit < CostLimitTarget : cost < CostLimitRaiseBelow)
         {
             var costNumbers = new Dictionary<string, double>(numbers, StringComparer.Ordinal)
             {
                 ["autovacuum_vacuum_cost_limit"] = cost,
                 ["autovacuum_vacuum_cost_limit_advised"] = CostLimitTarget,
             };
+            if (cost == -1)
+                costNumbers["vacuum_cost_limit"] = s.VacuumCostLimit!.Value;
             yield return new Recommendation("cost_limit", "server", null, "autovacuum_vacuum_cost_limit",
                 string.Create(CultureInfo.InvariantCulture,
-                    $"autovacuum_vacuum_cost_limit is {cost} ({(cost == -1 ? "it follows vacuum_cost_limit" : "low")}) and the workers shared it while saturated. Set it to {CostLimitTarget}. A reload applies it. Cost: vacuum runs faster and uses more I/O while it runs.")
+                    $"autovacuum_vacuum_cost_limit is {cost} ({(cost == -1 ? $"it follows vacuum_cost_limit, which is {s.VacuumCostLimit}" : "low")}) and the workers shared it while saturated. Set it to {CostLimitTarget}. A reload applies it. Cost: vacuum runs faster and uses more I/O while it runs.")
                 + (managed ? " Set it " + PgTargetAdvice.ManagedSettings + "." : string.Empty),
                 managed ? null : string.Create(CultureInfo.InvariantCulture, $"ALTER SYSTEM SET autovacuum_vacuum_cost_limit = {CostLimitTarget}; SELECT pg_reload_conf();"),
                 basis, costNumbers);

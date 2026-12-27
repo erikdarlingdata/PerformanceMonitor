@@ -82,7 +82,7 @@ public sealed class PgTimelinePageTests
 
         /* Restarts come from both trends' flags, each named for what it says. */
         Assert.Equal(new[] { "Postmaster restart", "Stats reset or crash restart" }, Strings(r.GetProperty("restarts")));
-        Assert.Equal(new[] { "Root PID 77, 3 blocked" }, Strings(r.GetProperty("blocking")));
+        Assert.Equal(new[] { "Root PID 77, 3 blocked", "Prepared transaction, 1 blocked" }, Strings(r.GetProperty("blocking")));
         /* #12904: the runs come from the log events, oldest first, and a cut page says so. */
         Assert.Equal(new[] { "app.public.orders", "Autovacuum run", "app.public.items (analyze)" }, Strings(r.GetProperty("autovacuum")));
         Assert.Equal("newest 100 shown", r.GetProperty("autovacuumCapNote").GetString());

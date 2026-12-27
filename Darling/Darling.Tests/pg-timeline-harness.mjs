@@ -26,7 +26,7 @@ const answers = {
     { collection_time: T(0), checkpoints_timed: 1, checkpoints_requested: 0, restart: false },
     { collection_time: T(5), checkpoints_timed: 0, checkpoints_requested: null, restart: true },
   ] }),
-  blocking: data({ chains: [{ captured_at: T(2), root_pid: 77, total_victims: 3 }] }),
+  blocking: data({ chains: [{ captured_at: T(2), root_pid: 77, total_victims: 3 }, { captured_at: T(3), root_pid: 0, total_victims: 1 }] }),
   deadlocks: data({ deadlocks: [] }),
   schema: data({ changes: [
     { change_kind: "altered", object_kind: "table", schema_name: "public", object_name: "orders", detected_at: T(2) },

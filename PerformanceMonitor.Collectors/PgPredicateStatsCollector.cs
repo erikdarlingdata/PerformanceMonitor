@@ -66,7 +66,7 @@ SELECT
     sum(q.occurences)::bigint                                 AS sample_count,
     sum(q.execution_count)::bigint                            AS rows_evaluated,
     sum(q.nbfiltered)::bigint                                 AS rows_filtered,
-    max(q.mean_err_estimate_ratio)::double precision          AS worst_estimate_error_ratio,
+    max(q.max_err_estimate_ratio)::double precision           AS worst_estimate_error_ratio,
     coalesce(
         nullif(current_setting('pg_qualstats.sample_rate', true), '')::double precision,
         1.0)                                                  AS sample_rate

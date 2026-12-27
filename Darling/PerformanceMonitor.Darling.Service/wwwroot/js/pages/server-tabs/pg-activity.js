@@ -437,7 +437,7 @@ const cloudNoteShort = (rowsKey, noteKey, overRows) => (data) => {
   if (!data || !Array.isArray(data[rowsKey])) return null;
   return data[rowsKey].length > 0 ? overRows : cloudEmptyNoteShort(data, data[noteKey]);
 };
-/* Over rows, the events note is there only when the collector no longer reads the provider's list, so the page shows it there too. */
+/* Over rows, the events note is there only when the collector no longer reads the provider's list or did not read a part of it, so the page shows it there too. */
 export const cloudEventsNoteShort = (data) => {
   if (!data || !Array.isArray(data.events)) return null;
   /* #13326: a quiet window whose newest reads failed says so for every provider. */
