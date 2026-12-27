@@ -799,6 +799,7 @@ public partial class RemoteCollectorService
 
             if (passRows is { Count: > 0 })
             {
+                passRows = definition.MergePassRows(passRows);
                 var passStorage = Stopwatch.StartNew();
                 rowsWritten += WriteBatch(duckConnection, definition, passRows, serverId, context.ServerName, collectionTime, context);
                 storageMs += passStorage.ElapsedMilliseconds;

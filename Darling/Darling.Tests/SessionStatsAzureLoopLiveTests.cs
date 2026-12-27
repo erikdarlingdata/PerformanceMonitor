@@ -1,0 +1,188 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#13667: the session counts of an Azure SQL Database server added without a database name are of every database.</summary>
+[Collection("live-postgres")]
+public sealed class SessionStatsAzureLoopLiveTests
+{
+    private const int LiveServerId = -1366711;
+
+    [Fact]
+    public async Task OneRun_StoresTheTotalsOfEveryDatabase_AndNothingWhenNoneCouldBeRead()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string to run this live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var bodySucceeded = false;
+        try
+        {
+            var opens = new HashSet<string>(StringComparer.Ordinal) { "alpha", "beta" };
+            var summaryProvider = new FakeAzureTargetProvider(opens.Contains, Summary, Counts);
+            var programProvider = new FakeAzureTargetProvider(opens.Contains, Programs);
+            var provider = summaryProvider;
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator())
+            {
+                TargetProviderOverrideForTests = _ => provider,
+                AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta", "closed" }),
+            };
+            var server = new ServerRuntime
+            {
+                Config = new MonitoredServer { Name = "t", Host = "h" },
+                ConnectionString = "Server=azure;Database=alpha",
+                Target = new CollectorTargetInfo { IsAzureSqlDb = true, Engine = CollectorTargetEngine.SqlServer },
+                StorageName = "h",
+                ServerId = LiveServerId,
+            };
+
+            var summary = await runner.RunAsync(SessionSummaryStatsCollector.Instance, server, ct);
+
+            const string SummarySql = """
+                SELECT concat_ws('|', total_sessions, running_sessions, idle_sessions_over_30min, sessions_waiting_for_memory,
+                    databases_with_connections, top_application_name, top_application_connections, top_host_name, top_host_connections)
+                FROM collect.session_summary_stats WHERE server_id = $1
+                """;
+            Assert.Equal(new[] { "19|3|7|1|2|Shared|8|HOST3|8" }, await ReadAsync(connection, SummarySql, ct));
+            Assert.Equal(1, summary.Rows);
+            Assert.Contains("closed", summary.Note, StringComparison.Ordinal);
+
+            provider = programProvider;
+            var programs = await runner.RunAsync(SessionStatsCollector.Instance, server, ct);
+
+            const string ProgramSql = """
+                SELECT concat_ws('|', program_name, connection_count, running_count, total_cpu_time_ms)
+                FROM collect.session_stats WHERE server_id = $1 ORDER BY program_name COLLATE "C"
+                """;
+            Assert.Equal(new[] { "Shared|8|2|20", "alphaApp|5|1|1", "betaApp|5|1|1" }, await ReadAsync(connection, ProgramSql, ct));
+            Assert.Equal(3, programs.Rows);
+            Assert.Contains("closed", programs.Note, StringComparison.Ordinal);
+
+            /* No database opens: the run fails, and no row of zeros is stored. */
+            opens.Clear();
+            provider = summaryProvider;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(SessionSummaryStatsCollector.Instance, server, ct));
+            Assert.Single(await ReadAsync(connection, SummarySql, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /* alpha and beta each have another top program, and Shared is second in both and first over the server. The last five columns are
+       those of the statement of one whole server. */
+    private static DataTable Summary(string database)
+    {
+        var table = new DataTable();
+        foreach (var column in new[] { "total", "running", "sleeping", "background", "dormant", "idle", "memory", "databases" })
+        {
+            table.Columns.Add(column, typeof(int));
+        }
+
+        table.Columns.Add("top_app", typeof(string));
+        table.Columns.Add("top_app_count", typeof(int));
+        table.Columns.Add("top_host", typeof(string));
+        table.Columns.Add("top_host_count", typeof(int));
+        if (database == "alpha")
+        {
+            table.Rows.Add(9, 2, 7, 0, 0, 3, 1, 2, "AlphaApp", 5, "HOST1", 5);
+        }
+        else
+        {
+            table.Rows.Add(10, 1, 9, 0, 0, 4, 0, 2, "BetaApp", 6, "HOST2", 6);
+        }
+
+        return table;
+    }
+
+    private static DataTable[] Counts(string database) => database == "alpha"
+        ? [Names(("AlphaApp", 5), ("Shared", 4)), Names(("HOST1", 5), ("HOST3", 4))]
+        : [Names(("BetaApp", 6), ("Shared", 4)), Names(("HOST2", 6), ("HOST3", 4))];
+
+    private static DataTable Names(params (string Name, int Count)[] counts)
+    {
+        var table = new DataTable();
+        table.Columns.Add("name", typeof(string));
+        table.Columns.Add("connection_count", typeof(int));
+        foreach (var (name, count) in counts)
+        {
+            table.Rows.Add(name, count);
+        }
+
+        return table;
+    }
+
+    private static DataTable Programs(string database)
+    {
+        var table = new DataTable();
+        table.Columns.Add("program_name", typeof(string));
+        table.Columns.Add("connection_count", typeof(long));
+        foreach (var column in new[] { "running", "sleeping", "dormant" })
+        {
+            table.Columns.Add(column, typeof(int));
+        }
+
+        foreach (var column in new[] { "cpu", "reads", "writes", "logical_reads" })
+        {
+            table.Columns.Add(column, typeof(long));
+        }
+
+        table.Rows.Add("Shared", 4L, 1, 3, 0, 10L, 20L, 30L, 40L);
+        table.Rows.Add(database + "App", 5L, 1, 4, 0, 1L, 1L, 1L, 1L);
+        return table;
+    }
+
+    private static async Task<List<string>> ReadAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        var lines = new List<string>();
+        using var command = new NpgsqlCommand(sql, connection);
+        command.CommandTimeout = 30;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = LiveServerId });
+        using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            lines.Add(reader.GetString(0));
+        }
+
+        return lines;
+    }
+
+    private static async Task DeleteAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var id = LiveServerId.ToString(CultureInfo.InvariantCulture);
+        foreach (var table in new[] { "collect.collector_state", "collect.session_stats", "collect.session_summary_stats", "collect.collection_log" })
+        {
+            using var command = new NpgsqlCommand($"DELETE FROM {table} WHERE server_id = {id}", connection);
+            command.CommandTimeout = 30;
+            await command.ExecuteNonQueryAsync(ct);
+        }
+    }
+}
