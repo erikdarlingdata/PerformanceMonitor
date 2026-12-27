@@ -56,20 +56,60 @@ public sealed class ViewerSmallDefects8576Tests : IDisposable
     public void TheLatestSnapshotWords_DenyACaptureOnlyWhenNoneIsStored()
     {
         const string time = "2026-10-28 12:00:00";
-        Assert.Equal("No snapshots stored", ViewerActiveQueriesText.LatestSnapshotLabel(null, onlyMonitorCaptures: false, stop: null));
-        Assert.Contains("monitor's own", ViewerActiveQueriesText.LatestSnapshotLabel(null, onlyMonitorCaptures: true, stop: null), StringComparison.Ordinal);
-        Assert.EndsWith(time, ViewerActiveQueriesText.LatestSnapshotLabel(time, onlyMonitorCaptures: false, stop: null), StringComparison.Ordinal);
-        var stopped = ViewerActiveQueriesText.LatestSnapshotLabel(time, onlyMonitorCaptures: false, stop: (3, 1200));
+        Assert.Equal("No snapshots stored", ViewerActiveQueriesText.LatestSnapshotLabel(null, onlyMonitorCaptures: false, [], reach: null));
+        Assert.Contains("monitor's own", ViewerActiveQueriesText.LatestSnapshotLabel(null, onlyMonitorCaptures: true, [], reach: null), StringComparison.Ordinal);
+        Assert.EndsWith(time, ViewerActiveQueriesText.LatestSnapshotLabel(time, onlyMonitorCaptures: false, [], reach: null), StringComparison.Ordinal);
+        var stopped = ViewerActiveQueriesText.LatestSnapshotLabel(time, onlyMonitorCaptures: false, [], reach: new SnapshotRunReach((3, 1200), 0, 0, []));
         Assert.Contains(time, stopped, StringComparison.Ordinal);
         Assert.Contains("3 of 1,200 databases", stopped, StringComparison.Ordinal);
 
         /* The grid shows the first sentence of a long text, so what matters has to be in it. */
         static string Shown(bool hasCapture, bool onlyMonitor, bool picked) => PerformanceMonitor.Common.ShortText.FirstSentence(
-            ViewerActiveQueriesText.LatestSnapshotEmptyText(hasCapture, onlyMonitor, picked, includeMonitor: false, stop: (3, 1200)));
+            ViewerActiveQueriesText.LatestSnapshotEmptyText(hasCapture, onlyMonitor, picked ? ["beta"] : [], includeMonitor: false, reach: new SnapshotRunReach((3, 1200), 0, 0, [])));
         Assert.Contains("picked databases", Shown(hasCapture: true, onlyMonitor: false, picked: true), StringComparison.Ordinal);
         Assert.Contains("WAITFOR and the monitor's own", Shown(hasCapture: true, onlyMonitor: false, picked: true), StringComparison.Ordinal);
         Assert.DoesNotContain("picked", Shown(hasCapture: true, onlyMonitor: false, picked: false), StringComparison.Ordinal);
         Assert.Contains("monitor's own", Shown(hasCapture: false, onlyMonitor: true, picked: false), StringComparison.Ordinal);
+    }
+
+    /// <summary>#13703: a picked database is said to be not read only when the note names it. One the note may have left out gets the counts, one it clears gets nothing.</summary>
+    [Fact]
+    public void ALatestSnapshotThatMissedDatabases_SaysWhatItKnowsOfThePickedOnes()
+    {
+        static string Note(params string[] failed) => PerformanceMonitor.Collectors.EnumeratedCollectorDriver.BuildPartialFailureNote(failed.Length, 9, failed, "timeout")!;
+        static (string Label, string Shown) Say(string note, params string[] picked)
+        {
+            var reach = SnapshotRunReach.Parse(note);
+            return (ViewerActiveQueriesText.LatestSnapshotLabel("12:00", false, picked, reach),
+                PerformanceMonitor.Common.ShortText.FirstSentence(ViewerActiveQueriesText.LatestSnapshotEmptyText(true, false, picked, false, reach), 1));
+        }
+
+        var named = Say(Note("Alpha", "beta"), "ALPHA");
+        Assert.Contains("ALPHA", named.Label, StringComparison.Ordinal);
+        Assert.Contains("ALPHA", named.Shown, StringComparison.Ordinal);
+
+        var cleared = Say(Note("Alpha", "beta"), "gamma");
+        Assert.EndsWith("12:00", cleared.Label, StringComparison.Ordinal);
+        Assert.Contains("picked databases", cleared.Shown, StringComparison.Ordinal);
+
+        /* The fifth name is only counted by the note, and a name with the separator in it cannot be told from two. */
+        foreach (var (note, picked, counts) in new[]
+        {
+            (Note("a", "b", "c", "d", "e"), "e", "5 of 9"),
+            (Note("one, two"), "two", "1 of 9"),
+        })
+        {
+            var unsure = Say(note, picked);
+            Assert.Contains(counts, unsure.Label, StringComparison.Ordinal);
+            Assert.Contains(counts, unsure.Shown, StringComparison.Ordinal);
+            Assert.DoesNotContain(picked + " was", unsure.Label, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("2 of 9", Say(Note("Alpha", "beta")).Label, StringComparison.Ordinal);
+
+        var both = Say(Note("Alpha") + "; " + PerformanceMonitor.Collectors.PassBudget.StopNote(40, 9, 1200), "Alpha");
+        Assert.Contains("Alpha", both.Label, StringComparison.Ordinal);
+        Assert.Contains("9 of 1,200", both.Label, StringComparison.Ordinal);
     }
 
     // ── 3: Generate now on a read-only seat ────────────────────────────────────

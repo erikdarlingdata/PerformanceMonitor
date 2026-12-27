@@ -79,6 +79,21 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
         Assert.True(HasPlanColumn(first), "a row opens its stored plan");
     }
 
+    /// <summary>#13703: what the newest snapshot did not read stands beside the picker, and what the drawn one did not read over its rows.</summary>
+    [Fact]
+    public void ASnapshotThatMissedADatabase_SaysSoAtThePickerAndOverTheRows()
+    {
+        var card = Run("incomplete").GetProperty("first").GetProperty("subtitle").GetString();
+        Assert.Contains("LIST-MISSED db9", card);
+        Assert.Contains("ROWS-MISSED db9", card);
+        Assert.DoesNotContain("MISSED", Run("default").GetProperty("first").GetProperty("subtitle").GetString());
+
+        // With no snapshot to list there is no picker, and the sentence still stands over the empty table.
+        var none = Run("listEmptyIncomplete").GetProperty("first");
+        Assert.False(none.GetProperty("hasSelect").GetBoolean());
+        Assert.Contains("LIST-MISSED db9", none.GetProperty("subtitle").GetString());
+    }
+
     [Fact]
     public void ThePickerListsEverySnapshotWithItsRowCount_BetweenTheLatestAndAllChoices()
     {

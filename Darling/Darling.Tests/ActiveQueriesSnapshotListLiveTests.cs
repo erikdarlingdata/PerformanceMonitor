@@ -359,6 +359,61 @@ public sealed class ActiveQueriesSnapshotListLiveTests
     /// Four captures at 5, 4, 3 and 2 minutes before now, each with 123456 microseconds. 1: sessions 51 (A, a victim of 91), 91 (B, its head
     /// blocker) and 52 (A). 2: 53 (A) and 54 (B). 3: 55 (A) and an idle WAITFOR shell (A). 4: a WAITFOR shell alone. 51 waits on LCK_M_S.
     /// </summary>
+    /// <summary>
+    /// #13703: on an Azure SQL Database server the newest capture's run could not read one database. The list and the snapshot say so for that
+    /// database and for no filter, and not for a database that was read.
+    /// </summary>
+    [Fact]
+    public async Task ASnapshotThatDidNotReadAPickedDatabase_SaysSo_AndIsNotEmpty()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live active-queries snapshot list test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            /* The capture 3 minutes ago holds two rows of DbA. The one after it, which holds a WAITFOR alone, goes. */
+            var end = await SeedAsync(cs!, ct);
+            using (var connection = new NpgsqlConnection(cs))
+            {
+                await connection.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct, $"UPDATE collect.servers SET sql_engine_edition = 5 WHERE server_id = {ServerId}");
+                await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM collect.query_snapshots WHERE server_id = {ServerId} AND session_id = 57");
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message) VALUES ($1, $2, $3, 'query_snapshots', $4, 20000, 'SUCCESS', 2, $5)",
+                    CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(end.AddMinutes(-2.5)),
+                    EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, [DbB], "timeout")!);
+            }
+
+            async Task<JsonElement> ListAsync(string? database) =>
+                Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, database_name: database, snapshots_only: true, cancellationToken: ct));
+            var all = await ListAsync(null);
+            Assert.Contains("1 of 2", all.GetProperty("snapshot_incomplete").GetString(), StringComparison.Ordinal);
+            var newest = all.GetProperty("snapshots")[0].GetProperty("collection_time").GetString()!;
+            var failed = await ListAsync(DbB);
+            Assert.Contains(DbB, failed.GetProperty("snapshot_incomplete").GetString(), StringComparison.Ordinal);
+            Assert.NotEqual(newest, failed.GetProperty("snapshots")[0].GetProperty("collection_time").GetString());
+            Assert.False((await ListAsync(DbA)).TryGetProperty("snapshot_incomplete", out _));
+
+            async Task<JsonElement> RowsAsync(string? database, string at) =>
+                Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, database_name: database, collection_time: at, cancellationToken: ct));
+            var notRead = await RowsAsync(DbB, newest);
+            Assert.Equal("unavailable", notRead.GetProperty("status").GetString());
+            Assert.Contains(DbB, notRead.GetProperty("hints").GetProperty("snapshot_incomplete").GetString(), StringComparison.Ordinal);
+            Assert.True((await RowsAsync(null, newest)).TryGetProperty("snapshot_incomplete", out _));
+            Assert.False((await RowsAsync(DbA, newest)).TryGetProperty("snapshot_incomplete", out _));
+            var older = failed.GetProperty("snapshots")[0].GetProperty("collection_time").GetString()!;
+            Assert.False((await RowsAsync(DbB, older)).TryGetProperty("snapshot_incomplete", out _));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task<DateTime> SeedAsync(string cs, CancellationToken ct)
     {
         using var connection = new NpgsqlConnection(cs);

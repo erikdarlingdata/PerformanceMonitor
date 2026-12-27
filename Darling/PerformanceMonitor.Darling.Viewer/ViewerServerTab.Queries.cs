@@ -220,8 +220,8 @@ public partial class ViewerServerTab
         public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLoad { get; init; }
         public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesPick { get; init; }
         public Func<Task<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLatest { get; init; }
-        /* #13682: how far the run behind that batch came, handed the batch's time. */
-        public Func<DateTime, Task<(int Reached, int Total)?>>? ActiveQueriesLatestStop { get; init; }
+        /* #13682, #13703: what the run behind that batch did not read, handed the batch's time. */
+        public Func<DateTime, Task<SnapshotRunReach?>>? ActiveQueriesLatestReach { get; init; }
         public Func<Task<bool>>? LongQueryTraceEnabled { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? LongQueriesDataStart { get; init; }
         public Func<DateTime, DateTime, Task<List<ViewerLongQueryRow>>>? LongQueries { get; init; }

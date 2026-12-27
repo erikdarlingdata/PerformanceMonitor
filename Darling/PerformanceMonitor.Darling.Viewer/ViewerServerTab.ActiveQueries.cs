@@ -143,10 +143,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The newest stored batch, and how far its run came (#13682). Only a server read database by database has a run that can stop
-    /// early. A failed read of that says nothing and leaves the batch.
+    /// The newest stored batch, and what its run did not read (#13682, #13703). Only a server read database by database has a run
+    /// that can leave some out. A failed read of that says nothing and leaves the batch.
     /// </summary>
-    private async Task<(LatestSnapshotRead Batch, (int Reached, int Total)? Stop)> ReadLatestSnapshotAsync(bool includeMonitor)
+    private async Task<(LatestSnapshotRead Batch, PerformanceMonitor.Darling.Storage.SnapshotRunReach? Reach)> ReadLatestSnapshotAsync(bool includeMonitor)
     {
         LatestSnapshotRead batch;
         if (QueriesReadsOverride?.ActiveQueriesLatest is { } latest)
@@ -166,7 +166,7 @@ public partial class ViewerServerTab
 
         try
         {
-            return (batch, await (QueriesReadsOverride?.ActiveQueriesLatestStop?.Invoke(captured) ?? _dataService.GetSnapshotPassStopAsync(_server.ServerId, captured)));
+            return (batch, await (QueriesReadsOverride?.ActiveQueriesLatestReach?.Invoke(captured) ?? _dataService.GetSnapshotRunReachAsync(_server.ServerId, captured)));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -338,14 +338,14 @@ public partial class ViewerServerTab
 
             LatestSnapshotIndicator.Text = "Loading...";
             LatestSnapshotRead batch;
-            (int Reached, int Total)? stop;
+            PerformanceMonitor.Darling.Storage.SnapshotRunReach? reach;
             IReadOnlyList<string> databases;
             bool includeMonitor;
             do
             {
                 databases = SelectedDatabaseFilter ?? [];
                 includeMonitor = ActiveQueriesIncludeMonitor;
-                (batch, stop) = await Timed(timer, "latest snapshot read", ReadLatestSnapshotAsync(includeMonitor), read => read.Batch.Rows.Count);
+                (batch, reach) = await Timed(timer, "latest snapshot read", ReadLatestSnapshotAsync(includeMonitor), read => read.Batch.Rows.Count);
                 if (choice != _activeQueriesChoice)
                 {
                     return;
@@ -355,7 +355,7 @@ public partial class ViewerServerTab
 
             _activeQueriesReads.DrawWithoutStrip();
             var emptyText = batch.Rows.Count > 0 ? NoActiveQueriesText : ViewerActiveQueriesText.LatestSnapshotEmptyText(
-                batch.BatchTime.HasValue, batch.OnlyMonitorCaptures, databases.Count > 0, includeMonitor, stop);
+                batch.BatchTime.HasValue, batch.OnlyMonitorCaptures, databases, includeMonitor, reach);
             EmptyState.SetText(QuerySnapshotsGrid, emptyText); /* a range's watched note does not describe the newest batch */
             _querySnapshotsFilterMgr!.UpdateData(batch.Rows);
             /* #4953: the grid now holds the newest stored batch, not the range the "Showing since" banner described, so the
@@ -364,7 +364,7 @@ public partial class ViewerServerTab
             QuerySnapshotsTruncationBanner.Visibility = Visibility.Collapsed;
             QuerySnapshotsTruncationBanner.Text = string.Empty;
             LatestSnapshotIndicator.Text = ViewerActiveQueriesText.LatestSnapshotLabel(
-                batch.BatchTime is { } captured ? ViewerTimeHelper.FormatForDisplay(captured, "yyyy-MM-dd HH:mm:ss") : null, batch.OnlyMonitorCaptures, stop);
+                batch.BatchTime is { } captured ? ViewerTimeHelper.FormatForDisplay(captured, "yyyy-MM-dd HH:mm:ss") : null, batch.OnlyMonitorCaptures, databases, reach);
             /* #13682: a range or a newer click that drew meanwhile owns the grid's words, also when it has no rows. */
             await ShowGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", batch.Rows.Count, emptyText,
                 () => choice == _activeQueriesChoice && _activeQueriesReads.ShowsRowsWithoutStrip);
