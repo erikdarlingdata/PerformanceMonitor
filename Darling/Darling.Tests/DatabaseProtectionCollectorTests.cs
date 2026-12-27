@@ -1110,7 +1110,8 @@ public sealed class DatabaseProtectionCollectorTests
         Assert.True(instance.StaysPlainTable);
         Assert.True(instance.IsDarlingOnly);
         Assert.True(CollectorCatalog.YieldsOnLockTimeout("database_protection"));
-        Assert.False(instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureSqlDb = true }));
+        Assert.True(instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureSqlDb = true }));
+        Assert.False(instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureManagedInstance = true }));
         Assert.True(CollectorCatalog.AppliesTo(instance, new CollectorTargetInfo { IsAzureSqlDb = true }));
         Assert.True(CollectorCatalog.AppliesTo(instance, new CollectorTargetInfo { IsAwsRds = true }));
         Assert.True(CollectorCatalog.AppliesTo(instance, new CollectorTargetInfo { IsAzureManagedInstance = true }));

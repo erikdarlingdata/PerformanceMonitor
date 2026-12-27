@@ -1086,9 +1086,13 @@ public sealed partial class DarlingCollectorRunner
            ReadAsync never knows the difference — it reads a DbDataReader either way. */
         var provider = TargetProviderOverrideForTests?.Invoke(server.Target) ?? TargetProviders.For(server.Target);
         context.CurrentDatabaseName = databaseName;
-        using var connection = provider.CreateConnection(
-            databaseName is null ? server.ConnectionString : provider.WithDatabase(server.ConnectionString, databaseName));
-        await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
+        using var connection = databaseName is null
+            ? provider.CreateConnection(server.ConnectionString)
+            : await OpenDatabaseConnectionAsync(provider, server, databaseName, cancellationToken);
+        if (databaseName is null)
+        {
+            await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
+        }
 
         /* #6143: built after the open, so the query names each extension by the schema read on this connection. */
         await ResolvePgExtensionSchemasAsync(context, definition, connection, _logger, cancellationToken);

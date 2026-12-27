@@ -1183,7 +1183,9 @@ WHERE ses.name = @session_name;", connection))
         var stepOverride = runner.LongQueryTraceStepOverrideForTests;
 
         /* Production holds its own connection for the check and the start; a test opens none. */
-        using var ownConnection = stepOverride is null ? new SqlConnection(own) : null;
+        using var ownConnection = stepOverride is null
+            ? await runner.OpenAzureDatabaseConnectionAsync(server, databaseName, cancellationToken)
+            : null;
 
         LongQueryTraceReplicaState replica;
         if (ownConnection is null)
@@ -1197,7 +1199,6 @@ WHERE ses.name = @session_name;", connection))
         }
         else
         {
-            await ownConnection.OpenAsync(cancellationToken);
             replica = await CheckLongQueryCompletionsReplicaAsync(ownConnection, server, databaseName, sessionName, runner.LegacyLongQuery, logger, cancellationToken);
         }
 

@@ -88,8 +88,39 @@ public partial class ServerTab : UserControl
         }
     }
 
-    private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
-        ShowWatchedGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, "No active queries in this window.", range);
+    private int _snapshotGridNotes;
+
+    private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range, DateTime? readStartUtc = null)
+    {
+        const string ownText = "No active queries in this window.";
+        /* The words name the picked databases, so an older note must not land over a newer pick's. A strip selection hands the start its rows
+           were read from, so a run at the left edge counts for the note as it does for the rows. */
+        var mine = ++_snapshotGridNotes;
+        var picked = SelectedDatabaseFilter ?? [];
+        return ShowGridNoteAsync(QuerySnapshotsGrid, rowCount, ownText, async () =>
+        {
+            var note = await GridNoteAsync("query_snapshots", range) ?? (await JudgeCollectorAsync("query_snapshots", range.StartUtc, range.EndUtc))?.Sentence;
+            return (await SnapshotRangeReachAsync(readStartUtc ?? range.StartUtc, range.EndUtc, picked)).EmptyText(note, ownText);
+        }, () => mine == _snapshotGridNotes);
+    }
+
+    /// <summary>#13720: what the snapshot runs of the range did not read. Only an Azure SQL Database server is read database by database, and
+    /// a failed read says nothing.</summary>
+    private async System.Threading.Tasks.Task<PerformanceMonitor.Collectors.SnapshotRangeReach> SnapshotRangeReachAsync(
+        DateTime startUtc, DateTime endUtc, IReadOnlyList<string> picked)
+    {
+        if (!_isAzureSqlDatabase) return PerformanceMonitor.Collectors.SnapshotRangeReach.Complete;
+
+        try
+        {
+            return await System.Threading.Tasks.Task.Run(() => _dataService.GetSnapshotRangeReachAsync(_serverId, startUtc, endUtc, picked));
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] the query snapshot runs could not be read: {ex.Message}");
+            return PerformanceMonitor.Collectors.SnapshotRangeReach.Complete;
+        }
+    }
 
     private System.Threading.Tasks.Task ShowProcStatsGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
         ShowWatchedGridNoteAsync(ProcedureStatsGrid, "procedure_stats", rowCount, "No procedure executions in this window.", range);

@@ -112,7 +112,7 @@ public partial class ViewerServerTab
 
             if (mine.TakeGrid())
             {
-                await SetGridEmptyTextAsync(QuerySnapshotsGrid, snapshots.Count, note, NoActiveQueriesText);
+                await SetActiveQueriesEmptyTextAsync(snapshots.Count, note);
                 ClientStep(timer, "snapshot grid bind", () => _querySnapshotsFilterMgr!.UpdateData(snapshots));
                 var capped = snapshots.Count < totalCount ? $"Showing the newest 1,000 of {totalCount:N0}" : null;
                 LatestSnapshotIndicator.Text = indicator is not null && capped is not null ? $"{indicator}: {capped}" : indicator ?? capped ?? "";
@@ -146,7 +146,7 @@ public partial class ViewerServerTab
     /// The newest stored batch, and what its run did not read (#13682, #13703). Only a server read database by database has a run
     /// that can leave some out. A failed read of that says nothing and leaves the batch.
     /// </summary>
-    private async Task<(LatestSnapshotRead Batch, PerformanceMonitor.Darling.Storage.SnapshotRunReach? Reach)> ReadLatestSnapshotAsync(bool includeMonitor)
+    private async Task<(LatestSnapshotRead Batch, PerformanceMonitor.Collectors.SnapshotRunReach? Reach)> ReadLatestSnapshotAsync(bool includeMonitor)
     {
         LatestSnapshotRead batch;
         if (QueriesReadsOverride?.ActiveQueriesLatest is { } latest)
@@ -176,11 +176,51 @@ public partial class ViewerServerTab
 
     private const string NoActiveQueriesText = "No active queries in this window.";
 
-    /// <summary>The Active Queries range's <see cref="EmptyRangeNoteAsync"/>, read at most once: a grid and a slicer over one range share it.</summary>
-    private Lazy<Task<string?>> ActiveQueriesNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
-        new(() => Timed(timer, "watched range read", EmptyRangeNoteAsync("query_snapshots", startUtc, endUtc)));
+    /// <summary>Why an empty Active Queries range is no all-clear: its <see cref="EmptyRangeNoteAsync"/>, and what its runs did not read (#13720).</summary>
+    private sealed record ActiveQueriesEmptyNote(string? Note, PerformanceMonitor.Collectors.SnapshotRangeReach Reach)
+    {
+        public string Words(string ownText) => Reach.EmptyText(Note, ownText);
+    }
 
-    private async Task LoadActiveQueriesSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
+    /// <summary>The range's <see cref="ActiveQueriesEmptyNote"/>, read at most once: a grid and a slicer over one range share it. A strip
+    /// selection hands its <paramref name="readStartUtc"/>, so a run at the left edge counts for the note as it does for the rows.</summary>
+    private Lazy<Task<ActiveQueriesEmptyNote>> ActiveQueriesNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer, DateTime? readStartUtc = null)
+    {
+        var picked = SelectedDatabaseFilter ?? [];
+        return new(async () => new ActiveQueriesEmptyNote(
+            await Timed(timer, "watched range read", EmptyRangeNoteAsync("query_snapshots", startUtc, endUtc)),
+            await ActiveQueriesRangeReachAsync(readStartUtc ?? startUtc, endUtc, picked)));
+    }
+
+    /// <summary>Only a server read database by database has a run that can leave some out. A failed read says nothing.</summary>
+    private async Task<PerformanceMonitor.Collectors.SnapshotRangeReach> ActiveQueriesRangeReachAsync(DateTime startUtc, DateTime endUtc, IReadOnlyList<string> picked)
+    {
+        if (_server.EngineEdition != PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
+        {
+            return PerformanceMonitor.Collectors.SnapshotRangeReach.Complete;
+        }
+
+        try
+        {
+            return await (QueriesReadsOverride?.ActiveQueriesRangeReach?.Invoke(startUtc, endUtc, picked)
+                ?? _dataService.GetSnapshotRangeReachAsync(_server.ServerId, startUtc, endUtc, picked));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return PerformanceMonitor.Collectors.SnapshotRangeReach.Complete;
+        }
+    }
+
+    /// <summary>Words an empty grid before its rows are bound, as <see cref="SetGridEmptyTextAsync"/> does.</summary>
+    private async Task SetActiveQueriesEmptyTextAsync(int rowCount, Lazy<Task<ActiveQueriesEmptyNote>> note)
+    {
+        if (rowCount == 0)
+        {
+            EmptyState.SetText(QuerySnapshotsGrid, (await note.Value).Words(NoActiveQueriesText));
+        }
+    }
+
+    private async Task LoadActiveQueriesSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Lazy<Task<ActiveQueriesEmptyNote>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "slicer read", _dataService.GetActiveQuerySlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
         var emptyNote = data.Count == 0 ? await note.Value : null;
@@ -194,7 +234,7 @@ public partial class ViewerServerTab
         _activeQueriesSlicerData = data;
         _activeQueriesSlicerMetric = "Sessions";
         if (data.Count == 0)
-            ActiveQueriesSlicer.ShowEmpty(emptyNote ?? "No active query samples in this window.");
+            ActiveQueriesSlicer.ShowEmpty(emptyNote!.Words("No active query samples in this window."));
         else
             ActiveQueriesSlicer.LoadData(data, "Sessions", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
     }
@@ -228,7 +268,7 @@ public partial class ViewerServerTab
             var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.ActiveQueriesPick?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.GetLatestQuerySnapshotsAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
             await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Active Queries");
             var (totalCount, snapshots) = dataReadTask.Result;
-            var note = ActiveQueriesNote(e.StartUtc, e.EndUtc, timer);
+            var note = ActiveQueriesNote(e.StartUtc, e.EndUtc, timer, e.ReadStartUtc);
             if (snapshots.Count == 0)
             {
                 await note.Value;
@@ -240,7 +280,7 @@ public partial class ViewerServerTab
                 return;
             }
 
-            await SetGridEmptyTextAsync(QuerySnapshotsGrid, snapshots.Count, note, NoActiveQueriesText);
+            await SetActiveQueriesEmptyTextAsync(snapshots.Count, note);
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
             LatestSnapshotIndicator.Text = snapshots.Count < totalCount ? $"Showing the newest 1,000 of {totalCount:N0}" : "";
             var dataStart = await DataStartOrNullAsync(dataStartTask, "Active Queries");
@@ -338,7 +378,7 @@ public partial class ViewerServerTab
 
             LatestSnapshotIndicator.Text = "Loading...";
             LatestSnapshotRead batch;
-            PerformanceMonitor.Darling.Storage.SnapshotRunReach? reach;
+            PerformanceMonitor.Collectors.SnapshotRunReach? reach;
             IReadOnlyList<string> databases;
             bool includeMonitor;
             do

@@ -1272,22 +1272,42 @@ public sealed partial class DarlingCollectorRunner
     /// The engine-neutral per-database connection: same monitored server, one specific database. A PostgreSQL connection is bound
     /// to one database for its lifetime (SQL Server can use <c>EXECUTE [db].sys.sp_executesql</c>), so a per-database PostgreSQL
     /// collector costs one connection per database per cycle, which is why those collectors get slow cadences.
+    /// <para>A SQL Server database whose last open failed is opened without SqlClient's retry (<see cref="FailedDatabaseOpens"/>).</para>
     /// </summary>
     internal static async Task<DbConnection> OpenDatabaseConnectionAsync(
         ITargetProvider provider, ServerRuntime server, string databaseName, CancellationToken cancellationToken)
     {
-        var connection = provider.CreateConnection(
-            provider.WithDatabase(server.ConnectionString, databaseName));
+        var isSqlServer = provider.Engine == CollectorTargetEngine.SqlServer;
+        var serverKey = server.ServerId.ToString(CultureInfo.InvariantCulture);
+        var connectionString = provider.WithDatabase(server.ConnectionString, databaseName);
+        if (isSqlServer
+            && FailedDatabaseOpens.Shared.SkipsRetry(
+                serverKey, databaseName, () => new SqlConnectionStringBuilder(server.ConnectionString).InitialCatalog))
+        {
+            connectionString = provider.WithoutOpenRetry(connectionString);
+        }
+
+        var connection = provider.CreateConnection(connectionString);
 
         try
         {
             await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
             /* #12189: the per-database tick confirms the encrypted session too (see the server-wide open). */
             await PostgresTargetProvider.ConfirmTlsStillInUseAsync(connection, cancellationToken);
+            if (isSqlServer)
+            {
+                FailedDatabaseOpens.Shared.NoteOpened(serverKey, databaseName);
+            }
+
             return connection;
         }
         catch
         {
+            if (isSqlServer)
+            {
+                FailedDatabaseOpens.Shared.NoteFailed(serverKey, databaseName);
+            }
+
             /* The caller only disposes what it receives, so a connection that fails to open must be
                disposed HERE or it leaks — once per database per cycle, on exactly the unreachable
                database the per-database loop is designed to skip and keep going past. */

@@ -210,7 +210,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
             await RegisterAsync(connection, ct, PeerId, PeerName);
             var at = DateTime.UtcNow.AddMinutes(-5);
             await InsertCaptureAsync(connection, ct, ServerId, Name, at,
-                OldFull("Sales", at),
                 Db("AzureDb", at, TimeSpan.FromDays(400), TimeSpan.FromDays(400), platform: DatabaseProtectionCollector.PlatformManaged));
             await InsertCaptureAsync(connection, ct, PeerId, PeerName, at, OldFull("Sales", at));
             await DarlingMcpTestData.ExecAsync(connection, ct,
@@ -226,6 +225,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
             Assert.Equal(["AzureDb"], captures[ServerId].Facts.Select(f => f.DatabaseName).ToArray());
             var one = await DarlingDatabaseProtectionReader.ReadAsync(postgres, ServerId, DateTime.UtcNow.AddHours(-3), DateTime.UtcNow, cancellationToken: ct);
             Assert.Equal(["AzureDb"], one.Databases.Select(f => f.DatabaseName).ToArray());
+
+            /* A server added without a database name has every database in its capture, so an excluded one leaves the answer at once. */
+            var two = one.Databases.Append(one.Databases[0] with { DatabaseName = "Orders" }).ToList();
+            Assert.Equal(["Orders"], DarlingDatabaseProtectionReader.WithoutExcluded(two, ["AzureDb"]).Select(f => f.DatabaseName).ToArray());
 
             /* Azure SQL Database's one database is read whatever the list holds, and is never overdue, so the platform-managed row stays listed. */
             var tool = await ToolAsync(postgres, Name, ct);

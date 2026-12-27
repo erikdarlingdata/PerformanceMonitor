@@ -2,6 +2,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using PerformanceMonitor.Darling.Storage;
 
+using SnapshotRunReach = PerformanceMonitor.Collectors.SnapshotRunReach;
+
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
