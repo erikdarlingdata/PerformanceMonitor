@@ -361,6 +361,8 @@ export const SERVER_TABS = [
         sourceKey: "source",
         bySource: BLOCKING_BY_SOURCE,
         emptyText: "No blocked process reports in this window: an empty trend here means none were captured, not that nothing was collected.",
+        /* #13750: with the blocked process threshold at 0 only the snapshots looked. The report panel below says why. */
+        emptyTextFrom: (data) => (data && data.hints && data.hints.blocked_process_threshold_note ? "No blocking in the DMV snapshots of this window." : null),
       }),
       linePanel("Deadlock Trend", "get_deadlock_trend", { server, hours: ctx.hours }, "trend", "time", COUNT_SERIES, {
         format: "int",
@@ -502,7 +504,16 @@ export const SERVER_TABS = [
             2,
             null,
             /* #7545: why some rows have no XML, from the reply that folded the left-out reports into the grid. */
-            ["left_out_note"]
+            ["left_out_note"],
+            null,
+            null,
+            null,
+            null,
+            false,
+            null,
+            false,
+            /* #13750: the one place on this tab that says why there are no reports. */
+            { emptyNoteKey: "blocked_process_threshold_note" }
           ),
         false
       ),

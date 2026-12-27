@@ -277,7 +277,8 @@ public static class CollectorRuntimePrecondition
             return $"The {collectorName} collector is running against {serverName}, but the auto_explain library is not loaded there: " +
                    $"its last run{observed} was recorded as a named non-fatal skip, so nothing from " +
                    $"{CapturePathOf(collectorName)} is being stored.{said} " +
-                   "Adding auto_explain to shared_preload_libraries is the remedy, which takes a restart. It has no CREATE EXTENSION step, " +
+                   "The remedy has two steps: add auto_explain to shared_preload_libraries, which takes a restart, and set auto_explain.log_min_duration " +
+                   "to a threshold in milliseconds, not to 0, which logs every statement. At its default of -1 no plan is logged. The library has no CREATE EXTENSION step, " +
                    "and no grant will change this. " +
                    PreconditionEpilogue;
         }

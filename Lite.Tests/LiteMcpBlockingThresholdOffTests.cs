@@ -24,7 +24,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #9518: get_blocked_process_reports on a server whose <c>blocked process threshold (s)</c> is 0. The report collector reads
 /// nothing there and says so with <c>blocked_process_threshold_off=1</c> on its SUCCESS run. An empty answer stays <c>empty</c>
-/// and adds <see cref="BlockedProcessThresholdOffNote.Hint"/> under <c>hints</c> when the newest report run in the window
+/// and adds the sentence of <see cref="BlockedProcessThresholdOffNote"/> under <c>hints</c> when the newest report run in the window
 /// carries that count and a dmv_blocking_snapshot run succeeded in the window. Darling twin:
 /// <c>DarlingMcpBlockingThresholdOffTests</c>. Own <see cref="DuckDbInitializer"/> per test, anchored at a fixed <c>as_of</c>.
 /// </summary>
@@ -97,7 +97,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0, $7)",
         "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, wait_time_ms) VALUES ($1, $2, $2, $3, $4, 12000)",
         _nextId++, Naive(at), _serverId, ServerName);
 
-    private async Task<JsonElement> GetReportsAsync(string asOf = AsOf) =>
+    private async Task<JsonElement> GetReportsAsync(string? asOf = AsOf) =>
         Root(await McpBlockingTools.GetBlockedProcessReports(Service(), _serverManager, ServerName, 24, 15, as_of: asOf));
 
     /// <summary>#13192: Google Cloud SQL lets nobody set the threshold or grant msdb rights, so neither answer asks for it.</summary>
@@ -106,14 +106,19 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0, $7)",
     {
         const string refusal = "The SELECT permission was denied on the object 'syssessions'.";
         await _duckDb.InitializeFromTemplateAsync();
-        await SeedRunAsync(ReportCollector, Anchor.AddMinutes(-2), "SUCCESS", OffNote);
-        await SeedRunAsync(SnapshotCollector, Anchor.AddMinutes(-1), "SUCCESS", null);
-        await SeedRunAsync("running_jobs", Anchor.AddMinutes(-1), "PERMISSIONS", refusal);
+        var now = DateTime.UtcNow;
+        await SeedRunAsync(ReportCollector, now.AddMinutes(-2), "SUCCESS", OffNote);
+        await SeedRunAsync(SnapshotCollector, now.AddMinutes(-1), "SUCCESS", null);
+        await SeedRunAsync("running_jobs", now.AddMinutes(-1), "PERMISSIONS", refusal);
         _serverManager.GetConnectionStatus(_serverManager.GetAllServers()[0].Id).IsCloudSql = true;
 
-        var hint = (await GetReportsAsync()).GetProperty("hints").GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString();
+        var hint = (await GetReportsAsync(null)).GetProperty("hints").GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString();
         Assert.Contains("Google Cloud SQL", hint, StringComparison.Ordinal);
         Assert.DoesNotContain("sp_configure", hint, StringComparison.Ordinal);
+
+        /* #13750: the report XML and the trend of the same range carry the note too. */
+        Assert.True(HasThresholdNote(Root(await McpBlockingTools.GetBlockedProcessXml(Service(), _serverManager, ServerName, 24))));
+        Assert.True(HasThresholdNote(Root(await McpBlockingTools.GetBlockingTrend(Service(), _serverManager, ServerName, 24))));
 
         var jobs = Root(await McpJobTools.GetRunningJobs(Service(), _serverManager, ServerName)).GetProperty("message").GetString();
         Assert.Contains(refusal, jobs, StringComparison.Ordinal);
@@ -151,7 +156,17 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0, $7)",
         static string BeforeWatched(JsonElement root) => root.GetProperty("message").GetString()!.Split(" Only ")[0];
         Assert.Equal(BeforeWatched(uncovered), BeforeWatched(covered));
         var hints = covered.GetProperty("hints");
-        Assert.Equal(BlockedProcessThresholdOffNote.Hint, hints.GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString());
+        /* #13750: this range is over, so each answer tells the cause in the past and names no step. */
+        foreach (var reply in new[]
+        {
+            covered.GetRawText(),
+            await McpBlockingTools.GetBlockedProcessXml(Service(), _serverManager, ServerName, 24, as_of: AsOf),
+            await McpBlockingTools.GetBlockingTrend(Service(), _serverManager, ServerName, 24, as_of: AsOf),
+        })
+        {
+            Assert.Contains("were off in this range", reply, StringComparison.Ordinal);
+            Assert.DoesNotContain("sp_configure", reply, StringComparison.Ordinal);
+        }
 
         /* Beside what the hints already carried, not instead of it: every key the uncovered answer had is still there, the #8146 loss
            with the same value. The keys that say how much was watched follow the runs (#12948). */

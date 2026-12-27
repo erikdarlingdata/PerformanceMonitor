@@ -66,7 +66,7 @@ public sealed class CollectorRuntimePreconditionTests
     [Theory]
     [InlineData("pg_cpu_utilization", "insights", "performance_insights_off", "Turning Performance Insights on")]
     [InlineData("pg_wait_insights", "insights_waits", "performance_insights_off", "Turning Performance Insights on")]
-    [InlineData("pg_plan_capture", "auto_explain", "auto_explain_not_loaded", "takes a restart")]
+    [InlineData("pg_plan_capture", "auto_explain", "auto_explain_not_loaded", "set auto_explain.log_min_duration")]
     [InlineData("pg_buffer_usage", "extension", "extension_missing", "Installing")]
     public void ARunThatStoodDown_IsToldByItsStoredText(string collector, string kind, string reason, string remedy)
     {
