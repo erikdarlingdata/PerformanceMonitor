@@ -70,26 +70,16 @@ public partial class FinOpsTab
             ProvisioningTrendGrid.ItemsSource = null;
         }),
         [DatabaseResourcesDataGrid] = new(NoDatabaseResourcesMessage, DbResourcesCountIndicator, () => EmptyRows(_dbResourcesFilterMgr)),
-        [StorageGrowthDataGrid] = new(NoStorageGrowthMessage, StorageGrowthCountIndicator, () =>
-        {
-            EmptyRows(_storageGrowthFilterMgr);
-            _storageCounts[(int)StorageDrillLevel.Parent] = "";
-        }, () => _storageLevel == StorageDrillLevel.Parent),
-        [ObjectGrowthDetailGrid] = new(ObjectGrowthNoDataMessage, StorageGrowthCountIndicator, () =>
+        [StorageGrowthDataGrid] = new(NoStorageGrowthMessage, StorageCount(StorageDrillLevel.Parent), () => EmptyRows(_storageGrowthFilterMgr)),
+        [ObjectGrowthDetailGrid] = new(ObjectGrowthNoDataMessage, StorageCount(StorageDrillLevel.Objects), () =>
         {
             ObjectGrowthDetailGrid.ItemsSource = null;
             if (_objHeatmapHandle is not null)
             {
                 RenderObjectHeatmap(_objDrillDb, [], []);
             }
-
-            _storageCounts[(int)StorageDrillLevel.Objects] = "";
-        }, () => _storageLevel == StorageDrillLevel.Objects),
-        [ObjectIndexDetailGrid] = new(ObjectIndexNoDataMessage, StorageGrowthCountIndicator, () =>
-        {
-            ObjectIndexDetailGrid.ItemsSource = null;
-            _storageCounts[(int)StorageDrillLevel.Indexes] = "";
-        }, () => _storageLevel == StorageDrillLevel.Indexes),
+        }),
+        [ObjectIndexDetailGrid] = new(ObjectIndexNoDataMessage, StorageCount(StorageDrillLevel.Indexes), () => ObjectIndexDetailGrid.ItemsSource = null),
         [LockingDbSelector] = new(null, null, () => BindLockingDbSelector([])),
         [IndexLockingDataGrid] = new(NoIndexLockingMessage, IndexLockingCountIndicator, () =>
         {

@@ -63,27 +63,17 @@ public partial class FinOpsTab
             FinOpsDbResourcesNote.ToolTip = null;
             EmptyRows(_finopsDbResourcesFilterMgr);
         }),
-        [FinOpsStorageGrowthDataGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsNoStorageGrowthMessage, FinOpsStorageGrowthCountIndicator,
-            () =>
-            {
-                EmptyRows(_finopsStorageGrowthFilterMgr);
-                _finopsStorageCounts[(int)FinOpsStorageDrillLevel.Parent] = "";
-            }, () => _finopsStorageLevel == FinOpsStorageDrillLevel.Parent),
-        [FinOpsObjectGrowthDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectGrowthNoDataMessage, FinOpsStorageGrowthCountIndicator, () =>
+        [FinOpsStorageGrowthDataGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsNoStorageGrowthMessage, FinOpsStorageCount(FinOpsStorageDrillLevel.Parent),
+            () => EmptyRows(_finopsStorageGrowthFilterMgr)),
+        [FinOpsObjectGrowthDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectGrowthNoDataMessage, FinOpsStorageCount(FinOpsStorageDrillLevel.Objects), () =>
         {
             if (FinOpsObjectGrowthDetailGrid.ItemsSource is not null)
             {
                 BindFinOpsObjectGrowth(_finopsObjDrillDb ?? "", [], []);
             }
-
-            _finopsStorageCounts[(int)FinOpsStorageDrillLevel.Objects] = "";
-        }, () => _finopsStorageLevel == FinOpsStorageDrillLevel.Objects),
-        [FinOpsObjectIndexDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectIndexNoDataMessage, FinOpsStorageGrowthCountIndicator,
-            () =>
-            {
-                FinOpsObjectIndexDetailGrid.ItemsSource = null;
-                _finopsStorageCounts[(int)FinOpsStorageDrillLevel.Indexes] = "";
-            }, () => _finopsStorageLevel == FinOpsStorageDrillLevel.Indexes),
+        }),
+        [FinOpsObjectIndexDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectIndexNoDataMessage, FinOpsStorageCount(FinOpsStorageDrillLevel.Indexes),
+            () => FinOpsObjectIndexDetailGrid.ItemsSource = null),
         [FinOpsIndexLockingDataGrid] = new(FinOpsLockingSubTabIndex, FinOpsNoIndexLockingMessage, FinOpsIndexLockingCountIndicator, () =>
         {
             EmptyRows(_finopsIndexLockingFilterMgr);

@@ -190,7 +190,11 @@ public partial class SettingsWindow : Window
             if (sections.Notification is not null)
             {
                 SeedNotificationControlsFrom(sections.Notification);
-                await RefreshGenericSigningKeyAsync();
+                /* #13634: a key being made reads the block again when it is done. */
+                if (!_makingKey)
+                {
+                    await RefreshGenericSigningKeyAsync();
+                }
             }
 
             if (sections.Service is not null)
@@ -2099,17 +2103,21 @@ public partial class SettingsWindow : Window
     /// <summary>The key block of the generic webhook, as last read from the store. Null for a read-only seat.</summary>
     private ViewerSigningKeyState? _genericSigningState;
 
+    /// <summary>A key change begins here too, so a read that started before it draws nothing (#13634).</summary>
+    private readonly ReloadOrder _genericSigningOrder = new();
+
     /// <summary>Reads the settings row's key columns and puts the block in line with them. The key itself is never read in the
     /// clear: only whether a sealed key is saved and when the previous key stops being sent.</summary>
     private async Task RefreshGenericSigningKeyAsync()
     {
-        _genericSigningState = null;
+        var load = _genericSigningOrder.Begin();
+        ViewerSigningKeyState? state = null;
         var readOnly = _dataService is null || _dataService.IsReadOnly;
         if (!readOnly)
         {
             try
             {
-                _genericSigningState = await _dataService!.GetSettingsSigningKeyStateAsync();
+                state = await _dataService!.GetSettingsSigningKeyStateAsync();
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -2117,6 +2125,12 @@ public partial class SettingsWindow : Window
             }
         }
 
+        if (!_genericSigningOrder.IsNewest(load))
+        {
+            return;
+        }
+
+        _genericSigningState = state;
         GenericSigningKeyButton.Content = ViewerWebhookSigningKeys.ActionText(_genericSigningState);
         GenericSigningKeyButton.IsEnabled = !readOnly;
         GenericSigningKeyRemoveButton.IsEnabled = !readOnly && _genericSigningState is { HasKey: true };
@@ -2170,6 +2184,7 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        _genericSigningOrder.Begin();
         GenericSigningKeyButton.IsEnabled = false;
         SaveButton.IsEnabled = false;
         GenericSigningKeyStatusText.Text = "Making the key…";
@@ -2224,6 +2239,7 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        _genericSigningOrder.Begin();
         try
         {
             await _dataService.RemoveSettingsSigningKeyAsync();

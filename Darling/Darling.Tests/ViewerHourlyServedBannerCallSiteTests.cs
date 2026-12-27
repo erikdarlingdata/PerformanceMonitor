@@ -118,7 +118,7 @@ public sealed class ViewerHourlyServedBannerCallSiteTests
         AssertNamesSlicerStart(draws);
     }
 
-    /// <summary>A window too short for a whole hour (Top Queries) or drawn by the minute (Top Procedures) leaves the strip on raw whatever the grid read.</summary>
+    /// <summary>A window too short for a whole hour leaves the strip on raw whatever the grid read.</summary>
     [Fact]
     public void AWindowTooShortForTheHourlyStrip_LeavesTheStripOnRaw_ForBothGrids()
     {
