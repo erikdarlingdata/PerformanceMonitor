@@ -459,20 +459,20 @@ public sealed class ActiveQueriesSnapshotListLiveTests
             Assert.Contains("3 of 3", Incomplete(rows), StringComparison.Ordinal);
 
             /* The newest capture is now one that missed the database: the run that read it still decides. */
-            await DarlingMcpTestData.ExecAsync(connection, ct, $"UPDATE collect.collection_log SET duration_ms = 20000 WHERE server_id = {ServerId} AND collector_name = 'query_snapshots'");
-            await LogAsync(1, null);
+            await LogAsync(3.4, null);
+            await LogAsync(1, EnumeratedCollectorDriver.BuildPartialFailureNote(1, 3, [missed], "timeout"));
             foreach (var list in new[] { false, true })
             {
                 var some = await AskAsync(missed, list);
                 Assert.Equal("empty", some.GetProperty("status").GetString());
-                Assert.Contains("3 of 4", Incomplete(some), StringComparison.Ordinal);
+                Assert.Contains("4 of 5", Incomplete(some), StringComparison.Ordinal);
             }
 
             var filtered = await AskAsync(missed);
             Assert.True(filtered.GetProperty("hints").TryGetProperty("window_truncated", out _));
             var drill = await AskAsync(null, wait: "ASYNC_NETWORK_IO", related: true);
             Assert.Equal("empty", drill.GetProperty("status").GetString());
-            Assert.Contains("3 of 4", Incomplete(drill), StringComparison.Ordinal);
+            Assert.Contains("4 of 5", Incomplete(drill), StringComparison.Ordinal);
 
             await DarlingMcpTestData.ExecAsync(connection, ct, $"UPDATE collect.servers SET sql_engine_edition = 3 WHERE server_id = {ServerId}");
             Assert.Null(Incomplete(await AskAsync(missed)));
