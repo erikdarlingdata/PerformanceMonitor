@@ -92,7 +92,8 @@ internal sealed class GoogleCloudClient(HttpClient http, Func<Task<ITokenAccess>
             return metric + $"\"cloudsql_database\" AND resource.labels.database_id=\"{name.Project}:{name.Instance}\"";
         }
 
-        var cluster = $" AND resource.labels.cluster_id=\"{name.Cluster}\" AND resource.labels.location=\"{name.Location}\"";
+        /* A metrics scope can show other projects too, and they can use the same names (#13382). */
+        var cluster = $" AND resource.labels.project_id=\"{name.Project}\" AND resource.labels.cluster_id=\"{name.Cluster}\" AND resource.labels.location=\"{name.Location}\"";
         return ofCluster
             ? metric + "\"alloydb.googleapis.com/Cluster\"" + cluster
             : metric + $"\"alloydb.googleapis.com/Instance\" AND resource.labels.instance_id=\"{name.Instance}\"" + cluster;

@@ -141,6 +141,41 @@ public sealed class PgQueryNamesPageBehaviourTests
     }
 
     [Fact]
+    public void SlruCaches_ListsEachCache_FromTheOneWriteStatsRead_AndDoesNotJudgeAQuietCache()
+    {
+        var run = Run("slru:ok");
+        Assert.Equal(1, run.GetProperty("writeStatsReads").GetInt32());
+
+        var rows = Rows(run, "io", "SLRU Caches");
+        Assert.Equal(["Cache", "Hit", "Read", "Read %", "Zeroed", "Written", "Flushes", "Old Segments Removed"], rows[0].Keys);
+        Assert.Equal(["Subtrans", "Notify", "Serial"], rows.Select(r => r["Cache"]));
+        Assert.StartsWith("25", rows[0]["Read %"], StringComparison.Ordinal);
+        Assert.DoesNotContain("90", rows[1]["Read %"], StringComparison.Ordinal);
+        Assert.Equal("--", rows[2]["Read %"]);
+        Assert.NotEqual(rows[1]["Read %"], rows[2]["Read %"]);
+    }
+
+    /// <summary>Each status with nothing to list has its own line, and the checkpoint tiles beside it keep their figures.</summary>
+    [Fact]
+    public void SlruCaches_WithNothingToList_SaysWhichKindOfNothing_AndLeavesTheTilesAlone()
+    {
+        var lines = new List<string>();
+        foreach (var status in new[] { "not_collected", "no_sample_yet", "no_change" })
+        {
+            var run = Run("slru:" + status);
+            Assert.Empty(Rows(run, "io", "SLRU Caches"));
+            var text = Panel(run, "io", "SLRU Caches").GetProperty("text").GetString()!;
+            Assert.Contains("FULL-" + status, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(status + ":", text, StringComparison.Ordinal);
+            lines.Add(text.Replace("FULL-" + status, "", StringComparison.Ordinal));
+            Assert.Contains("Timed", Panel(run, "io", "Checkpoints and WAL").GetProperty("text").GetString()!, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(3, lines.Distinct(StringComparer.Ordinal).Count());
+        Assert.Single(Rows(Run("slru:noWrites"), "io", "SLRU Caches"));
+    }
+
+    [Fact]
     public void TheQueryIdColumns_SayNoStatementForZero_ADashForNull_AndKeepARealId()
     {
         var run = Run("default");

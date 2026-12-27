@@ -380,6 +380,7 @@ public sealed class ViewerPostgresGridTimeTextTests
     [InlineData("PgExtensionsGrid")]
     [InlineData("PgServerConfigGrid")]
     [InlineData("PgBufferUsageGrid")]
+    [InlineData("PgSlruGrid")]
     [InlineData("PgPredicateStatsGrid")]
     [InlineData("PgWraparoundGrid")]
     [InlineData("PgPlanCaptureGrid")]
@@ -391,6 +392,7 @@ public sealed class ViewerPostgresGridTimeTextTests
             "PgExtensionsGrid" => typeof(PgDisplay.ExtensionRow),
             "PgServerConfigGrid" => typeof(PgDisplay.ServerConfigRow),
             "PgBufferUsageGrid" => typeof(PgDisplay.BufferUsageRow),
+            "PgSlruGrid" => typeof(PgDisplay.SlruRow),
             "PgPredicateStatsGrid" => typeof(PgDisplay.PredicateStatRow),
             "PgWraparoundGrid" => typeof(PgDisplay.WraparoundRow),
             "PgPlanCaptureGrid" => typeof(PgDisplay.PlanCaptureRow),
