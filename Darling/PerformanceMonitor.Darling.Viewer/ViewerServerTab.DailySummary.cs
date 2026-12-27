@@ -27,14 +27,7 @@ public partial class ViewerServerTab
     /// </summary>
     private async Task LoadDailySummaryAsync(ViewerLoadTimer? timer = null)
     {
-        try
-        {
-            await LoadCalendarMonthAsync(DailyCalendar.DisplayMonth, timer);
-        }
-        finally
-        {
-            DailyCalendar.IsLoading = false; // #8647: the read returned, with rows or without
-        }
+        await LoadCalendarMonthAsync(DailyCalendar.DisplayMonth, timer);
     }
 
     /// <summary>
@@ -43,6 +36,27 @@ public partial class ViewerServerTab
     /// </summary>
     private async Task LoadCalendarMonthAsync(DateTime month, ViewerLoadTimer? timer = null)
     {
+        var gen = _loads.Claim(nameof(LoadCalendarMonthAsync));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await ReadAndDrawCalendarMonthAsync(month, gen, timer);
+        }
+        catch (Exception ex) when (_loads.Superseded(nameof(LoadCalendarMonthAsync), gen))
+        {
+            _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Daily Summary", null, clock.ElapsedMilliseconds, ex);
+        }
+        finally
+        {
+            if (!_loads.Superseded(nameof(LoadCalendarMonthAsync), gen))
+            {
+                DailyCalendar.IsLoading = false; // #8647: the read returned, with rows or without
+            }
+        }
+    }
+
+    private async Task ReadAndDrawCalendarMonthAsync(DateTime month, int gen, ViewerLoadTimer? timer)
+    {
         var start = new DateTime(month.Year, month.Month, 1);
         var end = start.AddMonths(1);
 
@@ -50,7 +64,13 @@ public partial class ViewerServerTab
         var rows = await Timed(timer, "daily summary read", _dataService.GetDailySummaryRangeAsync(_server.ServerId, start, end));
 
         /* #12805: a day with no row before this horizon reads as purged in the day detail. */
-        DailyCalendar.RetentionHorizon = await Timed(timer, "retention horizon read", _dataService.ReadRetentionHorizonAsync(System.Threading.CancellationToken.None));
+        var horizonRead = await Timed(timer, "retention horizon read", _dataService.ReadRetentionHorizonAsync(System.Threading.CancellationToken.None));
+        if (_loads.Superseded(nameof(LoadCalendarMonthAsync), gen))
+        {
+            return;
+        }
+
+        DailyCalendar.RetentionHorizon = horizonRead;
         DailyCalendar.ServerName = _server.DisplayName;
         DailyCalendar.CsvSeparator = ViewerExportSettings.CsvSeparator;
 

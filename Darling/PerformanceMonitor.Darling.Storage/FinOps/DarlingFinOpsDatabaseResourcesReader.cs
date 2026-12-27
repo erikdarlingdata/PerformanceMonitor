@@ -186,6 +186,105 @@ public static class DarlingFinOpsDatabaseResourcesReader
     GROUP BY u.database_name
 """;
 
+    /// <summary>
+    /// The whole hours an hourly-tier read takes from the rollup, bound as $3 and $4 (#13381): raw rows answer the partial first hour and
+    /// everything from the rollup's ceiling on. Null off the hourly tier and when the ceiling is unknown, and the rollup alone then answers.
+    /// </summary>
+    public static (DateTime StartUtc, DateTime EndUtc)? HourlySplitOf(RetentionTier tier, RollupCoverage coverage, string hourlyView, DateTime cutoffUtc)
+    {
+        ArgumentNullException.ThrowIfNull(coverage);
+        if (tier != RetentionTier.Hourly || coverage.HourlyEndCeiling(hourlyView, cutoffUtc) is not DateTime ceiling)
+        {
+            return null;
+        }
+
+        var start = FinOpsIoHourlyRoute.CeilingHour(cutoffUtc);
+        var end = FinOpsIoHourlyRoute.FloorHour(ceiling);
+        return (start, end > start ? end : start);
+    }
+
+    /// <summary>
+    /// What the CPU half of an answer leaves out (#13381). <paramref name="StartDroppedFromUtc"/> is the requested start when the first partial
+    /// bucket was not read, <paramref name="ServedStartUtc"/> the first instant read. <paramref name="MaterializedToUtc"/> is where the figures
+    /// end when they stop before now, and <paramref name="EndUnknown"/> says that end was not measured. Both hold when only one of the two reads
+    /// has a measured end.
+    /// </summary>
+    public sealed record CpuEdges(bool Daily, DateTime ServedStartUtc, DateTime? StartDroppedFromUtc, DateTime? MaterializedToUtc, bool EndUnknown);
+
+    /// <summary>
+    /// The edges of the database rows, and of the top lists too when <paramref name="includeTop"/>. Null when nothing is left out. Where both
+    /// reads are short, the later start and the earlier end are given.
+    /// </summary>
+    public static async Task<CpuEdges?> ReadCpuEdgesAsync(
+        NpgsqlDataSource dataSource, int serverId, RollupCoverage coverage, CpuReadRoute route, bool includeTop, DateTime cutoffUtc, DateTime nowUtc,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(coverage);
+        ArgumentNullException.ThrowIfNull(route);
+        var rowsSplit = HourlySplitOf(route.RowsTier, coverage, TimescaleSupport.QueryStatsDbHourlyView, cutoffUtc);
+        var topView = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, cutoffUtc);
+        var topSplit = includeTop ? HourlySplitOf(route.TopTier, coverage, topView, cutoffUtc) : null;
+        /* Each list has its own rollup, and a store can have one without the other. */
+        async Task<bool> HeldAsync(bool split, string view) =>
+            !split || FinOpsIoHourlyRoute.FloorHour(cutoffUtc) == cutoffUtc
+            || await FirstHourHeldAsync(dataSource, serverId, coverage, view, cutoffUtc, commandTimeoutSeconds, cancellationToken);
+        var rowsHeld = await HeldAsync(rowsSplit is not null, TimescaleSupport.QueryStatsDbHourlyView);
+        var topHeld = await HeldAsync(topSplit is not null, topView);
+
+        var rows = EdgesOf(route.RowsTier, rowsSplit is not null, rowsHeld, coverage, route.RowsArms, cutoffUtc, nowUtc);
+        var top = includeTop ? EdgesOf(route.TopTier, topSplit is not null, topHeld, coverage, route.TopArms, cutoffUtc, nowUtc) : null;
+        if (rows is null || top is null)
+        {
+            return rows ?? top;
+        }
+
+        return new CpuEdges(
+            rows.Daily || top.Daily,
+            rows.ServedStartUtc > top.ServedStartUtc ? rows.ServedStartUtc : top.ServedStartUtc,
+            rows.StartDroppedFromUtc ?? top.StartDroppedFromUtc,
+            rows.MaterializedToUtc is DateTime a && top.MaterializedToUtc is DateTime b ? (a < b ? a : b) : rows.MaterializedToUtc ?? top.MaterializedToUtc,
+            rows.EndUnknown || top.EndUnknown);
+    }
+
+    private static CpuEdges? EdgesOf(
+        RetentionTier tier, bool split, bool firstHourHeld, RollupCoverage coverage, IReadOnlyList<RollupCoverage.StitchedArm> arms, DateTime cutoffUtc, DateTime nowUtc)
+    {
+        if (tier == RetentionTier.Raw || (split && firstHourHeld))
+        {
+            return null;
+        }
+
+        var daily = tier == RetentionTier.Daily;
+        var start = !daily ? FinOpsIoHourlyRoute.CeilingHour(cutoffUtc) : cutoffUtc.Date == cutoffUtc ? cutoffUtc : cutoffUtc.Date.AddDays(1);
+        DateTime? dropped = start == cutoffUtc ? null : cutoffUtc;
+        if (split)
+        {
+            return new CpuEdges(false, start, dropped, null, false);
+        }
+
+        /* The last arm is the relation that serves the window's end. An hourly read without a split has no known ceiling. */
+        var ceiling = daily && arms.Count > 0 ? coverage.CeilingOf(arms[^1].Relation) : null;
+        DateTime? end = ceiling is DateTime built && built < nowUtc ? built : null;
+        return dropped is null && end is null && ceiling is not null ? null : new CpuEdges(daily, start, dropped, end, ceiling is null);
+    }
+
+    /// <summary>False when <paramref name="hourlyView"/> has the hour the window starts in and raw no longer does, so the partial first hour is not counted.</summary>
+    private static async Task<bool> FirstHourHeldAsync(
+        NpgsqlDataSource dataSource, int serverId, RollupCoverage coverage, string hourlyView, DateTime cutoffUtc, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var hour = FinOpsIoHourlyRoute.FloorHour(cutoffUtc);
+        var relation = coverage.StitchedRelationSql(hourlyView, "f", hour, RollupCoverage.StitchTier.Hourly);
+        await using var command = dataSource.CreateCommand(
+            "SELECT EXISTS (SELECT 1 FROM v_query_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3) "
+            + $"OR NOT EXISTS (SELECT 1 FROM {relation} WHERE f.server_id = $1 AND f.bucket = $2)");
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(hour, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(hour.AddHours(1), DateTimeKind.Unspecified) });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     /// <summary>Database resource usage for <paramref name="tier"/>. Raw returns the constant untouched. The one-argument form reads
     /// the legacy relation for that tier, unstitched (<see cref="RollupCoverage.Unknown"/> carries <see cref="RollupAvailability.None"/>,
     /// so <see cref="RollupCoverage.StitchedRelationSql"/> names the legacy alone). The callers below pass the coverage and window they
@@ -204,7 +303,9 @@ public static class DarlingFinOpsDatabaseResourcesReader
             : FinOpsRollupRouting.RouteOrThrow(
                 DatabaseResourceUsageSql,
                 WorkloadCteRaw,
-                WorkloadCteForCagg(tier == RetentionTier.Hourly
+                HourlySplitOf(tier, coverage, TimescaleSupport.QueryStatsDbHourlyView, windowStartUtc) is not null
+                    ? WorkloadCteWholeHours(coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDbHourlyView, "f", windowStartUtc, RollupCoverage.StitchTier.Hourly))
+                    : WorkloadCteForCagg(tier == RetentionTier.Hourly
                     ? coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDbHourlyView, "f", windowStartUtc, RollupCoverage.StitchTier.Hourly)
                     : coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDbDailyView, "f", windowStartUtc, RollupCoverage.StitchTier.Daily)),
                 "database resource usage");
@@ -225,7 +326,10 @@ public static class DarlingFinOpsDatabaseResourcesReader
             : FinOpsRollupRouting.RouteOrThrow(
                 TopResourceConsumersSql,
                 ConsumerCteRaw,
-                ConsumerCteForCagg(tier == RetentionTier.Hourly
+                HourlySplitOf(tier, coverage, coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, windowStartUtc), windowStartUtc) is not null
+                    ? ConsumerCteWholeHours(coverage.StitchedRelationSql(
+                        coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, windowStartUtc), "f", windowStartUtc, RollupCoverage.StitchTier.Hourly))
+                    : ConsumerCteForCagg(tier == RetentionTier.Hourly
                     /* #10226: the io hourly where the interval hourly alone serves the window and the io view reaches it (RollupCoverage.IoServedHourlyFor);
                        it holds the interval hourly's buckets, query_hash grain and the three sums this CTE reads. */
                     ? coverage.StitchedRelationSql(coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, windowStartUtc), "f", windowStartUtc, RollupCoverage.StitchTier.Hourly)
@@ -488,10 +592,13 @@ ORDER BY lower(c.database_name), c.database_name";
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoffUtc, DateTimeKind.Unspecified) });
-        if (route is not null)
+        var wholeHours = route is not null
+            ? (StartUtc: route.HourlyStartUtc, EndUtc: route.HourlyEndUtc)
+            : HourlySplitOf(tier, coverage, TimescaleSupport.QueryStatsDbHourlyView, cutoffUtc);
+        if (wholeHours is (DateTime hoursStart, DateTime hoursEnd))
         {
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyStartUtc, DateTimeKind.Unspecified) });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyEndUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(hoursStart, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(hoursEnd, DateTimeKind.Unspecified) });
         }
 
         var items = new List<DatabaseResourceUsage>();
@@ -554,10 +661,13 @@ ORDER BY lower(c.database_name), c.database_name";
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoffUtc, DateTimeKind.Unspecified) });
-        if (route is not null)
+        var wholeHours = route is not null
+            ? (StartUtc: route.HourlyStartUtc, EndUtc: route.HourlyEndUtc)
+            : HourlySplitOf(tier, coverage, coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, cutoffUtc), cutoffUtc);
+        if (wholeHours is (DateTime hoursStart, DateTime hoursEnd))
         {
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyStartUtc, DateTimeKind.Unspecified) });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyEndUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(hoursStart, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(hoursEnd, DateTimeKind.Unspecified) });
         }
 
         var totalCandidates = new List<TopResourceConsumer>();

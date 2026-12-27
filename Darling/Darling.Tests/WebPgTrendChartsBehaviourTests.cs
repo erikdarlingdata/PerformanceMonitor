@@ -207,9 +207,12 @@ public sealed class WebPgTrendChartsBehaviourTests
         var r = Run("ioTimingChanged");
 
         Assert.Contains("track_io_timing was switched on between", r.GetProperty("changed").GetString(), StringComparison.Ordinal);
+        Assert.Contains("another node", r.GetProperty("otherNode").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("switched", r.GetProperty("otherNode").GetString(), StringComparison.Ordinal);
         Assert.Contains("setting is not known before", r.GetProperty("unknown").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("switched", r.GetProperty("steady").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("not known", r.GetProperty("steady").GetString(), StringComparison.Ordinal);
+        Assert.Contains("could not be read", r.GetProperty("unread").GetString(), StringComparison.Ordinal);
 
         /* A new server stores its first I/O snapshot before its first settings snapshot, and with timing off the reason is still the setting. */
         var latency = Strings(Run("ioTimingOffUnknownBefore").GetProperty("empties")).Single(e => e.StartsWith("No read latency", StringComparison.Ordinal));

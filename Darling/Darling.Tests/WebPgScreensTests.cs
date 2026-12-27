@@ -99,6 +99,7 @@ public sealed class WebPgScreensTests
         Assert.Contains("1 of 30", failed[4], StringComparison.Ordinal);
         Assert.Contains("No client", failed[5], StringComparison.Ordinal);
         Assert.Contains("counts", failed[5], StringComparison.Ordinal);
+        Assert.Contains("could not be read", failed[6], StringComparison.Ordinal);
         var intros = Texts("bouncerIntros");
         Assert.Null(intros[0]);
         Assert.Contains("one process line", intros[1], StringComparison.Ordinal);

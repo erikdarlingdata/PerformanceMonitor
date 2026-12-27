@@ -1361,6 +1361,10 @@ public partial class MainWindow : Window
             _ => name,
         }));
 
+    /// <summary>#13634: an answer that comes first is drawn and checked for alerts, and an older one never replaces it.</summary>
+    private readonly ReloadOrder _overviewOrder = new();
+    private readonly ReloadOrder _tagsOrder = new();
+
     /// <param name="manual">True for every caller but the status timer: a refresh somebody asked for always runs. The
     /// timer's tick passes false and is skipped by <see cref="OverviewRefreshGate"/> when no collector round has finished and less than its time floor has passed (#10946).</param>
     private async Task RefreshOverviewAsync(bool manual = true)
@@ -1383,6 +1387,7 @@ public partial class MainWindow : Window
         OverviewSortToolbar.Visibility = servers.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (servers.Count == 0) return;
 
+        var load = _overviewOrder.Begin();
         await LoadServerTagsAsync();
         /* #2020 2b-i-b: fold the freshly-loaded tags into the sidebar tree — the flat SetAll in
            RefreshServerList runs before tags are known on the very first load. */
@@ -1420,6 +1425,9 @@ public partial class MainWindow : Window
                 }
             }
 
+            /* A later refresh already asked for the alert check on fresher cards, so the older cards are dropped whole. */
+            if (!_overviewOrder.Show(load)) return;
+
             StampTagPills(summaries);
             _overviewSummaries = summaries;
             ApplyOverviewView();
@@ -1440,7 +1448,11 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             /* A failed refresh shows nothing new, so the next tick reads again instead of waiting for the next round. */
-            _overviewRefreshGate.Forget();
+            if (!_overviewOrder.Replaced(load))
+            {
+                _overviewRefreshGate.Forget();
+            }
+
             AppLogger.Info("Overview", $"RefreshOverviewAsync failed: {ex.Message}");
         }
     }
@@ -1624,6 +1636,7 @@ public partial class MainWindow : Window
     {
         if (_dataService == null) return;
 
+        var load = _tagsOrder.Begin();
         try
         {
             /* #5457: both reads run off the UI thread, in one hop. This runs on every Overview refresh, and a read
@@ -1633,6 +1646,8 @@ public partial class MainWindow : Window
             var dataService = _dataService;
             var (tags, assignments) = await Task.Run(async () =>
                 (await dataService.GetServerTagsAsync(), await dataService.GetServerTagAssignmentsAsync()));
+            if (!_tagsOrder.Show(load)) return;
+
             _tags = tags;
 
             var map = new Dictionary<int, HashSet<int>>();

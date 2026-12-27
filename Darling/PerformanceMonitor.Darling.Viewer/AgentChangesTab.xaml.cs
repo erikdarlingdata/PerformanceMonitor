@@ -28,10 +28,22 @@ public partial class AgentChangesTab : UserControl
     private bool _enabled = true;
     private bool _readOnly;
 
+    /* #13634: only the newest read of each list is shown. */
+    private readonly ReloadOrder _changesOrder = new();
+    private readonly ReloadOrder _proposalsOrder = new();
+
     public AgentChangesTab()
     {
         InitializeComponent();
+        ReadChanges = () => _dataService!.ReadAgentChangesAsync();
+        ReadProposals = () => _dataService!.ReadProposalsAsync(_login);
     }
+
+    /// <summary>The changes read. Settable for tests.</summary>
+    internal Func<Task<AgentChangesRead>> ReadChanges { get; set; }
+
+    /// <summary>The proposals read. Settable for tests.</summary>
+    internal Func<Task<System.Collections.Generic.IReadOnlyList<ProposalViewRow>?>> ReadProposals { get; set; }
 
     /// <summary>The sentence of the last command, for the host's status line.</summary>
     public event Action<string>? Status;
@@ -56,10 +68,13 @@ public partial class AgentChangesTab : UserControl
     {
         if (_dataService is null)
             return;
+        var load = _changesOrder.Begin();
         var timer = new ViewerLoadTimer();
         try
         {
-            var read = await ViewerServerTab.Timed(timer, "agent changes read", _dataService.ReadAgentChangesAsync());
+            var read = await ViewerServerTab.Timed(timer, "agent changes read", ReadChanges());
+            if (!_changesOrder.IsNewest(load))
+                return;
             _enabled = read.Enabled;
             ChangesGrid.ItemsSource = read.Changes.Select(c => new AgentChangeViewRow(c)).ToList();
             RefusalsGrid.ItemsSource = AgentRefusalViewRow.From(read.Refusals);
@@ -70,7 +85,10 @@ public partial class AgentChangesTab : UserControl
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            Status?.Invoke(ViewerRefreshFailure.Report("Agent Changes", timer, ex));
+            var line = ViewerRefreshFailure.Report("Agent Changes", timer, ex);
+            if (!_changesOrder.IsNewest(load))
+                return;
+            Status?.Invoke(line);
         }
 
         await LoadProposalsAsync();
@@ -81,10 +99,13 @@ public partial class AgentChangesTab : UserControl
     {
         if (_dataService is null || _readOnly)
             return;
+        var load = _proposalsOrder.Begin();
         var timer = new ViewerLoadTimer();
         try
         {
-            var rows = await ViewerServerTab.Timed(timer, "proposals read", _dataService.ReadProposalsAsync(_login));
+            var rows = await ViewerServerTab.Timed(timer, "proposals read", ReadProposals());
+            if (!_proposalsOrder.IsNewest(load))
+                return;
             if (rows is null)
                 Status?.Invoke("The service has not listed the proposals yet. Reload the tab to read them again.");
             else
@@ -93,7 +114,9 @@ public partial class AgentChangesTab : UserControl
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            Status?.Invoke(ViewerRefreshFailure.Report("Agent Changes", timer, ex));
+            var line = ViewerRefreshFailure.Report("Agent Changes", timer, ex);
+            if (_proposalsOrder.IsNewest(load))
+                Status?.Invoke(line);
         }
     }
 

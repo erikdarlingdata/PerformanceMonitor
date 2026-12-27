@@ -440,9 +440,12 @@ public partial class FinOpsTab
         var server = _server;
         var hoursBack = HoursBackFromPicker(FinOpsResourceUsageTimeRangeCombo);
         await _finopsDatabaseResourcesLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "database resources read", _dataService.GetDatabaseResourceUsageAsync(server.ServerId, hoursBack)),
-            data => ViewerServerTab.ClientStep(timer, "database resources bind", () =>
+            () => ViewerServerTab.Timed(timer, "database resources read", _dataService.GetDatabaseResourceUsageWithNoteAsync(server.ServerId, hoursBack)),
+            read => ViewerServerTab.ClientStep(timer, "database resources bind", () =>
             {
+                var data = read.Rows;
+                FinOpsDbResourcesNote.Text = read.Note?.Text ?? "";
+                FinOpsDbResourcesNote.ToolTip = read.Note?.Detail;
                 _finopsDbResourcesFilterMgr!.UpdateData(data);
                 FinOpsNoDatabaseResourcesMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 FinOpsDbResourcesCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";

@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -123,18 +124,30 @@ public sealed class DarlingPgIoTiming
 
     private readonly IReadOnlyList<Snapshot> _snapshots;
     private readonly string _setting;
+    private readonly bool _readFailed;
     private readonly HashSet<DateTime> _otherNodeAfter;
 
     /// <param name="snapshots">The edges of the runs of equal values, oldest first.</param>
     /// <param name="setting">The setting they are of.</param>
     /// <param name="otherNodeAfter">The last snapshot before each change that another node took over in, when the caller read them.</param>
-    public DarlingPgIoTiming(IReadOnlyList<Snapshot> snapshots, string setting = TrackIoTiming, IEnumerable<DateTime>? otherNodeAfter = null)
+    /// <param name="readFailed">True when the history could not be read.</param>
+    public DarlingPgIoTiming(IReadOnlyList<Snapshot> snapshots, string setting = TrackIoTiming, IEnumerable<DateTime>? otherNodeAfter = null, bool readFailed = false)
     {
         ArgumentNullException.ThrowIfNull(snapshots);
         _snapshots = snapshots;
         _setting = setting;
         _otherNodeAfter = [.. otherNodeAfter ?? []];
+        _readFailed = readFailed;
     }
+
+    /// <summary>The history whose read failed: every part of the time is not known, and <see cref="Summary.ReadFailed"/> says why.</summary>
+    public static DarlingPgIoTiming Unread(string setting = TrackIoTiming) => new([], setting, readFailed: true);
+
+    /// <summary><see cref="ReadAsync(NpgsqlDataSource, int, DateTime, DateTime, CancellationToken)"/> for a caller that has rows to show
+    /// without it: <see cref="Unread"/> when the read fails.</summary>
+    public static Task<DarlingPgIoTiming> ReadOrUnreadAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, Action<Exception> onFailure, CancellationToken cancellationToken = default) =>
+        ExplainingRead.OrElseAsync(ct => ReadAsync(postgres, serverId, startUtc, endUtc, ct), Unread(), onFailure, cancellationToken);
 
     public static async Task<DarlingPgIoTiming> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -256,7 +269,7 @@ public sealed class DarlingPgIoTiming
     {
         if (_snapshots.Count == 0 || _snapshots[0].TimeUtc >= toUtc || KnownToUtc <= fromUtc)
         {
-            return Summary.Unknown with { Setting = _setting };
+            return Summary.Unknown with { Setting = _setting, ReadFailed = _readFailed };
         }
 
         var changes = new List<PgIoTimingText.Change>();
@@ -287,9 +300,10 @@ public sealed class DarlingPgIoTiming
     /// <param name="UnknownBeforeUtc">The first snapshot, when the time asked about starts before it.</param>
     /// <param name="UnknownAfterUtc">Where the newest snapshot stops speaking, when the time asked about ends after it.</param>
     /// <param name="Setting">The name its sentences give the setting.</param>
+    /// <param name="ReadFailed">Not known because the settings history could not be read, not because nothing was collected.</param>
     public sealed record Summary(
         bool Known, bool On, bool EverOn, IReadOnlyList<PgIoTimingText.Change> Changes, DateTime? UnknownBeforeUtc, DateTime? UnknownAfterUtc,
-        string Setting = TrackIoTiming)
+        string Setting = TrackIoTiming, bool ReadFailed = false)
     {
         public static Summary Unknown { get; } = new(false, false, false, Array.Empty<PgIoTimingText.Change>(), null, null);
 
@@ -307,6 +321,7 @@ public sealed class DarlingPgIoTiming
         public string? UnknownSentence(Func<DateTime, string> formatTime) =>
             Known
                 ? PgIoTimingText.UnknownPartSentence(Setting, UnknownBeforeUtc, UnknownAfterUtc, formatTime)
+                : ReadFailed ? PgIoTimingText.UnreadSentence(Setting)
                 : PgIoTimingText.UnknownSentence(Setting);
     }
 }

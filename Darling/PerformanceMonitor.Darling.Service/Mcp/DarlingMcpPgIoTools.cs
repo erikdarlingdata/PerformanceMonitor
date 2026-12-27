@@ -108,7 +108,8 @@ public sealed class DarlingMcpPgIoTools
                trend sibling asks it (#3536): the two readings a zero latency permits — "the disk is
                instant" and "nobody is timing it" — are not distinguishable in the counters, and
                track_io_timing is OFF by default, so the zeros are the ordinary case rather than a fault. */
-            var timing = (await DarlingPgIoTiming.ReadAsync(postgres, resolved.ServerId, now.AddHours(-hours_back), windowEnd, cancellationToken))
+            var timing = (await DarlingPgIoTiming.ReadOrUnreadAsync(postgres, resolved.ServerId, now.AddHours(-hours_back), windowEnd,
+                ex => logger?.LogWarning(ex, "The track_io_timing history could not be read, so {Tool} answers without it.", "get_pg_io_stats"), cancellationToken))
                 .Over(now.AddHours(-hours_back), windowEnd);
 
             /* #3541 A7: the caller's limit + 1 as the fetch, the extra row as the observed truncation
@@ -354,11 +355,15 @@ public sealed class DarlingMcpPgIoTools
                from the absence of writes. */
             write_counters_tracked_anywhere = anyWritesTracked,
             io_timing_tracked = timingTracked,
-            io_timing_source = timingSetting is null
+            io_timing_source = timing is { ReadFailed: true }
+                ? "inferred from the data - the settings history could not be read, so track_io_timing is unknown and io_timing_tracked "
+                  + "says only whether any data file I/O time was recorded in the window"
+                : timingSetting is null
                 ? "inferred from the data - this server's configuration has not been collected, so "
                   + "track_io_timing is unknown and the answer here is simply whether any non-zero I/O "
                   + "time appears in the window"
                 : "the target's own track_io_timing, as collected into pg_server_config",
+            io_timing_read_failed = timing is { ReadFailed: true },
             io_timing_changes = TimingChanges(timing),
             io_timing_part_only = times.PartOnly,
             io_timing_unknown_before = McpHelpers.FormatUtcInstant(timing?.UnknownBeforeUtc),

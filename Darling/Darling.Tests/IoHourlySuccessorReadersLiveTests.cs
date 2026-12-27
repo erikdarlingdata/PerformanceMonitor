@@ -708,6 +708,12 @@ public sealed class IoHourlySuccessorReadersLiveTests
         await using var command = source.CreateCommand(sql);
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(BeforeBothFloors, DateTimeKind.Unspecified) });
+        if (DarlingFinOpsDatabaseResourcesReader.HourlySplitOf(
+            RetentionTier.Hourly, coverage, coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, BeforeBothFloors), BeforeBothFloors) is (DateTime from, DateTime to))
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(from, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(to, DateTimeKind.Unspecified) });
+        }
 
         var rows = new List<Consumer>();
         await using var reader = await command.ExecuteReaderAsync(ct);

@@ -1129,6 +1129,14 @@ public partial class MainWindow : Window
             TryFindResource(key) is System.Windows.Media.Brush ? key : "ForegroundMutedBrush");
     }
 
+    /// <summary>Stands in for the server list read in tests.</summary>
+    internal Func<Task<List<DarlingServer>>>? ReadServers { get; set; }
+
+    /// <summary>#13634: an answer that comes first is drawn, and an older one never replaces it.</summary>
+    private readonly ReloadOrder _serversOrder = new();
+
+    private readonly ReloadOrder _recommendationsOrder = new();
+
     private async Task LoadServersAsync(bool preserveSelection = false)
     {
         if (_dataService is null)
@@ -1136,12 +1144,17 @@ public partial class MainWindow : Window
             return;
         }
 
+        var load = _serversOrder.Begin();
         try
         {
             /* The DESIRED-state managed set (config_monitored_servers), enriched with the observed
                collect.servers facts by the shared server_id, so a viewer add/remove/enable is reflected at
                once. Stamp the viewer's favorite pins (matched by server id) and sort favorites-first. */
-            var servers = ApplyFavoritesAndSort(await _dataService.GetManagedServersAsync());
+            var servers = ApplyFavoritesAndSort(await (ReadServers?.Invoke() ?? _dataService.GetManagedServersAsync()));
+            if (!_serversOrder.Show(load))
+            {
+                return;
+            }
 
             /* The read succeeded, so a message put up by an earlier failed reload no longer describes the store. */
             _serverListReadFailed = false;
@@ -1223,6 +1236,12 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (!_serversOrder.IsNewest(load))
+            {
+                ViewerLogger.Warn("MainWindow", "An older server list load failed: " + ex.Message);
+                return;
+            }
+
             _serverListReadFailed = true;
             ShowConnectionFailure($"Cannot read the Darling store: {ex.Message}");
         }
@@ -2032,6 +2051,7 @@ public partial class MainWindow : Window
 
     // ── Recommendations tab (advise-only cards; own server selector, tab-activation refresh) ─────
 
+
     /// <summary>
     /// Reads the latest analysis findings and the per-server analysis-state marker (V19) for the Recommendations tab's server and renders advise-only,
     /// incident-grouped cards. The marker separates the zero-finding cases: "still collecting" (the engine skipped for its 24h data-span gate),
@@ -2044,6 +2064,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        var load = _recommendationsOrder.Begin();
         if (RecommendationsServerSelector.SelectedItem is not DarlingServer server)
         {
             ApplyRecommendationsViewModel(
@@ -2087,6 +2108,12 @@ public partial class MainWindow : Window
            are then null and the reason opens each force-plan card's copy-paste text. */
         var (forcePlanStates, forcePlanStateUnavailableReason) =
             await _dataService.GetForcePlanTargetStatesAsync(server.ServerId, rows);
+
+        /* #13634: "Generate now" loads beside the tab's own refresh, which can be for a server picked since. */
+        if (!_recommendationsOrder.IsNewest(load))
+        {
+            return;
+        }
 
         ApplyRecommendationsViewModel(
             RecommendationsViewModel.FromFindings(
