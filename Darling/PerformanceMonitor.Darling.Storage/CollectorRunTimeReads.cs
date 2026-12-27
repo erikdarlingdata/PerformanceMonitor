@@ -43,8 +43,42 @@ public sealed record CollectorLastRunRow(string CollectorName, DateTime? LastRun
 /// </summary>
 public static class CollectorRunTimeReads
 {
-    /// <summary>A last run older than this counts as never run, the floor the service's connect-time read applies.</summary>
+    /// <summary>The shortest look back for a last run, the one the service's connect-time read applies to every collector.</summary>
     public static readonly TimeSpan LastRunLookback = TimeSpan.FromDays(2);
+
+    /// <summary>A last run older than this counts as never run (#13428): the interval plus a day, as in Lite's <c>ScheduleManager.LastRunFloor</c>.</summary>
+    public static TimeSpan LastRunLookbackFor(int intervalMinutes)
+    {
+        var lookback = TimeSpan.FromMinutes(intervalMinutes) + TimeSpan.FromDays(1);
+        return lookback > LastRunLookback ? lookback : LastRunLookback;
+    }
+
+    /// <summary>
+    /// The time of the newest row <paramref name="collectorName"/> stored for the server, within <paramref name="lookback"/> of
+    /// <paramref name="untilUtc"/> (#13428). Asked only when the look back is longer than <c>collection_log</c> is kept, else null: a
+    /// collector's own rows can be kept longer than the log. A run that stored no row leaves nothing here.
+    /// </summary>
+    public static async Task<DateTime?> ReadNewestCollectedRowAsync(
+        NpgsqlConnection connection, int serverId, string collectorName, TimeSpan lookback, DateTime untilUtc, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        if (lookback <= TimeSpan.FromDays(DarlingRetentionHorizons.CollectionLogRetentionDays)
+            || CollectorCatalog.Find(collectorName) is not { } definition)
+        {
+            return null;
+        }
+
+        /* The table and column names are the catalog's own, never input. */
+        var time = definition.PrefixTimeColumnName;
+        await using var command = new NpgsqlCommand(
+            $"SELECT t.{time} FROM collect.{definition.TargetTable} AS t WHERE t.server_id = $1 AND t.{time} >= $2 AND t.{time} < $3 ORDER BY t.{time} DESC LIMIT 1",
+            connection);
+        command.CommandTimeout = commandTimeoutSeconds;
+        AddServerId(command, serverId);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(untilUtc - lookback, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(untilUtc, DateTimeKind.Unspecified) });
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime newest ? DateTime.SpecifyKind(newest, DateTimeKind.Utc) : null;
+    }
 
     /// <summary>The fleet row and this server's row, the only two layers <see cref="CollectorScheduleResolver.ResolveSchedule"/>
     /// reads for one server. $1 server_id. The table is small (one row per override), so this is one cheap read.</summary>
@@ -80,7 +114,7 @@ public static class CollectorRunTimeReads
     /// </summary>
     public static async Task<IReadOnlyDictionary<string, CollectorRunTimeReading>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorLastRunRow> rows, DateTime nowUtc,
-        TimeSpan lastRunLookback, int commandTimeoutSeconds,
+        int commandTimeoutSeconds,
         Func<CancellationToken, Task<Func<DateTime, DateTime>>> readLocalToUtc, Action onRunTimesDenied,
         CancellationToken cancellationToken = default)
     {
@@ -110,7 +144,7 @@ public static class CollectorRunTimeReads
         }
 
         var localToUtc = await readLocalToUtc(cancellationToken);
-        return Compute(serverId, layered, rows, localToUtc, nowUtc, lastRunLookback);
+        return Compute(serverId, layered, rows, localToUtc, nowUtc);
     }
 
     /// <summary>The fleet's and this server's run-time rows, or every server's when <paramref name="serverId"/> is null.</summary>
@@ -170,7 +204,7 @@ public static class CollectorRunTimeReads
     /// </summary>
     public static IReadOnlyDictionary<string, CollectorRunTimeReading> Compute(
         int serverId, IReadOnlyList<ScheduleOverride> overrides, IEnumerable<CollectorLastRunRow> rows,
-        Func<DateTime, DateTime> localToUtc, DateTime nowUtc, TimeSpan lastRunLookback)
+        Func<DateTime, DateTime> localToUtc, DateTime nowUtc)
     {
         var result = new Dictionary<string, CollectorRunTimeReading>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in rows)
@@ -194,7 +228,7 @@ public static class CollectorRunTimeReads
                 var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes);
 
                 /* The service's floor: a last run older than it counts as never run. The health row's stamp is naive UTC. */
-                DateTime? last = row.LastRunTime is DateTime stamp && stamp >= nowUtc - lastRunLookback
+                DateTime? last = row.LastRunTime is DateTime stamp && stamp >= nowUtc - LastRunLookbackFor(interval)
                     ? DateTime.SpecifyKind(stamp, DateTimeKind.Utc)
                     : null;
                 next = CollectorRunTime.NextDue(nowUtc, last, minute, interval, serverId, localToUtc);

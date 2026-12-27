@@ -666,6 +666,21 @@ internal static class DarlingTriageEndpoint
         return (anchor, readEnd.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
     }
 
+    /// <summary>The reads that answer with the ONE newest snapshot at or before <c>as_of</c>. An end past the firing would
+    /// show the state after it, so triage and the notebook send these the firing's own time (<see cref="AlertAsOf"/>).</summary>
+    internal static readonly IReadOnlySet<string> SnapshotReads =
+        new HashSet<string>(StringComparer.Ordinal) { "get_pg_patroni", "get_cpu_scheduler_pressure" };
+
+    /// <summary>PURE: the <c>as_of</c> of a <see cref="SnapshotReads"/> read. The link's time is cut to the second, so one
+    /// second more keeps a snapshot stored in that second. Within a minute of now it is omitted, as in <see cref="ResolveAnchor"/>.</summary>
+    internal static string? AlertAsOf(DateTime anchorUtc, DateTime nowUtc)
+    {
+        var end = anchorUtc + TimeSpan.FromSeconds(1);
+        return end >= nowUtc - TimeSpan.FromMinutes(1)
+            ? null
+            : end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+    }
+
     /// <summary>#5506 part 3: the admission route name of <c>/api/triage</c>.</summary>
     internal const string TriageRoute = "triage";
 
@@ -683,6 +698,7 @@ internal static class DarlingTriageEndpoint
             var dedup = Query(context, "dedup");
             var now = DateTime.UtcNow;
             var (anchor, asOf) = ResolveAnchor(Query(context, "at"), now);
+            var alertAsOf = AlertAsOf(anchor, now);
 
             /* #5506 part 3: the page runs several section reads around its anchor; admitted and recorded as one read of its
                own, so the long-read table learns it. */
@@ -861,7 +877,8 @@ internal static class DarlingTriageEndpoint
 
             foreach (var section in SectionsFor(metric, sectionEngine).Where(s => s.FleetLevel || !leaveOutServerSections))
             {
-                sections.Add(await RunSectionAsync(section, dispatch, context, postgres, analysis, sectionServer, asOf, logger));
+                var sectionAsOf = SnapshotReads.Contains(section.Read) ? alertAsOf : asOf;
+                sections.Add(await RunSectionAsync(section, dispatch, context, postgres, analysis, sectionServer, sectionAsOf, logger));
             }
 
             /* The standing per-server collection log rides along on every per-server page. It is SKIPPED for a

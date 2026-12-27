@@ -478,7 +478,8 @@ FROM steps
 GROUP BY database_name";
 
     /// <summary>
-    /// The three largest users and applications of the connection capture nearest $4, at or before the window's end, then the capture's totals.
+    /// The three largest users and applications of the connection capture nearest $4, at or before the window's end, then the capture's totals
+    /// and the connections in the row that holds the groups past the collector's cap (#13474).
     /// $1 server_id, $2/$3 window (UTC).
     /// </summary>
     public const string PgTargetSaturationHoldersSql = @"
@@ -502,7 +503,10 @@ UNION ALL
  FROM groups WHERE NOT is_other GROUP BY 2 ORDER BY 3 DESC, 2 LIMIT 3)
 UNION ALL
 (SELECT 'total', '', c.total_connections::bigint, coalesce((SELECT sum(long_idle_connections) FROM groups), 0)::bigint
- FROM capture AS c)";
+ FROM capture AS c)
+UNION ALL
+(SELECT 'unnamed', '', sum(connections)::bigint, coalesce(sum(long_idle_connections), 0)::bigint
+ FROM groups WHERE is_other HAVING sum(connections) > 0)";
 
     /// <summary>Names the holders on the saturation fact (#12769). No capture leaves the fact as it is.</summary>
     private async Task ReadSaturationHoldersAsync(NpgsqlConnection connection, AnalysisContext context, Fact fact, DateTime peakAt)
@@ -524,6 +528,10 @@ UNION ALL
                 {
                     fact.Metadata[PgTargetConnectionNames.HoldersTotal] = held;
                     fact.Metadata[PgTargetConnectionNames.HoldersLongIdle] = idle;
+                }
+                else if (kind == "unnamed")
+                {
+                    fact.Metadata[PgTargetConnectionNames.HoldersUnnamed] = held;
                 }
                 else
                 {

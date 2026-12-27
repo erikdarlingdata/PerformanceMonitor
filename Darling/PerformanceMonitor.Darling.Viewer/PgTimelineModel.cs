@@ -22,7 +22,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 internal static class PgTimelineModel
 {
     /// <summary>One read's answer. <paramref name="Status"/> is the sentence that stands in for it (null when the read has rows, or has
-    /// nothing to say beyond the row's own quiet line). <paramref name="Truncated"/> means older rows were cut by the read's cap.
+    /// nothing to say beyond the row's own quiet line). <paramref name="Truncated"/> means rows were cut by the read's cap.
     /// <paramref name="SamplerChangedAtUtc"/> is where the wait sampler changed inside the window, which is where the wait load starts.</summary>
     internal sealed record Read<T>(IReadOnlyList<T> Rows, string? Status = null, bool Truncated = false, DateTime? SamplerChangedAtUtc = null);
 
@@ -55,6 +55,9 @@ internal static class PgTimelineModel
 
     internal sealed record Model(IReadOnlyList<Strip> Strips, IReadOnlyList<Row> Rows);
 
+    internal const int BlockingLimit = 50;
+    internal const int DeadlockLimit = 25;
+    internal const int ConfigLimit = ViewerDataService.PgConfigChangesRowCap;
     internal const int SchemaLimit = 50;
     internal const int LogsLimit = 50;
     internal const int VacuumLimit = 100;
@@ -117,11 +120,14 @@ internal static class PgTimelineModel
         var rows = new List<Row>
         {
             MakeRow("blocking", "Blocking roots", "#ef5350", reads.Blocking.Status, NoneReported,
-                reads.Blocking.Rows.Select(r => new Mark(r.CapturedAt, (r.RootPid == 0 ? "Prepared transaction" : $"Root PID {r.RootPid}") + $", {r.TotalVictims} blocked"))),
+                reads.Blocking.Rows.Select(r => new Mark(r.CapturedAt, (r.RootPid == 0 ? "Prepared transaction" : $"Root PID {r.RootPid}") + $", {r.TotalVictims} blocked")),
+                reads.Blocking.Truncated ? BlockingLimit : 0, capOrder: "worst"),
             MakeRow("deadlocks", "Deadlocks", "#ab47bc", reads.Deadlocks.Status, NoneReported,
-                reads.Deadlocks.Rows.Select(r => new Mark(r.OccurredAtUtc, "Deadlock"))),
+                reads.Deadlocks.Rows.Select(r => new Mark(r.OccurredAtUtc, "Deadlock")),
+                reads.Deadlocks.Truncated ? DeadlockLimit : 0),
             MakeRow("config", "Config changes", "#ffb74d", reads.Config.Status, NoneReported,
-                reads.Config.Rows.Select(r => new Mark(r.ChangedAtUtc, r.Name + (r.NewValue is null ? "" : " = " + r.NewValue)))),
+                reads.Config.Rows.Select(r => new Mark(r.ChangedAtUtc, r.Name + (r.NewValue is null ? "" : " = " + r.NewValue))),
+                reads.Config.Truncated ? ConfigLimit : 0),
             MakeRow("schema", "Schema changes", "#64b5f6", reads.Schema.Status, NoneReported,
                 reads.Schema.Rows.Select(r => new Mark(r.DetectedAt, $"{PgDisplay.SchemaChangeKind(r.ChangeKind)} {PgDisplay.SchemaChangeObject(r)}".Trim())),
                 reads.Schema.Truncated ? SchemaLimit : 0),
@@ -160,9 +166,10 @@ internal static class PgTimelineModel
         double? max = null, bool bytes = false) =>
         new(key, title, unit, series, max, bytes, series.Any(s => s.Points.Count > 0) ? null : status ?? Quiet(label));
 
-    private static Row MakeRow(string key, string title, string color, string? status, string quiet, IEnumerable<Mark> marks, int cappedAt = 0)
+    private static Row MakeRow(string key, string title, string color, string? status, string quiet, IEnumerable<Mark> marks, int cappedAt = 0,
+        string capOrder = "newest")
     {
         var ordered = marks.OrderBy(m => m.TimeUtc).ToList();
-        return new(key, title, color, ordered, ordered.Count > 0 ? null : status ?? quiet, cappedAt > 0 ? $"newest {cappedAt} shown" : null);
+        return new(key, title, color, ordered, ordered.Count > 0 ? null : status ?? quiet, cappedAt > 0 ? $"{capOrder} {cappedAt} shown" : null);
     }
 }
