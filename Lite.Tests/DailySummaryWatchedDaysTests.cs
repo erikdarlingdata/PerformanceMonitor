@@ -181,7 +181,7 @@ FROM (SELECT range, TIMESTAMP '{day:yyyy-MM-dd} 09:10:00' + to_minutes(range) AS
         var row = (await new LocalDataService(_duckDb).GetDailySummaryAsync(_serverId, day))!;
 
         Assert.Equal(60, row.BlockingEvents);
-        Assert.Equal(TimeSpan.FromHours(2), row.ToSignals().BlockingWatched);
+        Assert.Equal(2.0, row.ToSignals().BlockingWatched?.TotalHours);
         Assert.Equal("Critical", row.OverallHealth);
         Assert.Null(row.Watch!.Sentence);
     }
