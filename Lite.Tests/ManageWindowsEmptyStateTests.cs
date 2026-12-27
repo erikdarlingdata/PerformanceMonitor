@@ -7,9 +7,12 @@
  */
 
 using System;
+using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Services;
@@ -40,6 +43,32 @@ public sealed class ManageWindowsEmptyStateTests
         }));
 
         Assert.Single(found);
+    }
+
+    /// <summary>#13493: the paused rule moves in a list sorted by status, and stays the selected one.</summary>
+    [Fact]
+    public async Task ManageMuteRules_PausingARule_InAListSortedByStatus_KeepsThatRuleSelected()
+    {
+        var service = new MuteRuleService(new AlertWebhookCancelTests.NoMuteRules(), new AppLoggerAdapter<MuteRuleService>());
+        await service.AddRuleAsync(new MuteRule { Id = "a", ServerName = "srv", MetricName = "High CPU" });
+        await service.AddRuleAsync(new MuteRule { Id = "b", ServerName = "srv", MetricName = "Blocking Detected" });
+
+        var (before, after, index) = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
+        {
+            var window = new ManageMuteRulesWindow(service);
+            DialogWalkTestHost.Show(window);
+            var grid = (DataGrid)window.FindName("RulesGrid");
+            grid.Items.SortDescriptions.Add(new SortDescription(nameof(MuteRule.StatusDisplay), ListSortDirection.Ascending));
+            grid.SelectedIndex = 0;
+            var selected = ((MuteRule)grid.SelectedItem).Id;
+            ((Button)window.FindName("ToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var result = (selected, (grid.SelectedItem as MuteRule)?.Id, grid.SelectedIndex);
+            window.Close();
+            return result;
+        }));
+
+        Assert.Equal(before, after);
+        Assert.Equal(1, index);
     }
 
     [Fact]

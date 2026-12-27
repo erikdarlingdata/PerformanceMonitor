@@ -73,10 +73,11 @@ const clientsNote = (data) => (data && data.clients_collected_at ? joined(
   cutNote(data, "clients", "clients_total", "groups, the largest first"),
   data.clients_truncated === true ? "Client counts are too low: PgBouncer has more clients than one read holds." : null) : null);
 
-/* The line above the panels when the newest run failed and the panels show older data. */
+/* The line above the panels: the newest run failed and the panels show older data, or the figures are of one process of a shared port. */
+const introNotes = (data) => [data && data.newest_failure, data && data.one_process_only].filter(Boolean);
 export const pgBouncerIntro = {
-  when: (data) => !!(data && data.newest_failure),
-  strip: (data) => noteStrip({ noteShort: data.newest_failure.note }, data.newest_failure.message),
+  when: (data) => introNotes(data).length > 0,
+  strip: (data) => noteStrip({ noteShort: joined(...introNotes(data).map((n) => n.note)) }, joined(...introNotes(data).map((n) => n.message))),
 };
 
 export function pgBouncerSpecs(ctx) {

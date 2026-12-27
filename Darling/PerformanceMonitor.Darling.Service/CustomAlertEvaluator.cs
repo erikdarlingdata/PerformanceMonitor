@@ -1016,8 +1016,13 @@ public sealed class CustomAlertEvaluator
             ? await _ruleStore.ListTagMembersAsync(tagIds, cancellationToken)
             : EmptyTagMembers;
 
+        /* #13492: a rule can hold a server's display name, so its scope is resolved to stored names once per refresh. */
+        var registry = parsedPairs.Any(p => p.Definition.ScopeMode == CustomAlertScopeMode.Servers)
+            ? await _ruleStore.ListRegisteredServersAsync(cancellationToken)
+            : Array.Empty<RegisteredServer>();
+
         var parsed = parsedPairs
-            .Select(p => new ParsedRule(p.Row, p.Definition, ResolveTagServers(p.Definition, tagMembers)))
+            .Select(p => new ParsedRule(p.Row, p.Definition.WithStoredServerNames(registry), ResolveTagServers(p.Definition, tagMembers)))
             .ToList();
 
         // Drop no-data bookkeeping for rules that are gone (disabled/deleted) or now broken, so the in-memory

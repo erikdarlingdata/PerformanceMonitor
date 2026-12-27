@@ -14,7 +14,7 @@
 import { pgSchemaChangeKind, pgSchemaObject } from "./pg-config.js";
 import { parseUtc, fmtBytes } from "../../util.js";
 import { plainText } from "../../plain-text.js";
-import { logFamilyWord } from "../../pg-grid-text.js";
+import { eventWords, logFamilyWord } from "../../pg-grid-text.js";
 
 const CLASS_COLORS = ["#2eaef1", "#ffb74d", "#ef5350", "#81c784", "#ce93d8", "#4db6ac", "#9aa5b1"];
 
@@ -188,16 +188,13 @@ export function buildTimeline(reads, window) {
   ];
 
   /* Restarts: a bucket the checkpoint trend flags as holding a postmaster restart, and a bucket the server trend flags counter_reset
-     (a stats reset or a crash restart). The two say different things, so each mark names its own. */
+     (a stats reset or a crash restart), and the restarts and failovers a cloud provider lists. Each mark names its own. */
   const restartMarks = [
     ...marksOf(checkpointRows.filter((p) => p.restart === true), "collection_time", () => "Postmaster restart"),
     ...marksOf(serverRows.filter((p) => p.counter_reset === true), "collection_time", () => "Stats reset or crash restart"),
+    ...marksOf(rowsOf(reads.events, "events").filter((e) => e.event_kind === "restart" || e.event_kind === "failover"), "event_time", (e) => eventWords(e.event_kind) + " (instance event)"),
   ].sort((a, b) => a.t - b.t);
-  /* The row says a status sentence only when BOTH reads answered one: a restart is read from either, so one read that answered data and
-     found none is the true negative, whatever the other said. */
-  const restartRes = timelineStatusSentence(reads.checkpoints, "restarts") && timelineStatusSentence(reads.server, "restarts")
-    ? reads.checkpoints
-    : { kind: "data", data: {} };
+  /* Only the checkpoint read can say "None". A clean restart resets no statistics, and a cloud's event list leaves out crashes. */
 
   const rows = [
     markerRow("blocking", "Blocking roots", "#2a78d6", reads.blocking, "blocking",
@@ -208,13 +205,13 @@ export function buildTimeline(reads, window) {
       marksOf(rowsOf(reads.config, "changes"), "changed_at", (r) => r.name + (r.new_value != null ? " = " + r.new_value : ""))),
     markerRow("schema", "Schema changes", "#64b5f6", reads.schema, "schema changes",
       marksOf(rowsOf(reads.schema, "changes"), "detected_at", (r) => (pgSchemaChangeKind(r) + " " + pgSchemaObject(r)).trim()), TIMELINE_READ_PARAMS.schema.limit),
-    markerRow("restarts", "Restarts", "#ef5350", restartRes, "restarts", restartMarks),
+    markerRow("restarts", "Restarts", "#ef5350", reads.checkpoints, "restarts", restartMarks),
     markerRow("logs", "Log errors", "#ef5350", reads.logs, "log errors",
       marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + logFamilyWord(r.family) : "")), TIMELINE_READ_PARAMS.logs.limit),
     markerRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.vacuum, "autovacuum runs",
       marksOf(rowsOf(reads.vacuum, "events"), "occurred_at", autovacuumRunText), TIMELINE_READ_PARAMS.vacuum.limit),
     markerRow("events", "Instance events", "#ce93d8", withEventsStatus(reads.events), "instance events",
-      marksOf(rowsOf(reads.events, "events"), "event_time", (r) => r.event_kind || "Instance event"), TIMELINE_READ_PARAMS.events.limit),
+      marksOf(rowsOf(reads.events, "events"), "event_time", (r) => eventWords(r.event_kind) || "Instance event"), TIMELINE_READ_PARAMS.events.limit),
     markerRow("alerts", "Alerts", "#ff7043", reads.alerts, "alerts",
       marksOf(rowsOf(reads.alerts, "alerts"), "alert_time", (r) => (r.metric_name || "Alert") + (r.severity ? " (" + r.severity + ")" : ""))
         .filter((m) => !window || (m.t > window.windowStart && m.t <= window.windowEnd)),
