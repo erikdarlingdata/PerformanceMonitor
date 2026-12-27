@@ -171,7 +171,7 @@ export function buildTimeline(reads, window) {
   const samplerChanged = parseUtc(reads.waits && reads.waits.kind === "data" && reads.waits.data ? reads.waits.data.instrument_changed_at : null);
   const strips = [
     strip("waits", "Sampled wait load by class", "ms/sec", reads.waits, "wait load", waitSeries,
-      { capNote: samplerChanged ? "from " + axisTime(samplerChanged, true) + ", when the sampler changed" : null }),
+      { capNote: samplerChanged ? "Starts at " + axisTime(samplerChanged, true) + ", when the sampler changed" : null }),
     strip("cpu", "CPU", "%", reads.cpu, "instance CPU", [
       { label: "CPU", color: "#2eaef1", points: toTimed(rowsOf(reads.cpu, "samples"), "sample_time", (r) => r.cpu_percent) },
     ], { max: 100 }),
