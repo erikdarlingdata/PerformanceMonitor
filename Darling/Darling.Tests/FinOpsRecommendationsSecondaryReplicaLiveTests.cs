@@ -67,6 +67,27 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         rows.FirstOrDefault(r => r.Finding.Contains(findingContains, StringComparison.Ordinal));
 
     [Fact]
+    public async Task ADeveloperEditionServer_GetsNoDevTestRow()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedStoreAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE server_properties SET edition = 'Developer Edition (64-bit)' WHERE server_id = $1", ServerId);
+        }
+
+        var rows = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, ServerId, 1000m, TimeoutSeconds, cancellationToken: ct);
+
+        Assert.Null(Find(rows, "dev or test name"));
+        Assert.NotNull(Find(rows, "idle database"));
+    }
+
+    [Fact]
     public async Task ASecondaryCopy_IsDroppedFromIdleDevTestTdeAndCompression_ButKeptInLowIoLatency()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -77,7 +98,7 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
 
         var baseline = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, ServerId, 1000m, TimeoutSeconds, cancellationToken: ct);
         Assert.NotNull(Find(baseline, "idle database"));
-        Assert.Contains("2 possible dev/test", Find(baseline, "possible dev/test")!.Finding, StringComparison.Ordinal);
+        Assert.Contains("2 databases have dev or test", Find(baseline, "dev or test name")!.Finding, StringComparison.Ordinal);
         Assert.Contains("SalesA", Find(baseline, "TDE in use")!.Detail, StringComparison.Ordinal);
         Assert.Contains("OrdersA", Find(baseline, "TDE in use")!.Detail, StringComparison.Ordinal);
         Assert.NotNull(Find(baseline, "uncompressed object"));
@@ -90,8 +111,8 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
             dataSource, ServerId, 1000m, TimeoutSeconds, secondaryDatabases: secondary, cancellationToken: ct);
 
         Assert.Null(Find(rows, "idle database"));
-        Assert.Contains("1 possible dev/test", Find(rows, "possible dev/test")!.Finding, StringComparison.Ordinal);
-        Assert.DoesNotContain("app_dev_a", Find(rows, "possible dev/test")!.Detail, StringComparison.Ordinal);
+        Assert.Contains("1 database has a dev or test", Find(rows, "dev or test name")!.Finding, StringComparison.Ordinal);
+        Assert.DoesNotContain("app_dev_a", Find(rows, "dev or test name")!.Detail, StringComparison.Ordinal);
         var tde = Find(rows, "TDE in use")!;
         Assert.Contains("OrdersA", tde.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("SalesA", tde.Detail, StringComparison.Ordinal);
@@ -99,7 +120,7 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         /* Low IO latency is unchanged, and so is every finding that is not about one database. */
         Assert.Equal(Find(baseline, "low I/O latency")!.Detail, Find(rows, "low I/O latency")!.Detail);
         static bool PerDatabase(FinOpsRecommendation r) =>
-            r.Finding.Contains("idle database", StringComparison.Ordinal) || r.Finding.Contains("possible dev/test", StringComparison.Ordinal)
+            r.Finding.Contains("idle database", StringComparison.Ordinal) || r.Finding.Contains("dev or test name", StringComparison.Ordinal)
             || r.Finding.Contains("TDE in use", StringComparison.Ordinal) || r.Finding.Contains("uncompressed object", StringComparison.Ordinal);
         Assert.Equal(
             baseline.Where(r => !PerDatabase(r)).Select(r => (r.Finding, r.Detail)).ToArray(),
@@ -233,7 +254,7 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         await SeedAgAsync(scratch.ConnectionString, "PRIMARY", TimeSpan.FromMinutes(2), ct, "ArchiveA", "app_dev_a", "qa1_a", "SalesA");
-        string[] advice = ["uncompressed object", "idle database", "possible dev/test"];
+        string[] advice = ["uncompressed object", "idle database", "dev or test name"];
 
         var (before, _, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
         Assert.All(advice, a => Assert.Contains(before, r => r.Finding.Contains(a, StringComparison.Ordinal)));

@@ -195,6 +195,43 @@ public sealed class QueryHighDopStaleMaxDopTests : IClassFixture<SharedDuckDbFix
         Assert.Equal(50.0, fact.Metadata["total_executions"]);
     }
 
+    [Theory]
+    [InlineData(4, 39, 0)]
+    [InlineData(32, 16, 1)]
+    [InlineData(32, 39, 0)]
+    [InlineData(128, 64, 1)]
+    [InlineData(128, 65, 0)]
+    [InlineData(null, 39, 1)]
+    public async Task UnlimitedMaxDop_IsHeldToTheSchedulers(int? schedulers, long maxDop, int expected)
+    {
+        await ClearAsync();
+        await SeedHighDopQueryStatsAsync(maxDop: maxDop);
+        await SeedServerConfigMaxDopAsync(valueInUse: 0, capturedMinutesBeforeWindowEnd: 5);
+        await SeedSchedulersAsync(schedulers);
+
+        var facts = await new DuckDbFactCollector(_duckDb).CollectFactsAsync(Context());
+
+        Assert.Equal(expected, facts.Count(f => f.Key == "QUERY_HIGH_DOP"));
+    }
+
+    private async Task SeedSchedulersAsync(int? cpuCount)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition,
+     cpu_count, hyperthread_ratio, physical_memory_mb)
+VALUES ($1, $2, $3, $4, 'Developer Edition (64-bit)', '16.0.4150.1', 'RTM', 3, $5, 1, 16384)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = WindowEnd.AddMinutes(-5) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)cpuCount ?? DBNull.Value });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     private async Task<DuckDBConnection> SeedConnectionAsync()
     {
         if (_seedConn is null)
@@ -209,7 +246,7 @@ public sealed class QueryHighDopStaleMaxDopTests : IClassFixture<SharedDuckDbFix
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
-        foreach (var table in new[] { "query_stats", "server_config" })
+        foreach (var table in new[] { "query_stats", "server_config", "server_properties" })
         {
             using var cmd = connection.CreateCommand();
             cmd.CommandText = $"DELETE FROM {table} WHERE server_id = $1";

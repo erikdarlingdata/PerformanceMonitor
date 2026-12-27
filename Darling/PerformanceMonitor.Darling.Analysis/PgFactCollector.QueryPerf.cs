@@ -86,6 +86,16 @@ WITH current_maxdop AS
     AND   capture_time <= $3
     ORDER BY capture_time DESC
     LIMIT 1
+),
+/* #13799: unlimited MAXDOP is held to the schedulers: cpu_count, not vcore_count, since a query can use every scheduler. */
+current_schedulers AS
+(
+    SELECT CASE WHEN cpu_count >= 1 THEN LEAST(cpu_count, {FactThresholds.QueryHighDop.SchedulerCeiling}) END AS scheduler_limit
+    FROM server_properties
+    WHERE server_id = $1
+    AND   collection_time <= $3
+    ORDER BY collection_time DESC
+    LIMIT 1
 )
 /* #11344: one row per query, then the counts. The COUNT(DISTINCT ...) form sorted every snapshot row on its key (a spill to disk on a
    busy store) after joining each row to current_maxdop. The group key is the one the DISTINCT counts used, so the counts are the same.
@@ -93,8 +103,8 @@ WITH current_maxdop AS
    N-queries text, and v_query_stats holds one row per query per snapshot, so one high-DOP query seen in 20 collections scored at full
    severity as 20 queries. A NULL hash collapses to one per database, as for spilling_queries. The concatenated key is kept: a
    database name that contains '/' makes a two-column key count differently. bool_or ignores a NULL test, as the CASE did, and the
-   current setting is read once as a scalar, with the same rule as QueryHighDopSignature.HighDopQueriesCountSql (a missing row and 0
-   make no claim). */
+   current setting is read once as a scalar, with the same rule as QueryHighDopSignature.HighDopQueriesCountSql (a missing row
+   makes no claim, 0 is held to the scheduler count when one is known). */
 SELECT
     SUM(g.spills) AS total_spills,
     COUNT(*) FILTER (WHERE g.high_dop) AS high_dop_queries,
@@ -107,7 +117,9 @@ FROM
         SUM(v.spills) AS spills,
         bool_or(v.max_dop > {FactThresholds.QueryHighDop.DopFloor}
                 AND ((SELECT value_in_use FROM current_maxdop) IS NULL
-                     OR (SELECT value_in_use FROM current_maxdop) = {FactThresholds.QueryHighDop.MaxDopUnlimited}
+                     OR ((SELECT value_in_use FROM current_maxdop) = {FactThresholds.QueryHighDop.MaxDopUnlimited}
+                         AND ((SELECT scheduler_limit FROM current_schedulers) IS NULL
+                              OR v.max_dop <= (SELECT scheduler_limit FROM current_schedulers)))
                      OR v.max_dop <= (SELECT value_in_use FROM current_maxdop))) AS high_dop,
         bool_or(v.spills > 0) AS spilled,
         SUM(v.executions) AS executions,

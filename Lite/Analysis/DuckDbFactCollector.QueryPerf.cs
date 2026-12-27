@@ -109,9 +109,9 @@ LIMIT " + FactRanked.MaxObjects + ";";
                setting can produce right now is impossible under today's configuration, so it provably
                predates whatever change set that configuration and must not be counted. Lowering
                MAXDOP is the ordinary remediation for this very finding, so without the cross-check
-               the finding survives its own fix. A current_maxdop of 0 (unlimited) or unknown (no
-               v_server_config row yet) makes no configuration impossible, so the count is unchanged
-               in both of those cases. The setting is the newest capture at or before $3, the analysis
+               the finding survives its own fix. A current_maxdop of 0 (unlimited) is held to the
+               schedulers (#13799): cpu_count, not vcore_count, since a query can use every scheduler. An
+               unknown setting or scheduler count leaves the count alone. The setting is the newest capture at or before $3, the analysis
                window's end, so a pass over an earlier window is held to the setting that window had.
                LEFT JOIN ... ON true rather than a correlated subquery: the CTE is at most one row, so
                the join stays one-to-one and the config read is evaluated once, not per query row. */
@@ -124,6 +124,15 @@ WITH current_maxdop AS
     AND   configuration_name = 'max degree of parallelism'
     AND   capture_time <= $3
     ORDER BY capture_time DESC
+    LIMIT 1
+),
+current_schedulers AS
+(
+    SELECT CASE WHEN cpu_count >= 1 THEN LEAST(cpu_count, " + FactThresholds.QueryHighDop.SchedulerCeiling + @") END AS scheduler_limit
+    FROM v_server_properties
+    WHERE server_id = $1
+    AND   collection_time <= $3
+    ORDER BY collection_time DESC
     LIMIT 1
 )
 SELECT
@@ -138,6 +147,7 @@ SELECT
     SUM(v.delta_worker_time) AS total_cpu_time_us
 FROM v_query_stats AS v
 LEFT JOIN current_maxdop AS m ON true
+LEFT JOIN current_schedulers AS s ON true
 WHERE v.server_id = $1
 AND   v.collection_time >= $2
 AND   v.collection_time <= $3
