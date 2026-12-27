@@ -111,16 +111,16 @@ public sealed class FinOpsApplicationConnectionsViewLiveTests
         var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
         now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, now.Kind);
         seedNow = now;
-        /* Zulu and Alpha tie on peak (12): Zulu's average (8) is higher, so it leads although its name sorts last. */
+        /* Zulu and Alpha tie on peak (12): Zulu's average (4) is higher, so it leads although its name sorts last. */
         await Row(c, ct, now.AddHours(-2), "Zulu", 12, 3, 5, 4, 10, 20, 30, 40);
-        await Row(c, ct, now.AddHours(-3), "Zulu", 4, 0, 4, 0, 12, 22, 32, 42);
+        await Row(c, ct, now.AddHours(-3), "Zulu", 9, 0, 9, 0, 12, 22, 32, 42);
         await Row(c, ct, now.AddHours(-2), "Alpha", 12, 3, 5, 4, null, null, null, null);
         await Row(c, ct, now.AddHours(-3), "Alpha", 1, 0, 1, 0, null, null, null, null);
         await Row(c, ct, now.AddHours(-4), "Alpha", 2, 0, 2, 0, null, null, null, null);
         /* Lima and Mike tie on peak and average: the name decides. */
         await Row(c, ct, now.AddHours(-2), "Mike", 9, 1, 1, 1, 5, 6, 7, 8);
         await Row(c, ct, now.AddHours(-2), "Lima", 9, 1, 1, 1, 5, 6, 7, 8);
-        /* Quebec: two samples whose sixteen average and peak figures are all different, for the field-by-field fact.
+        /* Quebec: in two of the five captures, and its sixteen average and peak figures are all different, for the field-by-field fact.
            Peak 11 ranks it below Zulu and Alpha (12) and above Lima and Mike (9). */
         await Row(c, ct, now.AddHours(-5), "Quebec", 11, 9, 8, 5, 1000, 5000, 400, 70000);
         await Row(c, ct, now.AddHours(-4), "Quebec", 3, 3, 12, 1, 3000, 9000, 800, 100000);
@@ -223,21 +223,21 @@ public sealed class FinOpsApplicationConnectionsViewLiveTests
         using var tool = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(ds, "application_connections", ServerName, 24, 10, cancellationToken: ct));
         var q = tool.RootElement.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("application_name").GetString() == "Quebec");
         Assert.Equal("Quebec", q.GetProperty("application_name").GetString());
-        Assert.Equal(7, q.GetProperty("avg_connections").GetInt64());
+        Assert.Equal(3, q.GetProperty("avg_connections").GetInt64());
         Assert.Equal(11, q.GetProperty("max_connections").GetInt64());
-        Assert.Equal(6, q.GetProperty("avg_running").GetInt64());
+        Assert.Equal(2, q.GetProperty("avg_running").GetInt64());
         Assert.Equal(9, q.GetProperty("max_running").GetInt64());
-        Assert.Equal(10, q.GetProperty("avg_sleeping").GetInt64());
+        Assert.Equal(4, q.GetProperty("avg_sleeping").GetInt64());
         Assert.Equal(12, q.GetProperty("max_sleeping").GetInt64());
-        Assert.Equal(3, q.GetProperty("avg_dormant").GetInt64());
+        Assert.Equal(1, q.GetProperty("avg_dormant").GetInt64());
         Assert.Equal(5, q.GetProperty("max_dormant").GetInt64());
-        Assert.Equal(2000, q.GetProperty("avg_cpu_time_ms").GetInt64());
+        Assert.Equal(800, q.GetProperty("avg_cpu_time_ms").GetInt64());
         Assert.Equal(3000, q.GetProperty("max_cpu_time_ms").GetInt64());
-        Assert.Equal(7000, q.GetProperty("avg_reads").GetInt64());
+        Assert.Equal(2800, q.GetProperty("avg_reads").GetInt64());
         Assert.Equal(9000, q.GetProperty("max_reads").GetInt64());
-        Assert.Equal(600, q.GetProperty("avg_writes").GetInt64());
+        Assert.Equal(240, q.GetProperty("avg_writes").GetInt64());
         Assert.Equal(800, q.GetProperty("max_writes").GetInt64());
-        Assert.Equal(85000, q.GetProperty("avg_logical_reads").GetInt64());
+        Assert.Equal(34000, q.GetProperty("avg_logical_reads").GetInt64());
         Assert.Equal(100000, q.GetProperty("max_logical_reads").GetInt64());
         Assert.Equal(2, q.GetProperty("sample_count").GetInt64());
     }

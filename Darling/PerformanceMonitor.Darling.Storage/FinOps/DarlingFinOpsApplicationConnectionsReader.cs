@@ -31,36 +31,47 @@ public sealed record ApplicationConnectionUsage(
 public static class DarlingFinOpsApplicationConnectionsReader
 {
     /// <summary>
-    /// Per-application connection counts plus the per-app resource and session-status metrics from session_stats (last 24h). AVG and
-    /// MAX over the window for the connection, running, sleeping and dormant counts and the CPU, reads, writes and logical-reads
-    /// columns (nullable, so AVG and MAX yield NULL until populated). $1 server_id, $2 cutoff.
+    /// Per-application connection counts plus the per-app resource and session-status metrics from session_stats (last 24h). The average over
+    /// every capture of the window and the MAX for the connection, running, sleeping and dormant counts and the CPU, reads, writes and logical-reads
+    /// columns (nullable, so both yield NULL until populated). $1 server_id, $2 cutoff.
     /// </summary>
     public const string ApplicationConnectionsSql = @"
+WITH samples AS MATERIALIZED (
+    SELECT program_name, collection_time, connection_count, running_count, sleeping_count, dormant_count,
+           total_cpu_time_ms, total_reads, total_writes, total_logical_reads
+    FROM v_session_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+),
+/* #13431: a capture stores no row for a program without a session, so every average divides by the server's captures and a missing row
+   counts as 0. A row whose figure was not collected (NULL) leaves its capture out of that figure's average. */
+captures AS (
+    SELECT COUNT(*) AS n FROM (SELECT 1 FROM samples GROUP BY collection_time) AS times
+)
 SELECT
-    program_name,
-    CAST(AVG(connection_count) AS INTEGER) AS avg_connections,
-    MAX(connection_count) AS max_connections,
-    CAST(AVG(running_count) AS INTEGER) AS avg_running,
-    MAX(running_count) AS max_running,
-    CAST(AVG(sleeping_count) AS INTEGER) AS avg_sleeping,
-    MAX(sleeping_count) AS max_sleeping,
-    CAST(AVG(dormant_count) AS INTEGER) AS avg_dormant,
-    MAX(dormant_count) AS max_dormant,
-    CAST(AVG(total_cpu_time_ms) AS BIGINT) AS avg_cpu_time_ms,
-    MAX(total_cpu_time_ms) AS max_cpu_time_ms,
-    CAST(AVG(total_reads) AS DOUBLE PRECISION) AS avg_reads,
-    MAX(total_reads) AS max_reads,
-    CAST(AVG(total_writes) AS BIGINT) AS avg_writes,
-    MAX(total_writes) AS max_writes,
-    CAST(AVG(total_logical_reads) AS DOUBLE PRECISION) AS avg_logical_reads,
-    MAX(total_logical_reads) AS max_logical_reads,
+    s.program_name,
+    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS INTEGER) AS avg_connections,
+    MAX(s.connection_count) AS max_connections,
+    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS INTEGER) AS avg_running,
+    MAX(s.running_count) AS max_running,
+    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS INTEGER) AS avg_sleeping,
+    MAX(s.sleeping_count) AS max_sleeping,
+    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS INTEGER) AS avg_dormant,
+    MAX(s.dormant_count) AS max_dormant,
+    CAST(SUM(s.total_cpu_time_ms) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_cpu_time_ms), 0) AS BIGINT) AS avg_cpu_time_ms,
+    MAX(s.total_cpu_time_ms) AS max_cpu_time_ms,
+    CAST(SUM(s.total_reads) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_reads), 0) AS DOUBLE PRECISION) AS avg_reads,
+    MAX(s.total_reads) AS max_reads,
+    CAST(SUM(s.total_writes) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_writes), 0) AS BIGINT) AS avg_writes,
+    MAX(s.total_writes) AS max_writes,
+    CAST(SUM(s.total_logical_reads) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_logical_reads), 0) AS DOUBLE PRECISION) AS avg_logical_reads,
+    MAX(s.total_logical_reads) AS max_logical_reads,
     COUNT(*) AS sample_count,
-    MIN(collection_time) AS first_seen,
-    MAX(collection_time) AS last_seen
-FROM v_session_stats
-WHERE server_id = $1
-AND   collection_time >= $2
-GROUP BY program_name
+    MIN(s.collection_time) AS first_seen,
+    MAX(s.collection_time) AS last_seen
+FROM samples AS s
+CROSS JOIN captures AS w
+GROUP BY s.program_name
 ORDER BY max_connections DESC";
 
     /// <summary>Reads the per-application connection figures since <paramref name="cutoffUtc"/> (naive UTC).</summary>

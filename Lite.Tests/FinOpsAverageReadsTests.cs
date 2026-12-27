@@ -59,6 +59,32 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal((0.5, 0.5), (Convert.ToDouble(application.AvgReads), Convert.ToDouble(application.AvgLogicalReads)));
     }
 
+    /// <summary>#13431: a capture without the program stores no row for it and counts as 0 connections.</summary>
+    [Fact]
+    public async Task ApplicationConnections_AverageOverEveryCapture_NotOnlyTheOnesTheProgramWasIn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var at = DateTime.UtcNow.AddHours(-1);
+        using (var connection = _fixture.DuckDb.CreateConnection())
+        {
+            await connection.OpenAsync(ct);
+            (int Minute, string Program, int Connections)[] rows = [(0, "Burst", 100), (0, "Steady", 2), (1, "Steady", 2), (2, "Steady", 2), (3, "Steady", 2)];
+            for (var i = 0; i < rows.Length; i++)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = $@"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count,
+                       running_count, sleeping_count, dormant_count)
+                   VALUES ({i + 1}, TIMESTAMP '{at.AddMinutes(rows[i].Minute):yyyy-MM-dd HH:mm:ss}', {ServerId}, 'S', '{rows[i].Program}', {rows[i].Connections}, {rows[i].Connections}, 0, 0)";
+                await command.ExecuteNonQueryAsync(ct);
+            }
+        }
+
+        var applications = await new LocalDataService(_fixture.DuckDb).GetApplicationConnectionsAsync(ServerId, ct);
+
+        Assert.Equal([("Burst", 25, 100, 25, 1L), ("Steady", 2, 2, 2, 4L)],
+            applications.Select(a => (a.ApplicationName, a.AvgConnections, a.MaxConnections, a.AvgRunning, a.SampleCount)));
+    }
+
     /// <summary>#13509: the cost is a share of the CPU of the whole window, and a sample with no CPU keeps its executions and reads.</summary>
     [Fact]
     public async Task ExpensiveQueries_ShareTheCpuOfTheWholeWindow_AndKeepASampleWithNoCpu()
