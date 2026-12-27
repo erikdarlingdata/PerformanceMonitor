@@ -198,6 +198,15 @@ const scenarios = {
     return { wait: describe(byTitle("Wait Trend")), keys: texts(root, "annotation-legend") };
   },
   /* #8074: an Aurora answer names engine_cumulative and carries no backend counts; the caption must say what those figures are. */
+  waitSwitched: async () => {
+    const instrument_changed_at = times[1] + "Z";
+    bodies = {
+      get_pg_wait_trend: { wait_event: "DataFileRead", wait_event_source: "as requested", instrument: "service_sampled", instrument_changed_at, points: waitPoints(false) },
+      get_pg_wait_load_trend: { instrument: "estimated", instrument_changed_at, points: times.map((t) => ({ collection_time: t, total_wait_ms_per_second: 3, classes: [] })) },
+    };
+    const root = await build("waits");
+    return { time: new Date(instrument_changed_at).toLocaleString(), subtitles: texts(root, "panel-sub") };
+  },
   waitAurora: async () => {
     bodies = { get_pg_wait_trend: { wait_event: "DataFileRead", wait_event_source: "as requested", instrument: "engine_cumulative", points: waitPoints(false).map((p) => ({ ...p, backend_count: null })) } };
     const root = await build("waits");

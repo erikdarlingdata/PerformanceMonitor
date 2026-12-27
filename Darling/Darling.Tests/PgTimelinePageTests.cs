@@ -102,6 +102,16 @@ public sealed class PgTimelinePageTests
         Assert.DoesNotContain("failed", r.GetProperty("eventsFailedPart").GetString(), System.StringComparison.Ordinal);
     }
 
+    /// <summary>#13553: the wait load starts where the sampler changed inside the window, and the strip names that time.</summary>
+    [Fact]
+    public void TheWaitStrip_NamesWhereTheSamplerChanged_AndSaysNothingWithoutAChange()
+    {
+        var switched = Run().GetProperty("switched");
+
+        Assert.Contains(switched.GetProperty("time").GetString()!, switched.GetProperty("note").GetString(), System.StringComparison.Ordinal);
+        Assert.Equal(JsonValueKind.Null, switched.GetProperty("none").ValueKind);
+    }
+
     /// <summary>#13296: a class with no wait in a watched bucket reads 0 there, and only a server that made restart points gets a line for them.</summary>
     [Fact]
     public void AQuietBucketReadsZero_AndAStandbyGetsItsRestartPoints()

@@ -121,6 +121,16 @@ public sealed class WebPgTrendChartsBehaviourTests
         Assert.Contains("Profile reset", Assert.Single(Strings(r.GetProperty("keys"))));
     }
 
+    /// <summary>#13553: both sampled wait charts name the time the sampler changed, which is where their figures start.</summary>
+    [Fact]
+    public void TheWaitCharts_NameWhereTheSamplerChanged()
+    {
+        var r = Run("waitSwitched");
+
+        var time = r.GetProperty("time").GetString()!;
+        Assert.Equal(2, Strings(r.GetProperty("subtitles")).Count(s => s.Contains(time, StringComparison.Ordinal)));
+    }
+
     /// <summary>#8074: an Aurora answer names engine_cumulative, and the chart's caption says its figures are measured on the
     /// engine's counters rather than estimates from a sampling profiler, which no sampler produced.</summary>
     [Fact]

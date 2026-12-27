@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 const jsDir = process.argv[process.argv.length - 1];
 const mod = await import(pathToFileURL(path.join(jsDir, "pages", "server-tabs", "pg-timeline-model.js")).href);
 
+const util = await import(pathToFileURL(path.join(jsDir, "util.js")).href);
+
 const data = (body) => ({ kind: "data", data: body });
 const envelope = (status, message) => ({ kind: "empty", status, message, data: { status, message } });
 const T = (min) => new Date(Date.UTC(2026, 11, 20, 10, min, 0)).toISOString();
@@ -93,6 +95,8 @@ const sparse = mod.buildTimeline({
     { collection_time: T(5), checkpoints_timed: 0, checkpoints_requested: 0, restartpoints: 2, restart: false },
   ] }),
 }, window);
+const switchedAt = (instrument_changed_at) => mod.buildTimeline({ ...answers, waits: data({ ...answers.waits.data, instrument_changed_at }) }, window)
+  .strips.find((s) => s.key === "waits").capNote;
 const lines = (m, k) => m.strips.find((s) => s.key === k).series.map((s) => ({ label: s.label, values: s.points.map((p) => p.v) }));
 const strip = (k) => model.strips.find((s) => s.key === k);
 const row = (k) => model.rows.find((r) => r.key === k);
@@ -110,6 +114,7 @@ console.log(JSON.stringify({
   stripKeys: model.strips.map((s) => s.key),
   rowKeys: model.rows.map((r) => r.key),
   wait: { labels: strip("waits").series.map((s) => s.label), points: strip("waits").series[0].points.length, note: strip("waits").note },
+  switched: { note: switchedAt(T(5)), time: util.axisTime(new Date(T(5)), true), none: switchedAt(null) },
   sparseWaits: lines(sparse, "waits"), standby: lines(sparse, "checkpoints"), primary: lines(model, "checkpoints").map((s) => s.label),
   cpu: { points: strip("cpu").series[0].points.length, note: strip("cpu").note, status: strip("cpu").status },
   tps: strip("tps").series[0].points.map((p) => p.v),
