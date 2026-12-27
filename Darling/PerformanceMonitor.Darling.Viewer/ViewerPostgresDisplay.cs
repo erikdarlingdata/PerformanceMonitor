@@ -3567,7 +3567,10 @@ internal static class PgDisplay
             lines.Add("Failover is paused.");
         }
 
-        if (snapshot is not null && endUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter)
+        /* A range can end later today, and the age of a snapshot is never measured from a time that has not come yet. */
+        var nowUtc = DateTime.UtcNow;
+        var asOfUtc = endUtc < nowUtc ? endUtc : nowUtc;
+        if (snapshot is not null && asOfUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter)
         {
             lines.Add($"Last read {SnapshotTime(snapshot.CollectionTimeUtc)}, more than 5 minutes ago.");
         }

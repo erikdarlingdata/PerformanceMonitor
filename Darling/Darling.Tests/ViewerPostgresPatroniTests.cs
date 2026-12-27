@@ -118,5 +118,8 @@ public sealed class ViewerPostgresPatroniTests
         Assert.StartsWith("Failover is paused. Last read ", note);
         Assert.EndsWith("more than 5 minutes ago. address 1: HTTP 503.", note);
         Assert.Equal("", PgDisplay.PatroniNote(old with { CollectionTimeUtc = now, Paused = false }, new("SUCCESS", null), now));
+
+        /* A range that ends later today is judged at the present time. */
+        Assert.Equal("", PgDisplay.PatroniNote(old with { CollectionTimeUtc = now, Paused = false }, new("SUCCESS", null), now.AddHours(8)));
     }
 }
