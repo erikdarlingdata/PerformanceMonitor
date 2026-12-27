@@ -43,8 +43,8 @@ public sealed class McpJobTools
                two together would fix one by breaking the other. */
             var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId);
 
-            var asOfRead = asOfUtc is DateTime asOfTime
-                ? await dataService.ReadRunningJobsAsOfAsync(resolved.ServerId, asOfTime)
+            var asOfRead = asOfUtc.HasValue
+                ? await dataService.ReadRunningJobsAsOfAsync(resolved.ServerId, asOfUtc.Value)
                 : null;
             var read = asOfRead is null
                 ? await dataService.ReadRunningJobsAsync(resolved.ServerId)

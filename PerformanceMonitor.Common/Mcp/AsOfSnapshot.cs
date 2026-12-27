@@ -31,6 +31,9 @@ public static class AsOfSnapshot
         return refusal;
     }
 
+    /// <summary>The end of a trend beside the snapshot: the time sent, or now.</summary>
+    public static DateTime EndOrNow(DateTime? atUtc) => atUtc ?? DateTime.UtcNow;
+
     /// <summary>The <c>unavailable</c> sentence when <paramref name="lookback"/> before <paramref name="atUtc"/> holds no snapshot.</summary>
     public static string NoneMessage(string what, TimeSpan lookback, DateTime atUtc) =>
         string.Create(CultureInfo.InvariantCulture,

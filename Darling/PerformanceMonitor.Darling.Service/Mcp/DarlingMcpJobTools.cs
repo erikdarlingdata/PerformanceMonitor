@@ -58,8 +58,8 @@ public sealed class DarlingMcpJobTools
 
         try
         {
-            var asOfRead = asOfUtc is DateTime asOfTime
-                ? await DarlingJobReader.ReadRunningJobsAsOfAsync(postgres, resolved.ServerId, asOfTime, cancellationToken)
+            var asOfRead = asOfUtc.HasValue
+                ? await DarlingJobReader.ReadRunningJobsAsOfAsync(postgres, resolved.ServerId, asOfUtc.Value, cancellationToken)
                 : null;
             var read = asOfRead is null
                 ? await DarlingJobReader.ReadRunningJobsAsync(postgres, resolved.ServerId, cancellationToken)

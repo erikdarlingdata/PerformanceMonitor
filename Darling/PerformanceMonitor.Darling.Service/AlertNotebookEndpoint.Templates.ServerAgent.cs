@@ -54,7 +54,7 @@ internal static partial class AlertNotebookEndpoint
         {
             HeaderCell(metric, serverName, incident, row),
             StatusCell(status),
-            ServerOnlyReadCell("get_running_jobs", "Running jobs", serverName),
+            ServerOnlyReadCell("get_running_jobs", "Running jobs", serverName, asOf),
             AgentJobHistoryNoteCell(),
         };
 
@@ -64,12 +64,17 @@ internal static partial class AlertNotebookEndpoint
     /// <summary>A read cell for a read with no <c>hours</c> or <c>limit</c> (<c>get_collection_health</c>, <c>get_running_jobs</c>),
     /// which <see cref="AuthoredReadCell"/> would add and <c>ValidateReadPanelSpec</c> refuse (#4223). A snapshot read gets the
     /// alert's time from <c>EndSnapshotCellsAtTheAlert</c>.</summary>
-    private static JsonObject ServerOnlyReadCell(string read, string title, string? serverName)
+    private static JsonObject ServerOnlyReadCell(string read, string title, string? serverName, string? asOf = null)
     {
         var parameters = new JsonObject();
         if (!string.IsNullOrWhiteSpace(serverName))
         {
             parameters["server"] = serverName;
+        }
+
+        if (asOf is not null)
+        {
+            parameters["as_of"] = asOf;
         }
 
         return new JsonObject
