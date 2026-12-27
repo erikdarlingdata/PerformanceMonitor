@@ -8,7 +8,7 @@
 
 namespace PerformanceMonitor.Common;
 
-/// <summary>The warning every PostgreSQL text carries that sends a person to free space where WAL can be the cause (#13463).</summary>
+/// <summary>The warning of the PostgreSQL texts that send a person to free space on a volume that can hold WAL and whose files they can reach (#13463).</summary>
 public static class PgWalFileText
 {
     public const string NeverDelete =

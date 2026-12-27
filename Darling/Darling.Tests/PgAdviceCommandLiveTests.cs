@@ -115,6 +115,118 @@ public sealed class PgAdviceCommandLiveTests
         }
     }
 
+    /// <summary>
+    /// A long run on a TOAST table gives the command of the table that owns it, or the query that finds that table. One on a BRIN index gives none.
+    /// </summary>
+    [Fact]
+    public async Task ALongRunOnAToastTableOrABrinIndex_PrintsOnlyWhatTheServerAccepts()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the printed commands.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await ExecAsync(connection, "CREATE SCHEMA \"Sales.eu\"", ct);
+        foreach (var name in new[] { "Known", "Unknown" })
+            await ExecAsync(connection, $"CREATE TABLE \"Sales.eu\".\"{name}\" (\"Id\" int, body text)", ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 17, ct);
+        var end = MinuteEnd();
+        await InsertDelayAsync(connection, end, ct);
+
+        foreach (var name in new[] { "Known", "Unknown" })
+        {
+            var toast = await TextAsync(connection, $"SELECT 'pg_toast.' || t.relname FROM pg_class AS c JOIN pg_class AS t ON t.oid = c.reltoastrelid WHERE c.relname = '{name}'", ct);
+            if (name == "Known")
+            {
+                await ExecAsync(connection, @"
+INSERT INTO pg_wraparound_tables (collection_id, collection_time, server_id, server_name, database_name, schema_name, relation_name, relkind, owner_schema, owner_table, is_temp)
+VALUES ($1, $2, $3, $4, 'app', 'pg_toast', $5, 't', 'Sales.eu', 'Known', false)", ct,
+                    CollectionIdGenerator.Next(), end.AddMinutes(-30), ServerId, ServerName, toast["pg_toast.".Length..]);
+            }
+
+            var advice = await LongRunAdviceAsync(connection, postgres, toast, "scanning heap", end, ct);
+            var command = Assert.Single(Regex.Matches(advice.Remediation, @"ALTER TABLE .+? SET \([^)]*\);")).Value;
+            if (name == "Known")
+            {
+                Assert.Equal(command, advice.RemediationTsql);
+            }
+            else
+            {
+                Assert.Null(advice.RemediationTsql);
+                var owner = await TextAsync(connection, Regex.Match(advice.Remediation, "SELECT c\\.oid.+?;").Value.Replace("::regclass FROM", "::regclass::text FROM", StringComparison.Ordinal), ct);
+                command = command.Replace("<schema>.<table>", owner, StringComparison.Ordinal);
+            }
+
+            await ExecAsync(connection, command, ct);
+            Assert.Equal("autovacuum_vacuum_cost_delay=0", await TextAsync(connection, $"SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = '{toast}'::regclass", ct));
+        }
+
+        var brin = await LongRunAdviceAsync(connection, postgres, "public.orders_ts_brin", "summarizing BRIN ranges", end, ct);
+        Assert.Null(brin.RemediationTsql);
+        Assert.DoesNotContain("ALTER ", brin.Remediation, StringComparison.Ordinal);
+        Assert.Contains("BRIN index public.orders_ts_brin", brin.Headline, StringComparison.Ordinal);
+    }
+
+    /// <summary>A failed name lookup costs the command its name and keeps the facts that were already read.</summary>
+    [Fact]
+    public async Task AFailedNameLookup_KeepsTheLongRun_AndLeavesTheNameOut()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the name lookup.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 17, ct);
+        var end = MinuteEnd();
+        await InsertDelayAsync(connection, end, ct);
+        await ExecAsync(connection, "ALTER TABLE pg_autovacuum_stats RENAME COLUMN table_name TO table_name_gone", ct);
+
+        var advice = await LongRunAdviceAsync(connection, postgres, "Sales.eu.Orders", "scanning heap", end, ct);
+        Assert.Contains("Sales.eu.Orders", advice.Headline, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE <schema>.<table> SET", advice.Remediation, StringComparison.Ordinal);
+        Assert.Null(advice.RemediationTsql);
+    }
+
+    /// <summary>The advice for one worker that has run three hours on <paramref name="relation"/> and is alone in the newest sample.</summary>
+    private static async Task<AdviceBlock> LongRunAdviceAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, string relation, string phase, DateTime end, CancellationToken ct)
+    {
+        await ExecAsync(connection, "DELETE FROM pg_autovacuum_workers", ct);
+        await InsertWorkerAsync(connection, relation, phase, end, ct);
+        var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(
+            new AnalysisContext { ServerId = ServerId, ServerName = ServerName, TimeRangeStart = end.AddHours(-4), TimeRangeEnd = end, ServerUtcOffset = TimeSpan.Zero });
+        var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.AutovacuumLongRun);
+        return PgTargetAdvice.Compose(fact.Key, new Dictionary<string, Fact>(StringComparer.Ordinal) { [fact.Key] = fact })!;
+    }
+
+    private static DateTime MinuteEnd() =>
+        DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+
+    private static async Task<string> TextAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return (string)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private static Task InsertWorkerAsync(NpgsqlConnection connection, string relation, string phase, DateTime end, CancellationToken ct) =>
+        ExecAsync(connection, @"
+INSERT INTO pg_autovacuum_workers (collection_id, collection_time, server_id, server_name, pid, datname, relid, relation, is_analyze, phase,
+    heap_blks_total, heap_blks_scanned, heap_blks_vacuumed, index_vacuum_count, to_prevent_wraparound, backend_start, xact_start, workers_running, max_workers, autovacuum_on, readable)
+VALUES ($1, $2, $3, $4, 7, 'app', 16007, $5, false, $7, 1000, 100, 0, 0, false, $6, $6, 1, 3, true, true)", ct,
+            CollectionIdGenerator.Next(), end, ServerId, ServerName, relation, end.AddHours(-3), phase);
+
+    private static Task InsertDelayAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct) =>
+        ExecAsync(connection, @"
+INSERT INTO pg_server_config
+    (collection_id, collection_time, server_id, server_name, name, setting, unit, category, context, vartype, source, boot_val, reset_val, pending_restart)
+VALUES ($1, $2, $3, $4, 'autovacuum_vacuum_cost_delay', '2', 'ms', 'Autovacuum', 'sighup', 'real', 'configuration file', '2', '2', false)", ct,
+            CollectionIdGenerator.Next(), end.AddMinutes(-20), ServerId, ServerName);
+
     /// <summary>A keyword <c>quote_ident</c> quotes is quoted in the advice too, on the server the test runs against.</summary>
     [Fact]
     public async Task EveryWordTheServerQuotes_IsQuoted_AndAPlainNameIsNot()
@@ -158,21 +270,13 @@ public sealed class PgAdviceCommandLiveTests
     private static async Task<List<Fact>> CollectAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, string table, string off, string parent, CancellationToken ct)
     {
         await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 17, ct);
-        var end = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+        var end = MinuteEnd();
         var start = end.AddHours(-4);
         foreach (var (name, isParent) in new[] { (table, false), (parent, true) })
             await InsertSamplesAsync(connection, start, name, false, isParent, ct);
 
-        await ExecAsync(connection, @"
-INSERT INTO pg_autovacuum_workers (collection_id, collection_time, server_id, server_name, pid, datname, relid, relation, is_analyze, phase,
-    heap_blks_total, heap_blks_scanned, heap_blks_vacuumed, index_vacuum_count, to_prevent_wraparound, backend_start, xact_start, workers_running, max_workers, autovacuum_on, readable)
-VALUES ($1, $2, $3, $4, 7, 'app', 16007, $5, false, 'scanning heap', 1000, 100, 0, 0, false, $6, $6, 1, 3, true, true)", ct,
-            CollectionIdGenerator.Next(), end, ServerId, ServerName, Schema + "." + table, end.AddHours(-3));
-        await ExecAsync(connection, @"
-INSERT INTO pg_server_config
-    (collection_id, collection_time, server_id, server_name, name, setting, unit, category, context, vartype, source, boot_val, reset_val, pending_restart)
-VALUES ($1, $2, $3, $4, 'autovacuum_vacuum_cost_delay', '2', 'ms', 'Autovacuum', 'sighup', 'real', 'configuration file', '2', '2', false)", ct,
-            CollectionIdGenerator.Next(), end.AddMinutes(-20), ServerId, ServerName);
+        await InsertWorkerAsync(connection, Schema + "." + table, "scanning heap", end, ct);
+        await InsertDelayAsync(connection, end, ct);
 
         var context = new AnalysisContext { ServerId = ServerId, ServerName = ServerName, TimeRangeStart = start, TimeRangeEnd = end, ServerUtcOffset = TimeSpan.Zero };
         List<Fact> facts = [.. await new PgTargetFactCollector(postgres).CollectFactsAsync(context)];

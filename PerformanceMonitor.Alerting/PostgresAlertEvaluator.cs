@@ -733,13 +733,15 @@ public static class PostgresAlertEvaluator
                     "Cloud SQL adds storage by itself when automatic storage increase is on. When it is off, or its limit is reached, an instance that runs out of storage is stopped and goes offline. ",
                 _ => "A PostgreSQL volume that fills stops writes and can crash the server when it is the WAL volume. ",
             };
+            /* Only a self-hosted server lets a person reach the files. */
+            var byHand = volume.Source == PostgresStorageSources.HostStats ? " " + PgWalFileText.NeverDelete : "";
             findings.Add(new Finding(
                 StorageLowMetric,
                 critical ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
                 volume.Volume,
                 valueText,
                 thresholdText,
-                what + $"{valueText}, under the {thresholdText} bar on each of the newest samples. Find what is growing (the largest tables and indexes, WAL held by a slot or a failing archiver, temporary files) or add space.",
+                what + $"{valueText}, under the {thresholdText} bar on each of the newest samples. Find what is growing (the largest tables and indexes, WAL held by a slot or a failing archiver, temporary files) or add space." + byHand,
                 volume.FreePercent ?? freeGb,
                 volume.FreePercent is null ? gbBar : percentBar));
         }

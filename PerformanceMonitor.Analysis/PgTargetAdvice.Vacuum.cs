@@ -1081,8 +1081,12 @@ public static partial class PgTargetAdvice
         var m = f.Metadata;
         var hours = m.GetValueOrDefault(PgTargetScorer.LongRunHoursKey, f.Value);
         var table = string.IsNullOrEmpty(f.ObjectName) ? "one relation" : f.ObjectName;
-        var target = CommandTable(f);
         var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
+        if (m.GetValueOrDefault(PgTargetScorer.LongRunPhaseKey) == PgTargetScorer.PhaseCode(PgAutovacuumPhase.BrinSummarize))
+            return ComposeBrinSummarizeLongRun(table, db, hours, m);
+
+        var toast = IsToastTable(f.ObjectName);
+        var named = toast ? CommandName(null, f.ToastOwner) : CommandName(f.ObjectName, f.Relation);
         var wrap = m.GetValueOrDefault(PgTargetScorer.LongRunWraparoundKey) >= 1;
         var analyze = m.GetValueOrDefault(PgTargetScorer.LongRunAnalyzeKey) >= 1;
         var passes = m.GetValueOrDefault(PgTargetScorer.LongRunIndexPassesKey);
@@ -1094,6 +1098,10 @@ public static partial class PgTargetAdvice
 
         var inv = new StringBuilder();
         inv.Append($"One worker (pid {m.GetValueOrDefault(PgTargetScorer.LongRunPidKey):0}) has been in the same transaction for {FmtHours(hours)} and was still running at the newest sample. ");
+        if (toast)
+            inv.Append(named is null
+                ? "It is on a TOAST table, which holds the long values of another table. "
+                : $"It is on the TOAST table of {named}, which holds that table's long values. ");
         if (!analyze)
         {
             inv.Append(m.TryGetValue(PgTargetScorer.LongRunProgressKey, out var scanned)
@@ -1122,9 +1130,14 @@ public static partial class PgTargetAdvice
         {
             if (haveDelay && delay > 0)
             {
-                rem.Append($"autovacuum_vacuum_cost_delay is {delay:0.##} ms now. Let it work unthrottled on this table only: ALTER TABLE {target} SET (autovacuum_vacuum_cost_delay = 0); (no restart, takes effect on the next run), at the cost of more I/O while it runs. ");
-                if (CommandName(f.ObjectName, f.Relation) is { } named)
-                    lines.Append($"ALTER TABLE {named} SET (autovacuum_vacuum_cost_delay = 0);");
+                var command = $"ALTER TABLE {named ?? "<schema>.<table>"} SET ({(toast ? "toast." : string.Empty)}autovacuum_vacuum_cost_delay = 0);";
+                rem.Append($"autovacuum_vacuum_cost_delay is {CommandNumber(delay)} ms now. Let it work unthrottled on this {(toast ? "TOAST table" : "table")} only: {command} (no restart, takes effect on the next run), at the cost of more I/O while it runs. ");
+                if (toast)
+                    rem.Append("The setting is made on the table that owns the TOAST table. ");
+                if (named is not null)
+                    lines.Append(command);
+                else if (toast)
+                    rem.Append($"To find that table, run this in the same database: SELECT c.oid::regclass FROM pg_catalog.pg_class AS c WHERE c.reltoastrelid = '{InLiteral(f.ObjectName!)}'::regclass; ");
             }
             else if (haveDelay)
                 rem.Append("autovacuum_vacuum_cost_delay is already 0 here, so the throttle is not the limit: the table is simply large, or the run is waiting on I/O. ");
@@ -1138,6 +1151,16 @@ public static partial class PgTargetAdvice
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd(), lines.Length > 0 ? lines.ToString() : null);
     }
+
+    /// <summary>A worker on a BRIN summarize work item. Its relation is an index, which takes none of the vacuum settings, so there is no command (#13475).</summary>
+    private static AdviceBlock ComposeBrinSummarizeLongRun(string index, string db, double hours, IReadOnlyDictionary<string, double> m) => new(
+        $"An autovacuum worker has been summarizing the BRIN index {index}{db} for {FmtHours(hours)}",
+        $"One worker (pid {m.GetValueOrDefault(PgTargetScorer.LongRunPidKey):0}) has been in the same transaction for {FmtHours(hours)} and was still running at the newest sample. " +
+        "It is adding new block ranges to the index, work that the index's autosummarize setting asks for. It is not vacuuming a table. " +
+        "Unmeasured bars: graded 0.5 at 1 hour and 1.0 at 12 hours (threshold_lineage = 0).",
+        "Let it finish. It does not block reads or writes of the index's table, but a vacuum or a schema change of that table waits for it or skips the table. " +
+        "The autovacuum cost settings belong to a table and not to an index, so there is no setting to change here. " +
+        "If it does not end, see what the worker waits for (get_pg_blocking, get_pg_wait_stats).");
 
     /* ── formatting ── */
 

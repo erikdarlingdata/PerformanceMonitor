@@ -69,6 +69,9 @@ public class Fact
     /// <summary>The parts of <see cref="ObjectName"/> when it names a PostgreSQL relation. Not persisted and in no payload.</summary>
     public PgRelationName? Relation { get; set; }
 
+    /// <summary>The table that owns the TOAST table <see cref="ObjectName"/> names, when the read found it. Not persisted and in no payload.</summary>
+    public PgRelationName? ToastOwner { get; set; }
+
     /// <summary>
     /// The objects this fact ranks, worst first, entry [0] being the fact's own subject (see <see cref="RankedObject"/>).
     /// Payloads emit <c>ranked</c> only at two or more entries (#6640). Not persisted: <c>get_analysis_facts</c> recomputes it.

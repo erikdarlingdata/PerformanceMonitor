@@ -30,6 +30,9 @@ public static partial class PgTargetAdvice
         return dot < 0 ? PgCommandName.Quote(joined) : PgCommandName.Qualify(joined[..dot], joined[(dot + 1)..]);
     }
 
+    /// <summary>True for a TOAST table, which autovacuum vacuums in a run of its own and whose settings are set through the table that owns it.</summary>
+    public static bool IsToastTable(string? joined) => joined is not null && joined.StartsWith("pg_toast.", StringComparison.Ordinal);
+
     /// <summary>The fact's own table for a command, a placeholder when its name is not known.</summary>
     private static string CommandTable(Fact fact) => CommandName(fact.ObjectName, fact.Relation) ?? "<schema>.<table>";
 

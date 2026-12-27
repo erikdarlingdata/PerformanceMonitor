@@ -374,7 +374,9 @@ public sealed class PgLogExhaustionFactLiveTests
             var advice = PgTargetAdvice.Compose(fact.Key, new Dictionary<string, Fact> { [fact.Key] = fact })!;
             Assert.Equal(locks, advice.Remediation.Contains("ALTER SYSTEM SET max_locks_per_transaction = 128;", StringComparison.Ordinal));
             Assert.Equal(memory, advice.Remediation.Contains("Lower work_mem", StringComparison.Ordinal));
-            Assert.Equal(locks && memory, advice.Investigation.Contains("To tell them apart", StringComparison.Ordinal));
+            Assert.Equal(locks && memory, advice.Investigation.Contains("HINT", StringComparison.Ordinal));
+            /* The split reads the message, so it does depend on the language. */
+            Assert.Equal(locks && memory, !advice.Investigation.Contains("language does not matter", StringComparison.Ordinal));
             ok = true;
         }
         finally

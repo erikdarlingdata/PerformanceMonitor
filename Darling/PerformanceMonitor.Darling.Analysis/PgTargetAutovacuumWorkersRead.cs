@@ -81,23 +81,47 @@ AND   s.database_name = $4
 AND   s.schema_name || '.' || s.table_name = $5
 LIMIT 2";
 
-    /// <summary>The parts of a worker's relation, null when more than one table or none has that joined name.</summary>
-    private static async Task<PgRelationName?> ReadWorkerRelationNameAsync(NpgsqlConnection connection, AnalysisContext context, string? database, string? joined)
-    {
-        if (database is null || joined is null || joined.Split('.').Length <= 2)
-            return null;
+    /// <summary>
+    /// #13475: the table that owns the TOAST table named <c>$5</c>, from the newest capture of the last day in <c>pg_wraparound_tables</c>. That table
+    /// keeps only each database's oldest relations, so an owner can be missing. The parameters are those of <see cref="PgTargetWorkerRelationNameSql"/>.
+    /// </summary>
+    public const string PgTargetWorkerToastOwnerSql = @"
+SELECT w.owner_schema, w.owner_table
+FROM pg_wraparound_tables AS w
+WHERE w.server_id = $1
+AND   w.collection_time > $2
+AND   w.collection_time <= $3
+AND   w.database_name = $4
+AND   w.schema_name || '.' || w.relation_name = $5
+AND   w.owner_table IS NOT NULL
+ORDER BY w.collection_time DESC
+LIMIT 1";
 
-        using var cmd = new NpgsqlCommand(PgTargetWorkerRelationNameSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
-        cmd.Parameters.AddWithValue(context.ServerId);
-        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd).AddDays(-1));
-        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
-        cmd.Parameters.AddWithValue(database);
-        cmd.Parameters.AddWithValue(joined);
-        using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-        if (!await reader.ReadAsync(context.CancellationToken))
+    /// <summary>
+    /// The parts of the one relation <paramref name="sql"/> finds, null for none, for more than one, or when the read fails. A failure costs the
+    /// command its name and nothing else: the facts it belongs to are already read.
+    /// </summary>
+    private async Task<PgRelationName?> ReadWorkerNameAsync(string sql, NpgsqlConnection connection, AnalysisContext context, string database, string joined)
+    {
+        try
+        {
+            using var cmd = new NpgsqlCommand(sql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd).AddDays(-1));
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            cmd.Parameters.AddWithValue(database);
+            cmd.Parameters.AddWithValue(joined);
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            if (!await reader.ReadAsync(context.CancellationToken))
+                return null;
+            var found = PgRelationName.From(reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetString(1));
+            return await reader.ReadAsync(context.CancellationToken) ? null : found;
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            ReportCollectionFailure(ex, context, record: false);
             return null;
-        var found = PgRelationName.From(reader.GetString(0), reader.GetString(1));
-        return await reader.ReadAsync(context.CancellationToken) ? null : found;
+        }
     }
 
     /// <summary>
@@ -216,8 +240,13 @@ JOIN pg_server_config AS c
                 }
             }
 
-            if (longRun is not null)
-                longRun.Relation = await ReadWorkerRelationNameAsync(connection, context, longRun.DatabaseName, longRun.ObjectName);
+            if (longRun is { DatabaseName: { } database, ObjectName: { } joined })
+            {
+                if (PgTargetAdvice.IsToastTable(joined))
+                    longRun.ToastOwner = await ReadWorkerNameAsync(PgTargetWorkerToastOwnerSql, connection, context, database, joined);
+                else if (joined.Split('.').Length > 2)
+                    longRun.Relation = await ReadWorkerNameAsync(PgTargetWorkerRelationNameSql, connection, context, database, joined);
+            }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
