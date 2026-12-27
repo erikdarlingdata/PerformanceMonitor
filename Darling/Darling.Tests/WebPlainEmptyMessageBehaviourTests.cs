@@ -315,7 +315,7 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         foreach (var (name, field) in new[] { ("clusterNote", "cluster_members"), ("pendingNote", "pending_maintenance") })
         {
             var note = r.GetProperty(name);
-            Assert.Contains("newest snapshot", note.GetProperty("stripText").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
+            Assert.Contains(name == "clusterNote" ? "restart" : "newest snapshot", note.GetProperty("stripText").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
             Assert.DoesNotContain(field, note.GetProperty("stripText").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
             Assert.StartsWith("strip source", note.GetProperty("strip").GetString(), StringComparison.Ordinal);
         }

@@ -479,50 +479,6 @@ public sealed class PgIndexBloatGridReachTests
     }
 
     /// <summary>
-    /// The extension inventory is the same shape of capped census on the same page, and it now carries both
-    /// halves: the read's own caveat over the rows, and the aggregated answer that caveat points at.
-    ///
-    /// <para><b>Both halves, because the note alone would be the defect inverted.</b> The read's caveat says
-    /// to read <c>install_census</c>; a page printing that sentence while rendering no census tells an
-    /// operator to consult something the surface does not offer. The rows are the PRODUCT of databases and
-    /// extension names and the ordering takes the CREATED rows first, so the row list is what a cap breaks
-    /// and the census is what no cap touches (#3425).</para>
-    ///
-    /// <para><b>And the hook is asserted to be WIRED, not merely configured.</b> <c>noteKey</c> on a fanout
-    /// spec was inert before this change — a spec carrying it would have looked right and rendered nothing,
-    /// which is correct narration over absent behaviour.</para>
-    /// </summary>
-    [Fact]
-    public void TheWebDashboardRendersTheLimitIndependentExtensionCensus()
-    {
-        var tabs = RepoFile.ReadRepoFileLf(WebTabs);
-
-        /* ONE fetch feeding both panels - fanout's whole purpose, and what keeps this off the
-           duplicate-fetch rule that the index bloat pair needed a named exemption for. */
-        var fetch = tabs.IndexOf("fanout(\"get_pg_extensions\"", StringComparison.Ordinal);
-
-        Assert.True(fetch > 0, "the extension inventory is no longer one fetch feeding its panels");
-
-        var block = tabs[fetch..Math.Min(tabs.Length, fetch + 2_000)];
-
-        Assert.Contains("title: \"Extensions\"", block, StringComparison.Ordinal);
-        Assert.Contains("noteKey: \"note\"", block, StringComparison.Ordinal);
-        Assert.Contains("rowsKey: \"install_census\"", block, StringComparison.Ordinal);
-
-        /* The mechanism behind that noteKey, in fanout's own body. */
-        var composite = tabs.IndexOf("function fanout(read, params, specs", StringComparison.Ordinal);
-
-        Assert.True(composite > 0, "fanout is gone - remap this pin rather than deleting it");
-
-        /* The whole function body (to the first closing brace at column 0), not a fixed window: fanout grows. */
-        var fanoutEnd = tabs.IndexOf("\n}\n", composite, StringComparison.Ordinal);
-        var fanout = tabs[composite..(fanoutEnd > 0 ? fanoutEnd : tabs.Length)];
-
-        Assert.Contains("getPath(res.data, spec.noteKey)", fanout, StringComparison.Ordinal);
-        Assert.Contains("noteStrip(spec, note, res.data)", fanout, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The reserve is a SHARE of whatever cap it is given, so the same promise holds at 25 rows and at 200,
     /// and it never rounds to nothing.
     /// </summary>

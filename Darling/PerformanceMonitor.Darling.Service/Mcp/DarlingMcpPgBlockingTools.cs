@@ -202,7 +202,7 @@ public sealed class DarlingMcpPgBlockingTools
                     return await DarlingServerOfflineNote.WithLeadAsync(
                         McpHelpers.Status(
                             "unavailable",
-                            "No pg_blocking captures exist for this server in this window, so nothing is known "
+                            "The blocking collector has no captures for this server in this window, so nothing is known "
                             + "about whether blocking occurred. Check that the collector is enabled and that "
                             + "collection is succeeding (get_collection_health) before concluding anything.",
                             new

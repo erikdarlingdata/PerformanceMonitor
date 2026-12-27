@@ -87,6 +87,13 @@ const noRuns = mod.buildTimeline({ ...answers, vacuum: data({ events: [] }) }, w
 const eventsRow = (body) => mod.buildTimeline({ ...answers, events: data({ events: [], events_returned: 0, truncated: false, window_truncated: false, instance_signals: [], ...body }) }, window)
   .rows.find((r) => r.key === "events").note;
 const eventsUnwatched = eventsRow({ events_status: "unavailable", events_note: "The collector did not run in this range." });
+/* #13399: the server trend answered without a mark, the checkpoint read did not. */
+const restartsOf = (events) => mod.buildTimeline({ ...answers, server: data({ points: [{ collection_time: T(0), transactions_per_second: 1, counter_reset: false }] }),
+  checkpoints: envelope("unavailable", "Checkpoints were not read."), events }, window).rows.find((r) => r.key === "restarts");
+const restartsUnmeasured = restartsOf(envelope("not_collected", "No cloud.")).note;
+const restartsQuiet = restartsOf(data({ events: [], events_status: null })).note;
+const restartsOtherEvent = restartsOf(data({ events: [{ event_time: T(3), event_kind: "low_storage" }] })).note;
+const restartsCloud = restartsOf(data({ events: [{ event_time: T(4), event_kind: "failover" }, { event_time: T(3), event_kind: "low_storage" }, { event_time: T(2), event_kind: "restart" }] })).markers.map((m) => m.t - Date.parse(T(0)));
 const eventsQuiet = eventsRow({ events_status: null, events_note: "No control-plane event was stored." });
 /* #13326: quiet by the rule, with failed runs at the window's end, in both shapes of the reply. */
 const eventsFailed = [
@@ -142,7 +149,7 @@ console.log(JSON.stringify({
   autovacuum: row("autovacuum").markers.map((m) => m.text),
   autovacuumCapNote: row("autovacuum").capNote,
   autovacuumNone: noRuns.note,
-  eventsUnwatched, eventsQuiet, eventsFailed, eventsFailedPart,
+  restartsUnmeasured, restartsQuiet, restartsOtherEvent, restartsCloud, eventsUnwatched, eventsQuiet, eventsFailed, eventsFailedPart,
   events: { n: row("events").markers.length, note: row("events").note },
   alerts: row("alerts").markers.map((m) => m.text),
   schema: row("schema").markers.map((m) => m.text),
