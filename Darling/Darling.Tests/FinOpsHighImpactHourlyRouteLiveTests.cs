@@ -403,8 +403,7 @@ ORDER BY total_worker_time DESC, query_hash";
             Assert.Equal(5, rows.Count);
             Assert.All(rows, r =>
             {
-                Assert.Equal(new decimal?[] { 5m, 5m, 5m, 5m, 5m }, new decimal?[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.MemoryShare, r.ExecutionsShare });
-                Assert.Null((decimal?)r.WritesShare);
+                Assert.Equal(new decimal?[] { 5m, 5m, 5m, null, 5m, 5m }, new decimal?[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.WritesShare, r.MemoryShare, r.ExecutionsShare });
             });
         });
 
