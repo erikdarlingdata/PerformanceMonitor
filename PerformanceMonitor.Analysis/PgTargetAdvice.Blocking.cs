@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -230,6 +231,19 @@ public static partial class PgTargetAdvice
         var noEvents = fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitNoEventsKey) > 0;
         var logCaptures = fact.Metadata.GetValueOrDefault("log_captures");
 
+        if (unavailable && fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitReasonLogReadTooEarlyKey) > 0)
+        {
+            var readTo = DateTimeOffset.FromUnixTimeSeconds((long)fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitLogReadAtKey))
+                .UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            return s_lockWaitEventsStatic with
+            {
+                Headline = $"Lock-wait events are not known for the last sampled blocking: the log was read only up to {readTo} UTC",
+                Investigation = $"log_lock_waits is on and no lock_wait line arrived, but the last successful log read in the window was at {readTo} UTC, before deadlock_timeout had passed since the last sampled blocking. " +
+                                $"Whether that wait outlived deadlock_timeout ({FormatDuration(deadlockTimeoutMs)}) is not known. The sampled chain (PG_BLOCKING_CHAIN) is the only evidence for it.",
+                Remediation = "Read get_pg_log_events again after the next log read. If the reads stay behind, check the pg_log_events collector in get_collection_health.",
+            };
+        }
+
         if (unavailable)
         {
             var reason = fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitReasonLogLockWaitsOffKey) > 0
@@ -255,7 +269,7 @@ public static partial class PgTargetAdvice
                 Investigation = string.Format(CultureInfo.InvariantCulture,
                     "log_lock_waits is on and the log collector ran {0:0} {1} in the window; no lock_wait line arrived, so no lock wait outlived deadlock_timeout ({2}). A measured zero: a finding about the window, not an absence of data.",
                     logCaptures, logCaptures == 1 ? "time" : "times", FormatDuration(deadlockTimeoutMs)),
-                Remediation = "Nothing to do here. If PG_BLOCKING_CHAIN fired in the same window, the sampled waits were all shorter than deadlock_timeout at the engine's own reckoning, or the log collector's window did not yet include their lines.",
+                Remediation = "Nothing to do here. If PG_BLOCKING_CHAIN fired in the same window, the sampled waits were all shorter than deadlock_timeout at the engine's own reckoning.",
             };
         }
 

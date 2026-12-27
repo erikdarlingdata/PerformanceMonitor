@@ -51,6 +51,21 @@ public sealed class PgWalDirectoryGrowthFindingTests
         Assert.Equal(240, fact.Metadata[PgTargetAdvice.WalArchiveReadyFilesKey]);
     }
 
+    /// <summary>#13477: a backlog nobody could list gives another archiver line than an empty one.</summary>
+    [Fact]
+    public void AnUnreadableArchiveStatus_IsNotAnArchiverThatKeepsUp()
+    {
+        string Text(bool readable, long? ready)
+        {
+            var decision = PgTargetWalDirectoryGrowthFinding.Decide([Row(20, 2 * Gib), Row(0, 6 * Gib, ready: ready, archiveReadable: readable)]);
+            return PgTargetAdvice.Compose(PgTargetFactKeys.WalDirectoryGrowth, Lookup(PgTargetWalDirectoryGrowthFinding.ToFact(decision!, serverId: 7)))!.Investigation;
+        }
+
+        Assert.Contains("keeping up", Text(readable: true, ready: 0), StringComparison.Ordinal);
+        Assert.DoesNotContain("keeping up", Text(readable: false, ready: null), StringComparison.Ordinal);
+        Assert.Contains("archive_status", Text(readable: false, ready: null), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AGrowthBelowEitherBar_DoesNotFire()
     {
