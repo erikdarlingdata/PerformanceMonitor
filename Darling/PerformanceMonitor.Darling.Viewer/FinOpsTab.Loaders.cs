@@ -400,6 +400,8 @@ public partial class FinOpsTab
         };
         bar.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
 
+        /* #13510: a load with no data sets the bar's own width to 0, so the bar takes its column's width again here. */
+        bar.Width = double.NaN;
         filled.Width = new GridLength(Math.Max(clamped, 0.1), GridUnitType.Star);
         empty.Width = new GridLength(Math.Max(100 - clamped, 0.1), GridUnitType.Star);
     }
