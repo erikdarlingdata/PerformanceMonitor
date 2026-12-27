@@ -297,7 +297,6 @@ export function perfcastView(out, picks, go) {
         ],
       }));
     }
-    if (planRisk.spill_reach_note) nodes.push(el("p", { text: planRisk.spill_reach_note }));
     if (planRisk.queries_left_off > 0) {
       const n = planRisk.queries_left_off;
       nodes.push(el("p", { text: n === 1 ? "1 more flagged query is left off the list." : `${n} more flagged queries are left off the list.` }));

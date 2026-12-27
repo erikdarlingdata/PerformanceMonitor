@@ -64,7 +64,7 @@ try {
     const data = {
       cpu: { limit: { resource: "CPU", value: 100, unit: "percent", basis: "B" }, state: "not_reached", sentence: "S", queries_multiplier_applied: 1 },
       limits: { findings, findings_note: "findings note" },
-      plan_risk: { state: "nothing_flagged", sentence: "P", queries: [], queries_left_off: 0, spill_reach_note: "reach note" },
+      plan_risk: { state: "nothing_flagged", sentence: "P", queries: [], queries_left_off: 0 },
     };
     const view = page.perfcastView({ res: { data }, hours: [], cut: false }, { multiplier: 1 }, () => {});
     return texts(view).filter((text) => text === note).length;
@@ -72,7 +72,6 @@ try {
   const drawn = [
     times([finding("close", 5, 10, "MB")], "findings note"),
     times([], "findings note"),
-    times([], "reach note"),
   ];
   process.stdout.write(JSON.stringify({
     rows: rows.map((r) => [r.use, r.limit, r.state_text]),
