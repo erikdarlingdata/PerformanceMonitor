@@ -37,17 +37,47 @@ public sealed class ProcedureTrendAvgCpuRoundingLiveTests
     private const string Database = "Sales";
 
     [Fact]
-    public async Task OneProcedure_WritesAvgCpuMsToTwoPlaces()
+    public async Task OneProcedure_WritesAvgCpuMsToTwoPlaces_AndTheWebTakesTheFullValue()
     {
         await WithSeededStoreAsync(async (source, ct) =>
         {
             var json = await DarlingMcpTrendTools.GetProcedureDurationTrend(
-                source, ServerName, 24, null, null, DatabaseFilter.One(Database), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), "dbo.usp_Noisy", ct);
+                source, ServerName, 24, null, null, DatabaseFilter.One(Database), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), "dbo.usp_Noisy", McpResponseBudget.DefaultBytes, ct);
 
             Assert.Empty(McpReplyFloatNoiseLiveTests.NoisyNumbers(json));
             var point = JsonNode.Parse(json)!["trend"]!.AsArray().Last()!;
             /* 3004 us of worker time over 7 executions is 0.429142857 ms: 0.43, not 0.4291428571428571. */
             Assert.Equal(0.43, (double)point["avg_cpu_ms"]!, 9);
+
+            /* #13646: the web passes no byte budget and draws the average itself. */
+            var web = await DarlingMcpTrendTools.GetProcedureDurationTrend(
+                source, ServerName, 24, null, null, DatabaseFilter.One(Database), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), "dbo.usp_Noisy", ct);
+            Assert.Equal(3.004 / 7, (double)JsonNode.Parse(web)!["trend"]!.AsArray().Last()!["avg_cpu_ms"]!, 9);
+        });
+    }
+
+    /// <summary>#13646: a query of 3 microseconds per execution is 0 at two places. The web draws its average, MCP rounds it.</summary>
+    [Fact]
+    public async Task AFastQuery_IsNotZeroOnTheWeb()
+    {
+        await WithSeededStoreAsync(async (source, ct) =>
+        {
+            await using (var fast = source.CreateCommand("UPDATE query_stats SET delta_execution_count = 1000, delta_worker_time = 3004, delta_elapsed_time = 4004 WHERE server_id = $1 RETURNING query_hash"))
+            {
+                fast.Parameters.AddWithValue(ServerId);
+                var hash = (string)(await fast.ExecuteScalarAsync(ct))!;
+                async Task<(double Cpu, double Elapsed)> AveragesAsync(int? byteBudget)
+                {
+                    var json = await DarlingMcpTrendTools.GetQueryTrend(source, hash, Database, ServerName, 24, null, null, TrendBudget.Mcp(TrendBuckets.QueryTrendMaxPoints), byteBudget, ct);
+                    var point = JsonNode.Parse(json)!["trend"]!.AsArray().Last()!;
+                    return ((double)point["avg_cpu_ms"]!, (double)point["avg_elapsed_ms"]!);
+                }
+
+                Assert.Equal((0, 0), await AveragesAsync(McpResponseBudget.DefaultBytes));
+                var web = await AveragesAsync(null);
+                Assert.Equal(0.003004, web.Cpu, 9);
+                Assert.Equal(0.004004, web.Elapsed, 9);
+            }
         });
     }
 

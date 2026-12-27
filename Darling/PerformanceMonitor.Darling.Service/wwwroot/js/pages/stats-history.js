@@ -166,14 +166,15 @@ function chartFor(kind, key, data, hours, axis, metric) {
 
 const col = (key, label, format = "int") => ({ key, label, format });
 
-/* #12805: the per-point grid under the chart, with the viewer's column names for what the read carries. The rarer figures sit at the right. */
+/* #12805: the per-point grid under the chart, with the viewer's column names for what the read carries. The rarer figures sit at the right.
+   The averages keep two significant digits below 1, so a query of a few microseconds does not read 0 (#13646). */
 export const QUERY_COLUMNS = [
   col("collection_time", "Collection Time", "time"),
   col("execution_count", "Exec Delta"),
   col("cpu_ms", "CPU Delta (ms)", "num2"),
   col("elapsed_ms", "Duration Delta (ms)", "num2"),
-  col("avg_cpu_ms", "Avg CPU (ms)", "num2"),
-  col("avg_elapsed_ms", "Avg Duration (ms)", "num2"),
+  col("avg_cpu_ms", "Avg CPU (ms)", "rate"),
+  col("avg_elapsed_ms", "Avg Duration (ms)", "rate"),
   col("logical_reads", "Logical Reads"),
   col("avg_reads", "Avg Reads", "avgreads"),
   col("rows", "Rows"),
@@ -191,8 +192,8 @@ export const QUERY_COLUMNS = [
 ];
 const PROCEDURE_COLUMNS = [
   col("time", "Collection Time", "time"),
-  col("avg_elapsed_ms", "Avg Duration (ms)", "num2"),
-  col("avg_cpu_ms", "Avg CPU (ms)", "num2"),
+  col("avg_elapsed_ms", "Avg Duration (ms)", "rate"),
+  col("avg_cpu_ms", "Avg CPU (ms)", "rate"),
   col("elapsed_ms_per_second", "Duration (ms/sec)", "num2"),
   col("executions_per_second", "Executions (per second)", "num2"),
 ];
