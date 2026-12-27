@@ -36,9 +36,6 @@ namespace PerformanceMonitor.Common
     /// </summary>
     public static class PlanCacheBloatRule
     {
-        /// <summary>The server setting that caches a stub for an ad hoc batch, as <c>sys.configurations</c> names it.</summary>
-        public const string OptimizeForAdHocSetting = "optimize for ad hoc workloads";
-
         /// <summary>The <c>objtype</c> values the advice depends on (#13736).</summary>
         public const string AdHocObjType = "Adhoc";
 
