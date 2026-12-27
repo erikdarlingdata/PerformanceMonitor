@@ -116,6 +116,37 @@ public static class PgServerLogTail
         "The log grew by more than the 4 MB read window since the previous read, so this read took the last 4 MB and "
         + "log_bytes_skipped counts the bytes before it that no read covered (#4699)";
 
+    /// <summary>The sentence beside <see cref="ResumeFileMissingMeasurement"/> on the RDS route (#4708):
+    /// the self-hosted sentence names <c>log_directory</c> and a 4 MB read, neither of which exists there.</summary>
+    public const string RdsLogResumeLostNote =
+        "The RDS log file this collector had read up to is no longer listed, so this read fell back to the newest "
+        + "file's last 10,000 lines and whatever the old file received after the previous read was not collected";
+
+    /// <summary>The sentence beside <see cref="FilesSkippedByRotationMeasurement"/> on the RDS route (#4708).</summary>
+    public const string RdsLogFilesSkippedNote =
+        "More than one RDS log rotation happened between two reads: this read finished the file the previous read stopped "
+        + "in and read the newest one, and log_files_skipped_by_rotation counts the files between them that no read "
+        + "opened";
+
+    /// <summary>The fixed words of the Azure log read's sentence for bytes it left out.</summary>
+    public const string AzureLogSkippedNoteWords = "MB of the server log were not read, because one run reads at most";
+
+    /// <summary>The fixed words of the Azure log read's sentence for lines it could not parse.</summary>
+    public const string AzureLogUnreadableNoteWords = "line(s) of the server log could not be read";
+
+    /// <summary>The fixed words of the Google log read's sentence for log older than one read goes back.</summary>
+    public const string GoogleLogTooOldNoteWords = "was not read, because a read goes back at most";
+
+    /// <summary>The fixed words of the Google log read's sentence for a read that stopped early. The next run goes on from there, so nothing is lost.</summary>
+    public const string GoogleLogBehindNoteWords = "The log held more than one run reads";
+
+    /// <summary>Words of each note that says a successful log read left out lines no later read returns to.</summary>
+    public static IReadOnlyList<string> LostLinesNotes { get; } =
+    [
+        LogResumeLostNote, RdsLogResumeLostNote, LogFilesSkippedNote, RdsLogFilesSkippedNote, LogBytesSkippedNote, LogMatchesLimitedNote,
+        ForeignZoneLinesNote, AzureLogSkippedNoteWords, AzureLogUnreadableNoteWords, GoogleLogTooOldNoteWords,
+    ];
+
     /// <summary>
     /// The SQLSTATE PostgreSQL gives a <c>pg_read_file</c> slice that is not valid in the database encoding
     /// (#4735), <c>character_not_in_repertoire</c>. Recognised by this state, never by the message text.
