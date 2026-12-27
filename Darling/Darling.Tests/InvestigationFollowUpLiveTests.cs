@@ -271,6 +271,9 @@ VALUES (ARRAY[7], $1, $2, 'script', 'test')", connection))
             await IntervalAsync(connection, 5, 9, 1, forced.AddMinutes(-70), forced.AddMinutes(-15), forced.AddMinutes(5), 1000, 90_000, ct);
             await IntervalAsync(connection, 5, 9, 2, forced.AddMinutes(-10), forced.AddMinutes(20), forced.AddMinutes(25), 100, 50_000, ct);
             await IntervalAsync(connection, 5, 9, 3, forced.AddMinutes(50), forced.AddMinutes(80), forced.AddMinutes(85), 7, 2_000, ct);
+            /* #13642: plan 7 was busy in the mixed interval only, plan 8 ran twice after the force. */
+            await IntervalAsync(connection, 5, 7, 2, forced.AddMinutes(-10), forced.AddMinutes(20), forced.AddMinutes(25), 900, 50_000, ct);
+            await IntervalAsync(connection, 5, 8, 3, forced.AddMinutes(50), forced.AddMinutes(80), forced.AddMinutes(85), 2, 2_000, ct);
             /* Query 6 has only the interval the force falls in. */
             await IntervalAsync(connection, 6, 12, 2, forced.AddMinutes(-10), forced.AddMinutes(20), forced.AddMinutes(25), 100, 50_000, ct);
             if (captured)
@@ -289,6 +292,7 @@ VALUES ($1, $2, 7, 'srv-7', 'Sales', $3, $4, 'MANUAL', 0)", CollectionIdGenerato
             Assert.Equal(2.0, plan5.GetProperty("max_duration_ms").GetDouble());
             Assert.Equal(100, plan5.GetProperty("mixed_interval").GetProperty("executions").GetInt64());
             Assert.Equal(JsonValueKind.Null, five.GetProperty("note").ValueKind);
+            Assert.Equal(new long[] { 9, 8, 7 }, five.GetProperty("plans").EnumerateArray().Select(p => p.GetProperty("plan_id").GetInt64()).ToArray());
 
             var six = await SinceForceAsync(connection, 6, ct);
             Assert.Equal(JsonValueKind.Null, six.GetProperty("forced_plan").GetProperty("executions").ValueKind);

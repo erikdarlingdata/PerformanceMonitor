@@ -562,6 +562,33 @@ public sealed class QueryStoreOldWindowReadersLiveTests
             VALUES {string.Join(", ", forced.Select(static f => FormattableString.Invariant($"{f.Query}, {f.Plan}, 'MANUAL', 0")).Prepend("NULL, NULL, NULL, NULL").Select(v => $"(1, @at, @server_id, '{Server}', '{database}', {v})"))}
             """, at, ct);
 
+    /// <summary>#13608: a regression finding of a database whose name differs by case alone is about another query, so it answers nothing here.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_TakesTheFindingOfItsOwnDatabase_NotOfOneThatDiffersByCase()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(5), ct);
+
+        async Task SaveAsync(string database) =>
+            await new PgFindingStore(rig.Postgres).InsertFindingsAsync(
+                [
+                    new AnalysisFinding
+                    {
+                        ServerId = ServerId, ServerName = Server, AnalysisTime = S.AddHours(5), RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION",
+                        StoryPathHash = "h-" + database, StoryText = "", Category = "queries", Severity = 1.0,
+                        Remediation = new RemediationAction("PLAN_REGRESSION", "force", [new ForcePlanTarget(database, 5, 51)]),
+                    },
+                ],
+                new AnalysisContext { ServerId = ServerId, ServerName = Server, TimeRangeStart = S.AddHours(1), TimeRangeEnd = S.AddHours(5), CancellationToken = ct });
+
+        await SaveAsync("QSA");
+        Assert.Contains(ForcePlanBlockerNames.ParameterSensitivityCoFired, Unknown(await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct)));
+
+        await SaveAsync("qsA");
+        Assert.DoesNotContain(ForcePlanBlockerNames.ParameterSensitivityCoFired, Unknown(await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct)));
+    }
+
     private static string[] Unknown(JsonElement answer) =>
         answer.GetProperty("unknown").EnumerateArray().Select(static u => u.GetProperty("check").GetString()!).ToArray();
 

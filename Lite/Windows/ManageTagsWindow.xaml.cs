@@ -103,28 +103,55 @@ public partial class ManageTagsWindow : Window
 
     private TagNode? _selectedNode;
 
+    private readonly PerformanceMonitor.Ui.ReloadOrder _reloads = new();
+
+    /// <summary>Reads the tags and their servers. Tests replace it to choose which read ends last.</summary>
+    internal Func<Task<(List<ServerTag> Tags, List<ServerTagAssignment> Assignments)>> ReadTags { get; set; }
+
     /// <summary>True once anything changed, so the caller reloads the sidebar tree on close.</summary>
     public bool ChangedAny { get; private set; }
 
     public ManageTagsWindow(LocalDataService dataService, IReadOnlyList<ServerConnection> servers)
     {
         InitializeComponent();
+        Closed += (_, _) => _reloads.Close();
 
         _dataService = dataService;
+        /* #5457: both reads run on the pool, not the dispatcher: each takes the store read lock, which an archive or
+           compaction pass can hold, and the window would stop pumping input for as long. */
+        ReadTags = async () => (
+            await Task.Run(() => _dataService.GetServerTagsAsync()),
+            await Task.Run(() => _dataService.GetServerTagAssignmentsAsync()));
         _servers = servers;
         ServerCheckList.ItemsSource = _serverItems;
 
         Loaded += async (_, _) => await ReloadTagsAsync();
     }
 
+    /// <summary>
+    /// An assignment was saved. A reload that began before the save can hold the state without it, so the tags are read again
+    /// when one ran beside the save (#13606).
+    /// </summary>
+    private Task ReloadIfOneRanBesideAsync(int? mark) => _reloads.RanBeside(mark) ? ReloadTagsAsync() : Task.CompletedTask;
+
     private async Task ReloadTagsAsync()
     {
+        if (_reloads.Closed)
+        {
+            return;
+        }
+
+        var load = _reloads.Begin();
         try
         {
-            /* #5457: both reads run on the pool, not the dispatcher: each takes the store read lock, which an archive or
-               compaction pass can hold, and the window would stop pumping input for as long. */
-            _tags = await Task.Run(() => _dataService.GetServerTagsAsync());
-            var assignments = await Task.Run(() => _dataService.GetServerTagAssignmentsAsync());
+            var (tags, assignments) = await ReadTags();
+            /* #13606: a reload that began later owns the list. */
+            if (!_reloads.IsNewest(load))
+            {
+                return;
+            }
+
+            _tags = tags;
 
             _assignedServersByTag = new Dictionary<int, HashSet<int>>();
             foreach (var a in assignments)
@@ -144,8 +171,15 @@ public partial class ManageTagsWindow : Window
         catch (Exception ex)
         {
             AppLogger.Error("ManageTags", "Failed to load tags", ex);
-            MessageBox.Show(this, $"Could not load tags: {ex.Message}", "Manage Tags",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            if (_reloads.IsNewest(load))
+            {
+                MessageBox.Show(this, $"Could not load tags: {ex.Message}", "Manage Tags",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+        finally
+        {
+            _reloads.End(load);
         }
     }
 
@@ -370,6 +404,7 @@ public partial class ManageTagsWindow : Window
         }
 
         var tagId = _selectedNode.Tag.Id;
+        var mark = _reloads.Mark();
         try
         {
             if (!await WriteWhileWaitingAsync(
@@ -399,6 +434,7 @@ public partial class ManageTagsWindow : Window
             }
 
             ChangedAny = true;
+            await ReloadIfOneRanBesideAsync(mark);
         }
         catch (Exception ex)
         {
@@ -421,6 +457,7 @@ public partial class ManageTagsWindow : Window
         }
 
         var tagId = _selectedNode.Tag.Id;
+        var mark = _reloads.Mark();
         var ids = _serverItems.Where(i => i.IsChecked != assign).Select(i => i.ServerId).ToList();
         if (ids.Count == 0)
         {
@@ -464,6 +501,7 @@ public partial class ManageTagsWindow : Window
             }
 
             ChangedAny = true;
+            await ReloadIfOneRanBesideAsync(mark);
         }
         catch (Exception ex)
         {
