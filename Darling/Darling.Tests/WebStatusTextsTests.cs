@@ -167,6 +167,36 @@ public sealed class WebStatusTextsTests
         Assert.DoesNotContain("To read the active queries live", edit.GetProperty("text").GetString()!, StringComparison.Ordinal);
     }
 
+    /* #13644: the live rows, their count and the status line follow the picked databases, also after the read. */
+    [Fact]
+    public void TheLiveRead_FollowsThePickedDatabases_AndSaysWhatItLeftOut()
+    {
+        var runs = Run("edit").GetProperty("liveFiltered");
+        int[] Rows(string run) => runs.GetProperty(run).GetProperty("rows").EnumerateArray().Select(x => x.GetInt32()).ToArray();
+        string Text(string run) => runs.GetProperty(run).GetProperty("text").GetString()!;
+
+        Assert.Equal(new[] { 1 }, Rows("one"));
+        Assert.StartsWith("1 running request ", Text("one"), StringComparison.Ordinal);
+        Assert.Contains("other databases", Text("one"), StringComparison.Ordinal);
+        Assert.Equal(new[] { 2, 4 }, Rows("several"));
+        Assert.StartsWith("2 running requests ", Text("several"), StringComparison.Ordinal);
+        Assert.Equal(new[] { 1, 2, 4 }, Rows("all"));
+        Assert.DoesNotContain("other databases", Text("all"), StringComparison.Ordinal);
+
+        Assert.Empty(Rows("other"));
+        Assert.DoesNotContain("Nothing is running", Text("other"), StringComparison.Ordinal);
+        Assert.Contains("other databases", Text("other"), StringComparison.Ordinal);
+        /* The kept read is drawn again later, so an empty list names its time. */
+        Assert.Matches(" as of .*2026", Text("other"));
+
+        /* The filter hides nothing here, so the line does not say it does. */
+        foreach (var run in new[] { "idle", "monitorOnly" })
+        {
+            Assert.StartsWith("Nothing is running", Text(run), StringComparison.Ordinal);
+            Assert.DoesNotContain("other databases", Text(run), StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void TheActiveQueriesLiveBar_DrawsNothingWhenTheSessionProbeFailed()
     {

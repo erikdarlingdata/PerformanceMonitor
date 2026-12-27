@@ -36,7 +36,7 @@ public sealed class HypotheticalIndexRequestTests
         Assert.True(HypotheticalIndexRequest.TryParse(Valid, out var request));
         Assert.True(request.TryGetQueryId(out var queryId));
         Assert.Equal(-4149349750109407183L, queryId);
-        Assert.Equal("CREATE INDEX ON public.t13 (amount)", request.BuildCreateIndexStatement());
+        Assert.Equal("CREATE INDEX ON \"public\".\"t13\" (\"amount\")", request.BuildCreateIndexStatement());
     }
 
     /// <summary>
@@ -112,7 +112,7 @@ public sealed class HypotheticalIndexRequestTests
     {
         var request = new HypotheticalIndexRequest("1", "public", "t13", new[] { "status", "amount" }, null);
 
-        Assert.Equal("CREATE INDEX ON public.t13 (status, amount)", request.BuildCreateIndexStatement());
+        Assert.Equal("CREATE INDEX ON \"public\".\"t13\" (\"status\", \"amount\")", request.BuildCreateIndexStatement());
     }
 
 
