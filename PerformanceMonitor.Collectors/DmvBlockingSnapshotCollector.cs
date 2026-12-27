@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Collectors;
 /// Always-on DMV blocking snapshot (blocker to blocked pair rows from sys.dm_os_waiting_tasks and sys.dm_exec_*), the
 /// BPR-independent fallback for when the blocked_process_report XE captured nothing. The layered minimum-wait floors stay in
 /// lockstep with install/56. The monitor_loop is SYNTHETIC and NEGATIVE (seconds since 2020-01-01, negated) so a DMV episode
-/// never collides with a real, non-negative BPR monitorLoop.
+/// never collides with a real, non-negative BPR monitorLoop. On Azure SQL Database one run reads every database (#13667).
 /// </summary>
 public sealed class DmvBlockingSnapshotCollector : CollectorDefinitionBase<DmvBlockingSnapshotCollector.Row>
 {
@@ -58,7 +58,7 @@ public sealed class DmvBlockingSnapshotCollector : CollectorDefinitionBase<DmvBl
 
     /// <summary>
     /// Synthetic monitor_loop, NEGATIVE so it can never collide with a real (non-negative) BPR
-    /// monitorLoop. One value per cycle, distinct per second (collection cadence is >= 1 minute).
+    /// monitorLoop. One value per cycle, the same for every database it reads, distinct per second (collection cadence is >= 1 minute).
     /// </summary>
     public static int SyntheticMonitorLoop(DateTime collectionTime)
         => -(int)(collectionTime - s_monitorLoopEpoch).TotalSeconds;
@@ -381,7 +381,27 @@ IF OBJECT_ID(N'tempdb..#blocking') IS NOT NULL DROP TABLE #blocking;";
 
     public override string TargetTable => "dmv_blocking_snapshots";
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    /// <summary>
+    /// Azure SQL Database limits the session and wait views to the connected database, so the statement runs once in each
+    /// (#13667). A server added with a database name has a list of that one database.
+    /// </summary>
+    public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
+
+    /// <summary>A database that is also monitored as its own server is read there. <c>master</c> is read here (#13667).</summary>
+    public override bool SkipsSeparatelyMonitoredDatabases => true;
+
+    /// <summary>A pass over many databases stops starting new ones here, and the next pass goes on after the last one read (#13667).</summary>
+    public override TimeSpan? PassWallClockBudget => TimeSpan.FromSeconds(40);
+
+    /// <summary>One snapshot is one write, so a reader of the newest one never sees only some of the databases (#13667).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
+    /* #13667: on Azure SQL Database a request's database_id can differ from the id DB_NAME resolves, and every session the
+       statement sees is in the connected database. */
+    public override CollectorQuery BuildQuery(CollectorContext context) => new(
+        context.Target.IsAzureSqlDb
+            ? QueryText.Replace("DB_NAME(der_b.database_id)", "DB_NAME()", StringComparison.Ordinal)
+            : QueryText);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -421,7 +441,7 @@ IF OBJECT_ID(N'tempdb..#blocking') IS NOT NULL DROP TABLE #blocking;";
         while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(new Row(
-                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(0) ? context.CurrentDatabaseName : reader.GetString(0),
                 reader.IsDBNull(1) ? 0 : reader.GetInt32(1),
                 reader.IsDBNull(2) ? 0 : reader.GetInt32(2),
                 reader.IsDBNull(3) ? null : reader.GetDateTime(3),

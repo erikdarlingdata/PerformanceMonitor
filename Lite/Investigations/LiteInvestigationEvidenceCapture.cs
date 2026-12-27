@@ -242,7 +242,7 @@ LIMIT 10";
     internal static readonly string BlockedReportsSql = @"
 SELECT event_time, database_name, blocked_spid, blocked_ecid, blocking_spid, blocking_ecid, wait_time_ms, wait_resource, lock_mode,
        contentious_object, blocked_sql_text, blocking_sql_text, blocked_login_name, blocking_login_name, blocked_host_name,
-       blocking_host_name, blocking_client_app, blocking_status, blocked_process_report_xml
+       blocking_host_name, blocking_client_app, blocking_status, blocked_process_report_xml, /*SCOPE:*/ AS session_scope
 FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql) + @" AS ev
 ORDER BY event_time DESC, wait_time_ms DESC
 LIMIT 500";
@@ -802,11 +802,13 @@ ORDER BY collection_time DESC";
     /// A document the filter only cut values out of is not that marker.</summary>
     private static bool IsWithheldWhole(string? filtered) => SensitiveStatements.IsWithheldPlan(filtered);
 
-    private Task<List<BlockedReport>> ReadBlockedReportsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
-        WithConnectionAsync(async connection =>
+    private async Task<List<BlockedReport>> ReadBlockedReportsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
+    {
+        var sql = (await SessionScopeAsync(serverId).ConfigureAwait(false))(BlockedReportsSql);
+        return await WithConnectionAsync(async connection =>
         {
             var reports = new List<BlockedReport>();
-            using var command = Command(connection, BlockedReportsSql, serverId, from, to);
+            using var command = Command(connection, sql, serverId, from, to);
             using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -815,20 +817,21 @@ ORDER BY collection_time DESC";
                 reports.Add(new BlockedReport(
                     reader.GetDateTime(0), S(1), I(2), I(3), I(4), I(5),
                     reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6), CultureInfo.InvariantCulture),
-                    S(7), S(8), S(9), S(10), S(11), S(12), S(13), S(14), S(15), S(16), S(17), S(18)));
+                    S(7), S(8), S(9), S(10), S(11), S(12), S(13), S(14), S(15), S(16), S(17), S(18), reader.GetString(19)));
             }
 
             return reports;
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
+    }
 
     private async Task<SectionRead> ReadBlockingChainsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
         var reports = await ReadBlockedReportsAsync(serverId, from, to, cancellationToken).ConfigureAwait(false);
         var blockedBy = BlockedBy(reports);
         var chains = reports
-            .GroupBy(r => (r.BlockedSpid, r.BlockingSpid))
+            .GroupBy(r => (r.Blocked, r.Blocking))
             .Select(g => g.OrderByDescending(r => r.WaitMs).ThenByDescending(r => r.EventTime).First())
-            .OrderByDescending(r => r.WaitMs).ThenBy(r => r.BlockedSpid).ThenBy(r => r.BlockingSpid)
+            .OrderByDescending(r => r.WaitMs).ThenBy(r => r.BlockedSpid).ThenBy(r => r.BlockingSpid).ThenBy(r => r.Scope, StringComparer.Ordinal)
             .Take(SectionRows)
             .ToList();
         var rows = chains.ConvertAll(r => new JsonObject
@@ -839,7 +842,7 @@ ORDER BY collection_time DESC";
             ["blocked_ecid"] = r.BlockedEcid,
             ["blocking_spid"] = r.BlockingSpid,
             ["blocking_ecid"] = r.BlockingEcid,
-            ["head_blocker_spid"] = HeadOf(r.BlockedSpid, blockedBy),
+            ["head_blocker_spid"] = HeadOf(r.Blocked, blockedBy).Spid,
             ["wait_time_ms"] = r.WaitMs,
             ["wait_resource"] = r.WaitResource,
             ["lock_mode"] = r.LockMode,
@@ -860,12 +863,12 @@ ORDER BY collection_time DESC";
         var reports = await ReadBlockedReportsAsync(serverId, from, to, cancellationToken).ConfigureAwait(false);
         var blockedBy = BlockedBy(reports);
         var heads = reports
-            .GroupBy(r => HeadOf(r.BlockedSpid, blockedBy))
-            .Select(g => (Newest: reports.Where(r => r.BlockingSpid == g.Key).OrderByDescending(r => r.EventTime).FirstOrDefault(),
+            .GroupBy(r => HeadOf(r.Blocked, blockedBy))
+            .Select(g => (Newest: reports.Where(r => r.Blocking == g.Key).OrderByDescending(r => r.EventTime).FirstOrDefault(),
                           Blocked: g.Count(),
                           MaxWait: g.Max(r => r.WaitMs)))
             .Where(h => h.Newest is not null && h.Newest.BlockingSpid != 0)
-            .OrderByDescending(h => h.Blocked).ThenByDescending(h => h.MaxWait).ThenBy(h => h.Newest!.BlockingSpid)
+            .OrderByDescending(h => h.Blocked).ThenByDescending(h => h.MaxWait).ThenBy(h => h.Newest!.BlockingSpid).ThenBy(h => h.Newest!.Scope, StringComparer.Ordinal)
             .Take(SectionRows)
             .Select(h => (Newest: h.Newest!, h.Blocked, h.MaxWait,
                           /* #4348: the report goes through the statement filter whole before it is parsed. */
@@ -1139,21 +1142,26 @@ ORDER BY collection_time DESC";
         return objects;
     }
 
-    /// <summary>One blocked-process report as the two blocking sections read it.</summary>
+    /// <summary>One blocked-process report as the two blocking sections read it. <c>Scope</c> is what its session ids are unique in (#13667).</summary>
     private sealed record BlockedReport(
         DateTime EventTime, string? Database, int BlockedSpid, int BlockedEcid, int BlockingSpid, int BlockingEcid, long WaitMs,
         string? WaitResource, string? LockMode, string? ContentiousObject, string? BlockedSql, string? BlockingSql,
         string? BlockedLogin, string? BlockingLogin, string? BlockedHost, string? BlockingHost, string? BlockingApp,
-        string? BlockingStatus, string? ReportXml);
+        string? BlockingStatus, string? ReportXml, string Scope)
+    {
+        public (string Scope, int Spid) Blocked => (Scope, BlockedSpid);
 
-    /// <summary>The session at the head of <paramref name="spid"/>'s chain: follow blocked to blocking through the window's
+        public (string Scope, int Spid) Blocking => (Scope, BlockingSpid);
+    }
+
+    /// <summary>The session at the head of <paramref name="session"/>'s chain: follow blocked to blocking through the window's
     /// reports (the newest report per blocked session) until a session that is not itself blocked; a cycle stops where it
     /// closes.</summary>
-    private static int HeadOf(int spid, Dictionary<int, int> blockedBy)
+    private static (string Scope, int Spid) HeadOf((string Scope, int Spid) session, Dictionary<(string Scope, int Spid), (string Scope, int Spid)> blockedBy)
     {
-        var seen = new HashSet<int> { spid };
-        var head = spid;
-        while (blockedBy.TryGetValue(head, out var next) && next != 0 && seen.Add(next))
+        var seen = new HashSet<(string Scope, int Spid)> { session };
+        var head = session;
+        while (blockedBy.TryGetValue(head, out var next) && next.Spid != 0 && seen.Add(next))
             head = next;
         return head;
     }
@@ -1235,11 +1243,11 @@ ORDER BY collection_time DESC";
         length > 0 && char.IsHighSurrogate(text[length - 1]) ? text[..(length - 1)] : text[..length];
 
     /// <summary>The newest report's blocking session per blocked session.</summary>
-    private static Dictionary<int, int> BlockedBy(IEnumerable<BlockedReport> reports)
+    private static Dictionary<(string Scope, int Spid), (string Scope, int Spid)> BlockedBy(IEnumerable<BlockedReport> reports)
     {
-        var blockedBy = new Dictionary<int, int>();
+        var blockedBy = new Dictionary<(string Scope, int Spid), (string Scope, int Spid)>();
         foreach (var r in reports.OrderByDescending(r => r.EventTime))
-            blockedBy.TryAdd(r.BlockedSpid, r.BlockingSpid);
+            blockedBy.TryAdd(r.Blocked, r.Blocking);
         return blockedBy;
     }
 

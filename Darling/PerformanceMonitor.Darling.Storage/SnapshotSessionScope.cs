@@ -26,6 +26,15 @@ public static class SnapshotSessionScope
     /// <see cref="Of"/> for a read over many servers, or one whose $1 is not the server_id: the row's own <c>server_id</c> decides.
     /// The list of Azure SQL Databases is read once per statement, not once per row.
     /// </summary>
-    public static string OfRow(string qualifier) =>
-        $"(CASE WHEN {qualifier}server_id = ANY (ARRAY(SELECT s.server_id FROM servers AS s WHERE s.sql_engine_edition = 5)) THEN COALESCE({qualifier}database_name, '') ELSE '' END)";
+    public static string OfRow(string qualifier) => $"{Head}{qualifier}{Middle}{qualifier}{Tail}";
+
+    /// <summary><see cref="OfRow"/> with no alias, for a constant SQL text.</summary>
+    public const string OfRowUnqualified = Head + Middle + Tail;
+
+    /// <summary><see cref="OfRow"/> for the alias <c>v</c>, for a constant SQL text.</summary>
+    public const string OfRowV = Head + "v." + Middle + "v." + Tail;
+
+    private const string Head = "(CASE WHEN ";
+    private const string Middle = "server_id = ANY (ARRAY(SELECT s.server_id FROM servers AS s WHERE s.sql_engine_edition = 5)) THEN COALESCE(";
+    private const string Tail = "database_name, '') ELSE '' END)";
 }
