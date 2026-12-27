@@ -199,15 +199,17 @@ public sealed class PgAnalysisFalseCardsLiveTests
         Assert.Equal(!measuredZero, headline.Contains(readAt, StringComparison.Ordinal));
     }
 
-    /// <summary>#13617: a run after the blocking that left log lines out leaves the zero unknown, whatever a later clean run read. A read
-    /// that was only behind has caught up by then, and a note about plans says nothing about lock waits.</summary>
+    /// <summary>#13617: a run in the window that left log lines out leaves the zero unknown, whatever a later clean run read. A run
+    /// that was only behind, or did not look, has caught up by then, and a note about plans says nothing about lock waits.</summary>
     [Theory]
     [InlineData(PgServerLogTail.LogBytesSkippedNote, 20, true, false)]
     [InlineData(PgServerLogTail.RdsLogFilesSkippedNote, 20, true, false)]
     [InlineData("1.0 " + PgServerLogTail.AzureLogSkippedNoteWords + " 8 MB", 20, true, false)]
-    [InlineData(PgServerLogTail.LogBytesSkippedNote, 45, true, true)]
+    [InlineData(PgServerLogTail.LogBytesSkippedNote, 45, true, false)]
     [InlineData(PgServerLogTail.GoogleLogBehindNoteWords, 20, true, true)]
     [InlineData(PgServerLogTail.GoogleLogBehindNoteWords, 20, false, false)]
+    [InlineData(CollectorHealthClassifier.DidNotLookNoteWords, 45, true, true)]
+    [InlineData(CollectorHealthClassifier.DidNotLookNoteWords, 20, false, false)]
     [InlineData(PgPlanCaptureCollector.UnreadablePlanNote, 20, true, true)]
     public async Task NoLockWaitLine_IsNotAMeasuredZero_WhenTheLogReadLeftLinesOut(string note, int noteMinutesAgo, bool cleanRunAfter, bool measuredZero)
     {

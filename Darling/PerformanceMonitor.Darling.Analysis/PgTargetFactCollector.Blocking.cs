@@ -194,7 +194,7 @@ looked AS (
         COUNT(*)                                                                             AS log_captures,
         MAX(collection_time)                                                                 AS last_log_read_at,
         MAX(collection_time) FILTER (WHERE error_message LIKE ANY ($4::TEXT[]))              AS last_lost_lines_at,
-        MAX(collection_time) FILTER (WHERE error_message LIKE $5::TEXT)                      AS last_behind_at
+        MAX(collection_time) FILTER (WHERE error_message LIKE ANY ($5::TEXT[]))              AS last_behind_at
     FROM collection_log
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -223,10 +223,11 @@ CROSS JOIN looked AS l";
 
     /// <summary><c>$4</c> of <see cref="PgTargetLockWaitEventsSql"/>: LIKE patterns for the notes of a successful log read that left lines out for good.</summary>
     public static string[] LostLogLinesPatterns { get; } =
-        [.. PgServerLogTail.LostLinesNotes.Append(CollectorHealthClassifier.DidNotLookNoteWords).Select(ContainsPattern)];
+        [.. PgServerLogTail.LostLinesNotes.Select(ContainsPattern)];
 
-    /// <summary><c>$5</c> of <see cref="PgTargetLockWaitEventsSql"/>: the LIKE pattern for the note of a log read that stopped before the end of the log.</summary>
-    public static string LogReadBehindPattern { get; } = ContainsPattern(PgServerLogTail.GoogleLogBehindNoteWords);
+    /// <summary><c>$5</c> of <see cref="PgTargetLockWaitEventsSql"/>: LIKE patterns for the notes of a run that did not reach the end of the log. The next read goes on from there.</summary>
+    public static string[] LogReadBehindPatterns { get; } =
+        [ContainsPattern(PgServerLogTail.GoogleLogBehindNoteWords), ContainsPattern(CollectorHealthClassifier.DidNotLookNoteWords)];
 
     private static string ContainsPattern(string words) =>
         "%" + words.Replace(@"\", @"\\", StringComparison.Ordinal).Replace("%", @"\%", StringComparison.Ordinal).Replace("_", @"\_", StringComparison.Ordinal) + "%";
@@ -680,7 +681,7 @@ LIMIT 25";
         cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
         cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
         cmd.Parameters.AddWithValue(LostLogLinesPatterns);
-        cmd.Parameters.AddWithValue(LogReadBehindPattern);
+        cmd.Parameters.AddWithValue(LogReadBehindPatterns);
 
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         if (!await reader.ReadAsync(context.CancellationToken))
@@ -761,8 +762,8 @@ LIMIT 25";
                 fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
                 fact.Metadata[PgTargetScorer.LockWaitReasonLogReadTooEarlyKey] = 1;
             }
-            /* No later run returns to lost lines. A read that is behind has caught up once a later run says nothing. */
-            else if (lastLostLinesAt >= lastBlockingAt || (lastBehindAt is not null && lastBehindAt == lastLogReadAt))
+            /* The zero speaks of the whole window, and no later run returns to lost lines. A read that is behind has caught up once a later run says nothing. */
+            else if (lastLostLinesAt is not null || (lastBehindAt is not null && lastBehindAt == lastLogReadAt))
             {
                 fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
                 fact.Metadata[PgTargetScorer.LockWaitReasonLogReadIncompleteKey] = 1;

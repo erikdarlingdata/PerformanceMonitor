@@ -1386,7 +1386,7 @@ VALUES ($1, $2, $3, $4, $5, 'lock_wait', 'LOG', '00000', 'appdb', 'app', 'web',
                 read.Parameters.AddWithValue(start);
                 read.Parameters.AddWithValue(end);
                 read.Parameters.AddWithValue(PgTargetFactCollector.LostLogLinesPatterns);
-                read.Parameters.AddWithValue(PgTargetFactCollector.LogReadBehindPattern);
+                read.Parameters.AddWithValue(PgTargetFactCollector.LogReadBehindPatterns);
                 using var reader = await read.ExecuteReaderAsync(ct);
                 Assert.True(await reader.ReadAsync(ct));
                 shapes.Add(new LockWaitShape(
