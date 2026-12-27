@@ -53,6 +53,7 @@ public sealed class McpSqlRangeBeforeAddedLiveTests
     [InlineData("get_query_heatmap", false)]
     [InlineData("get_query_store_regressions", false)]
     [InlineData("get_collection_log", false)]
+    [InlineData("get_daily_summary", false)]
     [InlineData("get_daily_summary_range", false)]
     [InlineData("get_database_sizes", false)]
     [InlineData("get_health_parser_system_health", false)]
@@ -143,6 +144,7 @@ public sealed class McpSqlRangeBeforeAddedLiveTests
             "get_query_heatmap" => DarlingMcpQueryHeatmapTools.GetQueryHeatmap(ds, name, as_of: asOf, cancellationToken: ct),
             "get_query_store_regressions" => DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(ds, name, as_of: asOf, cancellationToken: ct),
             "get_collection_log" => DarlingMcpDataTools.GetCollectionLog(ds, name, as_of: asOf, cancellationToken: ct),
+            "get_daily_summary" => DarlingMcpHealthTools.GetDailySummary(ds, name, summary_date: asOf[..10], cancellationToken: ct),
             "get_daily_summary_range" => DarlingMcpHealthTools.GetDailySummaryRange(ds, name, days_back: 2, as_of: asOf, cancellationToken: ct),
             "get_database_sizes" => DarlingMcpObjectStatsTools.GetDatabaseSizes(ds, name, as_of: asOf, cancellationToken: ct),
             "get_health_parser_system_health" => DarlingMcpHealthParserTools.GetSystemHealth(ds, name, as_of: asOf, cancellationToken: ct),

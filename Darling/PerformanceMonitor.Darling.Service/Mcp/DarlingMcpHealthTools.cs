@@ -177,10 +177,10 @@ public sealed class DarlingMcpHealthTools
                "empty" (we looked and found nothing) was the wrong word. This server could have the day and does
                not, which is "unavailable", and it sends the caller to collection health. */
             if (!row.HasData)
-                return McpHelpers.Status(
+                return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, row.SummaryDate.Date, row.SummaryDate.Date.AddDays(1), McpHelpers.Status(
                     "unavailable",
                     $"No data collected for {resolved.DisplayName} on {row.SummaryDate:yyyy-MM-dd}. Nothing was collected that day, so this is a gap in collection, not a quiet day: check get_collection_health.",
-                    new { summary_date = row.SummaryDate.ToString("yyyy-MM-dd"), overall_health = row.HealthBand.ToString() });
+                    new { summary_date = row.SummaryDate.ToString("yyyy-MM-dd"), overall_health = row.HealthBand.ToString() }), cancellationToken);
 
             return JsonSerializer.Serialize(new
             {
