@@ -145,10 +145,10 @@ public static class QueryStoreTrendRouting
     /// The rollup-routed trend SQL. $1 server_id, $2/$3 window (naive UTC), $4 the raw boundary. $5 is the viewer's
     /// database filter (#1319) on every arm. The rollup arm uses <c>bucket &lt; $3</c>: a bucket is stamped at its START.
     /// <para>A bucket or interval that overlaps the window's start is returned whole (#13035), so the first point can be
-    /// stamped before $2. An interval that started below $4 is the exception: the raw arm never takes it.</para>
+    /// stamped before $2.</para>
     /// <para>The rollup arm takes buckets strictly BELOW $4 and raw at or above it, so a refresh between probe and read
-    /// cannot serve a bucket twice. An interval starting below $4 lags until the next refresh: never admit it to the
-    /// raw arm by <c>collection_time</c>, which counts it twice.</para>
+    /// cannot serve a bucket twice. An interval that started below $4 is read from raw only when no row of it was
+    /// collected below $4 (#13458): the rollup holds every other one. It joins the hourly point of its start hour.</para>
     /// <para>Raw chunk floor <c>GREATEST($2 - 1 day, $4) - 1 hour</c>, ceiling <c>$3 + 1 day</c> (the largest
     /// <c>INTERVAL_LENGTH_MINUTES</c>). Legacy rows (<c>interval_start_time_utc IS NULL</c>) below $4 come from the
     /// rollup.</para>
@@ -160,15 +160,82 @@ public static class QueryStoreTrendRouting
         var rollupFilter = withDatabaseFilter
             ? "\n    AND   ($5::text[] IS NULL OR database_name = ANY($5))"
             : "";
-        var rawFilter = withDatabaseFilter
-            ? "\n            AND   ($5::text[] IS NULL OR database_name = ANY($5))"
-            : "";
         var legacyFilter = withDatabaseFilter
             ? "\n    AND   ($5::text[] IS NULL OR database_name = ANY($5))"
             : "";
 
         return $"""
-WITH rollup_points AS
+WITH identified AS
+(
+    SELECT
+        database_name,
+        query_id,
+        plan_id,
+        runtime_stats_interval_id,
+        first_execution_time,
+        execution_type_desc,
+        replica_role,
+        interval_start_time_utc,
+        interval_end_time_utc,
+        execution_count,
+        avg_duration_us,
+        collection_time AS snapshot_time,
+        MIN(collection_time) OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+        ) AS first_collected,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
+    FROM query_store_stats
+    WHERE server_id = $1
+    /* #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound is
+       the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start. */
+    AND   interval_start_time_utc >= $2 - interval '1 day'
+    AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
+    AND   interval_start_time_utc < $3
+    /* Tail-tight chunk exclusion — the #2736 fix. See the builder remarks for both margins. */
+    AND   collection_time >= GREATEST($2 - interval '1 day', $4) - interval '1 hour'
+    AND   collection_time <= $3 + interval '1 day'
+    AND   interval_start_time_utc IS NOT NULL{legacyFilter}
+),
+late_intervals AS
+(
+    /* #13458: started below $4 with no row collected below $4. The scan above shows the last hour below $4, so
+       only an interval that started before that hour needs the probe. */
+    SELECT
+        date_trunc('hour', i.interval_start_time_utc) AS point_time,
+        i.execution_count * i.avg_duration_us / 1000.0 AS total_duration_ms,
+        i.execution_count AS total_executions
+    FROM identified AS i
+    WHERE i.rn = 1
+    AND   i.interval_start_time_utc < $4
+    AND   i.first_collected >= $4
+    AND
+    (
+        i.interval_start_time_utc >= $4 - interval '1 hour'
+        OR NOT EXISTS
+        (
+            SELECT 1
+            FROM query_store_stats AS held
+            WHERE held.server_id = $1
+            AND   held.collection_time >= $2 - interval '1 day'
+            AND   held.collection_time >= i.interval_start_time_utc
+            AND   held.collection_time < $4 - interval '1 hour'
+            AND   held.interval_start_time_utc IS NOT NULL
+            AND   held.database_name IS NOT DISTINCT FROM i.database_name
+            AND   held.query_id IS NOT DISTINCT FROM i.query_id
+            AND   held.plan_id IS NOT DISTINCT FROM i.plan_id
+            AND   held.runtime_stats_interval_id IS NOT DISTINCT FROM i.runtime_stats_interval_id
+            AND   held.first_execution_time IS NOT DISTINCT FROM i.first_execution_time
+            AND   held.execution_type_desc IS NOT DISTINCT FROM i.execution_type_desc
+            AND   held.replica_role IS NOT DISTINCT FROM i.replica_role
+        )
+    )
+),
+hourly_points AS
 (
     /* The materialized region: one point per collection-hour bucket, already deduped at interval grain by
        L1's last() — the sum here is a rollup scan, not a rank. Weighted sums recompose the same
@@ -185,6 +252,20 @@ WITH rollup_points AS
     AND   bucket < $4{rollupFilter}
     GROUP BY bucket
 ),
+rollup_points AS
+(
+    SELECT
+        point_time,
+        SUM(total_duration_ms) AS total_duration_ms,
+        SUM(total_executions) AS total_executions
+    FROM
+    (
+        SELECT point_time, total_duration_ms, total_executions FROM hourly_points
+        UNION ALL
+        SELECT point_time, total_duration_ms, total_executions FROM late_intervals
+    ) AS h
+    GROUP BY point_time
+),
 placed AS
 (
     /* Arm 1 (#1841 tier 2), restricted to the unmaterialized tail: dedup each interval to its FINAL
@@ -196,33 +277,9 @@ placed AS
         execution_count,
         avg_duration_us,
         snapshot_time
-    FROM
-    (
-        SELECT
-            interval_start_time_utc,
-            interval_end_time_utc,
-            execution_count,
-            avg_duration_us,
-            collection_time AS snapshot_time,
-            ROW_NUMBER() OVER
-            (
-                PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-                ORDER BY collection_time DESC, execution_count DESC
-            ) AS rn
-        FROM query_store_stats
-        WHERE server_id = $1
-        /* #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound is
-           the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start. */
-        AND   interval_start_time_utc >= $2 - interval '1 day'
-        AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
-        AND   interval_start_time_utc >= $4
-        AND   interval_start_time_utc < $3
-        /* Tail-tight chunk exclusion — the #2736 fix. See the builder remarks for both margins. */
-        AND   collection_time >= GREATEST($2 - interval '1 day', $4) - interval '1 hour'
-        AND   collection_time <= $3 + interval '1 day'
-        AND   interval_start_time_utc IS NOT NULL{rawFilter}
-    ) AS identified
+    FROM identified
     WHERE rn = 1
+    AND   interval_start_time_utc >= $4
 
     UNION ALL
 
