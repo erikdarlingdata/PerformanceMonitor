@@ -503,11 +503,25 @@ public sealed partial class DarlingMcpDataTools
             Add(await read(DatabaseFilter.Of(group.Databases), HoursOf(group.Start, group.End), WindowEndText(group.End.AddDays(-shiftDays))), group.Databases);
         }
 
-        /* The first read has no list and a later one has rows: its window's facts are still the ones the page reads. */
-        if (listRead is not null && compared is { } listed && first is not null && !HasList(first) && answers.Any(HasRows))
+        /* The first read has no list and a later one has rows: its window's facts are still the ones the page reads, unless the store holds nothing
+           of that window. A read by keys always has the list, so it takes the same step. */
+        var windowStart = window.Start.AddDays(-shiftDays);
+        if (first is not null && compared is { } listed)
         {
-            answers.Remove(first);
-            answers.Insert(0, await listRead(listed, HoursOf(window.Start, window.End), end));
+            if (listRead is not null && !HasList(first) && answers.Any(HasRows))
+            {
+                var list = await listRead(listed, HoursOf(window.Start, window.End), end);
+                if (!HoldsNothing(list, windowStart))
+                {
+                    answers.Remove(first);
+                    answers.Insert(0, list);
+                }
+            }
+            else if (answers.Count > 1 && answers[0] == first && HoldsNothing(first, windowStart))
+            {
+                answers.RemoveAt(0);
+                answers.Add(first);
+            }
         }
 
         if (answers.Count == 0 && noDataAnswer is not null)
@@ -533,14 +547,14 @@ public sealed partial class DarlingMcpDataTools
             return answers[0];
         }
 
-        if (reply["queries"] is not null && (answers.Count > 1 || othersHaveNoData))
+        if (reply["queries"] is not null && (answers.Count > 1 || noData.Count > 0 || othersHaveNoData))
         {
             reply[WindowEndKey] = end;
         }
 
         try
         {
-            await AddCountedFromAsync(postgres, resolved.ServerId, reply, window, databases, window.Start.AddDays(-shiftDays), cancellationToken);
+            await AddCountedFromAsync(postgres, resolved.ServerId, reply, window, databases, windowStart, cancellationToken);
             AddComparedHours(reply, window, hoursBack, shiftDays);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -598,12 +612,17 @@ public sealed partial class DarlingMcpDataTools
 
     private static bool HasRows(string answer) => JsonNode.Parse(answer) is JsonObject reply && reply["queries"] is JsonArray { Count: > 0 };
 
+    /// <summary>#13437: a list without rows over a window of which the store holds no row of any database. It is marked as held in part from its own start on.</summary>
+    private static bool HoldsNothing(string answer, DateTime start) =>
+        JsonNode.Parse(answer) is JsonObject reply && reply["queries"] is JsonArray { Count: 0 } && (bool?)reply["window_truncated"] == true
+        && ReplyTime(reply, "effective_start") <= start;
+
     private static bool HasRowsOrIsEmpty(string answer) =>
         JsonNode.Parse(answer) is JsonObject reply && (reply["queries"] is JsonArray || (string?)reply["status"] == "empty");
 
     /// <summary>
     /// #13437: names the length of the window when it is not the asked one, and on the rows of a database with a window of its own that window's length
-    /// when it is another one. A half held in part counts from the same start for all of them.
+    /// when it is another one. A half held in part counts from the same start for all of them, but a window that ends before that start counts whole.
     /// </summary>
     private static void AddComparedHours(JsonObject reply, QueryStoreFinishedIntervals.Window window, int hoursBack, int shiftDays)
     {
@@ -619,7 +638,7 @@ public sealed partial class DarlingMcpDataTools
 
         var heldFrom = ReplyTime(reply, "counted_from") ?? ((bool?)reply["window_truncated"] == true ? ReplyTime(reply, "effective_start") : null);
         double Held(DateTime start, DateTime end) =>
-            (end.AddDays(-shiftDays) - (heldFrom > start.AddDays(-shiftDays) ? heldFrom.Value : start.AddDays(-shiftDays))).TotalHours;
+            (end.AddDays(-shiftDays) - (heldFrom > start.AddDays(-shiftDays) && heldFrom < end.AddDays(-shiftDays) ? heldFrom.Value : start.AddDays(-shiftDays))).TotalHours;
         var held = Held(window.Start, window.End);
         foreach (var group in window.Late.Where(group => Math.Abs(Held(group.Start, group.End) - held) > 1e-9))
         {
