@@ -292,7 +292,7 @@ public static class DarlingPgBlockingReader
     /// <summary>
     /// #2714: <see cref="PgBlockingChainsSql"/>'s candidates deduped to each root's worst sample BEFORE the row limit, so
     /// one persistent blocker cannot fill the LIMIT and push another root out of the alert. Identity matches
-    /// <c>DarlingWorker.WorstPgBlockingChainPerRoot</c>. A separate query: the MCP tool and grid want repeated samples.
+    /// <c>DarlingWorker.WorstPgBlockingChainPerRoot</c>. A separate query: the grid, and the MCP tool without one_per_root, want repeated samples.
     /// </summary>
     public const string PgBlockingChainsDedupedByRootSql =
         "WITH candidates AS (\n" +

@@ -53,6 +53,7 @@ public partial class ServerTab : UserControl
                 UniqueQueries = r.UniqueQueries,
                 PeakBlockMs = r.MaxBlockDurationMs,
                 Purged = r.DataState == DailySummaryDataState.Purged,
+                PastHorizon = r.DataState == DailySummaryDataState.PastHorizon,
                 DataNote = r.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(r.DataState, horizon, r.SignalSourcesPresent, r.Watch) : null,
                 ShortDataNote = DailySummaryRetention.ShortNote(r.DataState, r.Watch),
                 WatchSentence = r.Watch?.Sentence,

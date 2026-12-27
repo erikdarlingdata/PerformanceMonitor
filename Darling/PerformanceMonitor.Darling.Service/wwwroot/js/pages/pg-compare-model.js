@@ -75,23 +75,36 @@ function asEmpty(res) {
   return nothing ? { ...res, kind: "empty", status: d.status, message: d.finding, hints: d.hints } : res;
 }
 
-/* #13250: how much of `period` ({startMs, endMs}) a reply's figures cover: `{partial, from, hours}`. `from` is where the data of a period held in
-   part starts, and `hours` the held length. Both are null when the reply names no usable start. get_pg_write_stats ends at its last sample, `window_end`. */
+/* #13250: how much of `period` ({startMs, endMs}) a reply's figures cover: `{partial, from, until, hours}`. `from` is where the data of a period held
+   in part starts late, `until` where it ends early (#13575), and `hours` the held length. get_pg_write_stats ends at its last sample, `window_end`. */
 function heldOf(res, period) {
   const asked = period ? (period.endMs - period.startMs) / HOUR : null;
   const d = res.data;
+  const last = parseUtc(d.last_sample_utc);
+  const until = last ? last.toISOString() : null;
   if (d.window_truncated !== true) {
     if (res.keptHours) return { partial: true, from: null, hours: null };
+    /* #13455: a gap at the period's start that is too short for the window note. The web read names the first sample after it. */
+    const late = parseUtc(d.first_sample_utc);
     const first = parseUtc(d.window_start);
-    const last = parseUtc(d.window_end);
-    const sampled = first && last ? (last.getTime() - first.getTime()) / HOUR : 0;
+    if ((late || last) && period) {
+      const ends = last || parseUtc(d.window_end || d.window_end_utc);
+      /* A reply with no first sample starts at the period's start, measured back from the end the service answered for. */
+      const asksTo = parseUtc(d.window_end_utc);
+      const starts = late || first;
+      const startMs = starts ? starts.getTime() : (asksTo ? asksTo.getTime() : period.endMs) - (period.endMs - period.startMs);
+      const held = ((ends ? ends.getTime() : period.endMs) - startMs) / HOUR;
+      return { partial: true, from: late ? late.toISOString() : null, until, hours: held > 0 ? held : null };
+    }
+    const newest = parseUtc(d.window_end);
+    const sampled = first && newest ? (newest.getTime() - first.getTime()) / HOUR : 0;
     return { partial: false, from: null, hours: sampled > 0 ? sampled : asked };
   }
   const start = parseUtc(d.effective_start);
-  const end = parseUtc(d.effective_end || d.window_end || d.window_end_utc);
+  const end = last || parseUtc(d.effective_end || d.window_end || d.window_end_utc);
   const endMs = end ? end.getTime() : period ? period.endMs : null;
   const hours = start && endMs != null ? (endMs - start.getTime()) / HOUR : 0;
-  return hours > 0 ? { partial: true, from: start.toISOString(), hours } : { partial: true, from: null, hours: null };
+  return hours > 0 ? { partial: true, from: start.toISOString(), until, hours } : { partial: true, from: start ? start.toISOString() : null, until, hours: null };
 }
 
 /* One side of a section: the read's result as ok / partly / why not. `period` is the one it was asked for. */
@@ -100,8 +113,9 @@ export function sideOf(reply, period) {
   if (res && res.kind === "data" && res.data) {
     const d = res.data;
     /* #13244: the web read sends range_start_held only when its coverage check ran and the data starts at or before the period's start. It is absent for
-       90 minutes or less and after a failed check. A cut list may hide a row. The period's end and gaps in it are not checked. */
-    return { ok: true, data: d, ...heldOf(res, period), whole: d.range_start_held === true && !res.keptHours && d.truncated !== true };
+       90 minutes or less and after a failed check. A cut list may hide a row. #13575: last_sample_utc says that the data ends early, for the five reads
+       of samples and runs only. Gaps inside a period are not checked. */
+    return { ok: true, data: d, ...heldOf(res, period), whole: d.range_start_held === true && !d.last_sample_utc && !res.keptHours && d.truncated !== true };
   }
   const why = res && res.message ? String(res.message).replace(/\s+/g, " ").trim() : "no data";
   const watched = watchedAndEmpty(res);
@@ -272,8 +286,10 @@ function activityGaps(e, l) {
 
 /* Without the collected setting the reply infers io_timing_tracked from the rows, so nothing is said of the setting then. */
 const timingGuessed = (d) => String(d.io_timing_source || "").startsWith("inferred");
+const timingChanged = (d) => (d.io_timing_changes || []).length > 0 || d.io_timing_part_only === true;
 const ioGaps = (e, l) => [
-  sideNote(e, l, (d) => d.io_timing_tracked === false && !timingGuessed(d), "Read time was not measured. It needs track_io_timing."),
+  sideNote(e, l, timingChanged, "track_io_timing changed, so read time covers only a part and is left out."),
+  sideNote(e, l, (d) => d.io_timing_tracked === false && !timingGuessed(d) && !timingChanged(d), "Read time was not measured. It needs track_io_timing."),
   sideNote(e, l, (d) => d.io_timing_tracked === false && timingGuessed(d), "No read time was recorded."),
   sideNote(e, l, (d) => d.write_counters_tracked_anywhere === false, "Writes were not counted."),
 ].filter(Boolean).map((text) => ({ text, quiet: true }));
@@ -590,12 +606,16 @@ function partNote(earlier, later, rows, compares) {
   const parts = [["the earlier period", earlier], ["the later period", later]].filter(([, side]) => side.ok && side.partial);
   if (!parts.length) return null;
   const two = parts.length === 2;
-  const starts = parts.map(([name, side]) => (two ? "the data of " + name : "its data") + " starts at " + (side.from ? localTime(side.from) : "a time the reply does not name"));
+  const spans = parts.map(([name, side]) => {
+    const late = side.from || !side.until ? "starts at " + (side.from ? localTime(side.from) : "a time the reply does not name") : null;
+    const early = side.until ? "ends at " + localTime(side.until) : null;
+    return (two ? "the data of " + name : "its data") + " " + [late, early].filter(Boolean).join(" and ");
+  });
   const fromZero = earlier.partial && (rows || []).some((r) => r.length === 4 && r[3] === dash && r[1] !== dash && r[2] !== dash);
   const change = !compares ? "" : ", and the change of a total " +
     (heldHoursKnown(earlier, later) ? "compares hourly rates" + (fromZero ? " (" + dash + " from 0, which may not be new)" : "") : "shows " + dash + ", because the held hours are not known");
-  return "The store holds only part of " + (two ? "each period" : parts[0][0]) + ": " + starts.join(" and ") +
-    ", so " + (two ? "each period's figures cover only the part after its start" : "its figures cover only the part after it") + change + ".";
+  return "The store holds only part of " + (two ? "each period" : parts[0][0]) + ": " + spans.join(parts.some(([, side]) => side.from && side.until) ? ", and " : " and ") +
+    ", so " + (two ? "each period's" : "its") + " figures cover only that part" + change + ".";
 }
 const heldHoursKnown = (e, l) => !!(e.hours && l.hours);
 

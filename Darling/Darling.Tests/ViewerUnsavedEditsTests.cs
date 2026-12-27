@@ -15,6 +15,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -38,6 +39,14 @@ public sealed class ViewerUnsavedEditsTests
         }
 
         Assert.True(done(), "the window did not get there");
+    }
+
+    /// <summary>#13515: with no expected state an integrity state deviates, and a transient one waits.</summary>
+    [Fact]
+    public void ADatabaseStateRow_WithNoExpectedState_DeviatesOnlyInAnIntegrityState()
+    {
+        Assert.True(new DatabaseStateOverridesWindow.EditRow { CurrentState = "SUSPECT", ExpectedState = DatabaseStateTokens.NotSetText }.IsDeviating);
+        Assert.False(new DatabaseStateOverridesWindow.EditRow { CurrentState = "RESTORING", ExpectedState = DatabaseStateTokens.NotSetText }.IsDeviating);
     }
 
     private static DatabaseStateOverridesWindow.EditRow StateRow(DatabaseStateOverridesWindow window, string name) =>

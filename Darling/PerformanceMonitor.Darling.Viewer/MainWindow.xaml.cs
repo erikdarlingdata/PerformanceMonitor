@@ -1155,7 +1155,7 @@ public partial class MainWindow : Window
             var previousSelection = (ServerList.SelectedItem as FleetServerRow)?.Server.ServerId;
             var previousRecoServer = (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId;
             _fleet.SetAll(servers);
-            RefreshRenamedServerTabs(servers);
+            RefreshChangedServerTabs(servers);
             ServerListKeyboard.Rebind(ServerList, _fleet.Visible);
             UpdateServerCountText();
 
@@ -1389,17 +1389,17 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// After a reload, gives every open server tab whose display name changed (#7212) the new name: the header text and the
-    /// tab's server record. A tab for a server the reload no longer lists is left as it is (a removed server's tab stays open).
+    /// After a reload, gives every open server tab whose display name (#7212) or engine (#13530) changed the new record and the
+    /// header text. A tab for a server the reload no longer lists is left as it is (a removed server's tab stays open).
     /// </summary>
-    private void RefreshRenamedServerTabs(IReadOnlyList<DarlingServer> servers)
+    private void RefreshChangedServerTabs(IReadOnlyList<DarlingServer> servers)
     {
         var open = _openServerTabs.Values
             .Select(tab => tab.Content as ViewerServerTab)
             .OfType<ViewerServerTab>()
             .ToDictionary(serverTab => serverTab.Server.ServerId);
 
-        foreach (var renamed in ViewerServerSetSync.RenamedForOpenTabs(open.Values.Select(serverTab => serverTab.Server), servers))
+        foreach (var renamed in ViewerServerSetSync.ChangedForOpenTabs(open.Values.Select(serverTab => serverTab.Server), servers))
         {
             open[renamed.ServerId].UpdateServer(renamed);
 

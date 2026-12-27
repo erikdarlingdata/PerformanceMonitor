@@ -869,22 +869,22 @@ public partial class ServerTab : UserControl
                     var queriesUnwatched = new Lazy<Task<string?>>(() => TrendUnwatchedAsync("query_stats", trendStart, trendEnd));
                     /* #9232: each chart is drawn when ITS read (and the small discontinuity read) lands, not after the slowest of the five. */
                     await System.Threading.Tasks.Task.WhenAll(
-                        LandedPanels.DrawAsync(WithWatchAsync(qdt, () => queriesUnwatched.Value), disc, (trend, markers) =>
+                        LandedPanels.DrawAsync(WithWatchAsync(qdt, "the query duration trend", () => queriesUnwatched.Value), disc, (trend, markers) =>
                         {
                             UpdateQueryDurationTrendChart(trend.Points, hoursBack, fromDate, toDate, markers);
                             PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryDurationTrendChart, trend.Unwatched);
                         }),
-                        LandedPanels.DrawAsync(WithWatchAsync(pdt, () => TrendUnwatchedAsync("procedure_stats", trendStart, trendEnd)), disc, (trend, markers) =>
+                        LandedPanels.DrawAsync(WithWatchAsync(pdt, "the procedure duration trend", () => TrendUnwatchedAsync("procedure_stats", trendStart, trendEnd)), disc, (trend, markers) =>
                         {
                             UpdateProcDurationTrendChart(trend.Points, hoursBack, fromDate, toDate, markers);
                             PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ProcDurationTrendChart, trend.Unwatched);
                         }),
-                        LandedPanels.DrawAsync(WithWatchAsync(qsdt, () => TrendUnwatchedAsync("query_store", trendStart, trendEnd)), disc, (trend, markers) =>
+                        LandedPanels.DrawAsync(WithWatchAsync(qsdt, "the Query Store duration trend", () => TrendUnwatchedAsync("query_store", trendStart, trendEnd)), disc, (trend, markers) =>
                         {
                             UpdateQueryStoreDurationTrendChart(trend.Points, hoursBack, fromDate, toDate, markers);
                             PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryStoreDurationTrendChart, trend.Unwatched);
                         }),
-                        LandedPanels.DrawAsync(WithWatchAsync(ect, () => queriesUnwatched.Value), disc, (trend, markers) =>
+                        LandedPanels.DrawAsync(WithWatchAsync(ect, "the execution count trend", () => queriesUnwatched.Value), disc, (trend, markers) =>
                         {
                             UpdateExecutionCountTrendChart(trend.Points, hoursBack, fromDate, toDate, markers);
                             PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ExecutionCountTrendChart, trend.Unwatched);
@@ -967,7 +967,14 @@ public partial class ServerTab : UserControl
                     break;
                 case 5: // Plan Corrections
                     var planCorrections = await Task.Run(() => SafeQueryAsync(() => _dataService.GetPlanCorrectionsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
-                    _planCorrectionFilterMgr!.UpdateData(planCorrections);
+                    _planCorrectionFilterMgr!.UpdateData(planCorrections ?? []);
+                    ShowGridReadState(PlanCorrectionGrid, planCorrections?.Count, "plan corrections");
+                    if (planCorrections is null)
+                    {
+                        PlanCorrectionsWindowTruncatedBanner.Visibility = System.Windows.Visibility.Collapsed;
+                        break;
+                    }
+
                     SetDefaultSortIfNone(PlanCorrectionGrid, "Score", ListSortDirection.Descending);
                     /* #4966: where the stored plan corrections start, over the SAME UTC window the grid read. */
                     var planTarget = PlanCorrectionTarget();
@@ -1392,22 +1399,40 @@ public partial class ServerTab : UserControl
                     var bt = Helpers.MethodProfiler.TimeAsync("Locking.BlockingTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetBlockingTrendAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter))));
                     var dt = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockTrendAsync(_serverId, hoursBack, fromDate, toDate))));
                     await System.Threading.Tasks.Task.WhenAll(lwt, bt, dt);
-                    UpdateLockWaitTrendChart(lwt.Result, hoursBack, fromDate, toDate);
-                    UpdateBlockingTrendChart(bt.Result, hoursBack, fromDate, toDate);
-                    UpdateDeadlockTrendChart(dt.Result, hoursBack, fromDate, toDate);
-                    await RefreshBlockingTrendsBannersAsync(lwt.Result, bt.Result, dt.Result, hoursBack, fromDate, toDate, SelectedDatabaseFilter);
+                    UpdateLockWaitTrendChart(lwt.Result ?? [], hoursBack, fromDate, toDate);
+                    UpdateBlockingTrendChart(bt.Result ?? [], hoursBack, fromDate, toDate);
+                    UpdateDeadlockTrendChart(dt.Result ?? [], hoursBack, fromDate, toDate);
+                    /* Said before the notes, whose reads can fail too, and again after them, which can redraw the empty look. */
+                    void TrendsFailed()
+                    {
+                        ShowChartReadFailed(LockWaitTrendChart, lwt.Result is null, "the lock wait trend");
+                        ShowChartReadFailed(BlockingTrendChart, bt.Result is null, "the blocking trend");
+                        ShowChartReadFailed(DeadlockTrendChart, dt.Result is null, "the deadlock trend");
+                    }
+
+                    TrendsFailed();
+                    await RefreshBlockingTrendsBannersAsync(lwt.Result ?? [], bt.Result ?? [], dt.Result ?? [], hoursBack, fromDate, toDate, SelectedDatabaseFilter);
+                    TrendsFailed();
                     break;
                 case 1: // Current Waits — 2 charts
                     var cwd = Helpers.MethodProfiler.TimeAsync("Locking.WaitingTaskTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetWaitingTaskTrendAsync(_serverId, hoursBack, fromDate, toDate))));
                     var cwb = Helpers.MethodProfiler.TimeAsync("Locking.BlockedSessionTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetBlockedSessionTrendAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter))));
                     await System.Threading.Tasks.Task.WhenAll(cwd, cwb);
-                    UpdateCurrentWaitsDurationChart(cwd.Result, hoursBack, fromDate, toDate);
-                    UpdateCurrentWaitsBlockedChart(cwb.Result, hoursBack, fromDate, toDate);
+                    UpdateCurrentWaitsDurationChart(cwd.Result ?? [], hoursBack, fromDate, toDate);
+                    UpdateCurrentWaitsBlockedChart(cwb.Result ?? [], hoursBack, fromDate, toDate);
+                    void WaitsFailed()
+                    {
+                        ShowChartReadFailed(CurrentWaitsDurationChart, cwd.Result is null, "the waiting task durations");
+                        ShowChartReadFailed(CurrentWaitsBlockedChart, cwb.Result is null, "the blocked session counts");
+                    }
+
+                    WaitsFailed();
                     {
                         /* Where the stored waiting-task rows start, over the SAME UTC window both charts read
                            (GetWaitingTaskTrendAsync and GetBlockedSessionTrendAsync both take it from GetTimeRange). */
                         var (windowStart5, windowEnd5) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                        await RefreshCurrentWaitsBannerAsync(cwd.Result.Count, cwb.Result.Count, windowStart5, windowEnd5);
+                        await RefreshCurrentWaitsBannerAsync(cwd.Result?.Count ?? 0, cwb.Result?.Count ?? 0, windowStart5, windowEnd5);
+                        WaitsFailed();
                     }
                     break;
                 case BlockedProcessReportsSubTabIndex: // Blocked Process Reports
@@ -1457,12 +1482,26 @@ public partial class ServerTab : UserControl
                     var bdsCount = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockTrendAsync(_serverId, hoursBack, fromDate, toDate))));
                     var bdsSeverity = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockSeverityStats", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockSeverityStatsAsync(_serverId, hoursBack, fromDate, toDate))));
                     await System.Threading.Tasks.Task.WhenAll(bdsStats, bdsCount, bdsSeverity);
-                    UpdateBlockingDurationChart(bdsStats.Result, hoursBack, fromDate, toDate);
-                    UpdateBlockingTotalDurationChart(bdsStats.Result, hoursBack, fromDate, toDate);
-                    UpdateDeadlockWaitChart(bdsSeverity.Result, hoursBack, fromDate, toDate);
-                    UpdateDeadlockTotalWaitChart(bdsSeverity.Result, hoursBack, fromDate, toDate);
-                    UpdateBlockingStatsSummary(bdsStats.Result, bdsCount.Result, bdsSeverity.Result);
-                    await RefreshBlockingStatsBannersAsync(bdsStats.Result, bdsSeverity.Result, bdsCount.Result.Sum(d => (long)d.Count), hoursBack, fromDate, toDate, SelectedDatabaseFilter);
+                    var (durations, severity, counts) = (bdsStats.Result ?? [], bdsSeverity.Result ?? [], bdsCount.Result ?? []);
+                    UpdateBlockingDurationChart(durations, hoursBack, fromDate, toDate);
+                    UpdateBlockingTotalDurationChart(durations, hoursBack, fromDate, toDate);
+                    UpdateDeadlockWaitChart(severity, hoursBack, fromDate, toDate);
+                    UpdateDeadlockTotalWaitChart(severity, hoursBack, fromDate, toDate);
+                    UpdateBlockingStatsSummary(durations, counts, severity);
+                    void StatsFailed()
+                    {
+                        ShowChartReadFailed(BlockingDurationChart, bdsStats.Result is null, "blocking durations");
+                        ShowChartReadFailed(BlockingTotalDurationChart, bdsStats.Result is null, "total blocking duration");
+                        ShowChartReadFailed(DeadlockWaitChart, bdsSeverity.Result is null, "deadlock wait times");
+                        ShowChartReadFailed(DeadlockTotalWaitChart, bdsSeverity.Result is null, "total deadlock wait time");
+                        if (bdsStats.Result is null) BlockingStatsEventCountText.Text = "--";
+                        if (bdsCount.Result is null) BlockingStatsDeadlockCountText.Text = "--";
+                        if (bdsSeverity.Result is null) BlockingStatsDeadlockVictimsText.Text = BlockingStatsDeadlockWaitText.Text = "--";
+                    }
+
+                    StatsFailed();
+                    await RefreshBlockingStatsBannersAsync(durations, severity, counts.Sum(d => (long)d.Count), hoursBack, fromDate, toDate, SelectedDatabaseFilter);
+                    StatsFailed();
                     break;
             }
             /* Always keep alert badge current when Blocking tab is visible */
@@ -1489,6 +1528,8 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await StripReadAsync("BlockingSlicer", fromDate, () => Task.Run(() => _dataService.GetBlockingSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
+            if (mine is { OwnsStrip: false }) return;
+            var runs = await StripRunsAsync("blocked_process_report", hoursBack, fromDate, toDate, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _blockingSlicerData = data;
             _blockingSlicerMetric = "Events";
@@ -1501,7 +1542,7 @@ public partial class ServerTab : UserControl
                     () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd));
             }
             else
-                BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
 
             if (mine?.GridNeedsWholeRange(BlockingSlicer.IsNarrowed) == true)
                 OnBlockingSlicerChanged(BlockingSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -1524,6 +1565,8 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await StripReadAsync("DeadlockSlicer", fromDate, () => Task.Run(() => _dataService.GetDeadlockSlicerDataAsync(_serverId, hoursBack, fromDate, toDate)));
+            if (mine is { OwnsStrip: false }) return;
+            var runs = await StripRunsAsync("deadlocks", hoursBack, fromDate, toDate, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
@@ -1534,7 +1577,7 @@ public partial class ServerTab : UserControl
                     () => LossSentenceAsync("deadlocks", NoDeadlocksText, windowStart, windowEnd));
             }
             else
-                DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
 
             if (mine?.GridNeedsWholeRange(DeadlockSlicer.IsNarrowed) == true)
                 OnDeadlockSlicerChanged(DeadlockSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -1567,8 +1610,7 @@ public partial class ServerTab : UserControl
     {
         try
         {
-            /* Not through SafeQueryAsync: that turns a failed read into an empty list, and an empty grid then says "No SQL Agent jobs are
-               running." about a read that never answered. A failed read shows its own error below instead. */
+            /* Not through SafeQueryAsync: this read says why it failed, with its own words, and keeps the empty text for later. */
             LocalDataService.RunningJobsRead read;
             try
             {
@@ -1644,27 +1686,35 @@ public partial class ServerTab : UserControl
 
             await System.Threading.Tasks.Task.WhenAll(serverConfigTask, databaseConfigTask, databaseScopedConfigTask, queryStoreHealthTask, automaticTuningTask, traceFlagsTask, configAuditTask);
 
-            _serverConfigFilterMgr!.UpdateData(serverConfigTask.Result);
-            ShowEngineGap(ServerConfigNoDataMessage, "server_config", serverConfigTask.Result.Count);
-            _databaseConfigFilterMgr!.UpdateData(databaseConfigTask.Result);
-            _dbScopedConfigFilterMgr!.UpdateData(databaseScopedConfigTask.Result);
+            _serverConfigFilterMgr!.UpdateData(serverConfigTask.Result ?? []);
+            ShowEngineGap(ServerConfigNoDataMessage, "server_config", serverConfigTask.Result?.Count ?? 0);
+            _databaseConfigFilterMgr!.UpdateData(databaseConfigTask.Result ?? []);
+            _dbScopedConfigFilterMgr!.UpdateData(databaseScopedConfigTask.Result ?? []);
             /* #8576: each Query Store row says how old it is once it is older than its collector's cadence. */
             var healthInterval = _queryStoreHealthSchedule()?.FrequencyMinutes is int healthMinutes and > 0
                 ? healthMinutes
                 : PerformanceMonitor.Collectors.CollectorScheduleDefaults.All["query_store_health"].FrequencyMinutes;
-            foreach (var healthRow in queryStoreHealthTask.Result)
+            foreach (var healthRow in queryStoreHealthTask.Result ?? [])
             {
                 healthRow.CollectorIntervalMinutes = healthInterval;
             }
 
-            _queryStoreHealthFilterMgr!.UpdateData(queryStoreHealthTask.Result);
-            ShowEngineGap(DatabaseConfigNoDataMessage, "database_config", databaseConfigTask.Result.Count);
-            ShowEngineGap(DatabaseScopedConfigNoDataMessage, "database_scoped_config", databaseScopedConfigTask.Result.Count);
-            ShowEngineGap(QueryStoreHealthNoDataMessage, "query_store_health", queryStoreHealthTask.Result.Count);
-            _automaticTuningFilterMgr!.UpdateData(automaticTuningTask.Result);
-            _traceFlagsFilterMgr!.UpdateData(traceFlagsTask.Result);
-            ShowConfigAudit(configAuditTask.Result);
-            ShowEngineGap(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result.Count, keepsOwnEmptyText: true);
+            _queryStoreHealthFilterMgr!.UpdateData(queryStoreHealthTask.Result ?? []);
+            ShowEngineGap(DatabaseConfigNoDataMessage, "database_config", databaseConfigTask.Result?.Count ?? 0);
+            ShowEngineGap(DatabaseScopedConfigNoDataMessage, "database_scoped_config", databaseScopedConfigTask.Result?.Count ?? 0);
+            ShowEngineGap(QueryStoreHealthNoDataMessage, "query_store_health", queryStoreHealthTask.Result?.Count ?? 0);
+            _automaticTuningFilterMgr!.UpdateData(automaticTuningTask.Result ?? []);
+            ShowGridReadState(AutomaticTuningGrid, automaticTuningTask.Result?.Count, "automatic tuning");
+            _traceFlagsFilterMgr!.UpdateData(traceFlagsTask.Result ?? []);
+            ShowConfigAudit(configAuditTask.Result ?? []);
+            ShowEngineGap(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result?.Count ?? 0, keepsOwnEmptyText: true);
+            /* #13508: after the gap notes, which speak for a read that answered. */
+            if (serverConfigTask.Result is null) ShowPanelReadFailed(ServerConfigNoDataMessage, "server_config", "the server configuration");
+            if (databaseConfigTask.Result is null) ShowPanelReadFailed(DatabaseConfigNoDataMessage, "database_config", "the database configuration");
+            if (databaseScopedConfigTask.Result is null) ShowPanelReadFailed(DatabaseScopedConfigNoDataMessage, "database_scoped_config", "the database scoped configuration");
+            if (queryStoreHealthTask.Result is null) ShowPanelReadFailed(QueryStoreHealthNoDataMessage, "query_store_health", "Query Store health");
+            if (traceFlagsTask.Result is null) ShowPanelReadFailed(TraceFlagsNoDataMessage, "trace_flags", "trace flags");
+            if (configAuditTask.Result is null) ShowPanelReadFailed(ConfigAuditNoDataMessage, "server_config", "the configuration audit");
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -1718,31 +1768,37 @@ public partial class ServerTab : UserControl
                grid renders. Both grids sit in this server's own tab, so the two are the same while the tab is showing,
                and the stamped one also holds when the display mode flips or another tab is selected first. */
             var tabClock = _serverClock;
-            foreach (var row in collectionHealthTask.Result) row.Clock = tabClock;
-            ApplyEngineGate(collectionHealthTask.Result, _server.DisplayName, _engineEdition, _awsRdsKind, _sqlMajorVersion);
-            foreach (var row in collectionLogTask.Result) row.Clock = tabClock;
+            var healthRows = collectionHealthTask.Result ?? [];
+            var logRows = collectionLogTask.Result ?? [];
+            foreach (var row in healthRows) row.Clock = tabClock;
+            ApplyEngineGate(healthRows, _server.DisplayName, _engineEdition, _awsRdsKind, _sqlMajorVersion);
+            foreach (var row in logRows) row.Clock = tabClock;
 
             SkippedCyclesSummary.Text = (await skippedCyclesTask)?.SummaryLine(tabClock) ?? "Skipped cycles in 24 h: could not be read";
             /* #8101: one connection failure that reached several collectors in one cycle is worded once above the grid, in the
                rows' own zone, rather than left as one ERROR on each of their rows with nothing to join them. */
             var connectionFailureLine = CollectionConnectionFailures.SummaryLine(
-                collectionHealthTask.Result.Select(row => new CollectorErrorSample(row.CollectorName, row.LastErrorTime, row.LastError, row.ErrorCount)),
+                healthRows.Select(row => new CollectorErrorSample(row.CollectorName, row.LastErrorTime, row.LastError, row.ErrorCount)),
                 utc => CollectionHealthTime.Format(utc, tabClock));
             ConnectionFailureSummary.Text = connectionFailureLine ?? string.Empty;
             ConnectionFailureSummary.Visibility = connectionFailureLine is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-            _collectionHealthFilterMgr!.UpdateData(collectionHealthTask.Result);
+            _collectionHealthFilterMgr!.UpdateData(healthRows);
+            ShowGridReadState(CollectionHealthGrid, collectionHealthTask.Result?.Count, "collection health");
             /* #12805: Recovered and Read source are hidden while no row fills them, as the web's hideWhenEmpty columns are. */
-            CollectorRecoveredColumn.Visibility = collectionHealthTask.Result.Any(row => !string.IsNullOrEmpty(row.RecoveredNote)) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-            CollectorReadSourceColumn.Visibility = collectionHealthTask.Result.Any(row => !string.IsNullOrEmpty(row.ReadSource)) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-            _collectionLogFilterMgr!.UpdateData(collectionLogTask.Result);
-            ShowSweepPressure(collectionHealthTask.Result, healthReadFailed);
+            CollectorRecoveredColumn.Visibility = healthRows.Any(row => !string.IsNullOrEmpty(row.RecoveredNote)) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            CollectorReadSourceColumn.Visibility = healthRows.Any(row => !string.IsNullOrEmpty(row.ReadSource)) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            _collectionLogFilterMgr!.UpdateData(logRows);
+            ShowGridReadState(CollectionLogGrid, collectionLogTask.Result?.Count, "the collection log");
+            ShowSweepPressure(healthRows, healthReadFailed);
             ShowAlertingReads(AlertReadFailureCounter.Shared.ReadFor(_serverId.ToString()), tabClock);
-            UpdateCollectorDurationChart(collectorDurationTask.Result, hoursBack, fromDate, toDate);
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(CollectorDurationChart, null);
+            UpdateCollectorDurationChart(collectorDurationTask.Result ?? [], hoursBack, fromDate, toDate);
+            ShowChartReadFailed(CollectorDurationChart, collectorDurationTask.Result is null, "collector durations");
             /* #4989: the grid reads only the newest CollectionLogGridCap runs, so its notice goes through the cap-aware step. */
             var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-            await RefreshCappedGridBannerAsync(QueryWindowRelation.CollectionLog, CollectionLogWindowTruncatedBanner, windowStart, windowEnd, collectionLogTask.Result, LocalDataService.CollectionLogGridCap, row => row.CollectionTime, ct: ct);
+            await RefreshCappedGridBannerAsync(QueryWindowRelation.CollectionLog, CollectionLogWindowTruncatedBanner, windowStart, windowEnd, logRows, LocalDataService.CollectionLogGridCap, row => row.CollectionTime, ct: ct);
 
-            await ShowCollectorRunTimesAsync(collectionHealthTask.Result, ct);
+            await ShowCollectorRunTimesAsync(healthRows, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1785,9 +1841,10 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Wraps a query in a try/catch so it returns an empty list on failure instead of faulting.
+    /// Wraps a query in a try/catch so it returns null on failure instead of faulting. Null is not "no rows": the caller says that
+    /// the read failed (#13508).
     /// </summary>
-    internal static async Task<List<T>> SafeQueryAsync<T>(Func<Task<List<T>>> query, CancellationToken ct = default)
+    internal static async Task<List<T>?> SafeQueryAsync<T>(Func<Task<List<T>>> query, CancellationToken ct = default)
     {
         try
         {
@@ -1795,13 +1852,13 @@ public partial class ServerTab : UserControl
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            /* #5371: the pass was superseded and its read stopped on purpose; that is not a failed query to swallow into an empty list. */
+            /* #5371: the pass was superseded and its read stopped on purpose; that is not a failed query. */
             throw;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"Trend query failed: {ex.Message}");
-            return new List<T>();
+            return null;
         }
     }
 

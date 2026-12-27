@@ -190,10 +190,10 @@ public class DarlingMcpPgIoToolsTests
     [Fact]
     public void TheCollectedSetting_OverridesTheObservation()
     {
-        /* Setting says on, window happens to be all zeros: tracked, with honest zeros, not nulls. */
+        /* Setting says on, window happens to be all zeros: tracked, and 5,000 reads that took no time were not timed. */
         var on = Parse(DarlingMcpPgIoTools.BuildIoJson("srv", 24, Page(Rows(timed: false)), 20, timingSetting: true));
         Assert.True(on.GetProperty("io_timing_tracked").GetBoolean());
-        Assert.Equal(0.0, on.GetProperty("combinations")[0].GetProperty("read_time_ms").GetDouble());
+        Assert.Equal(JsonValueKind.Null, on.GetProperty("combinations")[0].GetProperty("read_time_ms").ValueKind);
 
         /* Setting says off, stale non-zero times in the window: untracked wins and the times are null. */
         var off = Parse(DarlingMcpPgIoTools.BuildIoJson("srv", 24, Page(Rows(timed: true)), 20, timingSetting: false));

@@ -58,6 +58,22 @@ public sealed class WebDailyCalendarBehaviourTests
         }
     }
 
+    [Fact]
+    public void TheTable_GivesNoZeroForADayWhoseDataWasDeleted_AndSaysWhy()
+    {
+        var result = Run("tableRows");
+        var rows = result.GetProperty("rows");
+        Assert.Equal("2026-10-03", Assert.Single(result.GetProperty("missing").EnumerateArray()).GetString());
+
+        Assert.Equal(JsonValueKind.Null, rows[0].GetProperty("deadlock_count").ValueKind);
+        Assert.Equal(2, rows[0].GetProperty("alert_count").GetInt32());
+        Assert.StartsWith("This day's data is older", rows[0].GetProperty("note").GetString(), StringComparison.Ordinal);
+        Assert.Equal(3, rows[1].GetProperty("blocking_events").GetInt32());
+        Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("unique_queries").ValueKind);
+        Assert.Equal(0, rows[2].GetProperty("deadlock_count").GetInt32());
+        Assert.Equal(JsonValueKind.Null, rows[2].GetProperty("note").ValueKind);
+    }
+
     private static (int Offset, int Length, int Weeks) Shape(JsonElement e) =>
         (e.GetProperty("offset").GetInt32(), e.GetProperty("length").GetInt32(), e.GetProperty("weeks").GetInt32());
 

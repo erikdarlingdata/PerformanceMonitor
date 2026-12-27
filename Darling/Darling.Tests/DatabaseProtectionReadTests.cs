@@ -574,6 +574,17 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
             Ago(s.LogAgo), s.LogState);
     }
 
+    /// <summary>One size capture: a data file per database. The collector stamps every row of a pass with one time.</summary>
+    private static async Task InsertSizesAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, params (string Name, string? Path)[] files)
+    {
+        foreach (var (name, path) in files)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, physical_name, total_size_mb) VALUES ($1,$2,$3,$4,$5,1,'ROWS','data',$6,100)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, name, path);
+        }
+    }
+
     private static Task<string> Call(NpgsqlDataSource postgres, CancellationToken ct, bool overdueOnly = false) =>
         DarlingMcpDatabaseProtectionTools.GetDatabaseProtection(postgres, ServerName, 24, null, overdueOnly, ct);
 
@@ -764,7 +775,8 @@ WHERE server_id = $11 AND database_name = $12",
         });
     }
 
-    /* #13430: a rename moves create_date, so the store's earlier name decides. An id that a capture lacks in between belongs to another database. */
+    /* #13430: a rename moves create_date, so the store's earlier name decides. An id that a capture lacks in between belongs to another database.
+       #13587: an id that no capture lacks can still belong to another database (swapped), so both names must share a file path. */
     [Fact]
     public async Task ARenamedDatabase_IsJudgedByWhatTheStoreKnowsOfItsEarlierName()
     {
@@ -782,16 +794,27 @@ WHERE server_id = $11 AND database_name = $12",
                 }
             }
 
-            /* The databases that end as sales, stock, reused, young and unseen carry the create date of two hours ago. */
+            /* The databases in the newest capture carry the create date of two hours ago. */
             var before = at.AddHours(-3);
             await InsertAsync(connection, ct, before, new Seed("sales_old", CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));
             await InsertAsync(connection, ct, before, new Seed("stock_old", CheckDbAgo: day, FullAgo: day, LogState: "none_in_window"));
             await InsertAsync(connection, ct, before, new Seed("reused_old", CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));
             await InsertAsync(connection, ct, before, new Seed("young_old", CreatedAgo: day, CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));
-            await StatesAsync(TimeSpan.FromMinutes(181), ("sales_old", 5), ("stock_old", 6), ("reused_old", 7), ("young_old", 8));
-            await StatesAsync(TimeSpan.FromMinutes(150), ("sales_old", 5), ("stock_old", 6), ("young_old", 8));
-            await StatesAsync(TimeSpan.FromMinutes(1), ("sales", 5), ("stock", 6), ("reused", 7), ("young", 8), ("unseen", 9));
-            foreach (var name in new[] { "sales", "stock", "reused", "young", "unseen" })
+            foreach (var name in new[] { "swapped_old", "unsized_old", "unproven_old" })
+            {
+                await InsertAsync(connection, ct, before, new Seed(name, CheckDbAgo: day, FullAgo: day, LogState: "none_in_window"));
+            }
+
+            await StatesAsync(TimeSpan.FromMinutes(181), ("sales_old", 5), ("stock_old", 6), ("reused_old", 7), ("young_old", 8), ("swapped_old", 10), ("unsized_old", 11), ("unproven_old", 12));
+            await StatesAsync(TimeSpan.FromMinutes(150), ("sales_old", 5), ("stock_old", 6), ("young_old", 8), ("swapped_old", 10), ("unsized_old", 11), ("unproven_old", 12));
+            await StatesAsync(TimeSpan.FromMinutes(1), ("sales", 5), ("stock", 6), ("reused", 7), ("young", 8), ("unseen", 9), ("swapped", 10), ("unsized", 11), ("unproven", 12));
+            await InsertSizesAsync(connection, ct, at.AddMinutes(-170),
+                ("sales_old", @"D:\data\sales.mdf"), ("stock_old", @"D:\data\stock.mdf"), ("reused_old", @"D:\data\reused.mdf"), ("young_old", @"D:\data\young.mdf"),
+                ("swapped_old", @"D:\data\swapped_old.mdf"), ("unsized_old", @"D:\data\unsized.mdf"), ("unproven_old", null));
+            await InsertSizesAsync(connection, ct, at.AddMinutes(-30),
+                ("sales", @"D:\data\sales.mdf"), ("stock", @"d:\DATA\stock.mdf"), ("reused", @"D:\data\reused.mdf"), ("young", @"D:\data\young.mdf"),
+                ("swapped", @"D:\data\swapped.mdf"), ("unproven", null));
+            foreach (var name in new[] { "sales", "stock", "reused", "young", "unseen", "swapped", "unsized", "unproven" })
             {
                 await InsertAsync(connection, ct, at, new Seed(name, CreatedAgo: TimeSpan.FromHours(2), CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));
             }
@@ -804,7 +827,7 @@ WHERE server_id = $11 AND database_name = $12",
             foreach (var states in new[] { tool, fleet })
             {
                 Assert.Equal(
-                    ["reused=new_database", "sales=none_in_window", "stock=ok", "unseen=new_database", "young=new_database"],
+                    ["reused=new_database", "sales=none_in_window", "stock=ok", "swapped=new_database", "unproven=new_database", "unseen=new_database", "unsized=new_database", "young=new_database"],
                     states.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => s.Key + "=" + s.Value).ToArray());
             }
 
@@ -847,6 +870,9 @@ WHERE server_id = $11 AND database_name = $12",
             }
 
             await StatesAsync(1, here.ToArray());
+            /* Both instances keep their files at one path, so the ids and names decide. */
+            await InsertSizesAsync(connection, ct, at.AddMinutes(-170), ("orders", @"D:\data\data.mdf"), ("people", @"D:\data\data.mdf"), ("retired", @"D:\data\data.mdf"));
+            await InsertSizesAsync(connection, ct, at.AddMinutes(-1), here.Select(h => (h.Name, (string?)@"D:\data\data.mdf")).ToArray());
             foreach (var (name, _) in here)
             {
                 await InsertAsync(connection, ct, at, new Seed(name, CreatedAgo: TimeSpan.FromHours(2), CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));

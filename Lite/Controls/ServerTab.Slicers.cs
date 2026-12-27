@@ -78,6 +78,26 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task<T> StripReadAsync<T>(string what, DateTime? fromUtc, Func<System.Threading.Tasks.Task<T>> read) =>
         StripReadsOverride is { } answer ? (T)await answer(what, fromUtc) : await read();
 
+    /// <summary>
+    /// The successful runs of a strip's collector, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
+    /// of hours, and when the read fails: the strip then shows no gap.
+    /// </summary>
+    private async System.Threading.Tasks.Task<List<DateTime>?> StripRunsAsync(string collectorName, int hoursBack, DateTime? fromDate, DateTime? toDate, int buckets)
+    {
+        var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+        if (buckets == 0 || StripReadsOverride is not null || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
+        try
+        {
+            var runs = await Task.Run(() => _dataService.GetCollectionLogByCollectorAsync(_serverId, collectorName, startUtc, endUtc));
+            return runs.Where(r => r.Status == "SUCCESS").Select(r => r.CollectionTime).ToList();
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] The {collectorName} runs behind a time strip could not be read: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>#13019: starts a load of the tab's window on <paramref name="reads"/>.</summary>
     private static StripGridReads.Ticket BeginLoad(StripGridReads reads, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -162,21 +182,14 @@ public partial class ServerTab : UserControl
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
-            // For narrow time ranges (drill-downs), pad the query by ±1 hour
-            // so hourly slicer buckets overlap the display range
-            DateTime? queryFrom = fromDate, queryTo = toDate;
-            if (fromDate.HasValue && toDate.HasValue && (toDate.Value - fromDate.Value).TotalHours < 2)
-            {
-                queryFrom = fromDate.Value.AddHours(-1);
-                queryTo = toDate.Value.AddHours(1);
-            }
-
             var includeMonitorStrip = ActiveQueriesIncludeMonitor;
-            var data = await StripReadAsync("ActiveQueriesSlicer", fromDate, () => Task.Run(() => _dataService.GetActiveQuerySlicerDataAsync(_serverId, hoursBack, queryFrom, queryTo, SelectedDatabaseFilter, includeMonitorStrip)));
+            var data = await StripReadAsync("ActiveQueriesSlicer", fromDate, () => Task.Run(() => _dataService.GetActiveQuerySlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, includeMonitorStrip)));
+            if (mine is { OwnsStrip: false }) return;
+            var runs = await StripRunsAsync("query_snapshots", hoursBack, fromDate, toDate, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _activeQueriesSlicerData = data;
             _activeQueriesSlicerMetric = "Sessions";
-            var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, queryFrom, queryTo, DateTime.UtcNow);
+            var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
             {
                 const string ownText = "No active query samples in this window.";
@@ -186,7 +199,7 @@ public partial class ServerTab : UserControl
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.QuerySnapshots, windowStart, windowEnd, overRows: false));
             }
             else
-                ActiveQueriesSlicer.LoadData(data, "Sessions", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                ActiveQueriesSlicer.LoadData(data, "Sessions", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
 
             if (mine?.GridNeedsWholeRange(ActiveQueriesSlicer.IsNarrowed) == true)
                 OnActiveQueriesSlicerChanged(ActiveQueriesSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -254,6 +267,8 @@ public partial class ServerTab : UserControl
         try
         {
             var data = await StripReadAsync("QueryStatsSlicer", startUtc, () => Task.Run(() => _dataService.GetQueryStatsSlicerDataAsync(_serverId, 0, startUtc, endUtc, SelectedDatabaseFilter)));
+            if (mine is { OwnsStrip: false }) return;
+            var runs = await StripRunsAsync("query_stats", 0, startUtc, endUtc, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _queryStatsSlicerData = data;
             /* #12805: the grid under the strip opens sorted by total duration, so the strip does too. */
@@ -269,7 +284,7 @@ public partial class ServerTab : UserControl
                     () => JudgeCollectorAsync("query_stats", windowStart, windowEnd));
             }
             else
-                QueryStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                QueryStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
             UpdateQueryStatsEmptyMessage();
 
             if (mine?.GridNeedsWholeRange(QueryStatsSlicer.IsNarrowed) == true)
@@ -328,6 +343,8 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, ct), ct));
+            if (mine is { OwnsStrip: false }) return;
+            var runs = await StripRunsAsync("query_store", hoursBack, fromDate, toDate, data.Count);
             if (ct.IsCancellationRequested || mine is { OwnsStrip: false })
             {
                 return;
@@ -356,7 +373,7 @@ public partial class ServerTab : UserControl
                         : PerformanceMonitor.Collectors.CollectorScheduleDefaults.All["query_store_health"].FrequencyMinutes);
             }
             else
-                QueryStoreSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                QueryStoreSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
 
             if (mine?.GridNeedsWholeRange(QueryStoreSlicer.IsNarrowed) == true)
                 OnQueryStoreSlicerChanged(QueryStoreSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -472,6 +489,8 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await StripReadAsync("ProcStatsSlicer", fromDate, () => Task.Run(() => _dataService.GetProcStatsSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
+            if (mine is { OwnsStrip: false }) return;
+            var runs = await StripRunsAsync("procedure_stats", hoursBack, fromDate, toDate, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _procStatsSlicerData = data;
             _procStatsSlicerMetric = "TotalElapsed";
@@ -486,7 +505,7 @@ public partial class ServerTab : UserControl
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, windowStart, windowEnd, overRows: false));
             }
             else
-                ProcStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
+                ProcStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
 
             if (mine?.GridNeedsWholeRange(ProcStatsSlicer.IsNarrowed) == true)
                 OnProcStatsSlicerChanged(ProcStatsSlicer, WholeRange(hoursBack, fromDate, toDate));

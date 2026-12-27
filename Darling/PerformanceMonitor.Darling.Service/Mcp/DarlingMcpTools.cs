@@ -980,10 +980,12 @@ public sealed class DarlingMcpTools
                         /* not_applicable rows are counted on their own line and EXCLUDED here (rider 1): a
                            knob the engine does not consult was not checked, and folding it into the checked
                            count would inflate the audit's own idea of how much it looked at. */
-                        settings_checked = pgRecommendations.Count(r => r.Status != "not_applicable"),
+                        settings_checked = pgRecommendations.Count(r => r.Status is not ("not_applicable" or "unknown")),
                         warnings = pgRecommendations.Count(r => r.Status == "warning"),
                         needs_review = pgRecommendations.Count(r => r.Status == "review"),
-                        not_applicable = pgRecommendations.Count(r => r.Status == "not_applicable")
+                        not_applicable = pgRecommendations.Count(r => r.Status == "not_applicable"),
+                        /* The monitoring login or its database overrides the setting, so the server value is not known. */
+                        unknown = pgRecommendations.Count(r => r.Status == "unknown")
                     },
                     recommendations = pgRecommendations.Select(r => r.ToPayload()).ToList()
                 }, McpHelpers.JsonOptions);
