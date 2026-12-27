@@ -151,8 +151,12 @@ public sealed class ObjectUsageWindowTests
 
         Assert.Equal(55, result.Objects.Single(o => o.ObjectName == "Orders").Reads);
         Assert.Equal(0, result.Objects.Single(o => o.ObjectName == "Archive").Reads);
-        /* Only NODE2's first appearance is noted: a return to a node already seen is not a reset. */
-        Assert.Single(result.Resets);
+        /* NODE2's first appearance is noted, and so is the last return to NODE1: what NODE2 did after day 3 is not read yet (#13739). What
+           each left unread before that was read when it answered again. */
+        Assert.Equal(2, result.Resets.Count);
+        Assert.Null(result.Resets[0].BlindFrom);
+        Assert.Equal((Day0.AddDays(4), Day0.AddDays(3)), (result.Resets[1].CollectionTime, result.Resets[1].BlindFrom));
+        Assert.Equal(TimeSpan.FromDays(1), result.BlindTime);
     }
 
     [Fact]
@@ -407,14 +411,52 @@ public sealed class ObjectUsageWindowTests
     }
 
     [Fact]
-    public void ANewInstance_LosesNothing_SoItHasNoBlindTime()
+    public void ANewInstance_LeavesTheTimeSinceTheOldOnesLastSnapshotBlind()
     {
+        /* NODE2 lost nothing, but what NODE1 did after its last snapshot was never read (#13739). */
         var result = Run(Row(0, seeks: 100), Row(1, seeks: 4, node: "NODE2", start: Start2));
 
         var reset = Assert.Single(result.Resets);
         Assert.True(reset.Reasons.HasFlag(ObjectUsageResetReasons.NodeChanged));
-        Assert.Null(reset.BlindFrom);
-        Assert.Equal(TimeSpan.Zero, result.BlindTime);
+        Assert.Equal(Day0, reset.BlindFrom);
+        Assert.Equal(TimeSpan.FromDays(1), result.BlindTime);
+    }
+
+    [Fact]
+    public void AReturningNode_OnTheSameStart_TakesItsBlindTimeBack_AndTheOneItReplacesLeavesItsOwn()
+    {
+        var there = new[] { Row(0, seeks: 100, node: "NODE1"), Row(2, seeks: 4, node: "NODE2", start: Start2) };
+        var back = there.Append(Row(5, seeks: 130, node: "NODE1")).ToArray();
+
+        Assert.Equal(TimeSpan.FromDays(2), Run(there).BlindTime);
+
+        /* NODE1's counters held its 30 reads. NODE2's use after day 2 is the unread part now. */
+        var returned = Run(back);
+        Assert.Equal(34, Assert.Single(returned.Objects).Reads);
+        Assert.Equal(new DateTime?[] { null, Day0.AddDays(2) }, returned.Resets.Select(r => r.BlindFrom));
+        Assert.Equal(TimeSpan.FromDays(3), returned.BlindTime);
+
+        /* NODE2 answers again: its tail is read, and NODE1's starts at day 5. */
+        var again = Run(back.Append(Row(6, seeks: 9, node: "NODE2", start: Start2)).ToArray());
+        Assert.Equal(new DateTime?[] { null, Day0.AddDays(5) }, again.Resets.Select(r => r.BlindFrom));
+        Assert.Equal(TimeSpan.FromDays(1), again.BlindTime);
+    }
+
+    [Fact]
+    public void AReturningNode_ThatRestartedOrHasNoStart_KeepsItsBlindTime_CountedOnce()
+    {
+        var there = new[] { Row(0, seeks: 100, node: "NODE1"), Row(1, seeks: 4, node: "NODE2", start: Start2) };
+
+        /* The restart is blind from day 0 to 3, which holds both nodes' unread time. */
+        var restarted = Run(there.Append(Row(3, seeks: 7, node: "NODE1", start: Start2)).ToArray());
+        Assert.Equal(Day0, restarted.Resets[0].BlindFrom);
+        Assert.Equal(Day0, restarted.Resets[1].BlindFrom);
+        Assert.Equal(TimeSpan.FromDays(3), restarted.BlindTime);
+
+        /* No start: a restart cannot be ruled out, so NODE1's day stays blind next to NODE2's two. The next start that matches settles it. */
+        var unknown = there.Append(Row(3, seeks: 130, node: "NODE1") with { SqlServerStartTime = null }).ToArray();
+        Assert.Equal(TimeSpan.FromDays(3), Run(unknown).BlindTime);
+        Assert.Equal(TimeSpan.FromDays(2), Run(unknown.Append(Row(4, seeks: 131, node: "NODE1")).ToArray()).BlindTime);
     }
 
     [Fact]
