@@ -43,7 +43,7 @@ public partial class ServerTab
     /// <see cref="LocalDataService.GetPlanCorrectionsAsync"/> reads. The grid is capped at
     /// <see cref="LocalDataService.PlanCorrectionGridCap"/> recommendations, and a full grid names that limit (#13802).
     /// </summary>
-    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshPlanCorrectionsBannerAsync(IReadOnlyCollection<PlanCorrectionRow> planCorrections, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshPlanCorrectionsBannerAsync(List<PlanCorrectionRow> planCorrections, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         if (PerformanceMonitor.Ui.PlanCorrectionGridLimit.Show(PlanCorrectionsWindowTruncatedBanner, planCorrections.Count, LocalDataService.PlanCorrectionGridCap))
