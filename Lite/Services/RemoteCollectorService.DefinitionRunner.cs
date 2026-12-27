@@ -815,7 +815,7 @@ public partial class RemoteCollectorService
                     cycleProbeFailures.Note,
                     EnumeratedCollectorDriver.MergeNotes(
                         EnumeratedCollectorDriver.BuildPartialFailureNote(
-                            failed, attempted, failedDatabases, firstFailure?.Message),
+                            failed, attempted, failedDatabases, firstFailure?.Message, passStopped: passNote is not null),
                         passNote)));
             LogEnumerationProbeFailures(definition, server, cycleProbeFailures.Failures);
 

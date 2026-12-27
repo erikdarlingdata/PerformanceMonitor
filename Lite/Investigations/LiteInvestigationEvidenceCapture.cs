@@ -1421,7 +1421,7 @@ FROM (
           COALESCE(tempdb_current_mb, 0) > 0
           OR COALESCE(tempdb_allocations_mb, 0) > 0
       )
-    ORDER BY session_id, /*SCOPE:*/, COALESCE(request_id, 0), login_name,
+    ORDER BY session_id, COALESCE(request_id, 0), login_name,
              COALESCE(tempdb_current_mb, 0) DESC,
              COALESCE(tempdb_allocations_mb, 0) DESC,
              collection_time DESC

@@ -353,7 +353,7 @@ public sealed class DarlingMcpPlanTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_active_query_plan_xml"), Description(
-        "Returns the raw showplan XML captured for one get_active_queries row (collection_time + session_id, on Azure SQL Database also database_name); live=true gives the live plan. Truncated at 500KB.")]
+        "Returns the raw showplan XML of one get_active_queries row, by collection_time + session_id + database_name; live=true gives the live plan. Truncated at 500KB.")]
     public static async Task<string> GetActiveQueryPlanXml(
         NpgsqlDataSource postgres,
         [Description("The row's collection_time, exactly as get_active_queries returned it.")] string collection_time,

@@ -1378,7 +1378,7 @@ public sealed partial class DarlingCollectorRunner
                     cycleProbeFailures.Note,
                     EnumeratedCollectorDriver.MergeNotes(
                         EnumeratedCollectorDriver.BuildPartialFailureNote(
-                            failed, attempted, failedDatabases, firstFailure?.Message),
+                            failed, attempted, failedDatabases, firstFailure?.Message, passStopped: azureStoppedAfter is not null),
                         EndPass(azurePassBudget, definition, server.ServerId, azureStoppedAfter, attempted, databases.Count))));
             LogEnumerationProbeFailures(definition, server, cycleProbeFailures.Failures);
 

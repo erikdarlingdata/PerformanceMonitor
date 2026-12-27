@@ -72,9 +72,9 @@ public sealed class DarlingActiveQueriesPageLatchLiveTests
             await SeedRowAsync(connection, ct, captured, 58, "PAGELATCH_SH", "5:1:4096", PageLatchResourceTests.OtherDatabasePlan, requestId: 0);
 
             /* #13661: another database's session 60 has a plan of its own. */
-            await SeedIndexAsync(connection, ct, newer, "PK_OtherTable", "OtherTable", 30, 3, 0, 0, database: "Other");
+            await SeedIndexAsync(connection, ct, newer, "PK_OtherTable", "OtherTable", 30, 3, 0, 0, database: "Other", databaseId: 6);
             await SeedRowAsync(connection, ct, captured, 60, "PAGELATCH_SH", "5:1:4096", PageLatchResourceTests.SeekPlan, requestId: 0);
-            await SeedRowAsync(connection, ct, captured, 60, "PAGELATCH_SH", "5:1:4096", PageLatchResourceTests.OtherDatabasePlan, requestId: 0, database: "Other");
+            await SeedRowAsync(connection, ct, captured, 60, "PAGELATCH_SH", "6:1:4096", PageLatchResourceTests.OtherDatabasePlan, requestId: 0, database: "Other");
 
             var json = await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, limit: 50);
             DarlingMcpTestData.AssertEnvelope(json, ServerName, "queries");
@@ -178,11 +178,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
             CollectionIdGenerator.Next(), at, ServerId, ServerName, session, database, "SELECT 1", "suspended", waitType, waitType == null ? 0L : 250L, waitResource, plan, requestId);
 
     private static Task SeedIndexAsync(
-        NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount, string database = "Shop") =>
+        NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount, string database = "Shop", int databaseId = 5) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_id, database_name, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, page_latch_wait_count, page_latch_wait_in_ms, page_io_latch_wait_count, page_io_latch_wait_in_ms)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, 5, database, "dbo", 100 + table.Length, table, index.Length, index, "CLUSTERED", 10m, 9m, 1000L,
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, databaseId, database, "dbo", 100 + table.Length, table, index.Length, index, "CLUSTERED", 10m, 9m, 1000L,
             pageLatchCount, pageLatchMs, ioCount, ioMs);
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)

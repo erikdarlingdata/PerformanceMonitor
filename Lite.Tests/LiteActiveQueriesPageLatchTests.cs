@@ -101,9 +101,9 @@ public sealed class LiteActiveQueriesPageLatchTests : IDisposable
         "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, wait_type, wait_time_ms, wait_resource, query_plan, request_id) VALUES ($1, $2, $3, 'x', $4, $10, 'SELECT 1', 'suspended', $5, $6, $7, $8, $9)",
         _nextId++, at, _serverId, session, waitType, waitType == null ? 0L : 250L, waitResource, plan, requestId, database);
 
-    private Task IndexAsync(DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount, string database = "Shop") => ExecAsync(
-        "INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, sqlserver_start_time, database_name, database_id, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, page_latch_wait_count, page_latch_wait_in_ms, page_io_latch_wait_count, page_io_latch_wait_in_ms) VALUES ($1, $2, $3, 'x', $4, $13, 5, 'dbo', $5, $6, $7, $8, 'CLUSTERED', 10, 9, 1000, $9, $10, $11, $12)",
-        _nextId++, at, _serverId, at.AddDays(-30), 100 + table.Length, table, index.Length, index, pageLatchCount, pageLatchMs, ioCount, ioMs, database);
+    private Task IndexAsync(DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount, string database = "Shop", int databaseId = 5) => ExecAsync(
+        "INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, sqlserver_start_time, database_name, database_id, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, page_latch_wait_count, page_latch_wait_in_ms, page_io_latch_wait_count, page_io_latch_wait_in_ms) VALUES ($1, $2, $3, 'x', $4, $13, $14, 'dbo', $5, $6, $7, $8, 'CLUSTERED', 10, 9, 1000, $9, $10, $11, $12)",
+        _nextId++, at, _serverId, at.AddDays(-30), 100 + table.Length, table, index.Length, index, pageLatchCount, pageLatchMs, ioCount, ioMs, database, databaseId);
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
@@ -133,9 +133,9 @@ public sealed class LiteActiveQueriesPageLatchTests : IDisposable
         await RowAsync(captured, 58, "PAGELATCH_SH", "5:1:4096", OtherDatabasePlan, 0);
 
         /* #13661: another database's session 60 has a plan of its own. */
-        await IndexAsync(newer, "PK_OtherTable", "OtherTable", 30, 3, 0, 0, database: "Other");
+        await IndexAsync(newer, "PK_OtherTable", "OtherTable", 30, 3, 0, 0, database: "Other", databaseId: 6);
         await RowAsync(captured, 60, "PAGELATCH_SH", "5:1:4096", SeekPlan, 0);
-        await RowAsync(captured, 60, "PAGELATCH_SH", "5:1:4096", OtherDatabasePlan, 0, database: "Other");
+        await RowAsync(captured, 60, "PAGELATCH_SH", "6:1:4096", OtherDatabasePlan, 0, database: "Other");
 
         var root = Parse(await McpSessionTools.GetActiveQueries(_service, _serverManager, ServerName, 1, limit: 50));
         var all = root.GetProperty("queries").EnumerateArray().ToList();
