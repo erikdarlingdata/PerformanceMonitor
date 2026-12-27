@@ -18,8 +18,8 @@ public sealed partial class PgTargetBaselineProvider
     /// <para>Quarter-hour grain: hourly rows leave buckets under <c>BaselineMath.RestoreThreshold</c>, collapsing to the
     /// hour-of-day tier. The fixed <c>date_bin</c> origin aligns samples across servers.</para>
     /// <para>A difference is clamped at 0, and a step to another <c>stats_reset</c> (a reset or another node) drops one sample. Samples under 250 reads are not rated
-    /// (<c>PgTargetScorer.IoBaselineBucketMinimumReads</c>, pinned by <c>PgTargetIoTests</c>). With <c>track_io_timing</c>
-    /// off all are 0 ms and the detector's floor stays silent.</para>
+    /// (<c>PgTargetScorer.IoBaselineBucketMinimumReads</c>, pinned by <c>PgTargetIoTests</c>). Reads
+    /// without a recorded time (<c>track_io_timing</c> off) are in no sample, so they cannot lower one (#13574).</para>
     /// </summary>
     private static partial string? IoReadLatencyBaselineQuery() => @"
 WITH sampled AS (
@@ -48,6 +48,7 @@ per_sample AS (
            SUM(GREATEST(raw_read_ms, 0))::DOUBLE PRECISION AS read_ms
     FROM deltas
     WHERE raw_reads IS NOT NULL
+    AND   raw_read_ms > 0
     GROUP BY sample_start
 ),
 clean AS (
