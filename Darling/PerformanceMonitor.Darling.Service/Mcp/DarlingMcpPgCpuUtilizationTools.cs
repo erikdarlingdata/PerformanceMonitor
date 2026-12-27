@@ -90,8 +90,8 @@ public sealed class DarlingMcpPgCpuUtilizationTools
 
                 var stock = await DarlingPgRdsOnlyStatus.StatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, windowEnd, "pg_cpu_utilization",
-                    "That collector reads AWS Performance Insights, which only an Aurora or Amazon RDS instance has",
-                    "the instance CPU AWS Performance Insights reports for an Aurora or RDS instance", cancellationToken);
+                    "That collector reads the cloud provider's own monitoring, which a self-hosted server does not have",
+                    "the instance CPU a cloud provider reports", cancellationToken);
                 if (stock is not null)
                 {
                     return stock;

@@ -179,7 +179,7 @@ public sealed class DarlingMcpInstanceEventsTools
                 {
                     var verdict = judged ?? await Shared.JudgeAsync(postgres, resolved.ServerId, "instance_cloud_events", windowStart, windowEnd, logger, cancellationToken);
                     eventsNote = Shared.WithFailure(verdict.Sentence, failedNote);
-                    eventsStatus = verdict.Sentence is null ? null : verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable";
+                    eventsStatus = verdict.Sentence is null ? null : verdict is { Kind: WatchKind.PartlyWatched, ReadInPart: false } ? "empty" : "unavailable";
                 }
                 else
                 {
@@ -212,9 +212,13 @@ public sealed class DarlingMcpInstanceEventsTools
                     eventsStatus = read.WindowState is null or "all_clear" ? null : Shared.StatusWord(answer);
                 }
             }
-            else if (missingEvents is not null)
+            else
             {
-                eventsNote = "Events after the last read are not here yet: " + missingEvents;
+                eventsNote = Shared.WithFailure(
+                    missingEvents is null ? null : "Events after the last read are not here yet: " + missingEvents,
+                    await CollectorWatchReader.PartReadNoteAsync(
+                        postgres, resolved.ServerId, "instance_cloud_events", windowStart, windowEnd,
+                        onFailure: ex => logger?.LogWarning(ex, "Whether a read of {Collector} was cut could not be read.", "instance_cloud_events"), cancellationToken: cancellationToken));
             }
 
             var truncated = page.Rows.Count > limit;
