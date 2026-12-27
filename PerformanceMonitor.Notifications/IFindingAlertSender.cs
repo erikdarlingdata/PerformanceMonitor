@@ -70,10 +70,12 @@ public static class FindingSummary
         var context = new AlertContext { Incidents = new List<AlertIncident>() };
         foreach (var a in named)
         {
-            var story = StoryOf(a);
+            var story = FieldOf(a, "Story") ?? a.MetricName;
             var item = new AlertDetailItem { Heading = $"{a.ServerName} — {story}" };
             item.Fields.Add(("Server", a.ServerName));
             item.Fields.Add(("Story", story));
+            if (FieldOf(a, "Database") is { } database)
+                item.Fields.Add(("Database", database));
             item.Fields.Add(("Severity", a.Severity.ToString("F2", CultureInfo.InvariantCulture)));
             item.Fields.Add(("Finding", a.CurrentValue));
             item.Fields.Add(("Alert", a.MetricName));
@@ -90,15 +92,13 @@ public static class FindingSummary
     public static string Heading(int incidents, int servers) =>
         $"{incidents} {(incidents == 1 ? "incident" : "incidents")} across {servers} {(servers == 1 ? "server" : "servers")}";
 
-    /// <summary>The page's story path, read from the "Story" field its composed context already carries
-    /// (the Diagnosis item); the metric name when a page has none.</summary>
-    private static string StoryOf(FindingAlert alert)
+    /// <summary>A field of the Diagnosis item the page's composed context starts with, or null.</summary>
+    private static string? FieldOf(FindingAlert alert, string name)
     {
-        foreach (var item in alert.Context?.Details ?? new List<AlertDetailItem>())
-            foreach (var (label, value) in item.Fields)
-                if (string.Equals(label, "Story", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(value))
-                    return value;
-        return alert.MetricName;
+        foreach (var (label, value) in alert.Context?.Details.FirstOrDefault()?.Fields ?? [])
+            if (string.Equals(label, name, StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(value))
+                return value;
+        return null;
     }
 
     /// <summary>The detail text a named page's own row persists: its own prose, noting the summary.</summary>

@@ -76,7 +76,7 @@ public sealed class AnalysisNotificationService : IDisposable
 
     /// <summary>
     /// Per-symptom notification state. A below-critical finding is keyed by incident (else StoryPathHash, so findings
-    /// without an incident id do not collapse). A critical one is keyed by its own StoryPathHash, so it escalates past
+    /// without an incident id do not collapse). A critical one has its own key (<see cref="CriticalBucketKey"/>), so it escalates past
     /// the incident dedup. Seeded lazily from the alert log, so suppression survives a restart.
     /// <para>#2054: a story re-notifies only if it worsens (<see cref="WorseningStep"/>) or resolves, meaning unseen for
     /// 2 x AnalysisNotifyCooldownMinutes. Pruning is by last seen, not last notified.</para>
@@ -335,8 +335,8 @@ public sealed class AnalysisNotificationService : IDisposable
             }
 
             /* Per-member re-notification bucket (escalate-on-CRITICAL): a CRITICAL-band member
-               (severity >= the shared >= 1.5 cutoff) gets its OWN per-finding bucket keyed on its
-               StoryPathHash, so a NEW critical symptom escalates past the incident dedup and e-mails
+               (severity >= the shared >= 1.5 cutoff) gets its OWN per-finding bucket
+               (CriticalBucketKey), so a NEW critical symptom escalates past the incident dedup and e-mails
                even when the incident already alerted on another member. A below-critical member stays
                on the shared per-incident bucket, so co-fired non-critical symptoms remain one-e-mail-
                per-incident.
@@ -350,7 +350,7 @@ public sealed class AnalysisNotificationService : IDisposable
             string BucketKey(AnalysisFinding f)
             {
                 var key = f.Severity >= CriticalSeverityCutoff
-                    ? $"{serverId}:{f.StoryPathHash}"
+                    ? CriticalBucketKey(serverId, f)
                     : $"{serverId}:{IncidentToken(f)}";
                 return route == FindingRoute.Digest ? DigestBucketPrefix + key : key;
             }
@@ -849,6 +849,15 @@ public sealed class AnalysisNotificationService : IDisposable
         string.IsNullOrEmpty(f.IncidentId) ? f.StoryPathHash : f.IncidentId;
 
     /// <summary>
+    /// A critical finding's page bucket. A same-statement pile-up's hash names the statement but not the database, and the
+    /// queue keeps one page per key, so its key also holds the incident, which is one per statement and database (#13707).
+    /// </summary>
+    private static string CriticalBucketKey(string serverId, AnalysisFinding f) =>
+        f.RootFactKey == SameStatementPileupDetector.RootFactKey
+            ? $"{serverId}:{f.StoryPathHash}:{IncidentToken(f)}"
+            : $"{serverId}:{f.StoryPathHash}";
+
+    /// <summary>
     /// A finding's title for the co-fired cross-reference: its advice headline when the shared library has one,
     /// else its root fact key, finally its category. Matches the viewer and MCP co-fired surfaces.
     /// </summary>
@@ -1064,6 +1073,17 @@ internal static class FindingMessageFormatter
     private static List<AlertIncident> BuildIncidents(AnalysisFinding finding)
     {
         var result = new List<AlertIncident>();
+
+        /* The send core's cooldown falls back to the metric name, which is the same for one statement in two databases (#13707). */
+        if (finding.RootFactKey == SameStatementPileupDetector.RootFactKey)
+        {
+            var database = finding.DatabaseName;
+            if (AlertFingerprint.ForKey(finding.ServerName ?? string.Empty, FindingSummary.IncidentKind, finding.IncidentId ?? string.Empty,
+                    string.IsNullOrEmpty(database) ? System.Array.Empty<string>() : new[] { database }, database: database) is { } pileup)
+                result.Add(pileup);
+            return result;
+        }
+
         if (finding.DrillDown is not { Count: > 0 })
             return result;
 
