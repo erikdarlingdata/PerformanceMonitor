@@ -262,7 +262,7 @@ public sealed class GoogleLogReaderTests
     private static GoogleCloudClientTests.FakeHandler Burst(int entriesOfARead, (DateTime Time, string Text)[] log)
     {
         GoogleCloudClientTests.FakeHandler? handler = null;
-        return handler = new GoogleCloudClientTests.FakeHandler(_ =>
+        return handler = new GoogleCloudClientTests.FakeHandler(url =>
         {
             using var body = JsonDocument.Parse(handler!.Bodies[^1]);
             if (!body.RootElement.TryGetProperty("pageToken", out _))
