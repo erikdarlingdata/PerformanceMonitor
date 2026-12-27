@@ -182,6 +182,9 @@ public static class PgTargetFactKeys
     /// <c>Metadata["bytes"]</c> its exact size, <c>Metadata["huge_pages_needed"]</c> = <c>shared_memory_size_in_huge_pages</c> (PostgreSQL 15 and later).
     /// A convention-style advisory like <see cref="ConfigSharedBuffers"/>, so it is in <see cref="ConfigAdvisoryRoots"/>.</summary>
     public const string ConfigHugePages = "CONFIG_PG_HUGE_PAGES";
+    /// <summary>#13465: a setting whose server value the monitoring login or its database overrides, one fact per setting, named by
+    /// <c>ObjectName</c>. Never graded.</summary>
+    public const string ConfigHiddenByLogin = "CONFIG_PG_HIDDEN_BY_LOGIN";
     /// <summary>#12816: a <c>pg_security_checks</c> check whose state is <c>warning</c> in the newest stored rows, one fact per check. No CONFIG_PG_ prefix, so
     /// <c>audit_config</c> lists no setting row. In <see cref="ConfigAdvisoryRoots"/>. Value = rules (hba), databases (the two per-database checks) or 1.
     /// <c>ObjectName</c> = where: the first rule's line, or the database names.</summary>
@@ -638,6 +641,7 @@ public static class PgTargetFactKeys
         ConfigStatStatementsEviction => "pg_stat_statements.max",
         PendingRestart => "settings waiting for a restart (pending_restart)",
         ConfigHugePages => "huge_pages_status",
+        ConfigHiddenByLogin => "setting hidden by the monitoring login",
         ConfigMemoryOvercommit => "worst-case memory (composite)",
         ConfigAutovacuumDisabled => "autovacuum_enabled (table reloption)",
         _ => null,

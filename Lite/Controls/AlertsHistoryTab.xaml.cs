@@ -700,6 +700,11 @@ public partial class AlertsHistoryTab : UserControl
         }
 
         var owner = Window.GetWindow(this);
+        if (owner.IsGone())
+        {
+            return;
+        }
+
         var detailWindow = new Windows.AlertDetailWindow(item, FullChainOpener?.Invoke(item), DetailWindowSizeStore, attached);
         if (owner != null) detailWindow.Owner = owner;
         ShowDetailDialog(detailWindow, Dispatcher);
