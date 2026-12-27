@@ -279,6 +279,13 @@ internal static class FinOpsServerInventory
     {
         if (row.AgRole is { Role: { } role, AtUtc: var at } && at >= item.LastUpdated) item.AgReplicaRole = role;
 
+        /* #13748: the row's own read has the role in the local group only. A link snapshot of the hour before it says the rest. */
+        if (row.ForwarderAtUtc is { } linkAt && linkAt >= item.LastUpdated?.AddHours(-1)
+            && string.Equals(item.AgReplicaRole, "Primary", StringComparison.OrdinalIgnoreCase))
+        {
+            item.AgReplicaRole = DistributedGroupRole.SecondaryRole;
+        }
+
         /* The row's own read is newer than the stored role after a failover, until the next snapshot is stored. A row with no role says nothing. */
         if (item.ProvisioningStatus is not (null or ProvisioningVerdict.NotApplicable)
             && !string.IsNullOrEmpty(item.AgReplicaRole)

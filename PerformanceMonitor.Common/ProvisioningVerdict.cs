@@ -204,9 +204,11 @@ public static class ProvisioningVerdict
         return (secondary && !changed, changed);
     }
 
-    /// <summary>The Availability Group replica role the collector stores for a secondary replica.</summary>
+    /// <summary>The Availability Group replica role the collector stores for a secondary replica, or the one of a server that is a secondary
+    /// through a distributed group (<see cref="DistributedGroupRole.SecondaryRole"/>, #13748).</summary>
     public static bool IsSecondaryReplicaRole(string? agReplicaRole) =>
-        string.Equals(agReplicaRole?.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase);
+        string.Equals(agReplicaRole?.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(agReplicaRole?.Trim(), DistributedGroupRole.SecondaryRole, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The verdict for one server over one window. A logical server's <c>master</c>

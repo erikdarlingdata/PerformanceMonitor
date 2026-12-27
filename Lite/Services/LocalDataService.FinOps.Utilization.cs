@@ -146,7 +146,24 @@ grants AS (
     WHERE server_id = $1
     AND   COALESCE(resource_semaphore_id, 0) = 0 /* #7676: regular semaphore only, as before the small-query row (id 1) was collected */
     AND   collection_time >= $2
-)
+),
+/* #13748: the roles below count the forwarder of a distributed group as a secondary. */
+ag_local AS (
+    SELECT collection_time, lower(ag_name) AS ag, role_desc
+    FROM v_ag_replica_states
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+),
+dag_local AS (
+    SELECT collection_time, lower(member_ag_name) AS ag, role_desc
+    FROM v_dag_link_states
+    WHERE server_id = $1
+    AND   collection_time >= CAST($2 AS timestamp) - INTERVAL '1 hour'
+    AND   is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+)," + DistributedGroupRole.RoleRowsCtes + @"
 SELECT
     c.avg_cpu_pct,
     c.max_cpu_pct,
@@ -171,14 +188,11 @@ SELECT
     /* #13432: the replica roles of the window, by the trend's rule for a day: from the Availability Group snapshots, else from the window's own
        server_properties rows, else from the newest row before it. */
     COALESCE(
-        (SELECT STRING_AGG(DISTINCT a.role, '|')
-         FROM (SELECT MIN(role_desc) AS role
-               FROM v_ag_replica_states
-               WHERE server_id = $1
-               AND   collection_time >= $2
-               AND   is_local
-               AND   role_desc IN ('PRIMARY', 'SECONDARY')
-               GROUP BY collection_time) AS a),
+        (SELECT STRING_AGG(DISTINCT a.role, '|') FROM ag_role_rows AS a),
+        (SELECT STRING_AGG(DISTINCT l.role, '|')
+         FROM dag_role_rows AS l
+         WHERE l.collection_time >= $2
+         HAVING MAX(l.role) = 'SECONDARY'),
         (SELECT STRING_AGG(DISTINCT p.ag_replica_role, '|')
          FROM " + propertiesRelation + @" AS p
          WHERE p.server_id = $1
@@ -362,16 +376,23 @@ daily_grants AS (
     GROUP BY d.day
 ),
 /* #13432: a day takes the local replica's roles from the minute-by-minute Availability Group snapshots. As server_properties does, a server that is
-   the primary of any group reads PRIMARY. RESOLVING and an unknown role are neither. */
-ag_role_rows AS (
-    SELECT collection_time, MIN(role_desc) AS role
+   the primary of any group reads PRIMARY, but the forwarder of a distributed group is a secondary (#13748). RESOLVING and an unknown role are neither. */
+ag_local AS (
+    SELECT collection_time, lower(ag_name) AS ag, role_desc
     FROM v_ag_replica_states
     WHERE server_id = $1
     AND   collection_time >= $2
     AND   is_local
     AND   role_desc IN ('PRIMARY', 'SECONDARY')
-    GROUP BY collection_time
 ),
+dag_local AS (
+    SELECT collection_time, lower(member_ag_name) AS ag, role_desc
+    FROM v_dag_link_states
+    WHERE server_id = $1
+    AND   collection_time >= CAST($2 AS timestamp) - INTERVAL '1 hour'
+    AND   is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+)," + DistributedGroupRole.RoleRowsCtes + @",
 daily_ag_role AS (
     SELECT d.day, STRING_AGG(DISTINCT r.role, '|') AS roles
     FROM days d
@@ -379,6 +400,16 @@ daily_ag_role AS (
       ON r.collection_time >= d.start_utc
      AND r.collection_time < d.end_utc
     GROUP BY d.day
+),
+/* Without group snapshots, the link rows still name a day of a forwarder (#13748). */
+daily_dag_role AS (
+    SELECT d.day, STRING_AGG(DISTINCT r.role, '|') AS roles
+    FROM days d
+    JOIN dag_role_rows r
+      ON r.collection_time >= d.start_utc
+     AND r.collection_time < d.end_utc
+    GROUP BY d.day
+    HAVING MAX(r.role) = 'SECONDARY'
 ),
 role_rows AS MATERIALIZED (
     SELECT collection_time, engine_edition, edition, ag_replica_role
@@ -418,13 +449,14 @@ SELECT
     c.cpu_samples,
     m.avg_total_mb,
     m.avg_buffer_pool_mb,
-    COALESCE(a.roles, r.roles),
+    COALESCE(a.roles, l.roles, r.roles),
     m.avg_target_mb
 FROM daily_cpu c
 LEFT JOIN daily_mem m ON m.day = c.day
 LEFT JOIN daily_grants g ON g.day = c.day
 LEFT JOIN daily_role r ON r.day = c.day
 LEFT JOIN daily_ag_role a ON a.day = c.day
+LEFT JOIN daily_dag_role l ON l.day = c.day
 LEFT JOIN (
     SELECT engine_edition, edition
     FROM role_rows

@@ -48,7 +48,7 @@ SELECT
     props.edition,
     props.product_version,
     props.cpu_count,
-    COALESCE(ag_role.ag_replica_role, props.ag_replica_role) AS ag_replica_role,
+    COALESCE(dag_role.ag_replica_role, ag_role.ag_replica_role, props.ag_replica_role) AS ag_replica_role,
     props.is_hadr_enabled,
     props.socket_count,
     props.cores_per_socket,
@@ -63,7 +63,7 @@ FROM (
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props
-" + DarlingFinOpsInventoryReader.NewestAgRoleJoin + @"
+" + DarlingFinOpsInventoryReader.NewestAgRoleJoin + "\n" + DarlingFinOpsInventoryReader.DagForwarderJoin + @"
 LEFT JOIN LATERAL (
     SELECT MAX(m.buffer_pool_mb) AS buffer_pool_mb
     FROM v_memory_stats AS m
@@ -470,7 +470,7 @@ AND   p.create_date > (SELECT capture_time FROM config)";
 
                     tdeDbNames = hasCapture && notCaptured.Count == 0 ? tdeHere : null;
                     tdeSecondaryOnly = tdeAllNames.Count > 0 && tdeHere.Count == 0
-                        && !string.Equals(f.AgReplicaRole.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase)
+                        && !isAgSecondary
                         && tdeAllNames.Exists(name => !CurrentDatabaseScope.IsDropped(currentDatabases, name));
                 }
 

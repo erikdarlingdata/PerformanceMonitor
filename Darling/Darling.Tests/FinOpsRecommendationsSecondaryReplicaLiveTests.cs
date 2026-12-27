@@ -221,6 +221,45 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         Assert.Equal(plainRows.Select(r => (r.Finding, r.Detail)).ToArray(), rows.Select(r => (r.Finding, r.Detail)).ToArray());
     }
 
+    /// <summary>#13748: the databases of a forwarder's group are read-only copies, though the group reads PRIMARY. Nothing about them or the size of the
+    /// server is advised, on both surfaces. Without the link row the same store gets that advice.</summary>
+    [Fact]
+    public async Task OnAForwarderOfADistributedGroup_NoAdviceChangesDataOrTakesCapacityAway()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedStoreAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        await SeedAgAsync(scratch.ConnectionString, "PRIMARY", TimeSpan.FromMinutes(2), ct, "ArchiveA", "app_dev_a", "qa1_a", "SalesA");
+        string[] advice = ["uncompressed object", "idle database", "possible dev/test"];
+
+        var (before, _, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        Assert.All(advice, a => Assert.Contains(before, r => r.Finding.Contains(a, StringComparison.Ordinal)));
+
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'DAG1','AG1','SECONDARY',TRUE)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow).AddMinutes(-1), ServerId, FinOpsRecommendationsGoldenLiveTests.ServerNameA);
+        }
+
+        var (rows, note, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var payload = await FinOpsAsync(dataSource, ct);
+        foreach (var findings in new[]
+                 {
+                     rows.Select(r => r.Finding).ToList(),
+                     payload.GetProperty("recommendations").EnumerateArray().Select(r => r.GetProperty("finding").GetString()!).ToList(),
+                 })
+        {
+            Assert.All(advice, a => Assert.DoesNotContain(findings, f => f.Contains(a, StringComparison.Ordinal)));
+            Assert.Contains(ProvisioningVerdict.NotJudgedSecondaryFinding, findings);
+            Assert.Contains("Enterprise Edition: Availability Group secondary replica", findings);
+        }
+        Assert.Equal(AgReplicaScope.SkippedNote(4), note);
+    }
+
     private static async Task<JsonElement> FinOpsAsync(NpgsqlDataSource dataSource, CancellationToken ct)
     {
         var json = await DarlingMcpFinOpsRecommendationsTools.GetFinOpsRecommendations(

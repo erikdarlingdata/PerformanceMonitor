@@ -63,7 +63,7 @@ public sealed class DarlingMcpFinOpsRecommendationsTools
             /* #5558: databases this node holds only as an Availability Group secondary copy are left to the primary's findings.
                Fails open (stale or missing snapshots, standalone, Azure SQL Database skip nothing). */
             var secondary = await PgSecondaryReplicaScope.ReadAsync(
-                postgres, resolved.ServerId, DateTime.UtcNow, logger, cancellationToken);
+                postgres, resolved.ServerId, DateTime.UtcNow, logger, cancellationToken, withForwarders: true);
 
             /* The composer swallows every failed check; the hook names them. A cancelled request is not a failed check. */
             var skipped = new List<string>();

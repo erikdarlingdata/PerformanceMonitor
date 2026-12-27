@@ -101,7 +101,7 @@ public sealed class FinOpsRecommendationsReadsLiveTests
 
     /// <summary>
     /// #13736: the edition advice compares the buffer pool, or a lower max server memory, and the cores with Standard Edition of the server's
-    /// version. A forwarder of a distributed Availability Group is not called the primary replica, and a global primary is.
+    /// version. A forwarder of a distributed Availability Group gets the advice of a secondary (#13748), and a global primary is called the primary replica.
     /// </summary>
     [Fact]
     public async Task EditionAdvice_ComparesTheServerWithStandardEdition()
@@ -119,13 +119,13 @@ public sealed class FinOpsRecommendationsReadsLiveTests
         /* One server each: version, buffer pool (newest first, 2 days apart), max server memory, virtual cores, role in a distributed group, TDE in use, whether it fits, what the advice says. */
         (string Version, int[] BufferPoolMb, long MaxMemoryMb, int Cores, string? DistributedRole, bool Tde, bool Fits, string Says)[] servers =
         [
-            ("16.0.4135.4", [200000], 2147483647L, 16, "SECONDARY", false, false, "200,000 MB"),
+            ("16.0.4135.4", [200000], 2147483647L, 16, "SECONDARY", false, false, "decide edition and licensing on the primary"),
             ("16.0.4135.4", [200000], 150000L, 16, "PRIMARY", false, false, "Max server memory is set to 150,000 MB"),
             ("14.0.3456.2", [200000], 2147483647L, 16, null, false, false, "200,000 MB"),
             ("16.0.4135.4", [9000], 2147483647L, 32, null, false, false, "32 virtual cores"),
             ("17.0.1000.7", [200000], 2147483647L, 32, null, false, true, "within the limits of SQL Server 2025 Standard Edition"),
             ("16.0.4135.4", [200000], 100000L, 16, null, false, true, "Max server memory is set to 100,000 MB"),
-            ("16.0.4135.4", [], 2147483647L, 16, "SECONDARY", false, true, "Memory was not compared"),
+            ("16.0.4135.4", [], 2147483647L, 16, null, false, true, "Memory was not compared"),
             ("16.0.4135.4", [9000, 200000], 2147483647L, 16, null, false, false, "200,000 MB"),
             ("16.0.4135.4", [9000, 9000, 9000, 9000, 200000], 2147483647L, 16, null, false, true, "9,000 MB"),
             ("14.0.3456.2", [200000], 2147483647L, 16, null, true, false, "200,000 MB"),
@@ -144,7 +144,7 @@ public sealed class FinOpsRecommendationsReadsLiveTests
             Assert.Equal((server, server.Fits ? "High" : "Low"), (server, advice.Severity));
             Assert.Equal((server, server.Fits ? 400m : null), (server, advice.EstMonthlySavings));
             Assert.Equal((server, server.DistributedRole == "PRIMARY"), (server, advice.Detail.Contains("This is the primary replica", StringComparison.Ordinal)));
-            Assert.Equal((server, server.DistributedRole is not null), (server, advice.Detail.Contains("Basic Availability Groups", StringComparison.Ordinal)));
+            Assert.Equal((server, server.DistributedRole == "PRIMARY"), (server, advice.Detail.Contains("Basic Availability Groups", StringComparison.Ordinal)));
         }
     }
 

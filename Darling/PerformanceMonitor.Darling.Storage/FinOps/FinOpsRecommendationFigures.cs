@@ -189,7 +189,7 @@ public static class FinOpsRecommendationFigures
     /// </summary>
     /// <param name="tdeDbNames">The databases that use TDE. Empty when none does, null when TDE was not read (#13429).</param>
     /// <param name="standardFit">The server against the limits of Standard Edition (#13736). Null: no figure was read, and the advice says so.</param>
-    /// <param name="isDistributedAgForwarder">The local primary is a secondary in a distributed Availability Group, so it is not called the primary replica.</param>
+    /// <param name="isDistributedAgForwarder">One local primary group is a secondary in a distributed Availability Group, so a server that is also the primary of another group is not called the primary replica.</param>
     /// <param name="notCaptured">With null <paramref name="tdeDbNames"/>: the databases the newest capture does not cover (<see cref="DatabasesNotCaptured"/>).</param>
     public static List<FinOpsRecommendation> EditionAudit(
         string edition,
@@ -213,7 +213,7 @@ public static class FinOpsRecommendationFigures
 
         var fit = standardFit ?? StandardEditionFit.For(majorVersion, 0, null, null, null, null, null);
         var agRole = string.IsNullOrWhiteSpace(agReplicaRole) ? "Standalone" : agReplicaRole.Trim();
-        var isSecondary = string.Equals(agRole, "Secondary", StringComparison.OrdinalIgnoreCase);
+        var isSecondary = ProvisioningVerdict.IsSecondaryReplicaRole(agRole);
 
         /* Lite computes advancedAgCount = GetAdvancedAgCountAsync() (COUNT of sys.availability_groups WHERE
            basic_features = 0) and skips the probe on a secondary. Darling's collected stand-in: an Enterprise

@@ -234,7 +234,7 @@ idle_dbs AS (
     st.free_mb,
     c.cpu_samples,
     m.total_server_memory_mb,
-    COALESCE(ag_role.ag_replica_role, props.ag_replica_role),
+    COALESCE(dag_role.ag_replica_role, ag_role.ag_replica_role, props.ag_replica_role),
     m.target_server_memory_mb
 FROM servers s
 LEFT JOIN LATERAL (
@@ -244,7 +244,7 @@ LEFT JOIN LATERAL (
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
-" + NewestAgRoleJoin + @"
+" + NewestAgRoleJoin + "\n" + DagForwarderJoin + @"
 LEFT JOIN cpu_24h c ON c.server_id = s.server_id
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN storage_totals st ON st.server_id = s.server_id
@@ -255,7 +255,7 @@ WHERE s.server_id <> 0";
     /// <summary>The local replica's role from the newest Availability Group snapshot taken since the <c>props</c> row (#13616), in that row's
     /// spelling. The primary of any group reads Primary, RESOLVING and an unknown role are neither. No row: the <c>props</c> role stands.</summary>
     internal const string NewestAgRoleJoin = @"LEFT JOIN LATERAL (
-    SELECT CASE a.role_desc WHEN 'PRIMARY' THEN 'Primary' ELSE 'Secondary' END AS ag_replica_role
+    SELECT CASE a.role_desc WHEN 'PRIMARY' THEN 'Primary' ELSE 'Secondary' END AS ag_replica_role, a.collection_time AS taken
     FROM ag_replica_states AS a
     WHERE a.server_id = props.server_id
     AND   a.collection_time >= props.collection_time
@@ -264,6 +264,49 @@ WHERE s.server_id <> 0";
     ORDER BY a.collection_time DESC, a.role_desc
     LIMIT 1
 ) AS ag_role ON true";
+
+    /// <summary>#13748: the role of a primary that is a secondary through a distributed group (<see cref="DistributedGroupRole"/>), after
+    /// <see cref="NewestAgRoleJoin"/>. The newest link snapshot decides, when it is no more than an hour older than the row the role comes from.
+    /// A local primary group that is not the secondary of a distributed group leaves the server a primary.</summary>
+    internal const string DagForwarderJoin = @"LEFT JOIN LATERAL (
+    SELECT '" + DistributedGroupRole.SecondaryRole + @"' AS ag_replica_role
+    FROM (
+        SELECT MAX(n.collection_time) AS taken
+        FROM dag_link_states AS n
+        WHERE n.server_id = props.server_id
+        AND   n.collection_time >= COALESCE(ag_role.taken, props.collection_time) - INTERVAL '1 hour'
+        AND   n.is_local
+        AND   n.role_desc IN ('PRIMARY', 'SECONDARY')
+    ) AS link
+    WHERE COALESCE(ag_role.ag_replica_role, props.ag_replica_role) = 'Primary'
+    AND   EXISTS (
+        SELECT 1
+        FROM dag_link_states AS f
+        WHERE f.server_id = props.server_id
+        AND   f.collection_time = link.taken
+        AND   f.is_local
+        AND   f.role_desc = 'SECONDARY')
+    AND   NOT EXISTS (
+        SELECT 1
+        FROM ag_replica_states AS g
+        WHERE g.server_id = props.server_id
+        AND   g.collection_time = COALESCE(ag_role.taken, (
+            SELECT MAX(x.collection_time)
+            FROM ag_replica_states AS x
+            WHERE x.server_id = props.server_id
+            AND   x.collection_time >= props.collection_time - INTERVAL '1 hour'
+            AND   x.is_local))
+        AND   g.is_local
+        AND   g.role_desc = 'PRIMARY'
+        AND   NOT EXISTS (
+            SELECT 1
+            FROM dag_link_states AS f
+            WHERE f.server_id = props.server_id
+            AND   f.collection_time = link.taken
+            AND   f.is_local
+            AND   f.role_desc = 'SECONDARY'
+            AND   lower(f.member_ag_name) = lower(g.ag_name)))
+) AS dag_role ON true";
 
     /// <summary>The per-server memory, grant and property columns the fleet read selects, in <see cref="FleetQueries.Base"/>'s order: server id, max workers,
     /// current workers, grant waiters, grant timeouts, forced grants, grant utilization, engine edition, edition, physical memory, buffer pool, the
@@ -283,7 +326,7 @@ SELECT
     m.buffer_pool_mb,
     m.server_id AS mem_server_id,
     m.total_server_memory_mb,
-    COALESCE(ag_role.ag_replica_role, props.ag_replica_role),
+    COALESCE(dag_role.ag_replica_role, ag_role.ag_replica_role, props.ag_replica_role),
     m.target_server_memory_mb
 FROM servers s
 LEFT JOIN LATERAL (
@@ -293,7 +336,7 @@ LEFT JOIN LATERAL (
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
-" + NewestAgRoleJoin + @"
+" + NewestAgRoleJoin + "\n" + DagForwarderJoin + @"
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN grants g ON g.server_id = s.server_id
 WHERE s.server_id <> 0";
@@ -737,7 +780,7 @@ SELECT
     sp.sqlserver_start_time,
     sp.host_os_version,
     /* #13616: a failover stores no properties row, so a newer Availability Group snapshot decides the role. */
-    COALESCE(ag_role.ag_replica_role, sp.ag_replica_role) AS ag_replica_role,
+    COALESCE(dag_role.ag_replica_role, ag_role.ag_replica_role, sp.ag_replica_role) AS ag_replica_role,
     s.is_enabled,
     COALESCE(s.monthly_cost_usd, 0) AS monthly_cost_usd,
     /* #2359: real collection freshness, which is NOT what sp.collection_time means. server_properties
@@ -758,16 +801,9 @@ FROM (
     ORDER BY server_id, collection_time DESC
 ) sp
 JOIN servers s ON s.server_id = sp.server_id
-LEFT JOIN LATERAL (
-    SELECT CASE a.role_desc WHEN 'PRIMARY' THEN 'Primary' ELSE 'Secondary' END AS ag_replica_role
-    FROM ag_replica_states AS a
-    WHERE a.server_id = sp.server_id
-    AND   a.collection_time >= sp.collection_time
-    AND   a.is_local
-    AND   a.role_desc IN ('PRIMARY', 'SECONDARY')
-    ORDER BY a.collection_time DESC, a.role_desc
-    LIMIT 1
-) AS ag_role ON true
+CROSS JOIN LATERAL (SELECT sp.server_id, sp.collection_time, sp.ag_replica_role) AS props
+{NewestAgRoleJoin}
+{DagForwarderJoin}
 WHERE $1
    OR s.is_enabled
    OR EXISTS (SELECT 1 FROM config.config_monitored_servers c WHERE c.server_id = s.server_id)

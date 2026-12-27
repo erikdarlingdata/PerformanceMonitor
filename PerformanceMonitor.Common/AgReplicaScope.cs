@@ -99,6 +99,13 @@ public static class AgReplicaScope
         return secondary;
     }
 
+    /// <summary>#13748: <paramref name="replicas"/> with the local role SECONDARY for each group in <paramref name="forwarderGroups"/>, the local
+    /// groups that are the secondary of a distributed group. Such a group reports PRIMARY, and its databases are read-only.</summary>
+    public static List<AgReplicaReading> WithForwarders(IEnumerable<AgReplicaReading> replicas, IReadOnlyCollection<string> forwarderGroups) =>
+        replicas.Select(r => r.IsLocal == true && forwarderGroups.Contains(r.AgName, StringComparer.OrdinalIgnoreCase)
+            ? r with { RoleDesc = SecondaryRole }
+            : r).ToList();
+
     /// <summary>The one-sentence note shown wherever databases were skipped, or null for none. Plain English;
     /// the same sentence on every surface.</summary>
     public static string? SkippedNote(int count) => count switch
