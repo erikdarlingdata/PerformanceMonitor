@@ -121,6 +121,50 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         Assert.Equal(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), captured.GetProperty("truncation_note").GetString());
     }
 
+    /// <summary>#13445: a stored plan with no run in the window is not a plan that does not exist. The answer names its last run and the hours that
+    /// reach it, whether other plans of the query ran in the window or not, and also where only raw holds it.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task PlanForcePrecheck_NamesTheLastRun_OfAPlanThatRanBeforeTheWindow(bool anotherPlanRan, bool onlyInRaw)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(1), ct);
+        if (anotherPlanRan)
+        {
+            await WriteAsync(rig, 5, S.AddHours(47), ct, intervalId: 501);
+            foreach (var table in new[] { "query_store_stats", "query_store_interval_wide" })
+                await ExecAsync(rig, $"UPDATE collect.{table} SET plan_id = 51 WHERE server_id = @server_id AND query_id = 5 AND collection_time > @at", S.AddHours(40), ct);
+        }
+
+        if (onlyInRaw)
+            await ExecAsync(rig, "DELETE FROM collect.query_store_interval_wide WHERE server_id = @server_id AND query_id = 5", null, ct);
+
+        var asOf = S.AddHours(48);
+        var answer = await PrecheckAsync(rig, 5, 24, asOf, ct);
+        Assert.Equal("not_in_window", answer.GetProperty("verdict").GetString());
+        Assert.Empty(Codes(answer, "blockers"));
+        Assert.Equal(S.AddHours(1).AddMinutes(9), DateTime.Parse(answer.GetProperty("last_execution_time").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal));
+
+        if (!onlyInRaw)
+        {
+            var longer = await PrecheckAsync(rig, 5, answer.GetProperty("hours_back_needed").GetInt32(), asOf, ct);
+            Assert.Equal("not_blocked", longer.GetProperty("verdict").GetString());
+        }
+
+        /* Collected only after as_of: a longer window cannot reach it, so none is named. */
+        var early = await PrecheckAsync(rig, 5, 24, S, ct);
+        Assert.Equal("not_in_window", early.GetProperty("verdict").GetString());
+        Assert.Equal(JsonValueKind.Null, early.GetProperty("hours_back_needed").ValueKind);
+
+        /* Query 77 has no row anywhere. */
+        var unknown = await PrecheckAsync(rig, 77, 24, asOf, ct);
+        Assert.Equal("blocked", unknown.GetProperty("verdict").GetString());
+        Assert.Equal("plan_not_found", Assert.Single(Codes(unknown, "blockers")));
+    }
+
     [Fact]
     public async Task PlanForcePrecheck_ReadsRaw_ForARecentAsOf()
     {
