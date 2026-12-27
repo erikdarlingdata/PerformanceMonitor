@@ -412,7 +412,8 @@ public static class PostgresAlertEvaluator
             ? $"failed {archiver.FailuresSinceLast.ToString("N0", CultureInfo.InvariantCulture)} time(s) since the last snapshot"
             : "has not failed since the last snapshot";
         var body = $"The WAL archiver {failureText}, and {backlogText}.{failedWal} "
-            + "WAL that is not archived stays in pg_wal, which fills the volume and stops the server. Check the archive_command's own output and the destination it writes to.";
+            + "WAL that is not archived stays in pg_wal, which fills the volume and stops the server. Check the archive_command's own output and the destination it writes to. "
+            + PgWalFileText.NeverDelete;
 
         return new Finding(
             WalArchivingMetric,

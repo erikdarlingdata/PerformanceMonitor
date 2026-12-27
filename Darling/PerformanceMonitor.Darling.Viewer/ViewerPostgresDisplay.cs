@@ -3116,7 +3116,7 @@ internal static class PgDisplay
                 var qualified = $"{row.SchemaName}.{row.SequenceName}";
                 var note = result.Status switch
                 {
-                    "not_readable" => $"Not readable by the monitoring login. GRANT SELECT ON SEQUENCE {qualified} TO <login> makes it readable.",
+                    "not_readable" => $"Not readable by the monitoring login. GRANT SELECT ON SEQUENCE {PgCommandName.Qualify(row.SchemaName, row.SequenceName)} TO <login> makes it readable.",
                     "cycling" => "Cycles, so it never runs out and is not graded.",
                     "unbounded" => "No distance to grade: a zero increment or equal bounds.",
                     _ => "",

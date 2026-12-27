@@ -1,0 +1,41 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using PerformanceMonitor.Common;
+
+namespace PerformanceMonitor.Analysis;
+
+/// <summary>The names and numbers of the commands the advice prints (#13475).</summary>
+public static partial class PgTargetAdvice
+{
+    /// <summary>
+    /// The quoted name for a command, from the parts the read carried. A joined name without parts is used only when it has at most
+    /// one dot. With more dots the schema cannot be told from the name, and the answer is null.
+    /// </summary>
+    private static string? CommandName(string? joined, PgRelationName? parts)
+    {
+        if (parts is not null)
+            return PgCommandName.Qualify(parts.Schema, parts.Name);
+        if (string.IsNullOrEmpty(joined) || joined.Count(c => c == '.') > 1)
+            return null;
+        var dot = joined.IndexOf('.', StringComparison.Ordinal);
+        return dot < 0 ? PgCommandName.Quote(joined) : PgCommandName.Qualify(joined[..dot], joined[(dot + 1)..]);
+    }
+
+    /// <summary>The fact's own table for a command, a placeholder when its name is not known.</summary>
+    private static string CommandTable(Fact fact) => CommandName(fact.ObjectName, fact.Relation) ?? "<schema>.<table>";
+
+    /// <summary>A setting's value for a command: a decimal point and no group separator, whatever the culture of the process.</summary>
+    private static string CommandNumber(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+
+    /// <summary>Text inside a single-quoted SQL literal.</summary>
+    private static string InLiteral(string text) => text.Replace("'", "''", StringComparison.Ordinal);
+}

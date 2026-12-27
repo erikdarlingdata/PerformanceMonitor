@@ -101,6 +101,7 @@ public static partial class PgTargetAdvice
 
         var m = f.Metadata;
         var table = string.IsNullOrEmpty(f.ObjectName) ? "A table" : f.ObjectName;
+        var target = CommandTable(f);
         var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
         var ratio = m.GetValueOrDefault(PgTargetScorer.BacklogRatioKey, f.Value);
         var insertArm = m.GetValueOrDefault(PgTargetScorer.BacklogArmIsInsertKey) >= 1;
@@ -216,19 +217,19 @@ public static partial class PgTargetAdvice
         }
         else if (disabled)
         {
-            rem.Append($"Re-enable it for this table: ALTER TABLE {table} SET (autovacuum_enabled = true);, or, if it was disabled for a bulk load still in progress, schedule a manual VACUUM when the load ends. Counter-objective: autovacuum I/O returns to this table. ");
+            rem.Append($"Re-enable it for this table: ALTER TABLE {target} SET (autovacuum_enabled = true);, or, if it was disabled for a bulk load still in progress, schedule a manual VACUUM when the load ends. Counter-objective: autovacuum I/O returns to this table. ");
         }
         else if (runsComputable && runs > 0)
         {
-            rem.Append($"autovacuum is reaching this table and losing, so let it work unthrottled HERE rather than server-wide: ALTER TABLE {table} SET (autovacuum_vacuum_cost_delay = 0);, 0 is the engine's own 'no throttling' value (the server default is a 2 ms delay per 200 cost units); a per-table reloption applies at the next run without a restart. Counter-objective: more read and write I/O from autovacuum while it runs on this table. ");
+            rem.Append($"autovacuum is reaching this table and losing, so let it work unthrottled HERE rather than server-wide: ALTER TABLE {target} SET (autovacuum_vacuum_cost_delay = 0);, 0 is the engine's own 'no throttling' value (the server default is a 2 ms delay per 200 cost units); a per-table reloption applies at the next run without a restart. Counter-objective: more read and write I/O from autovacuum while it runs on this table. ");
             if (capped)
-                rem.Append($"If the line itself is the problem, {Fmt(threshold)} dead rows before a run starts, lower this table's own cap on it: ALTER TABLE {table} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0});, that halves the line. Counter-objective: more frequent, smaller vacuums. ");
+                rem.Append($"If the line itself is the problem, {Fmt(threshold)} dead rows before a run starts, lower this table's own cap on it: ALTER TABLE {target} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0});, that halves the line. Counter-objective: more frequent, smaller vacuums. ");
             else if (!insertArm && SuggestScaleFactor(threshold, live, BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase)) is { } lower)
-                rem.Append($"If the line itself is the problem, {Fmt(threshold)} dead rows before a run starts, lower this table's own scale factor so runs start earlier and each does less: ALTER TABLE {table} SET (autovacuum_vacuum_scale_factor = {lower.Suggested:#,##0.###});, that halves the scale factor from about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase), "autovacuum_vacuum_threshold")}. Counter-objective: more frequent, smaller vacuums. ");
+                rem.Append($"If the line itself is the problem, {Fmt(threshold)} dead rows before a run starts, lower this table's own scale factor so runs start earlier and each does less: ALTER TABLE {target} SET (autovacuum_vacuum_scale_factor = {CommandNumber(lower.Suggested)});, that halves the scale factor from about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase), "autovacuum_vacuum_threshold")}. Counter-objective: more frequent, smaller vacuums. ");
         }
         else if (capped)
         {
-            rem.Append($"autovacuum is not reaching this table. With {others + 1:0} table{(others == 0 ? string.Empty : "s")} persistently past their line, the worker pool is the likelier limit: autovacuum_max_workers (default 3, restart to change) or a lower cap on this table's line so long-running vacuums on it do not monopolise the workers. The line is the cap, so a scale factor does not move it: ALTER TABLE {table} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0}); halves it. Counter-objective: more concurrent autovacuum I/O and more frequent vacuums of this table. Confirm nothing is blocking a worker (pg_stat_progress_vacuum, pg_locks). ");
+            rem.Append($"autovacuum is not reaching this table. With {others + 1:0} table{(others == 0 ? string.Empty : "s")} persistently past their line, the worker pool is the likelier limit: autovacuum_max_workers (default 3, restart to change) or a lower cap on this table's line so long-running vacuums on it do not monopolise the workers. The line is the cap, so a scale factor does not move it: ALTER TABLE {target} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0}); halves it. Counter-objective: more concurrent autovacuum I/O and more frequent vacuums of this table. Confirm nothing is blocking a worker (pg_stat_progress_vacuum, pg_locks). ");
         }
         else
         {
@@ -239,9 +240,9 @@ public static partial class PgTargetAdvice
             rem.Append(OwnCapSentence);
 
         if (insertArm && version18 && insertThreshold > 0)
-            rem.Append($"For an append-only table the point is freezing: its insert line is {Fmt(insertThreshold)} rows. From PostgreSQL 18 the insert scale factor counts only the part of the table that is not frozen, so it cannot be worked out from the line. Set a fixed line at half of it: ALTER TABLE {table} SET (autovacuum_vacuum_insert_scale_factor = 0, autovacuum_vacuum_insert_threshold = {Math.Floor(insertThreshold / 2):0}); so autovacuum visits after fewer inserts and freezes the new pages in smaller batches. Counter-objective: more frequent vacuum passes, and this table's line no longer grows with it. ");
+            rem.Append($"For an append-only table the point is freezing: its insert line is {Fmt(insertThreshold)} rows. From PostgreSQL 18 the insert scale factor counts only the part of the table that is not frozen, so it cannot be worked out from the line. Set a fixed line at half of it: ALTER TABLE {target} SET (autovacuum_vacuum_insert_scale_factor = 0, autovacuum_vacuum_insert_threshold = {Math.Floor(insertThreshold / 2):0}); so autovacuum visits after fewer inserts and freezes the new pages in smaller batches. Counter-objective: more frequent vacuum passes, and this table's line no longer grows with it. ");
         else if (insertArm && SuggestScaleFactor(insertThreshold, live, BaseOf(m, PgTargetScorer.AutovacuumInsertBaseKey, DefaultInsertBase)) is { } lowerInsert)
-            rem.Append($"For an append-only table the point is freezing: its insert line is {Fmt(insertThreshold)} rows, a scale factor of about {PercentText.Of(lowerInsert.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumInsertBaseKey, DefaultInsertBase), "autovacuum_vacuum_insert_threshold")}; ALTER TABLE {table} SET (autovacuum_vacuum_insert_scale_factor = {lowerInsert.Suggested:#,##0.###}); halves it so autovacuum visits after fewer inserts and freezes the new pages in smaller batches. Counter-objective: a vacuum pass on the table twice as often. ");
+            rem.Append($"For an append-only table the point is freezing: its insert line is {Fmt(insertThreshold)} rows, a scale factor of about {PercentText.Of(lowerInsert.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumInsertBaseKey, DefaultInsertBase), "autovacuum_vacuum_insert_threshold")}; ALTER TABLE {target} SET (autovacuum_vacuum_insert_scale_factor = {CommandNumber(lowerInsert.Suggested)}); halves it so autovacuum visits after fewer inserts and freezes the new pages in smaller batches. Counter-objective: a vacuum pass on the table twice as often. ");
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
     }
@@ -720,6 +721,7 @@ public static partial class PgTargetAdvice
 
         var m = f.Metadata;
         var table = string.IsNullOrEmpty(f.ObjectName) ? "A table" : f.ObjectName;
+        var target = CommandTable(f);
         var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
         var ratio = m.GetValueOrDefault(PgTargetScorer.BacklogRatioKey, f.Value);
         var insertArm = m.GetValueOrDefault(PgTargetScorer.BacklogArmIsInsertKey) >= 1;
@@ -773,16 +775,16 @@ public static partial class PgTargetAdvice
         var rem = new StringBuilder();
         if (serverOff)
             rem.Append("Turn autovacuum back on server-wide first (autovacuum = on in postgresql.conf, then pg_reload_conf(); on a managed service, set it " + ManagedSettings + ", which applies it); the per-table reloption below only matters once the launcher runs. ");
-        rem.Append($"Two levers, each with its cost. (1) Re-enable autovacuum on this table: ALTER TABLE {table} SET (autovacuum_enabled = true);, no restart; the launcher picks it up at its next autovacuum_naptime pass and will vacuum it at once because it is already past its line. Counter-objective: the autovacuum I/O whoever disabled it was avoiding returns to this table; if a run was hurting the workload, pair it with ALTER TABLE {table} SET (autovacuum_vacuum_cost_delay = 2); (the server default; the reloption exists so ONE table can be throttled without touching the rest) rather than leaving it off. ");
+        rem.Append($"Two levers, each with its cost. (1) Re-enable autovacuum on this table: ALTER TABLE {target} SET (autovacuum_enabled = true);, no restart; the launcher picks it up at its next autovacuum_naptime pass and will vacuum it at once because it is already past its line. Counter-objective: the autovacuum I/O whoever disabled it was avoiding returns to this table; if a run was hurting the workload, pair it with ALTER TABLE {target} SET (autovacuum_vacuum_cost_delay = 2); (the server default; the reloption exists so ONE table can be throttled without touching the rest) rather than leaving it off. ");
         /* #11520: the target's platform is not among the facts, so the note carries its own condition. */
-        rem.Append($"On a Windows server a delay below the timer tick (about 16 ms) sleeps one whole tick, 12 to 16 ms, so a 2 ms delay throttles harder there than it says. On a Windows server use ALTER TABLE {table} SET ({WindowsVacuumTick.CostDelaySetting} = {WindowsVacuumTick.CostDelayMsText}, {WindowsVacuumTick.CostLimitSetting} = {WindowsVacuumTick.CostLimitValue}); for the same nominal rate as the default. ");
-        rem.Append($"(2) Keep it off and schedule the vacuum yourself: VACUUM (ANALYZE) {table}; off-peak, then on a cadence that beats the {(insertArm ? "insert" : "dead-tuple")} rate. Counter-objective: a manual VACUUM reads every page of the table{(totalBytes > 0 ? $" ({FmtBytes(totalBytes)})" : string.Empty)} and holds SHARE UPDATE EXCLUSIVE while it runs (reads and writes continue, DDL and other vacuums wait), and a schedule that slips becomes this finding again. ");
+        rem.Append($"On a Windows server a delay below the timer tick (about 16 ms) sleeps one whole tick, 12 to 16 ms, so a 2 ms delay throttles harder there than it says. On a Windows server use ALTER TABLE {target} SET ({WindowsVacuumTick.CostDelaySetting} = {WindowsVacuumTick.CostDelayMsText}, {WindowsVacuumTick.CostLimitSetting} = {WindowsVacuumTick.CostLimitValue}); for the same nominal rate as the default. ");
+        rem.Append($"(2) Keep it off and schedule the vacuum yourself: VACUUM (ANALYZE) {target}; off-peak, then on a cadence that beats the {(insertArm ? "insert" : "dead-tuple")} rate. Counter-objective: a manual VACUUM reads every page of the table{(totalBytes > 0 ? $" ({FmtBytes(totalBytes)})" : string.Empty)} and holds SHARE UPDATE EXCLUSIVE while it runs (reads and writes continue, DDL and other vacuums wait), and a schedule that slips becomes this finding again. ");
         rem.Append("Never VACUUM FULL as the first lever: it takes ACCESS EXCLUSIVE, rewrites the whole table and blocks every reader and writer for the duration; it is for reclaiming space AFTER the backlog is under control, if ever. ");
         if (capped)
-            rem.Append($"If the table was disabled because its runs were too big, re-enable it with a lower cap so each run is smaller: ALTER TABLE {table} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0}); halves the line. Counter-objective: more frequent, smaller vacuums. ");
+            rem.Append($"If the table was disabled because its runs were too big, re-enable it with a lower cap so each run is smaller: ALTER TABLE {target} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0}); halves the line. Counter-objective: more frequent, smaller vacuums. ");
         else if (!insertArm && SuggestScaleFactor(threshold, live, BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase)) is { } lower)
         {
-            rem.Append($"If the table was disabled because its runs were too big, re-enable it with a lower line so each run is smaller: ALTER TABLE {table} SET (autovacuum_vacuum_scale_factor = {lower.Suggested:#,##0.###}); halves the scale factor from about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase), "autovacuum_vacuum_threshold")}. Counter-objective: more frequent, smaller vacuums. ");
+            rem.Append($"If the table was disabled because its runs were too big, re-enable it with a lower line so each run is smaller: ALTER TABLE {target} SET (autovacuum_vacuum_scale_factor = {CommandNumber(lower.Suggested)}); halves the scale factor from about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase), "autovacuum_vacuum_threshold")}. Counter-objective: more frequent, smaller vacuums. ");
             if (version18)
                 rem.Append(OwnCapSentence);
         }
@@ -815,6 +817,7 @@ public static partial class PgTargetAdvice
 
         var m = f.Metadata;
         var table = string.IsNullOrEmpty(f.ObjectName) ? "A table" : f.ObjectName;
+        var target = CommandTable(f);
         var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
         var mods = m.GetValueOrDefault(PgTargetScorer.StaleStatsModsKey);
         var threshold = m.GetValueOrDefault(PgTargetScorer.StaleStatsThresholdKey);
@@ -866,14 +869,14 @@ public static partial class PgTargetAdvice
             inv.Append($"{others:0} more table{(others == 1 ? " has" : "s have")} met the same gate: get_pg_autovacuum_health lists the modifications since analyze per table. ");
 
         var rem = new StringBuilder();
-        rem.Append($"Run: ANALYZE {table}; It reads a bounded sample of rows rather than the whole table{(totalBytes > 0 ? $" ({FmtBytes(totalBytes)})" : string.Empty)} and takes SHARE UPDATE EXCLUSIVE, so reads and writes continue and only DDL and vacuums on that table wait. ");
+        rem.Append($"Run: ANALYZE {target}; It reads a bounded sample of rows rather than the whole table{(totalBytes > 0 ? $" ({FmtBytes(totalBytes)})" : string.Empty)} and takes SHARE UPDATE EXCLUSIVE, so reads and writes continue and only DDL and vacuums on that table wait. ");
         if (disabled)
-            rem.Append($"Autoanalyze is off for this table: re-enable it with ALTER TABLE {table} SET (autovacuum_enabled = true); (no restart, at the cost of the vacuum work it was switched off to avoid) or schedule ANALYZE yourself. ");
+            rem.Append($"Autoanalyze is off for this table: re-enable it with ALTER TABLE {target} SET (autovacuum_enabled = true); (no restart, at the cost of the vacuum work it was switched off to avoid) or schedule ANALYZE yourself. ");
         if (!never && live > 0 && threshold > 0)
         {
             var analyzeBase = BaseOf(m, PgTargetScorer.AutovacuumAnalyzeBaseKey, DefaultAnalyzeBase);
             if (SuggestScaleFactor(threshold, live, analyzeBase) is { } lower)
-                rem.Append($"The line is {Fmt(threshold)} modifications, a scale factor of about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(analyzeBase, "autovacuum_analyze_threshold")}, which on a large table takes many modifications to reach: ALTER TABLE {table} SET (autovacuum_analyze_scale_factor = {lower.Suggested:#,##0.###}); halves it so autoanalyze fires sooner, at the cost of more frequent, small analyze runs. ");
+                rem.Append($"The line is {Fmt(threshold)} modifications, a scale factor of about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(analyzeBase, "autovacuum_analyze_threshold")}, which on a large table takes many modifications to reach: ALTER TABLE {target} SET (autovacuum_analyze_scale_factor = {CommandNumber(lower.Suggested)}); halves it so autoanalyze fires sooner, at the cost of more frequent, small analyze runs. ");
             else if (BaseDominatesLine(threshold, analyzeBase))
                 rem.Append($"No per-table scale-factor change is indicated: {Fmt(threshold)} modifications is mostly the fixed autovacuum_analyze_threshold ({(analyzeBase.FromServer ? "this server's" : "default")} {Fmt(analyzeBase.Value)}) on a table this small, and a lower scale factor would barely move it. ");
         }
@@ -907,6 +910,7 @@ public static partial class PgTargetAdvice
 
         var m = f.Metadata;
         var parent = string.IsNullOrEmpty(f.ObjectName) ? "A partitioned table" : f.ObjectName;
+        var target = CommandTable(f);
         var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
         var live = m.GetValueOrDefault(PgTargetScorer.StalePartitionLiveRowsKey);
         var planner = m.GetValueOrDefault(PgTargetScorer.StaleParentReltuplesKey, -1);
@@ -932,9 +936,9 @@ public static partial class PgTargetAdvice
         if (others > 0)
             inv.Append($"{others:0} more partitioned table{(others == 1 ? " has" : "s have")} met the same gate. ");
 
-        var rem = $"Run: ANALYZE {parent}; It samples rows from the partitions rather than reading them all and takes SHARE UPDATE EXCLUSIVE on the parent and each partition, so reads and writes continue and DDL and vacuums on them wait. " +
+        var rem = $"Run: ANALYZE {target}; It samples rows from the partitions rather than reading them all and takes SHARE UPDATE EXCLUSIVE on the parent and each partition, so reads and writes continue and DDL and vacuums on them wait. " +
             "Autovacuum will not repeat it, so schedule it: if pg_cron is installed in this database, " +
-            $"SELECT cron.schedule('analyze-{(f.ObjectName ?? "parent").Replace('.', '-')}', '0 3 * * *', 'ANALYZE {parent}'); runs it daily (cron.schedule needs the pg_cron extension, which get_pg_extensions shows), otherwise run it from the job runner you already use.";
+            $"SELECT cron.schedule('analyze-{InLiteral((f.ObjectName ?? "parent").Replace('.', '-'))}', '0 3 * * *', 'ANALYZE {InLiteral(target)}'); runs it daily (cron.schedule needs the pg_cron extension, which get_pg_extensions shows), otherwise run it from the job runner you already use.";
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem);
     }
@@ -1077,6 +1081,7 @@ public static partial class PgTargetAdvice
         var m = f.Metadata;
         var hours = m.GetValueOrDefault(PgTargetScorer.LongRunHoursKey, f.Value);
         var table = string.IsNullOrEmpty(f.ObjectName) ? "one relation" : f.ObjectName;
+        var target = CommandTable(f);
         var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
         var wrap = m.GetValueOrDefault(PgTargetScorer.LongRunWraparoundKey) >= 1;
         var analyze = m.GetValueOrDefault(PgTargetScorer.LongRunAnalyzeKey) >= 1;
@@ -1117,9 +1122,9 @@ public static partial class PgTargetAdvice
         {
             if (haveDelay && delay > 0)
             {
-                rem.Append($"autovacuum_vacuum_cost_delay is {delay:0.##} ms now. Let it work unthrottled on this table only: ALTER TABLE {table} SET (autovacuum_vacuum_cost_delay = 0); (no restart, takes effect on the next run), at the cost of more I/O while it runs. ");
-                if (!string.IsNullOrEmpty(f.ObjectName))
-                    lines.Append($"ALTER TABLE {f.ObjectName} SET (autovacuum_vacuum_cost_delay = 0);");
+                rem.Append($"autovacuum_vacuum_cost_delay is {delay:0.##} ms now. Let it work unthrottled on this table only: ALTER TABLE {target} SET (autovacuum_vacuum_cost_delay = 0); (no restart, takes effect on the next run), at the cost of more I/O while it runs. ");
+                if (CommandName(f.ObjectName, f.Relation) is { } named)
+                    lines.Append($"ALTER TABLE {named} SET (autovacuum_vacuum_cost_delay = 0);");
             }
             else if (haveDelay)
                 rem.Append("autovacuum_vacuum_cost_delay is already 0 here, so the throttle is not the limit: the table is simply large, or the run is waiting on I/O. ");
