@@ -179,8 +179,13 @@ public static class DarlingDagLinkReader
         string? GroupId);
 
     /// <summary>Every link row of each server's newest <c>dag_link_states</c> snapshot.</summary>
+    public static Task<List<LinkStateRow>> GetLinkStatesAsync(
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default) =>
+        GetLinkStatesAsync(postgres, serverIdFilter, nowUtc, null, cancellationToken);
+
+    /// <summary>The same read at a past time (#13582), or now when <paramref name="asOfUtc"/> is null.</summary>
     public static async Task<List<LinkStateRow>> GetLinkStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default, DateTime? asOfUtc = null)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken = default)
     {
         var rows = new List<LinkStateRow>();
         await ReadNewestAsync(
@@ -209,8 +214,13 @@ public static class DarlingDagLinkReader
     }
 
     /// <summary>Every database row of each server's newest <c>dag_link_db_states</c> snapshot.</summary>
+    public static Task<List<LinkDatabaseStateRow>> GetLinkDatabaseStatesAsync(
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default) =>
+        GetLinkDatabaseStatesAsync(postgres, serverIdFilter, nowUtc, null, cancellationToken);
+
+    /// <summary>The same read at a past time (#13582), or now when <paramref name="asOfUtc"/> is null.</summary>
     public static async Task<List<LinkDatabaseStateRow>> GetLinkDatabaseStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default, DateTime? asOfUtc = null)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken = default)
     {
         var rows = new List<LinkDatabaseStateRow>();
         await ReadNewestAsync(

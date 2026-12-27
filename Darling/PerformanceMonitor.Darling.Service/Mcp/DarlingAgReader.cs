@@ -581,7 +581,7 @@ internal static class DarlingAgReader
     private static async Task<List<ReplicaRow>> ReadReplicasAsync(
         NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken)
     {
-        var raw = await DarlingAgStatesReader.GetReplicaStatesAsync(postgres, serverIdFilter, nowUtc, cancellationToken, asOfUtc);
+        var raw = await DarlingAgStatesReader.GetReplicaStatesAsync(postgres, serverIdFilter, nowUtc, asOfUtc, cancellationToken);
         var rows = new List<ReplicaRow>(raw.Count);
         foreach (var row in raw)
         {
@@ -599,7 +599,7 @@ internal static class DarlingAgReader
     private static async Task<List<DatabaseRow>> ReadDatabasesAsync(
         NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken)
     {
-        var raw = await DarlingAgStatesReader.GetDatabaseReplicaStatesAsync(postgres, serverIdFilter, nowUtc, cancellationToken, asOfUtc);
+        var raw = await DarlingAgStatesReader.GetDatabaseReplicaStatesAsync(postgres, serverIdFilter, nowUtc, asOfUtc, cancellationToken);
         var rows = new List<DatabaseRow>(raw.Count);
         foreach (var row in raw)
         {

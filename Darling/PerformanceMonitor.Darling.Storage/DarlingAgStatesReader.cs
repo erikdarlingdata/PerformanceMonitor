@@ -240,7 +240,12 @@ public static class DarlingAgStatesReader
     /// instant a caller would have stamped the unbounded read with. <paramref name="asOfUtc"/> (#13582) takes each server's newest
     /// snapshot in the <see cref="AsOfSnapshot.AvailabilityGroupLookback"/> up to that time instead, for every read here that has it.</summary>
     public static Task<List<ReplicaStateRow>> GetReplicaStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default, DateTime? asOfUtc = null) =>
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default) =>
+        GetReplicaStatesAsync(postgres, serverIdFilter, nowUtc, null, cancellationToken);
+
+    /// <summary>The same read at a past time (#13582), or now when <paramref name="asOfUtc"/> is null.</summary>
+    public static Task<List<ReplicaStateRow>> GetReplicaStatesAsync(
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken = default) =>
         ReadNewestReplicaStatesAsync(postgres, serverIdFilter, nowUtc, null, asOfUtc, cancellationToken);
 
     /// <summary>The same read, but only the servers whose newest snapshot is within <paramref name="maxAge"/> of <paramref name="nowUtc"/> (#10161). A server older than that
@@ -278,8 +283,13 @@ public static class DarlingAgStatesReader
 
     /// <summary>Every database-grain row from each server's newest <c>ag_database_replica_states</c> snapshot
     /// — same two-step shape as <see cref="GetReplicaStatesAsync"/>, windowed independently.</summary>
+    public static Task<List<DatabaseReplicaStateRow>> GetDatabaseReplicaStatesAsync(
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default) =>
+        GetDatabaseReplicaStatesAsync(postgres, serverIdFilter, nowUtc, null, cancellationToken);
+
+    /// <summary>The same read at a past time (#13582), or now when <paramref name="asOfUtc"/> is null.</summary>
     public static async Task<List<DatabaseReplicaStateRow>> GetDatabaseReplicaStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default, DateTime? asOfUtc = null)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken = default)
     {
         var instants = await GetNewestInstantsAsync(postgres, DatabaseNewestInstantSql, serverIdFilter, cancellationToken, asOfUtc);
         var (floor, stale) = SplitCurrentAndStale(instants, nowUtc);

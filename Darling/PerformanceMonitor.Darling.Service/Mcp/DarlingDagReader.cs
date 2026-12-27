@@ -36,13 +36,13 @@ internal static class DarlingDagReader
     public static async System.Threading.Tasks.Task<DagSection> ReadAsync(
         Npgsql.NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, int? sectionByteBudget, System.Threading.CancellationToken cancellationToken, DateTime? asOfUtc = null)
     {
-        var links = await DarlingDagLinkReader.GetLinkStatesAsync(postgres, serverIdFilter, nowUtc, cancellationToken, asOfUtc);
+        var links = await DarlingDagLinkReader.GetLinkStatesAsync(postgres, serverIdFilter, nowUtc, asOfUtc, cancellationToken);
         if (links.Count == 0)
         {
             return DagSection.Empty;
         }
 
-        var databases = await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(postgres, serverIdFilter, nowUtc, cancellationToken, asOfUtc);
+        var databases = await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(postgres, serverIdFilter, nowUtc, asOfUtc, cancellationToken);
         return Build(links, databases, nowUtc, sectionByteBudget);
     }
 

@@ -186,10 +186,15 @@ public static class DarlingPgDeadlockReader
 
     /// <param name="deadlockHash">An identity a read here returned: a hash, or a
     /// <see cref="PgDeadlockLogParser.ReportIdentity"/>. Null or blank for the most recent reports.</param>
-    /// <param name="occurredByUtc">Only the reports that occurred at or before this time (#13582). Null for all, and unused with a hash.</param>
-    public static async Task<List<PgDeadlockDetailRow>> GetDeadlockDetailAsync(
+    public static Task<List<PgDeadlockDetailRow>> GetDeadlockDetailAsync(
         NpgsqlDataSource postgres, int serverId, string? deadlockHash, int limit,
-        CancellationToken cancellationToken = default, DateTime? occurredByUtc = null)
+        CancellationToken cancellationToken = default) =>
+        GetDeadlockDetailAsync(postgres, serverId, deadlockHash, limit, null, cancellationToken);
+
+    /// <summary>The same read of only the reports that occurred at or before <paramref name="occurredByUtc"/> (#13582). Null reads all, and a hash ignores it.</summary>
+    public static async Task<List<PgDeadlockDetailRow>> GetDeadlockDetailAsync(
+        NpgsqlDataSource postgres, int serverId, string? deadlockHash, int limit, DateTime? occurredByUtc,
+        CancellationToken cancellationToken = default)
     {
         var rows = new List<PgDeadlockDetailRow>();
         var byReport = PgDeadlockLogParser.TryParseReportIdentity(deadlockHash, out var reportAt, out var reportPid);

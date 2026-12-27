@@ -206,7 +206,7 @@ public sealed class DarlingMcpPgDeadlockTools
             /* #7455 (the #3653 dialect): limit + 1 as the fetch, so the reply says whether more graphs exist
                than the page holds. graph_count was the only size it gave. */
             var fetched = await DarlingPgDeadlockReader.GetDeadlockDetailAsync(
-                postgres, resolved.ServerId, deadlock_hash, limit + 1, cancellationToken, asOfUtc);
+                postgres, resolved.ServerId, deadlock_hash, limit + 1, asOfUtc, cancellationToken);
             var (rows, truncated) = McpHelpers.BoundPage(fetched, limit);
 
             if (rows.Count == 0)
