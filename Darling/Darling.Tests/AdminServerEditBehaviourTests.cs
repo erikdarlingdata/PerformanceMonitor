@@ -1414,6 +1414,8 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal(0, page.GetProperty("mid").GetProperty("forms").GetInt32());
         var shown = how == "tab" ? page.GetProperty("back") : page.GetProperty("late");
         Assert.Equal("Saved \"Alpha Two\". Takes effect at the next collection cycle.", Notice(shown));
+        // Another page opened after the answer landed does not drop it: nobody has seen it yet.
+        Assert.Equal("Saved \"Alpha Two\". Takes effect at the next collection cycle.", Notice(page.GetProperty("back")));
         Assert.Equal(0, shown.GetProperty("forms").GetInt32());
         Assert.All(Flags(shown, "editDisabled"), disabled => Assert.False(disabled));
         Assert.Equal(3, Flags(shown, "editDisabled").Length);

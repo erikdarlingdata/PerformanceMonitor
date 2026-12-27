@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -114,16 +115,12 @@ public partial class MuteRulesWindow : Window
             return;
         }
 
-        var index = RulesGrid.SelectedIndex;
         try
         {
             await _dataService.SetMuteRuleEnabledAsync(selected.Id, !selected.Enabled);
             await LoadRulesAsync();
             /* The rule stays selected, so the button now offers the way back. */
-            if (index < _rules.Count)
-            {
-                RulesGrid.SelectedIndex = index;
-            }
+            RulesGrid.SelectedItem = _rules.FirstOrDefault(r => r.Id == selected.Id);
 
             RulesGrid.Focus();
         }

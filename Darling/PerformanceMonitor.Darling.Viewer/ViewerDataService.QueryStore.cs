@@ -57,8 +57,8 @@ public sealed class ViewerQueryStoreRow : QueryTagRowBase
     public string ExecutionTypeDesc { get; set; } = "";
     public DateTime? FirstExecutionTime { get; set; }
     public double AvgClrTimeMs { get; set; }
-    public double AvgTempdbSpaceUsed { get; set; }
-    public double AvgLogBytesUsed { get; set; }
+    public double? AvgTempdbSpaceUsed { get; set; }
+    public double? AvgLogBytesUsed { get; set; }
     public string PlanType { get; set; } = "";
     public long ForceFailureCount { get; set; }
     public string LastForceFailureReason { get; set; } = "";
@@ -77,16 +77,16 @@ public sealed class ViewerQueryStoreRow : QueryTagRowBase
     public double MaxClrTimeMs { get; set; }
     public double MinRowcount { get; set; }
     public double MaxRowcount { get; set; }
-    public double MinLogBytesUsed { get; set; }
-    public double MaxLogBytesUsed { get; set; }
-    public double MinTempdbSpaceUsed { get; set; }
-    public double MaxTempdbSpaceUsed { get; set; }
+    public double? MinLogBytesUsed { get; set; }
+    public double? MaxLogBytesUsed { get; set; }
+    public double? MinTempdbSpaceUsed { get; set; }
+    public double? MaxTempdbSpaceUsed { get; set; }
     public double AvgMemoryMb { get; set; }
     public double MinMemoryMb { get; set; }
     public double MaxMemoryMb { get; set; }
-    public double AvgNumPhysicalIoReads { get; set; }
-    public double MinNumPhysicalIoReads { get; set; }
-    public double MaxNumPhysicalIoReads { get; set; }
+    public double? AvgNumPhysicalIoReads { get; set; }
+    public double? MinNumPhysicalIoReads { get; set; }
+    public double? MaxNumPhysicalIoReads { get; set; }
     /// <summary>Query Store returns <c>datetimeoffset</c> and <c>QueryStoreCollector</c> normalises both execution stamps through
     /// <c>((DateTimeOffset)...).UtcDateTime</c>, so <c>first_execution_time</c> and <c>last_execution_time</c> are naive UTC, unlike the
     /// <c>sys.dm_exec_*</c> stamps. They convert through <see cref="ViewerDataService.FormatStoredUtc"/>, not the server-clock renderer.</summary>
@@ -575,8 +575,8 @@ public sealed partial class ViewerDataService
             p.execution_type_desc,
             p.first_execution_time,
             p.avg_clr_time_ms,
-            p.avg_tempdb_space_used,
-            p.avg_log_bytes_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.avg_tempdb_space_used{{QueryStoreVersionFigures.End}} AS avg_tempdb_space_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.avg_log_bytes_used{{QueryStoreVersionFigures.End}} AS avg_log_bytes_used,
             p.plan_type,
             p.force_failure_count,
             p.last_force_failure_reason,
@@ -595,16 +595,16 @@ public sealed partial class ViewerDataService
             p.max_clr_time_ms,
             p.min_rowcount,
             p.max_rowcount,
-            p.min_log_bytes_used,
-            p.max_log_bytes_used,
-            p.min_tempdb_space_used,
-            p.max_tempdb_space_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.min_log_bytes_used{{QueryStoreVersionFigures.End}} AS min_log_bytes_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.max_log_bytes_used{{QueryStoreVersionFigures.End}} AS max_log_bytes_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.min_tempdb_space_used{{QueryStoreVersionFigures.End}} AS min_tempdb_space_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.max_tempdb_space_used{{QueryStoreVersionFigures.End}} AS max_tempdb_space_used,
             p.avg_memory_mb,
             p.min_memory_mb,
             p.max_memory_mb,
-            p.avg_num_physical_io_reads,
-            p.min_num_physical_io_reads,
-            p.max_num_physical_io_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}p.avg_num_physical_io_reads{{QueryStoreVersionFigures.End}} AS avg_num_physical_io_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}p.min_num_physical_io_reads{{QueryStoreVersionFigures.End}} AS min_num_physical_io_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}p.max_num_physical_io_reads{{QueryStoreVersionFigures.End}} AS max_num_physical_io_reads,
             p.replica_role,
             ROW_NUMBER() OVER (ORDER BY p.sort_cost DESC, p.database_name, p.query_id, p.plan_id, p.query_hash, p.execution_type_desc, p.replica_role) AS page_ord
         FROM (
@@ -1412,8 +1412,8 @@ public sealed partial class ViewerDataService
         ExecutionTypeDesc = reader.IsDBNull(19) ? "" : reader.GetString(19),
         FirstExecutionTime = reader.IsDBNull(20) ? null : reader.GetDateTime(20),
         AvgClrTimeMs = reader.IsDBNull(21) ? 0 : Convert.ToDouble(reader.GetValue(21)),
-        AvgTempdbSpaceUsed = reader.IsDBNull(22) ? 0 : Convert.ToDouble(reader.GetValue(22)),
-        AvgLogBytesUsed = reader.IsDBNull(23) ? 0 : Convert.ToDouble(reader.GetValue(23)),
+        AvgTempdbSpaceUsed = reader.IsDBNull(22) ? null : Convert.ToDouble(reader.GetValue(22)),
+        AvgLogBytesUsed = reader.IsDBNull(23) ? null : Convert.ToDouble(reader.GetValue(23)),
         PlanType = reader.IsDBNull(24) ? "" : reader.GetString(24),
         ForceFailureCount = reader.IsDBNull(25) ? 0 : Convert.ToInt64(reader.GetValue(25)),
         LastForceFailureReason = reader.IsDBNull(26) ? "" : reader.GetString(26),
@@ -1432,16 +1432,16 @@ public sealed partial class ViewerDataService
         MaxClrTimeMs = reader.IsDBNull(39) ? 0 : Convert.ToDouble(reader.GetValue(39)),
         MinRowcount = reader.IsDBNull(40) ? 0 : Convert.ToDouble(reader.GetValue(40)),
         MaxRowcount = reader.IsDBNull(41) ? 0 : Convert.ToDouble(reader.GetValue(41)),
-        MinLogBytesUsed = reader.IsDBNull(42) ? 0 : Convert.ToDouble(reader.GetValue(42)),
-        MaxLogBytesUsed = reader.IsDBNull(43) ? 0 : Convert.ToDouble(reader.GetValue(43)),
-        MinTempdbSpaceUsed = reader.IsDBNull(44) ? 0 : Convert.ToDouble(reader.GetValue(44)),
-        MaxTempdbSpaceUsed = reader.IsDBNull(45) ? 0 : Convert.ToDouble(reader.GetValue(45)),
+        MinLogBytesUsed = reader.IsDBNull(42) ? null : Convert.ToDouble(reader.GetValue(42)),
+        MaxLogBytesUsed = reader.IsDBNull(43) ? null : Convert.ToDouble(reader.GetValue(43)),
+        MinTempdbSpaceUsed = reader.IsDBNull(44) ? null : Convert.ToDouble(reader.GetValue(44)),
+        MaxTempdbSpaceUsed = reader.IsDBNull(45) ? null : Convert.ToDouble(reader.GetValue(45)),
         AvgMemoryMb = reader.IsDBNull(46) ? 0 : Convert.ToDouble(reader.GetValue(46)),
         MinMemoryMb = reader.IsDBNull(47) ? 0 : Convert.ToDouble(reader.GetValue(47)),
         MaxMemoryMb = reader.IsDBNull(48) ? 0 : Convert.ToDouble(reader.GetValue(48)),
-        AvgNumPhysicalIoReads = reader.IsDBNull(49) ? 0 : Convert.ToDouble(reader.GetValue(49)),
-        MinNumPhysicalIoReads = reader.IsDBNull(50) ? 0 : Convert.ToDouble(reader.GetValue(50)),
-        MaxNumPhysicalIoReads = reader.IsDBNull(51) ? 0 : Convert.ToDouble(reader.GetValue(51)),
+        AvgNumPhysicalIoReads = reader.IsDBNull(49) ? null : Convert.ToDouble(reader.GetValue(49)),
+        MinNumPhysicalIoReads = reader.IsDBNull(50) ? null : Convert.ToDouble(reader.GetValue(50)),
+        MaxNumPhysicalIoReads = reader.IsDBNull(51) ? null : Convert.ToDouble(reader.GetValue(51)),
         ReplicaRole = reader.IsDBNull(52) ? null : reader.GetString(52),
     };
 

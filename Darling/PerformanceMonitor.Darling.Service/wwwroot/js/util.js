@@ -1494,7 +1494,7 @@ export function fmtPct(v, o) {
    "1,024 MB"), so it is treated as the next unit and reads 1.0 s, 1.0 min or 1.0 GB. `bases` are the unit edges in the base unit, ascending.
    A call with a step keeps its own value: an axis label takes its unit from the axis's top tick. */
 const MS_BASES = [1000, 60000, 3600000];
-const BYTE_BASES = [1024, 1024 * 1024, 1024 * 1024 * 1024];
+const BYTE_BASES = [1024, 1024 ** 2, 1024 ** 3, 1024 ** 4];
 function cellBasis(n, o, bases) {
   const abs = Math.abs(n);
   if (stepOf(o) != null) return abs;
@@ -1595,7 +1595,7 @@ export function sizeAxisPer(unit, max) {
   if (String(unit == null ? "" : unit).toLowerCase() === "bytes") {
     const t = Math.abs(Number(max));
     let p = 1;
-    while (isFinite(t) && t / p >= 1024 && p < 1024 * 1024 * 1024) p *= 1024;
+    while (isFinite(t) && t / p >= 1024 && p < 1024 ** 4) p *= 1024;
     return p;
   }
   let i = SIZE_UNITS.indexOf(String(unit == null ? "" : unit).toUpperCase());
@@ -1608,7 +1608,7 @@ export function sizeAxisPer(unit, max) {
   }
   return per;
 }
-/* A byte count in human units (B, KB, MB, GB; 1024-based). A null is the dash, never 0 bytes: 0 is a real answer. The table sorts
+/* A byte count in human units (B to TB, 1024-based). A null is the dash, never 0 bytes: 0 is a real answer. The table sorts
    a column on the raw number, so "900 KB" sorts below "2.0 MB" whatever the text says. */
 export function fmtBytes(v, o) {
   if (v == null) return "—";
@@ -1619,9 +1619,9 @@ export function fmtBytes(v, o) {
   const top = axisTopOf(o);
   const basis = top == null ? cellBasis(n, o, BYTE_BASES) : top;
   if (basis < 1024) return fmtInt(n, stepArg(o)) + " B";
-  const at = basis < 1024 * 1024 ? 1 : basis < 1024 * 1024 * 1024 ? 2 : 3;
+  const at = basis < 1024 * 1024 ? 1 : basis < 1024 ** 3 ? 2 : basis < 1024 ** 4 ? 3 : 4;
   const per = Math.pow(1024, at);
-  const unit = ["B", "KB", "MB", "GB"][at];
+  const unit = ["B", "KB", "MB", "GB", "TB"][at];
   if (top != null && n === 0) return "0 " + unit;
   return (stepOf(o) == null ? fmtNum(n / per, 1) : fixed(n / per, placesFor(o, wholeStepMin(o, per), per))) + " " + unit;
 }

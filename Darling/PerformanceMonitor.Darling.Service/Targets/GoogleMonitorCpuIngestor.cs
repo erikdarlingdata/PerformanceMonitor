@@ -28,9 +28,6 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// </summary>
 internal sealed class GoogleMonitorCpuIngestor
 {
-    /// <summary>How long a minute waits for its other figure. CPU and memory come from two requests, and either can be published later.</summary>
-    internal static readonly TimeSpan HoldBack = TimeSpan.FromMinutes(10);
-
     private readonly NpgsqlDataSource _postgres;
     private readonly HttpClient _http;
     private readonly Func<Task<ITokenAccess>> _credential;
@@ -82,17 +79,18 @@ internal sealed class GoogleMonitorCpuIngestor
 
         Task<Dictionary<DateTime, double>> PercentsAsync(string metric) => ValuesAsync(metric, GoogleMonitorMetricsIngestor.Percent);
 
+        var after = watermark == from ? watermark : null;
         List<PgCpuUtilizationCollector.Row> rows;
         if (isAlloyDb)
         {
-            rows = Rows(await PercentsAsync("alloydb.googleapis.com/instance/cpu/average_utilization"), null, now);
+            rows = Rows(await PercentsAsync("alloydb.googleapis.com/instance/cpu/average_utilization"), null, now, after);
         }
         else
         {
             var cpu = await PercentsAsync("cloudsql.googleapis.com/database/cpu/utilization");
             var memory = await PercentsAsync("cloudsql.googleapis.com/database/memory/utilization");
             var size = await ValuesAsync("cloudsql.googleapis.com/database/memory/quota", static bytes => bytes);
-            rows = [.. Rows(cpu, memory, now).Select(row => size.TryGetValue(row.SampleTime, out var bytes) && bytes is > 0 and < long.MaxValue
+            rows = [.. Rows(cpu, memory, now, after).Select(row => size.TryGetValue(row.SampleTime, out var bytes) && bytes is > 0 and < long.MaxValue
                 ? row with { MemoryTotalBytes = (long)bytes } : row)];
         }
 
@@ -107,25 +105,21 @@ internal sealed class GoogleMonitorCpuIngestor
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 
-    /// <summary>One row per minute, oldest first. The next read starts at the newest stored minute, so a minute newer than the newest point of
-    /// either figure waits for it, for at most <see cref="HoldBack"/>. A null <paramref name="memory"/> means the service has no such figure.</summary>
+    /// <summary>One row per minute that can be stored now (<see cref="CloudCpuMinutes.Ready"/>), oldest first. A null <paramref name="memory"/>
+    /// means the service has no such figure.</summary>
     internal static List<PgCpuUtilizationCollector.Row> Rows(
-        IReadOnlyDictionary<DateTime, double> cpu, IReadOnlyDictionary<DateTime, double>? memory, DateTime now)
+        IReadOnlyDictionary<DateTime, double> cpu, IReadOnlyDictionary<DateTime, double>? memory, DateTime now, DateTime? after = null)
     {
-        static DateTime NewestOf(IReadOnlyDictionary<DateTime, double> points) => points.Count == 0 ? DateTime.MinValue : points.Keys.Max();
-
         var minutes = new SortedSet<DateTime>(cpu.Keys);
-        var complete = DateTime.MaxValue;
         if (memory is not null)
         {
             minutes.UnionWith(memory.Keys);
-            complete = new[] { NewestOf(cpu), NewestOf(memory) }.Min();
         }
 
-        return minutes.Where(minute => minute <= complete || minute < now - HoldBack)
-            .Select(minute => new PgCpuUtilizationCollector.Row(
+        return CloudCpuMinutes.Ready(
+            minutes.Select(minute => new PgCpuUtilizationCollector.Row(
                 minute, cpu.TryGetValue(minute, out var c) ? c : null, null, null, null,
-                MemoryPercent: memory is not null && memory.TryGetValue(minute, out var m) ? m : null))
-            .ToList();
+                MemoryPercent: memory is not null && memory.TryGetValue(minute, out var m) ? m : null)),
+            after, now, hasMemory: memory is not null);
     }
 }

@@ -42,16 +42,25 @@ public partial class DatabaseStateOverridesWindow : Window
         public string CurrentState { get; set; } = "";
         public string ExpectedState { get; set; } = "";
         public string OriginalExpected { get; set; } = "";
-        /// <summary>The stored expectation as read, empty when there is none; <see cref="OriginalExpected"/> shows the current state then.</summary>
+        /// <summary>The stored expectation as read, empty when there is none; <see cref="OriginalExpected"/> is "not set" then.</summary>
         public string StoredExpected { get; set; } = "";
         public bool IsUserOverride { get; set; }
 
+        /// <summary>The states of the server's list, set by the load.</summary>
+        public IReadOnlyList<string> States { get; set; } = [];
+
+        /// <summary>What the row's list offers. "Not set" is a choice only while no state is stored, because a save cannot remove one.</summary>
+        public IReadOnlyList<string> Choices => IsNotSet(OriginalExpected) ? [DatabaseStateTokens.NotSetText, .. States] : States;
+
         public string SourceLabel =>
-            string.IsNullOrEmpty(ExpectedState) ? "Pending"
+            IsNotSet(ExpectedState) ? "Pending"
             : string.Equals(ExpectedState, DatabaseStateTokens.Ignore, StringComparison.Ordinal) ? "Ignored"
             : IsUserOverride ? "Override"
             : "Baseline";
     }
+
+    private static bool IsNotSet(string state) =>
+        string.IsNullOrEmpty(state) || string.Equals(state, DatabaseStateTokens.NotSetText, StringComparison.Ordinal);
 
     private List<EditRow> _rows = new();
 
@@ -301,8 +310,8 @@ public partial class DatabaseStateOverridesWindow : Window
             {
                 DatabaseName = r.DatabaseName,
                 CurrentState = r.CurrentState,
-                ExpectedState = string.IsNullOrEmpty(r.ExpectedState) ? r.CurrentState : r.ExpectedState,
-                OriginalExpected = string.IsNullOrEmpty(r.ExpectedState) ? r.CurrentState : r.ExpectedState,
+                ExpectedState = string.IsNullOrEmpty(r.ExpectedState) ? DatabaseStateTokens.NotSetText : r.ExpectedState,
+                OriginalExpected = string.IsNullOrEmpty(r.ExpectedState) ? DatabaseStateTokens.NotSetText : r.ExpectedState,
                 StoredExpected = r.ExpectedState ?? "",
                 IsUserOverride = r.IsUserOverride
             }).ToList();
@@ -311,14 +320,17 @@ public partial class DatabaseStateOverridesWindow : Window
                actually present (a baseline or current state the token list doesn't enumerate, e.g. COPYING). */
             var options = new List<string>(DatabaseStateExpectedStore.StandardStates);
             foreach (var extra in _rows.SelectMany(r => new[] { r.ExpectedState, r.CurrentState })
-                         .Where(s => !string.IsNullOrEmpty(s) && !options.Contains(s)))
+                         .Where(s => !IsNotSet(s) && !options.Contains(s)))
             {
                 options.Add(extra);
             }
-            ExpectedColumn.ItemsSource = options;
+            foreach (var row in _rows)
+            {
+                row.States = options;
+            }
 
             StatesGrid.ItemsSource = _rows;
-            var deviating = _rows.Count(r => !string.Equals(r.ExpectedState, DatabaseStateTokens.Ignore, StringComparison.Ordinal)
+            var deviating = _rows.Count(r => !IsNotSet(r.ExpectedState) && !string.Equals(r.ExpectedState, DatabaseStateTokens.Ignore, StringComparison.Ordinal)
                 && !string.Equals(r.CurrentState, r.ExpectedState, StringComparison.Ordinal));
             StatusText.Text = (gap ?? $"{CountText.Plural(_rows.Count, "database")}; {deviating} currently deviating from expected.")
                 + (_dataService.IsReadOnly ? "  Read-only connection." : "");
