@@ -53,8 +53,12 @@ public partial class CollectorScheduleEditorWindow : Window
     private int _scopeIndex = -1;          // the scope box's item the grid shows
     private bool _saving;
 
-    /// <summary>True until the opening read ended. The scope picker is off so long, because a scope shown before it has no stored rows (#13606).</summary>
+    /// <summary>True until the opening read ended. The editor is off so long, because a scope shown before it has no stored rows (#13606).</summary>
     private bool _opening;
+
+    /* How many times the stored rows are being replaced or read again after a write. What is typed then would be lost. */
+    private int _rereads;
+    private bool _editable = true;   // false on "Use default schedule"
     private bool _confirming;
     private bool _closeAsked;
     private bool _allowClose;
@@ -173,7 +177,7 @@ public partial class CollectorScheduleEditorWindow : Window
         SelectScope(0);
 
         _opening = true;
-        ScopeCombo.IsEnabled = false;
+        SetControls();
         try
         {
             /* #13606: a reload that began later shows its own answer, and typed edits may already stand on it. */
@@ -185,7 +189,7 @@ public partial class CollectorScheduleEditorWindow : Window
         finally
         {
             _opening = false;
-            ScopeCombo.IsEnabled = !_saving;
+            SetControls();
         }
     }
 
@@ -492,7 +496,18 @@ public partial class CollectorScheduleEditorWindow : Window
             if (answer == MessageBoxResult.No) return true;
             if (answer != MessageBoxResult.Yes || !await SaveAsync() || _closed) return false;
 
-            await ReloadStoredAsync();
+            _rereads++;
+            SetControls();
+            try
+            {
+                await ReloadStoredAsync();
+            }
+            finally
+            {
+                _rereads--;
+                SetControls();
+            }
+
             _shownCells = CellsAsText();
             _resetToDefaults = false;
             if (_closed) return false;
@@ -605,15 +620,33 @@ public partial class CollectorScheduleEditorWindow : Window
         }
     }
 
+    /// <summary>
+    /// The ONE place that turns the controls on and off (#13606). An edit, a pick or a Save made while a Save runs or the stored
+    /// rows are read would be lost or act on the wrong scope, whichever of these ends first.
+    /// </summary>
+    private void SetControls()
+    {
+        var free = !_opening && !_saving && _rereads == 0;
+        var writable = !_dataService.IsReadOnly;
+        var editable = free && writable && _editable;
+        ScopeCombo.IsEnabled = free;
+        UseDefaultCheckBox.IsEnabled = free;
+        ScheduleGrid.IsEnabled = free;
+        SaveButton.IsEnabled = free && writable;
+        ApplyDefaultToAllButton.IsEnabled = free && writable;
+        PresetCombo.IsEnabled = editable;
+        ResetDefaultsButton.IsEnabled = editable;
+        CopyFromServerCombo.IsEnabled = editable && _servers.Count > 0;
+        CopyFromServerButton.IsEnabled = editable && _servers.Count > 0;
+    }
+
     private void UpdateEditableState(bool editable)
     {
+        _editable = editable;
         var writable = editable && !_dataService.IsReadOnly;
         ScheduleGrid.IsReadOnly = !writable;
         ScheduleGrid.Opacity = writable ? 1.0 : 0.6;
-        PresetCombo.IsEnabled = writable;
-        ResetDefaultsButton.IsEnabled = writable;
-        CopyFromServerCombo.IsEnabled = writable && _servers.Count > 0;
-        CopyFromServerButton.IsEnabled = writable && _servers.Count > 0;
+        SetControls();
 
         if (_dataService.IsReadOnly)
         {
@@ -803,13 +836,8 @@ public partial class CollectorScheduleEditorWindow : Window
         var runTimesRead = RunTimesRead;
         var scheduleRows = _allOverrides;
 
-        var presetWasEnabled = PresetCombo.IsEnabled;
-        var gridWasEnabled = ScheduleGrid.IsEnabled;
         _saving = true;
-        SaveButton.IsEnabled = false;
-        ScopeCombo.IsEnabled = false;
-        PresetCombo.IsEnabled = false;
-        ScheduleGrid.IsEnabled = false;
+        SetControls();
         try
         {
             /* #4938: the run times go to their own table, each change a statement of its own and never through the
@@ -863,10 +891,7 @@ public partial class CollectorScheduleEditorWindow : Window
         finally
         {
             _saving = false;
-            SaveButton.IsEnabled = !_dataService.IsReadOnly;
-            ScopeCombo.IsEnabled = !_opening;
-            PresetCombo.IsEnabled = presetWasEnabled;
-            ScheduleGrid.IsEnabled = gridWasEnabled;
+            SetControls();
         }
 
         return false;
@@ -900,7 +925,8 @@ public partial class CollectorScheduleEditorWindow : Window
             return;
         }
 
-        ApplyDefaultToAllButton.IsEnabled = false;
+        _rereads++;
+        SetControls();
         try
         {
             /* #4938: a server's run time is part of its override, so this one call deletes every server's schedule rows and
@@ -932,7 +958,8 @@ public partial class CollectorScheduleEditorWindow : Window
         }
         finally
         {
-            ApplyDefaultToAllButton.IsEnabled = !_dataService.IsReadOnly;
+            _rereads--;
+            SetControls();
         }
     }
 
