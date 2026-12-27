@@ -39,7 +39,9 @@ public sealed class FixedDriveAlertReadLiveTests
         await using var dataSource = NpgsqlDataSource.Create(connectionString);
 
         var key = Server.ToString(CultureInfo.InvariantCulture);
-        var at = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+        /* Within the hour that a read of an empty server looks back (NewestRowFloor). Whole seconds, as the store keeps microseconds. */
+        var now = DateTime.UtcNow.AddMinutes(-10);
+        var at = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, now.Second, DateTimeKind.Unspecified);
 
         var adapter = new DarlingAlertReadAdapter(dataSource);
         await InsertDriveAsync(connection, at.AddMinutes(1), @"C:\", 3072m, ct);
