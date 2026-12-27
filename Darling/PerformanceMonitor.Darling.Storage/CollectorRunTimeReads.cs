@@ -211,7 +211,7 @@ public static class CollectorRunTimeReads
             .ToList());
     }
 
-    /// <summary>The names this server collects: none on a disabled or unknown server, else those its engine, addresses, extensions and Always On state do not shut out.</summary>
+    /// <summary>The names this server collects: none on a disabled server or one never connected to, else those its engine, addresses, extensions and Always On state do not shut out.</summary>
     private static async Task<List<string>> WithoutGatedAsync(
         NpgsqlDataSource postgres, int serverId, List<string> names, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -237,6 +237,12 @@ public static class CollectorRunTimeReads
             postgresMajor = reader.IsDBNull(6) ? 0 : reader.GetInt32(6);
             inRecovery = reader.IsDBNull(7) ? null : reader.GetBoolean(7);
             addresses = CollectorAddresses.Read(reader, 8);
+        }
+
+        /* No connect has said which engine this is, so no collector can be called due here. */
+        if (MonitoredEngineKind.EngineOf(kind) is null)
+        {
+            return [];
         }
 
         var notOffered = MonitoredEngineKind.IsAurora(kind)

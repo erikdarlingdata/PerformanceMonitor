@@ -601,6 +601,9 @@ VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
     [Fact]
     public async Task TheGrid_ListsACollectorWithARunTimeAndNoRunInTheWindow()
     {
+        const int ServerId = 7;
+        const string ServerName = "run-time-health-read";
+        const string ServerConfig = "server_config";
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
 
@@ -613,6 +616,7 @@ VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await ExecAsync(connection, "UPDATE servers SET engine_kind = 'sqlserver'", ct);
             var lastRun = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-9), DateTimeKind.Unspecified);
             await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message)

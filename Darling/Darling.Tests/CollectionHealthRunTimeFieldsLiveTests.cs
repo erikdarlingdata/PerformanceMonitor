@@ -585,6 +585,12 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
         }
     }
 
+    private static async Task SetSqlServerKindAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("UPDATE servers SET engine_kind = 'sqlserver'", connection);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     private static async Task SetScheduleAsync(NpgsqlConnection connection, int serverId, string collector, int frequencyMinutes, bool enabled, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
@@ -614,6 +620,7 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
             const string disabled = "object_dependencies";
             const string otherEngine = "pg_index_bloat";
             await RegisterServerAsync(connection, serverId, server, ct);
+            await SetSqlServerKindAsync(connection, ct);
 
             var now = DateTime.UtcNow;
             var runAt = RunTimeHalfADayAway(now);
@@ -670,6 +677,7 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
             const int serverId = 480_091;
             const string server = "runtime-health-norows";
             await RegisterServerAsync(connection, serverId, server, ct);
+            await SetSqlServerKindAsync(connection, ct);
             var now = DateTime.UtcNow;
             await LogRunAsync(connection, serverId, server, DailyCollector, now.AddDays(-9), ct);
             await SetFleetRunTimeAsync(connection, DailyCollector, RunTimeHalfADayAway(now), ct);
