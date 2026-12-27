@@ -35,15 +35,15 @@ public static class PgSecondaryReplicaScope
     public static async Task EnsureAsync(NpgsqlDataSource postgres, AnalysisContext context, Microsoft.Extensions.Logging.ILogger? logger)
     {
         if (context.SecondaryReplicaDatabases is not null) return;
-        context.SecondaryReplicaDatabases = await ReadAsync(postgres, context.ServerId, context.TimeRangeEnd, logger, context.CancellationToken, withForwarders: true);
+        context.SecondaryReplicaDatabases = await ReadAsync(postgres, context.ServerId, context.TimeRangeEnd, withForwarders: true, logger, context.CancellationToken);
     }
 
     /// <summary>The secondary databases as of <paramref name="asOfUtc"/>; empty on every failure or unknown. With <paramref name="withForwarders"/>
     /// the databases of a group that is the forwarder of a distributed group count too. Only the version store reads leave it off: a
     /// forwarder's copies would get their sentence for an ordinary secondary, which names the wrong server.</summary>
     public static async Task<IReadOnlySet<string>> ReadAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc,
-        Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken, bool withForwarders = false)
+        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, bool withForwarders,
+        Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken)
     {
         try
         {
@@ -162,7 +162,7 @@ AND   d.member_ag_name IS NOT NULL";
         NpgsqlDataSource postgres, int serverId, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken,
         DateTime? asOfUtc = null)
     {
-        var set = await ReadAsync(postgres, serverId, asOfUtc ?? DateTime.UtcNow, logger, cancellationToken, withForwarders: true);
+        var set = await ReadAsync(postgres, serverId, asOfUtc ?? DateTime.UtcNow, withForwarders: true, logger, cancellationToken);
         return AgReplicaScope.SkippedNote(set);
     }
 

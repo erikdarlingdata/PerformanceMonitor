@@ -366,7 +366,7 @@ public sealed class SecondaryReplicaFactTests : IClassFixture<SharedDuckDbFixtur
 
             await initializer.CreateArchiveViewsAsync();
 
-            var archived = await SecondaryReplicaScope.ReadAsync(initializer, ServerId, at.AddMinutes(1), CancellationToken.None);
+            var archived = await SecondaryReplicaScope.ReadAsync(initializer, ServerId, at.AddMinutes(1), withForwarders: false, CancellationToken.None);
             Assert.Equal(["SecDb"], archived.ToArray());
 
             /* A bare-table read finds nothing there, which is the bug this pins: it would have skipped nothing. */
@@ -394,10 +394,10 @@ public sealed class SecondaryReplicaFactTests : IClassFixture<SharedDuckDbFixtur
             await SeedAgAsync(c, now.AddMinutes(-1));
         });
 
-        var current = await SecondaryReplicaScope.ReadAsync(_duckDb, ServerId, now, CancellationToken.None);
+        var current = await SecondaryReplicaScope.ReadAsync(_duckDb, ServerId, now, withForwarders: false, CancellationToken.None);
         Assert.Equal(["SecDb"], current.ToArray());
 
-        var earlier = await SecondaryReplicaScope.ReadAsync(_duckDb, ServerId, now.AddHours(-3), CancellationToken.None);
+        var earlier = await SecondaryReplicaScope.ReadAsync(_duckDb, ServerId, now.AddHours(-3), withForwarders: false, CancellationToken.None);
         Assert.Empty(earlier);
     }
 
