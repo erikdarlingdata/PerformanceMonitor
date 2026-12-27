@@ -26,8 +26,9 @@ namespace PerformanceMonitor.Common
         public static string CountText(int ticked, int limit, int notTicked = 0)
         {
             if (ticked > limit) return $"{limit} of {ticked} ticked drawn (limit {limit})";
-            if (notTicked > 0) return $"{ticked} of {limit} drawn, {notTicked} more not ticked";
-            return ticked == limit ? $"{limit} of {limit}, untick one first" : $"{ticked} / {limit} selected";
+            var full = ticked == limit ? ", untick one first" : "";
+            if (notTicked > 0) return $"{ticked} of {limit} drawn, {notTicked} more not ticked{full}";
+            return ticked == limit ? $"{limit} of {limit}{full}" : $"{ticked} / {limit} selected";
         }
 
         /// <summary>The ticked items to draw, in their own order: at most <paramref name="limit"/>, the largest by <paramref name="largestFirst"/>.</summary>
