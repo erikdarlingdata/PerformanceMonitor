@@ -118,8 +118,7 @@ public static class ComparisonBaselineNote
 
     /// <summary>
     /// #13522: the banner note for a current range that was not watched as a whole, or null. Rows without executions in it are GONE only when it was.
-    /// Exec Delta compares executions per hour over the watched hours, else the counts, else it is blank
-    /// (<see cref="ComparisonWatch"/>). <paramref name="range"/> is the range that <paramref name="verdict"/> judged.
+    /// Exec Delta follows <see cref="ComparisonWatch"/>. <paramref name="range"/> is the range that <paramref name="verdict"/> judged.
     /// #13665: on the Query Store grid <paramref name="stores"/> does the same for the rows of each database whose Query Store stopped, in either period.
     /// </summary>
     public static string? NoteCurrent(IReadOnlyCollection<ComparisonItemBase> items, WatchVerdict verdict, string collectorName, (DateTime From, DateTime To) range,

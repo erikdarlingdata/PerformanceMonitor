@@ -75,7 +75,7 @@ ORDER BY database_name";
 
             return stops;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
         {
             AppLogger.Warn("LocalDataService", $"The Query Store states of a compared period could not be read: {ex.Message}");
             return null;

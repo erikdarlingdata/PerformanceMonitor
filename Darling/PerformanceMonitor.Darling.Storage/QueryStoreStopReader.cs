@@ -22,8 +22,7 @@ public static class QueryStoreStopReader
 {
     /// <summary>
     /// #13633: the databases whose Query Store stored nothing for a part of ($2, $3], by the hourly health captures. A state holds until the next
-    /// capture. The day before the window gives the state at its start.
-    /// The state is NULL when there was more than one. $1 server_id, $4 database names or NULL.
+    /// capture. The day before the window gives the state at its start. The state is NULL when there was more than one. $1 server_id, $4 database names or NULL.
     /// </summary>
     public const string StoppedSql = """
         WITH captures AS
