@@ -299,9 +299,10 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
                 "UPDATE collection_log SET rows_collected = 0, error_message = $3 WHERE server_id = $1 AND collection_time = $2", ServerId, log[run].CollectionTime, note);
         }
 
-        var runs = await viewer.GetGoodRunTimesAsync(ServerId, "blocked_process_report", now.AddHours(-1), now, ct);
+        var runs = await viewer.GetStripRunsAsync(ServerId, "blocked_process_report", now.AddHours(-1), now, ct);
 
-        Assert.Equal([log[3].CollectionTime, log[0].CollectionTime], runs.Order());
+        Assert.Equal([log[3].CollectionTime, log[0].CollectionTime], runs.Looked.Order());
+        Assert.Equal(4, runs.All.Count);
     });
 
     /// <summary>#12805: the viewer's grid reads the web's p95, rows and runs with rows, and the Collection Log its in-SQL store time.</summary>
