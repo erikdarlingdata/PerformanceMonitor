@@ -200,10 +200,19 @@ public sealed partial class DarlingMcpSessionTools
                and the string it was read as carries that, so the window holds that capture alone, and every filter still rides the
                same statement. */
             var from = snapshotAt?.AddTicks(-TimeSpan.TicksPerMicrosecond) ?? now.AddHours(-hours_back);
-            var page = await DarlingSessionReader.GetActiveQueriesAsync(
-                postgres, resolved.ServerId, from, snapshotAt ?? now, waitClass != null ? DrillDownRowCap : limit + 1, databases, blocking_only, showsAll ? null : waitFilter, tagFilter, includeMonitor, cancellationToken);
-            var view = waitClass == null ? null : await WaitViewAsync(postgres, resolved.ServerId, from, snapshotAt ?? now, waitClass, page, cancellationToken);
-            var rows = view?.Rows ?? page.Rows;
+            var to = snapshotAt ?? now;
+            var view = waitClass?.Category == WaitDrillDownHelper.WaitCategory.Chain
+                ? await HeadBlockerViewAsync(postgres, resolved.ServerId, from, to, waitClass, waitFilter!, databases, tagFilter, includeMonitor, cancellationToken)
+                : null;
+            /* #13459: a drill-down that sorts by a figure is cut by it, so the highest rows of the window are the ones kept. */
+            var page = view != null ? null
+                : waitClass != null && waitClass.Category != WaitDrillDownHelper.WaitCategory.Chain
+                    ? await DarlingSessionReader.GetRankedActiveQueriesAsync(
+                        postgres, resolved.ServerId, from, to, DrillDownRowCap, waitClass.SortProperty, databases, blocking_only, showsAll ? null : waitFilter, tagFilter, includeMonitor, cancellationToken)
+                    : await DarlingSessionReader.GetActiveQueriesAsync(
+                        postgres, resolved.ServerId, from, to, waitClass != null ? DrillDownRowCap : limit + 1, databases, blocking_only, waitFilter, tagFilter, includeMonitor, cancellationToken);
+            if (waitClass != null && page != null) view = PageView(waitClass, page);
+            var rows = view?.Rows ?? page!.Rows;
 
             if (snapshotAt != null && rows.Count == 0)
                 return McpHelpers.Status(
@@ -328,7 +337,7 @@ public sealed partial class DarlingMcpSessionTools
                     wait_type = showsAll ? null : waitFilter,
                 },
                 /* The FILTERED population's size, computed in SQL on the same statement as the rows. */
-                total_snapshots = view?.Total ?? page.PopulationCount,
+                total_snapshots = view?.Total ?? page!.PopulationCount,
                 snapshots_returned = result.Count,
                 truncated,
                 order = view == null ? "collection_time_desc" : view.Order,
@@ -383,7 +392,7 @@ public sealed partial class DarlingMcpSessionTools
                 {
                     if (queryRows[i] is not JsonObject drillRow) continue;
                     var source = shown[i];
-                    if (memory!.TryGetValue((source.CollectionTime, source.SessionId), out var grant))
+                    if (memory!.TryGetValue((source.CollectionTime, source.SessionId, source.RequestId ?? 0), out var grant))
                     {
                         foreach (var (key, value) in new[]
                         {

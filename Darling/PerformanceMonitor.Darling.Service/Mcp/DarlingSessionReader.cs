@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -212,7 +213,18 @@ internal static class DarlingSessionReader
     /// <para>wait_type matches the request's own wait exactly, case ignored, <c>%</c> and <c>_</c> literal, with and without a trailing
     /// space that some stored rows carry.</para>
     /// </summary>
-    public static readonly string ActiveQueriesSql = $$"""
+    public static readonly string ActiveQueriesSql = ActiveQueriesStatement(
+        x => $"{x}.collection_time DESC, {x}.cpu_time_ms DESC, {x}.session_id, {x}.request_id");
+
+    /// <summary><see cref="ActiveQueriesSql"/> cut by the wait drill-down's figure instead of by time (#13459).</summary>
+    internal static string RankedActiveQueriesSql(string sortProperty) => ActiveQueriesStatement(
+        x => $"{x}.{WaitDrillDownHelper.SortColumn(sortProperty)} DESC NULLS LAST, {x}.collection_time DESC, {x}.session_id, {x}.request_id");
+
+    /// <summary><see cref="ActiveQueriesSql"/> for the rows whose collection_id is in $9 (#13459).</summary>
+    internal static readonly string ActiveQueriesByRowKeySql = ActiveQueriesStatement(
+        x => $"{x}.collection_time DESC, {x}.cpu_time_ms DESC, {x}.session_id, {x}.request_id", "\n            AND   w.collection_id = ANY ($9)");
+
+    private static string ActiveQueriesStatement(Func<string, string> order, string rowKeys = "") => $$"""
         WITH {{HeadBlockersCte}},
         matched_count AS (
             SELECT COUNT(*) AS total_count
@@ -236,8 +248,8 @@ internal static class DarlingSessionReader
             WHERE w.server_id = $1
             AND   w.collection_time > $2
             AND   w.collection_time <= $3
-            AND   {{PopulationPredicate("w", "h")}}
-            ORDER BY w.collection_time DESC, w.cpu_time_ms DESC, w.session_id, w.request_id
+            AND   {{PopulationPredicate("w", "h")}}{{rowKeys}}
+            ORDER BY {{order("w")}}
             LIMIT $4
         )
         SELECT
@@ -337,29 +349,30 @@ internal static class DarlingSessionReader
             AND   w.collection_id = ANY (ARRAY(SELECT collection_id FROM page))
             AND   {{PopulationPredicate("w", "h")}}
         ) AS p
-        ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
+        ORDER BY {{order("p")}}
         LIMIT $4
         """;
 
     /// <summary>One snapshot row's memory grant and tempdb allocation figures, which only the wait drill-down shows.</summary>
     public sealed record DrillDownMemory(double? RequestedMb, double? UsedMb, double? MaxUsedMb, double? TempdbAllocationsMb);
 
-    /// <summary>#12805: those figures for the rows of a drill-down page, by (collection_time, session_id). $1 server, $2 and $3 the rows' keys.</summary>
-    internal static async Task<Dictionary<(DateTime, int), DrillDownMemory>> GetDrillDownMemoryAsync(
+    /// <summary>#12805: those figures for the rows of a drill-down page, by (collection_time, session_id, request_id). $1 server, $2, $3 and $6 the
+    /// rows' keys. A session can have two requests in a snapshot, each with its own grant (#13459). A row stored without a request id counts as request 0.</summary>
+    internal static async Task<Dictionary<(DateTime, int, int), DrillDownMemory>> GetDrillDownMemoryAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<ActiveQueryRow> rows, CancellationToken cancellationToken)
     {
-        var memory = new Dictionary<(DateTime, int), DrillDownMemory>();
+        var memory = new Dictionary<(DateTime, int, int), DrillDownMemory>();
         if (rows.Count == 0) return memory;
 
         await using var command = postgres.CreateCommand("""
-            SELECT collection_time, session_id,
+            SELECT collection_time, session_id, COALESCE(request_id, 0),
                 CAST(requested_memory_mb AS double precision), CAST(used_memory_mb AS double precision),
                 CAST(max_used_memory_mb AS double precision), CAST(tempdb_allocations_mb AS double precision)
             FROM query_snapshots
             WHERE server_id = $1
             AND   collection_time >= $4
             AND   collection_time <= $5
-            AND   (collection_time, session_id) IN (SELECT * FROM unnest($2::timestamp[], $3::integer[]))
+            AND   (collection_time, session_id, COALESCE(request_id, 0)) IN (SELECT * FROM unnest($2::timestamp[], $3::integer[], $6::integer[]))
             """);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
@@ -367,12 +380,13 @@ internal static class DarlingSessionReader
         command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = rows.Select(r => r.SessionId).ToArray() });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(rows.Min(r => r.CollectionTime), DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(rows.Max(r => r.CollectionTime), DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = rows.Select(r => r.RequestId ?? 0).ToArray() });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            memory[(reader.GetDateTime(0), reader.GetInt32(1))] = new DrillDownMemory(
-                reader.IsDBNull(2) ? null : reader.GetDouble(2), reader.IsDBNull(3) ? null : reader.GetDouble(3),
-                reader.IsDBNull(4) ? null : reader.GetDouble(4), reader.IsDBNull(5) ? null : reader.GetDouble(5));
+            memory[(reader.GetDateTime(0), reader.GetInt32(1), reader.GetInt32(2))] = new DrillDownMemory(
+                reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDouble(4),
+                reader.IsDBNull(5) ? null : reader.GetDouble(5), reader.IsDBNull(6) ? null : reader.GetDouble(6));
         }
 
         return memory;
@@ -409,14 +423,31 @@ internal static class DarlingSessionReader
     /// The same read narrowed to a query tag (#5984): <paramref name="tags"/> keeps only snapshot rows whose <c>query_hash</c> carries the tag
     /// (or a tag beneath it), or none. It sits in the population, with the database filter, so the cap and the population count both see it.
     /// </summary>
-    internal static async Task<ActiveQueriesPage> GetActiveQueriesAsync(
+    internal static Task<ActiveQueriesPage> GetActiveQueriesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap,
-        DatabaseFilter databases, bool blockingOnly, string? waitType, QueryTagFilter? tags, bool includeMonitor, CancellationToken cancellationToken)
+        DatabaseFilter databases, bool blockingOnly, string? waitType, QueryTagFilter? tags, bool includeMonitor, CancellationToken cancellationToken) =>
+        ReadActiveQueriesAsync(postgres, ActiveQueriesSql, serverId, startUtc, endUtc, cap, databases, blockingOnly, waitType, tags, includeMonitor, rowKeys: null, cancellationToken);
+
+    /// <summary>The same read cut by the wait drill-down's figure, so the rows it keeps are the highest of the window (#13459).</summary>
+    internal static Task<ActiveQueriesPage> GetRankedActiveQueriesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, string sortProperty,
+        DatabaseFilter databases, bool blockingOnly, string? waitType, QueryTagFilter? tags, bool includeMonitor, CancellationToken cancellationToken) =>
+        ReadActiveQueriesAsync(postgres, RankedActiveQueriesSql(sortProperty), serverId, startUtc, endUtc, cap, databases, blockingOnly, waitType, tags, includeMonitor, rowKeys: null, cancellationToken);
+
+    /// <summary>The full rows of <paramref name="rowKeys"/>, every one of them (#13459). The caller bounds the keys.</summary>
+    internal static async Task<List<ActiveQueryRow>> GetActiveQueriesByRowKeyAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, long[] rowKeys, CancellationToken cancellationToken) =>
+        rowKeys.Length == 0 ? [] : (await ReadActiveQueriesAsync(
+            postgres, ActiveQueriesByRowKeySql, serverId, startUtc, endUtc, int.MaxValue, DatabaseFilter.All, blockingOnly: false, waitType: null, tags: null, includeMonitor: true, rowKeys, cancellationToken)).Rows;
+
+    private static async Task<ActiveQueriesPage> ReadActiveQueriesAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc, int cap,
+        DatabaseFilter databases, bool blockingOnly, string? waitType, QueryTagFilter? tags, bool includeMonitor, long[]? rowKeys, CancellationToken cancellationToken)
     {
         var rows = new List<ActiveQueryRow>();
         long populationCount = 0;
         var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
-        await using var command = postgres.CreateCommand(QueryTagReadJoin.Apply(ActiveQueriesSql, serverId, tags));
+        await using var command = postgres.CreateCommand(QueryTagReadJoin.Apply(sql, serverId, tags));
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
         DarlingMcpReadParameters.AddInt(command, cap);
@@ -424,6 +455,7 @@ internal static class DarlingSessionReader
         DarlingMcpReadParameters.AddBoolean(command, blockingOnly);
         DarlingMcpReadParameters.AddNullableText(command, waitType);
         DarlingMcpReadParameters.AddBoolean(command, includeMonitor);
+        if (rowKeys != null) command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = rowKeys });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
