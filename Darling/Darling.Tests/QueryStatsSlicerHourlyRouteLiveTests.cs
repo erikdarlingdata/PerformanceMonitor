@@ -167,8 +167,12 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
             /* A window of two hours or less takes a minute bucket on the raw read, and the hour on the hourly route (a rollup has no finer
                grain): the same totals, by the hour. */
             await AssertEqualsRawAsync(viewer2, connection, shortWithHour.Start, shortWithHour.End, null, 60, ct);
+            Assert.Equal(60, ViewerDataService.SlicerWidthMinutes(
+                await viewer2.GetQueryStatsSlicerDataAsync(ServerId, shortWithHour.Start, shortWithHour.End, cancellationToken: ct), shortWithHour.Start, shortWithHour.End));
             /* No whole hour in the window: the read stays on raw, at the minute width the strip draws. */
             await AssertEqualsRawAsync(viewer2, connection, noWholeHour.Start, noWholeHour.End, null, 1, ct);
+            Assert.Equal(1, ViewerDataService.SlicerWidthMinutes(
+                await viewer2.GetQueryStatsSlicerDataAsync(ServerId, noWholeHour.Start, noWholeHour.End, cancellationToken: ct), noWholeHour.Start, noWholeHour.End));
             /* The io rollup starts at the first hour that holds data, an hour after this window's start: it does not cover it, so the read is raw. */
             await AssertEqualsRawAsync(viewer2, connection, beforeFloor.Start, beforeFloor.End, null, 60, ct);
             /* #10111: whole hours that hold only rows with no hash draw a bucket with a count of 0, as the raw statement does. */
