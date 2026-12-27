@@ -173,6 +173,28 @@ public sealed class StandingIncidentRestartSeedTests
         Assert.Equal(2, Fires(h, "Volume Free Space"));
     }
 
+    /// <summary>#13309: a drive without a known size has no percent in its card, so the level it was told at is read back in GB.
+    /// It fell from 4 GB to <paramref name="freeMbAfter"/> while the service was down.</summary>
+    [Theory]
+    [InlineData(4096, 1)]
+    [InlineData(3800, 1)]
+    [InlineData(3000, 2)]
+    public async Task ADriveWithoutASize_AfterARestart_FiresAgainOnlyWhenATenthOfItsFreeSpaceIsGone(double freeMbAfter, int fires)
+    {
+        var h = Armed();
+        var history = new History(h);
+        var drive = new VolumeFreeSpaceInfo { MountPoint = "C:\\", SizeUnknown = true, FreeMb = 4096 };
+        h.Adapter.Volumes.Add(drive);
+        await h.Build().EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        history.Sync();
+        Assert.Equal(1, Fires(h, "Volume Free Space"));
+
+        drive.FreeMb = freeMbAfter;
+        await Restart(h, history, seeded: true).EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        Assert.Equal(fires, Fires(h, "Volume Free Space"));
+    }
+
     [Fact]
     public async Task AConditionThatClearedBeforeTheRestart_AndCameBackAfterIt_Fires()
     {
