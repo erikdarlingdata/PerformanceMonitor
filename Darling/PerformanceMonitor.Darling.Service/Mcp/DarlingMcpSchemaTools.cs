@@ -404,7 +404,7 @@ public sealed class DarlingMcpSchemaTools
         "A reconcile finds a change up to its interval after it happened. has_more and next_offset say whether there is more. " +
         "status not_collected: the schema_objects collector has never run for the server, is switched off, cannot run on its engine, or never read the named database. status precondition: the collector is on but the change-tracking session was not running, so the list can miss changes. " +
         "PostgreSQL rows: change_kind (created, altered, renamed, dropped, partitions_changed, size_jump, truncated_list), object_kind, database_name (empty for a role or a database), schema_name, object_name, parent_name (the table of an index, constraint, trigger or partition), previous_name, detected_at, and detail (columns, properties, partition counts, sizes; recreated when an object was dropped and created again). include_baseline has no effect there. " +
-        "An object_name also matches the name before a rename and the parent table. PostgreSQL status empty: read, and nothing changed. status unavailable: no pass has read the server or the database yet, none ran in the window, or nothing was found and a part was not read completely in it. not_read_completely names those parts, beside the rows or in hints.")]
+        "An object_name also matches the name before a rename and the parent table. PostgreSQL status empty: read, and nothing changed. status unavailable: no pass has read the server or the database yet, none ran in the window, or nothing was found and a part was not read completely up to its end. not_read_completely names those parts, beside the rows or in hints.")]
     public static Task<string> GetSchemaChanges(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -552,7 +552,7 @@ public sealed class DarlingMcpSchemaTools
         const string collector = PgSchemaChangesTable.TableName;
         var fetched = await DarlingPgSchemaChangesReader.GetChangesAsync(
             postgres, serverId, windowStart, windowEnd, database, schema, name, limit + 1, offset, cancellationToken);
-        var (captured, since, unread) = await DarlingPgSchemaChangesReader.GetCoverageAsync(postgres, serverId, windowStart, database, cancellationToken);
+        var (captured, since, unread) = await DarlingPgSchemaChangesReader.GetCoverageAsync(postgres, serverId, windowStart, windowEnd, database, cancellationToken);
         ReadScope.NoteSource(ReadScope.SourceRaw);
 
         /* The log has a row only when something changed, so its coverage starts at the first baseline, not at its first row. */

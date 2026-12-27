@@ -21,7 +21,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class CloudEventsFirstLook
 {
-    /// <summary>What a first read of Azure or Google asks for, and the least that any first read asked for.</summary>
+    /// <summary>What the first read of a new Azure or Google server asks for, and the least that any first read asked for.</summary>
     public static readonly TimeSpan ShortLook = TimeSpan.FromDays(1);
 
     /// <summary>A run is logged a little after it asked, so an event just past the short look proves nothing.</summary>
@@ -124,9 +124,17 @@ public static class CloudEventsFirstLook
         }
 
         isAws ??= (await ProviderAsync(postgres, serverId, isSqlServer, commandTimeoutSeconds, cancellationToken)).IsAws;
-        if (isAws is false || CollectorWatchRules.MaxCatchup(name) is not { } longLook)
+        if (CollectorWatchRules.MaxCatchup(name) is not { } longLook)
         {
             return new(first, ShortLook);
+        }
+
+        if (isAws is false)
+        {
+            /* #13524: events stored before the oldest run left in the log show that an earlier run read a day before them. The runs since then caught up
+               on each other, as far as one run looks back. */
+            var known = first - (batch ?? first) + ShortLook;
+            return new(first, known < ShortLook ? ShortLook : known > longLook ? longLook : known);
         }
 
         if (isSqlServer)

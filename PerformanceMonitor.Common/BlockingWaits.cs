@@ -233,30 +233,35 @@ public static class BlockingWaits
     }
 
     /// <summary>
-    /// #7028: the blocking alerts' per-hour source choice over a longer window (PostgreSQL only). CTE
+    /// #7028: the blocking alerts' per-hour source choice over a longer window. CTE
     /// <paramref name="name"/>, one row per wait: in each (partition, hour) the XE waits if any, else the DMV waits
     /// (<c>AlertContextBuilders.BlockingWaitRows</c>). A wait belongs to its representative report's hour.
     /// <paramref name="xeWaits"/> and <paramref name="dmvWaits"/> are <see cref="WaitsCteSql"/> CTEs. Hours are
-    /// <c>date_bin</c> from <paramref name="originSql"/>. <paramref name="singleBucket"/> (window of an hour or less) uses
-    /// one bucket. No trailing comma.
+    /// whole hours from <paramref name="originSql"/>. <paramref name="singleBucket"/> (window of an hour or less) uses
+    /// one bucket. <paramref name="reportCount"/> carries <c>wait_reports</c> through, from <see cref="WaitsCteSql"/> CTEs built with it.
+    /// No trailing comma.
     /// </summary>
     public static string HourlyChosenWaitsSql(
         string name, string xeWaits, string dmvWaits, string originSql, bool singleBucket = false,
-        IReadOnlyList<string>? partitionColumns = null, string xeTimeColumn = "event_time", string dmvTimeColumn = "event_time")
+        IReadOnlyList<string>? partitionColumns = null, string xeTimeColumn = "event_time", string dmvTimeColumn = "event_time",
+        SqlDialect dialect = SqlDialect.Postgres, bool reportCount = false)
     {
         var cols = PartitionList(partitionColumns, string.Empty);
         string Bucket(string alias, string timeColumn) => singleBucket
             ? $"CAST({originSql} AS timestamp)"
-            : $"date_bin('1 hour', {alias}.{timeColumn}, {originSql})";
+            : dialect == SqlDialect.DuckDb
+                ? $"time_bucket(INTERVAL '1 hour', {alias}.{timeColumn}, {originSql})"
+                : $"date_bin('1 hour', {alias}.{timeColumn}, {originSql})";
+        string Reports(string prefix) => reportCount ? $", {prefix}wait_reports" : string.Empty;
         var match = string.Concat((partitionColumns ?? Array.Empty<string>()).Select(c => $"x.{c} = d.{c} AND "));
         var dcols = PartitionList(partitionColumns, "d.");
         return $@"
 {name}_xe AS (
-    SELECT {PartitionList(partitionColumns, "x.")}{Bucket("x", xeTimeColumn)} AS bucket, x.{xeTimeColumn} AS event_time, x.wait_time_ms
+    SELECT {PartitionList(partitionColumns, "x.")}{Bucket("x", xeTimeColumn)} AS bucket, x.{xeTimeColumn} AS event_time, x.wait_time_ms{Reports("x.")}
     FROM {xeWaits} AS x
 ),
 {name}_dmv AS (
-    SELECT {dcols}{Bucket("d", dmvTimeColumn)} AS bucket, d.{dmvTimeColumn} AS event_time, d.wait_time_ms
+    SELECT {dcols}{Bucket("d", dmvTimeColumn)} AS bucket, d.{dmvTimeColumn} AS event_time, d.wait_time_ms{Reports("d.")}
     FROM {dmvWaits} AS d
 ),
 {name}_xe_hours AS (
@@ -265,10 +270,10 @@ public static class BlockingWaits
     FROM {name}_xe
 ),
 {name} AS (
-    SELECT {cols}bucket, event_time, wait_time_ms, TRUE AS from_xe
+    SELECT {cols}bucket, event_time, wait_time_ms, TRUE AS from_xe{Reports(string.Empty)}
     FROM {name}_xe
     UNION ALL
-    SELECT {dcols}d.bucket, d.event_time, d.wait_time_ms, FALSE
+    SELECT {dcols}d.bucket, d.event_time, d.wait_time_ms, FALSE{Reports("d.")}
     FROM {name}_dmv AS d
     WHERE NOT EXISTS (SELECT 1 FROM {name}_xe_hours AS x WHERE {match}x.bucket = d.bucket)
 )";

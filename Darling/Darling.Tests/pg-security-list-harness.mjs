@@ -82,4 +82,5 @@ console.log(JSON.stringify({
   warningCell: cellOf(mod.PG_SECURITY_COLUMNS, finding("warning"), "details"),
   okCell: cellOf(mod.PG_SECURITY_COLUMNS, finding("ok"), "details"),
   ok: mod.pgSecurityDetails({ check_name: "hba_md5", state: "ok", items: [] }),
+  okOpen: mod.pgSecurityDetails({ check_name: "hba_md5", state: "ok", items: [], when_ok: "open-42" }),
 }));

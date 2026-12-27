@@ -43,7 +43,6 @@ public partial class TimeRangeSlicerControl : UserControl
 
     private const double HandleWidthPx = 8;
     private const double HandleGripWidthPx = 20;
-    private const double MinRangeNorm = 0.02; // minimum ~2% of total span
     /// <summary>The strip's height in a normal window, and in a short one (<see cref="ShortWindow"/>). 70 leaves 34 for the chart between the 16 and 20 paddings.</summary>
     internal const double FullHeight = 130;
     internal const double CompactHeight = 70;
@@ -58,6 +57,7 @@ public partial class TimeRangeSlicerControl : UserControl
     private double _dragOriginX;
     private double _dragOriginRangeStart;
     private double _dragOriginRangeEnd;
+    private (DateTime StartUtc, DateTime EndUtc) _dragOrigin;
 
     /// <summary>
     /// Fired when the user finishes adjusting the slicer handles.
@@ -76,6 +76,7 @@ public partial class TimeRangeSlicerControl : UserControl
     {
         InitializeComponent();
         SlicerBorder.SizeChanged += (_, _) => Redraw();
+        SlicerCanvas.LostMouseCapture += (_, _) => EndDrag();
         // #8219: a short window (900x600) gets the compact strip; the handles and the time labels keep their room (the paddings below).
         ShortWindow.Track(this, () => SlicerBorder.Height = ShortWindow.IsShort(this) ? CompactHeight : FullHeight);
         IsVisibleChanged += (_, _) => { if (IsVisible) Redraw(); };
@@ -97,23 +98,23 @@ public partial class TimeRangeSlicerControl : UserControl
     /// the correct span when data is sparse, with zero-value buckets for empty hours. Selection defaults to the full range. A
     /// narrowed selection survives a reload (<see cref="SlicerReloadSelection.Carry"/>) and is sent to the host again through
     /// <see cref="RangeChanged"/>, so the grid, loaded for the whole window, reads the range the highlight shows.
+    /// <paramref name="collectedUtc"/> holds the collector's runs over the window. A strip of minutes breaks only where it has none.
     /// </summary>
     public void LoadData(List<TimeSliceBucket> data, string metricLabel,
-        DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60)
+        DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60, IReadOnlyList<DateTime>? collectedUtc = null)
     {
         // A narrowed selection is kept across a reload (auto-refresh) as its two instants, re-placed on the new span below.
         DateTime? prevStart = null, prevEnd = null;
         if (IsNarrowed)
         {
-            prevStart = UtcAtNorm(_rangeStart);
-            prevEnd = UtcAtNorm(_rangeEnd);
+            (prevStart, prevEnd) = Selected;
         }
 
         _requestedStartUtc = requestedStartUtc;
-        _requestedEndUtc = requestedEndUtc;
+        _requestedEndUtc = requestedStartUtc is { } from && requestedEndUtc is { } to ? StripSelection.WindowEnd(from, to, DateTime.UtcNow) : requestedEndUtc;
         _bucketMinutes = bucketMinutes;
-        _data = FillEmptyBuckets(data, requestedStartUtc, requestedEndUtc, _bucketMinutes);
-        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList());
+        _data = FillEmptyBuckets(data, _requestedStartUtc, _requestedEndUtc, _bucketMinutes);
+        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc);
         _emptyText = null;
         ShowSlicer();
         _metricLabel = metricLabel;
@@ -124,7 +125,7 @@ public partial class TimeRangeSlicerControl : UserControl
             _rangeStart = selection.Start;
             _rangeEnd = selection.End;
         }
-        else
+        if (carried is null || !IsNarrowed)
         {
             _rangeStart = 0;
             _rangeEnd = 1.0;
@@ -135,7 +136,7 @@ public partial class TimeRangeSlicerControl : UserControl
 
         /* The host loads its grid for the whole window before it loads the slicer, so a carried selection goes to the grid the
            way the handles send one: the grid then reads the range the highlight shows. */
-        if (carried is not null)
+        if (carried is not null && IsNarrowed)
             FireRangeChanged(carried: true);
     }
 
@@ -244,13 +245,16 @@ public partial class TimeRangeSlicerControl : UserControl
     }
 
     /// <summary>True while the selection is less than the whole strip.</summary>
-    internal bool IsNarrowed => _data.Count > 0 && (_rangeStart > 0 || _rangeEnd < 1.0);
+    internal bool IsNarrowed => _data.Count > 0 && Selected is var (start, end) && (start > DataStartUtc || end < DataEndUtc);
+
+    /// <summary>#13506: the whole buckets the handles stand on. The caption, the highlight and the grid all take the range from here.</summary>
+    private (DateTime StartUtc, DateTime EndUtc) Selected => StripSelection.Snap(_rangeStart, _rangeEnd, DataStartUtc, DataEndUtc, _bucketMinutes);
 
     /// <summary>#13019: raises the selection again, for a grid that a failed load left on another range.</summary>
     internal void RaiseSelection() => FireRangeChanged(carried: true);
 
-    public DateTime? SelectionStartUtc => _data.Count > 0 ? UtcAtNorm(_rangeStart) : null;
-    public DateTime? SelectionEndUtc => _data.Count > 0 ? UtcAtNorm(_rangeEnd) : null;
+    public DateTime? SelectionStartUtc => _data.Count > 0 ? Selected.StartUtc : null;
+    public DateTime? SelectionEndUtc => _data.Count > 0 ? Selected.EndUtc : null;
 
     // ── Time mapping ──
 
@@ -285,12 +289,6 @@ public partial class TimeRangeSlicerControl : UserControl
         }
 
         return result;
-    }
-
-    private DateTime UtcAtNorm(double norm)
-    {
-        var ticks = DataStartUtc.Ticks + (long)((DataEndUtc.Ticks - DataStartUtc.Ticks) * norm);
-        return new DateTime(Math.Clamp(ticks, DataStartUtc.Ticks, DataEndUtc.Ticks), DateTimeKind.Utc);
     }
 
     private double NormAtUtc(DateTime utc)
@@ -387,7 +385,9 @@ public partial class TimeRangeSlicerControl : UserControl
         {
             foreach (var (start, count) in runs)
             {
-                ctx.BeginFigure(linePoints[start], false, false);
+                /* One bucket between two gaps has no line of its own, so it is a stem from the baseline. */
+                ctx.BeginFigure(count == 1 ? new Point(linePoints[start].X, chartBottom) : linePoints[start], false, false);
+                if (count == 1) ctx.LineTo(linePoints[start], true, false);
                 for (int i = start + 1; i < start + count; i++) ctx.LineTo(linePoints[i], true, false);
             }
         }
@@ -418,8 +418,8 @@ public partial class TimeRangeSlicerControl : UserControl
         var handleBrush = FindBrush("SlicerHandleBrush", "#E4E6EB");
         var handleHoverBrush = FindBrush("SlicerHandleHoverBrush", "#2EAEF1");
 
-        var selLeft = _rangeStart * w;
-        var selRight = _rangeEnd * w;
+        var selLeft = NormAtUtc(Selected.StartUtc) * w;
+        var selRight = NormAtUtc(Selected.EndUtc) * w;
 
         if (selLeft > 0) AddRect(0, 0, selLeft, h, overlayBrush);
         if (selRight < w) AddRect(selRight, 0, w - selRight, h, overlayBrush);
@@ -511,12 +511,11 @@ public partial class TimeRangeSlicerControl : UserControl
     {
         if (_data.Count == 0) { RangeLabel.Text = ""; return; }
         var zone = CurrentZone();
-        var startDisplay = UiDisplayZone.Format(UtcAtNorm(_rangeStart), zone, "yyyy-MM-dd HH:mm");
-        var endDisplay = UiDisplayZone.Format(UtcAtNorm(_rangeEnd), zone, "yyyy-MM-dd HH:mm");
-        var spanHours = (UtcAtNorm(_rangeEnd) - UtcAtNorm(_rangeStart)).TotalHours;
-        var spanLabel = spanHours >= 1 ? $"{spanHours:F0}h" : $"{spanHours * 60:F0}m";
+        var (startUtc, endUtc) = Selected;
+        var startDisplay = UiDisplayZone.Format(startUtc, zone, "yyyy-MM-dd HH:mm");
+        var endDisplay = UiDisplayZone.Format(endUtc, zone, "yyyy-MM-dd HH:mm");
         /* #12805: a selection that covers the whole loaded window is the page's own range, which the page already states. */
-        RangeLabel.Text = _rangeStart <= 0 && _rangeEnd >= 1.0 ? "" : $"{startDisplay} \u2192 {endDisplay}  ({spanLabel})";
+        RangeLabel.Text = !IsNarrowed ? "" : $"{startDisplay} \u2192 {endDisplay}  ({StripSelection.SpanText(endUtc - startUtc)})";
     }
 
     // ── Mouse interaction ──
@@ -552,24 +551,31 @@ public partial class TimeRangeSlicerControl : UserControl
 
     private void Canvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (_data.Count < 2) return;
+        if (!PressAt(e.GetPosition(SlicerCanvas).X)) return;
+        SlicerCanvas.CaptureMouse();
+        e.Handled = true;
+    }
+
+    /// <summary>Takes hold of what lies at <paramref name="x"/>. False when that is nothing.</summary>
+    internal bool PressAt(double x)
+    {
         var w = SlicerBorder.ActualWidth;
-        if (w <= 0) return;
-        var pos = e.GetPosition(SlicerCanvas);
+        if (_data.Count < 2 || w <= 0) return false;
 
-        var selLeft = _rangeStart * w;
-        var selRight = _rangeEnd * w;
+        /* The gesture starts from the edges on screen, so the handles' own positions take them too: a handle can then not pass the other. */
+        _dragOrigin = Selected;
+        _dragOriginX = x;
+        _rangeStart = _dragOriginRangeStart = NormAtUtc(_dragOrigin.StartUtc);
+        _rangeEnd = _dragOriginRangeEnd = NormAtUtc(_dragOrigin.EndUtc);
 
-        _dragOriginX = pos.X;
-        _dragOriginRangeStart = _rangeStart;
-        _dragOriginRangeEnd = _rangeEnd;
-
-        if (Math.Abs(pos.X - selLeft) <= HandleGripWidthPx)
-        { _dragMode = DragMode.DragStart; SlicerCanvas.CaptureMouse(); e.Handled = true; return; }
-        if (Math.Abs(pos.X - selRight) <= HandleGripWidthPx)
-        { _dragMode = DragMode.DragEnd; SlicerCanvas.CaptureMouse(); e.Handled = true; return; }
-        if (pos.X >= selLeft && pos.X <= selRight)
-        { _dragMode = DragMode.MoveRange; SlicerCanvas.CaptureMouse(); e.Handled = true; }
+        _dragMode = StripSelection.GripAt(x, _rangeStart * w, _rangeEnd * w, HandleGripWidthPx) switch
+        {
+            StripGrip.Start => DragMode.DragStart,
+            StripGrip.End => DragMode.DragEnd,
+            StripGrip.Middle => DragMode.MoveRange,
+            _ => DragMode.None,
+        };
+        return _dragMode != DragMode.None;
     }
 
     private void Canvas_MouseMove(object sender, MouseEventArgs e)
@@ -581,14 +587,15 @@ public partial class TimeRangeSlicerControl : UserControl
 
         if (_dragMode == DragMode.None)
         {
-            var selLeft = _rangeStart * w;
-            var selRight = _rangeEnd * w;
+            var selLeft = NormAtUtc(Selected.StartUtc) * w;
+            var selRight = NormAtUtc(Selected.EndUtc) * w;
             HandleHover newHover = HandleHover.None;
-            if (Math.Abs(pos.X - selLeft) <= HandleGripWidthPx)
+            var grip = StripSelection.GripAt(pos.X, selLeft, selRight, HandleGripWidthPx);
+            if (grip == StripGrip.Start)
             { SlicerCanvas.Cursor = Cursors.SizeWE; newHover = HandleHover.Start; }
-            else if (Math.Abs(pos.X - selRight) <= HandleGripWidthPx)
+            else if (grip == StripGrip.End)
             { SlicerCanvas.Cursor = Cursors.SizeWE; newHover = HandleHover.End; }
-            else if (pos.X >= selLeft && pos.X <= selRight)
+            else if (grip == StripGrip.Middle)
                 SlicerCanvas.Cursor = Cursors.SizeAll;
             else
                 SlicerCanvas.Cursor = Cursors.Arrow;
@@ -596,29 +603,34 @@ public partial class TimeRangeSlicerControl : UserControl
             return;
         }
 
-        var deltaNorm = (pos.X - _dragOriginX) / w;
+        DragTo(pos.X);
+        e.Handled = true;
+    }
+
+    /// <summary>Carries what <see cref="PressAt"/> took to <paramref name="x"/>.</summary>
+    internal void DragTo(double x)
+    {
+        var w = SlicerBorder.ActualWidth;
+        if (_data.Count < 2 || w <= 0) return;
+        var deltaNorm = (x - _dragOriginX) / w;
 
         switch (_dragMode)
         {
             case DragMode.DragStart:
-                _rangeStart = Math.Clamp(_dragOriginRangeStart + deltaNorm, 0, _rangeEnd - MinRangeNorm);
+                _rangeStart = StripSelection.DragStart(_dragOriginRangeStart, _dragOriginRangeEnd, deltaNorm);
                 break;
             case DragMode.DragEnd:
-                _rangeEnd = Math.Clamp(_dragOriginRangeEnd + deltaNorm, _rangeStart + MinRangeNorm, 1);
+                _rangeEnd = StripSelection.DragEnd(_dragOriginRangeStart, _dragOriginRangeEnd, deltaNorm);
                 break;
             case DragMode.MoveRange:
-                var span = _dragOriginRangeEnd - _dragOriginRangeStart;
-                var newStart = _dragOriginRangeStart + deltaNorm;
-                if (newStart < 0) newStart = 0;
-                if (newStart + span > 1) newStart = 1 - span;
-                _rangeStart = newStart;
-                _rangeEnd = newStart + span;
+                var moved = StripSelection.Move(_dragOrigin.StartUtc, _dragOrigin.EndUtc, (DataEndUtc - DataStartUtc) * deltaNorm, DataStartUtc, DataEndUtc, _bucketMinutes);
+                _rangeStart = NormAtUtc(moved.StartUtc);
+                _rangeEnd = NormAtUtc(moved.EndUtc);
                 break;
         }
 
         UpdateRangeLabel();
         Redraw();
-        e.Handled = true;
     }
 
     private void Canvas_MouseLeave(object sender, MouseEventArgs e)
@@ -632,58 +644,45 @@ public partial class TimeRangeSlicerControl : UserControl
 
     private void Canvas_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (_dragMode != DragMode.None)
-        {
-            _dragMode = DragMode.None;
-            SlicerCanvas.ReleaseMouseCapture();
-            FireRangeChanged();
-            e.Handled = true;
-        }
+        if (EndDrag()) e.Handled = true;
+    }
+
+    /// <summary>Ends a drag and sends its range, when the button goes up or the mouse capture is lost. False when none ran.</summary>
+    internal bool EndDrag()
+    {
+        if (_dragMode == DragMode.None) return false;
+        _dragMode = DragMode.None;
+        SlicerCanvas.ReleaseMouseCapture();
+        FireRangeChanged();
+        return true;
     }
 
     private void Canvas_MouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (_data.Count < 2) return;
         if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) return;
+        if (ZoomAt(e.GetPosition(SlicerCanvas).X, zoomIn: e.Delta > 0)) e.Handled = true;
+    }
 
+    /// <summary>One notch of the wheel at <paramref name="x"/>. False when there is nothing to zoom, and while a drag holds the range.</summary>
+    internal bool ZoomAt(double x, bool zoomIn)
+    {
         var w = SlicerBorder.ActualWidth;
-        if (w <= 0) return;
+        if (_data.Count < 2 || w <= 0 || _dragMode != DragMode.None) return false;
 
-        var pos = e.GetPosition(SlicerCanvas);
-        var pivot = Math.Clamp(pos.X / w, 0, 1);
-        var span = _rangeEnd - _rangeStart;
-
-        var zoomFactor = e.Delta > 0 ? 0.85 : 1.0 / 0.85;
-        var newSpan = Math.Clamp(span * zoomFactor, MinRangeNorm, 1.0);
-
-        var pivotInRange = (pivot - _rangeStart) / span;
-        var newStart = pivot - pivotInRange * newSpan;
-        var newEnd = newStart + newSpan;
-
-        if (newStart < 0) { newStart = 0; newEnd = newSpan; }
-        if (newEnd > 1) { newEnd = 1; newStart = 1 - newSpan; }
-
-        _rangeStart = Math.Max(0, newStart);
-        _rangeEnd = Math.Min(1, newEnd);
-
+        (_rangeStart, _rangeEnd) = StripSelection.Zoom(_rangeStart, _rangeEnd, Math.Clamp(x / w, 0, 1), zoomIn ? 0.85 : 1.0 / 0.85);
         UpdateRangeLabel();
         Redraw();
         FireRangeChanged();
-        e.Handled = true;
+        return true;
     }
 
     private void FireRangeChanged(bool carried = false)
     {
         if (_data.Count == 0) return;
-        /* Snap to bucket boundaries so slider positions align with the buckets shown in the graph, inside the loaded window:
-           the grid's own load reads exactly that window, so the range sent never reaches past its ends and the "All" chip reads
-           the rows the load reads. */
-        var startUtc = SlicerBuckets.Floor(UtcAtNorm(_rangeStart), _bucketMinutes);
-        var endUtc = SlicerBuckets.Ceiling(UtcAtNorm(_rangeEnd), _bucketMinutes);
+        /* Whole buckets inside the loaded window: the grid's own load reads exactly that window, so the range sent never reaches past
+           its ends and the "All" chip reads the rows the load reads. */
+        var (startUtc, endUtc) = Selected;
         var windowStart = DateTime.SpecifyKind(DataStartUtc, DateTimeKind.Utc);
-        var windowEnd = DateTime.SpecifyKind(DataEndUtc, DateTimeKind.Utc);
-        if (startUtc < windowStart) startUtc = windowStart;
-        if (endUtc > windowEnd) endUtc = windowEnd;
         RangeChanged?.Invoke(this, new SlicerRangeEventArgs(startUtc, endUtc, SlicerRangeEventArgs.ReadStartFor(startUtc, windowStart), carried));
     }
 }

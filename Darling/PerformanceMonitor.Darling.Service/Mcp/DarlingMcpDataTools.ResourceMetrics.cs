@@ -76,7 +76,7 @@ public sealed partial class DarlingMcpDataTools
                 var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (precondition != null) return precondition;
 
-                /* #7010: the empty answer carries the window floor under hints; the samples window on collection_time, the probe's column. */
+                /* #7010: the empty answer carries the window floor under hints. The probe goes by collection_time, the samples by the time they were measured (CpuSampleTimeSql). */
                 var emptyNotice = await TableNoticeAsync(postgres, "cpu_utilization_stats", resolved.ServerName, cpuStart, windowEnd, emptyAnswer: true, cancellationToken);
                 return McpHelpers.Status("unavailable", "No CPU utilization data available.", emptyNotice.AsHints());
             }

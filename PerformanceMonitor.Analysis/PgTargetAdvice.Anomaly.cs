@@ -254,14 +254,23 @@ public static partial class PgTargetAdvice
         var block = ComposeDeviation(fact, s_stormStatic, "New sessions per minute", "peak_new_sessions_per_minute",
             v => v.ToString("N0", CultureInfo.InvariantCulture) + " new sessions/min");
         var names = new StringBuilder();
+        var unnamed = fact.Metadata.GetValueOrDefault(PgTargetConnectionNames.NewUnnamed);
         foreach (var (prefix, label) in new[] { (PgTargetConnectionNames.NewByApplication, "applications"), (PgTargetConnectionNames.NewByClient, "clients") })
         {
-            var top = fact.Metadata.Where(m => m.Key.StartsWith(prefix, StringComparison.Ordinal))
-                .OrderByDescending(m => m.Value).ThenBy(m => m.Key, StringComparer.Ordinal)
-                .Select(m => $"`{m.Key[prefix.Length..]}` ({m.Value.ToString("N0", CultureInfo.InvariantCulture)})").ToList();
-            if (top.Count > 0)
+            var opened = fact.Metadata.Where(m => m.Key.StartsWith(prefix, StringComparison.Ordinal))
+                .OrderByDescending(m => m.Value).ThenBy(m => m.Key, StringComparer.Ordinal).ToList();
+            var top = opened.ConvertAll(m => $"`{m.Key[prefix.Length..]}` ({m.Value.ToString("N0", CultureInfo.InvariantCulture)})");
+            if (top.Count == 0) continue;
+            if (unnamed <= 0)
                 names.Append(CultureInfo.InvariantCulture, $" Most new connections in the peak capture, by {label}: {string.Join(", ", top)}.");
+            else if (PgTargetConnectionNames.LargestIsCertain(opened.ConvertAll(m => m.Value), unnamed))
+                names.Append(CultureInfo.InvariantCulture, $" Most new connections in the peak capture, of the {label}: {top[0]}.")
+                    .Append(top.Count > 1 ? $" Also named: {string.Join(", ", top.Skip(1))}." : string.Empty);
+            else
+                names.Append(CultureInfo.InvariantCulture, $" New connections in the peak capture, for some of the {label}: {string.Join(", ", top)}. One with more can be missing from this list.");
         }
+        if (unnamed > 0)
+            names.Append(CultureInfo.InvariantCulture, $" {unnamed:N0} new connections have no name in the capture, which names only the largest groups.");
 
         return names.Length == 0 ? block : block with { Investigation = block.Investigation + names };
     }
