@@ -141,8 +141,13 @@ internal static class WatchedRangePlantedLog
         Expect("memory_clerks", 24, WatchKind.EveryRunFailed);
         Expect("latch_stats", 24, WatchKind.EveryRunFailed);
         Expect("blocked_process_report", 24, WatchKind.EveryRunFailed);
-        Assert.Equal("The blocked process threshold is 0 on this server, so no blocked process report was raised and nothing was watched.",
-            read("blocked_process_report", 24)!.Judge().Sentence);
+        /* #13750: a range that is over tells the setting in the past. */
+        foreach (var (to, setting) in new[] { (DateTime.UtcNow, "is 0 on this server"), (DateTime.UtcNow.AddHours(-1), "was 0 in this range") })
+        {
+            Assert.Equal($"The blocked process threshold {setting}, so no blocked process report was raised and nothing was watched.",
+                (read("blocked_process_report", 24)! with { StartUtc = to.AddHours(-24), EndUtc = to }).Judge().Sentence);
+        }
+
         Assert.Contains("no run finished its read (last: at ", read("latch_stats", 24)!.Judge().Sentence!, StringComparison.Ordinal);
         Expect("memory_grant_stats", 24, WatchKind.NotWatched);
         Expect("tempdb_stats", 24, WatchKind.PartlyWatched, 3, 0);

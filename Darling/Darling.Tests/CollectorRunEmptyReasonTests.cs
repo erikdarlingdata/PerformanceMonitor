@@ -102,7 +102,13 @@ public sealed class CollectorRunEmptyReasonTests
         var end = new DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Unspecified);
         var range = new WatchedRange("procedure_stats", end.AddHours(-1), end, 5, false);
         var none = new CollectorRunFacts(0, 0, null, null);
-        foreach (var lost in new[] { range with { LogFromUtc = end.AddDays(9) }, range with { ServerAddedUtc = end.AddDays(9) } })
+        /* The last one ends just after the run history starts, on a server that is older than the range. */
+        foreach (var lost in new[]
+        {
+            range with { LogFromUtc = end.AddDays(9) },
+            range with { ServerAddedUtc = end.AddDays(9) },
+            range with { LogFromUtc = end.AddMinutes(-5), ServerAddedUtc = end.AddDays(-9) },
+        })
         {
             var verdict = lost.Judge();
             var json = DarlingMcpDataTools.EmptyProcedureStatsStatus(none, 1, watched: verdict);
@@ -112,7 +118,11 @@ public sealed class CollectorRunEmptyReasonTests
             Assert.DoesNotContain("not yet", DatabasesLeftOut.ProcedureBanner(["Gone"], 0, none, 1, verdict), StringComparison.Ordinal);
         }
 
-        Assert.Contains("not yet", Field(DarlingMcpDataTools.EmptyProcedureStatsStatus(none, 1, watched: range.Judge()), "message"), StringComparison.Ordinal);
+        /* A server added inside the range can have a new collector, whatever the run history covers. */
+        foreach (var young in new[] { range, range with { LogFromUtc = end.AddMinutes(-5), ServerAddedUtc = end.AddMinutes(-6) } })
+        {
+            Assert.Contains("not yet", Field(DarlingMcpDataTools.EmptyProcedureStatsStatus(none, 1, watched: young.Judge()), "message"), StringComparison.Ordinal);
+        }
     }
 
     [Fact]

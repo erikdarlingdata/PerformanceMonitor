@@ -167,6 +167,12 @@ BODIES.deadlockLossCut = {
     xml: { status: "unavailable", message: "No blocked process report XML available in this window. " + why,
       hints: { effective_start: null, window_truncated: true, window_state: "every_run_failed", truncation_note: why, blocked_process_threshold_note: off } },
   };
+  const cut = "Only 10:00 to 11:00 was watched, and nothing was found in it.";
+  BODIES.thresholdOffPart = {
+    ...BODIES.thresholdOff,
+    xml: { status: "empty", message: "No blocked process report XML available in this window. " + cut,
+      hints: { effective_start: null, window_truncated: true, window_state: "partly_watched", truncation_note: cut, blocked_process_threshold_note: off } },
+  };
 }
 
 /* #7682: the CPU tab's CPU Utilization chart. A server that cannot report host CPU (SQL Server on Linux before 2025 CU1) answers null Other and Total on

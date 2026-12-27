@@ -169,7 +169,7 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, BlockingPageSources, resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, BlockingPageTables, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                            watched: DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, now, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot")),
+                            watched: DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, now, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot")), now,
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll,
                             await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, windowStart, now, cancellationToken),
                             await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken)), cancellationToken, windowStart);
@@ -370,14 +370,14 @@ public sealed class DarlingMcpBlockingTools
 
     /// <summary>An event read's empty answer (#12948, #13034): only a range watched to its end that lost no events says plainly that nothing was found in it.</summary>
     private static string EmptyEvents(
-        string factual, McpWindowNotice notice, RingBufferLossNote.LossWindow? loss = null, bool databaseFiltered = false, bool reportsOff = false, bool isCloudSql = false) =>
+        string factual, McpWindowNotice notice, DateTime endUtc, RingBufferLossNote.LossWindow? loss = null, bool databaseFiltered = false, bool reportsOff = false, bool isCloudSql = false) =>
         McpHelpers.Status(
             "empty",
             notice.QuietUnlessCut(
                 factual: factual,
                 coveredClaim: loss is { } claimed ? ", but " + RingBufferLossAnswer.Claim(claimed) + "." : ".",
                 tail: notice.WindowTruncated && loss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : ""),
-            BlockedProcessThresholdOffNote.WithHint(RingBufferLossAnswer.WithLoss(notice.AsHints(), loss, databaseFiltered), reportsOff, isCloudSql));
+            BlockedProcessThresholdOffNote.WithHint(RingBufferLossAnswer.WithLoss(notice.AsHints(), loss, databaseFiltered), reportsOff, endUtc, isCloudSql));
 
     /// <summary>The table names <see cref="BlockingPageSources"/> probes, as the truncation note names them.</summary>
     private const string BlockingPageTables = "blocked_process_reports and dmv_blocking_snapshots";
@@ -472,7 +472,7 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken)),
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken)), now,
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, DeadlocksCollector.Instance.Name, windowStart, now, cancellationToken)), cancellationToken, windowStart), cancellationToken);
 
             var scanTruncated = filtering && rows.Count > DarlingBlockingReader.FingerprintScanCeiling;
@@ -685,7 +685,7 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken)),
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken)), now,
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, DeadlocksCollector.Instance.Name, windowStart, now, cancellationToken)), cancellationToken, windowStart), cancellationToken);
 
             var examined = candidates.Count;
@@ -874,9 +874,9 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, "blocked_process_reports", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, logger, cancellationToken)),
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, logger, cancellationToken)), now,
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll,
-                            /* #13750: at a threshold of 0 no report exists, so the answer names the setting and how to turn the reports on. */
+                            /* #13750: at a threshold of 0 no report exists, so the answer names the setting. */
                             await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, windowStart, now, cancellationToken),
                             await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken)), cancellationToken, windowStart), cancellationToken);
 
@@ -1037,8 +1037,7 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, start, now, cancellationToken),
                         /* #13750: the snapshots answered alone, so an empty trend says nothing about reports. */
                         await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, start, now, cancellationToken)
-                            ? await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken)
-                                ? BlockedProcessThresholdOffNote.CloudSqlHint : BlockedProcessThresholdOffNote.Hint
+                            ? BlockedProcessThresholdOffNote.HintFor(now, await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken))
                             : null), cancellationToken, start));
             }
 

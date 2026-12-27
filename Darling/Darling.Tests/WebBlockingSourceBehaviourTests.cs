@@ -118,6 +118,11 @@ public sealed class WebBlockingSourceBehaviourTests
         Assert.Contains("sp_configure", line, System.StringComparison.Ordinal);
         Assert.DoesNotContain("reports", Assert.Single(off, e => e.Panel == "Blocked Process Report Trend").Line, System.StringComparison.Ordinal);
 
+        /* The setting went to 0 inside the range: how much of it was read comes first. */
+        var part = Assert.Single(Empties("thresholdOffPart"), e => e.Panel == "Blocked Process Reports").Line;
+        Assert.Contains("Only 10:00 to 11:00 was watched", part, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("threshold", part, System.StringComparison.Ordinal);
+
         Assert.Equal(
             "No blocked process reports in this window: an empty trend here means none were captured, not that nothing was collected.",
             Assert.Single(Empties("thresholdOn"), e => e.Panel == "Blocked Process Report Trend").Line);

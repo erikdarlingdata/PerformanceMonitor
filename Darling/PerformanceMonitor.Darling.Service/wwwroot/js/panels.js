@@ -175,7 +175,8 @@ export function emptyShare() {
  * shows one plain sentence built from its `hints`, and the tool's full text is behind "More detail". A panel whose
  * `extensionMissingLine` says what is not collected uses that sentence for a missing extension. A panel with `emptyFrom` (#12989) words the
  * reply from its fields, and a null from it leaves the message. `emptyTextFrom` (#13208) words the panel's own `emptyText` from the fields, under
- * the same checks as `emptyText`, and a null from it leaves `emptyText`. `emptyNoteKey` (#13750) names a hint whose whole text the panel shows.
+ * the same checks as `emptyText`, and a null from it leaves `emptyText`. `emptyNoteKey` (#13750) names a hint whose whole text the panel shows
+ * when no run in the range could read anything. A range that was read in part keeps its own sentence.
  */
 export function panelEmptyStrip(desc, res) {
   const own = typeof desc.emptyFrom === "function" && !res.notHeld ? desc.emptyFrom(res.data) : null;
@@ -188,7 +189,7 @@ export function panelEmptyStrip(desc, res) {
   const noteShown = windowNoteShown(desc, res);
   /* #12805: an opt-in collector that is off says why and where to turn it on; the read's text says it is off. */
   if (desc.offLine && /It is off by default|\(default OFF\)/.test(res.message || "") && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.offLine);
-  const named = desc.emptyNoteKey && res.hints && !(res.data && res.data.collected_through) ? res.hints[desc.emptyNoteKey] : null;
+  const named = desc.emptyNoteKey && res.hints && res.hints.window_state === "every_run_failed" && !(res.data && res.data.collected_through) ? res.hints[desc.emptyNoteKey] : null;
   if (typeof named === "string" && named) return plainEmptyStrip(res, named);
   const extension = res.hints && res.hints.reason === "extension_missing" ? desc.extensionMissingLine : undefined;
   const setup = shortEmptyLine(res, extension);

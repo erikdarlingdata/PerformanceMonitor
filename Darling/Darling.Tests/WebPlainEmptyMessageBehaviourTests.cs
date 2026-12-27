@@ -522,6 +522,7 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         // A reply that is not a true negative is not an "empty" answer, so the panel's sentence is not used: the line is the reply's own (#13750).
         var no = r.GetProperty("emptyLineUnavailable");
         Assert.StartsWith("The pg_buffer_usage collector is running", no.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.EndsWith(" Check the Collectors panel.", no.GetProperty("text").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
         Assert.Equal(r.GetProperty("message").GetString(), no.GetProperty("detailBody").GetString());
     }
 

@@ -69,7 +69,7 @@ public sealed record CollectorRunFacts(
         if (!HasDeltaBaseline)
         {
             /* #13750: the runs are counted up to the range's end, so a count over a pruned log does not show a new collector. */
-            if (watched is { Kind: WatchKind.NotHeld } or { EndsBeforeServerAdded: true })
+            if (watched is { Kind: WatchKind.NotHeld } or { EndsBeforeServerAdded: true } or { StartsBeforeRunHistory: true, Sentence: not null })
             {
                 return ("unavailable", $"No procedure stats are stored for this range. {watched.Sentence}");
             }
