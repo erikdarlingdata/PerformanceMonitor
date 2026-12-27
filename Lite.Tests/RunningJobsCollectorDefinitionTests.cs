@@ -146,6 +146,8 @@ public sealed class RunningJobsCollectorDefinitionTests
     /* The host's clock is 4 minutes ahead of the server's, then 20: too far to say anything, so today's offset stands. */
     [InlineData("2026-03-08 06:58", -300, "2026-03-08 07:01", -300, "2026-03-08 07:03", -240, null, 300L)]
     [InlineData("2026-03-08 06:58", -300, "2026-03-08 07:17", -300, "2026-03-08 07:03", -240, null, 3900L)]
+    /* The offset of the last run is already the one of today, so nothing tells the start: 0 seconds, never a negative time. */
+    [InlineData("2026-11-01 05:58", -240, "2026-11-01 05:57", -300, "2026-11-01 06:03", -300, null, 0L)]
     public async Task AJobFirstSeenAfterAClockChange_IsMeasuredFromTheStartTheLastRunAllows(
         string startUtc, int offsetAtStart, string lastRunUtc, int offsetAtLastRun, string seenUtc, int offsetNow, int? zoneAnswer, long expectedSeconds)
     {

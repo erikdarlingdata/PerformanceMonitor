@@ -285,10 +285,10 @@ OPTION(RECOMPILE);";
         return offsetOfZone ?? offsetNow;
     }
 
-    /// <summary>The row with its duration moved by <paramref name="seconds"/>, and the two figures that follow from it.</summary>
+    /// <summary>The row with its duration moved by <paramref name="seconds"/> and never below 0, and the two figures that follow from it.</summary>
     private static Row Corrected(Row row, long seconds)
     {
-        if (seconds == 0)
+        if (seconds == 0 && row.CurrentDurationSeconds >= 0)
         {
             return row;
         }
