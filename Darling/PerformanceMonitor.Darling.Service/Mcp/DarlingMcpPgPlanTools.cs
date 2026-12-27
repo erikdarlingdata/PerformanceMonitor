@@ -204,7 +204,7 @@ public sealed class DarlingMcpPgPlanTools
                 if (plan == null)
                     return McpHelpers.Refusal("plan_json", "plan_json is not a PostgreSQL JSON plan: it did not parse or holds no plan node. Pass the output of EXPLAIN (FORMAT JSON).");
 
-                return BuildAnalysisJson(resolved.DisplayName, wantedQueryId, null, null, plan, PgPlanRules.Analyze(plan, null), "supplied");
+                return BuildAnalysisJson(resolved.DisplayName, wantedQueryId, null, null, plan, PgPlanRules.Analyze(plan, null), "supplied", planSource: null);
             }
 
             /* Only the window end (the read clock) is wanted: the search reaches back the whole retention, past the 168 hour ceiling a caller may ask for. */
@@ -251,7 +251,7 @@ public sealed class DarlingMcpPgPlanTools
     /// <summary>The wire shape of one analysis, split out so it is asserted without a store (the <c>BuildPlansJson</c> pattern).</summary>
     internal static string BuildAnalysisJson(
         string serverName, long? queryId, string? planHash, DateTime? capturedAt, PgPlan plan, PgPlanAnalysis analysis, string source,
-        string planSource = PgPlanCaptureSource.AutoExplain)
+        string? planSource = PgPlanCaptureSource.AutoExplain)
     {
         static double? R(double? v) => McpHelpers.RoundTo(v, 6);
 
@@ -282,7 +282,8 @@ public sealed class DarlingMcpPgPlanTools
             query_id = queryId?.ToString(CultureInfo.InvariantCulture),
             plan_hash = planHash,
             captured_at = capturedAt is { } at ? McpHelpers.FormatUtcInstant(at) : null,
-            /* #12361: generic is an estimated plan, so its measured rules are in rules_skipped and its evidence holds no actuals. */
+            /* Null for a plan the caller passed in: how it was made is not known (#13734).
+               #12361: generic is an estimated plan, so its measured rules are in rules_skipped and its evidence holds no actuals. */
             plan_source = planSource,
             plan_note = PlanSourceNote(planSource),
             evidence = new
@@ -1109,7 +1110,7 @@ public sealed class DarlingMcpPgPlanTools
     }
 
     /// <summary>#12361: the note on a plan from <c>EXPLAIN (GENERIC_PLAN)</c>, or null for one the server ran.</summary>
-    internal static string? PlanSourceNote(string planSource) =>
+    internal static string? PlanSourceNote(string? planSource) =>
         planSource == PgPlanCaptureSource.Generic ? "estimated plan (EXPLAIN GENERIC_PLAN): no actual rows or timings" : null;
 
     /// <summary>

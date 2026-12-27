@@ -558,16 +558,28 @@ public static partial class PgTargetAdvice
                         "Cluster-wide WAL volume (wal_bytes / wal_records in pg_write_stats) came back NULL over the whole window, and " +
                         "the cause could not be determined because this server's engine and version are not known to the analysis. " +
                         "No rate is stated and nothing is graded - an absent counter is not a zero. Per-statement WAL volume is " +
-                        "collected from pg_stat_statements (wal_bytes per statement) and read by get_pg_top_queries.",
+                        "collected from pg_stat_statements (wal_bytes per statement) and read by get_pg_top_queries, except on Aurora, which does not count it.",
                     Remediation:
-                        "Let the server's engine and version be collected so the analysis can name the cause of the gap, and read get_pg_top_queries for the statements generating WAL.");
+                        "Let the server's engine and version be collected so the analysis can name the cause of the gap, and read get_pg_top_queries for the statements generating WAL if the engine is not Aurora.");
+            }
+
+            /* Aurora counts no WAL per statement either, so its advice names what it does report (#13734). */
+            if ((KnobMeta(shift, "reason_wal_stats_not_reported") ?? 0) > 0)
+            {
+                return new AdviceBlock(
+                    Headline: "WAL volume is not reported by this engine",
+                    Investigation:
+                        "Cluster-wide WAL volume (wal_bytes / wal_records in pg_write_stats) is not available on this server: pg_stat_wal is not " +
+                        "implemented on Aurora: pg_stat_get_wal() raises 0A000, so the collector types the WAL columns NULL. " +
+                        "No rate is stated and nothing is graded: an absent counter is not a zero. " + PgWriteStatsText.AuroraStatementWalNote,
+                    Remediation:
+                        "Read write volume where this engine reports it: the cluster's storage and I/O metrics for the volume the storage layer absorbed, " +
+                        "and the calls and rows of write statements in get_pg_top_queries.");
             }
 
             var reason = (KnobMeta(shift, "reason_pg_stat_wal_absent") ?? 0) > 0
                 ? "this server's registry major is below 14, and pg_stat_wal does not exist there"
-                : (KnobMeta(shift, "reason_wal_stats_not_reported") ?? 0) > 0
-                    ? "pg_stat_wal is not implemented on Aurora: pg_stat_get_wal() raises 0A000, so the collector types the WAL columns NULL"
-                    : "the collector stored no WAL figures for it";
+                : "the collector stored no WAL figures for it";
             return new AdviceBlock(
                 Headline: "WAL volume is not reported by this engine",
                 Investigation:
@@ -575,8 +587,7 @@ public static partial class PgTargetAdvice
                     "No rate is stated and nothing is graded: an absent counter is not a zero. Per-statement WAL volume is still " +
                     "collected from pg_stat_statements (wal_bytes per statement) and read by get_pg_top_queries.",
                 Remediation:
-                    "Read write volume where this engine reports it: get_pg_top_queries for the statements generating WAL, and on " +
-                    "Aurora the cluster's storage and I/O metrics for the volume the storage layer absorbed.");
+                    "Read write volume where this engine reports it: get_pg_top_queries for the statements generating WAL.");
         }
 
         if (shift is null || KnobMeta(shift, "avg_wal_bytes_per_sec") is not { } mean)
