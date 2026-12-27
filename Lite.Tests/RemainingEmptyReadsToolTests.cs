@@ -154,7 +154,7 @@ public sealed class RemainingEmptyReadsToolTests : IClassFixture<SharedDuckDbFix
     }
 
     [Fact]
-    public async Task MuteRules_NoneConfigured_SaysNothingIsSuppressedAnywhere()
+    public async Task MuteRules_NoneConfigured_SaysSo_AndPointsAtTheAlertSettings()
     {
         var service = new MuteRuleService(new InMemoryMuteRuleStore(), new AppLoggerAdapter<MuteRuleService>());
 
