@@ -798,7 +798,6 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task RefreshQueryStoreByDurationAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
         var mine = BeginLoad(_queryStoreGridReads, hoursBack, fromDate, toDate);
-        var (rowsStart, rowsEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         TimeRangeSlicerControl? unreadStrip = QueryStoreSlicer; // the strip's own load settles it once started
         try
         {
@@ -811,12 +810,13 @@ public partial class ServerTab : UserControl
             await RunQueryStoreByDurationStagesAsync(
                 () => Task.Run(() => _queryStoreKept.ReadAsync(_dataService, key,
                     asOf => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, hoursBack, 50, fromDate, toDate, databases, asOfUtc: asOf, tags: tags, ct: ct)), ct), ct)),
-                qsRows =>
+                answer =>
                 {
+                    var qsRows = answer.Rows;
                     if (mine.TakeGrid())
                     {
                         _queryStoreFilterMgr!.UpdateData(qsRows);
-                        KeepRowsRange(QueryStoreGrid, rowsStart, rowsEnd);
+                        KeepRowsRange(QueryStoreGrid, answer.StartUtc, answer.EndUtc);
                         _queryStoreGridRows = qsRows.Count;
                     }
 
@@ -944,14 +944,15 @@ public partial class ServerTab : UserControl
                     }
                     break;
                 case 3: // Top Procedures by Duration
-                    var procMine = BeginLoad(_procStatsReads, hoursBack, fromDate, toDate);
+                    /* One pair of instants for the grid read, the range its history windows open with, the comparison and the banner (#13618). */
+                    var (topProcsStart, topProcsEnd) = QueriesWindowUtc(hoursBack, fromDate, toDate, DateTime.UtcNow);
+                    var procMine = _procStatsReads.BeginLoad(topProcsStart, topProcsEnd);
                     load = (procMine, ProcStatsSlicer);
-                    var (procRowsStart, procRowsEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                    var (procStats, procLeftOut) = await ReadTopProceduresAsync(hoursBack, fromDate, toDate);
+                    var (procStats, procLeftOut) = await ReadTopProceduresAsync(0, topProcsStart, topProcsEnd);
                     if (procMine.TakeGrid())
                     {
                         _procStatsFilterMgr!.UpdateData(procStats);
-                        KeepRowsRange(ProcedureStatsGrid, procRowsStart, procRowsEnd);
+                        KeepRowsRange(ProcedureStatsGrid, topProcsStart, topProcsEnd);
                     }
 
                     TabFirstLoad.RowsHanded();
@@ -962,7 +963,7 @@ public partial class ServerTab : UserControl
                     {
                         /* #4284: UTC comparison and banner window, computed once -- see the twin comment
                            on the Top Queries case above. */
-                        var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                        var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(0, topProcsStart, topProcsEnd);
                         await RefreshProcStatsComparisonAsync(windowStart, windowEnd);
                         if (!procMine.IsNewest) break;
                         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, windowStart, windowEnd, overRows: procStats.Count > 0, mine: procMine);

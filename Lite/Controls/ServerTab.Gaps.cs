@@ -70,7 +70,7 @@ public partial class ServerTab : UserControl
             var leftOut = leftOutRead.Result;
             var dataStart = Mcp.McpQueryTools.EffectiveWindowStart(floorRead.Result, baselineStart);
             var (rows, hasBaseline, hasRecent) = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreRegressionsWithCoverageAsync(
-                _serverId, hoursBack, RegressionsRowCap, databases, excludedDatabases: leftOut, dataStartUtc: dataStart, fromDate: fromDate, toDate: toDate)));
+                _serverId, hoursBack, RegressionsRowCap, databases, asOfUtc: endUtc, excludedDatabases: leftOut, dataStartUtc: dataStart, fromDate: fromDate, toDate: toDate)));
             EmptyState.SetText(QueryStoreRegressionsGrid, RegressionsEmptyText(hasBaseline, hasRecent));
             _regressionFilterMgr!.UpdateData(rows);
             KeepRowsRange(QueryStoreRegressionsGrid, startUtc, endUtc);
