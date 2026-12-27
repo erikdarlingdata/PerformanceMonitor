@@ -213,10 +213,14 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
         await WithStoreAsync(cs!, seeds, async (postgres, connection, ct) =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+            /* A run every five minutes over the whole range, so the collector's own record leaves the empty answer as it is. */
+            for (var minutes = 425; minutes >= 355; minutes -= 5)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
 VALUES ($1, $2, $3, $4, $5, 'SUCCESS')",
-                CollectionIdGenerator.Next(), ServerId, ServerName, Collector, DarlingMcpTestData.Naive(now.AddMinutes(-390)));
+                    CollectionIdGenerator.Next(), ServerId, ServerName, Collector, DarlingMcpTestData.Naive(now.AddMinutes(-minutes)));
+            }
 
             var answer = await DarlingMcpPgPlanTools.GetPgPlans(
                 postgres, ServerName, 1, 10, as_of: now.AddHours(-6).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct);
