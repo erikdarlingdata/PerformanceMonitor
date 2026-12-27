@@ -170,6 +170,63 @@ public sealed class WhoDroveItLiveTests
         Assert.False(root.GetProperty("truncated").GetBoolean());
     });
 
+    /// <summary>#13660: the procedures, the texts and the server's CPU only explain the rows, so their failure leaves the rows.</summary>
+    [Fact]
+    public Task AFailedSideRead_KeepsTheDatabases_AndSaysWhatIsNotKnown() => RunAsync(async (postgres, ct) =>
+    {
+        await SeedCpuAsync(postgres, ct);
+        await using (var c = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.procedure_stats RENAME COLUMN object_name TO object_name_gone");
+        }
+
+        using (var doc = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(postgres, ServerName, 4, 20, AsOf, ct)))
+        {
+            var first = doc.RootElement.GetProperty("databases")[0];
+            Assert.True(doc.RootElement.GetProperty("procedures_read_failed").GetBoolean());
+            Assert.False(doc.RootElement.GetProperty("query_text_read_failed").GetBoolean());
+            Assert.Equal(700.0, first.GetProperty("cpu_ms").GetDouble(), 3);
+            Assert.Equal(JsonValueKind.Null, first.GetProperty("procedure_cpu_ms").ValueKind);
+            Assert.NotEqual(JsonValueKind.Null, first.GetProperty("top_statement").GetProperty("query_text").ValueKind);
+        }
+
+        await using (var c = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.query_stats RENAME COLUMN query_text TO query_text_gone");
+        }
+
+        using (var doc = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(postgres, ServerName, 4, 20, AsOf, ct)))
+        {
+            var top = doc.RootElement.GetProperty("databases")[0].GetProperty("top_statement");
+            Assert.True(doc.RootElement.GetProperty("query_text_read_failed").GetBoolean());
+            Assert.Equal(600.0, top.GetProperty("cpu_ms").GetDouble(), 3);
+            Assert.Equal(JsonValueKind.Null, top.GetProperty("query_text_truncated").ValueKind);
+        }
+    });
+
+    [Fact]
+    public Task TopQueriesAndProcedures_KeepTheirRows_WhenTheServerCpuCannotBeRead() => RunAsync(async (postgres, ct) =>
+    {
+        await SeedCpuAsync(postgres, ct);
+        await using (var c = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE cpu_utilization_stats RENAME COLUMN sqlserver_cpu_utilization TO cpu_gone");
+        }
+
+        using var queries = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, hours_back: 4, as_of: AsOf, cancellationToken: ct));
+        using var procedures = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, hours_back: 4, as_of: AsOf, cancellationToken: ct));
+        Assert.NotEqual(0, queries.RootElement.GetProperty("queries").GetArrayLength());
+        Assert.NotEqual(0, procedures.RootElement.GetProperty("procedures").GetArrayLength());
+        foreach (var (answer, ranked) in new[] { (queries, 1.0), (procedures, 1.6) })
+        {
+            var share = answer.RootElement.GetProperty("cpu_attribution");
+            Assert.Equal(ranked, share.GetProperty("ranked_cpu_seconds").GetDouble(), 1);
+            Assert.Equal(JsonValueKind.Null, share.GetProperty("sql_cpu_seconds_in_window").ValueKind);
+            Assert.Equal(JsonValueKind.Null, share.GetProperty("attributed_cpu_ratio").ValueKind);
+            Assert.Equal(CpuAttribution.NotReadNote, share.GetProperty("note").GetString());
+        }
+    });
+
     [Fact]
     public Task CpuByDatabase_DoesNotCountAProcedureStatementTwice_AndRanksByStatementCpuOnly() => RunAsync(async (postgres, ct) =>
     {
