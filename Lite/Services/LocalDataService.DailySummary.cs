@@ -67,20 +67,22 @@ deadlocks AS (
     BlockingWaits.SqlDialect.DuckDb, "dmv_waits",
     @"SELECT blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms
     FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3/*scope*/", reportCount: true) + $@",
+    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3/*scope*/", reportCount: true) + "," + BlockingWaits.HourlyChosenWaitsSql(
+    "blk", "bpr_waits", "dmv_waits", "TIMESTAMP '2000-01-01'", dmvTimeColumn: "collection_time",
+    dialect: BlockingWaits.SqlDialect.DuckDb, reportCount: true) + $@",
 bpr AS (
     /* #5644: counts WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the alert, the Overview tile
-       and the analysis fact share), bucketed on the day of the wait's longest report. */
+       and the analysis fact share), bucketed on the day of the wait's longest report. Each hour takes its report waits
+       when it has any, else its DMV snapshot waits (BlockingWaits.HourlyChosenWaitsSql), as Darling's summary does. */
     SELECT date_trunc('day', event_time) AS d, COUNT(*) AS c, MAX(wait_time_ms) AS max_wait_ms,
-           CAST(SUM(wait_reports) AS BIGINT) AS reports
-    FROM bpr_waits
+           CAST(SUM(wait_reports) AS BIGINT) AS reports, COUNT(*) FILTER (WHERE from_xe) AS xe_c
+    FROM blk
     GROUP BY 1
 ),
 dmv AS (
-    SELECT date_trunc('day', collection_time) AS d, COUNT(*) AS c, MAX(wait_time_ms) AS max_wait_ms,
-           CAST(SUM(wait_reports) AS BIGINT) AS reports
+    /* The days that hold snapshot waits, for signal_sources_present. */
+    SELECT DISTINCT date_trunc('day', collection_time) AS d
     FROM dmv_waits
-    GROUP BY 1
 ),
 cpu AS (
     /* Total host CPU = SQL + other-process (NULL on Linux -> 0), matching the Overview headline. The 80 is
@@ -154,16 +156,15 @@ SELECT
     w.top_wait_type,
     COALESCE(q.c, 0) AS unique_queries,
     COALESCE(dl.c, 0) AS deadlock_count,
-    COALESCE(NULLIF(b.c, 0), dm.c, 0) AS blocking_events,
+    COALESCE(b.c, 0) AS blocking_events,
     COALESCE(cp.c, 0) AS high_cpu_events,
     COALESCE(cl.errs, 0) AS collection_errors,
     COALESCE(m.pressure, 0) AS memory_pressure_events,
     COALESCE(m.critical, 0) AS memory_critical_events,
     COALESCE(al.c, 0) AS alert_count,
-    /* Peak block wait (ms) from the SAME source the blocking count came from (BPR preferred, DMV-snapshot
-       fallback), so the day-detail blocking reason ('N blocking events (peak block X)') reconciles with the
-       count. 0 when the blocking came from a source without a wait time. */
-    COALESCE(CASE WHEN COALESCE(b.c, 0) > 0 THEN b.max_wait_ms ELSE dm.max_wait_ms END, 0) AS peak_block_wait_ms,
+    /* Peak block wait (ms): the longest of the waits blocking_events counts, so the day-detail blocking reason
+       ('N blocking events (peak block X)') reconciles with the count. 0 when the day has none. */
+    COALESCE(b.max_wait_ms, 0) AS peak_block_wait_ms,
     /* Every collector run in the window (#3539 A2): the denominator that turns collection_errors into a
        share. Appended after peak_block_wait_ms so every existing ordinal read stays where it was. */
     COALESCE(cl.runs, 0) AS collection_runs,
@@ -174,15 +175,16 @@ SELECT
     (CASE WHEN w.d IS NULL THEN 0 ELSE 1 END)
       + (CASE WHEN q.d IS NULL THEN 0 ELSE 1 END)
       + (CASE WHEN dl.d IS NULL THEN 0 ELSE 1 END)
-      + (CASE WHEN b.d IS NULL THEN 0 ELSE 1 END)
+      + (CASE WHEN COALESCE(b.xe_c, 0) = 0 THEN 0 ELSE 1 END)
       + (CASE WHEN dm.d IS NULL THEN 0 ELSE 1 END)
       + (CASE WHEN cp.d IS NULL THEN 0 ELSE 1 END)
       + (CASE WHEN m.d IS NULL THEN 0 ELSE 1 END) AS signal_sources_present,
-    /* #5644: the day's blocked-process REPORT rows (DMV snapshot rows on the fallback), from the SAME source and day
-       bucket as blocking_events, which counts WAITS. The health band's count tiers were measured in reports per
+    /* #5644: the day's blocked-process REPORT rows (DMV snapshot rows in the hours the snapshots give), over the same
+       waits as blocking_events, which counts WAITS. The health band's count tiers were measured in reports per
        server-hour, so the band reads this column; every displayed count stays blocking_events. */
-    CASE WHEN COALESCE(b.c, 0) > 0 THEN b.reports ELSE COALESCE(dm.reports, 0) END AS blocking_reports,
-    COALESCE(b.c, 0) > 0 AS blocking_from_reports
+    COALESCE(b.reports, 0) AS blocking_reports,
+    /* #13486: how many of blocking_events came from blocked process reports. The rest came from the snapshots. */
+    COALESCE(b.xe_c, 0) AS blocking_report_waits
 FROM day_spine s
 LEFT JOIN waits w ON w.d = s.d
 LEFT JOIN queries q ON q.d = s.d
@@ -296,7 +298,8 @@ ORDER BY s.d";
             var watches = await JudgeWatchedDaysAsync(serverId, judged.ConvertAll(r => r.SummaryDate.Date), referenceUtc, formatTime);
             foreach (var row in judged)
             {
-                row.Watch = watches.GetValueOrDefault(row.SummaryDate.Date)?.CountedFrom(row.BlockingFromReports, !row.BlockingFromReports);
+                row.Watch = watches.GetValueOrDefault(row.SummaryDate.Date)?.CountedFrom(
+                    row.BlockingReportWaits > 0, row.BlockingEvents > row.BlockingReportWaits);
                 row.DataState = DailySummaryRetention.WithWatch(row.DataState, row.Watch);
                 row.HealthBand = DailyHealthBandCalculator.Classify(row.ToSignals());
             }
@@ -393,7 +396,7 @@ ORDER BY s.d";
             SignalSourcesPresent = reader.IsDBNull(13) ? 0 : Convert.ToInt32(reader.GetValue(13)),
             /* #5644: the report count the band reads (blocking_events counts WAITS), after signal_sources_present. */
             BlockingReports = reader.IsDBNull(14) ? 0L : Convert.ToInt64(reader.GetValue(14)),
-            BlockingFromReports = !reader.IsDBNull(15) && reader.GetBoolean(15),
+            BlockingReportWaits = reader.IsDBNull(15) ? 0L : Convert.ToInt64(reader.GetValue(15)),
             HasData = true,
         };
         if (scopedDeadlocks != null)
@@ -429,8 +432,8 @@ public class DailySummaryRow
     /// <see cref="BlockingEvents"/>.</summary>
     public long? BlockingReports { get; set; }
 
-    /// <summary>True when the blocking count comes from blocked process reports, false when it comes from the DMV snapshots (#13486).</summary>
-    public bool BlockingFromReports { get; set; }
+    /// <summary>How many of <see cref="BlockingEvents"/> come from blocked process reports. The rest come from the DMV snapshots (#13486).</summary>
+    public long BlockingReportWaits { get; set; }
     public long HighCpuEvents { get; set; }
     public long MemoryPressureEvents { get; set; }
     public long MemoryCriticalEvents { get; set; }
