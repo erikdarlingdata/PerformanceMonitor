@@ -174,7 +174,8 @@ public partial class FinOpsTab : UserControl
             /* The heatmap's columns are days of the selected time display on the selected server's clock, the days the FinOps day tables count. */
             var dayZone = await SelectedServerDayZoneAsync(serverId);
             var (objects, samples) = await Task.Run(() => _dataService.GetObjectGrowthHeatmapDataAsync(serverId, databaseName, days, dayZone: dayZone));
-            if (_loads.Superseded(nameof(LoadObjectGrowthAsync), gen) || Left()) return;
+            if (_loads.Superseded(nameof(LoadObjectGrowthAsync), gen)) return;
+            if (Left()) return;
 
             // One canonical, deterministic top-of-chart-first ranking drives BOTH the companion grid and
             // the heatmap rows, so they can never disagree (and stay identical across Dashboard/Lite).
@@ -226,7 +227,8 @@ public partial class FinOpsTab : UserControl
         try
         {
             var data = await Task.Run(() => _dataService.GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName));
-            if (_loads.Superseded(nameof(LoadObjectIndexDetailAsync), gen) || Left()) return;
+            if (_loads.Superseded(nameof(LoadObjectIndexDetailAsync), gen)) return;
+            if (Left()) return;
             ObjectIndexDetailGrid.ItemsSource = data;
             ShowStorageCount(StorageDrillLevel.Indexes, data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") : "");
             ObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
