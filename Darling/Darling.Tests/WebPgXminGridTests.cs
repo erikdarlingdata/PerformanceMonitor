@@ -89,6 +89,7 @@ public sealed class WebPgXminGridTests
             Assert.Equal("2", row.GetProperty("Samples Winning").GetString());
             Assert.Equal("33.3", row.GetProperty("% of Window").GetString());
             Assert.Equal("104", row.GetProperty("Holder").GetString());
+            Assert.Equal("Session", row.GetProperty("Source").GetString());
 
             bodySucceeded = true;
         }

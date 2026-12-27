@@ -260,6 +260,7 @@ out.byteAxis = {
   mbExpected: ["0 MB", MBw(20), MBw(40), MBw(60)],
   small: sizePanel([120, 340, 500, 410], "bytes").leftLabels,
   cell: [0, 900, 1536, 2 * 1024 * 1024, 3 * 1024 * 1024 * 1024].map((v) => util.fmtBytes(v)),
+  terabytes: util.fmtBytes(1.75 * 1024 ** 4),
   mapIndex: [900, 2048].map(util.fmtBytes),
 };
 out.memoryAxis = {

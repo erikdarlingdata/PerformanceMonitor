@@ -50,7 +50,8 @@ internal static class DarlingFleetReader
     /// <summary>The enabled fleet from the registry. <c>sql_engine_edition</c> is null until a server connects, and a
     /// PostgreSQL target reads edition 0, so <c>engine_kind</c> tells the engines apart (#2530).
     /// <para><c>is_silenced</c> (#2031) mirrors <c>ViewerDataService.IsWholeServerSilence</c>: an enabled, unexpired,
-    /// server-scoped mute rule with no narrowing pattern and no external source (#5654). No parameters.</para></summary>
+    /// server-scoped mute rule with no narrowing pattern and no external source (#5654), not repeating and not a digest rule.
+    /// <c>repeating_mute_active</c> (#13439) is a repeating one whose window is open. No parameters.</para></summary>
     public static readonly string FleetServersSql = $@"
 SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.server_name, s.sql_engine_edition, s.engine_kind,
        EXISTS
@@ -61,6 +62,28 @@ SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.s
            AND   m.enabled
            AND   (m.expires_at_utc IS NULL OR m.expires_at_utc > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
            AND   (m.starts_at_utc IS NULL OR m.starts_at_utc <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
+           AND   m.recur_start_time IS NULL
+           AND   m.metric_name IS NULL
+           AND   m.external_source IS NULL
+           AND   m.database_pattern IS NULL
+           AND   m.query_text_pattern IS NULL
+           AND   m.wait_type_pattern IS NULL
+           AND   m.job_name_pattern IS NULL
+           AND   m.client_app_pattern IS NULL
+           AND   m.action <> 'digest'
+       ) AS is_silenced,
+       {ConnectDownSinceSql.Healed} AS connect_down_since, s.last_connect_error,
+       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.azure_resource_id IS NOT NULL) AS has_azure_resource_id,
+       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.google_resource_name IS NOT NULL) AS has_google_resource_name,
+       EXISTS
+       (
+           SELECT 1
+           FROM config_mute_rules m
+           WHERE (m.server_id = s.server_id OR (m.server_id IS NULL AND lower(m.server_name) = lower(COALESCE(s.display_name, s.server_name))))
+           AND   m.enabled
+           AND   (m.expires_at_utc IS NULL OR m.expires_at_utc > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
+           AND   (m.starts_at_utc IS NULL OR m.starts_at_utc <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
+           AND   m.recur_start_time IS NOT NULL
            AND   {MuteRuleRecurrenceSql.InWindow()}
            AND   m.metric_name IS NULL
            AND   m.external_source IS NULL
@@ -69,10 +92,8 @@ SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.s
            AND   m.wait_type_pattern IS NULL
            AND   m.job_name_pattern IS NULL
            AND   m.client_app_pattern IS NULL
-       ) AS is_silenced,
-       {ConnectDownSinceSql.Healed} AS connect_down_since, s.last_connect_error,
-       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.azure_resource_id IS NOT NULL) AS has_azure_resource_id,
-       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.google_resource_name IS NOT NULL) AS has_google_resource_name
+           AND   m.action <> 'digest'
+       ) AS repeating_mute_active
 FROM servers s
 WHERE s.is_enabled
 ORDER BY s.server_name";
@@ -1164,6 +1185,7 @@ AND   c.column_name IS NOT NULL";
             IsAzureSqlDb = isAzureSqlDb,
             IsAzureManagedInstance = isAzureManagedInstance,
             IsSilenced = server.IsSilenced,
+            RepeatingMuteActive = server.RepeatingMuteActive,
             Tags = tags ?? (IReadOnlyList<FleetTag>)Array.Empty<FleetTag>(),
             Band = band,
             Status = StatusLabel(isOnline, awaitingFirstCollection, collectionStale),
@@ -1654,7 +1676,8 @@ AND   c.column_name IS NOT NULL";
                 reader.IsDBNull(6) ? null : DateTime.SpecifyKind(reader.GetDateTime(6), DateTimeKind.Unspecified),
                 reader.IsDBNull(7) ? null : reader.GetString(7),
                 !reader.IsDBNull(8) && reader.GetBoolean(8),
-                !reader.IsDBNull(9) && reader.GetBoolean(9)));
+                !reader.IsDBNull(9) && reader.GetBoolean(9),
+                !reader.IsDBNull(10) && reader.GetBoolean(10)));
         }
 
         return rows;
@@ -2568,7 +2591,7 @@ FROM (
     /* ─────────────────────────── raw-read carriers (internal) ─────────────────────────── */
 
     internal readonly record struct FleetServerRow(int ServerId, string DisplayName, string ServerName, int? EngineEdition, string? EngineKind, bool IsSilenced,
-        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false, bool HasGoogleResourceName = false);
+        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false, bool HasGoogleResourceName = false, bool RepeatingMuteActive = false);
     internal readonly record struct CpuRow(double? SqlCpu, double? OtherCpu);
 
     /// <summary>A PostgreSQL target's newest CPU row (#3281), one struct so capacity cannot be dropped from CPU.</summary>
@@ -2818,6 +2841,10 @@ public sealed class FleetServerCard
     /// with no narrowing pattern) is active (#2031) — so a silenced server stops looking like a
     /// healthy-quiet one. The fleet page's Silence / Unsilence button writes the rule.</summary>
     [JsonPropertyName("is_silenced")] public bool IsSilenced { get; init; }
+
+    /// <summary>True while a repeating mute rule for the whole server is inside its window (#13439). It is not a silence:
+    /// Unsilence does not end it.</summary>
+    [JsonPropertyName("repeating_mute_active")] public bool RepeatingMuteActive { get; init; }
 
     /// <summary>The server's tags for the read-only fleet pills (#2020) — id, name, and stored <c>#RRGGBB</c>
     /// colour (null = neutral pill). Empty when the server has none. Tagging stays with the Viewer / Lite; the

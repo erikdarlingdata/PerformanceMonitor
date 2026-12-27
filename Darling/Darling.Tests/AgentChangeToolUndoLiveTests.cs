@@ -148,6 +148,18 @@ public sealed class AgentChangeToolUndoLiveTests
     }
 
     [Fact]
+    public async Task AnUpdateThatNamesAnotherServer_WithoutItsId_IsRefusedAsTheOtherServers()
+    {
+        await RunAsync(async c =>
+        {
+            var id = (string)Parse(await CreateMute(c))["mute_rule"]!["id"]!;
+            Assert.Equal(AgentActionCodes.OtherServer,
+                (string?)Parse(await DarlingMcpAlertTools.UpdateMuteRule(c.Source, id, "{\"server_name\":\"srv-8\"}", c.Arg, AgentSeat))["reason"]);
+            Assert.Equal("7|srv-7", await ScalarAsync(c, $"SELECT server_id || '|' || server_name FROM config.config_mute_rules WHERE id = '{id}'"));
+        });
+    }
+
+    [Fact]
     public async Task AMuteTheAgentUpdated_GetsItsBeforeRowBack()
     {
         await RunAsync(async c =>
