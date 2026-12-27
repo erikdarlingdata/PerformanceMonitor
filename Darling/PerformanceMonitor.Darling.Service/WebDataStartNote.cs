@@ -832,7 +832,7 @@ internal static class WebDataStartNote
 
             if (range.LiesBetweenRuns && await CollectorWatchReader.IsSwitchedOnAsync(postgres, resolved.ServerId, collector, cancellationToken))
             {
-                return Explained(payload, $"Collected {HowOften(range.IntervalMinutes)}, and no run falls in this range.", "not_watched");
+                return Explained(payload, $"Collected {WatchedRange.HowOften(range.IntervalMinutes)}, and no run falls in this range.", "not_watched");
             }
 
             if (verdict.Kind is WatchKind.NotWatched or WatchKind.NotHeld)
@@ -889,17 +889,6 @@ internal static class WebDataStartNote
         payload["hints"] = hints;
         return payload.ToJsonString(McpHelpers.JsonOptions);
     }
-
-    /// <summary>A collector's interval in words: "once a day", "every 5 minutes".</summary>
-    internal static string HowOften(int minutes) => minutes switch
-    {
-        1 => "once a minute",
-        60 => "once an hour",
-        1440 => "once a day",
-        _ when minutes % 1440 == 0 => $"every {minutes / 1440} days",
-        _ when minutes % 60 == 0 => $"every {minutes / 60} hours",
-        _ => $"every {minutes} minutes",
-    };
 
     /// <summary>True for a window before collection started and for one whose rows are purged. The page writes the time in the browser's zone.</summary>
     private static string DataStartsAt(DateTime start) =>

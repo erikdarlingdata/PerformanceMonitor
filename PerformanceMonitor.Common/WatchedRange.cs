@@ -49,7 +49,10 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 
     /// <summary>A part of the range was watched, or its rows are gone, so a refused run in it is not why it is empty (#13447). A failed judge
     /// read shows neither, so the refusal stands.</summary>
-    public bool OutweighsRefusal => Kind is WatchKind.AllClear or WatchKind.PartlyWatched or WatchKind.NotHeld;
+    public bool OutweighsRefusal => BetweenRuns || Kind is WatchKind.AllClear or WatchKind.PartlyWatched or WatchKind.NotHeld;
+
+    /// <summary>The range lies between two runs of a healthy collector, so nothing looked in it and nothing is wrong (#13645).</summary>
+    public bool BetweenRuns { get; init; }
 
     /// <summary>The run history starts inside the range and the part it covers was watched to the end, so the older part is unknown and
     /// not unwatched (#13018).</summary>
@@ -264,6 +267,17 @@ public sealed record WatchedRange(
     public bool LiesBetweenRuns =>
         OkRuns == 0 && OtherRuns == 0 && LastOkUtc is { } last && (EndUtc - last).TotalMinutes <= 1.5 * IntervalMinutes;
 
+    /// <summary>An interval in words.</summary>
+    public static string HowOften(int minutes) => minutes switch
+    {
+        1 => "once a minute",
+        60 => "once an hour",
+        1440 => "once a day",
+        _ when minutes % 1440 == 0 => $"every {minutes / 1440} days",
+        _ when minutes % 60 == 0 => $"every {minutes / 60} hours",
+        _ => $"every {minutes} minutes",
+    };
+
     /// <summary>A range that ends in the future is judged up to now.</summary>
     public static DateTime ClipEnd(DateTime endUtc, DateTime nowUtc) => endUtc <= nowUtc ? endUtc : nowUtc;
 
@@ -410,6 +424,12 @@ public sealed record WatchedRange(
         var hole = CountedHole();
         if (from <= StartUtc + StartGap && ends && hole is null)
         {
+            /* Rows in the range show that something looked, so a banner above rows keeps the all-clear. */
+            if (LiesBetweenRuns && !CatchesUp && !overRows)
+            {
+                return new(WatchKind.NotWatched, $"The {CollectorName} collector runs {HowOften(IntervalMinutes)}, and no run falls in this range.") { BetweenRuns = true };
+            }
+
             return new(WatchKind.AllClear, null, from, to);
         }
 
