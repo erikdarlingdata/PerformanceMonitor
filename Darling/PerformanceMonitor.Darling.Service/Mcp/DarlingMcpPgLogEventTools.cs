@@ -284,9 +284,8 @@ public sealed class DarlingMcpPgLogEventTools
                 {
                     payload["budget_truncated"] = true;
                     /* as_of is inclusive, so a page of one instant would only return itself again. */
-                    var readOn = shown[^1].OccurredAtUtc < rows[0].OccurredAtUtc
-                        ? "Pass as_of at oldest_returned_at to read on from there, or lower limit, narrow hours_back, or filter by family or min_severity."
-                        : "Every event here has the same time, so as_of cannot read past them. Filter by family or min_severity to see the others.";
+                    var readOn = McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.OccurredAtUtc).ToList(), kept, "oldest_returned_at", "events",
+                        "lower limit, narrow hours_back, or filter by family or min_severity", "filter by family or min_severity");
                     var budgetNote = rowCut
                         ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest first", "events",
                             readOn)

@@ -271,6 +271,41 @@ public static class McpResponseBudget
             $"TRUNCATED: {rowsInScope:#,0} {noun} {CountText.WasOrWere(rowsInScope)} read; only {rowsReturned:#,0} fit the {DefaultBytes:#,0}-byte response budget ({order}), so {rowsInScope - rowsReturned:#,0} {CountText.WasOrWere(rowsInScope - rowsReturned)} left out. {remedy}");
 
     /// <summary>
+    /// #13456: the remedy of a newest-first page the budget cut. The window end is inclusive, so <c>as_of</c> at the oldest row
+    /// returned moves on only when the page holds a newer row too. For a page of one time it names the instant just before.
+    /// </summary>
+    /// <param name="times">The page's row times, newest first, before the budget cut.</param>
+    /// <param name="kept">How many of them the reply holds.</param>
+    /// <param name="oldestField">The reply's field with the oldest time returned.</param>
+    /// <param name="noun">The rows, plural.</param>
+    /// <param name="narrow">The other ways to a smaller page, as a clause after "or".</param>
+    /// <param name="sameTime">What reaches the rows left out at that one time, as a clause that starts with a verb.</param>
+    public static string ReadOnRemedy(
+        IReadOnlyList<DateTime?> times, int kept, string oldestField, string noun, string narrow, string sameTime)
+    {
+        ArgumentNullException.ThrowIfNull(times);
+        var shown = times.Take(kept).ToList();
+        if (shown.Min() is not DateTime oldest)
+        {
+            return $"To read the {noun} left out, {sameTime}.";
+        }
+
+        if (shown.Max() > oldest)
+        {
+            return $"Pass as_of at {oldestField} to read on from there, or {narrow}.";
+        }
+
+        var skips = times.Skip(kept).Any(t => t == oldest);
+        return $"The {noun} returned all have one time, so a window that ends there returns them again. "
+            + $"Pass as_of {JustBefore(oldest)} to read the older {noun}"
+            + (skips ? $", which skips the rest at that time. To read those, {sameTime}." : ".");
+    }
+
+    /// <summary>#13456: the last <c>as_of</c> before <paramref name="instant"/>. Both stores keep microseconds.</summary>
+    public static string JustBefore(DateTime instant) =>
+        instant.AddTicks(-TimeSpan.TicksPerMicrosecond).ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
     /// A long text field cut to a preview for the response budget (#8568): the text, whether it was cut, and the whole text's
     /// length in characters. The cut lands on a whole text element (<see cref="McpHelpers.Truncate"/>'s rule) and carries no
     /// marker, because the row's <c>*_truncated</c> flag and <c>*_length</c> are the marker. <paramref name="whole"/> keeps the text.

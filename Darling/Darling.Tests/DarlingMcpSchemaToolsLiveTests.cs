@@ -377,6 +377,44 @@ public sealed class DarlingMcpSchemaToolsLiveTests
         });
     }
 
+    /// <summary>#13456: the indexes alone fill an answer, and paging still reads every column, with the indexes left out counted.</summary>
+    [Fact]
+    public async Task GetObjectDefinition_IndexesFillTheAnswer_EveryColumnIsStillPagedTo()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            var names = Enumerable.Range(1, 60).Select(i => "Column_" + i.ToString("D2", System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+            var indexes = Enumerable.Range(1, 150)
+                .Select(i => new SchemaIndex(i, "IX_" + i.ToString("D3", System.Globalization.CultureInfo.InvariantCulture), "NONCLUSTERED", false, false, false, names.Take(4).ToArray(), Array.Empty<string>(), null, "NONE", false))
+                .ToList();
+            await Baseline(s, ct, Table(10, "Indexed", names, indexes: indexes));
+
+            var seen = new List<string>();
+            int? offset = 0;
+            while (offset is int from)
+            {
+                var json = await Definition(s, ct, "dbo.Indexed", offset: from);
+                Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, "a page is under the response budget");
+                var page = await Parse(Task.FromResult(json));
+                Assert.NotEqual(0, page.GetProperty("columns_returned").GetInt32());
+                seen.AddRange(Names(page.GetProperty("columns"), "name"));
+                Assert.True(page.GetProperty("truncated").GetBoolean());
+                Assert.Equal(150, page.GetProperty("index_count").GetInt32());
+                Assert.Equal(150, page.GetProperty("indexes").GetArrayLength() + page.GetProperty("indexes_left_out").GetInt32());
+                Assert.Equal(1, page.GetProperty("constraints_left_out").GetInt32());
+                offset = page.GetProperty("next_column_offset") is { ValueKind: JsonValueKind.Number } next ? next.GetInt32() : null;
+            }
+
+            Assert.Equal(names, seen.ToArray());
+
+            /* The answer past the last column has more room for the indexes, as the note says. */
+            var withColumns = await Parse(Definition(s, ct, "dbo.Indexed"));
+            var without = await Parse(Definition(s, ct, "dbo.Indexed", offset: 60));
+            Assert.Contains("column_offset 60", withColumns.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            Assert.True(without.GetProperty("indexes").GetArrayLength() > withColumns.GetProperty("indexes").GetArrayLength());
+        });
+    }
+
     [Fact]
     public async Task GetObjectDefinition_FromSecondary_ResolvesToAgHistory()
     {

@@ -172,6 +172,9 @@ public sealed class McpPlanCorrectionTools
             /* The newest capture rows that fit the response budget: rows are left off the end whole, never cut, and every field that describes
                the page (the count and the span) is that of the rows it kept. `truncated` is true for either cut, the row limit or the
                budget; budget_truncated is the budget alone, as on Darling's twin. */
+            var narrow = query_id is null
+                ? "narrow the page with database_name or query_id"
+                : FormattableString.Invariant($"narrow the page with database_name (the page holds query_id {query_id} only)");
             string Reply(int kept)
             {
                 return JsonSerializer.Serialize(new
@@ -207,9 +210,8 @@ public sealed class McpPlanCorrectionTools
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest capture first", "recommendation rows",
-                            query_id is null
-                                ? "Pass as_of at oldest_returned_collection_time to read on from there, or narrow the page with database_name or query_id."
-                                : FormattableString.Invariant($"Pass as_of at oldest_returned_collection_time to read on from there, or narrow the page with database_name (the page holds query_id {query_id} only)."))
+                            McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.CollectionTime).ToList(), kept, "oldest_returned_collection_time", "recommendation rows",
+                                narrow, narrow))
                         : null,
                     /* #4966: where the page's rows stop describes the window it covers, so it prints like effective_start (UTC, with the Z), and so does the newest bound (#5015); the rows' own times stay as the store holds them. */
                     oldest_returned_collection_time = kept == 0 ? null : McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.CollectionTime)),

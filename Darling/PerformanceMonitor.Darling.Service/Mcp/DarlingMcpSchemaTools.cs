@@ -253,10 +253,17 @@ public sealed class DarlingMcpSchemaTools
             var viewTextKeep = viewText is null ? 0 : ViewTextCutLength(viewText);
             var viewTextCut = viewText is not null && viewTextKeep < viewText.Length;
 
-            /* n columns and shownCombinations column combinations: the combinations go first when the answer is over the response budget. */
-            string Build(int n, int shownCombinations)
+            /* Indexes, constraints and triggers are one sequence, cut from its end when they leave no room for the columns (#13456). */
+            var childCount = definition.Indexes.Count + definition.Constraints.Count + definition.Triggers.Count;
+
+            /* n columns, shownCombinations column combinations and shownChildren indexes, constraints and triggers. */
+            string Build(int n, int shownCombinations, int shownChildren)
             {
                 var shown = page.Take(n).ToList();
+                var shownIndexes = Math.Min(shownChildren, definition.Indexes.Count);
+                var shownConstraints = Math.Min(shownChildren - shownIndexes, definition.Constraints.Count);
+                var shownTriggers = shownChildren - shownIndexes - shownConstraints;
+                var childrenCut = shownChildren < childCount;
                 var cut = n < page.Count;
                 var combinationsCut = selectivity.View is not null && shownCombinations < combinations.Count;
                 var more = hasMoreByLimit || cut;
@@ -315,10 +322,25 @@ public sealed class DarlingMcpSchemaTools
                     columns_returned = shown.Count,
                     columns_has_more = more,
                     next_column_offset = more ? column_offset + shown.Count : (int?)null,
-                    truncated = cut || combinationsCut,
-                    budget_note = cut
-                        ? McpResponseBudget.PageCutNote(page.Count, shown.Count, "columns in ordinal order", "columns")
-                        : combinationsCut ? McpResponseBudget.PageCutNote(combinations.Count, shownCombinations, "ordered by column list", "column combinations") : null,
+                    truncated = cut || combinationsCut || childrenCut,
+                    budget_note = cut || childrenCut
+                        ? string.Join(' ', new[]
+                        {
+                            cut
+                                ? McpResponseBudget.PageCutNote(page.Count, shown.Count, "columns in ordinal order", "columns",
+                                    $"Pass column_offset {column_offset + shown.Count} to read the next ones.")
+                                : null,
+                            childrenCut
+                                ? McpResponseBudget.PageCutNote(childCount, shownChildren, "indexes, then constraints, then triggers", "indexes, constraints and triggers",
+                                    page.Count > 0
+                                        ? $"Pass column_offset {totalColumns} for an answer without columns, which has the most room for them."
+                                        : "This answer has no columns, so no call shows more of them.")
+                                : null,
+                        }.Where(part => part is not null))
+                        : combinationsCut ? McpResponseBudget.PageCutNote(combinations.Count, shownCombinations, "ordered by column list", "column combinations",
+                            page.Count > 0
+                                ? $"Pass column_offset {totalColumns} for an answer without columns, which has the most room for them."
+                                : "This answer has no columns, so no call shows more of them.") : null,
                     selectivity_status = selectivity.Status.Status,
                     selectivity_checked_at = selectivity.Status.CheckedAt is { } checkedAt ? Utc(checkedAt) : null,
                     selectivity_note = selectivity.Status.Note,
@@ -347,7 +369,8 @@ public sealed class DarlingMcpSchemaTools
                     column_combinations_has_more = selectivity.View is null ? (bool?)null : combinationsCut,
                     column_combinations = selectivity.View is null ? null : combinations.Take(shownCombinations).ToList(),
                     index_count = definition.Indexes.Count,
-                    indexes = definition.Indexes.Select(i => new
+                    indexes_left_out = definition.Indexes.Count - shownIndexes,
+                    indexes = definition.Indexes.Take(shownIndexes).Select(i => new
                     {
                         name = i.Name,
                         type_desc = i.TypeDesc,
@@ -361,7 +384,8 @@ public sealed class DarlingMcpSchemaTools
                         is_disabled = i.IsDisabled,
                     }),
                     constraint_count = definition.Constraints.Count,
-                    constraints = definition.Constraints.Select(k => new
+                    constraints_left_out = definition.Constraints.Count - shownConstraints,
+                    constraints = definition.Constraints.Take(shownConstraints).Select(k => new
                     {
                         kind = KindName(k.Kind),
                         name = k.Name,
@@ -377,19 +401,24 @@ public sealed class DarlingMcpSchemaTools
                         is_system_named = k.IsSystemNamed,
                     }),
                     trigger_count = definition.Triggers.Count,
-                    triggers = definition.Triggers.Select(g => new { name = g.Name, is_instead_of = g.IsInsteadOf, events = g.Events }),
+                    triggers_left_out = definition.Triggers.Count - shownTriggers,
+                    triggers = definition.Triggers.Take(shownTriggers).Select(g => new { name = g.Name, is_instead_of = g.IsInsteadOf, events = g.Events }),
                 }, McpHelpers.JsonOptions);
+                answer = childrenCut ? answer : WithoutLeftOutFields(answer);
                 return selectivity.OptedIn ? answer : WithoutSelectivityFields(answer);
             }
 
             /* The combinations are cut before any column: the columns are the definition, the combinations an addition to it. */
-            var combinationFit = McpResponseBudget.FitPrefix(combinations.Count, c => Build(page.Count, c), McpResponseBudget.DefaultBytes, 0);
+            var combinationFit = McpResponseBudget.FitPrefix(combinations.Count, c => Build(page.Count, c, childCount), McpResponseBudget.DefaultBytes, 0);
             if (Encoding.UTF8.GetByteCount(combinationFit.Json) <= McpResponseBudget.DefaultBytes)
             {
                 return combinationFit.Json;
             }
 
-            return McpResponseBudget.FitPrefix(page.Count, n => Build(n, 0), McpResponseBudget.DefaultBytes, 0).Json;
+            /* #13456: a page keeps room for its first columns, so next_column_offset always moves on. */
+            var reserved = Math.Min(page.Count, ReservedColumns);
+            var children = McpResponseBudget.FitPrefix(childCount, k => Build(reserved, 0, k), McpResponseBudget.DefaultBytes, 0).Count;
+            return McpResponseBudget.FitPrefix(page.Count, n => Build(n, 0, children), McpResponseBudget.DefaultBytes).Json;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -513,7 +542,7 @@ public sealed class DarlingMcpSchemaTools
                     has_more = more,
                     next_offset = more ? offset + shown.Count : (int?)null,
                     truncated = more,
-                    budget_note = cut ? McpResponseBudget.PageCutNote(shapedRows.Count, shown.Count, "newest first", "changes") : null,
+                    budget_note = cut ? McpResponseBudget.PageCutNote(shapedRows.Count, shown.Count, "newest first", "changes", $"Pass offset {offset + shown.Count} to read the next ones.") : null,
                     effective_start = notice.EffectiveStart,
                     window_truncated = notice.WindowTruncated,
                     truncation_note = notice.TruncationNote,
@@ -630,7 +659,7 @@ public sealed class DarlingMcpSchemaTools
                 has_more = more,
                 next_offset = more ? offset + shown.Count : (int?)null,
                 truncated = more,
-                budget_note = cut ? McpResponseBudget.PageCutNote(shaped.Count, shown.Count, "newest first", "changes") : null,
+                budget_note = cut ? McpResponseBudget.PageCutNote(shaped.Count, shown.Count, "newest first", "changes", $"Pass offset {offset + shown.Count} to read the next ones.") : null,
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
@@ -646,6 +675,19 @@ public sealed class DarlingMcpSchemaTools
     /* #8798: the fields column selectivity adds to get_object_definition, apart from selectivity_status. */
     private static readonly string[] s_selectivityAnswerFields =
         ["selectivity_checked_at", "selectivity_note", "column_combinations_returned", "column_combinations_has_more", "column_combinations"];
+
+    /// <summary>#13456: the columns a definition page makes room for before it lists every index, constraint and trigger.</summary>
+    private const int ReservedColumns = 20;
+
+    /// <summary>#13456: the counts of the indexes, constraints and triggers left out are in an answer only when some were.</summary>
+    private static string WithoutLeftOutFields(string json)
+    {
+        var root = JsonNode.Parse(json)!.AsObject();
+        root.Remove("indexes_left_out");
+        root.Remove("constraints_left_out");
+        root.Remove("triggers_left_out");
+        return root.ToJsonString(McpHelpers.JsonOptions);
+    }
 
     private static readonly string[] s_selectivityColumnFields = ["selectivity", "selectivity_note"];
 

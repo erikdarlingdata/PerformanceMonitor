@@ -651,6 +651,68 @@ VALUES ($1, $2, $3, $4, 91.5, 80, TRUE, 'email', NULL, FALSE, FALSE, $5, NULL)",
         });
     }
 
+    /// <summary>The <c>as_of</c> a cut answer's note sends the reader to: the instant it prints, else the oldest time returned.</summary>
+    private static string NextAsOf(JsonElement root, string oldestField)
+    {
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        var printed = System.Text.RegularExpressions.Regex.Match(root.GetProperty("budget_note").GetString()!, @"as_of (\d\S*Z)");
+        return printed.Success ? printed.Groups[1].Value : root.GetProperty(oldestField).GetString()!;
+    }
+
+    /// <summary>#13456: one blocking snapshot fills the answer, and the note's as_of still reaches the snapshot before it.</summary>
+    [Fact]
+    public async Task Blocking_OneSnapshotFillsTheAnswer_TheNotesAsOfReachesTheOlderOne()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            var newest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-10);
+            for (var i = 0; i < 81; i++)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status) VALUES ($1,$2,$3,$4,$2,'db',$5,51,9000,'suspended')",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(i == 80 ? newest.AddMinutes(-20) : newest), ServerId, ServerName, 100 + i);
+            }
+
+            var first = AssertWithinBudget("get_blocking", await DarlingMcpBlockingTools.GetBlocking(postgres, ServerName, limit: 100));
+            Assert.Equal(first.GetProperty("newest_returned_event_time").GetString(), first.GetProperty("oldest_returned_event_time").GetString());
+
+            var next = AssertWithinBudget("get_blocking", await DarlingMcpBlockingTools.GetBlocking(
+                postgres, ServerName, limit: 100, as_of: NextAsOf(first, "oldest_returned_event_time")));
+            Assert.Equal([180], next.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("blocked_spid").GetInt32()));
+        });
+    }
+
+    /// <summary>
+    /// #13456: one active-query snapshot fills the answer. The note's as_of reaches the older snapshot, and a read of that one
+    /// snapshot by collection_time, which as_of does not move, is not sent to as_of.
+    /// </summary>
+    [Fact]
+    public async Task ActiveQueries_OneSnapshotFillsTheAnswer_TheNoteMovesOn()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            var newest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-10);
+            for (var i = 0; i < 81; i++)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, cpu_time_ms, total_elapsed_time_ms) VALUES ($1,$2,$3,$4,$5,'db',$6,'running',100,200)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(i == 80 ? newest.AddMinutes(-20) : newest), ServerId, ServerName, 100 + i, QueryText(i));
+            }
+
+            var first = AssertWithinBudget("get_active_queries", await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, limit: 100));
+            Assert.Equal(first.GetProperty("newest_returned_collection_time").GetString(), first.GetProperty("oldest_returned_collection_time").GetString());
+
+            var next = AssertWithinBudget("get_active_queries", await DarlingMcpSessionTools.GetActiveQueries(
+                postgres, ServerName, limit: 100, as_of: NextAsOf(first, "oldest_returned_collection_time")));
+            Assert.Equal([180], next.GetProperty("queries").EnumerateArray().Select(e => e.GetProperty("session_id").GetInt32()));
+
+            var one = AssertWithinBudget("get_active_queries collection_time", await DarlingMcpSessionTools.GetActiveQueries(
+                postgres, ServerName, limit: 100, collection_time: first.GetProperty("newest_returned_collection_time").GetString()));
+            Assert.True(one.GetProperty("budget_truncated").GetBoolean());
+            Assert.DoesNotContain("Pass as_of", one.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>
     /// The query page is heaviest first, so the queries left out are lighter ones. Fewer rows asked for is the same
     /// heaviest queries again, which the note does not offer; one database's page reads queries the wide page left out.

@@ -327,7 +327,8 @@ public sealed class DarlingMcpBlockingTools
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "blocking events",
-                            "Pass as_of at oldest_returned_event_time to read on from there, or narrow the page with database_name or a smaller hours_back.")
+                            McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.EventTime).ToList(), kept, "oldest_returned_event_time", "blocking events",
+                                "narrow the page with database_name or a smaller hours_back", "narrow the page with database_name"))
                         : null,
                     /* Min/Max over the rows rather than rows[0] / rows[^1]: those coincide only under time
                        ordering, and a dedup_key page is the matching rows rather than a contiguous slice.
@@ -556,7 +557,8 @@ public sealed class DarlingMcpBlockingTools
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "deadlocks",
-                            "Pass as_of at oldest_returned_deadlock_time to read on from there, or narrow the window with hours_back.")
+                            McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.DeadlockTime).ToList(), kept, "oldest_returned_deadlock_time", "deadlocks",
+                                "narrow the window with hours_back", "page get_deadlock_detail with offset"))
                         : null,
                     oldest_returned_deadlock_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.DeadlockTime)),
                     newest_returned_deadlock_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Max(r => r.DeadlockTime)),
@@ -940,6 +942,9 @@ public sealed class DarlingMcpBlockingTools
                 }).ToList(),
                 size_note = leftOut > 0
                     ? $"{leftOut} of the {CountText.Plural(allReports.Count, "report")} this page selected {(leftOut == 1 ? "was" : "were")} left out so the answer stays within about 32 KB; a report is never cut mid-way, so each one returned is whole. left_out_reports lists the ones left out (first 20). Fetch one by calling again with as_of set to its event_time (hours_back wide enough to reach it) and limit 1, or narrow with database_name."
+                        + (allReports.Skip(fitCount).Any(r => allReports.Count(o => o.event_time == r.event_time) > 1)
+                            ? " Where several reports have one event_time, that call returns only the first of them: get_blocking lists the others as rows, without the XML."
+                            : string.Empty)
                     : null,
                 reports = allReports.Take(fitCount)
             }, McpHelpers.JsonOptions);

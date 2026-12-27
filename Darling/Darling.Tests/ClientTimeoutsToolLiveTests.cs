@@ -1086,7 +1086,7 @@ public sealed class ClientTimeoutsToolLiveTests
     /// note says so, so a caller that follows it is not sent round again.
     /// </summary>
     [Fact]
-    public async Task ARunLargerThanOnePage_ListsOneCollectedAt_AndTheNoteSaysItsOlderEventsCannotBePagedThisWay()
+    public async Task ARunLargerThanOnePage_ListsOneCollectedAt_AndTheNoteNamesTheTimeBeforeIt()
     {
         await RunAsync(async (postgres, connection, ct) =>
         {
@@ -1113,9 +1113,9 @@ public sealed class ClientTimeoutsToolLiveTests
             Assert.InRange(listed.Count, 1, inRun - 1);
             Assert.True(body.GetProperty("budget_truncated").GetBoolean());
             Assert.Single(listed.Select(e => e.GetProperty("collected_at").GetString()).Distinct());
-            Assert.Contains(
-                "If every listed event has the same collected_at, that one run alone fills the reply and its older events cannot be paged this way.",
-                body.GetProperty("budget_note").GetString()!, StringComparison.Ordinal);
+            var printed = System.Text.RegularExpressions.Regex.Match(body.GetProperty("budget_note").GetString()!, @"as_of (\d\S*Z)");
+            Assert.True(printed.Success);
+            Assert.True(string.CompareOrdinal(printed.Groups[1].Value, listed[0].GetProperty("collected_at").GetString()) < 0);
         });
     }
 

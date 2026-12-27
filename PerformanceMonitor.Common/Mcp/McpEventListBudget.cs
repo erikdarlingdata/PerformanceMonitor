@@ -46,11 +46,13 @@ public static class McpEventListBudget
     /// Names the events left off (<paramref name="leftOff"/>, "oldest"), the <c>limit</c> that fits a page, and the ways to the
     /// events not shown: a shorter <c>hours_back</c>, and an earlier <c>as_of</c> when <paramref name="oldestShownUtc"/> is known.
     /// A smaller limit returns the same newest events, so it is offered only as the size that fits.
+    /// When <paramref name="newestShownUtc"/> is the same instant, the <c>as_of</c> is the one just before it (#13456).
     /// </summary>
-    public static string CutRemedy(int kept, string leftOff, DateTime? oldestShownUtc)
+    public static string CutRemedy(int kept, string leftOff, DateTime? oldestShownUtc, DateTime? newestShownUtc = null)
     {
         var reach = oldestShownUtc is DateTime oldest
-            ? $"narrow hours_back or set as_of to {oldest.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)} to read the events before it"
+            ? $"narrow hours_back or set as_of to {(newestShownUtc == oldest ? McpResponseBudget.JustBefore(oldest) : oldest.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFF'Z'", CultureInfo.InvariantCulture))} to read the events before it"
+                + (newestShownUtc == oldest ? " (the events returned all have one time, and any others at that time are skipped)" : string.Empty)
             : "narrow hours_back";
         return string.Create(CultureInfo.InvariantCulture,
             $"The {leftOff} events of the page were left off. Set limit to {kept:#,0} or lower so a page fits the budget. To read the events left off, {reach}.");

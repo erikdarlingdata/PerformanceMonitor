@@ -424,8 +424,11 @@ public sealed partial class DarlingMcpSessionTools
 
             return McpResponseBudget.CapArray(
                 node, "queries", view == null ? "newest capture first" : "in the drill-down's order", "snapshot rows",
-                _ => view == null
-                    ? "Pass as_of at oldest_returned_collection_time to read on from there, or narrow the page with database_name, wait_type or blocking_only."
+                fit => view == null
+                    ? snapshotAt != null
+                        ? "The rows are those of one collection_time, which as_of does not move. Narrow them with database_name, wait_type or blocking_only to read the rest."
+                        : McpResponseBudget.ReadOnRemedy(shown.Select(r => (DateTime?)r.CollectionTime).ToList(), fit, "oldest_returned_collection_time", "snapshot rows",
+                        "narrow the page with database_name, wait_type or blocking_only", "narrow the page with database_name, wait_type or blocking_only")
                     : "Narrow the window or name a database_name to see the rest.",
                 budget, "budget_truncated", "budget_note",
                 (kept, count) =>

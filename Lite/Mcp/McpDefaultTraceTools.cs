@@ -125,7 +125,7 @@ public sealed class McpDefaultTraceTools
                Darling's twin does the same. */
             return McpResponseBudget.CapArrayInReply(
                 reply, "events", "newest events kept, newest first", "events",
-                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[kept - 1].EventTimeUtc),
+                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[kept - 1].EventTimeUtc, rows[0].EventTimeUtc),
                 "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes,
                 onKept: (payload, kept) => payload["shown"] = kept);
         }

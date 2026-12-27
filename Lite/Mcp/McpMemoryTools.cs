@@ -318,7 +318,7 @@ public sealed class McpMemoryTools
                Darling's twin does the same. */
             return McpResponseBudget.CapArrayInReply(
                 reply, "events", "newest events kept, oldest first", "events",
-                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[rows.Count - kept].SampleTime),
+                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[rows.Count - kept].SampleTime, rows[^1].SampleTime),
                 "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes,
                 onKept: (payload, kept) =>
                 {

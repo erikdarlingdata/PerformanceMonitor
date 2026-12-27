@@ -573,6 +573,37 @@ VALUES ($1, $2, $3, $4, $5, 'attention', 'Db', '0', NULL)",
         Assert.Equal(System.Text.Json.JsonValueKind.Null, row.GetProperty("query_identity").ValueKind);
     }
 
+    /// <summary>The <c>as_of</c> a cut answer's note sends the reader to: the instant it prints, else the oldest time returned.</summary>
+    private static string NextAsOf(JsonElement root, string oldestField)
+    {
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        var printed = System.Text.RegularExpressions.Regex.Match(root.GetProperty("budget_note").GetString()!, @"as_of (\d\S*Z)");
+        return printed.Success ? printed.Groups[1].Value : root.GetProperty(oldestField).GetString()!;
+    }
+
+    /// <summary>#13456: one blocking or active-query snapshot fills the answer, and the note's as_of still reaches the one before it.</summary>
+    [Fact]
+    public async Task OneSnapshotFillsTheAnswer_TheNotesAsOfReachesTheOlderOne()
+    {
+        var newest = WholeSecondsNow().AddMinutes(-10);
+        for (var i = 0; i < 81; i++)
+        {
+            var at = i == 80 ? newest.AddMinutes(-20) : newest;
+            await SeedDmvBlockingSnapshotAsync(at, blockedSpid: 100 + i);
+            await SeedSnapshotAsync(at, 100 + i, "Db", "SELECT " + new string('x', 400), blockingSessionId: 0, cpuMs: 100);
+        }
+
+        var blocking = Parse(await McpBlockingTools.GetBlockedProcessReports(_dataService, _serverManager, ServerName, 24, 100));
+        var older = Parse(await McpBlockingTools.GetBlockedProcessReports(
+            _dataService, _serverManager, ServerName, 24, 100, as_of: NextAsOf(blocking, "oldest_returned_event_time")));
+        Assert.Equal([180], older.GetProperty("reports").EnumerateArray().Select(r => r.GetProperty("blocked_spid").GetInt32()));
+
+        var active = Parse(await McpSessionTools.GetActiveQueries(_dataService, _serverManager, ServerName, 1, limit: 100));
+        var olderActive = Parse(await McpSessionTools.GetActiveQueries(
+            _dataService, _serverManager, ServerName, 1, limit: 100, as_of: NextAsOf(active, "oldest_returned_collection_time")));
+        Assert.Equal([180], olderActive.GetProperty("queries").EnumerateArray().Select(r => r.GetProperty("session_id").GetInt32()));
+    }
+
     [Fact]
     public async Task GetPlanCorrections_TruncationIsObservedAtTheBoundary_AndTheOldestStampIsTheReach()
     {

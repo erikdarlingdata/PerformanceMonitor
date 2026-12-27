@@ -253,8 +253,9 @@ public sealed partial class McpSessionTools
                for either cut, the row limit or the budget; budget_truncated is the budget alone, as on Darling's twin. */
             return McpResponseBudget.CapArray(
                 activePayload, "queries", view == null ? "newest capture first" : "in the drill-down's order", "snapshot rows",
-                _ => view == null
-                    ? "Pass as_of at oldest_returned_collection_time to read on from there, or narrow the page with database_name, wait_type or blocking_only."
+                fit => view == null
+                    ? McpResponseBudget.ReadOnRemedy(shown.Select(r => (DateTime?)r.CollectionTime).ToList(), fit, "oldest_returned_collection_time", "snapshot rows",
+                        "narrow the page with database_name, wait_type or blocking_only", "narrow the page with database_name, wait_type or blocking_only")
                     : "Narrow the window or name a database_name to see the rest.",
                 McpResponseBudget.DefaultBytes, "budget_truncated", "budget_note",
                 (kept, count) =>
