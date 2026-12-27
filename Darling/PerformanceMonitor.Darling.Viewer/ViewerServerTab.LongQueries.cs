@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -61,6 +62,39 @@ public partial class ViewerServerTab
         return answer;
     }
 
+    /// <summary>True while the "trace is off" line holds a failed read's sentence instead of its own.</summary>
+    private bool _longQueriesFailureLine;
+
+    /// <summary>The trace note after the grid's read failed: the grid keeps what it says about the failure (#13606).</summary>
+    private async Task ApplyTraceNoteAfterFailureAsync(Task<bool> check)
+    {
+        var answer = await TraceEnabledOrNullAsync(check);
+        if (answer == false)
+        {
+            _longQueriesFailureLine = false;
+            PerformanceMonitor.Ui.EmptyState.SetShortened(LongQueriesDisabledWarning, LongQueriesDisabledText(_server.EngineEdition), null);
+            LongQueriesDisabledWarning.Visibility = Visibility.Visible;
+        }
+        else if (answer == true && !_longQueriesFailureLine)
+        {
+            LongQueriesDisabledWarning.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>#13606: a failed read is no quiet range. Rows of an earlier read stay, under a line that says so.</summary>
+    private void ShowLongQueriesReadFailed()
+    {
+        const string what = "long query completions";
+        var rowsStay = _longQueryFilterMgr!.UnfilteredRows is { Count: > 0 }; // rows a column filter hides count too
+        LongQueriesTruncationBanner.Text = rowsStay ? ViewerReadFailure.EarlierRows(what) : string.Empty;
+        LongQueriesTruncationBanner.Visibility = rowsStay ? Visibility.Visible : Visibility.Collapsed;
+        if (!rowsStay)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(LongQueryCompletionsGrid, ViewerReadFailure.Text(what));
+            PerformanceMonitor.Ui.EmptyState.Show(LongQueryCompletionsGrid, isEmpty: true);
+        }
+    }
+
     /// <summary>#7573: whether the Active Queries grid and strip include the monitor's own statements (off by default, the same switch as Long Query Completions).</summary>
     private bool ActiveQueriesIncludeMonitor => ActiveQueriesIncludeMonitorCheckBox.IsChecked == true;
 
@@ -104,6 +138,7 @@ public partial class ViewerServerTab
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in place of the driver's text. */
             PerformanceMonitor.Ui.EmptyState.SetMessage(LongQueriesDisabledWarning, ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true));
             LongQueriesDisabledWarning.Visibility = Visibility.Visible;
+            _longQueriesFailureLine = true;
         }
     }
 
@@ -115,12 +150,29 @@ public partial class ViewerServerTab
     private async Task LoadLongQueriesAsync(ViewerLoadTimer? timer = null)
     {
         PerformanceMonitor.Ui.EmptyState.SetShortened(LongQueriesDisabledWarning, LongQueriesDisabledText(_server.EngineEdition), null);
+        if (_longQueriesFailureLine)
+        {
+            _longQueriesFailureLine = false;
+            LongQueriesDisabledWarning.Visibility = Visibility.Collapsed;
+        }
 
         /* #5555: the trace check does not depend on the grid's reads, so it starts beside them and is awaited once the grid is in.
            It used to be awaited first, which put one whole store round trip in front of the grid's two reads on every load. */
         var traceTask = Timed(timer, "trace check", _dataService.GetLongQueryTraceEnabledAsync(_server.ServerId));
         var (startUtc, endUtc) = GetWindowUtc();
-        var tagFilter = await CurrentQueryTagFilterAsync();
+        QueryTagFilter tagFilter;
+        try
+        {
+            tagFilter = await CurrentQueryTagFilterAsync();
+        }
+        catch
+        {
+            /* The picked tag's own read comes first, and without it there are no rows either. */
+            _ = ApplyTraceNoteAfterFailureAsync(traceTask);
+            ShowLongQueriesReadFailed();
+            throw;
+        }
+
         var dataStartTask = Timed(timer, "data start", _dataService.GetLongQueriesDataStartAsync(_server.ServerId, startUtc, endUtc));
         var dataReadTask = Timed(timer, "grid read", _dataService.GetRecentLongQueryCompletionsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter, includeMonitor: LongQueriesIncludeMonitorCheckBox.IsChecked == true));
         try
@@ -132,7 +184,8 @@ public partial class ViewerServerTab
             /* The grid's own error is the one the user sees, and at once: nothing here waits for the trace check. The note still
                follows the check's answer when the check finishes (as it did when the check was awaited first), through a helper
                that observes a failed check. */
-            _ = ApplyTraceNoteAsync(traceTask);
+            _ = ApplyTraceNoteAfterFailureAsync(traceTask);
+            ShowLongQueriesReadFailed();
             throw;
         }
 
@@ -146,6 +199,10 @@ public partial class ViewerServerTab
             PerformanceMonitor.Ui.EmptyState.SetText(
                 LongQueryCompletionsGrid,
                 await Timed(timer, "watched range read", EmptyCaptureNoteAsync("long_query_completions", ownText, startUtc, endUtc)) ?? ownText);
+        }
+        else if (rows.Count == 0 && traceOn is null)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(LongQueryCompletionsGrid, string.Empty);
         }
 
         _longQueryFilterMgr!.UpdateData(rows);
