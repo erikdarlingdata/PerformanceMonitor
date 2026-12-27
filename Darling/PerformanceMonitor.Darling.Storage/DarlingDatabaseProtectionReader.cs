@@ -80,6 +80,10 @@ public static class DarlingDatabaseProtectionReader
        r.errorlog_state, r.errorlog_message, r.errorlog_grant, r.errorlog_backfill_complete, r.errorlog_skipped_archives, r.errorlog_unparsed_lines,
        r.errorlog_checkdb_time, r.errorlog_checkdb_options, r.errorlog_checkdb_errors, r.replica_readable";
 
+    /// <summary>The text two stored paths of one file share (#13610). Windows ignores case, and an attach can store another case. On Linux and in
+    /// blob storage (a path that starts with a slash or http), two cases are two files.</summary>
+    private const string FilePathKeySql = "CASE WHEN x.physical_name ~* '^(/|https?:)' THEN x.physical_name ELSE lower(x.physical_name) END";
+
     /// <summary>
     /// #13430: <c>sys.databases.create_date</c> moves on a rename, and msdb keeps a backup under the name it was taken with. For a row
     /// aliased <c>d</c>, finds the database under its earlier name in the newest protection capture before <c>create_date</c>. The database id
@@ -138,14 +142,14 @@ LEFT JOIN LATERAL
           AND   x.collection_time > d.create_date AND x.collection_time <= d.collection_time
           AND   sized_before.collection_time IS NOT NULL) AS sized_since
     CROSS JOIN LATERAL
-         (SELECT array_agg(lower(x.physical_name)) AS paths
+         (SELECT array_agg(" + FilePathKeySql + @") AS paths
           FROM collect.database_size_stats AS x
           WHERE x.server_id = d.server_id AND x.collection_time = sized_before.collection_time AND x.database_name = known.database_name) AS files
     CROSS JOIN LATERAL
          (SELECT 1 AS found
           FROM collect.database_size_stats AS x
           WHERE x.server_id = d.server_id AND x.collection_time = sized_since.collection_time AND x.database_name = d.database_name
-          AND   lower(x.physical_name) = ANY (files.paths)
+          AND   " + FilePathKeySql + @" = ANY (files.paths)
           LIMIT 1) AS same_file
     WHERE NOT EXISTS (
             SELECT 1 FROM collect.database_states AS x

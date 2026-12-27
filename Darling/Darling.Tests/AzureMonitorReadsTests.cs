@@ -40,7 +40,7 @@ public sealed class AzureMonitorReadsTests
         Assert.Equal(FleetCpuSource.NoSourceForEngine, FleetCpuProvenance.ClassifyCpuSource(null, null, true, false, null));
         Assert.Equal(FleetCpuSource.PerformanceInsights, FleetCpuProvenance.ClassifyCpuSource(null, 30.0, true, true, null));
         /* A fixed-capacity reading bands on itself, as plain RDS does. */
-        Assert.Equal(40.0, FleetCpuProvenance.CapacityInputPercent(null, 40.0, FleetCpuSource.AzureMonitor, false));
+        Assert.Equal(40.0, FleetCpuProvenance.CapacityInputPercent(null, 40.0, FleetCpuSource.AzureMonitor, true));
     }
 
     [Fact]
@@ -49,7 +49,7 @@ public sealed class AzureMonitorReadsTests
         Assert.Equal(FleetCpuSource.GoogleMonitoring, FleetCpuProvenance.ClassifyCpuSource(null, 40.0, true, false, isGooglePostgres: true));
         Assert.Equal(FleetCpuSource.NotCollected, FleetCpuProvenance.ClassifyCpuSource(null, null, true, false, cpuCollectorBand: "HEALTHY", isGooglePostgres: true, hasGoogleResourceName: true));
         Assert.Equal(FleetCpuSource.PreconditionGoogleResourceName, FleetCpuProvenance.ClassifyCpuSource(null, null, true, false, cpuCollectorBand: "HEALTHY", isGooglePostgres: true));
-        Assert.Equal(40.0, FleetCpuProvenance.CapacityInputPercent(null, 40.0, FleetCpuSource.GoogleMonitoring, false));
+        Assert.Equal(40.0, FleetCpuProvenance.CapacityInputPercent(null, 40.0, FleetCpuSource.GoogleMonitoring, true));
 
         var named = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, IsAlloyDb = true, GoogleResourceName = GoogleCloudClientTests.AlloyDb };
         Assert.Equal(FleetCpuSource.GoogleMonitoring, DarlingWorker.PgCpuSource(named));

@@ -139,6 +139,22 @@ WHERE server_id = $1
 AND   capture_time = (SELECT MAX(capture_time) FROM v_database_config WHERE server_id = $1)
 ORDER BY lower(database_name), database_name";
 
+    /// <summary>
+    /// #13610: the databases created after the server's latest <c>database_config</c> capture, from the newest <c>database_protection</c> capture
+    /// after it. Both times are UTC. A row of that name in the configuration describes an earlier database. $1 server_id.
+    /// </summary>
+    public const string DatabasesCreatedSinceConfigSql = @"
+WITH config AS (
+    SELECT MAX(capture_time) AS capture_time FROM v_database_config WHERE server_id = $1
+)
+SELECT p.database_name
+FROM collect.database_protection AS p
+WHERE p.server_id = $1
+AND   p.collection_time = (
+        SELECT MAX(x.collection_time) FROM collect.database_protection AS x
+        WHERE x.server_id = $1 AND x.collection_time > (SELECT capture_time FROM config))
+AND   p.create_date > (SELECT capture_time FROM config)";
+
     /// <summary>Reads the server's latest collected edition / product-version-major / CPU count + AG role / HADR flag, or null when no server_properties row exists yet.</summary>
     public static async Task<FinOpsEditionFacts?> GetEditionFactsAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
@@ -308,6 +324,23 @@ ORDER BY lower(database_name), database_name";
         return facts;
     }
 
+    /// <summary>Reads <see cref="DatabasesCreatedSinceConfigSql"/>. A database with no stored create time is not in the set.</summary>
+    public static async Task<HashSet<string>> GetDatabasesCreatedSinceConfigAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        await using var command = dataSource.CreateCommand(DatabasesCreatedSinceConfigSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        return names;
+    }
+
     /// <summary>
     /// Runs every FinOps recommendation check over the store, sorted by severity. A failing check drops only itself.
     /// <paramref name="monthlyCost"/> of 0 emits findings with no savings estimate, as Lite does.
@@ -349,19 +382,23 @@ ORDER BY lower(database_name), database_name";
                 if (isEnterprise && f.MajorVersion < 15)
                 {
                     var encryption = await GetDatabaseEncryptionFactsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+                    var hasCapture = encryption.Count > 0;
+                    /* #13610: the captured row of a database created again since is about the dropped one, encrypted or not. */
+                    var createdSince = await GetDatabasesCreatedSinceConfigAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+                    encryption.RemoveAll(row => createdSince.Contains(row.DatabaseName));
                     var tdeAllNames = FinOpsRecommendationFigures.SelectTdeDatabaseNames(encryption);
                     /* #5558: a secondary copy's TDE is the primary's to report. When every TDE database here is a secondary copy,
                        "no Enterprise-only features" would be false and the blocker is the primary's, so the audit says nothing
                        (a secondary-role instance keeps its own edition note, which never reads this list). */
                     var tdeHere = AgReplicaScope.WithoutSecondaries(tdeAllNames, secondaryDatabases)
                         .Where(name => !CurrentDatabaseScope.IsDropped(currentDatabases, name)).ToList();
-                    if (encryption.Count > 0 && tdeHere.Count == 0 && currentDatabases is not null)
+                    if (hasCapture && tdeHere.Count == 0)
                     {
-                        notCaptured = FinOpsRecommendationFigures.DatabasesNotCaptured(currentDatabases, encryption,
+                        notCaptured = FinOpsRecommendationFigures.DatabasesNotCaptured(currentDatabases ?? (IEnumerable<string>)createdSince, encryption,
                             await DarlingDatabaseProtectionReader.ReadExcludedAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken));
                     }
 
-                    tdeDbNames = encryption.Count > 0 && notCaptured.Count == 0 ? tdeHere : null;
+                    tdeDbNames = hasCapture && notCaptured.Count == 0 ? tdeHere : null;
                     tdeSecondaryOnly = tdeAllNames.Count > 0 && tdeHere.Count == 0
                         && !string.Equals(f.AgReplicaRole.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase)
                         && tdeAllNames.Exists(name => !CurrentDatabaseScope.IsDropped(currentDatabases, name));
