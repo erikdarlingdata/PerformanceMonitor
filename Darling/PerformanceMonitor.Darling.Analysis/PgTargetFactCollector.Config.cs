@@ -34,7 +34,8 @@ SELECT
     c.boot_val,
     (coalesce(c.source, 'default') = 'default') AS is_default,
     coalesce(c.pending_restart, false) AS pending_restart,
-    c.collection_time
+    c.collection_time,
+    c.source
 FROM pg_server_config AS c
 WHERE c.server_id = $1
 AND   c.collection_time >= $3
@@ -55,6 +56,8 @@ AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
    cannot move the anchor. */
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
+/* #12642: an older snapshot also holds ALTER ROLE ALL SET as a second server-wide row, source 'database' with no vartype. */
+AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
 AND   c.name IN (
           'shared_buffers', 'max_wal_size', 'min_wal_size', 'effective_cache_size', 'random_page_cost',
           'track_io_timing', 'checkpoint_timeout', 'checkpoint_completion_target', 'wal_compression',
@@ -105,16 +108,22 @@ AND   c.name IN (
                 {
                     if (reader.IsDBNull(0)) continue;
                     var name = reader.GetString(0);
+                    snapshotTime ??= reader.IsDBNull(6) ? null : reader.GetDateTime(6);
+                    if (HiddenByLogin(context, name, reader.IsDBNull(7) ? null : reader.GetString(7)) is { } hiddenFact)
+                    {
+                        facts.Add(hiddenFact);
+                        continue;
+                    }
+
                     settings[name] = new PgConfigSetting(
                         Setting: reader.IsDBNull(1) ? null : reader.GetString(1),
                         Unit: reader.IsDBNull(2) ? null : reader.GetString(2),
                         BootVal: reader.IsDBNull(3) ? null : reader.GetString(3),
                         IsDefault: !reader.IsDBNull(4) && reader.GetBoolean(4),
                         PendingRestart: !reader.IsDBNull(5) && reader.GetBoolean(5));
-                    snapshotTime ??= reader.IsDBNull(6) ? null : reader.GetDateTime(6);
                 }
 
-                if (settings.Count > 0) break;
+                if (snapshotTime is not null) break;
             }
 
             if (settings.Count == 0 || snapshotTime is null) return;
@@ -288,6 +297,25 @@ AND   c.name IN (
             ReportCollectionFailure(ex, context);
         }
     }
+
+    /// <summary>#13465: <c>pg_settings</c> shows the collector's session the value of its own login or database, which hides the server's
+    /// value. Such a setting gives this fact and no graded one. Null for every other source.</summary>
+    private static Fact? HiddenByLogin(AnalysisContext context, string setting, string? source) =>
+        source is not ("user" or "database" or "database user")
+            ? null
+            : new Fact
+            {
+                Source = PgTargetSources.ConfigSource,
+                Key = PgTargetFactKeys.ConfigHiddenByLogin,
+                ServerId = context.ServerId,
+                Value = 0,
+                ObjectName = setting,
+                Metadata =
+                {
+                    ["set_for_login"] = source is "user" or "database user" ? 1 : 0,
+                    ["set_for_database"] = source is "database" or "database user" ? 1 : 0,
+                },
+            };
 
     private static Fact ConfigFact(AnalysisContext context, string key, double value, PgConfigSetting row, double snapshotAgeSeconds) =>
         new()
