@@ -55,6 +55,38 @@ public sealed class ServiceStartsReadLiveTests
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
+    /// <summary>#13456: the note names service_host when that lists other starts, and not when every start is one host's.</summary>
+    [Fact]
+    public async Task ManyStarts_TheNoteNamesServiceHost_OnlyWhenItListsOtherStarts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, source) = await StartAsync(ct);
+        await using var _ = scratch;
+        await using var __ = source;
+        async Task SeedAsync(string host, double hoursAgo)
+        {
+            for (var i = 0; i < 60; i++)
+            {
+                await ServiceStartHistory.UpsertStartAsync(source, Start(Guid.NewGuid(), host, "3.17.0", hoursAgo + i * 0.1, errors: 1, firstErrors: [new string('e', 900)]), ct);
+            }
+        }
+
+        async Task<JsonElement> Read(string? host = null) => Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, limit: 100, service_host: host, cancellationToken: ct));
+
+        await SeedAsync("svc-a", 1);
+        foreach (var one in new[] { await Read(), await Read("svc-a") })
+        {
+            Assert.True(one.GetProperty("budget_truncated").GetBoolean());
+            Assert.DoesNotContain("service_host", one.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+        }
+
+        await SeedAsync("svc-b", 20);
+        var both = await Read();
+        Assert.Contains("service_host", both.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+        Assert.All(both.GetProperty("starts").EnumerateArray(), s => Assert.Equal("svc-a", s.GetProperty("service_host").GetString()));
+        Assert.All((await Read("svc-b")).GetProperty("starts").EnumerateArray(), s => Assert.Equal("svc-b", s.GetProperty("service_host").GetString()));
+    }
+
     [Fact]
     public async Task TwoStarts_ReadNewestFirst_WithBuild_SchemaChange_Rungs_AndTheCurrentFlag()
     {

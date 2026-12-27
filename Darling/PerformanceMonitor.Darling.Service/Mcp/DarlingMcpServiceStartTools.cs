@@ -170,7 +170,8 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
                 budget_truncated = kept < page.Count,
                 budget_note = kept < page.Count
                     ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "service starts",
-                        $"Call again with offset {offset + kept} for the next page, or pass service_host to read one host's starts.")
+                        $"Call again with offset {offset + kept} for the next page"
+                        + (page.Any(r => r.Start.ServiceHost != page[0].Start.ServiceHost) ? ", or pass service_host to read one host's starts." : "."))
                     : null,
                 upgrade_runs_note = upgradeRunsNote,
                 starts = page.Take(kept).Select(r => Shape(r, upgradeRuns)),
@@ -228,7 +229,8 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
             budget_truncated = kept < page.Count,
             budget_note = kept < page.Count
                 ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "service starts",
-                    $"Call again with offset {offset + kept} for the next page, or pass service_host to read one host's starts.")
+                    $"Call again with offset {offset + kept} for the next page"
+                    + (page.Any(r => r.ServiceHost != page[0].ServiceHost) ? ", or pass service_host to read one host's starts." : "."))
                 : null,
             starts = page.Take(kept).Select(l => new
             {

@@ -362,7 +362,7 @@ public static class ViewerPasswordKey
 
         var pins = new ViewerPasswordKeyPins();
         var decision = Evaluate(key, state, data.StoreConnectionIdentity, pins);
-        return Resolve(decision, data.StoreConnectionIdentity, pins, owner is not null && !owner.IsGone(), change =>
+        return Resolve(decision, data.StoreConnectionIdentity, pins, !owner.IsGone(), change =>
         {
             var dialog = new PasswordKeyChangedDialog(change);
             if (owner is not null && owner.IsLoaded)
