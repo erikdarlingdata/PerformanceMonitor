@@ -355,6 +355,15 @@ public class FileGrowthAlertTests
         Assert.Single(AlertContextBuilders.GetBreachedFiles(new List<DatabaseFileGrowthInfo> { freshServer }, riseMbPerHour: 10_240, volumePercent: 0, lookbackMinutes: 5));
     }
 
+    /// <summary>#13788: sizes further apart than the lookback are held to the bar over the measured time, so a rate under the
+    /// threshold stays quiet when a collection was missed.</summary>
+    [Fact]
+    public void GrowthOverMoreThanTheWindow_IsHeldToTheMeasuredTimesBar()
+    {
+        Assert.False(AlertContextBuilders.BreachesRiseGate(File(growthMb: 15_000, windowMinutes: 120), riseMbPerHour: 10_240, lookbackMinutes: 60));
+        Assert.True(AlertContextBuilders.BreachesRiseGate(File(growthMb: 21_000, windowMinutes: 120), riseMbPerHour: 10_240, lookbackMinutes: 60));
+    }
+
     /// <summary>The card's rate carries the same unit phrase the threshold line and both Settings windows use,
     /// so the two numbers read as comparable.</summary>
     [Fact]

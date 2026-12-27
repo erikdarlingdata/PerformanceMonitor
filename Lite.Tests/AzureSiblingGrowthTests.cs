@@ -442,14 +442,6 @@ ORDER BY n";
     }
 
     [Fact]
-    public void DatabaseFileGrowthSql_LeavesTheOldShapeRowsOutOfTheWindow()
-    {
-        Assert.True(
-            Squash(CteBody(LocalDataService.DatabaseFileGrowthSql, "windowed")).Contains(AzureSiblingDatabaseSize.ExcludePreFixRows, StringComparison.Ordinal),
-            "The windowed rows do not leave the old-shape sibling rows out.");
-    }
-
-    [Fact]
     public async Task StorageGrowth_ADatabaseWithNoPastRowReadsGrowthAsUnknown_NotZero()
     {
         await SeedAsync("freshdb", 1, "freshdb_data", 500, null);

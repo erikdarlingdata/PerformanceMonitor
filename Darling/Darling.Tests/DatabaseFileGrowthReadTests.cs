@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -173,6 +174,94 @@ public sealed class DatabaseFileGrowthReadTests
             Assert.Equal(@"D:\", known.VolumeMountPoint);
             Assert.Equal((double?)4_096_000d, (double?)known.VolumeTotalMb);
             Assert.Equal((double?)3_000_000d, (double?)known.VolumeFreeMb);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteTestRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13788: sizes land a little over an hour apart. The growth is the newest size minus the one nearest to a
+    /// lookback before it, also with a lookback under an hour and while the next collection is late.</summary>
+    [Theory]
+    [InlineData(60, 1)]
+    [InlineData(60, 61)]
+    [InlineData(5, 1)]
+    public async Task HourlySizes_ReadTheirGrowth(int lookbackMinutes, int newestAgeMinutes)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live file-growth read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteTestRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var adapter = new DarlingAlertReadAdapter(postgres);
+
+        var bodySucceeded = false;
+        try
+        {
+            var newest = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddMinutes(-newestAgeMinutes);
+            var apart = new TimeSpan(1, 0, 20);
+            await SeedFileAsync(connection, ct, 1L, newest - (2 * apart), "tempdb", "tempdev", 50_000m);
+            await SeedFileAsync(connection, ct, 2L, newest - apart, "tempdb", "tempdev", 102_400m);
+            await SeedFileAsync(connection, ct, 3L, newest, "tempdb", "tempdev", 122_880m);
+
+            var file = Assert.Single(await adapter.GetDatabaseFileGrowthAsync(TestServerKey, lookbackMinutes, ct));
+            Assert.Equal(122_880d, file.TotalSizeMb, precision: 3);
+            Assert.Equal(20_480d, file.GrowthMb, precision: 3);
+            Assert.Equal(apart.TotalMinutes, file.GrowthWindowMinutes, precision: 2);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteTestRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>An old-shape Azure SQL Database sibling row holds the used space as total, so it is never the earlier size.</summary>
+    [Fact]
+    public async Task AnOldShapeSiblingRow_IsNotTheEarlierSize()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live file-growth read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteTestRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var adapter = new DarlingAlertReadAdapter(postgres);
+
+        var bodySucceeded = false;
+        try
+        {
+            var newest = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddMinutes(-1);
+            await SeedFileAsync(connection, ct, 1L, newest.AddMinutes(-60), "sibdb", AzureSiblingDatabaseSize.FileName, 119m);
+            await SeedFileAsync(connection, ct, 2L, newest, "sibdb", AzureSiblingDatabaseSize.FileName, 10_240m);
+            using (var shape = new NpgsqlCommand(
+                $"UPDATE database_size_stats SET file_id = NULL, used_size_mb = CASE WHEN total_size_mb = 119 THEN NULL ELSE 119 END WHERE server_id = {TestServerId}", connection))
+            {
+                await shape.ExecuteNonQueryAsync(ct);
+            }
+
+            var file = Assert.Single(await adapter.GetDatabaseFileGrowthAsync(TestServerKey, lookbackMinutes: 60, ct));
+            Assert.Equal(10_240d, file.TotalSizeMb, precision: 3);
+            Assert.Equal(0d, file.GrowthMb, precision: 3);
 
             bodySucceeded = true;
         }

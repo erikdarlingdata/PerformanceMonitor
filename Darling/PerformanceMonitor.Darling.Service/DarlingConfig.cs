@@ -1074,7 +1074,7 @@ public sealed class AlertsConfig
        citizen, and the right thresholds are a property of the fleet rather than of the product. */
     public bool FileGrowthEnabled { get; set; }
     /* #3539 A8c: MB per HOUR, averaged over FileGrowthLookbackMinutes. Same column (file_growth_rise_mb), same
-       integer, one meaning on every lookback -- the engine scales it to the window at comparison time. */
+       integer, one meaning on every lookback -- the engine scales it at comparison time (FileGrowthWindow.BarMinutes). */
     public int FileGrowthRiseMb { get; set; } = 10240;
     public int FileGrowthVolumePercent { get; set; } = 60;
     /* The window the rise RATE is averaged over (#3539 A8c) -- it does not rescale the threshold. */
