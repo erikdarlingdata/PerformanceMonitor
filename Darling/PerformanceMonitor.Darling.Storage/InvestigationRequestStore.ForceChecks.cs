@@ -201,7 +201,7 @@ RETURNING route_id, server_id, server_name";
 
     /// <summary>
     /// The plan-force check sweep (#5632): reads and opens each check that is due, at most one per force, and none while an earlier check of
-    /// that force is open or claimed. A check that failed before goes after the others, and one that fails or is not reached stays due (#13433).
+    /// that force is open or claimed. A check that failed before goes after the others, one that failed twice or more sits out some sweeps, and one that fails or is not reached stays due (#13433).
     /// It never counts against the route's caps and never changes a force. Returns the checks opened.
     /// </summary>
     private async Task<int> SweepForceChecksAsync(List<InvestigationSweepFailure> failures, DateTime now, CancellationToken cancellationToken)

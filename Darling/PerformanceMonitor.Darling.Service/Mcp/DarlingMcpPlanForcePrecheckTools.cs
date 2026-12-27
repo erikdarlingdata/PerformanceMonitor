@@ -372,7 +372,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     [McpServerTool(Name = "get_plan_force_precheck"), Description(
         "Reads one Query Store plan before anyone forces it. This read blocks only a force that cannot work: verdict blocked when the store holds no Query Store row of the plan (plan_not_found) or it is already the query's forced plan (plan_already_forced), not_in_window when the plan has rows only outside the window (nothing was checked), else not_blocked, which never means the force is safe or will help. " +
         "Everything else that fired is a warning, never a block: the agent's own instructions decide what to do with it. Each warning carries a stable code, one sentence and the evidence. <<GUIDE>> " +
-        "A not_in_window answer names the call that can check the plan, in hours_back_needed or as_of_needed. shown holds what a person reads first; unknown lists checks the store could not answer, which are neither blockers nor warnings. Store-only and read-only. " +
+        "A not_in_window answer names the call that can check the plan, in hours_back_needed or as_of_needed; both are null when no window reaches the plan's stored rows, and its sentence then says when the plan was last collected. shown holds what a person reads first; unknown lists checks the store could not answer, which are neither blockers nor warnings. Store-only and read-only. " +
         "Warning codes: the force gate's own findings by name (parameter_sensitivity_cofired, secondary_replica_evidence, apc_owns_it, already_forced (another plan of the query is forced; forcing this one replaces it), forcing_failed_on_this_plan, apc_withdrew_it, apc_resolved_differently, " +
         "state_unavailable, apc_enabled_for_database, apc_names_this_plan_as_regressed, apc_enablement_unknown), recompile_hint (OPTION RECOMPILE), temp_table (the plan names a #temp table; a @table variable does not count), query_store_read_only (newest health row not READ_WRITE) and psp_variant (either plan is a Parameter Sensitive Plan variant). " +
         "plan_id_two_hashes is a warning too: Darling collected that plan_id under two different plans (Query Store reuses an id after its ids restart), each plan is shown on its own under query_plan_hashes, and force_query_store_plan then needs expected_plan_hash. " +
@@ -401,43 +401,20 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
         try
         {
-            /* #13005: raw may have dropped a window this old, so its end before the applied point does not send it to raw. */
-            var table = await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(
-                postgres, resolved.ServerId, database_name, query_id, start, windowEnd, TablePlanRowsSql, ReadPlanRowsAsync, cancellationToken,
-                QueryStoreIntervalWide.StartIsOlderThanRaw(start) ? TablePlanRowsAsOfSql : null);
-            List<PlanRow> rows;
-            DateTime effectiveStart;
-            if (table is { } served)
-            {
-                rows = served.Rows;
-                effectiveStart = served.Plan.ReadStart;
-            }
-            else
-            {
-                await using var command = postgres.CreateCommand(RawPlanRowsSql);
-                command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-                command.Parameters.AddWithValue(resolved.ServerId);
-                command.Parameters.AddWithValue(database_name);
-                command.Parameters.AddWithValue(query_id);
-                command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-                command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
-                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-                rows = await ReadPlanRowsAsync(reader, cancellationToken);
-                ReadScope.NoteSource(ReadScope.SourceRaw);
-                effectiveStart = start;
-            }
+            var (rows, tablePlan) = await ReadWindowAsync(postgres, resolved.ServerId, database_name, query_id, start, windowEnd, cancellationToken);
+            var effectiveStart = tablePlan?.ReadStart ?? start;
 
             /* #7010: where the window's coverage starts, as get_query_store_query_history says it: the interval table's own plan when it served the
                read (the raw floor describes a tier that did not answer), else the raw tier's floor. An unmet engine answer below stays bare, so a
                collector that never ran here is not read as a window past the data. A failed probe costs the notice, never the answer. */
             McpWindowNotice notice;
             string? forcedAfterEndNote = null;
-            if (table is { } tableServed)
+            if (tablePlan is { } servedPlan)
             {
                 var tableTruncated = RawWindowFloor.IsTruncated(effectiveStart, start);
                 notice = new McpWindowNotice(
                     McpHelpers.FormatEffectiveStart(effectiveStart), tableTruncated,
-                    tableTruncated ? DarlingMcpDataTools.QueryStoreTableNote(effectiveStart, tableServed.Plan.StartBound) : null);
+                    tableTruncated ? DarlingMcpDataTools.QueryStoreTableNote(effectiveStart, servedPlan.StartBound) : null);
                 var afterEnd = rows.Where(r => r.FromAfterEnd).Select(r => r.IntervalId).Distinct().Count();
                 if (afterEnd > 0)
                 {
@@ -639,61 +616,124 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         WHERE server_id = $1 AND database_name = $2 AND query_id = $3 AND plan_id = $4
         """;
 
-    /// <summary>The answer for a plan with no row in the window: blocked when the store holds none at all, else not_in_window with its last run (#13445).</summary>
+    /// <summary>The rows of one query this read serves for a window, and the interval table's plan when that table served them, else null for raw.</summary>
+    private static async Task<(List<PlanRow> Rows, QueryStoreIntervalWide.WideReadPlan? Plan)> ReadWindowAsync(
+        NpgsqlDataSource postgres, int serverId, string database, long queryId, DateTime start, DateTime windowEnd, CancellationToken cancellationToken)
+    {
+        /* #13005: raw may have dropped a window this old, so its end before the applied point does not send it to raw. */
+        var table = await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(
+            postgres, serverId, database, queryId, start, windowEnd, TablePlanRowsSql, ReadPlanRowsAsync, cancellationToken,
+            QueryStoreIntervalWide.StartIsOlderThanRaw(start) ? TablePlanRowsAsOfSql : null);
+        if (table is { } served) return (served.Rows, served.Plan);
+
+        await using var command = postgres.CreateCommand(RawPlanRowsSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(database);
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var rows = await ReadPlanRowsAsync(reader, cancellationToken);
+        ReadScope.NoteSource(ReadScope.SourceRaw);
+        return (rows, null);
+    }
+
+    /// <summary>What <see cref="HeldPlanTableSql"/> or <see cref="HeldPlanRawSql"/> says of a plan. Null when that tier holds no row of it.</summary>
+    private sealed record HeldPlan(DateTime? LastRun, DateTime? CollectedBefore, DateTime? CollectedAfter);
+
+    private static async Task<HeldPlan?> ReadHeldPlanAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, string database, long queryId, long planId, DateTime asOf, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(sql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(database);
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.AddWithValue(planId);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return reader.GetBoolean(0)
+            ? new HeldPlan(reader.IsDBNull(1) ? null : reader.GetDateTime(1), reader.IsDBNull(2) ? null : reader.GetDateTime(2), reader.IsDBNull(3) ? null : reader.GetDateTime(3))
+            : null;
+    }
+
+    /// <summary>The answer for a plan with no row in the window: blocked when the store holds none at all, else not_in_window (#13445). It names a
+    /// call only when <see cref="ReadWindowAsync"/> serves the plan for that call's window, because the store also holds rows that no window serves.</summary>
     private static async Task<string> PlanNotInWindowAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string database, long queryId, long planId, long? comparePlanId, int hoursBack, DateTime windowEnd,
         McpWindowNotice notice, List<PlanFold> plans, CancellationToken cancellationToken)
     {
-        var held = false;
-        DateTime? lastRun = null, collectedBefore = null, collectedAfter = null;
+        async Task<bool> ServesAsync(int hours, DateTime end)
+        {
+            /* The answer's source stays the one of the window asked for. */
+            ReadScope.CaptureSources();
+            if (end > DateTime.UtcNow + McpHelpers.AsOfFutureTolerance) return false;
+            var (rows, _) = await ReadWindowAsync(postgres, serverId, database, queryId, end.AddHours(-hours), end, cancellationToken);
+            return rows.Exists(r => r.PlanId == planId);
+        }
+
+        int? hoursNeeded = null;
+        DateTime? asOfNeeded = null;
+        HeldPlan? held = null;
+        DateTime? newest = null;
+        var onlyInRaw = false;
         foreach (var sql in new[] { HeldPlanTableSql, HeldPlanRawSql })
         {
-            await using var command = postgres.CreateCommand(sql);
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(database);
-            command.Parameters.AddWithValue(queryId);
-            command.Parameters.AddWithValue(planId);
-            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            await reader.ReadAsync(cancellationToken);
-            held = reader.GetBoolean(0);
-            if (held)
+            var tier = await ReadHeldPlanAsync(postgres, sql, serverId, database, queryId, planId, windowEnd, cancellationToken);
+            if (tier is null) continue;
+            onlyInRaw = held is null && sql == HeldPlanRawSql;
+            held ??= tier;
+
+            if (tier.CollectedBefore is { } before)
             {
-                lastRun = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
-                collectedBefore = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
-                collectedAfter = reader.IsDBNull(3) ? null : reader.GetDateTime(3);
+                var hours = (int)Math.Floor((windowEnd - before).TotalHours) + 1;
+                if (hours > hoursBack && hours <= McpHelpers.MaxHoursBack && await ServesAsync(hours, windowEnd))
+                    hoursNeeded = hours;
+                else if (await ServesAsync(hoursBack, WholeSecondAfter(before)))
+                    asOfNeeded = WholeSecondAfter(before);
+            }
+
+            if (hoursNeeded is null && asOfNeeded is null && tier.CollectedAfter is { } after)
+            {
+                /* The first row after as_of can be out of reach where the newest one is not. */
+                var last = (await ReadHeldPlanAsync(postgres, sql, serverId, database, queryId, planId, DateTime.MaxValue, cancellationToken))?.CollectedBefore ?? after;
+                foreach (var at in new[] { after, last }.Distinct())
+                {
+                    if (!await ServesAsync(hoursBack, WholeSecondAfter(at))) continue;
+                    asOfNeeded = WholeSecondAfter(at);
+                    break;
+                }
+
+                if (newest is null || last > newest) newest = last;
+            }
+            else if (newest is null || tier.CollectedBefore > newest)
+            {
+                newest = tier.CollectedBefore;
+            }
+
+            if (hoursNeeded is not null || asOfNeeded is not null)
+            {
+                held = tier;
                 break;
             }
         }
 
-        if (!held)
+        if (held is null)
             return PlanNotFound(serverName, database, queryId, planId, comparePlanId, hoursBack, windowEnd, notice, plans);
 
-        /* The window keeps rows by collection time, and hours_back has a limit, past which only an as_of just after the row reaches it. */
-        int? hoursNeeded = null;
-        DateTime? asOfNeeded = null;
+        var lastRun = held.LastRun;
+        var ran = lastRun is null ? "and its first row was collected after as_of. " : $"and it last ran at {FormatTime(lastRun)}. ";
         string advice;
-        if (collectedBefore is { } before && before <= windowEnd.AddHours(-hoursBack))
-        {
-            var hours = (int)Math.Floor((windowEnd - before).TotalHours) + 1;
-            if (hours <= McpHelpers.MaxHoursBack)
-                hoursNeeded = hours;
-            else
-                asOfNeeded = WholeSecondAfter(before);
-            advice = $"and it last ran at {FormatTime(lastRun)}. Ask again with " + (hoursNeeded is not null
-                ? $"hours_back {hours} or more to check it."
-                : $"as_of {FormatTime(asOfNeeded)} to check it, because hours_back goes to {McpHelpers.MaxHoursBack} at most.");
-        }
-        else if (collectedBefore is null && collectedAfter is { } after)
-        {
-            asOfNeeded = WholeSecondAfter(after);
-            advice = $"and its first row after the window was collected later than as_of. Ask again with as_of {FormatTime(asOfNeeded)} or later to check it.";
-        }
+        if (hoursNeeded is not null)
+            advice = ran + $"Ask again with hours_back {hoursNeeded} to check it.";
+        else if (asOfNeeded is not null)
+            advice = ran + $"Ask again with as_of {FormatTime(asOfNeeded)} to check it.";
+        else if (onlyInRaw)
+            advice = $"and it was last collected at {FormatTime(newest)}. That row is in the raw rows and not in the interval table such a window is read from, so it cannot be checked now.";
         else
-        {
-            advice = $"and it last ran at {FormatTime(lastRun)}. That run is in the raw rows and not in the interval table this window is read from yet, so it cannot be checked now.";
-        }
+            advice = $"and it was last collected at {FormatTime(newest)}. The store still holds that row, but no window this read accepts reaches it, so it cannot be checked now.";
 
         var sentence = $"plan_id {planId} of query_id {queryId} in database '{database}' has no Query Store row in the {hoursBack}-hour window searched, " + advice;
         return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new Dictionary<string, object?>
