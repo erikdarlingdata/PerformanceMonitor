@@ -262,6 +262,29 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.NotEqual(SamePointer("A"), Bodies(r, "fanoutOwnCollectorFailed")[1]);
     }
 
+    /// <summary>#13452: events on screen do not hide a failed read. The reason is one click away, and a note that gives it already is not repeated.</summary>
+    [Fact]
+    public void AFailedReadIsSaidOverStoredEvents_BesideTheListsOwnNote()
+    {
+        var cases = Run().GetProperty("eventsFailedOverRows").EnumerateArray().ToList();
+        Assert.Equal(4, cases.Count);
+        for (var i = 0; i < cases.Count; i++)
+        {
+            foreach (var panel in cases[i].GetProperty("panels").EnumerateArray())
+            {
+                var seen = panel.GetProperty("seen").GetString()!;
+                Assert.Contains("EVENT-ROW", seen, StringComparison.Ordinal);
+                Assert.Contains(cases[i].GetProperty("own").GetString()!, seen, StringComparison.Ordinal);
+                Assert.Equal(i < 2, seen.Contains("read failed", StringComparison.OrdinalIgnoreCase));
+                Assert.Equal(i < 3, panel.GetProperty("text").GetString()!.Contains("RIGHT-A", StringComparison.Ordinal));
+                if (i < 2)
+                {
+                    Assert.DoesNotContain("RIGHT-A", seen, StringComparison.Ordinal);
+                }
+            }
+        }
+    }
+
     [Fact]
     public void AnAzureServer_KeepsEventsAndSignals_AndHidesTheAwsOnlyPanels_WhateverTheEventsStatus()
     {
