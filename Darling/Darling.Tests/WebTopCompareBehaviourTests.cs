@@ -499,7 +499,7 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Contains("+0.0%", Cells("moved"));
         Assert.DoesNotContain("finished", Line("onBorder"), System.StringComparison.Ordinal);
 
-        Assert.Equal(new[] { "0", "1", null }, Shifts("raced"));
+        Assert.Equal(new[] { "0", "1", "1" }, Shifts("raced"));
         Assert.Equal(Cells("moved"), Cells("raced"));
 
         Assert.Empty(Cells("none"));
@@ -517,6 +517,7 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Contains("Close, not exact.", Line("leftOut"), System.StringComparison.Ordinal);
         Assert.Contains("One is left out.", Notice("leftOutOnly"), System.StringComparison.Ordinal);
         Assert.Empty(Cells("leftOutOnly"));
+        Assert.Contains("+0.0%", Cells("began"));
 
         Assert.Equal(new string?[] { null, null }, Shifts("planCache"));
         Assert.DoesNotContain("finished", Line("planCache"), System.StringComparison.Ordinal);

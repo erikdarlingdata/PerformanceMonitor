@@ -166,7 +166,7 @@ async function finished(tc) {
       moved: await draw("querystore", (days) => (days === "0" ? reply(88, end) : reply(88, before))),
       onBorder: await draw("querystore", (days) => (days === "0" ? reply(88, "2026-10-21T16:54:00Z") : reply(88, "2026-10-20T16:54:00Z"))),
       /* The earlier window's read saw a collection this window's read did not. */
-      raced: await draw("querystore", (days) => (days === "0" ? reply(88, end) : days === "1" ? reply(44, "2026-10-20T17:00:00Z") : reply(88, before))),
+      raced: await draw("querystore", (days, asOf) => (days === "0" ? reply(88, end) : Date.parse(asOf) === Date.parse(before) ? reply(88, before) : reply(44, "2026-10-20T17:00:00Z"))),
       none: await draw("querystore", () => ({ status: "empty", message: "No interval has finished.", hints: { no_finished_interval: true } })),
       emptyUpToThere: await draw("querystore", (days) => (days === "0" ? { status: "empty", message: "Nothing ran.", hints: { compared_through: end } } : reply(88, before))),
       filteredEmpty: await draw("querystore", (days) => (days === "0" ? { status: "empty", message: "Nothing ran.", hints: { compared_through: end } } : reply(88, before)), { tag: "t" }),
@@ -177,6 +177,9 @@ async function finished(tc) {
         const day = { ...half.queries[0], database_name: "day", execution_count: days === "0" ? 10 : 20 };
         return { ...half, queries: [day, ...half.queries], left_out_databases: ["day"], left_out_note: "One is left out." };
       }),
+      /* Collection began inside the earlier window: 3 of its 4 hours count, and the store's first row is 1 hour later than the first of them. */
+      began: await draw("querystore", (days) => (days === "0" ? reply(88, end)
+        : { ...reply(66, before), window_truncated: true, effective_start: "2026-10-20T14:03:00Z", counted_from: "2026-10-20T13:00:00Z" }), { hours: 4 }),
       leftOutOnly: await draw("querystore", (days) => ({ ...reply(88, days === "0" ? end : before), left_out_databases: ["d"], left_out_note: "One is left out." })),
       planCache: await draw("queries", () => reply(88, end)),
     };

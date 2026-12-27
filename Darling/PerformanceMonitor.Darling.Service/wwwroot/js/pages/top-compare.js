@@ -36,7 +36,10 @@
  * #13342: Query Store keeps figures per interval, and the interval that is still open holds only what ran so far. So a Query Store comparison asks both
  * windows for finished intervals only (`finished_shift_days`): this window ends at the end of the newest one, and the earlier window ends exactly the
  * shift before that. The line above the grid names that end when it is not the picked one. A database with one-day intervals beside shorter ones is
- * left out: the reply names it (`left_out_databases`), its rows are dropped here, and the line says so.
+ * left out: the reply names it (`left_out_databases`), and the line says so.
+ *
+ * #13437: both reads name the shift between the windows (`compare_shift_days`), because the interval length can differ between them. When collection began
+ * inside a window, `counted_from` is the start of the first interval that counts, and the held hours run from there.
  *
  * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
@@ -138,11 +141,12 @@ function executionPct(now, before, hours) {
 
 /** #13247: how a reply's window is held: `{ part, from, hours }`. `from` is where a part starts and `hours` the held length, both null when not known. */
 function heldWindow(res, asked, endText) {
-  if (!res.data || res.data.window_truncated !== true) return { part: false, from: null, hours: Number(res.keptHours || asked) || null };
-  const start = parseUtc(res.data.effective_start);
+  if (!res.data || (res.data.window_truncated !== true && !res.data.counted_from)) return { part: false, from: null, hours: Number(res.keptHours || asked) || null };
+  const from = res.data.counted_from || res.data.effective_start;
+  const start = parseUtc(from);
   const end = parseUtc(res.data.window_end || endText);
   const hours = start && end ? (end.getTime() - start.getTime()) / 3600000 : 0;
-  return hours > 0 ? { part: true, from: res.data.effective_start, hours } : { part: true, from: null, hours: null };
+  return hours > 0 ? { part: res.data.window_truncated === true, from, hours } : { part: true, from: null, hours: null };
 }
 
 /** "+12.3%" or "-4.0%", a dash for no delta (the Viewer's FormatDelta). */
@@ -324,7 +328,8 @@ export function planComparison(kind, currentRes, baselineRes, more = {}, asked =
   const dashes = dashed(now, before, noNow, more.now) || dashed(before, now, noBefore, more.before);
   const heldNow = heldWindow(currentRes, asked.hours, asked.nowEnd);
   const heldBefore = heldWindow(baselineRes, asked.hours, asked.beforeEnd);
-  const hours = heldNow.part || heldBefore.part ? { now: heldNow.hours, before: heldBefore.hours } : null;
+  const counted = [currentRes, baselineRes].some((res) => res.data.counted_from);
+  const hours = heldNow.part || heldBefore.part || counted ? { now: heldNow.hours, before: heldBefore.hours } : null;
   return {
     mode: "delta",
     rows: compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured, hours),
@@ -369,7 +374,7 @@ const rowsIn = (kind, res) => {
  */
 async function measureKeys(kind, params, asOf, res, otherRes, signal) {
   if (!asOf || !res.data || res.data.truncated !== true) return null;
-  const { with_window_end: _, finished_shift_days: __, ...same } = params;
+  const { with_window_end: _, ...same } = params;
   const base = { ...same, hours: res.keptHours || params.hours, top: KEYED_TOP, as_of: asOf };
   const filter = getActiveDatabaseFilter();
   const sent = filter && Array.isArray(filter.databases) ? { ...base, database_name: filter.databases } : base;
@@ -390,7 +395,7 @@ async function measureKeys(kind, params, asOf, res, otherRes, signal) {
   const answer = await readToolWithinKeptHistory(KINDS[kind].read, { ...base, keys: JSON.stringify([...groups.values()]) }, signal);
   if (answer.kind !== "data" || !answer.data || !Array.isArray(answer.data[KINDS[kind].rowsKey])) return null;
   /* A read can change its source after a fault and then start later (or earlier) than the first one did: its figures and its zeros are for other hours. */
-  if (answer.data.window_truncated !== res.data.window_truncated || answer.data.effective_start !== res.data.effective_start) return null;
+  if (answer.data.window_truncated !== res.data.window_truncated || answer.data.effective_start !== res.data.effective_start || answer.data.counted_from !== res.data.counted_from) return null;
   /* A store on an older version answers its whole list: only the rows asked for are taken. */
   const asked = new Set(ids);
   const rows = rowsIn(kind, answer).filter((r) => asked.has(idOf(kind, r)));
@@ -476,7 +481,7 @@ export function compareCard(o) {
     const params = { ...o.params, with_window_end: true, ...(KINDS[o.kind].byQuery ? { by_query: true } : {}) };
     const shift = compareShiftMs(o.pick);
     const finished = KINDS[o.kind].finished === true;
-    const half = (days) => (finished ? { ...params, finished_shift_days: days } : params);
+    const half = (days) => (finished ? { ...params, finished_shift_days: days, compare_shift_days: shift / DAY_MS } : params);
     const answers = await Promise.all([
       readToolWithinKeptHistory(KINDS[o.kind].read, half(0), o.signal),
       readToolWithinKeptHistory(KINDS[o.kind].read, { ...half(shift / DAY_MS), as_of: asOf }, o.signal),
@@ -488,7 +493,7 @@ export function compareCard(o) {
     const through = finished ? finishedEnd(currentRes) : null;
     /* A collection between the two reads can finish one more interval for one of them: the earlier window then follows this one. */
     if (through != null && finishedEnd(baselineRes) != null && finishedEnd(baselineRes) !== through - shift) {
-      baselineRes = await readToolWithinKeptHistory(KINDS[o.kind].read, { ...params, as_of: new Date(through - shift).toISOString() }, o.signal);
+      baselineRes = await readToolWithinKeptHistory(KINDS[o.kind].read, { ...half(shift / DAY_MS), as_of: new Date(through - shift).toISOString() }, o.signal);
       if (o.signal && o.signal.aborted) return;
     }
     baselineRes = withoutDatabases(o.kind, baselineRes, leftOut);
@@ -503,8 +508,8 @@ export function compareCard(o) {
     if (plan.mode === "delta") {
       /* The grid waits for these, so it is drawn once and a sort the person sets is not lost. A live window's end is the one the first reply names. */
       const [now, before] = await Promise.all([
-        measureKeys(o.kind, params, currentRes.data.window_end || o.params.as_of, currentRes, baselineRes, o.signal),
-        measureKeys(o.kind, params, baselineRes.data.window_end || asOf, baselineRes, currentRes, o.signal),
+        measureKeys(o.kind, half(0), currentRes.data.window_end || o.params.as_of, currentRes, baselineRes, o.signal),
+        measureKeys(o.kind, half(shift / DAY_MS), baselineRes.data.window_end || asOf, baselineRes, currentRes, o.signal),
       ]);
       if (o.signal && o.signal.aborted) return;
       if (now || before) plan = planComparison(o.kind, currentRes, baselineRes, { now, before }, asked);

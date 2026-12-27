@@ -91,6 +91,10 @@ public sealed class ViewerComparisonHeldPartTests
         Assert.Null(Note(baseline.From));
         Assert.Equal(24, items[0].BaselineWindowHours, 6);
 
+        /* #13437: whole intervals from an hour in: too little is missing to report, and the length is still that of the counted ones. */
+        Assert.Null(ComparisonBaselineNote.StampHeldPart(items, current, baseline, baseline.From.AddHours(1), RawWindowFloor.IsTruncated, time => "", wholeIntervals: true));
+        Assert.Equal(23, items[0].BaselineWindowHours, 6);
+
         Assert.Contains(baseline.From.AddHours(16).ToString("O", CultureInfo.InvariantCulture), Note(baseline.From.AddHours(16)), StringComparison.Ordinal);
         Assert.Equal(0.0, items[0].ExecutionDeltaPct!.Value, 6);
         Assert.True(items[1].IsNew);

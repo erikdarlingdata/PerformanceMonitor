@@ -1774,13 +1774,66 @@ public sealed partial class ViewerDataService
             """;
     }
 
+    /// <summary>The databases' place in the comparison statements: $6.</summary>
+    private const int ComparisonDatabasesParameter = 6;
+
     /// <summary>#13342: the window of finished intervals a Query Store comparison of a picked range covers.</summary>
-    public async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> ResolveFinishedQueryStoreWindowAsync(
+    public Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> ResolveFinishedQueryStoreWindowAsync(
         int serverId, DateTime start, DateTime end, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken = default)
+        => ResolveFinishedQueryStoreWindowAsync(serverId, start, end, shiftDays: 0, databaseNames, cancellationToken);
+
+    /// <summary>The same window for a comparison with the range <paramref name="shiftDays"/> days before it, whose interval length can be another one (#13437).</summary>
+    public async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> ResolveFinishedQueryStoreWindowAsync(
+        int serverId, DateTime start, DateTime end, int shiftDays, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken = default)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
         return await QueryStoreFinishedIntervalReader.ResolveAsync(
-            connection, serverId, start, end, databaseNames, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+            connection, serverId, start, end, shiftDays, databaseNames, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+    }
+
+    /// <summary>
+    /// #13437: the comparison over a window of finished intervals. The databases that are not compared leave before the rows are ranked, and each group of
+    /// <see cref="PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window.Late"/> is read over its own window. Every row carries the lengths of the windows it was read over.
+    /// </summary>
+    public async Task<List<QueryStatsComparisonItem>> GetFinishedQueryStoreComparisonAsync(
+        int serverId, PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window window, Func<DateTime, DateTime, (DateTime From, DateTime To)> baselineOf,
+        IReadOnlyList<string>? databaseNames, Action<DateTime>? rawStartsAt, CancellationToken cancellationToken, Action<Task<DateTime?>>? baselineDataStart = null)
+    {
+        var items = new List<QueryStatsComparisonItem>();
+        async Task ReadAsync(DateTime start, DateTime end, DatabaseFilter databases)
+        {
+            var (from, to) = baselineOf(start, end);
+            var rows = await GetQueryStoreComparisonAsync(serverId, start, end, from, to, databases.Names, rawStartsAt, cancellationToken, baselineDataStart, databases.ExcludedNames);
+            ComparisonItemBase.StampWindows(rows, start, end, from, to);
+            items.AddRange(rows);
+            /* The banner's notes are about the window most rows were read over. */
+            (rawStartsAt, baselineDataStart) = (null, null);
+        }
+
+        if (DatabaseFilter.Of(databaseNames).Without(window.Excluded) is { } compared)
+        {
+            await ReadAsync(window.Start, window.End, compared);
+        }
+
+        foreach (var group in window.Late)
+        {
+            await ReadAsync(group.Start, group.End, DatabaseFilter.Of(group.Databases));
+        }
+
+        return items;
+    }
+
+    /// <summary>#13437: where the intervals counted in a baseline start, for a baseline whose raw rows start inside it.</summary>
+    private async Task<DateTime?> ReadCountedFromAsync(int serverId, Task<DateTime?> floor, DateTime baselineStart, CancellationToken cancellationToken)
+    {
+        if (await floor is not { } collected || collected <= baselineStart)
+        {
+            return null;
+        }
+
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        return await QueryStoreFinishedIntervalReader.CountedFromAsync(
+            connection, serverId, collected, baselineStart, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
     }
 
     /// <summary>The comparison for a caller that does not show where raw starts.</summary>
@@ -1794,7 +1847,8 @@ public sealed partial class ViewerDataService
 
     /// <summary>Query-Store current-vs-baseline comparison rows (shared .Ui item; delta % + NEW/GONE badges).
     /// <paramref name="rawStartsAt"/> gets raw's start when raw answers windows it holds only part of (#13010). <paramref name="baselineDataStart"/>
-    /// gets where the data of the source that answers the baseline starts (#13201).</summary>
+    /// gets where the data of the source that answers the baseline starts (#13201). <paramref name="excludedDatabases"/> leave both windows before
+    /// the top 100 are picked (#13437).</summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStoreComparisonAsync(
         int serverId,
         DateTime currentStart, DateTime currentEnd,
@@ -1802,7 +1856,8 @@ public sealed partial class ViewerDataService
         IReadOnlyList<string>? databaseNames,
         Action<DateTime>? rawStartsAt,
         CancellationToken cancellationToken,
-        Action<Task<DateTime?>>? baselineDataStart = null)
+        Action<Task<DateTime?>>? baselineDataStart = null,
+        IReadOnlyList<string>? excludedDatabases = null)
     {
         /* #13136: the table read below needs the version while this method holds its connection, and the lookup leases one of its own. */
         _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
@@ -1814,7 +1869,7 @@ public sealed partial class ViewerDataService
         /* #11493: the interval table first, for each window the gate lets it serve. Null is "read raw": the gate said no for both windows, or
            the table read failed. */
         var fromTable = await TryGetQueryStoreComparisonFromTableAsync(
-            connection, serverId, currentStart, currentEnd, baselineStart, baselineEnd, databaseNames, keyTestReady, cancellationToken, baselineDataStart);
+            connection, serverId, currentStart, currentEnd, baselineStart, baselineEnd, databaseNames, keyTestReady, cancellationToken, baselineDataStart, excludedDatabases);
         if (fromTable is not null)
         {
             return fromTable;
@@ -1833,21 +1888,23 @@ public sealed partial class ViewerDataService
         /* #13201: the probe above asks nothing for a start within raw's retention, where a server added later still holds only a part. */
         if (baselineDataStart is not null)
         {
-            HandOver(baselineDataStart, QueryStoreIntervalWide.StartIsOlderThanRaw(firstStart)
+            HandOver(baselineDataStart, ReadCountedFromAsync(serverId, QueryStoreIntervalWide.StartIsOlderThanRaw(firstStart)
                 ? Task.FromResult(rawStart)
-                : GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, ViewerReadScope.Effective(cancellationToken)));
+                : GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, ViewerReadScope.Effective(cancellationToken)), baselineStart, ViewerReadScope.Effective(cancellationToken)));
         }
 
         var comparisonSql = keyTestReady
             ? QueryStoreSelfStatement.WithComparisonKeyTest(QueryStoreComparisonSql)
             : QueryStoreComparisonSql;
+        var excluded = DatabaseFilter.Excluding(excludedDatabases);
+        comparisonSql = excluded.Apply(comparisonSql, ComparisonDatabasesParameter);
         /* A server clock that runs ahead moves the statement's collection floor for this transaction (#10959). */
         await using var transaction = await connection.BeginTransactionAsync(ViewerReadScope.Effective(cancellationToken));
         await QueryStoreClockAhead.ApplyAsync(connection, transaction, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
         await using var command = new Npgsql.NpgsqlCommand(comparisonSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
-        command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+        command.Parameters.Add(excluded.ExcludedNames.Count > 0 ? excluded.ExcludeParameter() : DatabaseFilterParameter(databaseNames));
         var rows = await ReadComparisonRowsAsync(command, cancellationToken);
         await transaction.CommitAsync(ViewerReadScope.Effective(cancellationToken));
         return rows;
@@ -1863,7 +1920,7 @@ public sealed partial class ViewerDataService
         Npgsql.NpgsqlConnection connection, int serverId,
         DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd,
         IReadOnlyList<string>? databaseNames, bool keyTestReady, CancellationToken cancellationToken,
-        Action<Task<DateTime?>>? baselineDataStart = null)
+        Action<Task<DateTime?>>? baselineDataStart = null, IReadOnlyList<string>? excludedDatabases = null)
     {
         LastComparisonTableReadFailure = null;
         try
@@ -1912,7 +1969,8 @@ public sealed partial class ViewerDataService
             {
                 HandOver(baselineDataStart, baseline.Wide
                     ? Task.FromResult<DateTime?>(baseline.ReadStart)
-                    : GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, ViewerReadScope.Effective(cancellationToken)));
+                    : ReadCountedFromAsync(
+                        serverId, GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, ViewerReadScope.Effective(cancellationToken)), baselineStart, ViewerReadScope.Effective(cancellationToken)));
             }
 
             /* #11493: on a store with the V361 rollup, each wide window reads its whole valid hours from collect.query_store_comparison_hourly
@@ -1952,12 +2010,15 @@ public sealed partial class ViewerDataService
                 sql = QueryStoreSelfStatement.WithComparisonKeyTest(sql);
             }
 
+            var excluded = DatabaseFilter.Excluding(excludedDatabases);
+            sql = excluded.Apply(sql, ComparisonDatabasesParameter);
+
             await using var command = new Npgsql.NpgsqlCommand(sql, connection, transaction)
             {
                 CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
             };
             AddComparisonParameters(command, serverId, current.ReadStart, currentEnd, baseline.ReadStart, baselineEnd);
-            command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+            command.Parameters.Add(excluded.ExcludedNames.Count > 0 ? excluded.ExcludeParameter() : DatabaseFilterParameter(databaseNames));
             foreach (var parameter in hourlyParameters)
             {
                 command.Parameters.Add(parameter);

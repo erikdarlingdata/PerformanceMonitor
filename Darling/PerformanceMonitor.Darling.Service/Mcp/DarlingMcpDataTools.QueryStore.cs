@@ -433,11 +433,14 @@ public sealed partial class DarlingMcpDataTools
     /// #13342: <see cref="GetQueryStoreTop(NpgsqlDataSource,string,int,int,DatabaseFilter,string,string,string,bool,int,CancellationToken,string,int?,bool,bool,TopKeyFilter,bool)"/>
     /// for one half of the web's Compare: finished intervals only (<see cref="QueryStoreFinishedIntervals"/>). <paramref name="asOf"/> is the half's picked
     /// end and <paramref name="shiftDays"/> how far that is before the current half's, so both halves resolve one border.
-    /// <paramref name="read"/> is that read over the window's end it is given. An empty answer names the end under <c>hints.compared_through</c>.
-    /// <c>left_out_databases</c> and <c>left_out_note</c>, in the answer or its hints, name the databases whose rows the page drops.
+    /// <paramref name="compareShiftDays"/> is how far the two halves are apart, so each half knows the interval lengths of both (#13437).
+    /// <paramref name="read"/> is that read over the databases and the window's end it is given. An empty answer names the end under <c>hints.compared_through</c>.
+    /// <c>left_out_databases</c> and <c>left_out_note</c>, in the answer or its hints, name the databases that are not compared or are compared up to an
+    /// earlier end. <c>counted_from</c> is where the counted intervals start when the store holds only a part of the window.
     /// </summary>
     internal static async Task<string> GetQueryStoreTopOfFinishedIntervals(
-        NpgsqlDataSource postgres, string? serverName, int hoursBack, DatabaseFilter databases, string? asOf, int shiftDays, Func<string?, Task<string>> read,
+        NpgsqlDataSource postgres, string? serverName, int hoursBack, DatabaseFilter databases, string? asOf, int shiftDays, int compareShiftDays,
+        Func<DatabaseFilter, string?, Task<string>> read,
         CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, serverName, cancellationToken);
@@ -451,7 +454,7 @@ public sealed partial class DarlingMcpDataTools
             var picked = halfEnd.AddDays(shiftDays);
             await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
             window = await QueryStoreFinishedIntervalReader.ResolveAsync(
-                connection, resolved.ServerId, picked.AddHours(-hoursBack), picked, databases.Names, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                connection, resolved.ServerId, picked.AddHours(-hoursBack), picked, Math.Max(compareShiftDays, 0), databases.Names, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (!window.HasInterval)
             {
                 return McpHelpers.Status("empty", window.Describe(_ => ""), new { no_finished_interval = true });
@@ -464,12 +467,43 @@ public sealed partial class DarlingMcpDataTools
             return McpHelpers.FormatError("get_query_store_top", ex);
         }
 
-        var answer = await read(end);
-        if (JsonNode.Parse(answer) is not JsonObject reply)
+        /* The databases that are not compared leave before the rows are ranked. A database the newest run did not read has a window of its own. */
+        var answers = new List<string>();
+        if (databases.Without(window.Excluded) is { } compared)
         {
-            return answer;
+            answers.Add(await read(compared, end));
         }
 
+        foreach (var group in window.Late)
+        {
+            answers.Add(await read(DatabaseFilter.Of(group.Databases), WindowEndText(group.End.AddDays(-shiftDays))));
+        }
+
+        if (answers.Count == 0)
+        {
+            return McpHelpers.Status("empty", window.LateNote, new { no_finished_interval = true });
+        }
+
+        if (MergeFinished(answers) is not { } reply)
+        {
+            return answers[0];
+        }
+
+        if (reply["queries"] is not null && answers.Count > 1)
+        {
+            reply[WindowEndKey] = end;
+        }
+
+        try
+        {
+            await AddCountedFromAsync(postgres, resolved.ServerId, reply, window, window.End.AddDays(-shiftDays).AddHours(-hoursBack), cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_query_store_top", ex);
+        }
+
+        var note = string.Join(" ", new[] { window.LeftOutNote, window.LateNote }.Where(text => text.Length > 0));
         var holder = reply;
         if ((string?)reply["status"] is "empty" or "unavailable")
         {
@@ -481,18 +515,82 @@ public sealed partial class DarlingMcpDataTools
             hints["compared_through"] = end;
             holder = hints;
         }
-        else if (window.LeftOut.Count == 0 || reply["queries"] is null)
+        else if (reply["queries"] is null)
         {
-            return answer;
+            return answers[0];
         }
 
-        if (window.LeftOut.Count > 0)
+        if (note.Length > 0)
         {
-            holder["left_out_databases"] = new JsonArray(window.LeftOut.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
-            holder["left_out_note"] = window.LeftOutNote;
+            holder["left_out_databases"] = new JsonArray(window.LeftOut.Concat(window.NotRead).Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
+            holder["left_out_note"] = note;
         }
 
         return reply.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>#13437: one reply for the windows of a half: the first one with rows, holding the rows of all. Null when the first is no object.</summary>
+    private static JsonObject? MergeFinished(List<string> answers)
+    {
+        var replies = answers.Select(answer => JsonNode.Parse(answer) as JsonObject).ToList();
+        var merged = replies.FirstOrDefault(reply => reply?["queries"] is JsonArray { Count: > 0 }) ?? replies[0];
+        if (merged?["queries"] is not JsonArray rows)
+        {
+            return merged;
+        }
+
+        foreach (var reply in replies.Where(reply => !ReferenceEquals(reply, merged)))
+        {
+            foreach (var row in reply?["queries"] as JsonArray ?? [])
+            {
+                rows.Add(row?.DeepClone());
+            }
+
+            if ((bool?)reply?["truncated"] == true)
+            {
+                merged["truncated"] = true;
+            }
+
+            merged["approximation_note"] ??= reply?["approximation_note"]?.DeepClone();
+        }
+
+        return merged;
+    }
+
+    /// <summary>
+    /// #13437: names the start of the first counted interval when the source's data starts inside the window. The first collection stored intervals that
+    /// began before it, and the interval table is read from its own start on. A window whose first interval is counted is held whole.
+    /// </summary>
+    private static async Task AddCountedFromAsync(
+        NpgsqlDataSource postgres, int serverId, JsonObject reply, QueryStoreFinishedIntervals.Window window, DateTime windowStart, CancellationToken cancellationToken)
+    {
+        if (reply["queries"] is null || (string?)reply["effective_start"] is not { } text
+            || !DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var from))
+        {
+            return;
+        }
+
+        from = DateTime.SpecifyKind(from, DateTimeKind.Unspecified);
+        if (from <= windowStart)
+        {
+            return;
+        }
+
+        DateTime? counted = from;
+        if ((string?)reply["history_source"] == "raw")
+        {
+            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+            counted = await QueryStoreFinishedIntervalReader.CountedFromAsync(connection, serverId, from, windowStart, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        }
+
+        if (counted is { } first)
+        {
+            reply["counted_from"] = McpHelpers.FormatEffectiveStart(window.NextStart(first));
+        }
+        else
+        {
+            reply["window_truncated"] = false;
+        }
     }
 
     /// <summary>

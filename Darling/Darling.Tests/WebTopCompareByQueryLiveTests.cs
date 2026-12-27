@@ -436,4 +436,66 @@ public sealed class WebTopCompareByQueryLiveTests
         Assert.True(none.GetProperty("hints").GetProperty("no_finished_interval").GetBoolean());
         Assert.False(none.TryGetProperty("queries", out _));
     }
+
+    /// <summary>
+    /// #13437: the halves of a steady query stay equal when the interval length changed after the range or between the two periods, and when the newest
+    /// run failed to read its database. When collection began inside the baseline, the reply names where the first counted interval starts.
+    /// </summary>
+    [Theory]
+    [InlineData("changed after the range", 60, 16)]
+    [InlineData("changed between the periods", 15, 16)]
+    [InlineData("failed read", 60, 16)]
+    [InlineData("began in the baseline", 60, 16)]
+    public async Task ASteadyQuery_HasEqualHalves_WhenTheIntervalLengthOrTheReadsChanged(string change, int intervalMinutes, int expectedEndHour)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #13437 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseConnectionString!, intervalMinutes, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var end = SteadyQueryStoreSeed.PickedEnd;
+        var yesterday = SteadyQueryStoreSeed.OpenStart(60).AddDays(-1);
+        var hours = 1;
+        switch (change)
+        {
+            case "changed after the range":
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, interval_length_minutes) VALUES (9999, $2, $1, 'steady', 'd', 'READ_WRITE', 1440)",
+                    SteadyQueryStoreSeed.ServerId, end.AddHours(1));
+                break;
+            case "changed between the periods":
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "UPDATE collect.query_store_health SET interval_length_minutes = 60 WHERE server_id = $1 AND capture_time < $2", SteadyQueryStoreSeed.ServerId, end.AddHours(-20));
+                break;
+            case "failed read":
+                await SteadyQueryStoreSeed.FailTheLastReadAsync(connection, intervalMinutes, end.AddMinutes(-2), ct);
+                break;
+            default:
+                hours = 4;
+                await SteadyQueryStoreSeed.BeginAtAsync(connection, yesterday.AddHours(-2).AddMinutes(3), ct);
+                break;
+        }
+
+        var halves = new List<JsonElement>();
+        foreach (var days in new[] { 0, 1 })
+        {
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var query = Query(SteadyQueryStoreSeed.ServerName, hours, end.AddDays(-days))
+                + "&with_window_end=true&compare_shift_days=1&finished_shift_days=" + days.ToString(CultureInfo.InvariantCulture);
+            halves.Add(JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top", query)).RootElement);
+        }
+
+        var executions = halves.Select(half => Assert.Single(half.GetProperty("queries").EnumerateArray()).GetProperty("execution_count").GetInt64()).ToArray();
+        var expected = SteadyQueryStoreSeed.Executions * hours * 60L / intervalMinutes;
+        var began = change == "began in the baseline";
+        Assert.Equal([expected, began ? expected * 3 / 4 : expected], executions);
+        Assert.Equal(expectedEndHour, halves[0].GetProperty("window_end").GetDateTime().ToUniversalTime().TimeOfDay.TotalHours);
+        Assert.Equal(change == "failed read", halves[0].TryGetProperty("left_out_note", out _));
+        Assert.Equal(began, halves[1].TryGetProperty("counted_from", out var from));
+        if (began)
+        {
+            Assert.Equal(yesterday.AddHours(-3), from.GetDateTime().ToUniversalTime());
+        }
+    }
 }

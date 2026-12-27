@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -23,6 +24,7 @@ namespace Darling.Tests;
 /// half, around the picked end and one and seven days before it. The interval open at the picked end has its first half only. The last
 /// collection of an interval is two minutes before its end today, and three minutes after it on the earlier days.
 /// With <c>dayLong</c> a second database, <see cref="DayLongDatabase"/>, has one-day intervals, and today's is open.
+/// It runs 100 queries, each more often than the first database's (#13437).
 /// </summary>
 /* #1776 own-store: every caller gets its own scratch database. */
 internal static class SteadyQueryStoreSeed
@@ -104,17 +106,36 @@ internal static class SteadyQueryStoreSeed
         return scratch;
 
         async Task WriteAsync(DateTime start, DateTime collectedAt, int executions, string database = "d", int? minutes = null) =>
-            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, new List<QueryStoreCollector.Row>
-            {
-                new()
+            await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, Enumerable.Range(1, minutes == 1440 ? 100 : 1).Select(query =>
+                new QueryStoreCollector.Row
                 {
-                    QueryText = "select steady", DatabaseName = database, QueryId = 1, PlanId = 10, ExecutionTypeDesc = "Regular",
-                    FirstExecutionTime = start.AddMinutes(1), LastExecutionTime = start.AddMinutes(2), QueryHash = "0xSTEADY", QueryPlanHash = "0xPLAN",
-                    ExecutionCount = executions, AvgCpuTimeUs = 100, AvgDurationUs = 300, AvgLogicalIoReads = 50,
+                    QueryText = "select steady", DatabaseName = database, QueryId = query, PlanId = query * 10, ExecutionTypeDesc = "Regular",
+                    FirstExecutionTime = start.AddMinutes(1), LastExecutionTime = start.AddMinutes(2), QueryHash = query == 1 ? "0xSTEADY" : "0xDAY" + query, QueryPlanHash = "0xPLAN",
+                    ExecutionCount = minutes == 1440 ? executions * 1000 : executions, AvgCpuTimeUs = 100, AvgDurationUs = 300, AvgLogicalIoReads = 50,
                     RuntimeStatsIntervalId = start.Ticks / TimeSpan.TicksPerMinute, IntervalStartTimeUtc = start, IntervalEndTimeUtc = start.AddMinutes(minutes ?? intervalMinutes),
-                },
-            }, server, collectedAt, context, ct);
+                }).ToList(), server, collectedAt, context, ct);
     }
+
+    /// <summary>#13437: the last interval before the picked end was read halfway only, and the run at <paramref name="newestRun"/> that would have read its rest
+    /// failed for the database. The run halfway through it read every database.</summary>
+    internal static async Task FailTheLastReadAsync(NpgsqlConnection connection, int intervalMinutes, DateTime newestRun, CancellationToken ct)
+    {
+        var last = OpenStart(intervalMinutes).AddMinutes(-intervalMinutes);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time > $2", ServerId, last.AddMinutes(intervalMinutes * 0.5));
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collect.query_store_interval_wide SET execution_count = $3 WHERE server_id = $1 AND interval_start_time_utc = $2", ServerId, last, (long)(Executions / 2));
+        var note = EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, ["d"], "timeout");
+        foreach (var (at, text) in new[] { (last.AddMinutes(intervalMinutes * 0.4), null), (newestRun, note) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) SELECT COALESCE(max(log_id), 0) + 1, $1, $2, 'query_store', $3, 0, 'SUCCESS', $4::text FROM collect.collection_log",
+                ServerId, ServerName, at, (object?)text ?? DBNull.Value);
+        }
+    }
+
+    /// <summary>#13437: the first collection of the server is the one at <paramref name="first"/>.</summary>
+    internal static Task BeginAtAsync(NpgsqlConnection connection, DateTime first, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time < $2", ServerId, first);
 
     /// <summary>Raw keeps four days on a store with the rollups on: last week is in the interval table only.</summary>
     internal static Task DropRawOfLastWeekAsync(NpgsqlConnection connection, CancellationToken ct) =>

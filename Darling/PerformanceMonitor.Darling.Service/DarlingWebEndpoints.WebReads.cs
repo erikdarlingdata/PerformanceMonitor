@@ -261,7 +261,7 @@ public static partial class DarlingWebEndpoints
                 : !TopKeyFilter.TryBind(c.Request.Query[TopKeyFilter.QueryKey], out var keys, out var keysRefusal) ? Task.FromResult(keysRefusal!)
                 : QueryNullableInt(c, "finished_shift_days") is { } shiftDays
                     /* #13342: one half of a Compare, over finished intervals only, this many days before the current half. */
-                    ? DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(pg, Server(c), Hours(c, 24), databases, AsOf(c), shiftDays, end => QueryStoreTopRead(c, pg, databases, keys, end), c.RequestAborted)
+                    ? DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(pg, Server(c), Hours(c, 24), databases, AsOf(c), shiftDays, QueryNullableInt(c, "compare_shift_days") ?? shiftDays, (compared, end) => QueryStoreTopRead(c, pg, compared, keys, end), c.RequestAborted)
                     : QueryStoreTopRead(c, pg, databases, keys, AsOf(c)),
             ["get_long_query_completions"] = (c, pg, an) => DatabaseNames(c) is { } databases
                 ? DarlingMcpLongQueryTools.GetLongQueryCompletions(pg, Server(c), Hours(c, 24), Rows(c, "limit", 30), AsOf(c), databases, logger, c.RequestAborted, tag: Str(c, "tag"), include_monitor: QueryBool(c, "include_monitor", false), responseByteBudget: null)

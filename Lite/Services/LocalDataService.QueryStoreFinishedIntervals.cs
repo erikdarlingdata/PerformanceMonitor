@@ -9,10 +9,12 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
@@ -20,37 +22,128 @@ namespace PerformanceMonitorLite.Services;
 public sealed partial class LocalDataService
 {
     /// <summary>
-    /// #13342: the window of finished intervals a Query Store comparison of a picked range covers (<see cref="QueryStoreFinishedIntervals.Resolve"/>).
-    /// The newest collection comes from the hot table, and from the archive only for a server with no hot row.
+    /// #13342: the window of finished intervals a Query Store comparison of a picked range covers (<see cref="QueryStoreFinishedIntervals.Resolve(DateTime, DateTime, DateTime?, IReadOnlyList{QueryStoreFinishedIntervals.Period}, IReadOnlyDictionary{string, DateTime?}, IReadOnlyCollection{string}?)"/>).
+    /// The newest collection comes from the hot table, and from the archive only for a server with no hot row. <paramref name="shiftDays"/>: how many days
+    /// before the range the baseline is (#13437), 0 for none.
     /// </summary>
     public async Task<QueryStoreFinishedIntervals.Window> ResolveFinishedQueryStoreWindowAsync(
-        int serverId, DateTime start, DateTime end, IReadOnlyList<string>? databaseNames = null)
+        int serverId, DateTime start, DateTime end, IReadOnlyList<string>? databaseNames = null, int shiftDays = 0)
     {
         using var _q = TimeQuery("ResolveFinishedQueryStoreWindowAsync", "v_query_store_stats newest collection");
         using var connection = await OpenConnectionAsync();
 
-        var (newest, samples) = await ReadNewestIntervalsAsync(connection, serverId, databaseNames, LiteTextDimensions.HotSource("query_store_stats"));
-        if (newest is null)
+        var (stored, newestSamples) = await ReadIntervalsAsync(connection, serverId, databaseNames, DateTime.UnixEpoch, DateTime.UnixEpoch.AddYears(1000));
+        var floor = QueryStoreFinishedIntervals.RunFloor(start);
+        var runs = await ReadGoodQueryStoreRunsAsync(connection, serverId, floor, 1);
+        var newest = QueryStoreFinishedIntervals.NewestCollection(runs.Count > 0 ? runs[0].Start : null, stored);
+        if (runs.Count > 0 && PartialDatabaseFailureNote.NamedDatabases(runs[0].Note).Count > 0)
         {
-            (newest, samples) = await ReadNewestIntervalsAsync(connection, serverId, databaseNames, "v_query_store_stats");
+            runs = await ReadGoodQueryStoreRunsAsync(connection, serverId, floor, 500);
         }
 
-        newest = QueryStoreFinishedIntervals.NewestCollection(
-            await ReadNewestQueryStoreRunAsync(connection, serverId, QueryStoreFinishedIntervals.RunFloor(start)), newest);
+        /* The lengths in force at both ends of a period. A period that reaches the newest collection has it at its end already. */
+        async Task<QueryStoreFinishedIntervals.Period> PeriodAsync(DateTime from, DateTime to)
+        {
+            var samples = new List<QueryStoreFinishedIntervals.Sample>();
+            if (stored is not null)
+            {
+                samples.AddRange(stored <= to
+                    ? newestSamples
+                    : (await ReadIntervalsAsync(connection, serverId, databaseNames, QueryStoreFinishedIntervals.RunFloor(from), to)).Samples);
+                if (stored > from)
+                {
+                    samples.AddRange((await ReadIntervalsAsync(connection, serverId, databaseNames, QueryStoreFinishedIntervals.RunFloor(from), from)).Samples);
+                }
+            }
 
+            return new(await ReadIntervalLengthsAsync(connection, serverId, databaseNames, to), samples);
+        }
+
+        var periods = new List<QueryStoreFinishedIntervals.Period> { await PeriodAsync(start, end) };
+        if (shiftDays > 0)
+        {
+            var before = end.AddDays(-shiftDays);
+            periods.Add(await PeriodAsync(start.AddDays(-shiftDays), before < start ? before : start));
+        }
+
+        return QueryStoreFinishedIntervals.Resolve(start, end, newest, periods, QueryStoreFinishedIntervals.LastReads(runs), databaseNames);
+    }
+
+    /// <summary>
+    /// #13437: the comparison over a window of finished intervals. The databases that are not compared leave before the rows are ranked, and each group of
+    /// <see cref="QueryStoreFinishedIntervals.Window.Late"/> is read over its own window. Every row carries the lengths of the windows it was read over.
+    /// </summary>
+    public async Task<List<QueryStatsComparisonItem>> GetFinishedQueryStoreComparisonAsync(
+        int serverId, QueryStoreFinishedIntervals.Window window, Func<DateTime, DateTime, (DateTime From, DateTime To)> baselineOf, IReadOnlyList<string>? databaseNames = null)
+    {
+        var items = new List<QueryStatsComparisonItem>();
+        async Task ReadAsync(DateTime start, DateTime end, IReadOnlyList<string>? databases, IReadOnlyList<string>? excluded)
+        {
+            var (from, to) = baselineOf(start, end);
+            var rows = await GetQueryStoreComparisonAsync(serverId, start, end, from, to, databases, excluded);
+            ComparisonItemBase.StampWindows(rows, start, end, from, to);
+            items.AddRange(rows);
+        }
+
+        var excludedNames = window.Excluded;
+        var named = databaseNames is { Count: > 0 };
+        var kept = named ? databaseNames!.Where(name => !excludedNames.Contains(name)).ToList() : null;
+        if (kept is not { Count: 0 })
+        {
+            await ReadAsync(window.Start, window.End, kept, named ? null : excludedNames);
+        }
+
+        foreach (var group in window.Late)
+        {
+            await ReadAsync(group.Start, group.End, group.Databases, null);
+        }
+
+        return items;
+    }
+
+    /// <summary>#13437: where the intervals counted in a baseline start, for a baseline whose first collection, at <paramref name="floor"/>, is inside it: that
+    /// collection stored intervals that had already begun. Null when nothing starts later than the baseline.</summary>
+    public async Task<DateTime?> GetQueryStoreCountedFromAsync(int serverId, DateTime? floor, DateTime baselineStart, QueryStoreFinishedIntervals.Window window)
+    {
+        if (floor is not { } collected || collected <= baselineStart)
+        {
+            return null;
+        }
+
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT MIN(COALESCE(interval_start_time_utc, collection_time))
+FROM v_query_store_stats
+WHERE server_id = $1
+AND   collection_time = (SELECT MIN(collection_time) FROM v_query_store_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3)";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = collected });
+        command.Parameters.Add(new DuckDBParameter { Value = collected.AddDays(1) });
+        /* A run that stored no row still proves its time, and what it did not store did not run. */
+        var first = await command.ExecuteScalarAsync() is DateTime stored && stored < collected ? stored : collected;
+        return first > baselineStart ? window.NextStart(first) : null;
+    }
+
+    /// <summary>Each database's interval length from the newest health capture at or before <paramref name="at"/>, or the first one in the day after it.</summary>
+    private static async Task<Dictionary<string, long>> ReadIntervalLengthsAsync(LockedConnection connection, int serverId, IReadOnlyList<string>? databaseNames, DateTime at)
+    {
         var lengths = new Dictionary<string, long>(StringComparer.Ordinal);
         using var command = connection.CreateCommand();
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 3, out var dbValues);
+        var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
         command.CommandText = @"
 SELECT database_name, interval_length_minutes
 FROM v_query_store_health
 WHERE server_id = $1
-AND   capture_time = (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1 AND capture_time <= $2)
+AND   capture_time = COALESCE(
+    (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1 AND capture_time <= $2),
+    (SELECT MIN(capture_time) FROM v_query_store_health WHERE server_id = $1 AND capture_time > $2 AND capture_time <= $3))
 AND   interval_length_minutes > 0
 AND   database_name IS NOT NULL
 AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = end.AddDays(1) });
+        command.Parameters.Add(new DuckDBParameter { Value = at });
+        command.Parameters.Add(new DuckDBParameter { Value = at.AddDays(1) });
         foreach (var db in dbValues)
         {
             command.Parameters.Add(new DuckDBParameter { Value = db });
@@ -62,45 +155,67 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
             lengths[reader.GetString(0)] = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
         }
 
-        return QueryStoreFinishedIntervals.Resolve(start, end, newest, lengths, samples);
+        return lengths;
     }
 
     /// <summary>
-    /// When the newest good Query Store run after <paramref name="floor"/> began, which is the time Lite logs. A run that found nothing new stores no row,
-    /// and still shows that every interval that ended before it is whole.
+    /// The newest good Query Store runs after <paramref name="floor"/>, newest first, each with the time it began, which is the time Lite logs, and its note.
+    /// A run that found nothing new stores no row, and still shows that every interval that ended before it is whole.
     /// </summary>
-    private static async Task<DateTime?> ReadNewestQueryStoreRunAsync(LockedConnection connection, int serverId, DateTime floor)
+    private static async Task<List<QueryStoreFinishedIntervals.Run>> ReadGoodQueryStoreRunsAsync(LockedConnection connection, int serverId, DateTime floor, int limit)
     {
+        var runs = new List<QueryStoreFinishedIntervals.Run>();
         foreach (var relation in NewestFirstRelations("collection_log"))
         {
+            runs.Clear();
             using var command = connection.CreateCommand();
             command.CommandText = $@"
-SELECT MAX(collection_time)
+SELECT collection_time, error_message
 FROM {relation}
 WHERE server_id = $1
 AND   collector_name = 'query_store'
 AND   collection_time > $2
-AND   {CollectorWatchRules.GoodRunPredicateSql}";
+AND   {CollectorWatchRules.GoodRunPredicateSql}
+ORDER BY collection_time DESC
+LIMIT {limit.ToString(CultureInfo.InvariantCulture)}";
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = floor });
-            if (await command.ExecuteScalarAsync() is DateTime run)
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
             {
-                return run;
+                runs.Add(new(reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+            }
+
+            /* The hot table alone answers when it names a read of every database that the newest run failed to read. */
+            if (runs.Count > 0 && (limit == 1 || QueryStoreFinishedIntervals.LastReads(runs).Values.All(read => read is not null)))
+            {
+                return runs;
             }
         }
 
-        return null;
+        return runs;
     }
 
-    /// <summary>The server's newest collection time, and per compared database of that collection its newest interval start and longest interval.</summary>
+    /// <summary>The newest collection in (<paramref name="after"/>, <paramref name="upTo"/>], hot first and then archived, and per compared database of it
+    /// its newest interval start and longest interval.</summary>
+    private static async Task<(DateTime? Newest, List<QueryStoreFinishedIntervals.Sample> Samples)> ReadIntervalsAsync(
+        LockedConnection connection, int serverId, IReadOnlyList<string>? databaseNames, DateTime after, DateTime upTo)
+    {
+        var hot = await ReadNewestIntervalsAsync(connection, serverId, databaseNames, LiteTextDimensions.HotSource("query_store_stats"), after, upTo);
+        return hot.Newest is null ? await ReadNewestIntervalsAsync(connection, serverId, databaseNames, "v_query_store_stats", after, upTo) : hot;
+    }
+
+    /// <summary>The server's newest collection time in (<paramref name="after"/>, <paramref name="upTo"/>], and per compared database of that collection its newest interval start and longest interval.</summary>
     private static async Task<(DateTime? Newest, List<QueryStoreFinishedIntervals.Sample> Samples)> ReadNewestIntervalsAsync(
-        LockedConnection connection, int serverId, IReadOnlyList<string>? databaseNames, string relation)
+        LockedConnection connection, int serverId, IReadOnlyList<string>? databaseNames, string relation, DateTime after, DateTime upTo)
     {
         DateTime? newest;
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = SwapArchiveView("SELECT MAX(collection_time) FROM v_query_store_stats WHERE server_id = $1", "query_store_stats", relation);
+            command.CommandText = SwapArchiveView("SELECT MAX(collection_time) FROM v_query_store_stats WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3", "query_store_stats", relation);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = after });
+            command.Parameters.Add(new DuckDBParameter { Value = upTo });
             newest = await command.ExecuteScalarAsync() as DateTime?;
         }
 

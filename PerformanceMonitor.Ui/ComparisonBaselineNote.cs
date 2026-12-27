@@ -178,12 +178,19 @@ public static class ComparisonBaselineNote
     /// <summary>
     /// #13201: for a baseline held in part (<see cref="HeldFrom"/>), stamps the held length on the rows, so Exec Delta divides by the
     /// hours that have data, and answers the text for the banner. Null, with the rows as they are, for any other baseline.
+    /// #13437: with <paramref name="wholeIntervals"/> the start is that of the first counted interval, so the length is exact and is stamped also when
+    /// the part before it is too short to report.
     /// </summary>
     public static string? StampHeldPart(IReadOnlyCollection<ComparisonItemBase> items, (DateTime From, DateTime To) current,
-        (DateTime From, DateTime To) baseline, DateTime? dataStart, Func<DateTime?, DateTime, bool> isTruncated, Func<DateTime, string> format)
+        (DateTime From, DateTime To) baseline, DateTime? dataStart, Func<DateTime?, DateTime, bool> isTruncated, Func<DateTime, string> format, bool wholeIntervals = false)
     {
         if (HeldFrom(!HasNoBaselineData(items), baseline, dataStart, isTruncated) is not { } heldFrom)
         {
+            if (wholeIntervals && dataStart > baseline.From && dataStart < baseline.To)
+            {
+                ComparisonItemBase.StampWindows(items, current.From, current.To, dataStart.Value, baseline.To);
+            }
+
             return null;
         }
 

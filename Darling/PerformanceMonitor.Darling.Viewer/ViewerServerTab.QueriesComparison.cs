@@ -246,7 +246,7 @@ public partial class ViewerServerTab
         }
 
         if (ComparisonBaselineNote.StampHeldPart(items, (comparison.CurrentStart, comparison.CurrentEnd), (comparison.BaselineFrom, comparison.BaselineTo),
-                dataStart, RawWindowFloor.IsTruncated, BannerTime) is { } note)
+                dataStart, RawWindowFloor.IsTruncated, BannerTime, wholeIntervals: comparison.Finished is not null) is { } note)
         {
             banner.Text += note;
             comparisonGrid.Items.Refresh();
@@ -444,18 +444,20 @@ public partial class ViewerServerTab
         /* #13342: both windows hold finished intervals only, so the border is read before the rows. */
         async Task<List<QueryStatsComparisonItem>> ReadFinishedAsync()
         {
-            var window = await _dataService.ResolveFinishedQueryStoreWindowAsync(_server.ServerId, currentStart, currentEnd, databases);
+            var window = await _dataService.ResolveFinishedQueryStoreWindowAsync(
+                _server.ServerId, currentStart, currentEnd, (currentStart - baseline.From).Days, databases);
             finished = window;
             if (!window.HasInterval)
             {
                 return [];
             }
 
-            var (from, to) = ShiftComparisonRange(pick, window.Start, window.End)!.Value;
-            var rows = await WithWindowLengths(window.Start, window.End, (from, to),
-                _dataService.GetQueryStoreComparisonAsync(_server.ServerId, window.Start, window.End, from, to, databases, at => rawStart = at, default, read => dataStart = read));
-            return window.Compared(rows, row => row.DatabaseName);
+            return await _dataService.GetFinishedQueryStoreComparisonAsync(
+                _server.ServerId, window, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, at => rawStart = at, default, read => dataStart = OnBorderAsync(read, window));
         }
+
+        /* #13437: a source that starts inside an interval counts from the next one on. */
+        static async Task<DateTime?> OnBorderAsync(Task<DateTime?> read, QueryStoreFinishedIntervals.Window window) => await read is { } from ? window.NextStart(from) : null;
 
         return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStoreComparison is { } overridden

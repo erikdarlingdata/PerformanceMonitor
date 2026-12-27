@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -164,6 +165,39 @@ public sealed class QueryStoreComparisonHourlyEdgesTests
         Assert.Equal(expectedEnd > expectedStart, window.HasInterval);
         Assert.Equal(expectedEnd < end, window.Moved);
         Assert.Equal(leftOut, string.Join(",", window.LeftOut));
-        Assert.Equal(new[] { "d", "other" }.Where(name => name != leftOut), window.Compared(new[] { "d", "other" }, name => name));
+        Assert.Equal(leftOut, string.Join(",", window.Excluded));
+    }
+
+    /// <summary>
+    /// #13437: the interval length is each period's own, and the window has the borders of both. A database that the newest run failed to read ends at the last
+    /// border before its own last read. Times are minutes of one day, and the newest run is at 16:52.
+    /// </summary>
+    [Theory]
+    [InlineData(15, 60, 954, 1014, 900, 960, null, 0, "")] // 15:54 to 16:54 against a day with intervals of an hour
+    [InlineData(15, 60, 615, 645, 600, 600, null, 0, "changed")] // 10:15 to 10:45: no whole hour is in it
+    [InlineData(60, 15, 615, 645, 600, 600, null, 0, "")] // no interval of the range's own length either
+    [InlineData(60, 60, 954, 1014, 900, 960, 950, 900, "own last")] // read at 15:50, before the border at 16:00
+    [InlineData(60, 60, 954, 1014, 900, 960, 965, 0, "")] // read at 16:05, after it
+    [InlineData(60, 60, 954, 1014, 900, 960, -1, 0, "read late enough")] // never read
+    public void AComparedWindow_HasTheBordersOfBothPeriods_AndOfEachDatabasesOwnLastRead(
+        int now, int before, int start, int end, int expectedStart, int expectedEnd, int? lateRead, int lateEnd, string note)
+    {
+        DateTime Minute(int minute) => At(20, 0).AddMinutes(minute);
+        static QueryStoreFinishedIntervals.Period Of(int length) => new(new Dictionary<string, long> { ["d"] = length, ["late"] = length }, []);
+        var failed = EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, ["late"], "timeout");
+        QueryStoreFinishedIntervals.Run[] runs = lateRead switch
+        {
+            null => [new(Minute(1012), null)],
+            -1 => [new(Minute(1012), failed)],
+            { } read => [new(Minute(1012), failed), new(Minute(read + 1), failed), new(Minute(read), null)],
+        };
+
+        var window = QueryStoreFinishedIntervals.Resolve(Minute(start), Minute(end), Minute(1012), [Of(now), Of(before)], QueryStoreFinishedIntervals.LastReads(runs));
+
+        Assert.Equal((Minute(expectedStart), Minute(expectedEnd)), (window.Start, window.End));
+        Assert.Equal(lateEnd == 0 ? [] : [Minute(lateEnd)], window.Late.Select(group => group.End));
+        Assert.Equal(lateEnd > 0 || lateRead == -1 ? ["late"] : [], window.Excluded);
+        var said = window.Describe(time => "");
+        Assert.All(new[] { "changed", "own last", "read late enough" }, words => Assert.Equal(words == note, said.Contains(words, StringComparison.Ordinal)));
     }
 }
