@@ -938,7 +938,7 @@ public static partial class PgTargetAdvice
 
         var rem = $"Run: ANALYZE {target}; It samples rows from the partitions rather than reading them all and takes SHARE UPDATE EXCLUSIVE on the parent and each partition, so reads and writes continue and DDL and vacuums on them wait. " +
             "Autovacuum will not repeat it, so schedule it: if pg_cron is installed in this database, " +
-            $"SELECT cron.schedule('analyze-{InLiteral((f.ObjectName ?? "parent").Replace('.', '-'))}', '0 3 * * *', 'ANALYZE {InLiteral(target)}'); runs it daily (cron.schedule needs the pg_cron extension, which get_pg_extensions shows), otherwise run it from the job runner you already use.";
+            $"SELECT cron.schedule({Literal("analyze-" + (f.ObjectName ?? "parent").Replace('.', '-'))}, '0 3 * * *', {Literal("ANALYZE " + target)}); runs it daily (cron.schedule needs the pg_cron extension, which get_pg_extensions shows), otherwise run it from the job runner you already use.";
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem);
     }
@@ -1139,7 +1139,7 @@ public static partial class PgTargetAdvice
                 if (named is not null)
                     lines.Append(command);
                 else if (toast)
-                    rem.Append($"To find that table, run this in the same database: SELECT c.oid::regclass FROM pg_catalog.pg_class AS c JOIN pg_catalog.pg_class AS t ON t.oid = c.reltoastrelid WHERE t.relname = '{InLiteral(f.ObjectName!["pg_toast.".Length..])}'; ");
+                    rem.Append($"To find that table, run this in the same database: SELECT c.oid::regclass FROM pg_catalog.pg_class AS c JOIN pg_catalog.pg_class AS t ON t.oid = c.reltoastrelid WHERE t.relname = {Literal(f.ObjectName!["pg_toast.".Length..])}; ");
             }
             else if (haveDelay)
                 rem.Append("autovacuum_vacuum_cost_delay is already 0 here, so the throttle is not the limit: the table is simply large, or the run is waiting on I/O. ");

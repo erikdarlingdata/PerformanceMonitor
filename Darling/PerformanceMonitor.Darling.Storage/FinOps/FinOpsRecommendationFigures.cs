@@ -76,7 +76,8 @@ public static class FinOpsRecommendationFigures
             .ToList();
 
     /// <summary>
-    /// The databases the server has now that its newest <c>database_config</c> capture does not list (#13588), ordered by name. The names that
+    /// The databases the server has now that <paramref name="configRows"/> does not list (#13588), ordered by name. The caller leaves out the rows of a
+    /// database created again since that capture (#13610). The names that
     /// collector never lists are left out: the system databases, the <c>PerformanceMonitor</c> database and <paramref name="excluded"/>.
     /// </summary>
     public static List<string> DatabasesNotCaptured(
@@ -170,7 +171,7 @@ public static class FinOpsRecommendationFigures
     /// effectively advanced, since Basic AGs are Standard-only, so primary role plus HADR stands in.
     /// </summary>
     /// <param name="tdeDbNames">The databases that use TDE. Empty when none does, null when TDE was not read (#13429).</param>
-    /// <param name="notCaptured">With null <paramref name="tdeDbNames"/>: the databases the newest capture does not list (<see cref="DatabasesNotCaptured"/>).</param>
+    /// <param name="notCaptured">With null <paramref name="tdeDbNames"/>: the databases the newest capture does not cover (<see cref="DatabasesNotCaptured"/>).</param>
     public static List<FinOpsRecommendation> EditionAudit(
         string edition,
         int majorVersion,
@@ -247,7 +248,7 @@ public static class FinOpsRecommendationFigures
                 Confidence = "Low",
                 Finding = "Enterprise Edition: TDE use could not be checked",
                 Detail = notCaptured is { Count: > 0 }
-                    ? $"Whether every database uses Transparent Data Encryption (TDE) could not be checked, because the newest database configuration does not list: {string.Join(", ", notCaptured.Take(20))}" +
+                    ? $"Whether every database uses Transparent Data Encryption (TDE) could not be checked, because the newest database configuration does not cover: {string.Join(", ", notCaptured.Take(20))}" +
                       (notCaptured.Count > 20 ? $" and {notCaptured.Count - 20} more" : "") +
                       ". On this version TDE needs Enterprise Edition, so check it before considering a downgrade." + agDowngradeCaveat
                     : "Whether a database uses Transparent Data Encryption (TDE) could not be checked, because no database configuration has been collected for this server. " +

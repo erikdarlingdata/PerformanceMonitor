@@ -835,6 +835,60 @@ WHERE server_id = $11 AND database_name = $12",
         });
     }
 
+    /* #13610: on Linux and in blob storage two cases are two files, so the id is reused by another database. A Windows path is one file in any case. */
+    [Fact]
+    public async Task APathThatDiffersOnlyInCase_IsAnotherFile_WhereTheFileSystemReadsCase()
+    {
+        var at = DateTime.UtcNow.AddMinutes(-5);
+        var day = TimeSpan.FromDays(1);
+        (string Name, int Id, string Before, string After)[] cases =
+        [
+            ("linux", 5, "/var/opt/mssql/data/Orders.mdf", "/var/opt/mssql/data/orders.mdf"),
+            ("linux_renamed", 6, "/var/opt/mssql/data/Stock.mdf", "/var/opt/mssql/data/Stock.mdf"),
+            ("blob", 7, "https://example.blob.core.windows.net/data/Orders.mdf", "https://example.blob.core.windows.net/data/orders.mdf"),
+            ("windows", 8, @"D:\data\Orders.mdf", @"d:\DATA\orders.mdf"),
+            ("windows_slash", 9, "D:/data/Stock.mdf", "D:/data/stock.mdf"),
+        ];
+        await WithStoreAsync(async (connection, ct) =>
+        {
+            async Task StatesAsync(int minutesAgo, string suffix)
+            {
+                foreach (var c in cases)
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,$6,'ONLINE',false)",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at.AddMinutes(-minutesAgo)), ServerId, ServerName, c.Name + suffix, c.Id);
+                }
+            }
+
+            foreach (var c in cases)
+            {
+                await InsertAsync(connection, ct, at.AddHours(-3), new Seed(c.Name + "_old", CheckDbAgo: day, FullAgo: day, LogState: "none_in_window"));
+                await InsertAsync(connection, ct, at, new Seed(c.Name, CreatedAgo: TimeSpan.FromHours(2), CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));
+            }
+
+            await StatesAsync(181, "_old");
+            await StatesAsync(150, "_old");
+            await StatesAsync(1, "");
+            await InsertSizesAsync(connection, ct, at.AddMinutes(-170), cases.Select(c => (c.Name + "_old", (string?)c.Before)).ToArray());
+            await InsertSizesAsync(connection, ct, at.AddMinutes(-30), cases.Select(c => (c.Name, (string?)c.After)).ToArray());
+        }, async (postgres, ct) =>
+        {
+            var tool = ByName(Parse(await Call(postgres, ct))).ToDictionary(d => d.Key, d => d.Value.GetProperty("full_backup").GetProperty("state").GetString());
+            var (capturedAt, facts) = (await DarlingFleetReader.ReadDatabaseProtectionCapturesAsync(postgres, DateTime.UtcNow, ct))[ServerId];
+            var fleet = facts.ToDictionary(f => f.DatabaseName, f => (string?)DatabaseProtectionBands.Evaluate(f, capturedAt, DatabaseProtectionThresholds.Default).FullBackup.State);
+
+            foreach (var states in new[] { tool, fleet })
+            {
+                Assert.Equal(
+                    ["blob=new_database", "linux=new_database", "linux_renamed=ok", "windows=ok", "windows_slash=ok"],
+                    states.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => s.Key + "=" + s.Value).ToArray());
+            }
+
+            return 0;
+        });
+    }
+
     /* #13430: behind one listener, a failover brings another instance whose ids belong to other databases. */
     [Theory]
     [InlineData(true)]
