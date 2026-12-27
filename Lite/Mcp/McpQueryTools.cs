@@ -878,6 +878,7 @@ public sealed class McpQueryTools
         using var lockWaits = ReadLockWaitTally.Begin();
         var phases = new ReadPhaseSplit();
         EarlyLivePlanFetch? earlyFetch = null;
+        Task<int> StoredEdition() => McpEngineCapability.EngineEditionAsync(dataService, resolved.ServerId);
         try
         {
             var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit)
@@ -890,7 +891,7 @@ public sealed class McpQueryTools
                fetch, and not when a test's own fetch answers it. A call that needs no fetch (no rows, or every plan cached) disposes it
                unused in the finally block, and a connection that cannot open fails the fetch later, as it always did. */
             if (dataDetail != McpDataDetail.MetadataOnly && fetch is null)
-                earlyFetch = startEarlyFetch is not null ? startEarlyFetch() : McpQueryStoreLivePlans.StartForServer(serverManager, resolved.ServerName);
+                earlyFetch = startEarlyFetch is not null ? startEarlyFetch() : McpQueryStoreLivePlans.StartForServer(serverManager, resolved.ServerName, StoredEdition);
 
             /*
                 Over-fetch by one. Comparing the row count to the cap reports truncation for a server that
@@ -1013,7 +1014,7 @@ public sealed class McpQueryTools
             }
 
             /* #10842: Lite's store holds no Query Store plan text, so a row whose recent plan has none gets it live from the monitored
-               instance: one connection, one query per database, one budget for the call. A failed or late fetch costs those rows their
+               instance: one query per database, one budget for the call. A failed or late fetch costs those rows their
                values (the note says why), never the rows. metadataOnly withholds the values, so it makes no round trip for them. */
             if (recentPlans is { Count: > 0 })
             {
@@ -1025,7 +1026,7 @@ public sealed class McpQueryTools
                 else
                 {
                     compiledParametersNote = await phases.TimeAsync("live plan fetch", () => McpQueryStoreLivePlans.FillMissingAsync(
-                        recentPlans, fetch ?? earlyFetch?.Fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName), liveBudget,
+                        recentPlans, fetch ?? earlyFetch?.Fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName, StoredEdition), liveBudget,
                         livePlanCache ?? (fetch is null ? LivePlanValueCache.Shared : new LivePlanValueCache(LivePlanValueCache.MaxBytes)), resolved.ServerName,
                         livePlanHoldOff ?? (fetch is null ? LivePlanHoldOff.Shared : new LivePlanHoldOff(TimeProvider.System)), database_name));
                 }

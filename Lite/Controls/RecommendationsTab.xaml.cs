@@ -282,7 +282,7 @@ public partial class RecommendationsTab : UserControl
 
             // Fresh per-run AnalysisService (IsAnalyzing is per-instance), mirroring the collector.
             // AnalyzeAsync persists findings AND returns them enriched with drill-down detail.
-            var planFetcher = new SqlPlanFetcher(_serverManager);
+            var planFetcher = new SqlPlanFetcher(_serverManager, _duckDb);
             var schedules = _scheduleManager;
             var servers = _serverManager;
             var analysisService = new AnalysisService(

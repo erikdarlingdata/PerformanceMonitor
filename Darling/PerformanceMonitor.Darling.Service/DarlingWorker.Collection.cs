@@ -1149,18 +1149,19 @@ public sealed partial class DarlingWorker
            high-severity findings through DarlingFindingAlertSender (email + webhook + history,
            Lite's cadence); the serverId resolver is Lite's shape (the finding's int id as a
            string), no silencing predicate and no tray sink (headless). */
-        var planFetcher = new PgPlanFetcher(
-            /* Enumerated from the command loop (analyze_now) as well as the main loop, so guard the read
-               against a concurrent reconcile add/remove. Held only for the lookup, never across the fetch. */
-            serverId =>
+        /* Enumerated from the command loop (analyze_now) as well as the main loop, so guard the read
+           against a concurrent reconcile add/remove. Held only for the lookup, never across the fetch. */
+        ServerRuntime? ConnectedRuntime(int serverId)
+        {
+            lock (_serversLock)
             {
-                lock (_serversLock)
-                {
-                    return servers
-                        .Select(s => s.Runtime)
-                        .FirstOrDefault(r => r is not null && r.ServerId == serverId)?.ConnectionString;
-                }
-            },
+                return servers.Select(s => s.Runtime).FirstOrDefault(r => r is not null && r.ServerId == serverId);
+            }
+        }
+
+        var planFetcher = new PgPlanFetcher(
+            serverId => ConnectedRuntime(serverId)?.ConnectionString,
+            (serverId, _) => Task.FromResult(ConnectedRuntime(serverId)?.Target.IsAzureSqlDb == true),
             _logger);
         /* #3916 PR B: pages wait out a hold-back window, so the flush re-reads the mute registry — a mute
            written inside the window drops the queued page. The read fails OPEN (logged, "not muted"): the
