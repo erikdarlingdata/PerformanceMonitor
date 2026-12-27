@@ -124,7 +124,7 @@ public sealed class PgPlanRulesTests
                 {"Worker Number":0,"Sort Method":"external merge","Sort Space Used":30000,"Sort Space Type":"Disk"},
                 {"Worker Number":1,"Sort Method":"external merge","Sort Space Used":12000,"Sort Space Type":"Disk"},
                 {"Worker Number":2,"Sort Method":"quicksort","Sort Space Used":900,"Sort Space Type":"Memory"}]}}
-            """.Replace("LEADER", leader, StringComparison.Ordinal);
+            """.Replace("LEADER", leader, System.StringComparison.Ordinal);
         var analysis = Run(plan);
 
         var fired = Assert.Single(Fired(analysis, PgPlanRules.RuleSpill));
