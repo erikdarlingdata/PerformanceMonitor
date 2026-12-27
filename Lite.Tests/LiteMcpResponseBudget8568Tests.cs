@@ -409,6 +409,47 @@ public sealed class LiteMcpResponseBudget8568Tests : IDisposable
         Assert.Equal(Enumerable.Range(100, tasks), seen);
     }
 
+    /// <summary>#13457: the CPU share starts where the list does, also when the gap is too small to call the window truncated.</summary>
+    [Fact]
+    public async Task TopQueriesByCpu_DataThatStartsJustLate_CountsTheCpuFromWhereTheListStarts()
+    {
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            async Task InsertAsync(string sql, params object[] values)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = sql;
+                foreach (var value in values)
+                {
+                    cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = value });
+                }
+
+                await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+
+            await InsertAsync(
+                "INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time) "
+                + "VALUES (1, $1, $2, 'x', 'Sales', '0x1', $1, 1, 1000000, 1000000)", _now.AddMinutes(-160), _serverId);
+            await InsertAsync(
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, socket_count, cores_per_socket) "
+                + "VALUES (2, $1, $2, 'x', 'Enterprise Edition (64-bit)', '16.0.1000.6', 'RTM', 3, 4, 1, 16384, 1, 4)", _now, _serverId);
+            for (var minutesAgo = 235; minutesAgo > 0; minutesAgo -= 5)
+            {
+                await InsertAsync(
+                    "INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization) "
+                    + "VALUES ($1, $2, $3, 'x', $2, 50, 0)", (long)(1000 + minutesAgo), _now.AddMinutes(-minutesAgo), _serverId);
+            }
+        }
+
+        var answer = AssertWithinBudget("get_top_queries_by_cpu late", await McpQueryTools.GetTopQueriesByCpu(
+            _service, _serverManager, ServerName, hours_back: 4, as_of: _now.ToString("o", System.Globalization.CultureInfo.InvariantCulture)));
+
+        Assert.False(answer.GetProperty("window_truncated").GetBoolean());
+        /* 160 minutes x 4 cores at 50%. */
+        Assert.Equal(19_200.0, answer.GetProperty("cpu_attribution").GetProperty("sql_cpu_seconds_in_window").GetDouble(), 0);
+    }
+
     private static void AssertShareCoversTheAnswer(JsonElement answer, string rowsKey)
     {
         var share = answer.GetProperty("cpu_attribution");

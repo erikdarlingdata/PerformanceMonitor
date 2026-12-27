@@ -122,5 +122,10 @@ public sealed class HourlyAttributionSpanTests
         Assert.Equal(Day.AddHours(16), from);
         Assert.Equal(asOf, to);
         Assert.NotNull(note);
+
+        /* A gap inside the truncation slack: still the list's start, with no note. */
+        var (near, _, nearNote) = DarlingMcpDataTools.HourlyAttributionSpan(false, start, asOf, start.AddMinutes(80), null);
+        Assert.Equal(start.AddMinutes(80), near);
+        Assert.Null(nearNote);
     }
 }

@@ -991,10 +991,10 @@ public sealed partial class DarlingMcpDataTools
         return rankedCpuUs =>
         {
             var attribution = CpuAttribution.Compute(
-            rankedCpuUs / 1_000_000.0,
-            attrStart, attrEnd,
-            cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
-            properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+                rankedCpuUs / 1_000_000.0,
+                attrStart, attrEnd,
+                cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
+                properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
             return new
             {
                 ranked_cpu_seconds = attribution.RankedCpuSeconds,
@@ -1018,13 +1018,9 @@ public sealed partial class DarlingMcpDataTools
     {
         if (!hourly)
         {
-            if (!RawWindowFloor.IsTruncated(firstBucket, requestedStart))
-            {
-                return (requestedStart, requestedEnd, null);
-            }
-
+            /* The list's own start, also inside the slack that calls the window truncated; the note is for a truncated window. */
             var held = RawWindowFloor.EffectiveStart(firstBucket, requestedStart);
-            return (held, requestedEnd, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            return (held, requestedEnd, !RawWindowFloor.IsTruncated(firstBucket, requestedStart) ? null : string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"The raw data starts at {McpHelpers.FormatEffectiveStart(held)}: ranked CPU and the measured denominator both cover the time from there."));
         }
 

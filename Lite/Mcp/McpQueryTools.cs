@@ -191,9 +191,8 @@ public sealed class McpQueryTools
                ratio is omitted rather than invented when a denominator piece is missing. One nowUtc
                backs the aggregate read AND the ratio math, and the two independent reads run
                concurrently (review catches; Darling has both by construction). */
-            /* #13457: the share covers the same time as the list, which starts where the data does. */
-            var attributionStart = truncated ? effectiveStart : requestedStart;
-            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, attributionStart, nowUtc);
+            /* #13457: the share starts where the list does, also inside the slack that calls the window truncated. */
+            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, effectiveStart, nowUtc);
             var propertiesTask = dataService.GetLatestServerPropertiesAsync(resolved.ServerId);
             await Task.WhenAll(cpuAggregateTask, propertiesTask);
             var cpuAggregate = await cpuAggregateTask;
@@ -205,11 +204,11 @@ public sealed class McpQueryTools
             {
                 var attribution = CpuAttribution.Compute(
                     rankedCpuMs / 1000.0,
-                    attributionStart, nowUtc,
+                    effectiveStart, nowUtc,
                     cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
                     properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
                 var spanNote = truncated
-                    ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(attributionStart)}: ranked CPU and the measured denominator both cover the time from there."
+                    ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(effectiveStart)}: ranked CPU and the measured denominator both cover the time from there."
                     : null;
                 return new
                 {
@@ -436,9 +435,8 @@ public sealed class McpQueryTools
 
             /* #2320: same attributed-CPU disclosure as the queries tool — one shared computation, one
                nowUtc backing aggregate and ratio, same concurrent independent reads. */
-            /* #13457: the share covers the same time as the list, which starts where the data does. */
-            var attributionStart = truncated ? effectiveStart : requestedStart;
-            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, attributionStart, nowUtc);
+            /* #13457: the share starts where the list does, also inside the slack that calls the window truncated. */
+            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, effectiveStart, nowUtc);
             var propertiesTask = dataService.GetLatestServerPropertiesAsync(resolved.ServerId);
             await Task.WhenAll(cpuAggregateTask, propertiesTask);
             var cpuAggregate = await cpuAggregateTask;
@@ -450,11 +448,11 @@ public sealed class McpQueryTools
             {
                 var attribution = CpuAttribution.Compute(
                     rankedCpuMs / 1000.0,
-                    attributionStart, nowUtc,
+                    effectiveStart, nowUtc,
                     cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
                     properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
                 var spanNote = truncated
-                    ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(attributionStart)}: ranked CPU and the measured denominator both cover the time from there."
+                    ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(effectiveStart)}: ranked CPU and the measured denominator both cover the time from there."
                     : null;
                 return new
                 {
