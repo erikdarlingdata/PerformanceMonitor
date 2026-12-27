@@ -322,7 +322,7 @@ public partial class ViewerServerTab
                     return;
                 }
             }
-            while (includeMonitor != ActiveQueriesIncludeMonitor || !databases.SequenceEqual(SelectedDatabaseFilter ?? []));
+            while (includeMonitor != ActiveQueriesIncludeMonitor || !Enumerable.SequenceEqual<string>(databases, SelectedDatabaseFilter ?? []));
 
             _activeQueriesReads.DrawWithoutStrip();
             EmptyState.SetText(QuerySnapshotsGrid, NoActiveQueriesText); /* a range's watched note does not describe the newest batch */
