@@ -50,10 +50,10 @@ public sealed class ViewerDailySummarySqlTests
         Assert.Contains("FROM collect.query_stats", sql, StringComparison.Ordinal);   /* #7147: direct, not through the view */
         Assert.Contains("FROM v_deadlocks", sql, StringComparison.Ordinal);
 
-        /* Blocking events (#7028): XE blocked-process waits, with the DMV snapshot waits standing in for an hour
+        /* Blocking events (#7028): XE blocked-process waits, with the DMV snapshot waits standing in for a session scope and hour
            that holds no XE wait (the anti-join in HourlyChosenWaitsSql, which replaced the day-level
            NULLIF → COALESCE), counted per day from the chosen set. */
-        Assert.Contains("WHERE NOT EXISTS (SELECT 1 FROM blk_xe_hours AS x WHERE x.bucket = d.bucket)", sql, StringComparison.Ordinal);
+        Assert.Contains("WHERE NOT EXISTS (SELECT 1 FROM blk_xe_hours AS x WHERE x.session_scope = d.session_scope AND x.bucket = d.bucket)", sql, StringComparison.Ordinal);
         Assert.Contains("SELECT date_trunc('day', event_time) AS d, COUNT(*) AS c, MAX(wait_time_ms) AS max_wait_ms", sql, StringComparison.Ordinal);
         Assert.Contains("FROM v_blocked_process_reports", sql, StringComparison.Ordinal);
         Assert.Contains("FROM v_dmv_blocking_snapshots", sql, StringComparison.Ordinal);

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -50,6 +51,37 @@ public sealed class ComposeRollupEdgesLiveTests
             Assert.Equal(await RawAsync(source, aggregate, start, end, ct), Value(answer)!.Value, 6);
         });
 
+    /// <summary>#13613: a ranked fleet panel gives each group the sum of its raw rows, over every server.</summary>
+    [Theory]
+    [InlineData("query_hash")]
+    [InlineData("database_name,query_hash")]
+    public async Task ARankedFleetPanel_EqualsTheRawRowsOfEachGroup(string groupBy) =>
+        await RunAsync(async (source, ct) =>
+        {
+            var start = new DateTime(2026, 1, 1, 20, 40, 0, DateTimeKind.Utc);
+            var columns = groupBy.Split(',');
+            var panel = "\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[" + string.Join(",", columns.Select(c => "\"" + c + "\"")) + "],\"viz\":\"table\"";
+            var answer = await PanelJsonAsync(source, panel, start, Anchor, ct);
+
+            var expected = new List<(string Group, double Value)>();
+            await using var command = source.CreateCommand(
+                $"SELECT concat_ws('|', {groupBy}), CAST(sum(delta_execution_count) AS double precision) FROM collect.query_stats "
+                + $"WHERE collection_time >= $1 AND collection_time <= $2 GROUP BY {groupBy}");
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(Anchor, DateTimeKind.Unspecified));
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                expected.Add((reader.GetString(0), reader.GetDouble(1)));
+            }
+
+            var actual = answer["rows"]!.AsArray()
+                .Select(r => (Group: string.Join("|", columns.Select(c => (string)r![c]!)), Value: r!["value"]!.GetValue<double>()));
+            Assert.Contains("_hourly", (string)answer["sql"]!, StringComparison.Ordinal);
+            Assert.True(expected.Count > 3, "the seed holds several groups");
+            Assert.Equal(expected.OrderBy(g => g.Group, StringComparer.Ordinal), actual.OrderBy(g => g.Group, StringComparer.Ordinal));
+        });
+
     [Fact]
     public async Task ADailyPanel_CountsTheDaysTheDailyDoesNotHold() =>
         await RunAsync(async (source, ct) =>
@@ -91,11 +123,14 @@ public sealed class ComposeRollupEdgesLiveTests
 
     private static double? Value(JsonObject answer) => answer["rows"]!.AsArray().SingleOrDefault()?["value"]?.GetValue<double>();
 
-    private static async Task<JsonObject> PanelAsync(NpgsqlDataSource source, string aggregate, DateTime start, DateTime end, CancellationToken ct)
+    private static Task<JsonObject> PanelAsync(NpgsqlDataSource source, string aggregate, DateTime start, DateTime end, CancellationToken ct) =>
+        PanelJsonAsync(source, "\"aggregate\":\"" + aggregate + "\",\"viz\":\"stat\"", start, end, ct);
+
+    private static async Task<JsonObject> PanelJsonAsync(NpgsqlDataSource source, string panel, DateTime start, DateTime end, CancellationToken ct)
     {
         var body = JsonNode.Parse(
             "{\"windowStart\":\"" + start.ToString("s") + "Z\",\"windowEnd\":\"" + end.ToString("s") + "Z\",\"panel\":{"
-            + "\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"" + aggregate + "\",\"viz\":\"stat\"}}")!.AsObject();
+            + "\"source\":\"query_stats\",\"measure\":\"query_executions\"," + panel + "}}")!.AsObject();
         var outcome = await DarlingWebEndpoints.RunComposedPanelAsync(source, body, ct, nowUtc: Anchor);
         Assert.True(outcome.Payload is not null, outcome.Error);
         return outcome.Payload!;
@@ -110,7 +145,8 @@ public sealed class ComposeRollupEdgesLiveTests
         return Convert.ToDouble(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Three rows an hour for six days, three on an old day, and the largest value in an hour no rollup holds.</summary>
+    /// <summary>Three rows an hour for six days, three on an old day, and the largest value in an hour no rollup holds. Two more servers add a row
+    /// every 20 minutes for each of two databases and three hashes.</summary>
     private static async Task RunAsync(Func<NpgsqlDataSource, CancellationToken, Task> check)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), "Set DARLING_TEST_PG to run the #13400 live tests.");
@@ -129,7 +165,13 @@ FROM (
     UNION ALL SELECT TIMESTAMP '2025-10-08 06:05:00'
     UNION ALL SELECT TIMESTAMP '2025-10-08 11:05:00'
     UNION ALL SELECT TIMESTAMP '2025-10-08 14:05:00'
-) AS s", rig.Connection))
+) AS s;
+INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+    execution_count, total_worker_time, total_elapsed_time, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+SELECT 10 * s + 3 * d + h, t, s, 'EdgeServer' || s, 'AppDb' || d, '0xHASH' || h, '0xHANDLE' || h, 1, 1, 1,
+    100 * s + 10 * d + h + EXTRACT(hour FROM t)::integer, 7, 9, 1200
+FROM generate_series(TIMESTAMP '2025-12-30 12:05:00', TIMESTAMP '2026-01-05 12:25:00', interval '20 minutes') AS t,
+    generate_series(2, 3) AS s, generate_series(1, 2) AS d, generate_series(1, 3) AS h", rig.Connection))
             {
                 await seed.ExecuteNonQueryAsync(ct);
             }

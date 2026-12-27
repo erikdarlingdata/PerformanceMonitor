@@ -107,8 +107,8 @@ SELECT
 FROM newest";
 
     /// <summary>
-    /// Blocking in the window with its worst wait, plus the newest blocking event ever. XE blocked-process reports are preferred, the DMV
-    /// snapshot is the caller's fallback (AWS RDS has no XE). Max wait is in ms. $1 server_id, $2 window start, $3 the
+    /// Blocking in the window with its worst wait, plus the newest blocking event ever. XE blocked-process reports, plus the DMV
+    /// snapshots of each session scope without a report (AWS RDS has no XE). Max wait is in ms. $1 server_id, $2 window start, $3 the
     /// <see cref="EventWindowFloor"/> for $2 (naive UTC). #3895: $3 bounds the partition column. The "ever" reads take no floor.
     /// </summary>
     /* #5644 W1: the two counts are WAITS (BlockingWaits.WaitsCteSql), not report rows, as the fleet tile's are.
@@ -136,8 +136,8 @@ WITH dmv_src AS (
 SELECT
     (SELECT COUNT(*)          FROM xe_waits),
     (SELECT MAX(wait_time_ms) FROM xe_waits),
-    (SELECT COUNT(*)          FROM dmv_waits),
-    (SELECT MAX(wait_time_ms) FROM dmv_waits),
+    (SELECT COUNT(*)          FROM " + BlockingWaits.DmvWaitsWithoutXeSql("xe_waits", "dmv_waits", new[] { "session_scope" }) + @" AS u),
+    (SELECT MAX(wait_time_ms) FROM " + BlockingWaits.DmvWaitsWithoutXeSql("xe_waits", "dmv_waits", new[] { "session_scope" }) + @" AS u),
     (SELECT MAX(event_time)   FROM v_blocked_process_reports WHERE server_id = $1),
     (SELECT MAX(event_time)   FROM v_dmv_blocking_snapshots   WHERE server_id = $1),
     (SELECT CAST(ROUND(MAX(peak_snapshot_wait_ms)) AS bigint) FROM dmv_gated)";
@@ -416,7 +416,7 @@ LIMIT 1";
            machine's clock by skew still counts, the same as it does in the unscoped statement. */
         var scopeEnd = nowUtc.AddDays(1);
 
-        /* Blocking count + worst wait in the last hour (XE preferred, DMV fallback — same source for both). */
+        /* Blocking count + worst wait in the last hour (reports, plus the snapshots of each session scope without one). */
         await using (var command = _dataSource.CreateCommand(ServerSummaryBlockingSql))
         {
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -431,8 +431,7 @@ LIMIT 1";
                 peakSnapshotWaitMs = reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6));
                 if (separate.Count > 0)
                 {
-                    /* The XE arm without the separately monitored databases' reports; the DMV arm and the
-                       XE-then-DMV fallback below are unchanged. */
+                    /* The XE arm without the separately monitored databases' reports; the DMV arm below is unchanged. */
                     try
                     {
                         (xeCount, xeMaxWait) = await ReadScopedBlockingAsync(serverId, windowStart, scopeEnd, separate, cancellationToken);
@@ -447,18 +446,9 @@ LIMIT 1";
                 var dmvCount = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2));
                 var dmvMaxWait = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3));
 
-                /* Lite's fallback: use XE when it has any row this window, else the DMV snapshot. Both the
-                   count and the max wait come from whichever source wins, so they never disagree. */
-                if (xeCount > 0)
-                {
-                    blockingCount = xeCount;
-                    maxBlockingWaitMs = xeMaxWait;
-                }
-                else
-                {
-                    blockingCount = dmvCount;
-                    maxBlockingWaitMs = dmvMaxWait;
-                }
+                /* The DMV figures hold only the session scopes without a report, so the counts add up. */
+                blockingCount = xeCount + dmvCount;
+                maxBlockingWaitMs = Math.Max(xeMaxWait, dmvMaxWait);
 
                 /* Newest blocking event across both sources (unbounded) → "Last: N ago" when the window is
                    clear. Stored times are naive UTC; the tick subtraction against UtcNow is a true elapsed. */

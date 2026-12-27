@@ -164,22 +164,24 @@ public static class ComposeCompiler
     /// <summary>
     /// The FROM item of a rollup panel whose window the rollup's whole buckets do not cover (#13400), under the fact alias and with the rollup's
     /// column names. The casts give every arm the same types, which PostgreSQL needs to plan each arm on its own. A raw row's bucket is no
-    /// earlier than its arm's start, so the window filter keeps a partial first hour.
+    /// earlier than its arm's start, so the window filter keeps a partial first hour. <paramref name="readRollupByTime"/> names <c>sample_count</c>
+    /// in the rollup arms, as <see cref="HourlyRawEdgesRelation"/> does in its middle (#13613).
     /// </summary>
-    internal static string RollupEdgesRelation(string sourceTable, ComposeRollupEdges edges, Func<DateTime, string> paramFor)
+    internal static string RollupEdgesRelation(string sourceTable, ComposeRollupEdges edges, Func<DateTime, string> paramFor, bool readRollupByTime = false)
     {
         var groups = ComposeHybridColumns.GroupColumns[sourceTable];
         var bases = ComposeHybridColumns.Measures;
         var rollupCols = string.Join(", ", groups.Append(ComposeRoute.CaggTimeColumn)
             .Concat(bases.Values.SelectMany(b => new[] { b + "_sum", b + "_min", b + "_max" }))
             .Append("sample_count").Select(c => $"{FactAlias}.{c}"));
+        var byTime = readRollupByTime ? $" AND {FactAlias}.sample_count IS NOT NULL" : "";
         var arms = edges.Legs!.Select(leg =>
         {
             var from = paramFor(leg.FromUtc);
             var to = paramFor(leg.ToUtc);
             if (leg.FromClause is not null)
             {
-                return $"SELECT {rollupCols} FROM {leg.FromClause} WHERE {FactAlias}.{ComposeRoute.CaggTimeColumn} >= {from} AND {FactAlias}.{ComposeRoute.CaggTimeColumn} < {to}";
+                return $"SELECT {rollupCols} FROM {leg.FromClause} WHERE {FactAlias}.{ComposeRoute.CaggTimeColumn} >= {from} AND {FactAlias}.{ComposeRoute.CaggTimeColumn} < {to}{byTime}";
             }
 
             var measures = string.Join(", ", bases.Select(kv => $"CAST({kv.Key} AS numeric) AS {kv.Value}_sum, {kv.Key} AS {kv.Value}_min, {kv.Key} AS {kv.Value}_max"));
@@ -747,6 +749,15 @@ public static class ComposeCompiler
             edgeEndParam = p.AddTimestamp(route.EdgeEndUtc!.Value);
         }
 
+        /* #11932, #13613: a fleet read of query_stats reads most of the rollup's chunks, and a panel that names no hash filter has no use for the
+           rollup's hash-led covering indexes, so it reads the rollup by time. A panel scoped to servers, or filtered to a query hash, keeps the
+           index it can use. procedure_stats has no hash-led covering index, so it needs nothing. */
+        var readRollupByTime = !hasServerScope
+            && ComposeHybridColumns.HasHashCoveringIndex(plan.Measure.SourceTable)
+            && !plan.Filters.Any(f => string.Equals(f.Dimension.Column, "query_hash", StringComparison.Ordinal)
+                || string.Equals(f.Dimension.FallbackColumn, "query_hash", StringComparison.Ordinal));
+        var readMiddleByTime = route.Tier == ComposeSourceTier.HourlyRawEdges && readRollupByTime;
+
         /* #13400: the partial hours at both ends, and the hours the rollup does not hold yet, come from raw. */
         var rollupEdges = ComposeRollupEdges.For(plan.Measure.SourceTable, route, context.StartUtc, context.EndUtc, context.NowUtc, context.Rollups, context.Coverage);
         if (rollupEdges?.Legs is not null)
@@ -755,7 +766,7 @@ public static class ComposeCompiler
             route = route with
             {
                 EdgesFromClause = RollupEdgesRelation(plan.Measure.SourceTable, rollupEdges,
-                    at => bound.TryGetValue(at, out var known) ? known : bound[at] = p.AddTimestamp(at)),
+                    at => bound.TryGetValue(at, out var known) ? known : bound[at] = p.AddTimestamp(at), readRollupByTime),
             };
         }
 
@@ -763,15 +774,6 @@ public static class ComposeCompiler
         {
             route = route with { EdgeNotice = rollupEdges.Notice };
         }
-
-        /* #11932: a fleet read of query_stats reads most of the rollup's chunk for its middle, and a panel that names no hash filter has no use for
-           the rollup's hash-led covering indexes. It reads the middle by time (see HourlyRawEdgesRelation). A panel scoped to servers, or filtered to a
-           query hash, keeps the index it can use. procedure_stats has no hash-led covering index, so its middle needs nothing. */
-        var readMiddleByTime = route.Tier == ComposeSourceTier.HourlyRawEdges
-            && !hasServerScope
-            && ComposeHybridColumns.HasHashCoveringIndex(plan.Measure.SourceTable)
-            && !plan.Filters.Any(f => string.Equals(f.Dimension.Column, "query_hash", StringComparison.Ordinal)
-                || string.Equals(f.Dimension.FallbackColumn, "query_hash", StringComparison.Ordinal));
 
         /* The overlay floor of the #5811 module CTE (ruling C), on every raw route that joins modules (raw and hourly-raw-edges): the later
            of the window start and the map's watermark less the refresh slack. Bound only when that is later than the start, so a compile
