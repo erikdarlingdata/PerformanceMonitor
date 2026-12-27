@@ -297,15 +297,29 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #13800: a load awaits its strip before its comparison. A selection the strip carries over begins a newer read, so the load is then no longer the
-    /// newest and compares nothing. The strip outlives a superseded pass, and this wait ends with the pass. Without a comparison nothing waits.
+    /// #13800: a load awaits its strip before its comparison. A selection the strip carries over takes the grid from the load, which then compares nothing
+    /// and waits for that read. The strip outlives a superseded pass, and this wait ends with the pass. Without a comparison nothing waits.
     /// </summary>
-    private static async Task StripBeforeComparisonAsync(BegunComparison begun, Task strip, CancellationToken ct = default)
+    private static async Task StripBeforeComparisonAsync(BegunComparison begun, StripGridReads.Ticket mine, Task strip, CancellationToken ct = default)
     {
         if (begun.Choice.Compare <= 0) return;
 
+        await strip.WaitAsync(ReadScope.Effective(ct));
+        await NewerPickAsync(begun, mine, ct);
+    }
+
+    /// <summary>#13800: keeps the pass open while a pick that took over from its load compares. Otherwise the next auto-refresh starts over, and a comparison
+    /// slower than the interval never lands.</summary>
+    private static async Task NewerPickAsync(BegunComparison? begun, StripGridReads.Ticket? mine, CancellationToken ct = default)
+    {
+        if (begun is not { Choice.Compare: > 0 } || mine is null) return;
+
         var token = ReadScope.Effective(ct);
-        await strip.WaitAsync(token);
+        while (mine.NewerPick is { IsCompleted: false } pick)
+        {
+            await pick.WaitAsync(token);
+        }
+
         token.ThrowIfCancellationRequested();
     }
 

@@ -872,7 +872,7 @@ public partial class ServerTab : UserControl
     /// </summary>
     private async System.Threading.Tasks.Task RefreshQueryStoreByDurationAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
-        var mine = BeginLoad(_queryStoreGridReads, hoursBack, fromDate, toDate);
+        var mine = BeginLoad(_queryStoreGridReads, hoursBack, fromDate, toDate, CurrentComparisonChoice);
         TimeRangeSlicerControl? unreadStrip = QueryStoreSlicer; // the strip's own load settles it once started
         var strip = Task.CompletedTask;
         var (pickedStart, pickedEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
@@ -907,7 +907,7 @@ public partial class ServerTab : UserControl
                 () => { unreadStrip = null; strip = LoadQueryStoreSlicerAsync(mine, ct); },
                 async () =>
                 {
-                    await StripBeforeComparisonAsync(comparison, strip, ct);
+                    await StripBeforeComparisonAsync(comparison, mine, strip, ct);
                     if (mine.IsNewest) await RefreshQueryStoreComparisonAsync(comparison, windowStart, windowEnd);
                 },
                 async () =>
@@ -931,6 +931,7 @@ public partial class ServerTab : UserControl
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshQueryStoreByDurationAsync failed: {ex.Message}");
             FailComparison(comparison);
             SettleFailedStrip(mine, unreadStrip);
+            await NewerPickAsync(comparison, mine, ct);
         }
     }
 
@@ -1003,7 +1004,7 @@ public partial class ServerTab : UserControl
                 case TopQueriesByDurationSubTabIndex: // Top Queries by Duration
                     /* One pair of instants for the grid read, the strip load, the comparison and the banner. */
                     var (topQueriesStart, topQueriesEnd) = QueriesWindowUtc(hoursBack, fromDate, toDate, DateTime.UtcNow);
-                    var statsMine = _queryStatsReads.BeginLoad(topQueriesStart, topQueriesEnd);
+                    var statsMine = _queryStatsReads.BeginLoad(topQueriesStart, topQueriesEnd, CurrentComparisonChoice);
                     load = (statsMine, QueryStatsSlicer);
                     var statsComparison = BeginComparison(TopQueriesByDurationSubTabIndex, topQueriesStart, topQueriesEnd);
                     comparison = statsComparison;
@@ -1018,7 +1019,7 @@ public partial class ServerTab : UserControl
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(QueryStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
                     load = null;
-                    await StripBeforeComparisonAsync(statsComparison, LoadQueryStatsSlicerAsync(topQueriesStart, topQueriesEnd, statsMine));
+                    await StripBeforeComparisonAsync(statsComparison, statsMine, LoadQueryStatsSlicerAsync(topQueriesStart, topQueriesEnd, statsMine));
                     if (statsMine.IsNewest)
                     {
                         /* #4284: the comparison and the banner both read UTC collection_time, so they
@@ -1033,7 +1034,7 @@ public partial class ServerTab : UserControl
                 case 3: // Top Procedures by Duration
                     /* One pair of instants for the grid read, the range its history windows open with, the comparison and the banner (#13618). */
                     var (topProcsStart, topProcsEnd) = QueriesWindowUtc(hoursBack, fromDate, toDate, DateTime.UtcNow);
-                    var procMine = _procStatsReads.BeginLoad(topProcsStart, topProcsEnd);
+                    var procMine = _procStatsReads.BeginLoad(topProcsStart, topProcsEnd, CurrentComparisonChoice);
                     load = (procMine, ProcStatsSlicer);
                     var procComparison = BeginComparison(3, topProcsStart, topProcsEnd);
                     comparison = procComparison;
@@ -1047,7 +1048,7 @@ public partial class ServerTab : UserControl
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
                     load = null;
-                    await StripBeforeComparisonAsync(procComparison, LoadProcStatsSlicerAsync(procMine));
+                    await StripBeforeComparisonAsync(procComparison, procMine, LoadProcStatsSlicerAsync(procMine));
                     if (procMine.IsNewest)
                     {
                         /* #4284: UTC comparison and banner window, computed once -- see the twin comment
@@ -1097,6 +1098,7 @@ public partial class ServerTab : UserControl
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshQueriesAsync failed: {ex.Message}");
             FailComparison(comparison);
             SettleFailedStrip(load?.Mine, load?.Strip);
+            await NewerPickAsync(comparison, load?.Mine);
         }
     }
 

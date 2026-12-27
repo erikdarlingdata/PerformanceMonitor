@@ -98,10 +98,10 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>#13019: starts a load of the tab's window on <paramref name="reads"/>.</summary>
-    private static StripGridReads.Ticket BeginLoad(StripGridReads reads, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private static StripGridReads.Ticket BeginLoad(StripGridReads reads, int hoursBack, DateTime? fromDate, DateTime? toDate, ComparisonChoice? choice = null)
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-        return reads.BeginLoad(startUtc, endUtc);
+        return reads.BeginLoad(startUtc, endUtc, choice);
     }
 
     /// <summary>#13019: after a failed load or strip read, the strip raises its pick again or says it did not load (<see cref="StripGridReads.Ticket.StripAfterFailure"/>).</summary>
@@ -306,6 +306,12 @@ public partial class ServerTab : UserControl
 
     private async void OnQueryStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
+        if (e.Carried && _queryStatsReads.LoadsAnotherChoice(CurrentComparisonChoice)) return;
+        await (_queryStatsReads.Picking = PickQueryStatsAsync(e));
+    }
+
+    private async System.Threading.Tasks.Task PickQueryStatsAsync(Controls.SlicerRangeEventArgs e)
+    {
         var mine = _queryStatsReads.BeginPick();
         var comparison = BeginComparison(TopQueriesByDurationSubTabIndex, e);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
@@ -469,6 +475,12 @@ public partial class ServerTab : UserControl
 
     private async void OnQueryStoreSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
+        if (e.Carried && _queryStoreGridReads.LoadsAnotherChoice(CurrentComparisonChoice)) return;
+        await (_queryStoreGridReads.Picking = PickQueryStoreAsync(e));
+    }
+
+    private async System.Threading.Tasks.Task PickQueryStoreAsync(Controls.SlicerRangeEventArgs e)
+    {
         var mine = _queryStoreGridReads.BeginPick();
         var comparison = BeginComparison(4, e);
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
@@ -537,6 +549,12 @@ public partial class ServerTab : UserControl
     }
 
     private async void OnProcStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
+    {
+        if (e.Carried && _procStatsReads.LoadsAnotherChoice(CurrentComparisonChoice)) return;
+        await (_procStatsReads.Picking = PickProcStatsAsync(e));
+    }
+
+    private async System.Threading.Tasks.Task PickProcStatsAsync(Controls.SlicerRangeEventArgs e)
     {
         var mine = _procStatsReads.BeginPick();
         var comparison = BeginComparison(3, e);
