@@ -142,7 +142,7 @@ public static partial class CustomViewValidation
             ["get_pg_database_trend"] = new ReadPanelParam[] { new("server", false), new("database", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
             ["get_pg_standby_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_pg_replication_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
-            ["get_pg_blocking"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
+            ["get_pg_blocking"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("one_per_root", false), new("as_of", false) },
             ["get_pg_blocking_tree"] = new ReadPanelParam[] { new("server", false), new("captured_at", true) },
             ["get_pg_database_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_index_usage"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },

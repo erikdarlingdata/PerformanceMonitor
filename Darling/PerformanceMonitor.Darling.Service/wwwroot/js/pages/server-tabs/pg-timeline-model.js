@@ -128,16 +128,6 @@ function marksOf(rows, timeKey, textOf) {
   return out.sort((a, b) => a.t - b.t);
 }
 
-/** One chain per root. The reply is worst first, so the first of a root is the sample the Viewer marks. Backend id 0 is an unresolved root, told apart by its PID. */
-function oneChainPerRoot(chains) {
-  const seen = new Set();
-  return chains.filter((c) => {
-    const id = c.root_backend_id;
-    const key = id == null || String(id) === "0" ? "pid:" + c.root_pid : "bid:" + id;
-    return !seen.has(key) && seen.add(key);
-  });
-}
-
 /** What a logged run was about. A run stored without its `autovacuum` part has only its time. */
 function autovacuumRunText(r) {
   if (!r.autovacuum) return "Autovacuum run";
@@ -147,7 +137,7 @@ function autovacuumRunText(r) {
 /** The reads the timeline asks, by key: `[key, tool param overrides, row cap or 0]`. The tool name comes from the registry. */
 export const TIMELINE_READ_PARAMS = {
   waits: {}, cpu: {}, server: {}, checkpoints: {},
-  blocking: { limit: 50 }, deadlocks: { limit: 25 }, config: { limit: 100 },
+  blocking: { limit: 50, one_per_root: true }, deadlocks: { limit: 25 }, config: { limit: 100 },
   schema: { limit: 50 }, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { family: "autovacuum", limit: 100 }, events: { limit: 50 },
   /* #12339: the alert log is the engine-neutral get_alert_history, scoped to this server by the same `server` parameter; newest first. */
   alerts: { limit: 100 },
@@ -212,9 +202,8 @@ export function buildTimeline(reads, window) {
 
   const rows = [
     markerRow("blocking", "Blocking roots", "#2a78d6", reads.blocking, "blocking",
-      marksOf(oneChainPerRoot(rowsOf(reads.blocking, "chains")), "captured_at", (r) => (r.root_pid === 0 ? "Prepared transaction" : "Root PID " + r.root_pid) + (r.total_victims != null ? ", " + r.total_victims + " blocked" : "")),
-      /* The limit counts samples, and one root can have many. */
-      TIMELINE_READ_PARAMS.blocking.limit, (n) => "from the worst " + n + " samples"),
+      marksOf(rowsOf(reads.blocking, "chains"), "captured_at", (r) => (r.root_pid === 0 ? "Prepared transaction" : "Root PID " + r.root_pid) + (r.total_victims != null ? ", " + r.total_victims + " blocked" : "")),
+      TIMELINE_READ_PARAMS.blocking.limit, (n) => "worst " + n + " shown"),
     markerRow("deadlocks", "Deadlocks", "#ef5350", reads.deadlocks, "deadlocks",
       marksOf(rowsOf(reads.deadlocks, "deadlocks"), "occurred_at", () => "Deadlock"), TIMELINE_READ_PARAMS.deadlocks.limit),
     markerRow("config", "Config changes", "#ffb74d", reads.config, "configuration changes",

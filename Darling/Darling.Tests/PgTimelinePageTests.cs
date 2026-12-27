@@ -134,10 +134,11 @@ public sealed class PgTimelinePageTests
         Assert.All(capped.GetProperty("whole").EnumerateArray(), note => Assert.Equal(JsonValueKind.Null, note.ValueKind));
     }
 
-    /// <summary>#13525: a root that was sampled many times is one mark, at its worst sample.</summary>
+    /// <summary>#13525: the page asks for one chain per root and marks each root of the reply at its worst sample.</summary>
     [Fact]
     public void ABlockingRootIsMarkedOnce_AtItsWorstSample()
     {
+        Assert.True(Run().GetProperty("asksOnePerRoot").GetBoolean());
         Assert.Equal(
             new[] { "4: Root PID 77, 3 blocked", "6: Prepared transaction, 2 blocked", "7: Root PID 88, 1 blocked", "9: Root PID 77, 5 blocked" },
             Strings(Run().GetProperty("sampledRoots")));

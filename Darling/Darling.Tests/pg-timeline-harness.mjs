@@ -74,13 +74,11 @@ const cappedRows = (truncated) => {
   }, window).rows;
   return ["blocking", "deadlocks", "config"].map((key) => rows.find((r) => r.key === key).capNote);
 };
-/* #13525: the reply's own order, worst first. Backend 11 is sampled twice, PID 77 is used again by backend 12, and backend id 0 falls back to the PID. */
-const sampledRoots = mod.buildTimeline({ ...answers, blocking: data({ chains: [
+/* #13525: a one_per_root reply, worst first. PID 77 was used by two backends, and a root with backend id 0 is known by its PID. */
+const sampledRoots = mod.buildTimeline({ ...answers, blocking: data({ one_per_root: true, chains: [
   { captured_at: T(9), root_pid: 77, root_backend_id: "11", total_victims: 5 },
-  { captured_at: T(2), root_pid: 77, root_backend_id: "11", total_victims: 4 },
   { captured_at: T(4), root_pid: 77, root_backend_id: "12", total_victims: 3 },
   { captured_at: T(6), root_pid: 0, root_backend_id: "0", total_victims: 2 },
-  { captured_at: T(5), root_pid: 0, root_backend_id: "0", total_victims: 1 },
   { captured_at: T(7), root_pid: 88, root_backend_id: "0", total_victims: 1 },
 ] }) }, window).rows.find((r) => r.key === "blocking").markers;
 /* #12904: a page whose only runs fell before a picked start is a data answer with no events. */
@@ -136,6 +134,7 @@ console.log(JSON.stringify({
   restarts: row("restarts").markers.map((m) => m.text),
   blocking: row("blocking").markers.map((m) => m.text),
   cappedLists: { cut: cappedRows(true), whole: cappedRows(false), limits: ["blocking", "deadlocks", "config"].map((key) => mod.TIMELINE_READ_PARAMS[key].limit ?? null) },
+  asksOnePerRoot: mod.TIMELINE_READ_PARAMS.blocking.one_per_root ?? false,
   sampledRoots: sampledRoots.map((m) => new Date(m.t).getUTCMinutes() + ": " + m.text),
   deadlocks: { n: row("deadlocks").markers.length, note: row("deadlocks").note, status: row("deadlocks").status },
   config: { n: row("config").markers.length, note: row("config").note },
