@@ -115,12 +115,17 @@ let sessionFails = false;
 const fleet = [{ server_id: 1, server_name: "SQL01", display_name: "SQL01" }, { server_id: 2, server_name: "SQL02", display_name: "SQL02" }];
 const fetches = [];
 let onListRead = null;
-globalThis.fetch = async (url) => {
+const posted = [];
+globalThis.fetch = async (url, init) => {
   const u = String(url).split("?")[0];
   fetches.push(u);
   const reply = (body, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
   if (u === "/api/session") return sessionFails ? reply({ error: "no session" }, 500) : reply({ can_edit: true, can_own: true });
   if (u === "/api/fleet") return reply({ cards: fleet.slice() });
+  if (u === "/api/views" && init && init.method === "POST") {
+    posted.push(JSON.parse(init.body));
+    return reply({ id: 900 + posted.length }, 201);
+  }
   if (u === "/api/views") {
     if (onListRead) onListRead();
     return listFails ? reply({ error: "the store is down" }, 500) : reply(list);
@@ -309,6 +314,58 @@ try {
     Date.now = realNow;
   }
   out.canEditPoll = { names: namesOf(main3), templateMenus: withClass(main3, "template-menu").length, newView: newViewLinks(main3), hasImportBox: importBox(main3) !== null, servers: pickerServers(templateMenu(main3)) };
+
+  /* #13727: the ready-made dashboards follow the picked server's engine. Every button in the hero's row and in its menu is clicked, and
+     what each one posts is recorded. */
+  const clickAll = async (node, cls) => {
+    const from = posted.length;
+    for (const b of all(node, (n) => n.tag === "button" && withClass(n, cls)[0] === n)) {
+      fire(b, "click");
+      await settle();
+    }
+    return posted.slice(from).map((v) => ({ name: v.name, reads: v.definition.panels.map((p) => p.read) }));
+  };
+  const offers = async (node) => ({ pick: all(node, (n) => n.tag === "select")[0].value, row: await clickAll(starterRow(node), "hero-chip"), menu: await clickAll(templateMenu(node), "template-item") });
+  const pick = (node, value) => {
+    for (const area of [starterRow(node), templateMenu(node)]) {
+      const select = all(area, (n) => n.tag === "select")[0];
+      select.value = value;
+      fire(select, "change");
+    }
+  };
+  const setFleet = (...cards) => fleet.splice(0, fleet.length, ...cards);
+  const card = (id, name, kind) => ({ server_id: id, server_name: name, display_name: name, ...(kind ? { engine_kind: kind } : {}) });
+  const main4 = new FakeNode("main");
+  main4.isRoot = true;
+  list = [];
+  setFleet(card(1, "PG01", "aurora-postgres"), card(2, "SQL01"));
+  await page.renderViewList(main4);
+  await settle();
+  out.engines = { postgresFirst: await offers(hero(main4)) };
+  pick(hero(main4), "SQL01");
+  out.engines.sqlPicked = await offers(hero(main4));
+  pick(hero(main4), "PG01");
+  setFleet(card(3, "AAA01"), card(1, "PG01", "aurora-postgres"), card(2, "SQL01"));
+  const chipBefore = withClass(main4, "hero-chip")[0];
+  await page.renderViewList(main4, { poll: true });
+  await settle();
+  out.engines.chipKept = withClass(main4, "hero-chip")[0] === chipBefore;
+  out.engines.pollKeepsPick = await offers(hero(main4));
+  setFleet(card(3, "AAA01"), card(2, "SQL01"));
+  await page.renderViewList(main4, { poll: true });
+  await settle();
+  out.engines.pickGone = await offers(hero(main4));
+  setFleet(card(3, "AAA01", "azure-postgres"), card(2, "SQL01"));
+  await page.renderViewList(main4, { poll: true });
+  await settle();
+  out.engines.engineLearned = await offers(hero(main4));
+
+  /* The line panels of the PostgreSQL dashboards, for the live tests of the reads they draw. */
+  const { DASHBOARD_TEMPLATES } = await import(pathToFileURL(path.join(scratch, "view-templates.js")).href);
+  out.postgresLines = DASHBOARD_TEMPLATES.filter((t) => t.engine === "postgres")
+    .flatMap((t) => t.make("PG01").definition.panels)
+    .filter((p) => p.viz === "line")
+    .map((p) => ({ read: p.read, rowsKey: p.rowsKey, keys: [p.xKey, ...p.series.map((s) => s.key)] }));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
   fs.rmSync(scratch2, { recursive: true, force: true });

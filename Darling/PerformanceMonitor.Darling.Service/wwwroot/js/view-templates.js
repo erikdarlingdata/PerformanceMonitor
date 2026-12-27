@@ -10,8 +10,8 @@
  * Starter DASHBOARD templates (#2476) — the dashboard twin of notebook.js's NOTEBOOK_TEMPLATES.
  *
  * No custom view ships seeded, so a new user's Custom Views page is empty and the composer is a blank canvas
- * over a 82-read catalog. These are five ready-made dashboards a reader can create in one click, pointed at a
- * server they pick.
+ * over a 82-read catalog. These are ready-made dashboards a reader can create in one click, pointed at a
+ * server they pick. `engine` says which servers a template fits: "sqlserver" or "postgres" (every PostgreSQL kind).
  *
  * They are TEMPLATES, not seeded rows. A seeded row would need a migration rung, a StorageVersion bump, four
  * pinned test files and a viewer probe sentinel — for content that is not schema — and it would resurrect itself
@@ -37,10 +37,11 @@
 
 import { READ_FIELDS } from "./read-fields.js";
 
-/** The templates. Each `make(server)` returns a {name, description, definition} ready to POST to /api/views. */
+/** The templates, SQL Server first. Each `make(server)` returns a {name, description, definition} ready to POST to /api/views. */
 export const DASHBOARD_TEMPLATES = [
   {
     key: "server-health",
+    engine: "sqlserver",
     label: "Server health at a glance",
     description: "Load, memory, waits and collection health.",
     make: (server) => ({
@@ -114,6 +115,7 @@ export const DASHBOARD_TEMPLATES = [
 
   {
     key: "cpu-investigation",
+    engine: "sqlserver",
     label: "CPU investigation",
     description: "CPU use, scheduler pressure and the top queries and procedures by CPU.",
     make: (server) => ({
@@ -169,6 +171,7 @@ export const DASHBOARD_TEMPLATES = [
 
   {
     key: "blocking-deadlocks",
+    engine: "sqlserver",
     label: "Blocking and deadlocks",
     description: "Blocking and deadlock trends, chains and victims.",
     make: (server) => ({
@@ -226,6 +229,7 @@ export const DASHBOARD_TEMPLATES = [
 
   {
     key: "memory-pressure",
+    engine: "sqlserver",
     label: "Memory pressure",
     description: "Target and total memory, clerks, grants and plan cache size.",
     make: (server) => ({
@@ -322,6 +326,7 @@ export const DASHBOARD_TEMPLATES = [
 
   {
     key: "configuration-review",
+    engine: "sqlserver",
     label: "Configuration review",
     description: "Server and database settings, audit results, trace flags and recent changes.",
     make: (server) => ({
@@ -407,6 +412,260 @@ export const DASHBOARD_TEMPLATES = [
               { key: "old_value_configured", label: "Old" },
               { key: "new_value_configured", label: "New" },
             ],
+          },
+        ],
+      },
+    }),
+  },
+
+  {
+    key: "pg-server-health",
+    engine: "postgres",
+    label: "Server health at a glance",
+    description: "Transactions, CPU, waits and collection health.",
+    make: (server) => ({
+      name: "Server health at a glance — " + server,
+      description: "Transactions, CPU, waits and collection health for " + server + ".",
+      definition: {
+        panels: [
+          {
+            title: "Transactions per Second",
+            read: "get_pg_server_trend",
+            params: { server, hours: 24 },
+            viz: "line",
+            span: 2,
+            rowsKey: "points",
+            xKey: "collection_time",
+            format: "num1",
+            unit: "tx/sec",
+            emptyText: "No transaction samples in this window. A rate needs two collections.",
+            series: [
+              { key: "transactions_per_second", label: "Transactions" },
+            ],
+          },
+          {
+            title: "Instance CPU",
+            read: "get_pg_cpu_utilization",
+            params: { server, hours: 24 },
+            viz: "line",
+            span: 2,
+            ...READ_FIELDS.get_pg_cpu_utilization.line,
+            /* Only a cloud provider reports this figure, so a self-hosted server draws no panel. */
+            hideWhenNotCollected: true,
+            hideEmptySeries: true,
+          },
+          {
+            title: "Wait Stats",
+            read: "get_pg_wait_stats",
+            params: { server, hours: 24, limit: 20 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_wait_stats.table,
+          },
+          {
+            title: "Collection Health",
+            read: "get_collection_health",
+            params: { server },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_collection_health.table,
+          },
+        ],
+      },
+    }),
+  },
+
+  {
+    key: "pg-query-load",
+    engine: "postgres",
+    label: "Query load",
+    description: "Wait load, top queries and top functions.",
+    make: (server) => ({
+      name: "Query load — " + server,
+      description: "Wait load, top queries and top functions on " + server + ".",
+      definition: {
+        panels: [
+          {
+            title: "Wait Load",
+            read: "get_pg_wait_load_trend",
+            params: { server, hours: 24 },
+            viz: "line",
+            span: 2,
+            rowsKey: "points",
+            xKey: "collection_time",
+            format: "num2",
+            unit: "ms/sec",
+            emptyText: "No wait load in this window. A rate needs two collections.",
+            series: [
+              { key: "total_wait_ms_per_second", label: "Wait ms/sec" },
+            ],
+          },
+          {
+            title: "Top Queries",
+            read: "get_pg_top_queries",
+            params: { server, hours: 24, limit: 20 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_top_queries.table,
+          },
+          {
+            title: "Top Functions",
+            read: "get_pg_top_functions",
+            params: { server, hours: 24, limit: 20 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_top_functions.table,
+          },
+        ],
+      },
+    }),
+  },
+
+  {
+    key: "pg-blocking-and-deadlocks",
+    engine: "postgres",
+    label: "Blocking and deadlocks",
+    description: "Sessions, blocking chains and deadlocks.",
+    make: (server) => ({
+      name: "Blocking and deadlocks — " + server,
+      description: "Sessions, blocking chains and deadlocks on " + server + ".",
+      definition: {
+        panels: [
+          {
+            title: "Sessions",
+            read: "get_pg_session_states",
+            params: { server, hours: 24, limit: 20 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_session_states.table,
+          },
+          {
+            title: "Blocking",
+            read: "get_pg_blocking",
+            params: { server, hours: 24, limit: 20 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_blocking.table,
+          },
+          {
+            title: "Deadlocks",
+            read: "get_pg_deadlocks",
+            params: { server, hours: 24, limit: 20 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_deadlocks.table,
+          },
+        ],
+      },
+    }),
+  },
+
+  {
+    key: "pg-vacuum",
+    engine: "postgres",
+    label: "Vacuum and transaction IDs",
+    description: "Tables due for vacuum, wraparound risk, xmin holders and running workers.",
+    make: (server) => ({
+      name: "Vacuum and transaction IDs — " + server,
+      description: "Autovacuum health, wraparound risk, xmin holders and running workers on " + server + ".",
+      definition: {
+        panels: [
+          {
+            title: "Autovacuum Health",
+            read: "get_pg_autovacuum_health",
+            params: { server, hours: 24, limit: 20 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_autovacuum_health.table,
+          },
+          {
+            title: "Wraparound Risk",
+            read: "get_pg_wraparound_risk",
+            params: { server, hours: 24 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_wraparound_risk.table,
+          },
+          {
+            title: "xmin Horizon",
+            read: "get_pg_xmin_horizon",
+            params: { server, hours: 24 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_xmin_horizon.table,
+          },
+          {
+            title: "Autovacuum Workers",
+            read: "get_pg_autovacuum_workers",
+            params: { server, hours: 24 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_autovacuum_workers.table,
+          },
+        ],
+      },
+    }),
+  },
+
+  {
+    key: "pg-storage-and-replication",
+    engine: "postgres",
+    label: "Storage and replication",
+    description: "Disk use, capacity forecast, checkpoints, replication slots and replicas.",
+    make: (server) => ({
+      name: "Storage and replication — " + server,
+      description: "Disk use, capacity forecast, checkpoints, replication slots and replicas for " + server + ".",
+      definition: {
+        panels: [
+          {
+            title: "Disk Usage",
+            read: "get_pg_disk_usage",
+            params: { server, hours: 24 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_disk_usage.table,
+          },
+          {
+            title: "Capacity Forecast",
+            read: "get_pg_capacity_forecast",
+            params: { server },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_capacity_forecast.table,
+          },
+          {
+            title: "Checkpoints",
+            read: "get_pg_checkpoint_trend",
+            params: { server, hours: 24 },
+            viz: "line",
+            span: 2,
+            rowsKey: "points",
+            xKey: "collection_time",
+            format: "int",
+            unit: "checkpoints",
+            emptyText: "No checkpoint samples in this window. A count needs two collections.",
+            series: [
+              { key: "checkpoints_timed", label: "Timed" },
+              { key: "checkpoints_requested", label: "Requested" },
+              { key: "restartpoints", label: "Restart points" },
+            ],
+            hideEmptySeries: true,
+          },
+          {
+            title: "Replication Slots",
+            read: "get_pg_replication_slots",
+            params: { server, hours: 24 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_replication_slots.table,
+          },
+          {
+            title: "Replicas",
+            read: "get_pg_replication_stats",
+            params: { server, hours: 24, limit: 20 },
+            viz: "table",
+            span: 2,
+            ...READ_FIELDS.get_pg_replication_stats.table,
           },
         ],
       },
