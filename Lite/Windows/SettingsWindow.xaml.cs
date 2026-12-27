@@ -921,10 +921,10 @@ public partial class SettingsWindow : Window
         LrqExcludeBackupsCheckBox.IsChecked = App.AlertLongRunningQueryExcludeBackups;
         LrqExcludeMiscWaitsCheckBox.IsChecked = App.AlertLongRunningQueryExcludeMiscWaits;
         LrqExcludeCdcCheckBox.IsChecked = App.AlertLongRunningQueryExcludeCdc;
-        AlertLrqExcludedProgramNamePrefixesBox.Text = SettingsListText.Join(App.AlertLongRunningQueryExcludedProgramNamePrefixes);
-        AlertLrqExcludedLoginsBox.Text = SettingsListText.Join(App.AlertLongRunningQueryExcludedLogins);
-        AlertExcludedDatabasesBox.Text = SettingsListText.Join(App.AlertExcludedDatabases);
-        AlertExcludedVolumesBox.Text = SettingsListText.Join(App.AlertExcludedVolumes);
+        FillList(AlertLrqExcludedProgramNamePrefixesBox, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+        FillList(AlertLrqExcludedLoginsBox, App.AlertLongRunningQueryExcludedLogins);
+        FillList(AlertExcludedDatabasesBox, App.AlertExcludedDatabases);
+        FillList(AlertExcludedVolumesBox, App.AlertExcludedVolumes);
         AlertTempDbSpaceCheckBox.IsChecked = App.AlertTempDbSpaceEnabled;
         AlertTempDbSpaceThresholdBox.Text = App.AlertTempDbSpaceThresholdPercent.ToString();
         AlertTempDbLogSpaceCheckBox.IsChecked = App.AlertTempDbLogSpaceEnabled;
@@ -1003,6 +1003,22 @@ public partial class SettingsWindow : Window
 
         return true;
     }
+
+    /// <summary>The text of each exclusion list box when it was filled or last applied. A box that still shows it was not edited.</summary>
+    private readonly Dictionary<System.Windows.Controls.TextBox, string> _listTextAsFilled = new();
+
+    private void FillList(System.Windows.Controls.TextBox box, List<string> entries)
+    {
+        box.Text = SettingsListText.Join(entries);
+        _listTextAsFilled[box] = box.Text;
+    }
+
+    /// <summary>The list a Save takes from a box: <paramref name="current"/> while the box is unedited, so a change
+    /// <c>update_alert_settings</c> made since the window opened stays. Otherwise the box's text.</summary>
+    private List<string> ReadList(System.Windows.Controls.TextBox box, List<string> current, Func<string?, List<string>> split) =>
+        _listTextAsFilled.TryGetValue(box, out var filled) && string.Equals(box.Text, filled, StringComparison.Ordinal)
+            ? current.ToList()
+            : split(box.Text);
 
     /// <summary>Reads a whole-number box. A value that is not a number from <paramref name="min"/> to <paramref name="max"/> adds one error
     /// naming the box, so Save stops instead of changing the value (#12944).</summary>
@@ -1117,18 +1133,26 @@ public partial class SettingsWindow : Window
            EMPTY list, persisted as such below: the seeded defaults are defaults, and clearing one is the
            operator's decision to evaluate that arm's sessions. */
         /* #12805: the same limit the web and update_alert_settings give these lists. A refused list keeps the stored one. */
-        var excludedPrefixes = SettingsListText.Read(AlertLrqExcludedProgramNamePrefixesBox.Text, App.AlertLongRunningQueryExcludedProgramNamePrefixes, SettingsListText.SplitLines);
+        var excludedPrefixes = ReadList(AlertLrqExcludedProgramNamePrefixesBox, App.AlertLongRunningQueryExcludedProgramNamePrefixes, SettingsListText.SplitLines);
         if (LongRunningQueryExclusions.Refusal(excludedPrefixes, "Excluded program name prefixes") is { } tooManyPrefixes)
             validationErrors.Add(tooManyPrefixes, AlertLrqExcludedProgramNamePrefixesBox);
         else
+        {
             App.AlertLongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(excludedPrefixes).ToList();
-        var excludedLogins = SettingsListText.Read(AlertLrqExcludedLoginsBox.Text, App.AlertLongRunningQueryExcludedLogins, SettingsListText.SplitLines);
+            _listTextAsFilled[AlertLrqExcludedProgramNamePrefixesBox] = AlertLrqExcludedProgramNamePrefixesBox.Text;
+        }
+        var excludedLogins = ReadList(AlertLrqExcludedLoginsBox, App.AlertLongRunningQueryExcludedLogins, SettingsListText.SplitLines);
         if (LongRunningQueryExclusions.Refusal(excludedLogins, "Excluded logins") is { } tooManyLogins)
             validationErrors.Add(tooManyLogins, AlertLrqExcludedLoginsBox);
         else
+        {
             App.AlertLongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(excludedLogins).ToList();
-        App.AlertExcludedDatabases = SettingsListText.Read(AlertExcludedDatabasesBox.Text, App.AlertExcludedDatabases, SettingsListText.SplitLines);
-        App.AlertExcludedVolumes = SettingsListText.Read(AlertExcludedVolumesBox.Text, App.AlertExcludedVolumes, text => VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(text)).ToList());
+            _listTextAsFilled[AlertLrqExcludedLoginsBox] = AlertLrqExcludedLoginsBox.Text;
+        }
+        App.AlertExcludedDatabases = ReadList(AlertExcludedDatabasesBox, App.AlertExcludedDatabases, SettingsListText.SplitLines);
+        App.AlertExcludedVolumes = ReadList(AlertExcludedVolumesBox, App.AlertExcludedVolumes, text => VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(text)).ToList());
+        _listTextAsFilled[AlertExcludedDatabasesBox] = AlertExcludedDatabasesBox.Text;
+        _listTextAsFilled[AlertExcludedVolumesBox] = AlertExcludedVolumesBox.Text;
         App.AlertTempDbSpaceEnabled =AlertTempDbSpaceCheckBox.IsChecked == true;
         if (WholeNumberBox(AlertTempDbSpaceThresholdBox, 1, 100, "tempdb space usage over (%)", validationErrors, out var tdbValue))
             App.AlertTempDbSpaceThresholdPercent = tdbValue;
@@ -1383,6 +1407,8 @@ public partial class SettingsWindow : Window
         AnalysisNotifySeverityBox.Text = "1.5";
         AnalysisNotifyCooldownBox.Text = "360";
         AnalysisUncorroboratedDigestCheckBox.IsChecked = true;
+        /* Restored defaults are an edit, even where a box already showed them. */
+        _listTextAsFilled.Clear();
         AlertExcludedDatabasesBox.Text = "";
         AlertExcludedVolumesBox.Text = "";
         /* #3653 (A5, Q5): "defaults" for the opt-out knob are the SEEDS, not empty boxes. */
