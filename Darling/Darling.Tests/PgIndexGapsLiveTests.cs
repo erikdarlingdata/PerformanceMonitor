@@ -269,9 +269,9 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
         await DarlingMcpTestData.RegisterServerAsync(connection, 912138, "idxgap-run", ct);
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
-        async Task<string> StatusAsync()
+        async Task<string> StatusAsync(string? database = null)
         {
-            using var doc = JsonDocument.Parse(await DarlingMcpPgIndexGapsTools.GetPgIndexGaps(dataSource, "idxgap-run", hours_back: 48, cancellationToken: ct));
+            using var doc = JsonDocument.Parse(await DarlingMcpPgIndexGapsTools.GetPgIndexGaps(dataSource, "idxgap-run", hours_back: 48, database_name: database, cancellationToken: ct));
             return doc.RootElement.GetProperty("status").GetString()!;
         }
         async Task RunAsync(DateTime at, string status, string? note, string collector = "pg_index_gaps") =>
@@ -295,6 +295,31 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
         /* A clean run in the window with no finding stored: the collector looked and found nothing. It is the server's newest collection, so the server is not offline. */
         await RunAsync(now.AddMinutes(-1), "SUCCESS", null);
         Assert.Equal("empty", await StatusAsync());
+
+        /* #13451: the clean run did not look at an excluded database or at one the server does not have. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', ARRAY['left_out', 'scratch_*'])", 912138, "idxgap-run");
+        foreach (var database in new[] { "collected", "left_out", "scratch_1" })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 0)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-1)), 912138, "idxgap-run", database);
+        }
+
+        await RunAsync(now.AddMinutes(-1), "SUCCESS", null, collector: "pg_function_stats");
+        async Task<string> FunctionStatusAsync(string database)
+        {
+            using var doc = JsonDocument.Parse(await DarlingMcpPgFunctionTools.GetPgTopFunctions(dataSource, "idxgap-run", database_name: database, cancellationToken: ct));
+            return doc.RootElement.GetProperty("status").GetString()!;
+        }
+
+        Assert.Equal("empty", await StatusAsync("collected"));
+        Assert.Equal("empty", await FunctionStatusAsync("collected"));
+        foreach (var database in new[] { "left_out", "scratch_1", "no_such_database" })
+        {
+            Assert.Equal("not_collected", await StatusAsync(database));
+            Assert.Equal("not_collected", await FunctionStatusAsync(database));
+        }
     }
 
     /// <summary>

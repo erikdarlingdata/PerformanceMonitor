@@ -215,8 +215,8 @@ public sealed class AsOfWindowAnchorTests : IClassFixture<SharedDuckDbFixture>, 
         /* sample_time is the monitored server's LOCAL wall clock, so the fixture is seeded in that base —
            the read's window is server-local and the anchor arrives in UTC, and the point of the test is
            that the conversion between them happens exactly once. */
-        await SeedCpuAsync(incident.AddMinutes(offset), 91);
-        await SeedCpuAsync(now.AddMinutes(-10).AddMinutes(offset), 12);
+        await SeedCpuAsync(incident, offset, 91);
+        await SeedCpuAsync(now.AddMinutes(-10), offset, 12);
 
         var anchored = await McpCpuTools.GetCpuUtilization(
             _dataService, _serverManager, "TestServer", 4, incident.AddMinutes(30).ToString("o"));
@@ -274,7 +274,7 @@ public sealed class AsOfWindowAnchorTests : IClassFixture<SharedDuckDbFixture>, 
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private async Task SeedCpuAsync(DateTime at, int sqlCpu)
+    private async Task SeedCpuAsync(DateTime measuredUtc, int offsetMinutes, int sqlCpu)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var conn = await SeedConnectionAsync();
@@ -286,9 +286,9 @@ public sealed class AsOfWindowAnchorTests : IClassFixture<SharedDuckDbFixture>, 
             VALUES ($1, $2, $3, 'TestServer', $4, $5, 0)";
         void P(object v) => cmd.Parameters.Add(new DuckDBParameter { Value = v });
         P(_nextId--);
-        P(at);
+        P(measuredUtc.AddSeconds(30));
         P(_serverId);
-        P(at);
+        P(measuredUtc.AddMinutes(offsetMinutes));
         P(sqlCpu);
         await cmd.ExecuteNonQueryAsync();
     }

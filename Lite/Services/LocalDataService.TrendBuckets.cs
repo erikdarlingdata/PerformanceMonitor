@@ -551,78 +551,57 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// CPU averaged per bucket (#3960). A row with <c>sample_time_utc</c> buckets on it (#7908), so both passes of a repeated
-    /// hour are separate points; a pre-v63 row buckets on server-local <c>sample_time</c>, never mixed. Points are stamped in
-    /// server-local form, in instant order, each at its bucket start clamped to the window's (#11218): UTC arm to $2,
-    /// local arm to $4. A NULL SQL reading counts as 0. A NULL other-process reading (Linux before 2025 CU1, #7682) is not 0:
-    /// it leaves the sample out of other, total, idle and peak-total figures.
+    /// CPU averaged per bucket (#3960). Each sample is windowed and bucketed on the time it was measured (<see cref="CpuSamplesSql"/>, #13535), so
+    /// both passes of a repeated hour are separate points (#7908). Points are stamped in server-local form, in instant order, each at its
+    /// bucket start clamped to the window's (#11218). A NULL SQL reading counts as 0. A NULL other-process reading (Linux before 2025 CU1,
+    /// #7682) is not 0: it leaves the sample out of other, total, idle and peak-total figures.
     /// </summary>
     internal async Task<List<CpuBucketPoint>> GetCpuBucketsAsync(int serverId, int hoursBack, DateTime asOfUtc, ServerClock serverClock, int bucketMinutes)
     {
+        var (startUtc, endUtc) = GetTimeRange(hoursBack, null, null, asOfUtc);
+        var stampsArePlatformUtc = await CpuStampsArePlatformUtcAsync(serverId);
+
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
-        /* The window is a UTC one: hoursBack back from the UTC anchor. A row with a sample_time_utc is compared on
-           it against the UTC bounds; a pre-v63 row with none is compared on its server-local sample_time against
-           the same window in the server's clock, each bound at its own instant, so neither arm applies one offset
-           to the whole window (#4766). */
-        var (startUtc, endUtc) = GetTimeRange(hoursBack, null, null, asOfUtc);
-        var (startTime, endTime) = GetTimeRangeServerLocal(hoursBack, null, null, asOfUtc, serverClock);
-
         command.CommandText = $@"
 SELECT
-    CASE WHEN sample_time_utc IS NULL
-         THEN GREATEST(time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time, {TrendBuckets.OriginSql}), $4)
-         ELSE GREATEST(time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time_utc, {TrendBuckets.OriginSql}), $2)
-    END AS bucket_start,
+    GREATEST(time_bucket(to_minutes(CAST($5 AS INTEGER)), measured_utc, {TrendBuckets.OriginSql}), $2) AS bucket_start,
     AVG(COALESCE(sqlserver_cpu_utilization, 0)) AS sql_server_cpu,
     AVG(other_process_cpu_utilization) AS other_process_cpu,
     AVG(CASE WHEN other_process_cpu_utilization IS NOT NULL THEN COALESCE(sqlserver_cpu_utilization, 0) + other_process_cpu_utilization END) AS total_cpu,
     AVG(CASE WHEN other_process_cpu_utilization IS NOT NULL THEN GREATEST(0, 100 - (COALESCE(sqlserver_cpu_utilization, 0) + other_process_cpu_utilization)) END) AS idle_cpu,
     MAX(COALESCE(sqlserver_cpu_utilization, 0)) AS peak_sql_server_cpu,
     MAX(CASE WHEN other_process_cpu_utilization IS NOT NULL THEN COALESCE(sqlserver_cpu_utilization, 0) + other_process_cpu_utilization END) AS peak_total_cpu,
-    COUNT(*) AS samples,
-    (sample_time_utc IS NULL) AS bucket_is_server_local
-FROM v_cpu_utilization_stats
-WHERE server_id = $1
-AND   (
-          (sample_time_utc IS NOT NULL AND sample_time_utc > $2 AND sample_time_utc <= $3)
-       OR (sample_time_utc IS NULL AND sample_time > $4 AND sample_time <= $5)
-      )
-GROUP BY 1, 9
+    COUNT(*) AS samples
+FROM
+({CpuSamplesSql}
+) AS samples
+GROUP BY 1
 ORDER BY 1";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
         command.Parameters.Add(new DuckDBParameter { Value = endUtc });
-        command.Parameters.Add(new DuckDBParameter { Value = startTime });
-        command.Parameters.Add(new DuckDBParameter { Value = endTime });
+        command.Parameters.Add(new DuckDBParameter { Value = stampsArePlatformUtc });
         command.Parameters.Add(new DuckDBParameter { Value = bucketMinutes });
 
-        /* bucket_start is in UTC for a bucket of rows that had a sample_time_utc and in the server's clock for a bucket of
-           rows that had none, so each is stamped in the server's clock and ordered by its instant, a UTC-cut bucket ahead
-           of a server-local one at the same instant so the two kinds never trade places between reads; a wall-clock start
-           that names two instants takes the first, as ServerClock.ToUtc does. */
-        var items = new List<(DateTime Instant, bool ServerLocal, CpuBucketPoint Point)>();
+        var items = new List<CpuBucketPoint>();
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            var bucketStart = reader.GetDateTime(0);
-            var bucketIsServerLocal = reader.GetBoolean(8);
-            var instant = bucketIsServerLocal ? serverClock.ToUtc(bucketStart) : bucketStart;
-            var stamp = bucketIsServerLocal ? bucketStart : serverClock.ToServerLocal(bucketStart);
-            items.Add((instant, bucketIsServerLocal, new CpuBucketPoint(
-                stamp,
+            items.Add(new CpuBucketPoint(
+                serverClock.ToServerLocal(reader.GetDateTime(0)),
                 ToDouble(reader.GetValue(1)),
                 reader.IsDBNull(2) ? null : ToDouble(reader.GetValue(2)),
                 reader.IsDBNull(3) ? null : ToDouble(reader.GetValue(3)),
                 reader.IsDBNull(4) ? null : ToDouble(reader.GetValue(4)),
                 (int)ToInt64(reader.GetValue(5)),
                 reader.IsDBNull(6) ? null : (int)ToInt64(reader.GetValue(6)),
-                ToInt64(reader.GetValue(7)))));
+                ToInt64(reader.GetValue(7))));
         }
 
-        return items.OrderBy(i => i.Instant).ThenBy(i => i.ServerLocal).Select(i => i.Point).ToList();
+        return items;
     }
 
     /// <summary>
