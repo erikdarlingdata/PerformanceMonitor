@@ -529,14 +529,15 @@ public sealed class DarlingMcpTrendTools
                aggregate row a zero would read as "none observed", which is a measurement we did not make. */
             var aggregated = history.Source != "raw";
 
+            var roundAverages = responseByteBudget is not null;
             var result = rows.Select(r => new
             {
                 collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 execution_count = r.DeltaExecutions,
                 cpu_ms = Math.Round(r.DeltaCpuUs / 1000.0, 2),
                 elapsed_ms = Math.Round(r.DeltaElapsedUs / 1000.0, 2),
-                avg_cpu_ms = Math.Round(r.DeltaExecutions > 0 ? r.DeltaCpuUs / 1000.0 / r.DeltaExecutions : 0, 2),
-                avg_elapsed_ms = Math.Round(r.DeltaExecutions > 0 ? r.DeltaElapsedUs / 1000.0 / r.DeltaExecutions : 0, 2),
+                avg_cpu_ms = AverageMs(r.DeltaExecutions > 0 ? r.DeltaCpuUs / 1000.0 / r.DeltaExecutions : 0, roundAverages),
+                avg_elapsed_ms = AverageMs(r.DeltaExecutions > 0 ? r.DeltaElapsedUs / 1000.0 / r.DeltaExecutions : 0, roundAverages),
                 logical_reads = aggregated ? (long?)null : r.DeltaLogicalReads,
                 logical_writes = aggregated ? (long?)null : r.DeltaLogicalWrites,
                 physical_reads = aggregated ? (long?)null : r.DeltaPhysicalReads,
@@ -847,7 +848,7 @@ public sealed class DarlingMcpTrendTools
                 postgres, resolved.ServerId, startUtc, now, route, bucketMinutes, databases, procedureName, cancellationToken));
             return CapDurationTrend(
                 WithProcedureEcho(
-                    SerializeTrend(resolved.DisplayName, hours_back, points, routeDisclosure, discontinuities, databases, withAvgCpu: true), procedureName),
+                    SerializeTrend(resolved.DisplayName, hours_back, points, routeDisclosure, discontinuities, databases, withAvgCpu: true, roundAverages: responseByteBudget is not null), procedureName),
                 points, hours_back, floorMinutes, responseByteBudget);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -877,14 +878,17 @@ public sealed class DarlingMcpTrendTools
         List<DarlingTrendReader.QueryDurationTrendPoint> points, IReadOnlyDictionary<DateTime, double> avgCpuMsByBucket) =>
         points.Select(p => avgCpuMsByBucket.TryGetValue(p.CollectionTime, out var avg) ? p with { AvgCpuMs = avg } : p).ToList();
 
-    /// <summary>#6303: a one-procedure trend point's <c>avg_cpu_ms</c>, written after the point's own keys, rounded to two places
-    /// (#9103, as get_top_procedures_by_cpu writes it). Null when the bucket executed nothing.</summary>
-    internal static JsonObject WithAvgCpuMs(object point, double? avgCpuMs)
+    /// <summary>#6303: a one-procedure trend point's <c>avg_cpu_ms</c>, written after the point's own keys
+    /// (<see cref="AverageMs"/>, #9103). Null when the bucket executed nothing.</summary>
+    internal static JsonObject WithAvgCpuMs(object point, double? avgCpuMs, bool round = true)
     {
         var node = JsonSerializer.SerializeToNode(point, McpHelpers.JsonOptions)!.AsObject();
-        node["avg_cpu_ms"] = avgCpuMs is double avg ? Math.Round(avg, 2) : null;
+        node["avg_cpu_ms"] = avgCpuMs is double avg ? AverageMs(avg, round) : null;
         return node;
     }
+
+    /// <summary>An average in milliseconds, at two places for MCP. The web draws the full value, so a query of a few microseconds is not 0 (#13646).</summary>
+    private static double AverageMs(double averageMs, bool round) => round ? Math.Round(averageMs, 2) : averageMs;
 
     /// <summary>#6303: puts <c>procedure_name</c> beside <c>database_name</c> in a procedure trend's answer, data or empty, so a reader sees
     /// which procedure it was limited to. No name leaves the payload byte-for-byte as it was.</summary>
@@ -1332,7 +1336,7 @@ public sealed class DarlingMcpTrendTools
     internal static string SerializeTrend(
         string serverName, int hours_back, List<DarlingTrendReader.QueryDurationTrendPoint> points,
         TrendDisclosure disclosure, IReadOnlyList<BaselineDiscontinuity> discontinuities, DatabaseFilter databases,
-        bool queryStoreIntervals = false, DateTime? rollupBeforeUtc = null, bool withAvgCpu = false)
+        bool queryStoreIntervals = false, DateTime? rollupBeforeUtc = null, bool withAvgCpu = false, bool roundAverages = true)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -1394,7 +1398,7 @@ public sealed class DarlingMcpTrendTools
             /* #11545: the one-procedure trend adds avg_cpu_ms last, from the typed point. */
             if (withAvgCpu)
             {
-                shaped = WithAvgCpuMs(shaped, p.AvgCpuMs);
+                shaped = WithAvgCpuMs(shaped, p.AvgCpuMs, roundAverages);
             }
 
             return p.PartialCoveredSeconds is double covered ? MarkPartial(shaped, covered) : shaped;

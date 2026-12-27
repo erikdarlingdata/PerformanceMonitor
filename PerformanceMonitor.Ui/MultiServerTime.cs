@@ -17,6 +17,23 @@ namespace PerformanceMonitor.Ui
     /// </summary>
     public static class MultiServerTime
     {
+        /// <summary>The server whose clock a list reads on (#13646): the one picked, else the only one its rows hold. Null for a list of
+        /// several servers and for one with no rows.</summary>
+        public static int? ServerOf(int? pickedServerId, IReadOnlyCollection<int> rowServerIds)
+        {
+            if (pickedServerId is not null || rowServerIds.Count == 0 || IsMixed(rowServerIds))
+            {
+                return pickedServerId;
+            }
+
+            foreach (var id in rowServerIds)
+            {
+                return id;
+            }
+
+            return null;
+        }
+
         /// <summary>True when <paramref name="serverIds"/> holds more than one distinct server.</summary>
         public static bool IsMixed(IEnumerable<int> serverIds)
         {

@@ -503,7 +503,9 @@ VALUES ((SELECT COALESCE(MAX(log_id), 0) + 1 FROM collection_log), $1, $2, 'pg_p
                 ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(1)));
             var past = await DarlingMcpPgPlanTools.GetPgPlans(
                 postgres, ServerName, 1, 2, as_of: earlier.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
-            Assert.True(DarlingMcpTestData.StatusOf(past) == "empty", past);
+            /* #13641: no readiness reading is stored up to then, so the answer is that it is not known, not the refusal. */
+            Assert.True(DarlingMcpTestData.StatusOf(past) == "unavailable", past);
+            Assert.Contains("plan_capture_not_known", past, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

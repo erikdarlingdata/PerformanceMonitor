@@ -337,7 +337,10 @@ public partial class ManageTagsWindow : Window
 
         try
         {
-            if (await _dataService.MoveServerTagAsync(_selectedNode.Tag.Id, direction))
+            var movedId = _selectedNode.Tag.Id;
+            var wrote = false;
+            await SaveAsync(async () => wrote = await _dataService.MoveServerTagAsync(movedId, direction));
+            if (wrote)
             {
                 ChangedAny = true;
             }
@@ -403,7 +406,7 @@ public partial class ManageTagsWindow : Window
         var mark = _reloads.Mark();
         try
         {
-            await SaveAssignment(new[] { serverId }, tagId, assign);
+            await SaveAsync(() => SaveAssignment(new[] { serverId }, tagId, assign));
 
             if (!_assignedServersByTag.TryGetValue(tagId, out var set))
             {
@@ -453,7 +456,7 @@ public partial class ManageTagsWindow : Window
 
         try
         {
-            await SaveAssignment(ids, tagId, assign);
+            await SaveAsync(() => SaveAssignment(ids, tagId, assign));
 
             if (!_assignedServersByTag.TryGetValue(tagId, out var set))
             {
@@ -494,6 +497,21 @@ public partial class ManageTagsWindow : Window
         }
     }
 
+    /// <summary>Runs one write with the tree, the buttons and the server list off (#13646), so a second press cannot start another write from boxes
+    /// that still show the state before this one. They come back when it ends, saved or not. Close stays on.</summary>
+    internal async Task SaveAsync(Func<Task> write)
+    {
+        TagWorkArea.IsEnabled = false;
+        try
+        {
+            await write();
+        }
+        finally
+        {
+            TagWorkArea.IsEnabled = true;
+        }
+    }
+
     private void ServerFilterBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshMembers();
 
     private void NewRoot_Click(object sender, RoutedEventArgs e) =>
@@ -522,7 +540,7 @@ public partial class ManageTagsWindow : Window
     {
         try
         {
-            await _dataService.CreateServerTagAsync(name, parentId);
+            await SaveAsync(() => _dataService.CreateServerTagAsync(name, parentId));
             ChangedAny = true;
             await ReloadTagsAsync();
             return null;
@@ -550,7 +568,7 @@ public partial class ManageTagsWindow : Window
     {
         try
         {
-            await _dataService.RenameServerTagAsync(renamedId, name);
+            await SaveAsync(() => _dataService.RenameServerTagAsync(renamedId, name));
             ChangedAny = true;
             await ReloadTagsAsync();
             return null;
@@ -577,7 +595,8 @@ public partial class ManageTagsWindow : Window
 
         try
         {
-            await _dataService.SetServerTagColorAsync(_selectedNode.Tag.Id, dialog.SelectedColour);
+            var colouredId = _selectedNode.Tag.Id;
+            await SaveAsync(() => _dataService.SetServerTagColorAsync(colouredId, dialog.SelectedColour));
             ChangedAny = true;
             await ReloadTagsAsync();
         }
@@ -622,7 +641,8 @@ public partial class ManageTagsWindow : Window
 
         try
         {
-            await _dataService.DeleteServerTagAsync(_selectedNode.Tag.Id);
+            var deletedId = _selectedNode.Tag.Id;
+            await SaveAsync(() => _dataService.DeleteServerTagAsync(deletedId));
             _selectedNode = null;
             ChangedAny = true;
             await ReloadTagsAsync();

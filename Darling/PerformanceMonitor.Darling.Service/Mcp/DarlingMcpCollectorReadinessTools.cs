@@ -472,7 +472,7 @@ CROSS JOIN LATERAL (
         var rows = await ReadLastRunBeforeStartAsync(postgres, pairs, startUtc, DarlingWorker.WatermarkFloorLookback, cancellationToken);
         var older = pairs
             .Where(p => !rows.ContainsKey((p.ServerId, p.Collector))
-                && CollectorRunTimeReads.LastRunLookbackFor(p.IntervalMinutes) > DarlingWorker.WatermarkFloorLookback)
+                && CollectorRunTime.LastRunFloor(p.IntervalMinutes) > DarlingWorker.WatermarkFloorLookback)
             .ToList();
         if (older.Count == 0)
         {
@@ -480,12 +480,12 @@ CROSS JOIN LATERAL (
         }
 
         var logged = await ReadLastRunBeforeStartAsync(
-            postgres, older, startUtc, older.Max(p => CollectorRunTimeReads.LastRunLookbackFor(p.IntervalMinutes)), cancellationToken);
+            postgres, older, startUtc, older.Max(p => CollectorRunTime.LastRunFloor(p.IntervalMinutes)), cancellationToken);
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         foreach (var pair in older)
         {
             var key = (pair.ServerId, pair.Collector);
-            var lookback = CollectorRunTimeReads.LastRunLookbackFor(pair.IntervalMinutes);
+            var lookback = CollectorRunTime.LastRunFloor(pair.IntervalMinutes);
             DateTime? last = logged.TryGetValue(key, out var run)
                 ? run
                 : await CollectorRunTimeReads.ReadNewestCollectedRowAsync(

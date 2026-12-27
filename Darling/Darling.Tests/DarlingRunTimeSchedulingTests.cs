@@ -177,7 +177,7 @@ public sealed class DarlingRunTimeSchedulingTests
 
     /* ---- the pass and the reload, on a worker with no store ---- */
 
-    private static DarlingWorker MakeWorker(params ScheduleOverride[] overrides) =>
+    internal static DarlingWorker MakeWorker(params ScheduleOverride[] overrides) =>
         new(
             NullLogger<DarlingWorker>.Instance,
             NullLoggerFactory.Instance,
@@ -192,7 +192,7 @@ public sealed class DarlingRunTimeSchedulingTests
             ScheduleOverridesForTest = overrides,
         };
 
-    private static DarlingWorker.ServerLoopState MakeServer(int serverId)
+    internal static DarlingWorker.ServerLoopState MakeServer(int serverId)
     {
         var host = $"run-time-test-{serverId}";
         var config = new MonitoredServer { Name = host, Host = host };

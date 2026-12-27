@@ -53,6 +53,31 @@ public sealed class MultiServerTimeTests : IDisposable
     private static string InLocal(DateTime utc) =>
         DisplayZone.ToDisplay(utc, TimeZoneInfo.Local).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
+    /// <summary>#13646: the notes over Job History are worded in the zone its rows are drawn in, whether the server was picked or All Servers
+    /// holds only its runs.</summary>
+    [Theory]
+    [InlineData(null, false, 180, "server")]
+    [InlineData(1, false, 180, "server")]
+    [InlineData(null, true, 600, "local")]
+    [InlineData(2, null, 240, "server")]
+    [InlineData(null, null, 600, "local")]
+    public void TheJobHistoryNotes_ReadInTheZoneOfTheRows(int? picked, bool? several, int offsetMinutes, string word)
+    {
+        ViewerJobHistoryRow[] rows = several switch
+        {
+            null => [],
+            true => [new() { ServerId = 1 }, new() { ServerId = 2 }],
+            _ => [new() { ServerId = 1 }, new() { ServerId = 1 }],
+        };
+        var clocks = new Dictionary<int, ServerClock> { [1] = ServerClock.FixedOffset(180), [2] = ServerClock.FixedOffset(240) };
+        var machine = ServerClock.FixedOffset(600).AsTimeZone();
+
+        var note = JobHistoryTab.NoteZone(TimeDisplayMode.ServerTime, picked, rows, clocks, machine);
+
+        Assert.Equal((TimeSpan.FromMinutes(offsetMinutes), word), (note.Zone.GetUtcOffset(At(12, 0)), note.Word));
+        Assert.Equal((TimeZoneInfo.Utc, "UTC"), JobHistoryTab.NoteZone(TimeDisplayMode.UTC, picked, rows, clocks, machine));
+    }
+
     [Fact]
     public void TheNextScheduledRun_IsOnItsOwnServersClock_NotTheOpenTabs()
     {

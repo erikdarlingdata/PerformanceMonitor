@@ -1,6 +1,6 @@
 /* Runs the shipped PostgreSQL Overview tab (wwwroot/js/pages/server-tabs.js) against a scripted get_collection_health
    answer and prints, as one line of JSON, what its Collectors panel drew: the headers, and per row the cell texts and the
-   cell classes. A not_collected row (#5249) must paint in the neutral band with its sentence under "Why not collected";
+   cell classes. A not_collected row (#5249) must paint in the neutral band with its sentence under "Message";
    a payload with no such row must show no such column.
        node web-gated-collectors-harness.mjs <path to wwwroot/js> */
 import fs from "node:fs";
@@ -106,9 +106,11 @@ try {
 
   const logged = { collector: "pg_database_stats", status: "HEALTHY", total_runs: 12, errors: 0, rows_stored: 40, last_success: "2026-01-02T00:00:00.0000000Z" };
   const gated = { collector: "pg_wait_stats", status: "not_collected", message: "srv-a runs PostgreSQL, and the pg_wait_stats collector does not run on that engine." };
+  const noRun = { collector: "index_object_stats", status: "NO_RECENT_RUN", message: "No run in the last 7 days.", last_run: "2026-01-02T00:00:00.0000000Z", run_at: "02:00", next_run_utc: "2026-01-12T02:00:00.0000000Z" };
   const out = {
     withGated: await run(tabs.POSTGRES_TABS, "overview", { collectors: [logged, gated], sweep_pressure: {} }),
     withoutGated: await run(tabs.POSTGRES_TABS, "overview", { collectors: [logged], sweep_pressure: {} }),
+    onlyNoRun: await run(tabs.SERVER_TABS, "health", { status: "unavailable", message: "No collection health data available.", collectors: [noRun] }),
     sqlServerWithout: await run(tabs.SERVER_TABS, "health", { collectors: [logged], sweep_pressure: {} }),
   };
   console.log(JSON.stringify(out));
