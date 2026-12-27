@@ -240,6 +240,7 @@ AND   c.collection_time = (
           AND   collection_time >= $3
           AND   collection_time <= $2)
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   coalesce(c.source, '') NOT IN ('user', 'database', 'database user')
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
 AND   c.name IN ('wal_buffers', 'shared_buffers', 'track_wal_io_timing', 'checkpoint_completion_target', 'checkpoint_flush_after', 'bgwriter_flush_after', 'wal_keep_size', 'max_wal_size')";

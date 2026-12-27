@@ -58,6 +58,8 @@ public sealed partial class PgTargetFactCollector
            to be overridable is a read nobody can check. The inner MAX(collection_time) is per SERVER. */
         AND   c.database_name IS NULL
         AND   c.role_name IS NULL
+        /* #12642: an older snapshot also holds ALTER ROLE ALL SET as a second server-wide row, source 'database' with no vartype. */
+        AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
         AND   c.name IN ('fsync', 'full_page_writes', 'synchronous_commit', 'data_checksums')
         """;
 
@@ -98,6 +100,11 @@ public sealed partial class PgTargetFactCollector
 
                     var key = PostureKeyFor(name);
                     if (key is null) continue;
+                    if (HiddenByLogin(context, name, source) is { } hiddenFact)
+                    {
+                        facts.Add(hiddenFact);
+                        continue;
+                    }
 
                     var isAurora = MonitoredEngineKind.IsAurora(engineKind);
                     var isAlloyDb = MonitoredEngineKind.IsAlloyDb(engineKind);

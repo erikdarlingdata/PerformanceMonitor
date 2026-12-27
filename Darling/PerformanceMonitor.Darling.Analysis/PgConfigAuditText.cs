@@ -29,6 +29,17 @@ internal static class PgConfigAuditText
     private const string AuroraCheckpointSentence =
         "Not applicable on Aurora PostgreSQL: the storage layer owns checkpointing, so the engine does not keep this schedule, and the parameter group does not offer the setting. Read write pressure through get_pg_io_stats and the instance CPU and wait findings instead.";
 
+    /// <summary>The row of a setting that the monitoring login or its database overrides (#13465).</summary>
+    public static string HiddenByLogin(Fact fact)
+    {
+        ArgumentNullException.ThrowIfNull(fact);
+        var login = fact.Metadata.GetValueOrDefault("set_for_login") > 0;
+        var database = fact.Metadata.GetValueOrDefault("set_for_database") > 0;
+        var owner = login && database ? "the monitoring login in its database" : login ? "the monitoring login" : "the database the monitoring login connects to";
+        return $"The server's own {fact.ObjectName} is hidden by a setting of {owner}, so it is not graded. "
+            + "ALTER ROLE ... RESET or ALTER DATABASE ... RESET removes that setting, and the next snapshot then shows the server's value.";
+    }
+
     /// <param name="fact">The scored fact.</param>
     /// <param name="setting">The setting name the row shows.</param>
     /// <param name="currentValue">The value as the row shows it.</param>

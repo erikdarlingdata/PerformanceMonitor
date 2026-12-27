@@ -75,6 +75,7 @@ AND   c.collection_time = (
           AND   collection_time >= $3
           AND   collection_time <= $2)
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   coalesce(c.source, '') NOT IN ('user', 'database', 'database user')
 /* V138 (#3691): server-wide rows only. pg_server_config now also holds the per-database and per-role
    overrides, which repeat a setting's NAME under a different scope; this read is keyed on the name, so an
    override row would shadow the server-wide value. The inner MAX(collection_time) is per SERVER and needs
