@@ -900,7 +900,8 @@ public partial class ServerTab : UserControl
                     if (activeMine.TakeGrid())
                     {
                         _querySnapshotsFilterMgr!.UpdateData(snapshots);
-                        LiveSnapshotIndicator.Text = "";
+                        LiveLine.StoredRows(activeMine);
+                        LiveSnapshotIndicator.Text = LiveLine.Text;
                     }
 
                     load = null;

@@ -44,7 +44,7 @@ public partial class ViewerServerTab
     /// <summary>
     /// Collection Health load: the 7-day health aggregate, the collection log and the Duration Trends buckets (#4966) read
     /// concurrently, each grid through its filter manager's UpdateData so column filters survive. The chart's read is wrapped
-    /// (<see cref="ReadOrEmptyAsync{T}"/>) so its failure blanks the chart only. What draws, and in which order, is
+    /// (<see cref="ReadOrNullAsync{T}"/>) so its failure costs the chart only, which then says so. What draws, and in which order, is
     /// <see cref="ShowCollectionHealthAsync"/>.
     /// </summary>
     private async Task LoadHealthAsync(ViewerLoadTimer? timer = null)
@@ -60,9 +60,9 @@ public partial class ViewerServerTab
         var logTask = _dataService.GetRecentCollectionLogAsync(_server.ServerId, startUtc, endUtc);
         /* The chart's own read (#4966): the grid's page ends at the 500th newest run, and this chart's axis spans the range. It has no
            row cap, so over a wide range on a busy store it is the read likeliest to time out, and it feeds the chart alone: wrapped as
-           Lite wraps a read (SafeQueryAsync), its failure is logged and blanks the chart, where a bare one would fail the join below
+           Lite wraps a read (SafeQueryAsync), its failure is logged and said on the chart, where a bare one would fail the join below
            and leave both grids, the note and the caveats undrawn. */
-        var durationTask = ReadOrEmptyAsync(() => _dataService.GetCollectorDurationTrendAsync(_server.ServerId, startUtc, endUtc), "Collection Health duration chart");
+        var durationTask = ReadOrNullAsync(() => _dataService.GetCollectorDurationTrendAsync(_server.ServerId, startUtc, endUtc), "Collection Health duration chart");
         var caveatsTask = _dataService.GetCollectionCaveatsAsync(_server.ServerId);
         /* #8913: the extensions this Aurora engine does not offer ride the same width as the other reads, so the gate below never waits on a read of its own. Other engines have nothing to ask. */
         var notOfferedTask = MonitoredEngineKind.IsAurora(_server.EngineKind)
@@ -298,7 +298,7 @@ public partial class ViewerServerTab
     /// </summary>
     /// <param name="health">The Health Summary rows.</param>
     /// <param name="log">The Collection Log grid's page.</param>
-    /// <param name="trend">The Duration Trends buckets (empty when its read failed).</param>
+    /// <param name="trend">The Duration Trends buckets (null when its read failed).</param>
     /// <param name="caveats">The analysis caveats.</param>
     /// <param name="probe">The data-start probe.</param>
     /// <param name="startUtc">The start of the range the grid drew.</param>
@@ -309,9 +309,9 @@ public partial class ViewerServerTab
     /// <param name="showCaveats">Shows the caveats section.</param>
     /// <param name="warn">Takes a failed probe's log source and message; <see cref="ViewerLogger.Warn"/> by default.</param>
     internal static async Task ShowCollectionHealthAsync(
-        List<CollectorHealthRow> health, List<CollectionLogRow> log, List<CollectorDurationBucket> trend, List<CollectionCaveatRow> caveats,
+        List<CollectorHealthRow> health, List<CollectionLogRow> log, List<CollectorDurationBucket>? trend, List<CollectionCaveatRow> caveats,
         Task<DateTime?> probe, DateTime startUtc, TextBlock banner,
-        Action<List<CollectorHealthRow>> showHealth, Action<List<CollectionLogRow>> showLog, Action<List<CollectorDurationBucket>> drawChart,
+        Action<List<CollectorHealthRow>> showHealth, Action<List<CollectionLogRow>> showLog, Action<List<CollectorDurationBucket>?> drawChart,
         Action<List<CollectionCaveatRow>> showCaveats, Action<string, string>? warn = null)
     {
         showHealth(health);
@@ -332,12 +332,13 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A failed read is logged and returns an empty list, so the reads beside it still draw. Cancellation still throws.
+    /// A failed read is logged and returns null, so the reads beside it still draw and its own surface can say that it failed (#13606).
+    /// Cancellation still throws.
     /// </summary>
     /// <param name="read">The read, started by the call.</param>
     /// <param name="surface">The part of the tab the read feeds, for the log line.</param>
     /// <param name="warn">Takes the log source and the message.</param>
-    internal static async Task<List<T>> ReadOrEmptyAsync<T>(Func<Task<List<T>>> read, string surface, Action<string, string>? warn = null)
+    internal static async Task<List<T>?> ReadOrNullAsync<T>(Func<Task<List<T>>> read, string surface, Action<string, string>? warn = null)
     {
         try
         {
@@ -347,8 +348,8 @@ public partial class ViewerServerTab
         {
             (warn ?? ViewerLogger.Warn)(
                 "ViewerServerTab",
-                $"{surface}: its read failed, so it is drawn empty and the rest of the tab is not affected | {ex.GetType().Name}: {ex.Message}");
-            return new List<T>();
+                $"{surface}: its read failed, so it says so and the rest of the tab is not affected | {ex.GetType().Name}: {ex.Message}");
+            return null;
         }
     }
 
@@ -666,8 +667,9 @@ public partial class ViewerServerTab
     /// One success-duration line per collector with at least two points, X in <see cref="ViewerTimeHelper.CurrentDisplayZone"/>.
     /// A point draws its bucket's MAXIMUM (#4966) so a slow run shows however wide the bucket is.
     /// </summary>
-    private void RenderCollectorDurationChart(List<CollectorDurationBucket> data)
+    private void RenderCollectorDurationChart(List<CollectorDurationBucket>? data)
     {
+        ChartPanel.ShowUnwatched(CollectorDurationChart, null);
         ClearChart(CollectorDurationChart);
         ApplyTheme(CollectorDurationChart);
 
@@ -682,12 +684,14 @@ public partial class ViewerServerTab
         var rangeStart = startUtc.ToOADate();
         var rangeEnd = endUtc.ToOADate();
 
-        if (data.Count == 0)
+        if (data is not { Count: > 0 })
         {
             CollectorDurationChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
             CollectorDurationChart.Plot.Axes.SetLimitsX(ChartXStart(CollectorDurationChart.Plot, rangeStart, rangeEnd), rangeEnd);
             ReapplyAxisColors(CollectorDurationChart);
             CollectorDurationChart.Refresh();
+            /* #13606: a failed read is no quiet range. */
+            ChartPanel.ShowUnwatched(CollectorDurationChart, data is null ? ViewerReadFailure.Text("the collector durations") : null);
             return;
         }
 

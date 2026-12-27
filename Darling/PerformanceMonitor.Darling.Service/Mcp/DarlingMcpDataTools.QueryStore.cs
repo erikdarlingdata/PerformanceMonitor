@@ -105,7 +105,7 @@ public sealed partial class DarlingMcpDataTools
     internal static async Task<string> GetQueryStoreTop(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, string? as_of,
         string? execution_type, string? module_name, bool full_text, int previewLength, CancellationToken cancellationToken = default, string? tag = null,
-        int? responseByteBudget = McpResponseBudget.DefaultBytes, bool roundAverages = true, bool byQuery = false, TopKeyFilter? keys = null, bool withWindowEnd = false)
+        int? responseByteBudget = McpResponseBudget.DefaultBytes, bool roundAverages = true, bool byQuery = false, TopKeyFilter? keys = null, bool withWindowEnd = false, bool listWhenEmpty = false)
     {
     #pragma warning restore CA1068
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
@@ -171,7 +171,7 @@ public sealed partial class DarlingMcpDataTools
                 effectiveStart = RawWindowFloor.EffectiveStart(floor, requestedStart);
                 /* #4231: the shared helper's own boundary, not a bare 90-minute literal restated here. */
                 /* #13236: an answer to keys from a tier that holds nothing of the window measured none of it. */
-                truncated = RawWindowFloor.IsTruncated(floor, requestedStart) || (keys is not null && floor is null);
+                truncated = RawWindowFloor.IsTruncated(floor, requestedStart) || ((keys is not null || listWhenEmpty) && floor is null);
             }
 
             /* #6074: every empty answer below is also read against the database's newest query_store_health row: when Query
@@ -284,7 +284,7 @@ public sealed partial class DarlingMcpDataTools
             }
 
             /* #12963: a floor means the tier that answered holds something of the window, so only an answer without one can be a purged window. */
-            if (rows.Count == 0 && keys is null && coverageFloor is null && read.DailyDaysUsed == 0)
+            if (rows.Count == 0 && keys is null && !listWhenEmpty && coverageFloor is null && read.DailyDaysUsed == 0)
             {
                 ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", requestedStart, now, cancellationToken);
                 if (await PurgedRawAnswerAsync(
@@ -299,7 +299,7 @@ public sealed partial class DarlingMcpDataTools
                 }
             }
 
-            if (rows.Count == 0 && keys is null)
+            if (rows.Count == 0 && keys is null && !listWhenEmpty)
             {
                 /* #10959: an empty answer from a server whose clock runs ahead still says so: a read that did not move its floor would have
                    dropped the rows that clock puts later than their collection, so a caller reading "nothing" sees why that may be wrong. */
@@ -433,11 +433,18 @@ public sealed partial class DarlingMcpDataTools
     /// #13342: <see cref="GetQueryStoreTop(NpgsqlDataSource,string,int,int,DatabaseFilter,string,string,string,bool,int,CancellationToken,string,int?,bool,bool,TopKeyFilter,bool)"/>
     /// for one half of the web's Compare: finished intervals only (<see cref="QueryStoreFinishedIntervals"/>). <paramref name="asOf"/> is the half's picked
     /// end and <paramref name="shiftDays"/> how far that is before the current half's, so both halves resolve one border.
-    /// <paramref name="read"/> is that read over the window's end it is given. An empty answer names the end under <c>hints.compared_through</c>.
-    /// <c>left_out_databases</c> and <c>left_out_note</c>, in the answer or its hints, name the databases whose rows the page drops.
+    /// <paramref name="compareShiftDays"/> is how far the two halves are apart, so each half knows the interval lengths of both (#13437).
+    /// <paramref name="read"/> is that read over the databases, the hours and the end it is given. An empty answer names the end under <c>hints.compared_through</c>.
+    /// <c>left_out_databases</c> and <c>left_out_note</c>, in the answer or its hints, name the databases that are not compared or are compared up to an
+    /// earlier end. <c>no_data_note</c> says which databases are not compared because this half has no data of them, and <c>compared_databases</c> names the
+    /// only compared ones when the others have no names here. <c>counted_from</c> is where the counted intervals start when the store holds only a part of the window. <c>compared_hours</c> is the
+    /// window's length when that is not <paramref name="hoursBack"/>, and on a row the length its own database was read over when that is another one.
+    /// The window's own facts are the first read's: <paramref name="listRead"/> is that read answering a list also without rows (#13437).
+    /// <paramref name="cutTop"/> is how many rows the merged list keeps, null for a read by keys.
     /// </summary>
     internal static async Task<string> GetQueryStoreTopOfFinishedIntervals(
-        NpgsqlDataSource postgres, string? serverName, int hoursBack, DatabaseFilter databases, string? asOf, int shiftDays, Func<string?, Task<string>> read,
+        NpgsqlDataSource postgres, string? serverName, int hoursBack, DatabaseFilter databases, string? asOf, int shiftDays, int compareShiftDays,
+        Func<DatabaseFilter, int, string?, Task<string>> read, Func<DatabaseFilter, int, string?, Task<string>>? listRead, int? cutTop,
         CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, serverName, cancellationToken);
@@ -451,7 +458,7 @@ public sealed partial class DarlingMcpDataTools
             var picked = halfEnd.AddDays(shiftDays);
             await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
             window = await QueryStoreFinishedIntervalReader.ResolveAsync(
-                connection, resolved.ServerId, picked.AddHours(-hoursBack), picked, databases.Names, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                connection, resolved.ServerId, picked.AddHours(-hoursBack), picked, Math.Max(compareShiftDays, 0), databases.Names, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (!window.HasInterval)
             {
                 return McpHelpers.Status("empty", window.Describe(_ => ""), new { no_finished_interval = true });
@@ -464,12 +471,98 @@ public sealed partial class DarlingMcpDataTools
             return McpHelpers.FormatError("get_query_store_top", ex);
         }
 
-        var answer = await read(end);
-        if (JsonNode.Parse(answer) is not JsonObject reply)
+        /* The databases that are not compared leave before the rows are ranked. A database the newest run did not read has a window of its own. */
+        var answers = new List<string>();
+        var noData = new List<string>();
+        string? noDataAnswer = null;
+        var othersHaveNoData = false;
+        void Add(string answer, IReadOnlyList<string> names)
         {
-            return answer;
+            /* The other half can hold rows of a database that has no data here, so the page drops it from both. */
+            if (HasNoData(answer))
+            {
+                noData.AddRange(names);
+                othersHaveNoData |= names.Count == 0;
+                noDataAnswer ??= answer;
+                return;
+            }
+
+            answers.Add(answer);
         }
 
+        var compared = databases.Without(window.Excluded);
+        string? first = null;
+        if (compared is { } kept)
+        {
+            first = await read(kept, HoursOf(window.Start, window.End), end);
+            Add(first, kept.Names);
+        }
+
+        foreach (var group in window.Late)
+        {
+            Add(await read(DatabaseFilter.Of(group.Databases), HoursOf(group.Start, group.End), WindowEndText(group.End.AddDays(-shiftDays))), group.Databases);
+        }
+
+        /* The first read has no list and a later one has rows: its window's facts are still the ones the page reads, unless the store holds nothing
+           of that window. A read by keys always has the list, so it takes the same step. */
+        var windowStart = window.Start.AddDays(-shiftDays);
+        if (first is not null && compared is { } listed)
+        {
+            if (listRead is not null && !HasList(first) && answers.Any(HasRows))
+            {
+                var list = await listRead(listed, HoursOf(window.Start, window.End), end);
+                if (!HoldsNothing(list, windowStart))
+                {
+                    answers.Remove(first);
+                    answers.Insert(0, list);
+                }
+            }
+            else if (answers.Count > 1 && answers[0] == first && HoldsNothing(first, windowStart))
+            {
+                answers.RemoveAt(0);
+                answers.Add(first);
+            }
+        }
+
+        if (answers.Count == 0 && noDataAnswer is not null)
+        {
+            answers.Add(noDataAnswer);
+            noData.Clear();
+            othersHaveNoData = false;
+        }
+
+        if (answers.Count == 0)
+        {
+            return McpHelpers.Status("empty", window.LateNote, new { no_finished_interval = true });
+        }
+
+        /* A read that failed says nothing about its databases, so the half is not compared without it. */
+        if (answers.FirstOrDefault(answer => !HasRowsOrIsEmpty(answer)) is { } failed)
+        {
+            answers = [failed];
+        }
+
+        if (MergeFinished(answers, cutTop) is not { } reply)
+        {
+            return answers[0];
+        }
+
+        if (reply["queries"] is not null && (answers.Count > 1 || noData.Count > 0 || othersHaveNoData))
+        {
+            reply[WindowEndKey] = end;
+        }
+
+        try
+        {
+            await AddCountedFromAsync(postgres, resolved.ServerId, reply, window, databases, windowStart, cancellationToken);
+            AddComparedHours(reply, window, hoursBack, shiftDays);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_query_store_top", ex);
+        }
+
+        var note = string.Join(" ", new[] { window.LeftOutNote, window.LateNote }.Where(text => text.Length > 0));
         var holder = reply;
         if ((string?)reply["status"] is "empty" or "unavailable")
         {
@@ -481,18 +574,170 @@ public sealed partial class DarlingMcpDataTools
             hints["compared_through"] = end;
             holder = hints;
         }
-        else if (window.LeftOut.Count == 0 || reply["queries"] is null)
+        else if (reply["queries"] is null)
         {
-            return answer;
+            return answers[0];
         }
 
-        if (window.LeftOut.Count > 0)
+        if (noData.Count > 0 || othersHaveNoData)
         {
-            holder["left_out_databases"] = new JsonArray(window.LeftOut.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
-            holder["left_out_note"] = window.LeftOutNote;
+            var (subject, verb) = othersHaveNoData ? ("The other databases have", "are") : noData.Count == 1 ? ("1 database has", "is") : ($"{noData.Count} databases have", "are");
+            holder["no_data_note"] = $"{subject} no Query Store data for {(shiftDays == 0 ? "this window" : "the earlier window")} and {verb} not compared.";
+        }
+
+        if (othersHaveNoData)
+        {
+            holder["compared_databases"] = new JsonArray(window.Late.SelectMany(group => group.Databases).Except(noData).Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
+        }
+
+        if (note.Length > 0 || noData.Count > 0)
+        {
+            holder["left_out_databases"] = new JsonArray(window.LeftOut.Concat(window.NotRead).Concat(noData).Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
+            if (note.Length > 0)
+            {
+                holder["left_out_note"] = note;
+            }
         }
 
         return reply.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    private static int HoursOf(DateTime start, DateTime end) => (int)Math.Ceiling((end - start).TotalHours);
+
+    /// <summary>The words that say the store has no data of the databases asked for: an answer, and no failed read.</summary>
+    private static bool HasNoData(string answer) =>
+        JsonNode.Parse(answer) is JsonObject reply && (string?)reply["status"] is "precondition" or "not_collected" or "unavailable";
+
+    private static bool HasList(string answer) => JsonNode.Parse(answer) is JsonObject reply && reply["queries"] is JsonArray;
+
+    private static bool HasRows(string answer) => JsonNode.Parse(answer) is JsonObject reply && reply["queries"] is JsonArray { Count: > 0 };
+
+    /// <summary>#13437: a list without rows over a window of which the store holds no row of any database. It is marked as held in part from its own start on.</summary>
+    private static bool HoldsNothing(string answer, DateTime start) =>
+        JsonNode.Parse(answer) is JsonObject reply && reply["queries"] is JsonArray { Count: 0 } && (bool?)reply["window_truncated"] == true
+        && ReplyTime(reply, "effective_start") <= start;
+
+    private static bool HasRowsOrIsEmpty(string answer) =>
+        JsonNode.Parse(answer) is JsonObject reply && (reply["queries"] is JsonArray || (string?)reply["status"] == "empty");
+
+    /// <summary>
+    /// #13437: names the length of the window when it is not the asked one, and on the rows of a database with a window of its own that window's length
+    /// when it is another one. A half held in part counts from the same start for all of them, but a window that ends before that start counts whole.
+    /// </summary>
+    private static void AddComparedHours(JsonObject reply, QueryStoreFinishedIntervals.Window window, int hoursBack, int shiftDays)
+    {
+        if (reply["queries"] is not JsonArray rows)
+        {
+            return;
+        }
+
+        if (HoursOf(window.Start, window.End) is var hours && hours != hoursBack)
+        {
+            reply["compared_hours"] = hours;
+        }
+
+        var heldFrom = ReplyTime(reply, "counted_from") ?? ((bool?)reply["window_truncated"] == true ? ReplyTime(reply, "effective_start") : null);
+        double Held(DateTime start, DateTime end) =>
+            (end.AddDays(-shiftDays) - (heldFrom > start.AddDays(-shiftDays) && heldFrom < end.AddDays(-shiftDays) ? heldFrom.Value : start.AddDays(-shiftDays))).TotalHours;
+        var held = Held(window.Start, window.End);
+        foreach (var group in window.Late.Where(group => Math.Abs(Held(group.Start, group.End) - held) > 1e-9))
+        {
+            foreach (var row in rows.OfType<JsonObject>().Where(row => group.Databases.Contains((string?)row["database_name"] ?? "")))
+            {
+                row["compared_hours"] = Held(group.Start, group.End);
+            }
+        }
+    }
+
+    private static DateTime? ReplyTime(JsonObject reply, string key) =>
+        DateTime.TryParse((string?)reply[key], CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var time)
+            ? DateTime.SpecifyKind(time, DateTimeKind.Unspecified)
+            : null;
+
+    /// <summary>
+    /// #13437: one reply for the windows of a half: the first list, holding the rows of all, ranked as the read ranks them and cut to
+    /// <paramref name="cutTop"/>. Each list is the top of its own databases, so the cut is exact. Null when the first is no object.
+    /// </summary>
+    private static JsonObject? MergeFinished(List<string> answers, int? cutTop)
+    {
+        var replies = answers.Select(answer => JsonNode.Parse(answer) as JsonObject).ToList();
+        var merged = replies.FirstOrDefault(reply => reply?["queries"] is JsonArray) ?? replies[0];
+        if (merged?["queries"] is not JsonArray rows)
+        {
+            return merged;
+        }
+
+        foreach (var reply in replies.Where(reply => !ReferenceEquals(reply, merged)))
+        {
+            foreach (var row in reply?["queries"] as JsonArray ?? [])
+            {
+                rows.Add(row?.DeepClone());
+            }
+
+            if ((bool?)reply?["truncated"] == true)
+            {
+                merged["truncated"] = true;
+            }
+
+            merged["approximation_note"] ??= reply?["approximation_note"]?.DeepClone();
+        }
+
+        if (cutTop is { } top && replies.Count > 1)
+        {
+            var ranked = rows.OfType<JsonObject>()
+                .OrderByDescending(row => ((double?)row["execution_count"] ?? 0) * ((double?)row["avg_duration_ms"] ?? 0))
+                .ThenBy(row => (string?)row["database_name"], StringComparer.Ordinal)
+                .ThenBy(row => (string?)row["query_hash"], StringComparer.Ordinal)
+                .ToList();
+            if (ranked.Count > top)
+            {
+                merged["truncated"] = true;
+            }
+
+            rows.Clear();
+            foreach (var row in ranked.Take(top))
+            {
+                rows.Add((JsonNode)row);
+            }
+        }
+
+        return merged;
+    }
+
+    /// <summary>
+    /// #13437: names the start of the first counted interval when the source's data starts inside the window. The first collection stored intervals that
+    /// began before it, and the interval table is read from its own start on. A window whose first interval is counted is held whole. A server that was
+    /// collected before the window keeps its reply: its quiet start is no late one.
+    /// </summary>
+    private static async Task AddCountedFromAsync(
+        NpgsqlDataSource postgres, int serverId, JsonObject reply, QueryStoreFinishedIntervals.Window window, DatabaseFilter databases, DateTime windowStart, CancellationToken cancellationToken)
+    {
+        if (reply["queries"] is null || ReplyTime(reply, "effective_start") is not { } from || from <= windowStart)
+        {
+            return;
+        }
+
+        DateTime? counted = window.NextStart(from);
+        if ((string?)reply["history_source"] == "raw")
+        {
+            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+            (var began, counted) = await QueryStoreFinishedIntervalReader.CountedFromAsync(
+                connection, serverId, from, windowStart, window, databases.Names, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (!began)
+            {
+                return;
+            }
+        }
+
+        if (counted is { } first)
+        {
+            reply["counted_from"] = McpHelpers.FormatEffectiveStart(first);
+        }
+        else
+        {
+            reply["window_truncated"] = false;
+            reply.Remove("truncation_note");
+        }
     }
 
     /// <summary>

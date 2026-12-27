@@ -169,6 +169,36 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
         Assert.Equal(Visibility.Visible, failed);
     }
 
+    /// <summary>#13606: another server is picked while the first one's read runs, and that read fails. The picked server is still read.</summary>
+    [Fact]
+    public void AServerPickedDuringAReadThatFails_IsStillRead()
+    {
+        _serverManager.AddServer(new ServerConnection { ServerName = "SecondServer", DisplayName = "SecondServer" });
+        var read = new List<int>();
+        var failed = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var tab = new RecommendationsTab();
+            var first = new TaskCompletionSource<List<LiteRecommendationItem>>();
+            tab.ReadOverride = id =>
+            {
+                read.Add(id);
+                return read.Count == 1 ? first.Task : Task.FromResult(new List<LiteRecommendationItem>());
+            };
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                tab.Initialize(_duckDb, _serverManager, scheduleManager: null, openTabClock: _ => null);
+                tab.ServerSelector.SelectedIndex = 1;
+                _ = tab.RefreshDataAsync();
+                first.SetException(new InvalidOperationException("the first server's read"));
+                PumpUntilLoaded(tab, "the picked server's load");
+            });
+            return ((UIElement)tab.FindName("FailedMessage")).Visibility;
+        }));
+
+        Assert.Equal(2, read.Distinct().Count());
+        Assert.Equal(Visibility.Collapsed, failed);
+    }
+
     private static bool Forces(IEnumerable<string> runnableLines, long queryId, long planId) =>
         runnableLines.Any(line =>
             line.Contains("sp_query_store_force_plan", StringComparison.Ordinal) &&

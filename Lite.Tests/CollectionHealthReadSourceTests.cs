@@ -48,16 +48,16 @@ public sealed class CollectionHealthReadSourceTests : IDisposable
         catch { /* Best-effort cleanup */ }
     }
 
-    private async Task RunAsync(ServerConnection server, string collector, TimeSpan age, string? readSource, string status = "SUCCESS", string? message = null)
+    private async Task RunAsync(ServerConnection server, string collector, TimeSpan age, string? readSource, string status = "SUCCESS", string? message = null, int rows = 5)
     {
         var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
         using var connection = new DuckDBConnection($"Data Source={_dbPath}");
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, sql_duration_ms, duckdb_duration_ms, read_source, error_message)
-                            VALUES ($1, $2, $3, $4, $5, 100, $7, 5, 80, 20, $6, $8)";
+                            VALUES ($1, $2, $3, $4, $5, 100, $7, $9, 80, 20, $6, $8)";
         void P(object? v) => cmd.Parameters.Add(new DuckDBParameter { Value = v ?? DBNull.Value });
-        P(_nextId++); P(serverId); P(server.ServerName); P(collector); P(DateTime.UtcNow - age); P(readSource); P(status); P(message);
+        P(_nextId++); P(serverId); P(server.ServerName); P(collector); P(DateTime.UtcNow - age); P(readSource); P(status); P(message); P(rows);
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
@@ -169,6 +169,25 @@ public sealed class CollectionHealthReadSourceTests : IDisposable
 
         Assert.Equal("a note; read source: " + Replica, new CollectionLogRow { ErrorMessage = "a note", ReadSource = Replica }.MessageFormatted);
         Assert.Equal("a note", new CollectionLogRow { ErrorMessage = "a note", ReadSource = " " }.MessageFormatted);
+    }
+
+    /// <summary>#13614: a run that succeeded without looking is no run for a time strip, so its stretch can show as a gap.</summary>
+    [Fact]
+    public async Task ATimeStripsRuns_LeaveOutTheRunsThatDidNotLook()
+    {
+        var (service, _, server) = await StoreAsync("rs-g");
+        await RunAsync(server, "blocked_process_report", TimeSpan.FromMinutes(40), null, rows: 0);
+        await RunAsync(server, "blocked_process_report", TimeSpan.FromMinutes(30), null, message: "blocked_process_threshold_off=1", rows: 0);
+        await RunAsync(server, "blocked_process_report", TimeSpan.FromMinutes(20), null, message: "No source - this cycle did not look", rows: 0);
+        await RunAsync(server, "blocked_process_report", TimeSpan.FromMinutes(15), null, "ERROR", "login failed", rows: 0);
+        await RunAsync(server, "blocked_process_report", TimeSpan.FromMinutes(10), null);
+        await RunAsync(server, "deadlocks", TimeSpan.FromMinutes(5), null);
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+
+        var log = await service.GetCollectionLogByCollectorAsync(serverId, "blocked_process_report", DateTime.UtcNow.AddHours(-1), DateTime.UtcNow);
+        var runs = await service.GetGoodRunTimesAsync(serverId, "blocked_process_report", DateTime.UtcNow.AddHours(-1), DateTime.UtcNow);
+
+        Assert.Equal([log[4].CollectionTime, log[0].CollectionTime], runs.Order());
     }
 
     /// <summary>The log carries the key on the run that has one, per server and fleet-wide, and on no other run.</summary>

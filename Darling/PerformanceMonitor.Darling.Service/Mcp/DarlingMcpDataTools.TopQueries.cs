@@ -62,9 +62,11 @@ public sealed partial class DarlingMcpDataTools
     /// The way on from a get_top_queries_by_cpu page cut for the budget (#8568). The page is heaviest first, so a smaller top returns the
     /// heaviest again: a filter lists the lighter queries left out, and so do the previews when the page carries the longer text.
     /// </summary>
-    internal static string TopQueriesCutRemedy(bool fullText) => fullText
-        ? "Omit full_text to fit more queries as 400-character previews, or narrow the page with database_name or tag to read the ones left out."
-        : "Narrow the page with database_name or tag to read the queries left out.";
+    internal static string TopQueriesCutRemedy(bool fullText, int kept, IReadOnlyList<string?> databases)
+    {
+        var rest = McpResponseBudget.RestRemedy(kept, databases.Count, null, new McpResponseBudget.ReadOnFilter("database_name", i => databases[i]));
+        return fullText ? "Omit full_text to fit more queries as 400-character previews. " + rest : rest;
+    }
 
     /// <summary>
     /// #5226: the body of <see cref="GetTopQueriesByCpu"/> with the page's <paramref name="order_by"/> (cpu, duration, reads or
@@ -514,7 +516,7 @@ public sealed partial class DarlingMcpDataTools
             queriesPayload["truncated"] = moreThanTop;
             return responseByteBudget is int budget
                 ? McpResponseBudget.CapArray(
-                    queriesPayload, "queries", "heaviest first", "queries", _ => TopQueriesCutRemedy(queryTextLength > QueryTextPreviewLength), budget,
+                    queriesPayload, "queries", "heaviest first", "queries", kept => TopQueriesCutRemedy(queryTextLength > QueryTextPreviewLength, kept, rows.Select(r => (string?)r.DatabaseName).ToList()), budget,
                     "budget_truncated", "budget_note", (kept, count) =>
                     {
                         kept["truncated"] = moreThanTop || count < rows.Count;

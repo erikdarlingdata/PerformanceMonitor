@@ -95,6 +95,8 @@ public partial class InvestigationPracticePanel : UserControl
         PracticeWindowBox.SelectedItem is ComboBoxItem { Tag: string tag } && int.TryParse(tag, NumberStyles.None, CultureInfo.InvariantCulture, out var days)
             ? days : 90;
 
+    private int _practiceLoad;
+
     /// <summary>Reads the judged cases and the scores.</summary>
     internal async Task LoadAsync()
     {
@@ -103,23 +105,34 @@ public partial class InvestigationPracticePanel : UserControl
             return;
         }
 
+        var load = ++_practiceLoad;
+        var days = Days;
         try
         {
-            var (rows, _) = await _dataService.GetInvestigationFeedbackListAsync(Days);
+            var (rows, _) = await _dataService.GetInvestigationFeedbackListAsync(days);
+            var scores = await _dataService.GetInvestigationPracticeScoresAsync(days);
+            /* #13606: a load that began later owns the lists. Both are filled together, so they are always of one range. */
+            if (load != _practiceLoad)
+            {
+                return;
+            }
+
             _cases.Clear();
             foreach (var row in rows.Where(r => r.Feedback.Count > 0))
             {
                 _cases.Add(new PracticeCaseItem(row));
             }
 
-            PracticeScoresGrid.ItemsSource = (await _dataService.GetInvestigationPracticeScoresAsync(Days))
-                .Select(s => new PracticeScoreItem(s)).ToList();
+            PracticeScoresGrid.ItemsSource = scores.Select(s => new PracticeScoreItem(s)).ToList();
             PracticeStatusText.Text = string.Create(CultureInfo.InvariantCulture,
-                $"{CountText.Plural(_cases.Count, "judged case")} in the last {Days} days. A newest corrected verdict is the answer; else right or partly right makes the report's verdict the answer (partly counts half); wrong with no correction has no answer.");
+                $"{CountText.Plural(_cases.Count, "judged case")} in the last {days} days. A newest corrected verdict is the answer; else right or partly right makes the report's verdict the answer (partly counts half); wrong with no correction has no answer.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            PracticeStatusText.Text = "Could not read practice data: " + ex.Message;
+            if (load == _practiceLoad)
+            {
+                PracticeStatusText.Text = "Could not read practice data: " + ex.Message;
+            }
         }
     }
 

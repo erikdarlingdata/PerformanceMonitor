@@ -245,7 +245,11 @@ public sealed class McpPlanTools
             if (server == null)
                 return $"Could not find connection details for server '{resolved.DisplayName}'.";
 
-            var connectionString = serverManager.CredentialResolver.GetConnectionString(server);
+            /* #13640: the connection check's edition, else the stored one. */
+            var edition = serverManager.GetConnectionStatus(server.Id).SqlEngineEdition;
+            if (edition == CollectorEngineCapability.UnknownEngineEdition)
+                edition = await McpEngineCapability.EngineEditionAsync(dataService, resolved.ServerId);
+            var connectionString = serverManager.CredentialResolver.GetLivePlanConnectionString(server, edition, database_name);
 
             /* Deliberately NOT PlansNotKept: this tool reads no stored plan column. It fetches the plan from
                Query Store on the monitored instance, so "no plan found" here is a statement about that instance
