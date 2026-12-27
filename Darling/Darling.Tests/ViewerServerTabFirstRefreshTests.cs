@@ -234,6 +234,57 @@ public sealed class ViewerServerTabFirstRefreshTests
         Assert.DoesNotContain("client fault", status);
     }
 
+    /// <summary>A server list reload with no sidebar row (the search matches none) loads the FinOps tab on screen when its server is gone, and
+    /// starts nothing when that server is still listed. The test holds the fleet lane, so a load asked for is one more pass of it.</summary>
+    [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 1)]
+    public async Task AServerListReload_WithNoSidebarRow_LoadsFinOpsOnlyWhenItsServerIsGone(bool gone, int passesExpected)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await QueryGridSeed.OpenScratchAsync(ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, 7105, "reload-left-host", ct);
+            if (!gone)
+            {
+                await DarlingMcpTestData.RegisterServerAsync(connection, 7104, "reload-gone-host", ct);
+            }
+        }
+
+        await using var service = new ViewerDataService(scratch.ConnectionString);
+        var passes = 0;
+        var picked = 0;
+        RunThemed(async () =>
+        {
+            var w = Shell();
+            var finOps = (FinOpsTab)w.FindName("FinOpsContent");
+            finOps.Initialize(service, null);
+            finOps.SetServers(
+                [new DarlingServer(7104, "reload-gone-host", "gone", true, 16), new DarlingServer(7105, "reload-left-host", "left", true, 16)], 7104, keepSelection: false);
+            ((TabControl)w.FindName("MainTabs")).SelectedItem = w.FindName("FinOpsTab");
+            Field<FleetView>(w, "_fleet").SetSearch("matches no server");
+            typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, service);
+
+            var held = new TaskCompletionSource();
+            var lane = Field<ViewerRefreshLanes>(w, "_refreshLanes").RunLaneAsync(() => false, () =>
+            {
+                passes++;
+                return held.Task;
+            });
+            await (Task)typeof(MainWindow).GetMethod("LoadServersAsync", Instance)!.Invoke(w, [true])!;
+            held.SetResult();
+            await lane;
+            picked = ((DarlingServer)((ComboBox)finOps.FindName("ServerSelector")).SelectedItem).ServerId;
+        });
+
+        Assert.Equal((gone ? 7105 : 7104, passesExpected), (picked, passes));
+    }
+
+    private static T Field<T>(MainWindow w, string name) => (T)typeof(MainWindow).GetField(name, Instance)!.GetValue(w)!;
+
     /// <summary>The name a failed tab load is reported under: a server tab's display name, any other tab's header text, "tab" for a header with no text.</summary>
     [Fact]
     public void TheFailedTabsName_IsTheServersDisplayName_ForAServerTab_AndTheHeaderText_ForAnyOther()

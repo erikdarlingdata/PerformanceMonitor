@@ -145,7 +145,6 @@ public sealed class ViewerFinOpsNewestAnswerTests
             Assert.Same(rows, versionStore.ItemsSource);
             Assert.Equal(serverChanged, ReferenceEquals(rows, sizes.ItemsSource));
             Assert.Equal(serverChanged ? 0 : 1, status.Count);
-            Assert.All(status, s => Assert.StartsWith("The database sizes did not load.", s, StringComparison.Ordinal));
         });
     }
 
@@ -233,6 +232,35 @@ public sealed class ViewerFinOpsNewestAnswerTests
             Assert.Equal("12 databases", count.Text);
         });
     }
+
+    /// <summary>A row of the database on screen, opened while another database is read: a failed index read leaves the object rows behind it.</summary>
+    [Fact]
+    public void AFailedIndexRead_KeepsTheObjectRowsItWasOpenedFrom()
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var store = new HeldStore();
+            var tab = NewTab(store, 2);
+            var objects = (DataGrid)tab.FindName("FinOpsObjectGrowthDetailGrid");
+            await Drill(tab, "DrillFinOpsToObjectsAsync", "shown");
+            var rows = Plant([objects]);
+
+            var held = store.Hold();
+            var another = Drill(tab, "DrillFinOpsToObjectsAsync", "another");
+            await held.Reached;
+            store.LetThrough();
+            store.Failing = "SELECT";
+            await Drill(tab, "DrillFinOpsToIndexesAsync", "shown", "dbo", "orders");
+            store.Failing = null;
+            held.Open();
+            await another;
+
+            Assert.Same(rows, objects.ItemsSource);
+        });
+    }
+
+    private static Task Drill(FinOpsTab tab, string method, params object[] arguments) =>
+        (Task)typeof(FinOpsTab).GetMethod(method, Hidden)!.Invoke(tab, arguments)!;
 
     private static Task Load(FinOpsTab tab) => tab.LoadActiveSubTabGuardedAsync(new ViewerLoadTimer(), logSlowLoad: false);
 

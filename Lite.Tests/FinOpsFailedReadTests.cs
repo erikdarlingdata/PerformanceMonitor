@@ -143,6 +143,33 @@ public sealed class FinOpsFailedReadTests
         Assert.Equal("Storage Growth", title.Text);
     });
 
+    /// <summary>The count of an object answer that arrives after Back does not replace the count of the databases.</summary>
+    [Fact]
+    public async Task AnObjectAnswerAfterBack_KeepsTheCountOfTheDatabases()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            var servers = (ComboBox)tab.FindName("ServerSelector");
+            servers.ItemsSource = new[] { new ServerConnection { ServerName = "first", DisplayName = "first" } };
+            servers.SelectedIndex = 0;
+            var objects = (DataGrid)tab.FindName("ObjectGrowthDetailGrid");
+            var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
+            count.Text = "12 databases";
+
+            /* The answer needs this thread, so Back comes first. */
+            var drill = CallAsync(tab, "DrillToObjectsAsync", "drilldb");
+            Back(tab);
+            await drill;
+            Assert.Equal("12 databases", count.Text);
+            Assert.Null(objects.ItemsSource);
+
+            await CallAsync(tab, "DrillToObjectsAsync", "drilldb");
+            Assert.NotNull(objects.ItemsSource);
+        }, db.DuckDb);
+    }
+
     private static Task CallAsync(FinOpsTab tab, string method, params object[] arguments) =>
         (Task)typeof(FinOpsTab).GetMethod(method, Private)!.Invoke(tab, arguments)!;
 
@@ -177,6 +204,11 @@ public sealed class FinOpsFailedReadTests
     private static void WithTab(Func<FinOpsTab, Task> body)
     {
         using var store = StoreWithNoTables();
+        WithTab(body, store);
+    }
+
+    private static void WithTab(Func<FinOpsTab, Task> body, DuckDbInitializer store)
+    {
         StaTestThread.Run(async () =>
         {
             var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

@@ -25,6 +25,7 @@ internal sealed class HeldStore : IDisposable
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private volatile HeldStoreGate? _gate;
     private int _statements;
+    private volatile string? _failing;
 
     public HeldStore()
     {
@@ -35,7 +36,7 @@ internal sealed class HeldStore : IDisposable
 
     public string ConnectionString { get; }
 
-    public string? Failing { get; init; }
+    public string? Failing { get => _failing; set => _failing = value; }
 
     /// <summary>How many statements arrived.</summary>
     public int Statements => Volatile.Read(ref _statements);
@@ -106,7 +107,7 @@ internal sealed class HeldStore : IDisposable
 
                     var statement = Encoding.UTF8.GetString(body);
                     nullRow = ReturnsANullRow(statement);
-                    if (!failed && Failing is not null && statement.Contains(Failing, StringComparison.Ordinal))
+                    if (!failed && Failing is { } failing && statement.Contains(failing, StringComparison.Ordinal))
                     {
                         failed = true;
                         await stream.WriteAsync(Message('E', Encoding.UTF8.GetBytes("SERROR\0VERROR\0C42501\0Mheld read refused\0\0")));
