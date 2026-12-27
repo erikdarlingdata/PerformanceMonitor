@@ -1677,27 +1677,11 @@ LIMIT 1";
            collector's own capture) — the identifier-only contract: the payload named a stored row; the service
            supplies the text. The SQL + bound parameters are chosen by the identifier kind (query_stats /
            query_store_stats / query_snapshots). */
-        string? queryText = null;
-        string? estimatedPlanXml = null;
-        string? isolationLevel = null;
+        StoredActualPlanText? stored;
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.ActualPlanLookup, cancellationToken);
-            await using var command = new NpgsqlCommand(ResolveActualPlanSql(request.Source), connection);
-            command.CommandTimeout = ServiceCommandDeadlines.ActualPlanResolveSeconds;
-            BindActualPlanResolveParameters(command, serverId, request);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (await reader.ReadAsync(cancellationToken))
-            {
-                queryText = reader.IsDBNull(0) ? null : reader.GetString(0);
-                /* #2069: query_stats plans written since V54 ride as gzip bytes (column 3) with the
-                   text column NULL; the other two resolvers bind NULL::bytea there, so text-else-gz
-                   is the one rule for all three source kinds. */
-                estimatedPlanXml = PayloadDimensions.ResolveContent(
-                    reader.IsDBNull(1) ? null : reader.GetString(1),
-                    reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3));
-                isolationLevel = reader.IsDBNull(2) ? null : reader.GetString(2);
-            }
+            stored = await ReadStoredActualPlanTextAsync(connection, serverId, request, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1705,7 +1689,14 @@ LIMIT 1";
                 JsonError($"could not resolve the stored query text for the actual-plan request: {ex.Message}"));
         }
 
-        if (string.IsNullOrWhiteSpace(queryText))
+        if (stored?.Refusal is not null)
+        {
+            _logger.LogInformation("[{Server}] execute_actual_plan: the request matches more than one stored statement; nothing was run", displayName);
+            return new CommandOutcome(false, "request refused", JsonError(stored.Refusal));
+        }
+
+        var queryText = stored?.QueryText;
+        if (stored is null || string.IsNullOrWhiteSpace(queryText))
         {
             return new CommandOutcome(false, "no stored query",
                 JsonError($"no stored query text was found for this {DescribeActualPlanIdentifier(request)} on '{displayName}'. The actual plan is captured by re-executing the stored query text, which is not available"));
@@ -1727,8 +1718,8 @@ LIMIT 1";
                 connectionString,
                 request.DatabaseName ?? "",
                 queryText,
-                estimatedPlanXml,
-                isolationLevel: isolationLevel,
+                stored.EstimatedPlanXml,
+                isolationLevel: stored.IsolationLevel,
                 isAzureSqlDb: isAzureSqlDb,
                 timeoutSeconds: ActualPlanCaptureTimeoutSeconds,
                 cancellationToken,
@@ -1769,6 +1760,34 @@ LIMIT 1";
             return new CommandOutcome(false, "error",
                 JsonError($"executing the query on '{displayName}' to capture the actual plan failed: {ex.Message}"));
         }
+    }
+
+    /// <summary>The stored row an actual-plan request resolves to. <see cref="Refusal"/> is set when the request does not
+    /// single out one stored statement, and nothing may run then.</summary>
+    internal sealed record StoredActualPlanText(string? QueryText, string? EstimatedPlanXml, string? IsolationLevel, string? Refusal);
+
+    /// <summary>Reads the stored text, estimated plan and isolation level the request names, or null when no row matches.</summary>
+    internal static async Task<StoredActualPlanText?> ReadStoredActualPlanTextAsync(
+        NpgsqlConnection connection, int serverId, ActualPlanRequest request, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ResolveActualPlanSql(request.Source), connection);
+        command.CommandTimeout = ServiceCommandDeadlines.ActualPlanResolveSeconds;
+        BindActualPlanResolveParameters(command, serverId, request);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        /* #2069: query_stats plans written since V54 ride as gzip bytes (column 3) with the text column NULL; the
+           other two resolvers bind NULL::bytea there, so text-else-gz is the one rule for all three source kinds. */
+        return new StoredActualPlanText(
+            reader.IsDBNull(0) ? null : reader.GetString(0),
+            PayloadDimensions.ResolveContent(
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3)),
+            reader.IsDBNull(2) ? null : reader.GetString(2),
+            Refusal: null);
     }
 
     /// <summary>Picks the store-resolution SQL for the actual-plan request's identifier kind.</summary>
