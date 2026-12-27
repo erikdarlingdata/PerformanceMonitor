@@ -363,7 +363,8 @@ ORDER BY lower(database_name), database_name";
 
                     tdeDbNames = encryption.Count > 0 && notCaptured.Count == 0 ? tdeHere : null;
                     tdeSecondaryOnly = tdeAllNames.Count > 0 && tdeHere.Count == 0
-                        && !string.Equals(f.AgReplicaRole.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase);
+                        && !string.Equals(f.AgReplicaRole.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase)
+                        && tdeAllNames.Exists(name => !CurrentDatabaseScope.IsDropped(currentDatabases, name));
                 }
 
                 if (!tdeSecondaryOnly)
