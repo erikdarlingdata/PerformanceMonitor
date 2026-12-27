@@ -186,6 +186,8 @@ public sealed class WebStatusTextsTests
         Assert.Empty(Rows("other"));
         Assert.DoesNotContain("Nothing is running", Text("other"), StringComparison.Ordinal);
         Assert.Contains("other databases", Text("other"), StringComparison.Ordinal);
+        /* The kept read is drawn again later, so an empty list names its time. */
+        Assert.Matches(" as of .*2026", Text("other"));
 
         /* The filter hides nothing here, so the line does not say it does. */
         foreach (var run in new[] { "idle", "monitorOnly" })

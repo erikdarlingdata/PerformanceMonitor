@@ -52,7 +52,7 @@ public partial class ViewerServerTab
     {
         var read = _liveActiveRead!.Value;
         var (shown, line) = ViewerDataService.CurrentActiveQueriesView(read.Rows, read.IncludeMonitor, SelectedDatabaseFilter, read.Stamp);
-        CurrentActiveQueriesGrid.ItemsSource = shown;
+        PerformanceMonitor.Ui.DataGridSort.ReplaceItems(CurrentActiveQueriesGrid, shown);
         return _liveActiveLine = line;
     }
 

@@ -14,7 +14,7 @@
  * the note that says where to read it instead.
  */
 
-import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail, getActiveDatabaseFilter } from "../util.js";
+import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail, getActiveDatabaseFilter, localTime } from "../util.js";
 import { getSession } from "../views-api.js";
 import { VIZ, getPanelSignal } from "../panels.js";
 import { canReachPage } from "../refresh-in-place.js";
@@ -59,7 +59,9 @@ function liveView({ result, includeMonitor, server }) {
   const hidden = rows.length < kept.length;
   const text = rows.length
     ? rows.length + (rows.length === 1 ? " running request" : " running requests") + " read live, kept for about an hour."
-    : hidden ? "No user requests running in the picked databases right now." : "Nothing is running on this server right now.";
+    : (hidden ? "No user requests running in the picked databases" : "Nothing is running on this server")
+      /* A refresh or a new filter draws a kept read again, so an empty list names the time of the read. */
+      + (result && result.fetchedAtUtc ? " as of " + localTime(result.fetchedAtUtc) : "") + ".";
   return {
     rows,
     text: text + (hidden ? " Requests in other databases are left out." : "") + (rows.length === 0 && !includeMonitor ? " The monitor's own statements are left out." : ""),
