@@ -3835,7 +3835,7 @@ function Wait-DarlingServiceReady([string]$serviceName, [string]$logDirectory, [
         $verdict = Get-DarlingStartupVerdict $entries
         foreach ($step in @(
                 @{ Pattern = '^Loaded configuration from'; Text = 'darling.json read' },
-                @{ Pattern = '^Postgres store ready'; Text = 'store created and migrated' })) {
+                @{ Pattern = '^Postgres store ready'; Text = 'store ready and migrated' })) {
             if (-not $reported.ContainsKey($step.Text) -and @($entries | Where-Object { $_.Text -match $step.Pattern }).Count -gt 0) {
                 $reported[$step.Text] = $true
                 Write-Host ("  [{0,3}s] {1}" -f $elapsed, $step.Text)
@@ -3906,12 +3906,12 @@ else {
     Start-Service -Name $serviceName
     (Get-Service -Name $serviceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
 }
-Write-Host "Service is Running. Its first start unpacks the bundled Postgres, runs initdb (up to 3 minutes), migrates the store and starts collection." -ForegroundColor Green
+Write-Host "Service is Running. Its first start unpacks the bundled Postgres, creates the store if there is none yet (up to 3 minutes), migrates it and starts collection." -ForegroundColor Green
 Write-Host "Waiting for it to be ready (up to $([int]($readyTimeoutSeconds / 60)) minutes). It has not hung; do not stop it..." -ForegroundColor Cyan
 $ready = Wait-DarlingServiceReady $serviceName $serviceLogDirectory $startedAt $readyTimeoutSeconds
 $startupProblem = $null
 if ($ready.State -eq 'Ready') {
-    Write-Host "Service is ready: the store is created and collection has started ($($ready.Seconds) seconds)." -ForegroundColor Green
+    Write-Host "Service is ready: the store is up and collection has started ($($ready.Seconds) seconds)." -ForegroundColor Green
 }
 else {
     $startupProblem = switch ($ready.State) {
