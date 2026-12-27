@@ -115,4 +115,17 @@ public sealed class QueryStoreHistoryPanelStateTests
         Assert.Equal("hide:p7", r.GetProperty("hiddenInA").GetString());
         Assert.Equal(JsonValueKind.Null, r.GetProperty("hiddenInB").ValueKind);
     }
+
+    /// <summary>#13397: the History panels of two queries under one grid each sort on their own, and a click inside a panel's table leaves
+    /// the outer grid's picked cell alone.</summary>
+    [Fact]
+    public void HistoryGridsOfTwoQueries_KeepTheirOwnState_AndLeaveTheOuterPickedCellAlone()
+    {
+        var r = Run("nestedGrids");
+        string[][] Orders(string name) => r.GetProperty(name).EnumerateArray().Select(t => t.EnumerateArray().Select(v => v.GetString()!).ToArray()).ToArray();
+        Assert.Equal(new[] { new[] { "40", "5" }, ["20", "10"], ["40", "5"], ["20", "10"] }, Orders("before"));
+        Assert.Equal(new[] { new[] { "5", "40" }, ["10", "20"], ["40", "5"], ["20", "10"] }, Orders("after"));
+        // The panel's own cell (the sorted table's first plan), then the outer grid's cell before and after a sort in the panel.
+        Assert.Equal(new[] { "9", "42", "42" }, Strs(r, "copied"));
+    }
 }

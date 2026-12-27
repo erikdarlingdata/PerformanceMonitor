@@ -310,6 +310,26 @@ try {
   await settle();
   out.floorCut = { text: floorCut.textContent, noticeCount: all(floorCut, "div").filter((d) => d.className === "strip notice").length };
 
+  // #13397: which sentence an empty answer draws: over a watched range, over a partly watched one, and with a filter set.
+  const quietBody = { status: "empty", message: "Server sentence.", hints: { effective_start: "2026-03-01T08:00:00Z", window_truncated: false, window_state: "all_clear" } };
+  const gapBody = { status: "empty", message: "Server sentence about the gap.", hints: { effective_start: null, window_truncated: true, window_state: "partly_watched", truncation_note: "Part of the range was not watched." } };
+  const emptyText = async (reply, status) => {
+    historyBody = JSON.stringify(reply);
+    const root = new FakeNode("div");
+    root.isRoot = true;
+    renderJobHistory(root);
+    byLabel(root, "Job name").value = "";
+    byLabel(root, "Job name").handlers.input();
+    byLabel(root, "Status").value = status;
+    byLabel(root, "Status").handlers.change();
+    byLabel(root, "Category").value = "";
+    byLabel(root, "Category").handlers.change();
+    await settle();
+    return all(root, "div").filter((d) => String(d.attrs.class || d.className).split(" ").includes("empty")).map((d) => d.textContent).join("");
+  };
+  out.emptyStates = { quiet: await emptyText(quietBody, ""), gap: await emptyText(gapBody, ""), filtered: await emptyText(quietBody, "Failed"), filteredGap: await emptyText(gapBody, "Failed") };
+  await emptyText(quietBody, "");
+
   // Row colours, the runs-shown line, and the server choices (SQL Server targets only).
   historyBody = JSON.stringify({ ...run, runs: [
     { ...run.runs[0], status: "Failed" }, { ...run.runs[1], status: "Retry" }, { ...run.runs[1], status: "Canceled" },
