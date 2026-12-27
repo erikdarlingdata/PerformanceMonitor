@@ -64,9 +64,8 @@ internal static partial class AlertNotebookEndpoint
     }
 
     /// <summary>The PostgreSQL deadlock cells (#8553): <c>get_pg_deadlocks</c>, the reports in the window ending at the alert,
-    /// then <c>get_pg_deadlock_detail</c>, the newest full wait graphs. The graph read takes no window (no <c>hours</c>, no
-    /// <c>as_of</c>: it answers the newest graphs the store holds, or one by hash), so its cell binds the server and a limit
-    /// only, and its title says it is the newest graphs, not the alert's own. Both the firing and the cleared notebook use it.</summary>
+    /// then <c>get_pg_deadlock_detail</c>, the newest full wait graphs that occurred by the alert's time (<c>EndSnapshotCellsAtTheAlert</c>).
+    /// The graph read takes no <c>hours</c>, so its cell is built here and not by <see cref="AuthoredReadCell"/>. Both the firing and the cleared notebook use it.</summary>
     private static void PgDeadlockCells(JsonArray cells, string? serverName, string? asOf, string listHours)
     {
         cells.Add(AuthoredReadCell("get_pg_deadlocks", "Deadlocks", serverName, asOf,

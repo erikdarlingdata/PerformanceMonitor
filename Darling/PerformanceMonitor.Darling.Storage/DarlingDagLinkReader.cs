@@ -180,11 +180,11 @@ public static class DarlingDagLinkReader
 
     /// <summary>Every link row of each server's newest <c>dag_link_states</c> snapshot.</summary>
     public static async Task<List<LinkStateRow>> GetLinkStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default, DateTime? asOfUtc = null)
     {
         var rows = new List<LinkStateRow>();
         await ReadNewestAsync(
-            postgres, LinkNewestInstantSql, LinkStatesSql, serverIdFilter, nowUtc,
+            postgres, LinkNewestInstantSql, LinkStatesSql, serverIdFilter, nowUtc, asOfUtc,
             reader => rows.Add(new LinkStateRow(
                 reader.GetInt32(0),
                 reader.GetString(1),
@@ -210,11 +210,11 @@ public static class DarlingDagLinkReader
 
     /// <summary>Every database row of each server's newest <c>dag_link_db_states</c> snapshot.</summary>
     public static async Task<List<LinkDatabaseStateRow>> GetLinkDatabaseStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default, DateTime? asOfUtc = null)
     {
         var rows = new List<LinkDatabaseStateRow>();
         await ReadNewestAsync(
-            postgres, DatabaseNewestInstantSql, DatabaseStatesSql, serverIdFilter, nowUtc,
+            postgres, DatabaseNewestInstantSql, DatabaseStatesSql, serverIdFilter, nowUtc, asOfUtc,
             reader => rows.Add(new LinkDatabaseStateRow(
                 reader.GetInt32(0),
                 reader.GetString(1),
@@ -241,18 +241,23 @@ public static class DarlingDagLinkReader
 
     /// <summary>The shared two-step: step one's instants, the staleness split, then the shared-floor read plus one own-instant read per stale server.</summary>
     private static async Task ReadNewestAsync(
-        NpgsqlDataSource postgres, string instantSql, string rowSql, int? serverIdFilter, DateTime nowUtc,
+        NpgsqlDataSource postgres, string instantSql, string rowSql, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc,
         Action<NpgsqlDataReader> onRow, CancellationToken cancellationToken)
     {
-        var instants = await DarlingAgStatesReader.GetNewestInstantsAsync(postgres, instantSql, serverIdFilter, cancellationToken);
+        var instants = await DarlingAgStatesReader.GetNewestInstantsAsync(postgres, instantSql, serverIdFilter, cancellationToken, asOfUtc);
         var (floor, stale) = DarlingAgStatesReader.SplitCurrentAndStale(instants, nowUtc);
 
         async Task ReadAsync(DateTime at, int? server)
         {
-            await using var command = postgres.CreateCommand(rowSql);
+            await using var command = postgres.CreateCommand(asOfUtc is null ? rowSql : DarlingAgStatesReader.StatesAsOfSql(rowSql));
             command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
             DarlingAgStatesReader.AddTimestamp(command, at);
             DarlingAgStatesReader.AddServerFilter(command, server);
+            if (asOfUtc is { } end)
+            {
+                DarlingAgStatesReader.AddTimestamp(command, end);
+            }
+
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {

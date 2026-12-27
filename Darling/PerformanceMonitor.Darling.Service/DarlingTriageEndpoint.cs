@@ -288,12 +288,12 @@ internal static class DarlingTriageEndpoint
             /* The connect edge (V20): collection health tells whether it is one collector or the box. */
             ["Server Unreachable"] = new[]
             {
-                S("Collection health", "get_collection_health"),
+                S("Collection health (now)", "get_collection_health"),
                 S("Server summary", "get_server_summary"),
             },
             ["Server Restored"] = new[]
             {
-                S("Collection health", "get_collection_health"),
+                S("Collection health (now)", "get_collection_health"),
                 S("Server summary", "get_server_summary"),
             },
             /* The store self-alert family (#2768). These fire under the synthetic
@@ -330,7 +330,7 @@ internal static class DarlingTriageEndpoint
                RECORDED, so the history is where the suppressed signal actually is. */
             [DarlingSelfAlertEvaluator.StaleMuteMetric] = new[]
             {
-                F("Mute rules in force", "get_mute_rules", ("enabled_only", "false")),
+                F("Mute rules in force (now)", "get_mute_rules", ("enabled_only", "false")),
                 /* 168 hours because that is StaleMuteAge, and it is also this read's own ceiling. */
                 F("Recent alerts (a muted alert is still recorded here)", "get_alert_history", ("hours", "168"), ("limit", "50")),
             },
@@ -465,7 +465,7 @@ internal static class DarlingTriageEndpoint
         F("Store size and growth", "get_store_metrics", ("days_back", "30")),
         F("Background jobs (failing first, then closest to their cadence)", "get_store_metrics",
             ("days_back", "30"), ("object_kind", StoreSelfMetrics.BackgroundJobObjectKind), ("limit", "25")),
-        F("Collector cost (what drives store volume)", "get_collector_cost", ("days_back", "7")),
+        F("Collector cost (last 7 days, to now)", "get_collector_cost", ("days_back", "7")),
     };
 
     /// <summary>The fallback for a metric with no mapping — self-alerts, and any metric added after this map.
@@ -474,7 +474,7 @@ internal static class DarlingTriageEndpoint
     internal static readonly IReadOnlyList<TriageSection> DefaultSections = new[]
     {
         S("Server summary", "get_server_summary"),
-        S("Collection health", "get_collection_health"),
+        S("Collection health (now)", "get_collection_health"),
     };
 
     /// <summary>The standing section every triage page ends with, whatever the alert type — what the service
@@ -672,6 +672,7 @@ internal static class DarlingTriageEndpoint
         new HashSet<string>(StringComparer.Ordinal) 
         {
             "get_pg_patroni", "get_cpu_scheduler_pressure", "get_database_sizes", "get_file_io_stats", "get_running_jobs", "get_pvs_stats",
+            "get_server_summary", "get_ag_health", "get_pg_deadlock_detail",
         };
 
     /// <summary>PURE: the <c>as_of</c> of a <see cref="SnapshotReads"/> read. The link's time is cut to the second, so one

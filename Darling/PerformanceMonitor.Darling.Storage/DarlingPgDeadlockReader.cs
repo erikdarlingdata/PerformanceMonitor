@@ -129,6 +129,7 @@ public static class DarlingPgDeadlockReader
                 WHERE d.server_id = $1
                 AND   ($2::text IS NULL OR d.deadlock_hash = $2::text)
                 AND   ($3::timestamp IS NULL OR (COALESCE(d.occurred_at, d.collection_time) = $3::timestamp AND d.victim_pid = $4::integer))
+                AND   ($6::timestamp IS NULL OR COALESCE(d.occurred_at, d.collection_time) <= $6::timestamp)
                 AND   d.deadlock_hash IS NOT NULL
                 /* The DISTINCT ON key must lead the sort; the earliest sighting of each report is the one
                    closest to when it actually happened. */
@@ -185,9 +186,10 @@ public static class DarlingPgDeadlockReader
 
     /// <param name="deadlockHash">An identity a read here returned: a hash, or a
     /// <see cref="PgDeadlockLogParser.ReportIdentity"/>. Null or blank for the most recent reports.</param>
+    /// <param name="occurredByUtc">Only the reports that occurred at or before this time (#13582). Null for all, and unused with a hash.</param>
     public static async Task<List<PgDeadlockDetailRow>> GetDeadlockDetailAsync(
         NpgsqlDataSource postgres, int serverId, string? deadlockHash, int limit,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, DateTime? occurredByUtc = null)
     {
         var rows = new List<PgDeadlockDetailRow>();
         var byReport = PgDeadlockLogParser.TryParseReportIdentity(deadlockHash, out var reportAt, out var reportPid);
@@ -201,6 +203,8 @@ public static class DarlingPgDeadlockReader
             byReport ? DateTime.SpecifyKind(reportAt, DateTimeKind.Unspecified) : (object)DBNull.Value);
         command.Parameters.AddWithValue(NpgsqlDbType.Integer, byReport ? reportPid : (object)DBNull.Value);
         command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp,
+            occurredByUtc is { } end && string.IsNullOrWhiteSpace(deadlockHash) ? DateTime.SpecifyKind(end, DateTimeKind.Unspecified) : (object)DBNull.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         while (await reader.ReadAsync(cancellationToken))

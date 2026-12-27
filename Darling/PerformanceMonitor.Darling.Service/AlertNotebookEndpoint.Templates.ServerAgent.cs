@@ -36,7 +36,7 @@ internal static partial class AlertNotebookEndpoint
         {
             HeaderCell(metric, serverName, incident, row),
             StatusCell(status),
-            ServerOnlyReadCell("get_collection_health", "Collection health", serverName),
+            ServerOnlyReadCell("get_collection_health", "Collection health (now)", serverName),
             AuthoredReadCell("get_collection_log", "Collection log (failures)", serverName, asOf,
                 ("hours", "24"), ("limit", "50"), ("status", "ERROR")),
         };
