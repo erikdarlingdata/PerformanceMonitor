@@ -47,6 +47,10 @@ public static class PgIoTimingText
     public static string NoWholeInterval(string setting) =>
         $"no settings snapshots show {setting} on over a whole interval";
 
+    /// <summary>The read of the settings history failed.</summary>
+    public static string UnreadSentence(string setting) =>
+        $"The settings history could not be read, so it is not known whether {setting} was on.";
+
     /// <summary>No settings snapshot speaks for any part of the time.</summary>
     public static string UnknownSentence(string setting) =>
         $"No settings snapshot covers this time, so it is not known whether {setting} was on.";

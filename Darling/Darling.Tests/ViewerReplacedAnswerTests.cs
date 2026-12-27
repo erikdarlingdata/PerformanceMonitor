@@ -142,4 +142,29 @@ public sealed class ViewerReplacedAnswerTests
         dialog.Close();
         Assert.Equal((false, true), (canMakeAnother, saved));
     });
+
+    /// <summary>While a second key is made, the first one cannot be removed: the two could finish in either order.</summary>
+    [Fact]
+    public void AKeyCannotBeRemoved_WhileANewOneIsMade() => WithTheme(async data =>
+    {
+        var made = new TaskCompletionSource<string?>();
+        var dialog = new NotificationRouteEditDialog(null, new NotificationRouteRow { RouteId = 7, MetricMatch = "High CPU" }, data)
+        {
+            MakeSigningKey = _ => made.Task,
+            ReadSigningState = _ => Task.FromResult<ViewerSigningKeyState?>(new ViewerSigningKeyState("sealed", "", null, "", "")),
+            ConfirmRotation = () => true,
+        };
+        StaTestThread.ShowOffScreen(dialog);
+        await Idle();
+        var before = dialog.SigningKeyRemoveButton.IsEnabled;
+
+        typeof(NotificationRouteEditDialog).GetMethod("SigningKeyButton_Click", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(dialog, [dialog, new RoutedEventArgs()]);
+        var during = dialog.SigningKeyRemoveButton.IsEnabled;
+        made.SetResult("new-key");
+        await Idle();
+        var after = dialog.SigningKeyRemoveButton.IsEnabled;
+        dialog.Close();
+        Assert.Equal((true, false, true), (before, during, after));
+    });
 }

@@ -444,6 +444,7 @@ public sealed class ViewerOlderAnswerTests
                 return starts[^1].Task;
             },
             ComparedRange = (_, _) => Task.FromResult(new WatchVerdict(WatchKind.AllClear, null)),
+            QueryStoreStops = (_, _) => Task.FromResult<IReadOnlyList<QueryStoreStop>?>([]),
         };
         tab.SetCompareSelectionWithoutReload(2);
         var banner = (TextBlock)tab.FindName(grid + "ComparisonBanner");
@@ -474,6 +475,43 @@ public sealed class ViewerOlderAnswerTests
         Assert.StartsWith(shown, banner.Text, StringComparison.Ordinal);
         Assert.Contains("The newer range is gone. Stored rows start at", banner.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("older", banner.Text, StringComparison.Ordinal);
+    });
+
+    /// <summary>#13665: the captures of an older comparison do not mark the rows of a newer one, and those of the newer one do.</summary>
+    [Fact]
+    public void TheCapturesOfAnOlderComparison_MarkNoRowOfANewerOne() => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var captures = new Dictionary<DateTime, TaskCompletionSource<IReadOnlyList<QueryStoreStop>?>>();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            QueryStoreComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { DatabaseName = "older", BaselineExecutionCount = 1 }, new() { DatabaseName = "newer", BaselineExecutionCount = 1 } }),
+            ComparedRange = (_, _) => Task.FromResult(new WatchVerdict(WatchKind.AllClear, null)),
+            QueryStoreStops = (from, _) => from < Day ? Task.FromResult<IReadOnlyList<QueryStoreStop>?>([]) : (captures[from] = new()).Task,
+        };
+        tab.SetCompareSelectionWithoutReload(2);
+        var banner = (TextBlock)tab.FindName("QueryStoreComparisonBanner");
+        var grid = (DataGrid)tab.FindName("QueryStoreComparisonGrid");
+        var picks = new StripGridReads();
+        object? Call(string method, params object?[] arguments) => typeof(ViewerServerTab).GetMethod(method, Private)!.Invoke(tab, arguments);
+        Task PickAsync(int day) => (Task)Call("ApplyQueryStoreComparisonAsync", Call("StartQueryStoreComparison", Day.AddDays(day), Day.AddDays(day + 1), null, null), picks.BeginPick())!;
+        string[] Gone() => [.. grid.Items.Cast<QueryStatsComparisonItem>().Where(i => i.IsGone).Select(i => i.DatabaseName)];
+        QueryStoreStop[] Stopped(string database, int day) => [new(database, "READ_ONLY", Day.AddDays(day).AddHours(6), null, 1, false)];
+
+        await PickAsync(0);
+        var olderNote = tab.BaselineNoteLanded;
+        await PickAsync(1);
+        var shown = banner.Text;
+        captures[Day].SetResult(Stopped("older", 0));
+        await olderNote;
+        Assert.Equal(shown, banner.Text);
+        Assert.Empty(Gone());
+
+        captures[Day.AddDays(1)].SetResult(Stopped("newer", 1));
+        await tab.BaselineNoteLanded;
+        Assert.Contains("newer", banner.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("older", banner.Text, StringComparison.Ordinal);
+        Assert.Equal(["older"], Gone());
     });
 
     /// <summary>#13437: a start of whole intervals that is too close to report changes the drawn Exec Delta of rows already laid out.</summary>

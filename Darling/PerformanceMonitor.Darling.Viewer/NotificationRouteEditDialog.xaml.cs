@@ -380,6 +380,11 @@ public partial class NotificationRouteEditDialog : Window
     /// <summary>Makes and stores the route's key, and answers it, or null when the person was told why not. Settable for tests.</summary>
     internal Func<int, Task<string?>> MakeSigningKey { get; set; }
 
+    /// <summary>Asks before a second key is made. Settable for tests.</summary>
+    internal Func<bool> ConfirmRotation { get; set; } = () => MessageBox.Show(
+        $"Make a new key? The current key keeps signing alongside it for {WebhookSigning.RotationOverlapDays} days, so the receiver has time to switch.",
+        "Rotate signing key", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+
     /// <summary>Reads the route's key columns. Settable for tests.</summary>
     internal Func<int, Task<ViewerSigningKeyState?>> ReadSigningState { get; set; }
 
@@ -415,16 +420,14 @@ public partial class NotificationRouteEditDialog : Window
             return;
         }
 
-        if (_signingState is { HasKey: true }
-            && MessageBox.Show(
-                $"Make a new key? The current key keeps signing alongside it for {WebhookSigning.RotationOverlapDays} days, so the receiver has time to switch.",
-                "Rotate signing key", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (_signingState is { HasKey: true } && !ConfirmRotation())
         {
             return;
         }
 
         _signingOrder.Begin();
         SigningKeyButton.IsEnabled = false;
+        SigningKeyRemoveButton.IsEnabled = false;
         SaveButton.IsEnabled = false;
         SigningKeyStatusText.Text = "Making the key…";
         _makingKey = true;
@@ -468,7 +471,8 @@ public partial class NotificationRouteEditDialog : Window
 
     private async void SigningKeyRemoveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null || _stored is null
+        /* One change of the key at a time: a removal and a new key can finish in either order. */
+        if (_dataService is null || _stored is null || !SaveButton.IsEnabled
             || MessageBox.Show(
                 "Remove the signing key and the previous key? Posts to this URL go out unsigned from the next alert, and a receiver that checks signatures will refuse them.",
                 "Remove signing key", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
@@ -477,6 +481,9 @@ public partial class NotificationRouteEditDialog : Window
         }
 
         _signingOrder.Begin();
+        SigningKeyButton.IsEnabled = false;
+        SigningKeyRemoveButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
         try
         {
             await _dataService.RemoveRouteSigningKeyAsync(_stored.RouteId);
@@ -494,6 +501,7 @@ public partial class NotificationRouteEditDialog : Window
         }
         finally
         {
+            SaveButton.IsEnabled = true;
             await RefreshSigningKeyAsync();
         }
     }
