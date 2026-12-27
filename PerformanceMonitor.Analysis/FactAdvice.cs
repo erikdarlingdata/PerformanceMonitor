@@ -1688,7 +1688,7 @@ public static class FactAdvice
         "RESOURCE_SEMAPHORE_QUERY_COMPILE" => ComposeSimpleWait(facts, key, "Compile-memory waits",
             "Queries are queuing for compile memory: RESOURCE_SEMAPHORE_QUERY_COMPILE",
             "This is memory pressure during query COMPILATION, not execution: too many concurrent compilations competing for compile memory, typically a flood of unparameterized ad-hoc queries each compiling its own plan.",
-            "Parameterize the ad-hoc queries so they reuse cached plans instead of compiling fresh, enable 'optimize for ad hoc workloads' so one-off plans stop bloating the cache, and address whatever generates the compile storm (an ORM emitting literal values, or unnecessary recompiles)."),
+            "Parameterize the ad-hoc queries so they reuse cached plans instead of compiling fresh, enable 'optimize for ad hoc workloads' if it is off so one-off plans stop bloating the cache, and address whatever generates the compile storm (an ORM emitting literal values, or unnecessary recompiles)."),
         // #3538 A9: the WRITELOG → RUNNING_JOBS edge's prose — a fully logged rebuild or reload while a job
         // runs long is the log-flush driver, so the job is named beside the storage advice.
         "WRITELOG" => ComposeSimpleWait(facts, key, "Log-flush waits",

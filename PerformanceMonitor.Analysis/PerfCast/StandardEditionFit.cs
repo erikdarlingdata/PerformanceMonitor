@@ -24,6 +24,7 @@ public sealed record StandardEditionFit(string? OverLimit, string Note)
     /// Compares the buffer pool, or max server memory when that is lower, and the cores. A physical host counts physical cores and a virtual
     /// machine counts logical CPUs, as <see cref="StandardEditionLicenseWarning"/> does. A missing figure is named, never taken as a fit.
     /// </summary>
+    /// <param name="bufferPoolMb">The largest size of the last 7 days, because the buffer pool is small for days after a restart.</param>
     public static StandardEditionFit For(
         int? majorVersion, int cpuCount, int? socketCount, int? coresPerSocket, string? virtualMachineType,
         double? bufferPoolMb, double? maxServerMemoryMb)
@@ -46,7 +47,7 @@ public sealed record StandardEditionFit(string? OverLimit, string Note)
             if ((byMax ? maxMb : bufferPoolMb) is double value)
             {
                 value = Math.Round(value);
-                var says = byMax ? Text($"max server memory is set to {value:N0} MB") : Text($"the buffer pool holds {value:N0} MB");
+                var says = byMax ? Text($"max server memory is set to {value:N0} MB") : Text($"the buffer pool held up to {value:N0} MB in the collected samples (up to 7 days)");
                 if (value > limitMb)
                     over.Add(Text($"{Capital(says)}, and {product} uses at most {limitMb:N0} MB ({limitMb / 1024:N0} GB) for the buffer pool."));
                 else

@@ -116,25 +116,29 @@ public sealed class FinOpsRecommendationsReadsLiveTests
         await using var c = await dataSource.OpenConnectionAsync(ct);
         await PgMigrations.MigrateAsync(c, ct);
 
-        /* One server each: version, buffer pool, max server memory, virtual cores, role in a distributed group, whether it fits, what the advice says. */
-        (string Version, int? BufferPoolMb, long MaxMemoryMb, int Cores, string? DistributedRole, bool Fits, string Says)[] servers =
+        /* One server each: version, buffer pool (newest first, 2 days apart), max server memory, virtual cores, role in a distributed group, TDE in use, whether it fits, what the advice says. */
+        (string Version, int[] BufferPoolMb, long MaxMemoryMb, int Cores, string? DistributedRole, bool Tde, bool Fits, string Says)[] servers =
         [
-            ("16.0.4135.4", 200000, 2147483647L, 16, "SECONDARY", false, "200,000 MB"),
-            ("16.0.4135.4", 200000, 150000L, 16, "PRIMARY", false, "Max server memory is set to 150,000 MB"),
-            ("14.0.3456.2", 200000, 2147483647L, 16, null, false, "200,000 MB"),
-            ("16.0.4135.4", 9000, 2147483647L, 32, null, false, "32 virtual cores"),
-            ("17.0.1000.7", 200000, 2147483647L, 32, null, true, "within the limits of SQL Server 2025 Standard Edition"),
-            ("16.0.4135.4", 200000, 100000L, 16, null, true, "Max server memory is set to 100,000 MB"),
-            ("16.0.4135.4", null, 2147483647L, 16, "SECONDARY", true, "Memory was not compared"),
+            ("16.0.4135.4", [200000], 2147483647L, 16, "SECONDARY", false, false, "200,000 MB"),
+            ("16.0.4135.4", [200000], 150000L, 16, "PRIMARY", false, false, "Max server memory is set to 150,000 MB"),
+            ("14.0.3456.2", [200000], 2147483647L, 16, null, false, false, "200,000 MB"),
+            ("16.0.4135.4", [9000], 2147483647L, 32, null, false, false, "32 virtual cores"),
+            ("17.0.1000.7", [200000], 2147483647L, 32, null, false, true, "within the limits of SQL Server 2025 Standard Edition"),
+            ("16.0.4135.4", [200000], 100000L, 16, null, false, true, "Max server memory is set to 100,000 MB"),
+            ("16.0.4135.4", [], 2147483647L, 16, "SECONDARY", false, true, "Memory was not compared"),
+            ("16.0.4135.4", [9000, 200000], 2147483647L, 16, null, false, false, "200,000 MB"),
+            ("16.0.4135.4", [9000, 9000, 9000, 9000, 200000], 2147483647L, 16, null, false, true, "9,000 MB"),
+            ("14.0.3456.2", [200000], 2147483647L, 16, null, true, false, "200,000 MB"),
         ];
         for (var i = 0; i < servers.Length; i++)
         {
             var server = servers[i];
             var id = 1373600 + i;
-            await SeedEditionServerAsync(c, id, server.Version, server.BufferPoolMb, server.MaxMemoryMb, server.Cores, server.DistributedRole, ct);
-            var advice = Assert.Single(
-                await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, id, 1000m, TimeoutSeconds, cancellationToken: ct),
-                r => r.Category == "Licensing");
+            await SeedEditionServerAsync(c, id, server.Version, server.BufferPoolMb, server.MaxMemoryMb, server.Cores, server.DistributedRole, server.Tde, ct);
+            var licensing = (await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, id, 1000m, TimeoutSeconds, cancellationToken: ct))
+                .Where(r => r.Category == "Licensing").ToList();
+            Assert.Equal((server, server.Tde), (server, licensing.RemoveAll(r => r.Finding.StartsWith("TDE in use", StringComparison.Ordinal) && r.EstMonthlySavings is null) == 1));
+            var advice = Assert.Single(licensing);
 
             Assert.Contains(server.Says, advice.Detail, StringComparison.Ordinal);
             Assert.Equal((server, server.Fits ? "High" : "Low"), (server, advice.Severity));
@@ -145,7 +149,7 @@ public sealed class FinOpsRecommendationsReadsLiveTests
     }
 
     private static async Task SeedEditionServerAsync(
-        NpgsqlConnection c, int id, string version, int? bufferPoolMb, long maxMemoryMb, int cores, string? distributedRole, CancellationToken ct)
+        NpgsqlConnection c, int id, string version, int[] bufferPoolMb, long maxMemoryMb, int cores, string? distributedRole, bool tde, CancellationToken ct)
     {
         var name = "edition-" + id;
         var at = DarlingMcpTestData.Naive(DateTime.UtcNow).AddMinutes(-10);
@@ -155,15 +159,15 @@ public sealed class FinOpsRecommendationsReadsLiveTests
             CollectionIdGenerator.Next(), at, id, name, version, cores, cores / 2, distributedRole is not null, distributedRole is null ? "Standalone" : "Primary");
         await DarlingMcpTestData.ExecAsync(c, ct, @"
 INSERT INTO database_config (config_id, capture_time, server_id, server_name, database_name, state_desc, is_encrypted)
-VALUES ($1, $2, $3, $4, 'Sales', 'ONLINE', FALSE)", CollectionIdGenerator.Next(), at, id, name);
+VALUES ($1, $2, $3, $4, 'Sales', 'ONLINE', $5)", CollectionIdGenerator.Next(), at, id, name, tde);
         await DarlingMcpTestData.ExecAsync(c, ct,
             "INSERT INTO server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced) VALUES ($1,$2,$3,$4,'max server memory (MB)',$5,$5,TRUE,TRUE)",
             CollectionIdGenerator.Next(), at.AddDays(-3), id, name, maxMemoryMb);
-        if (bufferPoolMb is int pool)
+        for (var i = 0; i < bufferPoolMb.Length; i++)
         {
             await DarlingMcpTestData.ExecAsync(c, ct,
                 "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, buffer_pool_mb) VALUES ($1,$2,$3,$4,$5)",
-                CollectionIdGenerator.Next(), at, id, name, (decimal)pool);
+                CollectionIdGenerator.Next(), at.AddDays(-2 * i), id, name, (decimal)bufferPoolMb[i]);
         }
 
         if (distributedRole is not null)

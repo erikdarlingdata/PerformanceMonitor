@@ -95,15 +95,17 @@ public sealed class LitePlanCacheBloatTests : IClassFixture<SharedDuckDbFixture>
     /// <summary>#13736: the badge and the analysis card advise on the plan type that holds most of the single-use memory, and not on a
     /// setting the server already has on.</summary>
     [Theory]
-    [InlineData(100, 400, 0, "parameter types or lengths", "first step")]
-    [InlineData(400, 100, 1, "already on", "first step")]
-    [InlineData(200, 200, 0, "For prepared plans", "Most of the single-use memory")]
-    public async Task Advice_FitsThePlanType_AndTheSetting(int adHocMb, int preparedMb, int settingOn, string says, string leavesOut)
+    [InlineData(100, 400, 0, 0, "parameter types or lengths", "first step")]
+    [InlineData(400, 100, 0, 1, "already on", "first step")]
+    [InlineData(200, 200, 0, 0, "For prepared plans", "Most of the single-use memory")]
+    [InlineData(400, 450, 300, 0, "For prepared plans", "Most of the single-use memory")]
+    public async Task Advice_FitsThePlanType_AndTheSetting(int adHocMb, int preparedMb, int procedureMb, int settingOn, string says, string leavesOut)
     {
         var ct = TestContext.Current.CancellationToken;
         var collected = DateTime.UtcNow.AddMinutes(-5);
         await InsertGroupAsync(collected, "Compiled Plan", "Adhoc", totalPlans: 100, totalMb: 500, singlePlans: 80, singleMb: adHocMb, ct);
         await InsertGroupAsync(collected, "Compiled Plan", "Prepared", totalPlans: 100, totalMb: 500, singlePlans: 80, singleMb: preparedMb, ct);
+        await InsertGroupAsync(collected, "Compiled Plan", "Proc", totalPlans: 100, totalMb: 500, singlePlans: 80, singleMb: procedureMb, ct);
         using (var connection = _duckDb.CreateConnection())
         {
             await connection.OpenAsync(ct);

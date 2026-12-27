@@ -41,7 +41,7 @@ public static class DarlingFinOpsRecommendationsReader
     /// The server's latest collected edition / product version / logical CPU count for the license audit, plus the
     /// collected AG replica role + Always On master switch that drive the AG-aware branches. $1 server_id.
     /// </summary>
-    /// <remarks>#13736: the buffer pool of the newest memory sample (no more than a day older than the properties row), max server memory, and whether the newest distributed AG
+    /// <remarks>#13736: the largest buffer pool since 7 days before the properties row (it is small after a restart), max server memory, and whether the newest distributed AG
     /// snapshot (no more than an hour older than the properties row) has this server as a secondary, which makes it a forwarder.</remarks>
     public const string EditionFactsSql = @"
 SELECT
@@ -65,12 +65,10 @@ FROM (
 ) AS props
 " + DarlingFinOpsInventoryReader.NewestAgRoleJoin + @"
 LEFT JOIN LATERAL (
-    SELECT m.buffer_pool_mb
+    SELECT MAX(m.buffer_pool_mb) AS buffer_pool_mb
     FROM v_memory_stats AS m
     WHERE m.server_id = props.server_id
-    AND   m.collection_time >= props.collection_time - INTERVAL '1 day'
-    ORDER BY m.collection_time DESC
-    LIMIT 1
+    AND   m.collection_time >= props.collection_time - INTERVAL '7 days'
 ) AS mem ON true
 LEFT JOIN LATERAL (
     SELECT c.value_in_use

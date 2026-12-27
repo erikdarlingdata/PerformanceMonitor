@@ -160,6 +160,21 @@ SELECT
         WHERE c.name = N'max server memory (MB)'
     );";
 
+    /// <summary>The larger of the live buffer pool size and the largest stored one of the last 7 days, because it is small after a restart.</summary>
+    internal async Task<double?> LargestBufferPoolMbAsync(int serverId, double? liveMb)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT CAST(MAX(buffer_pool_mb) AS DOUBLE)
+FROM v_memory_stats
+WHERE server_id = $1
+AND   collection_time >= $2";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddDays(-7) });
+        return await command.ExecuteScalarAsync() is double stored && !(liveMb >= stored) ? stored : liveMb;
+    }
+
     /// <summary>Reads the cores and the memory apart, so a failed read costs only its own figure.</summary>
     private static async Task<EditionHardware> ReadEditionHardwareAsync(SqlConnection connection, Action<string, Exception> onCheckFailed)
     {
@@ -299,6 +314,18 @@ SELECT
                     : "";
 
                 var hardware = agRole == "Secondary" ? default : await ReadEditionHardwareAsync(sqlConn, CheckFailed);
+                if (agRole != "Secondary")
+                {
+                    try
+                    {
+                        hardware = hardware with { BufferPoolMb = await LargestBufferPoolMbAsync(serverId, hardware.BufferPoolMb) };
+                    }
+                    catch (Exception ex)
+                    {
+                        CheckFailed("Enterprise features", ex);
+                    }
+                }
+
                 var fit = StandardEditionFit.For(majorVersion, hardware.CpuCount, hardware.SocketCount, hardware.CoresPerSocket,
                     hardware.VirtualMachineType, hardware.BufferPoolMb, hardware.MaxServerMemoryMb);
 

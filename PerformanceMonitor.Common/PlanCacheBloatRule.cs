@@ -11,7 +11,7 @@ using System.Globalization;
 
 namespace PerformanceMonitor.Common
 {
-    /// <summary>The plan type that holds most of the single-use memory. Unknown: no type was stored, or another type or a tie holds it.</summary>
+    /// <summary>The plan type that holds most of the single-use memory. Unknown: no type was stored, or no single one of the two does.</summary>
     public enum PlanCacheSingleUseType
     {
         Unknown,
@@ -22,10 +22,10 @@ namespace PerformanceMonitor.Common
     /// <summary>The compiled single-use memory by plan type, and whether <c>optimize for ad hoc workloads</c> is on (null: not stored).</summary>
     public readonly record struct PlanCacheSingleUseSplit(long AdHocMb, long PreparedMb, long OtherMb, bool? OptimizeForAdHocOn = null)
     {
-        /// <summary>The largest part, <see cref="PlanCacheSingleUseType.Unknown"/> when neither ad hoc nor prepared is the largest.</summary>
+        /// <summary>The type with more than half of the memory, <see cref="PlanCacheSingleUseType.Unknown"/> when neither ad hoc nor prepared has it.</summary>
         public PlanCacheSingleUseType Dominant =>
-            AdHocMb > PreparedMb && AdHocMb > OtherMb ? PlanCacheSingleUseType.AdHoc :
-            PreparedMb > AdHocMb && PreparedMb > OtherMb ? PlanCacheSingleUseType.Prepared :
+            AdHocMb > PreparedMb + OtherMb ? PlanCacheSingleUseType.AdHoc :
+            PreparedMb > AdHocMb + OtherMb ? PlanCacheSingleUseType.Prepared :
             PlanCacheSingleUseType.Unknown;
     }
 

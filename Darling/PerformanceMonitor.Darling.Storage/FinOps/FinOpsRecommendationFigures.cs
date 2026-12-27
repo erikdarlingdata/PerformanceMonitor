@@ -229,7 +229,7 @@ public static class FinOpsRecommendationFigures
            Lite names the advanced-AG count; Darling has only the collected role, so it names the primary replica. */
         var agDowngradeCaveat = hasAdvancedAg
             ? (isDistributedAgForwarder
-                ? " This server gets its data through a distributed Availability Group."
+                ? " This server gets data through a distributed Availability Group, and the primary of that group is another server."
                 : " This is the primary replica of an Always On Availability Group.") +
               " Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations)."
             : "";

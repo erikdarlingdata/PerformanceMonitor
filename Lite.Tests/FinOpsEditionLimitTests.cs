@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -14,7 +16,7 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>#12633: Lite's Standard Edition limit warning and health score sum.</summary>
-public sealed class FinOpsEditionLimitTests
+public sealed class FinOpsEditionLimitTests(SharedDuckDbFixture fixture) : IClassFixture<SharedDuckDbFixture>
 {
     [Theory]
     [InlineData("16.0.4135.4 - CU18", "NONE", 2, 8, 32, 65536L, null)]        // 16 physical cores, 32 logical
@@ -56,6 +58,35 @@ public sealed class FinOpsEditionLimitTests
         Assert.Contains(over, row.Detail, StringComparison.Ordinal);
         Assert.Equal("Low", row.Severity);
         Assert.Null(row.EstMonthlySavings);
+    }
+
+    /// <summary>#13736: after a restart the live buffer pool is small, so the largest size of the last 7 days is compared.</summary>
+    [Fact]
+    public async Task BufferPool_IsTheLargestOfTheLiveSizeAndTheLast7Days()
+    {
+        const int serverId = -1_373_600;
+        fixture.ResetData();
+        var service = new LocalDataService(fixture.DuckDb);
+        Assert.Equal(9000, await service.LargestBufferPoolMbAsync(serverId, 9000));
+
+        using (var connection = fixture.DuckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            foreach (var (daysAgo, mb) in new[] { (8, 300000), (2, 200000), (0, 9000) })
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, buffer_pool_mb) VALUES ($1, $2, $3, 'edition', $4)";
+                command.Parameters.Add(new DuckDBParameter { Value = -1_373_600L - daysAgo });
+                command.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddDays(-daysAgo) });
+                command.Parameters.Add(new DuckDBParameter { Value = serverId });
+                command.Parameters.Add(new DuckDBParameter { Value = mb });
+                await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+        }
+
+        Assert.Equal(200000, await service.LargestBufferPoolMbAsync(serverId, 9000));
+        Assert.Equal(200000, await service.LargestBufferPoolMbAsync(serverId, null));
+        Assert.Equal(250000, await service.LargestBufferPoolMbAsync(serverId, 250000));
     }
 
     [Fact]

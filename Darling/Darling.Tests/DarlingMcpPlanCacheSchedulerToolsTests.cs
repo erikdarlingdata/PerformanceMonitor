@@ -425,11 +425,12 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
     /// <summary>#13736: the tool and the analysis card advise on the plan type that holds most of the single-use memory, and the first step for
     /// ad hoc batches is not the setting when the server has it on.</summary>
     [Theory]
-    [InlineData(100, 400, 0, "parameter types or lengths", "first step")]
-    [InlineData(400, 100, 0, "low-risk first step", "parameter types or lengths")]
-    [InlineData(400, 100, 1, "already on", "first step")]
-    [InlineData(200, 200, 0, "For prepared plans", "Most of the single-use memory")]
-    public async Task PlanCacheAdvice_FitsThePlanType_AndTheSetting(int adHocMb, int preparedMb, int settingOn, string says, string leavesOut)
+    [InlineData(100, 400, 0, 0, "parameter types or lengths", "first step")]
+    [InlineData(400, 100, 0, 0, "low-risk first step", "parameter types or lengths")]
+    [InlineData(400, 100, 0, 1, "already on", "first step")]
+    [InlineData(200, 200, 0, 0, "For prepared plans", "Most of the single-use memory")]
+    [InlineData(400, 450, 300, 0, "For prepared plans", "Most of the single-use memory")]
+    public async Task PlanCacheAdvice_FitsThePlanType_AndTheSetting(int adHocMb, int preparedMb, int procedureMb, int settingOn, string says, string leavesOut)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live plan-cache/scheduler-tools test.");
@@ -450,7 +451,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
                 @"INSERT INTO server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced)
 VALUES ($1, $2, $3, $4, 'optimize for ad hoc workloads', $5, $5, TRUE, TRUE)",
                 CollectionIdGenerator.Next(), t.AddDays(-3), ServerId, ServerName, (long)settingOn);
-            foreach (var (objType, singleMb) in new[] { ("Adhoc", adHocMb), ("Prepared", preparedMb) })
+            foreach (var (objType, singleMb) in new[] { ("Adhoc", adHocMb), ("Prepared", preparedMb), ("Proc", procedureMb) })
             {
                 await DarlingMcpTestData.ExecAsync(connection, ct,
                     @"INSERT INTO plan_cache_stats (collection_id, collection_time, server_id, server_name, cacheobjtype, objtype, total_plans, total_size_mb, single_use_plans, single_use_size_mb, multi_use_plans, multi_use_size_mb, avg_use_count, avg_size_kb, oldest_plan_create_time)
