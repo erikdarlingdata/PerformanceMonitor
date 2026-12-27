@@ -26,7 +26,7 @@ public sealed class McpHealthTools
     /// <summary>get_server_summary's description, VERBATIM Darling's (#3541 A10); the cross-SKU census pins them
     /// equal. Names the three clocks the payload carries, because the payload used to carry one.</summary>
     internal const string ServerSummaryDescription =
-        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now. blocking_measured or deadlocks_measured false: that 0 was not watched.";
+        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age (48 hours with as_of). blocking_count and deadlock_count cover the counts_window_hours ending at as_of, else now. blocking_measured or deadlocks_measured false: that 0 was not watched.";
 
     /// <summary>The span <c>GetServerSummaryAsync</c>'s blocking and deadlock counts cover (its two
     /// <c>UtcNow.AddHours(-1)</c> bounds), published so "recent" has a number. Darling's twin is
@@ -60,15 +60,26 @@ public sealed class McpHealthTools
     public static async Task<string> GetServerSummary(
         LocalDataService dataService,
         ServerManager serverManager,
-        [Description("Server name or display name. Optional if only one server is configured.")] string? server_name = null)
+        [Description("Server name or display name. Optional if only one server is configured.")] string? server_name = null,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
 
+        var asOfError = AsOfSnapshot.Resolve(as_of, out var asOfUtc);
+        if (asOfError != null) return asOfError;
+
         try
         {
             var summary = await dataService.GetServerSummaryAsync(
-                resolved.ServerId, resolved.ServerName, ServerResolver.RegisteredAtUtc(serverManager, resolved.ServerId));
+                resolved.ServerId, resolved.ServerName, ServerResolver.RegisteredAtUtc(serverManager, resolved.ServerId), asOfUtc);
+            if (asOfUtc is { } at && summary is null or { ShownCpuPercent: null, MemoryMb: null, LastCollectionTime: null })
+            {
+                return McpHelpers.Status(
+                    "unavailable",
+                    AsOfSnapshot.NoneMessage("CPU, memory or collection", AsOfSnapshot.ServerSummaryLookback, at));
+            }
+
             if (summary == null)
             {
                 return McpHelpers.Status(

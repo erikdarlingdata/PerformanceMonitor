@@ -349,6 +349,7 @@ public sealed class AsOfWindowAnchorTests
                    to a shared collector (the system_health family resolves it one level down). */
                 var reaches = body.Contains("windowEnd", StringComparison.Ordinal)
                     || body.Contains("anchorEnd", StringComparison.Ordinal)
+                    || body.Contains("AsOfSnapshot.Resolve(as_of", StringComparison.Ordinal)
                     || Regex.IsMatch(body, @"\w+Async\([^;]*\bas_of\b");
 
                 /*
