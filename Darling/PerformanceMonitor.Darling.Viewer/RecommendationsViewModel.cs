@@ -436,7 +436,7 @@ public sealed class RecommendationsViewModel
             Array.Empty<RecommendationSectionViewModel>(),
             RecommendationsState.WindowEmpty,
             string.Empty,
-            RecommendationCardCore.WindowEmptyText(message));
+            RecommendationCardCore.WindowEmptyText(message?.TrimEnd()));
 
     /// <summary>
     /// Builds the view-model from the persisted rows and analysis-state markers. Rows arrive pre-sorted and grouping
