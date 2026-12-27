@@ -105,7 +105,7 @@ public sealed partial class DarlingMcpDataTools
     internal static async Task<string> GetQueryStoreTop(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, string? as_of,
         string? execution_type, string? module_name, bool full_text, int previewLength, CancellationToken cancellationToken = default, string? tag = null,
-        int? responseByteBudget = McpResponseBudget.DefaultBytes, bool roundAverages = true, bool byQuery = false, TopKeyFilter? keys = null, bool withWindowEnd = false)
+        int? responseByteBudget = McpResponseBudget.DefaultBytes, bool roundAverages = true, bool byQuery = false, TopKeyFilter? keys = null, bool withWindowEnd = false, bool listWhenEmpty = false)
     {
     #pragma warning restore CA1068
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
@@ -171,7 +171,7 @@ public sealed partial class DarlingMcpDataTools
                 effectiveStart = RawWindowFloor.EffectiveStart(floor, requestedStart);
                 /* #4231: the shared helper's own boundary, not a bare 90-minute literal restated here. */
                 /* #13236: an answer to keys from a tier that holds nothing of the window measured none of it. */
-                truncated = RawWindowFloor.IsTruncated(floor, requestedStart) || (keys is not null && floor is null);
+                truncated = RawWindowFloor.IsTruncated(floor, requestedStart) || ((keys is not null || listWhenEmpty) && floor is null);
             }
 
             /* #6074: every empty answer below is also read against the database's newest query_store_health row: when Query
@@ -284,7 +284,7 @@ public sealed partial class DarlingMcpDataTools
             }
 
             /* #12963: a floor means the tier that answered holds something of the window, so only an answer without one can be a purged window. */
-            if (rows.Count == 0 && keys is null && coverageFloor is null && read.DailyDaysUsed == 0)
+            if (rows.Count == 0 && keys is null && !listWhenEmpty && coverageFloor is null && read.DailyDaysUsed == 0)
             {
                 ranFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", requestedStart, now, cancellationToken);
                 if (await PurgedRawAnswerAsync(
@@ -299,7 +299,7 @@ public sealed partial class DarlingMcpDataTools
                 }
             }
 
-            if (rows.Count == 0 && keys is null)
+            if (rows.Count == 0 && keys is null && !listWhenEmpty)
             {
                 /* #10959: an empty answer from a server whose clock runs ahead still says so: a read that did not move its floor would have
                    dropped the rows that clock puts later than their collection, so a caller reading "nothing" sees why that may be wrong. */
@@ -439,10 +439,12 @@ public sealed partial class DarlingMcpDataTools
     /// earlier end. <c>no_data_note</c> says which databases are not compared because this half has no data of them, and <c>compared_databases</c> names the
     /// only compared ones when the others have no names here. <c>counted_from</c> is where the counted intervals start when the store holds only a part of the window. <c>compared_hours</c> is the
     /// window's length when that is not <paramref name="hoursBack"/>, and on a row the length its own database was read over when that is another one.
+    /// The window's own facts are the first read's: <paramref name="listRead"/> is that read answering a list also without rows (#13437).
+    /// <paramref name="cutTop"/> is how many rows the merged list keeps, null for a read by keys.
     /// </summary>
     internal static async Task<string> GetQueryStoreTopOfFinishedIntervals(
         NpgsqlDataSource postgres, string? serverName, int hoursBack, DatabaseFilter databases, string? asOf, int shiftDays, int compareShiftDays,
-        Func<DatabaseFilter, int, string?, Task<string>> read,
+        Func<DatabaseFilter, int, string?, Task<string>> read, Func<DatabaseFilter, int, string?, Task<string>>? listRead, int? cutTop,
         CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, serverName, cancellationToken);
@@ -488,14 +490,23 @@ public sealed partial class DarlingMcpDataTools
             answers.Add(answer);
         }
 
-        if (databases.Without(window.Excluded) is { } compared)
+        var compared = databases.Without(window.Excluded);
+        var first = compared is null ? null : await read(compared, HoursOf(window.Start, window.End), end);
+        if (compared is not null)
         {
-            Add(await read(compared, HoursOf(window.Start, window.End), end), compared.Names);
+            Add(first!, compared.Names);
         }
 
         foreach (var group in window.Late)
         {
             Add(await read(DatabaseFilter.Of(group.Databases), HoursOf(group.Start, group.End), WindowEndText(group.End.AddDays(-shiftDays))), group.Databases);
+        }
+
+        /* The first read has no list and a later one has rows: its window's facts are still the ones the page reads. */
+        if (listRead is not null && compared is not null && !HasList(first!) && answers.Any(HasRows))
+        {
+            answers.Remove(first!);
+            answers.Insert(0, await listRead(compared, HoursOf(window.Start, window.End), end));
         }
 
         if (answers.Count == 0 && noDataAnswer is not null)
@@ -516,7 +527,7 @@ public sealed partial class DarlingMcpDataTools
             answers = [failed];
         }
 
-        if (MergeFinished(answers) is not { } reply)
+        if (MergeFinished(answers, cutTop) is not { } reply)
         {
             return answers[0];
         }
@@ -582,6 +593,10 @@ public sealed partial class DarlingMcpDataTools
     private static bool HasNoData(string answer) =>
         JsonNode.Parse(answer) is JsonObject reply && (string?)reply["status"] is "precondition" or "not_collected" or "unavailable";
 
+    private static bool HasList(string answer) => JsonNode.Parse(answer) is JsonObject reply && reply["queries"] is JsonArray;
+
+    private static bool HasRows(string answer) => JsonNode.Parse(answer) is JsonObject reply && reply["queries"] is JsonArray { Count: > 0 };
+
     private static bool HasRowsOrIsEmpty(string answer) =>
         JsonNode.Parse(answer) is JsonObject reply && (reply["queries"] is JsonArray || (string?)reply["status"] == "empty");
 
@@ -619,11 +634,14 @@ public sealed partial class DarlingMcpDataTools
             ? DateTime.SpecifyKind(time, DateTimeKind.Unspecified)
             : null;
 
-    /// <summary>#13437: one reply for the windows of a half: the first one with rows, holding the rows of all. Null when the first is no object.</summary>
-    private static JsonObject? MergeFinished(List<string> answers)
+    /// <summary>
+    /// #13437: one reply for the windows of a half: the first list, holding the rows of all, ranked as the read ranks them and cut to
+    /// <paramref name="cutTop"/>. Each list is the top of its own databases, so the cut is exact. Null when the first is no object.
+    /// </summary>
+    private static JsonObject? MergeFinished(List<string> answers, int? cutTop)
     {
         var replies = answers.Select(answer => JsonNode.Parse(answer) as JsonObject).ToList();
-        var merged = replies.FirstOrDefault(reply => reply?["queries"] is JsonArray { Count: > 0 }) ?? replies[0];
+        var merged = replies.FirstOrDefault(reply => reply?["queries"] is JsonArray) ?? replies[0];
         if (merged?["queries"] is not JsonArray rows)
         {
             return merged;
@@ -642,6 +660,25 @@ public sealed partial class DarlingMcpDataTools
             }
 
             merged["approximation_note"] ??= reply?["approximation_note"]?.DeepClone();
+        }
+
+        if (cutTop is { } top && replies.Count > 1)
+        {
+            var ranked = rows.OfType<JsonObject>()
+                .OrderByDescending(row => ((double?)row["execution_count"] ?? 0) * ((double?)row["avg_duration_ms"] ?? 0))
+                .ThenBy(row => (string?)row["database_name"], StringComparer.Ordinal)
+                .ThenBy(row => (string?)row["query_hash"], StringComparer.Ordinal)
+                .ToList();
+            if (ranked.Count > top)
+            {
+                merged["truncated"] = true;
+            }
+
+            rows.Clear();
+            foreach (var row in ranked.Take(top))
+            {
+                rows.Add((JsonNode)row);
+            }
         }
 
         return merged;

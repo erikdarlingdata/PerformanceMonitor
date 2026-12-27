@@ -423,6 +423,42 @@ public sealed class ViewerOlderAnswerTests
         Assert.DoesNotContain("older", banner.Text, StringComparison.Ordinal);
     });
 
+    /// <summary>#13437: a start of whole intervals that is too close to report changes the drawn Exec Delta of rows already laid out.</summary>
+    [Fact]
+    public void AStartOfWholeIntervalsReadAfterTheRowsAreDrawn_ChangesTheDrawnExecDelta() => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var (current, baseline) = ((From: Day.AddDays(1), To: Day.AddDays(1).AddHours(2)), (From: Day, To: Day.AddHours(2)));
+        var item = new QueryStatsComparisonItem { ExecutionCount = 10, BaselineExecutionCount = 10 };
+        var start = new TaskCompletionSource<DateTime?>();
+        var comparison = new ViewerServerTab.ComparisonRead<QueryStatsComparisonItem>(current.From, current.To, baseline.From, baseline.To,
+            Task.FromResult(new List<QueryStatsComparisonItem> { item }))
+        {
+            BaselineDataStart = () => start.Task,
+            Finished = () => (new QueryStoreFinishedIntervals.Window(current.From, current.To, false), baseline),
+        };
+        await (Task)typeof(ViewerServerTab).GetMethod("ApplyQueryStoreComparisonAsync", Private)!.Invoke(tab, [comparison, new StripGridReads().BeginPick()])!;
+        var grid = (DataGrid)tab.FindName("QueryStoreComparisonGrid");
+        var column = grid.Columns.OfType<DataGridTextColumn>().Single(c => c.Binding is System.Windows.Data.Binding { Path.Path: "ExecutionDeltaDisplay" });
+        string Drawn()
+        {
+            grid.Measure(new Size(3000, 600));
+            grid.Arrange(new Rect(0, 0, 3000, 600));
+            grid.UpdateLayout();
+            return Assert.IsType<TextBlock>(column.GetCellContent(item)).Text;
+        }
+
+        var before = Drawn();
+        Assert.Equal(item.ExecutionDeltaDisplay, before);
+
+        start.SetResult(baseline.From.AddHours(1));
+        await tab.BaselineNoteLanded;
+        await SettleAsync();
+
+        Assert.NotEqual(before, item.ExecutionDeltaDisplay);
+        Assert.Equal(item.ExecutionDeltaDisplay, Drawn());
+    });
+
     /// <summary>Both reads are held, so the older one fails while the newer pick waits.</summary>
     [Theory]
     [InlineData("OnActiveQueriesSlicerChanged")]
