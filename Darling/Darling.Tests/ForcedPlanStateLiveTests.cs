@@ -51,12 +51,12 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)";
             await Exec(c, ct, sql, CollectionIdGenerator.Next(), at, ServerId, ServerName, db, f.Plan, f.Query, "0x" + f.Plan.ToString("X", CultureInfo.InvariantCulture), "MANUAL", f.Failures, (object?)f.Reason ?? DBNull.Value);
     }
 
-    /// <summary>One Query Store interval of one plan: it ran <paramref name="executions"/> times and last ran at <paramref name="lastRun"/>.</summary>
+    /// <summary>One Query Store interval of one plan: it ran <paramref name="executions"/> times, all at <paramref name="lastRun"/>.</summary>
     private static Task RanAsync(NpgsqlConnection c, CancellationToken ct, string db, long query, long plan, DateTime lastRun, long executions, bool forcedWhenSampled = false) =>
         Exec(c, ct, @"INSERT INTO query_store_stats
 (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, runtime_stats_interval_id,
  interval_start_time_utc, first_execution_time, last_execution_time, execution_count, avg_cpu_time_us, avg_duration_us, avg_rowcount, is_forced_plan, force_failure_count)
-VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
+VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$10,$10,$11,5000,7000,1,$12,0)",
             CollectionIdGenerator.Next(), lastRun.AddMinutes(1), ServerId, ServerName, db, query, plan, plan * 1000 + lastRun.Minute, lastRun.AddMinutes(-30), lastRun, executions, forcedWhenSampled);
 
     /// <summary>One stored snapshot of one interval, with its first execution apart from its last and one value for its CPU, duration and maximum duration.</summary>
