@@ -170,6 +170,21 @@ public sealed class ViewerPostgresTabsTests
     /// "an unrecognised engine" is worded to sit mid-sentence in the capability messages and reads wrong as
     /// a label, while the literal string is what an operator would search their store for.
     /// </summary>
+    [Theory]
+    [InlineData("An upgrade is available", "An upgrade is available.")]
+    [InlineData("An upgrade is available.", "An upgrade is available.")]
+    [InlineData("", "")]
+    public void AMaintenanceDescription_EndsWithOneFullStop_BeforeTheApplyDate(string description, string expected)
+    {
+        var at = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        var row = new DarlingPgInstanceEventsReader.PgInstanceMaintenanceRow("i", "system-update", description, at, null, null);
+        var detail = Assert.Single(PgDisplay.InstanceClusterRows(new(at, [], [row]))).Detail;
+
+        Assert.StartsWith(expected, detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("..", detail, StringComparison.Ordinal);
+        Assert.True(detail.Length > expected.Length, "the apply date is missing");
+    }
+
     [Fact]
     public void TheEngineBadge_ShowsNothingRatherThanGuessing()
     {

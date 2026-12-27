@@ -2229,12 +2229,19 @@ internal static class PgDisplay
             Kind = "Maintenance",
             Name = a.Action,
             Status = a.OptInStatus ?? "",
-            Detail = a.Description
+            Detail = EndSentence(a.Description)
                 + (a.CurrentApplyDateUtc is { } apply ? " Applies " + Timestamp(apply) + "." : "")
                 + (a.AutoAppliedAfterDateUtc is { } after ? " Applied automatically after " + Timestamp(after) + "." : ""),
         }));
 
         return rows;
+    }
+
+    /// <summary>A provider's text with a full stop when it has no closing mark, so that a sentence can follow it.</summary>
+    private static string EndSentence(string text)
+    {
+        var trimmed = text.TrimEnd();
+        return trimmed.Length == 0 || trimmed[^1] is '.' or '!' or '?' ? trimmed : trimmed + ".";
     }
 
     /// <summary>The signals as the grid draws them, one row per source and metric in name order, each with its own age.</summary>
@@ -3605,12 +3612,14 @@ internal static class PgDisplay
             lines.Add("Failover is paused.");
         }
 
-        /* A range can end later today, and the age of a snapshot is never measured from a time that has not come yet. */
-        var nowUtc = DateTime.UtcNow;
-        var asOfUtc = endUtc < nowUtc ? endUtc : nowUtc;
-        if (snapshot is not null && asOfUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter)
+        if (snapshot is not null)
         {
-            lines.Add($"Last read {SnapshotTime(snapshot.CollectionTimeUtc)}, more than 5 minutes ago.");
+            /* A range can end later today, and the age of a snapshot is never measured from a time that has not come yet.
+               "Ago" is wrong for a range that ended in the past, so that one gets the time only. */
+            var nowUtc = DateTime.UtcNow;
+            var asOfUtc = endUtc < nowUtc ? endUtc : nowUtc;
+            var stale = nowUtc - asOfUtc <= DarlingPgPatroniReader.StaleAfter && asOfUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter;
+            lines.Add($"Read at {SnapshotTime(snapshot.CollectionTimeUtc)}{(stale ? ", more than 5 minutes ago" : "")}.");
         }
 
         if (run?.Failure is { } failure)

@@ -52,13 +52,25 @@ public sealed class ViewerPostgresPageLayoutTests
     }
 
     [Fact]
-    public void ALogEventsFreeText_HasTheWholeTextAsTooltip()
+    public void ALogEventsFreeText_HasTheWholeTextInAWrappingTooltip_AndAnEmptyCellHasNone()
     {
-        var tips = OnReplication((tab, _) => ((DataGrid)tab.FindName("PgLogEventsGrid")!).Columns.OfType<DataGridTextColumn>()
+        var tips = OnReplication((tab, window) => ((DataGrid)tab.FindName("PgLogEventsGrid")!).Columns.OfType<DataGridTextColumn>()
             .Where(c => c.Header is "Message" or "Detail" or "Context")
-            .Select(c => new TextBlock { Text = "whole text", Style = c.ElementStyle }.ToolTip as string).ToList());
+            .Select(c =>
+            {
+                var cell = new TextBlock { Text = "whole text", Style = c.ElementStyle };
+                var empty = new TextBlock { Text = "", Style = c.ElementStyle };
+                if (cell.ToolTip is not ToolTip { Content: TextBlock content } tip)
+                {
+                    return ("no wrapping tooltip", false, false, empty.ToolTip is null);
+                }
 
-        Assert.Equal(["whole text", "whole text", "whole text"], tips);
+                tip.PlacementTarget = cell;
+                ClippedTextProbe.Settle(window);
+                return (content.Text, content.TextWrapping == TextWrapping.Wrap, double.IsFinite(tip.MaxWidth), empty.ToolTip is null);
+            }).ToList());
+
+        Assert.Equal(Enumerable.Repeat(("whole text", true, true, true), 3), tips);
     }
 
     [Fact]
