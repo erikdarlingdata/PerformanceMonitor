@@ -468,7 +468,7 @@ public sealed class ActiveQueriesSnapshotListLiveTests
 
             var filtered = await AskAsync(missed);
             Assert.True(filtered.GetProperty("hints").TryGetProperty("window_truncated", out _));
-            var drill = await AskAsync(null, wait: "PAGEIOLATCH_SH", related: true);
+            var drill = await AskAsync(null, wait: "ASYNC_NETWORK_IO", related: true);
             Assert.Equal("empty", drill.GetProperty("status").GetString());
             Assert.Contains("3 of 4", Incomplete(drill), StringComparison.Ordinal);
 

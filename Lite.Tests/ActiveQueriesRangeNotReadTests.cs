@@ -100,7 +100,7 @@ public sealed class ActiveQueriesRangeNotReadTests : IClassFixture<SharedDuckDbF
         Assert.Equal("empty", some.GetProperty("status").GetString());
         Assert.Contains("3 of 4", Incomplete(some), StringComparison.Ordinal);
         Assert.True(some.GetProperty("hints").TryGetProperty("window_truncated", out _));
-        var drill = await AskAsync(null, "PAGEIOLATCH_SH");
+        var drill = await AskAsync(null, "ASYNC_NETWORK_IO");
         Assert.Equal("empty", drill.GetProperty("status").GetString());
         Assert.Contains("3 of 4", Incomplete(drill), StringComparison.Ordinal);
 
