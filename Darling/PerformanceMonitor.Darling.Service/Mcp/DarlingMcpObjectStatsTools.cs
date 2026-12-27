@@ -741,7 +741,11 @@ public sealed class DarlingMcpObjectStatsTools
             }
 
             var serverIsHyperscale = await DarlingEngineCapability.IsHyperscaleAsync(postgres, resolved.ServerId, cancellationToken);
-            return DatabaseSizesPayload(resolved.DisplayName, rows, databases.Describe(), serverIsHyperscale);
+            var payload = DatabaseSizesPayload(resolved.DisplayName, rows, databases.Describe(), serverIsHyperscale);
+            /* The drives belong to the whole server, and their read has only the newest run. */
+            return databases.IsAll && asOfUtc is null
+                ? await FixedDrivesSection.AddAsync(payload, postgres, resolved.ServerId, cancellationToken)
+                : payload;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
