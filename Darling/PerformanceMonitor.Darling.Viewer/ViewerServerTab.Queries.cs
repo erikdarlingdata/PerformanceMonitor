@@ -1176,7 +1176,8 @@ public partial class ViewerServerTab
             return;
         }
 
-        var runs = await StripRunsAsync("query_stats", startUtc, endUtc, data?.Count ?? 0, timer);
+        var bucketMinutes = ViewerDataService.SlicerWidthMinutes(data, startUtc, endUtc);
+        var runs = await StripRunsAsync("query_stats", startUtc, endUtc, data?.Count ?? 0, timer, bucketMinutes);
         /* #13019: a newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -1198,7 +1199,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             await ShowEmptyStripWatchedAsync(QueryStatsSlicer, "No query statistics in this window.", "query_stats", startUtc, endUtc, readRaw: !_queryStatsSlicerReadsRollup, timer);
         else
-            QueryStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
+            QueryStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, bucketMinutes, runs);
         UpdateQueryStatsEmptyMessage();
     }
 
@@ -1264,7 +1265,8 @@ public partial class ViewerServerTab
             return;
         }
 
-        var runs = await StripRunsAsync("procedure_stats", startUtc, endUtc, data?.Count ?? 0, timer);
+        var bucketMinutes = ViewerDataService.SlicerWidthMinutes(data, startUtc, endUtc);
+        var runs = await StripRunsAsync("procedure_stats", startUtc, endUtc, data?.Count ?? 0, timer, bucketMinutes);
         /* #13019: a newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -1284,7 +1286,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             await ShowEmptyStripWatchedAsync(ProcStatsSlicer, "No procedure statistics in this window.", "procedure_stats", startUtc, endUtc, readRaw: !_procStatsSlicerReadsRollup, timer);
         else
-            ProcStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
+            ProcStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, bucketMinutes, runs);
     }
 
     private async void OnProcStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
