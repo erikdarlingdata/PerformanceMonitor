@@ -25,11 +25,12 @@ public static class DarlingPgSecurityChecksReader
         bool IsOld = false);
 
     /* $1 server_id. A server check keeps one row: the newest capture, the worst state that a database could read, and a missing grant last.
-       A row is old when a newer run left its database out, or when it is more than a day before $2 (now).
+       A row is old when a newer run left its database out, or when it is more than a day before $2 (now, or the end
+       of a past range). $3 is the last capture time to read, infinity for the current checks.
        The order is warning, review, not_visible, ok, not_applicable. */
     public const string LatestSql = """
         WITH newest AS (
-            SELECT max(collection_time) AS at FROM pg_security_checks WHERE server_id = $1
+            SELECT max(collection_time) AS at FROM pg_security_checks WHERE server_id = $1 AND collection_time <= $3
         ),
         picked AS (
             SELECT DISTINCT ON (check_name, CASE WHEN scope = 'database' THEN database_name END)
@@ -39,6 +40,7 @@ public static class DarlingPgSecurityChecksReader
             FROM pg_security_checks, newest
             WHERE server_id = $1
             AND   collection_time >= newest.at - interval '1 day'
+            AND   collection_time <= $3
             ORDER BY check_name, CASE WHEN scope = 'database' THEN database_name END,
                      collection_time DESC, array_position(ARRAY['warning', 'review', 'ok', 'not_applicable', 'not_visible'], state),
                      (reason LIKE 'Grant %') NULLS FIRST, pg_security_checks.database_name
@@ -109,13 +111,21 @@ public static class DarlingPgSecurityChecksReader
             : (null, null, null);
     }
 
+    /// <summary>The current checks.</summary>
+    public static Task<IReadOnlyList<PgSecurityCheckRow>> GetLatestAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default) =>
+        GetLatestAsync(postgres, serverId, null, cancellationToken);
+
+    /// <summary>The checks as they stood at <paramref name="asOfUtc"/>, or the current ones when it is null.</summary>
     public static async Task<IReadOnlyList<PgSecurityCheckRow>> GetLatestAsync(
-        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DateTime? asOfUtc, CancellationToken cancellationToken = default)
     {
         await using var command = postgres.CreateCommand(LatestSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.Add(new NpgsqlParameter { Value = serverId });
-        command.Parameters.Add(new NpgsqlParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { Value = DateTime.SpecifyKind(asOfUtc ?? DateTime.UtcNow, DateTimeKind.Unspecified) });
+        /* A reader whose clock is behind the service still gets the newest capture: Npgsql sends MaxValue as infinity. */
+        command.Parameters.Add(new NpgsqlParameter { Value = asOfUtc is { } end ? DateTime.SpecifyKind(end, DateTimeKind.Unspecified) : DateTime.MaxValue });
 
         var rows = new List<PgSecurityCheckRow>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

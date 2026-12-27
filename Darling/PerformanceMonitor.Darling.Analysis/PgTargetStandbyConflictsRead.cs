@@ -167,5 +167,6 @@ LEFT JOIN pg_server_config AS c
   AND c.collection_time = snap.collection_time
   AND c.collection_time >= $3
   AND c.name = ANY($4)
-  AND coalesce(c.source, '') NOT IN ('client', 'session', 'override')";
+  AND coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+  AND coalesce(c.source, '') NOT IN ('user', 'database', 'database user')";
 }
