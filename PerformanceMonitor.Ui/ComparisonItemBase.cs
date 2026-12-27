@@ -57,7 +57,7 @@ public abstract class ComparisonItemBase
     /// <summary>The column tooltip for Exec Delta (#11995).</summary>
     public const string ExecutionDeltaToolTip =
         "Change in executions between the window and the baseline. When the two differ in length (Past week against Yesterday, "
-        + "or older history that is read in whole hours) or only a part of one of them is known, the delta compares executions per hour of each, and the counts shown stay the raw totals.";
+        + "or older history that is read in whole hours) or only a part of one of them is known, the delta compares executions per hour of each, and the counts shown stay the raw totals. It is blank when too much of one was not watched or stored.";
 
     /// <summary>
     /// #11995: records the lengths of the two windows a comparison read covered, so the execution delta compares like with like
@@ -92,19 +92,26 @@ public abstract class ComparisonItemBase
     /// <summary>#13253: true while nothing shows that the baseline was watched and is still stored, so a row without one is not NEW.</summary>
     public bool BaselineUnknown { get; set; }
 
-    /// <summary>#13522: true while nothing shows that the whole current range was watched, so a query without a row in it is not GONE and has no change.</summary>
+    /// <summary>#13665: true while nothing shows that the Query Store of this row's database stored through the whole baseline. Always false on the
+    /// grids that do not read Query Store.</summary>
+    public bool DatabaseBaselineUnknown { get; set; }
+
+    /// <summary>#13522: true while nothing shows that the whole current range was watched, so a query without a row in it is not GONE and has no change.
+    /// #13665: also when the Query Store of this row's database stopped in it.</summary>
     public bool CurrentUnknown { get; set; }
 
-    /// <summary>#13522: true when too much of the current range was not watched to compare the count of this row with anything.</summary>
+    /// <summary>#13522: true when too much of a period was not watched or stored to compare the count of this row with anything.</summary>
     public bool ExecutionsUnknown { get; set; }
 
     private bool OnlyInBaseline => ExecutionCount == 0 && BaselineExecutionCount > 0;
+
+    private bool OnlyInCurrent => ExecutionCount > 0 && BaselineExecutionCount == 0;
 
     /// <summary>The baseline has this query, and nobody knows whether it ran in the current range.</summary>
     private bool NotKnownGone => OnlyInBaseline && CurrentUnknown;
 
     // Flags
-    public bool IsNew => ExecutionCount > 0 && BaselineExecutionCount == 0 && !BaselineUnknown;
+    public bool IsNew => OnlyInCurrent && !BaselineUnknown && !DatabaseBaselineUnknown;
     public bool IsGone => OnlyInBaseline && !CurrentUnknown;
 
     // Delta percentages (null when the baseline is zero, or when the current range is not known to hold none)
@@ -127,9 +134,9 @@ public abstract class ComparisonItemBase
 
     public string StatusBadge => IsNew ? "NEW" : IsGone ? "GONE" : "";
 
-    // Sort key: NEW at top (0), normal by delta (1), rows of the baseline alone at the bottom (2), GONE or not, so a late verdict moves none
-    public int SortGroup => IsNew ? 0 : OnlyInBaseline ? 2 : 1;
-    public double SortableDurationDelta => DurationDeltaPct ?? (IsNew ? double.MaxValue : double.MinValue);
+    // Sort key: rows of the current range alone at top (0), normal by delta (1), rows of the baseline alone at the bottom (2). NEW, GONE or not, so a late verdict moves none
+    public int SortGroup => OnlyInCurrent ? 0 : OnlyInBaseline ? 2 : 1;
+    public double SortableDurationDelta => DurationDeltaPct ?? (OnlyInCurrent ? double.MaxValue : double.MinValue);
 
     // What each change says (a rise over the threshold is worse, a drop over it is better)
     public ComparisonDeltaState DurationDeltaState => GetDeltaState(DurationDeltaPct, 25);

@@ -172,6 +172,7 @@ async function watched(tc, q) {
     readOnlyNow: mixed(stopped({ database_name: "b" }), whole),
     readOnlyBefore: mixed(whole, stopped({ database_name: "b" })),
     readOnlyShort: mixed(stopped({ database_name: "b", until, counts_compare: true }), whole),
+    offThenReadOnly: mixed(stopped({ database_name: "b", state: null }), whole),
     readOnlyElsewhere: mixed(stopped({ database_name: "idle" }), whole),
     readOnlyMany: mixed(stopped(...["a", "b"].map((database_name) => ({ database_name, from: null })), { database_name: "idle" }), whole),
   };

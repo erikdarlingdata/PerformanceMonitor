@@ -1208,8 +1208,12 @@ public partial class MainWindow : Window
                    the restore does not move the two pickers populated above to the sidebar's server. */
                 RestoreSidebarSelection(sidebarRow);
 
-                /* With no sidebar row the restore loads nothing, so a FinOps tab on screen that moved to another server asks for its load here. */
-                if (sidebarRow is null && finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
+                /* With no sidebar row (a search that matches no server) nothing was loaded, so a picker that had to leave a removed
+                   server loads its new one here. */
+                var recommendationsMoved = (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId != previousRecoServer;
+                if (sidebarRow is null
+                    && ((recommendationsMoved && ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))
+                        || (finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))))
                 {
                     _ = RefreshVisibleAsync();
                 }

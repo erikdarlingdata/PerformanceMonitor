@@ -78,6 +78,8 @@ public static partial class PgTargetScorer
     public const string IoUncountedTimeMsKey = "uncounted_op_time_ms";
     /// <summary>How often the timing setting (<c>track_wal_io_timing</c> on the WAL buffers fact) changed inside the window. Absent when it did not.</summary>
     public const string IoTimingChangesKey = "io_timing_changes";
+    /// <summary>1 when the read of the timing setting's history failed, so no latency is stated (also on the WAL buffers fact).</summary>
+    public const string IoReasonTimingUnreadKey = "reason_timing_history_unread";
     /// <summary>1 when no settings snapshot speaks for any part of the window.</summary>
     public const string IoTimingUnknownKey = "io_timing_unknown";
     /// <summary>The settings history starts here (unix seconds), after the window's start.</summary>

@@ -271,8 +271,8 @@ AND   c.name IN ('wal_buffers', 'shared_buffers', 'track_wal_io_timing', 'checkp
         /* 18+ and Aurora have no sync time in this table, so they need no settings history. */
         var history = isAurora || major >= 18
             ? new DarlingPgIoTiming([], DarlingPgIoTiming.TrackWalIoTiming)
-            : await DarlingPgIoTiming.ReadAsync(
-                connection, FactCommandTimeoutSeconds, DarlingPgIoTiming.TrackWalIoTiming, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
+            : await ReadTimingHistoryAsync(context, connection, DarlingPgIoTiming.TrackWalIoTiming, nameof(CollectWriteFactsAsync));
+        var timing = history.Over(AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd));
 
         using var cmd = new NpgsqlCommand(PgTargetWalPressureSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
         cmd.Parameters.AddWithValue(context.ServerId);
@@ -315,7 +315,9 @@ AND   c.name IN ('wal_buffers', 'shared_buffers', 'track_wal_io_timing', 'checkp
         if (!emitFull && !emitFsync) return;
 
         var observedHours = context.ObservedDurationMs / 1000.0 / 3600.0;
-        var (settings, snapshotAgeMinutes) = await ReadWalSettingsAsync(context, connection);
+        /* The fsync fact stands without the settings, its advice treats a missing one as unknown (#13660). */
+        var (settings, snapshotAgeMinutes) = await ReadOrElseAsync(context, connection, nameof(CollectWriteFactsAsync),
+            ([], null), _ => ReadWalSettingsAsync(context, connection));
 
         /* Only a wal_buffers below the auto-tune cap is graded: at the cap healthy servers fill it routinely under heavy WAL, so
            the fact is not emitted there, nor when the snapshot has no value to compare. */
@@ -359,7 +361,9 @@ AND   c.name IN ('wal_buffers', 'shared_buffers', 'track_wal_io_timing', 'checkp
             else if (timingReported && syncCount > 0)
             {
                 fact.Metadata["wal_sync_count"] = syncCount;
-                if (timedSyncs > 0)
+                if (timing.ReadFailed)
+                    fact.Metadata[PgTargetScorer.IoReasonTimingUnreadKey] = 1;
+                else if (timedSyncs > 0)
                 {
                     fact.Metadata["timed_wal_sync_count"] = timedSyncs;
                     fact.Metadata["wal_sync_time_ms"] = timedSyncMs;
@@ -368,8 +372,8 @@ AND   c.name IN ('wal_buffers', 'shared_buffers', 'track_wal_io_timing', 'checkp
                 else if (timingOn == false || (timingOn is null && syncMs <= 0 && writeMs <= 0))
                     fact.Metadata["wal_io_timing_off"] = 1;
 
-                if (timedSyncs == 0 && syncMs > 0) fact.Metadata[PgTargetScorer.IoUncountedTimeMsKey] = syncMs;
-                if (syncMs > 0) StampTimingHistory(fact, history.Over(AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd)), nodeSteps);
+                if (!timing.ReadFailed && timedSyncs == 0 && syncMs > 0) fact.Metadata[PgTargetScorer.IoUncountedTimeMsKey] = syncMs;
+                if (syncMs > 0) StampTimingHistory(fact, timing, nodeSteps);
             }
             else if (timingReported && timingOn == false)
                 fact.Metadata["wal_io_timing_off"] = 1;

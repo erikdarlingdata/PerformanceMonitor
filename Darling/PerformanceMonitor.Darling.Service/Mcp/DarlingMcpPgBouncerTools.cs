@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -33,6 +34,7 @@ public sealed class DarlingMcpPgBouncerTools
         [Description("Hours of history to analyze. Default 24.")] int hours_back = 24,
         [Description("Maximum pools, traffic and client rows each. Default 25, at most 200.")] int limit = 25,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
@@ -60,11 +62,16 @@ public sealed class DarlingMcpPgBouncerTools
             var waitingTask = DarlingPgBouncerReader.GetWaitingAsync(postgres, id, start, end, cancellationToken);
             var trafficTask = DarlingPgBouncerReader.GetTrafficAsync(postgres, id, start, end, limit, cancellationToken);
             var clientsTask = DarlingPgBouncerReader.GetClientsAsync(postgres, id, start, end, limit, cancellationToken);
-            var runTask = DarlingPgBouncerReader.GetNewestRunAsync(postgres, id, end, cancellationToken);
+            /* The newest run only names the last error, so its failure never costs the pools (#13660). */
+            var runTask = ExplainingRead.OrElseAsync(
+                async ct => (Read: true, Run: await DarlingPgBouncerReader.GetNewestRunAsync(postgres, id, end, ct)),
+                (Read: false, Run: null),
+                ex => logger?.LogWarning(ex, "The newest PgBouncer run could not be read, so {Tool} answers without its error.", "get_pg_bouncer"), cancellationToken);
             await Task.WhenAll(newestTask, consolesTask, waitingTask, trafficTask, clientsTask, runTask);
 
             var (newest, failure) = await newestTask;
-            var lastError = await runTask is { } r && r.Status != "SUCCESS" ? r.Error : null;
+            var (runRead, run) = await runTask;
+            var lastError = run is { } r && r.Status != "SUCCESS" ? r.Error : null;
 
             if (newest.Count == 0)
             {
@@ -82,7 +89,8 @@ public sealed class DarlingMcpPgBouncerTools
 
                 return McpHelpers.Status(
                     "unavailable",
-                    lastError ?? DarlingPgBouncerReader.NoSample(resolved.DisplayName));
+                    lastError ?? DarlingPgBouncerReader.NoSample(resolved.DisplayName)
+                        + (runRead ? "" : " The newest run could not be read, so its error is not known."));
             }
 
             var collectedAt = newest[0].CollectionTimeUtc;
@@ -99,6 +107,7 @@ public sealed class DarlingMcpPgBouncerTools
                 collected_at = McpHelpers.FormatUtcInstant(collectedAt),
                 stale = as_of is null && end - collectedAt > DarlingPgBouncerReader.StaleAfter,
                 last_error = lastError,
+                last_error_read_failed = !runRead,
                 newest_failure = failure is null ? null : new
                 {
                     status = FailureWord(failure),
