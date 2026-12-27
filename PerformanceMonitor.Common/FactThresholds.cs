@@ -51,11 +51,8 @@ public static class FactThresholds
         /// <summary>A query counts as high-DOP when its newest plan's <c>max_dop</c> exceeds this.</summary>
         public const int DopFloor = 8;
 
-        /// <summary>The <c>max degree of parallelism</c> value that means unlimited; it makes no claim a reading can exceed.</summary>
+        /// <summary>The <c>max degree of parallelism</c> value that means unlimited; a reading is then held to the scheduler count (#13799).</summary>
         public const int MaxDopUnlimited = 0;
-
-        /// <summary>The most schedulers one query can use when MAXDOP is unlimited (#13799).</summary>
-        public const int SchedulerCeiling = 64;
     }
 }
 

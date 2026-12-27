@@ -25,7 +25,8 @@ public sealed partial class PgFactCollector
     /// Run it on the read's own repeatable-read transaction, with the read's statement, so a build or late row cannot change what it answered.
     /// </summary>
     private static async Task<(DateTime MidStart, DateTime MidEnd)?> UsableHostHourlyMidAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, AnalysisContext context, string family, string? read)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, AnalysisContext context, string family, string? read,
+        long? schedulerLimit = null)
     {
         var checkStart = Stopwatch.GetTimestamp();
         if (QueryStatsHostHourly.PlanMid(AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd), DateTime.UtcNow) is not var (midStart, planned))
@@ -44,6 +45,11 @@ public sealed partial class PgFactCollector
                 QueryStatsHostHourly.NoMidReason.HoleInSpan => ReadRoute.HoleInSpan,
                 _ => ReadRoute.Unbuilt
             }, checkStart);
+        }
+        else if (schedulerLimit is { } limit && await HostHourlyMaxDopAsync(connection, transaction, context, choice.Mid.Value) > limit)
+        {
+            NoteRoute(context, family, read, ReadRoute.Raw, ReadRoute.MaxDopAboveSchedulers, checkStart);
+            return null;
         }
         else
         {
@@ -66,19 +72,40 @@ public sealed partial class PgFactCollector
     }
 
     /// <summary>
-    /// #11356: true when the server's current max degree of parallelism is above the high-DOP floor, the one case where a test against the rollup's
-    /// per-hour maximum can differ from the per-row test (<see cref="CurrentMaxDopSql"/>). The read for such a server stays on raw.
+    /// #11356: the two cases where a test against the rollup's per-hour maximum can differ from the per-row test. A max degree of parallelism
+    /// above the high-DOP floor keeps the read on raw. An unlimited one with more schedulers than the floor returns that count (#13799),
+    /// and the read stays on raw only when the rollup holds a maximum above it.
     /// </summary>
-    private static async Task<bool> MaxDopCapsAboveFloorAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, AnalysisContext context)
+    private static async Task<(bool CapsAboveFloor, long? SchedulerLimit)> ReadDopLimitAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, AnalysisContext context)
     {
-        await using var cmd = new NpgsqlCommand(CurrentMaxDopSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
+        async Task<long?> ReadAsync(string sql)
+        {
+            await using var cmd = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
+            cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            var value = await cmd.ExecuteScalarAsync(context.CancellationToken);
+            return value is null or DBNull ? null : ToInt64(value);
+        }
+
+        var setting = await ReadAsync(CurrentMaxDopSql);
+        if (setting != FactThresholds.QueryHighDop.MaxDopUnlimited)
+        {
+            return (setting > FactThresholds.QueryHighDop.DopFloor, null);
+        }
+
+        var schedulers = await ReadAsync(SchedulerCountSql);
+        return (false, schedulers > FactThresholds.QueryHighDop.DopFloor ? schedulers : null);
+    }
+
+    private static async Task<long?> HostHourlyMaxDopAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, AnalysisContext context, (DateTime MidStart, DateTime MidEnd) mid)
+    {
+        await using var cmd = new NpgsqlCommand(HostHourlyMaxDopSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
         cmd.Parameters.AddWithValue(context.ServerId);
-        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
-        var setting = await cmd.ExecuteScalarAsync(context.CancellationToken);
-        return setting is not null and not DBNull
-            && ToInt64(setting) is var cap
-            && cap != FactThresholds.QueryHighDop.MaxDopUnlimited
-            && cap > FactThresholds.QueryHighDop.DopFloor;
+        AddMidParameters(cmd, mid);
+        var value = await cmd.ExecuteScalarAsync(context.CancellationToken);
+        return value is null or DBNull ? null : ToInt64(value);
     }
 
     /// <summary>The two extra binds of a host-hourly statement: the first whole hour of the rollup's span and the hour it stops before.</summary>

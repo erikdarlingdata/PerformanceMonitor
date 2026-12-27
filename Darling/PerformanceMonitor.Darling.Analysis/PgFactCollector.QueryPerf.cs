@@ -26,8 +26,8 @@ public sealed partial class PgFactCollector
     /* #2705: max_dop on v_query_stats is sys.dm_exec_query_stats' lifetime-max for the plan's time in cache (QueryStatExtremes.cs),
        so a plan compiled before 'max degree of parallelism' was lowered keeps reporting the old higher DOP until evicted or
        recompiled. current_maxdop applies QueryStatExtremes' provable-tell reasoning: a max_dop that EXCEEDS what the current setting
-       can produce predates the change and is not counted. A current_maxdop of 0 (unlimited) or unknown (no server_config row)
-       makes no reading impossible, so the count is unchanged. The setting is the newest capture at or before $3, the window's end. */
+       can produce predates the change and is not counted. A current_maxdop of 0 (unlimited) is held to the scheduler count
+       (#13799), and an unknown setting or scheduler count leaves the count unchanged. The setting is the newest capture at or before $3, the window's end. */
     public static string QueryStatsSql => QueryStatsStatement(hostHourly: false);
 
     /// <summary>#11356: <see cref="QueryStatsSql"/> with the whole hours <c>[$4, $5)</c> read from <c>query_stats_host_hourly</c> and every other row of the window read from raw. Same five columns.
@@ -65,7 +65,7 @@ public sealed partial class PgFactCollector
     /// <summary>
     /// #11356: the current max degree of parallelism the high-DOP test is held to, $1 server, $2 the window's end. The hourly rollup keeps one
     /// <c>max_dop</c> per hour, and a test against that maximum differs from the per-row test only when the setting is above the floor, so a
-    /// read for such a server stays on raw. An unlimited or unknown setting does not force raw (#13799: the scheduler cap reads the hourly maximum).
+    /// read for such a server stays on raw. An unlimited setting is held to the scheduler count, see <see cref="SchedulerCountSql"/>.
     /// </summary>
     internal const string CurrentMaxDopSql = @"
 SELECT value_in_use
@@ -75,6 +75,27 @@ AND   configuration_name = 'max degree of parallelism'
 AND   capture_time <= $2
 ORDER BY capture_time DESC
 LIMIT 1";
+
+    /// <summary>#13799: the scheduler count an unlimited setting is held to, $1 server, $2 the window's end.</summary>
+    internal const string SchedulerCountSql = @"
+SELECT cpu_count
+FROM server_properties
+WHERE server_id = $1
+AND   collection_time <= $2
+ORDER BY collection_time DESC
+LIMIT 1";
+
+    /// <summary>
+    /// #13799: the highest <c>max_dop</c> the rollup holds in <c>[$2, $3)</c>. Above the scheduler count, one hour's maximum can hide a real
+    /// reading beside an impossible one, so that read stays on raw.
+    /// </summary>
+    internal const string HostHourlyMaxDopSql = @"
+SELECT MAX(max_dop)
+FROM collect.query_stats_host_hourly
+WHERE server_id = $1
+AND   bucket >= $2
+AND   bucket < $3
+AND   raw_rows > 0";
 
     private static string QueryStatsStatement(bool hostHourly) => FormattableString.Invariant($@"
 WITH current_maxdop AS
@@ -90,7 +111,7 @@ WITH current_maxdop AS
 /* #13799: unlimited MAXDOP is held to the schedulers: cpu_count, not vcore_count, since a query can use every scheduler. */
 current_schedulers AS
 (
-    SELECT CASE WHEN cpu_count >= 1 THEN LEAST(cpu_count, {FactThresholds.QueryHighDop.SchedulerCeiling}) END AS scheduler_limit
+    SELECT CASE WHEN cpu_count >= 1 THEN cpu_count END AS scheduler_limit
     FROM server_properties
     WHERE server_id = $1
     AND   collection_time <= $3
@@ -247,18 +268,19 @@ AND   collection_time <= $3";
                     await settings.ExecuteNonQueryAsync(context.CancellationToken);
                 }
 
-                /* #11356: whole hours the host hourly rollup holds are read from it. A server whose max DOP setting is above the high-DOP floor
-                   stays on raw, because the rollup's per-hour maximum can pass a reading the per-row test against that setting would not. */
+                /* #11356: whole hours the host hourly rollup holds are read from it. It keeps one max_dop per hour, so a server whose DOP limit is
+                   above the high-DOP floor stays on raw where that maximum could hide a reading within the limit. */
                 var queryStatsFamily = CollectionFailure.FamilyOf(nameof(CollectQueryStatsFactsAsync));
                 var maxDopCheckStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (await MaxDopCapsAboveFloorAsync(connection, transaction, context))
+                var (capsAboveFloor, schedulerLimit) = await ReadDopLimitAsync(connection, transaction, context);
+                if (capsAboveFloor)
                 {
                     statsMid = null;
                     NoteRoute(context, queryStatsFamily, "totals", ReadRoute.Raw, ReadRoute.MaxDopAboveFloor, maxDopCheckStart);
                 }
                 else
                 {
-                    statsMid = await UsableHostHourlyMidAsync(connection, transaction, context, queryStatsFamily, "totals");
+                    statsMid = await UsableHostHourlyMidAsync(connection, transaction, context, queryStatsFamily, "totals", schedulerLimit);
                 }
 
                 /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */

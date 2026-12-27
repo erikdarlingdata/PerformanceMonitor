@@ -200,7 +200,8 @@ public sealed class QueryHighDopStaleMaxDopTests : IClassFixture<SharedDuckDbFix
     [InlineData(32, 16, 1)]
     [InlineData(32, 39, 0)]
     [InlineData(128, 64, 1)]
-    [InlineData(128, 65, 0)]
+    [InlineData(128, 96, 1)]
+    [InlineData(128, 129, 0)]
     [InlineData(null, 39, 1)]
     public async Task UnlimitedMaxDop_IsHeldToTheSchedulers(int? schedulers, long maxDop, int expected)
     {

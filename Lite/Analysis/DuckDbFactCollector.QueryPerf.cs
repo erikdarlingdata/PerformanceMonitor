@@ -128,7 +128,7 @@ WITH current_maxdop AS
 ),
 current_schedulers AS
 (
-    SELECT CASE WHEN cpu_count >= 1 THEN LEAST(cpu_count, " + FactThresholds.QueryHighDop.SchedulerCeiling + @") END AS scheduler_limit
+    SELECT CASE WHEN cpu_count >= 1 THEN cpu_count END AS scheduler_limit
     FROM v_server_properties
     WHERE server_id = $1
     AND   collection_time <= $3

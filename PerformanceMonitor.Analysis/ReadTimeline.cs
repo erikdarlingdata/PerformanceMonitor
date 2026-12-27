@@ -283,4 +283,5 @@ public static class ReadRoute
 
     /// <summary>The server's max degree of parallelism is above the floor, the one case where the rollup's per-hour maximum differs from the per-row test.</summary>
     public const string MaxDopAboveFloor = "max degree of parallelism above the floor";
+    public const string MaxDopAboveSchedulers = "a max_dop above the scheduler count in the rollup";
 }
