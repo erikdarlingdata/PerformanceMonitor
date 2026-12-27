@@ -21,7 +21,7 @@ using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
 
-/// <summary>#13582: the four snapshot reads answer with the newest snapshot at or before <c>as_of</c>. Darling's twin is
+/// <summary>#13582: the snapshot reads answer with the newest snapshot at or before <c>as_of</c>. Darling's twin is
 /// <c>SnapshotReadsAsOfLiveTests</c>.</summary>
 public sealed class McpSnapshotReadsAsOfTests : IClassFixture<SharedDuckDbFixture>
 {
@@ -81,6 +81,63 @@ public sealed class McpSnapshotReadsAsOfTests : IClassFixture<SharedDuckDbFixtur
         await ExecAsync(@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1, $2, $3, 'running_jobs', $4, 0, 'SUCCESS', 0)", 1L, _serverId, ServerName, older.AddMinutes(4));
         Assert.Equal("empty", StatusOf(await McpJobTools.GetRunningJobs(_data, _servers, ServerName, Iso(at))));
+    }
+
+    [Fact]
+    public async Task ServerSummary_AsOf_EndsEveryFigureAtTheTime()
+    {
+        var newer = TrimToSecond(DateTime.UtcNow).AddMinutes(-2);
+        var older = newer.AddHours(-5);
+        var at = older.AddMinutes(5);
+        await SeedSummaryAsync(100, older, cpu: 20, memoryMb: 1000, reports: 2, snapshots: 1, deadlocks: 1);
+        await SeedSummaryAsync(200, newer, cpu: 70, memoryMb: 9000, reports: 3, snapshots: 4, deadlocks: 5);
+
+        Task<string> SummaryAsync(string? asOf) => McpHealthTools.GetServerSummary(_data, _servers, ServerName, asOf);
+
+        AssertSummary(await SummaryAsync(null), newer, cpu: 70, memoryMb: 9000, blocking: 3, deadlocks: 5);
+        AssertSummary(await SummaryAsync(Iso(at)), older, cpu: 20, memoryMb: 1000, blocking: 2, deadlocks: 1);
+        Assert.Equal("unavailable", StatusOf(await SummaryAsync(Iso(older.AddMinutes(-10)))));
+
+        /* Without blocked process reports the count comes from the blocking snapshots. */
+        await ExecAsync("DELETE FROM blocked_process_reports WHERE server_id = $1", _serverId);
+        AssertSummary(await SummaryAsync(null), newer, cpu: 70, memoryMb: 9000, blocking: 4, deadlocks: 5);
+        AssertSummary(await SummaryAsync(Iso(at)), older, cpu: 20, memoryMb: 1000, blocking: 1, deadlocks: 1);
+    }
+
+    private async Task SeedSummaryAsync(long id, DateTime t, int cpu, decimal memoryMb, int reports, int snapshots, int deadlocks)
+    {
+        await ExecAsync(@"INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES ($1, $2, $3, $4, $2, $2, $5, 1)", id, t, _serverId, ServerName, cpu);
+        await ExecAsync(@"INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb, target_server_memory_mb, total_server_memory_mb, buffer_pool_mb)
+VALUES ($1, $2, $3, $4, 32000, 8000, 16000, $5, 500)", id, t, _serverId, ServerName, memoryMb);
+        await ExecAsync(@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'memory_stats', $4, 1, 'SUCCESS', 1)", id, _serverId, ServerName, t);
+
+        /* Another blocked session per row, so each row is its own wait. */
+        for (var i = 0; i < reports; i++)
+            await ExecAsync(@"INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms)
+VALUES ($1, $2, $3, $4, $2, 'db', $5, 51, 1000)", id + i, t, _serverId, ServerName, 60 + i);
+
+        for (var i = 0; i < snapshots; i++)
+            await ExecAsync(@"INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms)
+VALUES ($1, $2, $3, $4, $2, 'db', $5, 51, 1000)", id + i, t, _serverId, ServerName, 60 + i);
+
+        for (var i = 0; i < deadlocks; i++)
+            await ExecAsync(@"INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml)
+VALUES ($1, $2, $3, $4, $5, $6)", id + i, t, _serverId, ServerName, t.AddSeconds(-i), $"<deadlock id=\"{id + i}\"/>");
+    }
+
+    private static void AssertSummary(string json, DateTime captured, int cpu, double memoryMb, int blocking, int deadlocks)
+    {
+        var root = JsonDocument.Parse(json).RootElement;
+        Assert.True(root.TryGetProperty("cpu_percent", out var cpuPercent), json);
+        Assert.Equal(cpu, cpuPercent.GetDouble());
+        Assert.Equal(captured, Utc(root.GetProperty("cpu_captured_at")));
+        Assert.Equal(memoryMb, root.GetProperty("memory_mb").GetDouble());
+        Assert.Equal(captured, Utc(root.GetProperty("memory_captured_at")));
+        Assert.Equal(blocking, root.GetProperty("blocking_count").GetInt32());
+        Assert.Equal(deadlocks, root.GetProperty("deadlock_count").GetInt32());
+        Assert.Equal(captured, Utc(root.GetProperty("last_collection")));
     }
 
     private async Task SeedAsync(long id, DateTime t)

@@ -135,6 +135,11 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL)",
         await using var connection = new NpgsqlConnection(cs);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
+        await using (var searchPath = new NpgsqlCommand("SET search_path = " + PgSchemaGenerator.SearchPath, connection))
+        {
+            await searchPath.ExecuteNonQueryAsync(ct);
+        }
+
         await DeleteRowsAsync(connection, ct);
 
         var bodySucceeded = false;
@@ -238,6 +243,42 @@ VALUES ($1,$2,$3,$4,$4,TRUE,$1,1800,600,900,42,TRUE,300)", DarlingMcpTestData.Na
             finally
             {
                 await using var cleanup = new NpgsqlCommand($"DELETE FROM running_jobs WHERE server_id = {SqlServerId}", connection);
+                await cleanup.ExecuteNonQueryAsync(CancellationToken.None);
+            }
+        });
+    }
+
+    /// <summary>#13582: the graph cell of an old PostgreSQL deadlock alert shows the graph of the alert, not one that came later.</summary>
+    [Fact]
+    public async Task PgDeadlock_ReadsTheGraphOfTheAlertsOwnTime()
+    {
+        await WithStoreAsync(async (connection, server, alertTime, ct) =>
+        {
+            await SeedServerAsync(connection, alertTime, MonitoredEngineKind.Postgres, PgServerId, PgServerName, ct);
+            await SeedAlertAsync(connection, alertTime, PgServerId, PgServerName, "Deadlocks Detected", ct);
+            try
+            {
+                foreach (var (hash, time) in new[] { ("BEFORE", alertTime.AddMinutes(-2)), ("AFTER", alertTime.AddMinutes(3)) })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO pg_deadlocks (collection_id, collection_time, server_id, server_name, occurred_at, victim_pid, participant_count, deadlock_hash, lock_modes, resources, victim_statement, graph_text)
+VALUES ($1,$2,$3,$4,$2,4242,2,$5,'ShareLock','relation','UPDATE t','graph text')",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(time), PgServerId, PgServerName, hash);
+                }
+
+                var notebook = await NotebookAsync(server, PgServerName, "Deadlocks Detected", alertTime, ct);
+                var cell = notebook.GetProperty("definition").GetProperty("cells").EnumerateArray()
+                    .Single(c => c.TryGetProperty("read", out var read) && read.GetString() == "get_pg_deadlock_detail");
+                var asOf = cell.GetProperty("params").TryGetProperty("as_of", out var end) ? end.GetString() : null;
+                await using var postgres = OpenDataSource(RequireLivePostgres());
+                var reply = await DarlingMcpPgDeadlockTools.GetPgDeadlockDetail(
+                    postgres, PgServerName, null, 3, as_of: asOf, cancellationToken: ct);
+                var graphs = System.Text.Json.Nodes.JsonNode.Parse(reply)!["deadlocks"]!.AsArray();
+                Assert.Equal("BEFORE", (string?)Assert.Single(graphs)!["deadlock_hash"]);
+            }
+            finally
+            {
+                await using var cleanup = new NpgsqlCommand($"DELETE FROM pg_deadlocks WHERE server_id = {PgServerId}", connection);
                 await cleanup.ExecuteNonQueryAsync(CancellationToken.None);
             }
         });

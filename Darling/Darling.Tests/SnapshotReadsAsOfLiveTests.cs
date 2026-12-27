@@ -21,7 +21,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>#13582: the four snapshot reads answer with the newest snapshot at or before <c>as_of</c>. Lite's twin is
+/// <summary>#13582: the snapshot reads answer with the newest snapshot at or before <c>as_of</c>. Lite's twin is
 /// <c>McpSnapshotReadsAsOfTests</c>.</summary>
 [Collection("live-postgres")]
 public sealed class SnapshotReadsAsOfLiveTests
@@ -97,6 +97,184 @@ VALUES ($1,$2,$3,'running_jobs',$4,0,'SUCCESS',0)",
         }
     }
 
+    [Fact]
+    public async Task ServerSummary_AsOf_EndsEveryFigureAtTheTime()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            var newer = TrimToSecond(DateTime.UtcNow).AddMinutes(-2);
+            var older = newer.AddHours(-5);
+            var at = older.AddMinutes(5);
+            await SeedSummaryAsync(connection, older, cpu: 20, memoryMb: 1000, reports: 2, snapshots: 1, deadlocks: 1, ct);
+            await SeedSummaryAsync(connection, newer, cpu: 70, memoryMb: 9000, reports: 3, snapshots: 4, deadlocks: 5, ct);
+
+            async Task<string> SummaryAsync(string? asOf) => await DarlingMcpHealthTools.GetServerSummary(postgres, ServerName, asOf, null, null, ct);
+
+            AssertSummary(await SummaryAsync(null), newer, cpu: 70, memoryMb: 9000, blocking: 3, deadlocks: 5);
+            AssertSummary(await SummaryAsync(Iso(at)), older, cpu: 20, memoryMb: 1000, blocking: 2, deadlocks: 1);
+            Assert.Equal("unavailable", StatusOf(await SummaryAsync(Iso(older.AddMinutes(-10)))));
+
+            /* Without blocked process reports the count comes from the blocking snapshots. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM blocked_process_reports WHERE server_id = $1", ServerId);
+            AssertSummary(await SummaryAsync(null), newer, cpu: 70, memoryMb: 9000, blocking: 4, deadlocks: 5);
+            AssertSummary(await SummaryAsync(Iso(at)), older, cpu: 20, memoryMb: 1000, blocking: 1, deadlocks: 1);
+        });
+    }
+
+    [Fact]
+    public async Task AgHealth_AsOf_ReturnsTheOlderCollection()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            var newer = TrimToSecond(DateTime.UtcNow).AddMinutes(-2);
+            var older = newer.AddHours(-5);
+            await SeedAgAsync(connection, older, "SECONDARY", "NOT_HEALTHY", "DISCONNECTED", redoQueueKb: 500, ct);
+            await SeedAgAsync(connection, newer, "PRIMARY", "HEALTHY", "CONNECTED", redoQueueKb: 20, ct);
+
+            async Task<string> HealthAsync(string? asOf) => await DarlingMcpAgTools.GetAgHealth(postgres, ServerName, 1000, asOf, ct);
+
+            AssertAg(await HealthAsync(null), newer, "PRIMARY", "HEALTHY", "CONNECTED", redoQueueKb: 20);
+            AssertAg(await HealthAsync(Iso(older.AddMinutes(5))), older, "SECONDARY", "NOT_HEALTHY", "DISCONNECTED", redoQueueKb: 500);
+            Assert.Equal("unavailable", StatusOf(await HealthAsync(Iso(older.AddMinutes(-10)))));
+        });
+    }
+
+    [Fact]
+    public async Task PgDeadlockDetail_AsOf_ReturnsTheOlderGraph_AndAHashIgnoresTheTime()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            var newer = TrimToSecond(DateTime.UtcNow).AddMinutes(-2);
+            var older = newer.AddHours(-5);
+            var at = Iso(older.AddMinutes(5));
+            foreach (var (hash, time) in new[] { ("OLDER", older), ("NEWER", newer) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO pg_deadlocks (collection_id, collection_time, server_id, server_name, occurred_at, victim_pid, participant_count, deadlock_hash, lock_modes, resources, victim_statement, graph_text)
+VALUES ($1,$2,$3,$4,$2,4242,2,$5,'ShareLock','relation','UPDATE t','graph text')",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(time), ServerId, ServerName, hash);
+            }
+
+            async Task<string?[]> HashesAsync(string? hash, string? asOf) =>
+                JsonDocument.Parse(await DarlingMcpPgDeadlockTools.GetPgDeadlockDetail(postgres, ServerName, hash, 5, as_of: asOf, cancellationToken: ct))
+                    .RootElement.GetProperty("deadlocks").EnumerateArray().Select(d => d.GetProperty("deadlock_hash").GetString()).ToArray();
+
+            Assert.Equal(["NEWER", "OLDER"], await HashesAsync(null, null));
+            Assert.Equal(["OLDER"], await HashesAsync(null, at));
+            Assert.Equal(["NEWER"], await HashesAsync("NEWER", at));
+        });
+    }
+
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live as_of snapshot test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using (var searchPath = new NpgsqlCommand("SET search_path = " + PgSchemaGenerator.SearchPath, connection))
+        {
+            await searchPath.ExecuteNonQueryAsync(ct);
+        }
+
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(cs) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString);
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await body(connection, postgres, ct);
+        }
+        finally
+        {
+            await using var cleanup = await postgres.OpenConnectionAsync(CancellationToken.None);
+            await DeleteRowsAsync(cleanup, CancellationToken.None);
+        }
+    }
+
+    private static async Task SeedSummaryAsync(
+        NpgsqlConnection connection, DateTime utc, int cpu, decimal memoryMb, int reports, int snapshots, int deadlocks, CancellationToken ct)
+    {
+        var t = DarlingMcpTestData.Naive(utc);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time_utc)
+VALUES ($1,$2,$3,$4,$2,$5,1,$2)", CollectionIdGenerator.Next(), t, ServerId, ServerName, cpu);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_server_memory_mb, target_server_memory_mb)
+VALUES ($1,$2,$3,$4,$5,16000)", CollectionIdGenerator.Next(), t, ServerId, ServerName, memoryMb);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'memory_stats',$4,1,'SUCCESS',1)", CollectionIdGenerator.Next(), ServerId, ServerName, t);
+
+        /* Another blocked session per row, so each row is its own wait. */
+        for (var i = 0; i < reports; i++)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid, blocking_status, database_name)
+VALUES ($1,$2,$3,$4,$2,1000,51,$5,'suspended','db')", CollectionIdGenerator.Next(), t, ServerId, ServerName, 60 + i);
+        }
+
+        for (var i = 0; i < snapshots; i++)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status)
+VALUES ($1,$2,$3,$4,$2,'db',$5,51,1000,'suspended')", CollectionIdGenerator.Next(), t, ServerId, ServerName, 60 + i);
+        }
+
+        for (var i = 0; i < deadlocks; i++)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml, database_name)
+VALUES ($1,$2,$3,$4,$5,'<deadlock/>','db')", CollectionIdGenerator.Next(), t, ServerId, ServerName, DarlingMcpTestData.Naive(utc.AddSeconds(-i)));
+        }
+    }
+
+    private static void AssertSummary(string json, DateTime captured, int cpu, double memoryMb, int blocking, int deadlocks)
+    {
+        var root = JsonDocument.Parse(json).RootElement;
+        Assert.True(root.TryGetProperty("cpu_percent", out var cpuPercent), json);
+        Assert.Equal(cpu, cpuPercent.GetDouble());
+        Assert.Equal(captured, Utc(root.GetProperty("cpu_captured_at")));
+        Assert.Equal(memoryMb, root.GetProperty("memory_mb").GetDouble());
+        Assert.Equal(captured, Utc(root.GetProperty("memory_captured_at")));
+        Assert.Equal(blocking, root.GetProperty("blocking_count").GetInt32());
+        Assert.Equal(deadlocks, root.GetProperty("deadlock_count").GetInt32());
+        Assert.Equal(captured, Utc(root.GetProperty("last_collection")));
+    }
+
+    private static async Task SeedAgAsync(
+        NpgsqlConnection connection, DateTime utc, string role, string health, string linkState, long redoQueueKb, CancellationToken ct)
+    {
+        var t = DarlingMcpTestData.Naive(utc);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, operational_state_desc, connected_state_desc, recovery_health_desc, synchronization_health_desc, availability_mode_desc, failover_mode_desc, endpoint_url)
+VALUES ($1,$2,$3,$4,'AG1','NODE1',$5,'ONLINE','CONNECTED','ONLINE',$6,'SYNCHRONOUS_COMMIT','AUTOMATIC','TCP://NODE1:5022')",
+            CollectionIdGenerator.Next(), t, ServerId, ServerName, role, health);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local, synchronization_state_desc, log_send_queue_size, redo_queue_size, log_send_rate, redo_rate, is_suspended, availability_mode_desc, secondary_lag_seconds)
+VALUES ($1,$2,$3,$4,'AG1','Sales','NODE1',false,'SYNCHRONIZED',10,$5,100,200,false,'SYNCHRONOUS_COMMIT',0)",
+            CollectionIdGenerator.Next(), t, ServerId, ServerName, redoQueueKb);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, operational_state_desc, connected_state_desc, synchronization_health_desc, availability_mode_desc, is_local, group_id)
+VALUES ($1,$2,$3,$4,'DAG1','AG1','SECONDARY','ONLINE',$5,'HEALTHY','ASYNCHRONOUS_COMMIT',true,'dag-guid')",
+            CollectionIdGenerator.Next(), t, ServerId, ServerName, linkState);
+    }
+
+    private static void AssertAg(string json, DateTime captured, string role, string health, string linkState, long redoQueueKb)
+    {
+        var root = JsonDocument.Parse(json).RootElement;
+        Assert.True(root.TryGetProperty("availability_groups", out var groups), json);
+        var group = Assert.Single(groups.EnumerateArray());
+        Assert.Equal(captured, Utc(group.GetProperty("collection_time")));
+        var replica = Assert.Single(group.GetProperty("replicas").EnumerateArray());
+        Assert.Equal(role, replica.GetProperty("role").GetString());
+        Assert.Equal(health, replica.GetProperty("synchronization_health").GetString());
+        Assert.Equal(redoQueueKb, Assert.Single(group.GetProperty("databases").EnumerateArray()).GetProperty("redo_queue_kb").GetInt64());
+        var link = Assert.Single(root.GetProperty("distributed_ags").EnumerateArray());
+        Assert.Equal(captured, Utc(link.GetProperty("collection_time")));
+        Assert.Equal(linkState, Assert.Single(link.GetProperty("members").EnumerateArray()).GetProperty("connected_state").GetString());
+    }
+
     private static async Task SeedAsync(NpgsqlConnection connection, DateTime utc, CancellationToken ct)
     {
         var t = DarlingMcpTestData.Naive(utc);
@@ -117,7 +295,9 @@ VALUES ($1,$2,$3,'Nightly ETL','job-1',TRUE,$1,1800,600,900,42,TRUE,300)", t, Se
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var table in new[] { "database_size_stats", "file_io_stats", "pvs_stats", "running_jobs", "collection_log", "servers" })
+        foreach (var table in new[] { "database_size_stats", "file_io_stats", "pvs_stats", "running_jobs", "collection_log",
+            "cpu_utilization_stats", "memory_stats", "blocked_process_reports", "dmv_blocking_snapshots", "deadlocks",
+            "ag_replica_states", "ag_database_replica_states", "dag_link_states", "pg_deadlocks", "servers" })
         {
             await using var command = new NpgsqlCommand($"DELETE FROM {table} WHERE server_id = {ServerId}", connection);
             await command.ExecuteNonQueryAsync(ct);
