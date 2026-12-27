@@ -147,7 +147,10 @@ try {
     },
     /* #13761: the Triage page with an address that names no alert, then one that names a server only. */
     async triageWithoutAlert() {
-      const { renderTriage } = await import(pathToFileURL(path.join(scratch, "pages", "triage.js")).href);
+      /* Its imports need the whole charts.js, so it loads from a copy without the stand-in. */
+      const whole = path.join(scratch, "whole");
+      fs.cpSync(jsDir, whole, { recursive: true });
+      const { renderTriage } = await import(pathToFileURL(path.join(whole, "pages", "triage.js")).href);
       const asked = () => urls.filter((u) => u.includes("/api/triage") || u.includes("/api/alert-notebook")).length;
       const main = newMain();
       urls.length = 0; await renderTriage(main, ""); await settle();
