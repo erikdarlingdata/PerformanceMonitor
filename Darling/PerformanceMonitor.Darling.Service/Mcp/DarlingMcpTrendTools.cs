@@ -1107,7 +1107,7 @@ public sealed class DarlingMcpTrendTools
     internal sealed record TrendDisclosure(
         string Source, DateTime EffectiveStartUtc, DateTime WindowEndUtc, bool Truncated, string Bucket,
         string? AggregateNote, Dictionary<string, object>? Routing = null, int? BucketMinutes = null,
-        bool StartOlderThanTier = false, int? TierKeepsDays = null)
+        bool StartOlderThanTier = false, int? TierKeepsDays = null, bool? NewestHoursRead = null)
     {
         /// <summary>The disclosure keys in the order they are written, so the data envelope and the empty
         /// envelope carry the same block in the same shape.</summary>
@@ -1135,6 +1135,12 @@ public sealed class DarlingMcpTrendTools
                Store trend's per-interval points). Lite's WriteDisclosure writes it at the same position. */
             envelope["bucket_minutes"] = BucketMinutes;
             envelope["aggregate_note"] = AggregateNote;
+            /* #13401: only an hourly answer owes it. False: the rollup's end is unknown, so the newest hours can be missing. */
+            if (NewestHoursRead is bool newestHoursRead)
+            {
+                envelope["newest_hours_read"] = newestHoursRead;
+            }
+
             if (Routing is not null)
             {
                 envelope["routing"] = Routing;
@@ -1199,9 +1205,12 @@ public sealed class DarlingMcpTrendTools
         + (bucket.Minutes == 60
             ? "Each point is one hour's summed work divided by 3,600 seconds"
             : $"Each point gathers the rollup's hours in one {TrendBuckets.Adjective(bucket.Minutes)} bucket, stamped at its start (a point in the window's first bucket at the window's start): their summed work over 3,600 seconds per hour the rollup holds in it")
-        + ", so an hour the collector covered only partly reads LOW, never high; the rollup trails the "
-        + "clock by up to three hours (the current hour is never materialized and an hour is added one to two hours after it ends). "
-        + "peak_elapsed_ms_per_second is the bucket's busiest HOUR on this tier: the rollup keeps hourly sums, not the collections inside them."
+        + ", so an hour the collector covered only partly reads LOW, never high. "
+        + (route.HourlyEndUtc is null
+            ? "The newest two or three hours can be missing: the rollup adds an hour one to two hours after it ends. "
+            : "The newest hours, which the rollup has not built yet, come from the raw rows, divided by the seconds their collections cover, "
+              + "and there the peak is the busiest single collection. ")
+        + "peak_elapsed_ms_per_second is the bucket's busiest HOUR in the rollup's part: the rollup keeps hourly sums, not the collections inside them."
         + (bucket.Requested ? " The width is the bucket_minutes you passed." : string.Empty);
 
     /// <summary>The prose get_query_trend's hourly tier owes its reader (#2353, #8063): why the rollup served, what one point is
@@ -1234,7 +1243,8 @@ public sealed class DarlingMcpTrendTools
             RoutedAggregateNote(result.Route, bucket),
             BucketMinutes: bucket.Minutes,
             StartOlderThanTier: result.StartOlderThanTier,
-            TierKeepsDays: result.TierKeepsDays);
+            TierKeepsDays: result.TierKeepsDays,
+            NewestHoursRead: result.Route.NewestHoursRead);
 
     /// <summary>
     /// The routed trio's disclosure for an EMPTY answer, described from the tier's floor since there is no first point. Where the floor is
@@ -1255,7 +1265,8 @@ public sealed class DarlingMcpTrendTools
             RoutedAggregateNote(route, bucket),
             BucketMinutes: bucket.Minutes,
             StartOlderThanTier: truncated && tierFloor is DateTime floor && startUtc < floor,
-            TierKeepsDays: DurationTrendRouting.TierKeepsDays(route.Tier, route.RawRetentionApplies));
+            TierKeepsDays: DurationTrendRouting.TierKeepsDays(route.Tier, route.RawRetentionApplies),
+            NewestHoursRead: route.NewestHoursRead);
     }
 
     /// <summary>
