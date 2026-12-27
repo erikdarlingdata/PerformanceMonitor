@@ -593,11 +593,13 @@ public partial class FinOpsTab
 
     private async Task LoadFinOpsHighImpactAsync(ViewerLoadTimer? timer)
     {
+        var server = _server;
         var hoursBack = HoursBackFromPicker(FinOpsHighImpactTimeRangeCombo);
         await _finopsHighImpactLoads.RunAsync(
             async () =>
             {
-                var data = await ViewerServerTab.Timed(timer, "high impact queries read", _dataService.GetHighImpactQueriesAsync(_server.ServerId, hoursBack));
+                var data = await ViewerServerTab.Timed(timer, "high impact queries read", _dataService.GetHighImpactQueriesAsync(server.ServerId, hoursBack));
+                foreach (var row in data) row.Server = server;
                 return (Data: data, EmptyText: await WatchedEmptyTextAsync("query_stats", "No high-impact queries found for this time range.", data.Count, hoursBack));
             },
             answer => ViewerServerTab.ClientStep(timer, "high impact queries bind", () =>
@@ -844,7 +846,7 @@ public partial class FinOpsTab
     /// </summary>
     private async void FinOpsGetActualPlan_Click(object sender, RoutedEventArgs e)
     {
-        if (FinOpsRowFromMenu(sender) is not HighImpactQueryRow hi || string.IsNullOrEmpty(hi.QueryHash))
+        if (FinOpsRowFromMenu(sender) is not HighImpactQueryRow { Server: { } server } hi || string.IsNullOrEmpty(hi.QueryHash))
         {
             return;
         }
@@ -860,7 +862,7 @@ public partial class FinOpsTab
         var label = $"Actual Plan - {hi.QueryHash}";
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
-            Window.GetWindow(this)!, _dataService, _server.ServerId, _server.DisplayName, hi.DatabaseName,
+            Window.GetWindow(this)!, _dataService, server.ServerId, server.DisplayName, hi.DatabaseName,
             queryText: null, fetchPlanXml: null, argsJson: "",
             onStarted: () => System.Windows.Input.Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait,
             onFinished: () => System.Windows.Input.Mouse.OverrideCursor = null,
