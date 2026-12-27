@@ -13,6 +13,37 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
+/// <summary>One exported bar: the series the legend names, the instant it stands for and its own height.</summary>
+internal readonly record struct BarRow(string Series, double X, double Value);
+
+/// <summary>#13821: the CSV rows of a chart's bar plots, for both apps' "Export data to CSV".</summary>
+internal static class ChartBarRows
+{
+    /// <param name="timesOf">By a bar's position, the instant of a bar drawn beside its own time (#13512).</param>
+    internal static IReadOnlyList<BarRow> Of(
+        ScottPlot.Plot plot, Func<ScottPlot.Plottables.BarPlot, IReadOnlyDictionary<double, double>?>? timesOf = null)
+    {
+        var rows = new List<BarRow>();
+        var series = 1;
+        foreach (var barPlot in plot.GetPlottables().OfType<ScottPlot.Plottables.BarPlot>())
+        {
+            var name = string.IsNullOrEmpty(barPlot.LegendText) ? $"Bars{series}" : barPlot.LegendText;
+            var times = timesOf?.Invoke(barPlot);
+            foreach (var bar in barPlot.Bars)
+            {
+                /* A stacked bar's value is its part, and a bar of no height is not a row. */
+                var height = bar.Value - bar.ValueBase;
+                if (!double.IsFinite(height) || height == 0) continue;
+                rows.Add(new BarRow(name, times is not null && times.TryGetValue(bar.Position, out var named) ? named : bar.Position, height));
+            }
+
+            series++;
+        }
+
+        return rows;
+    }
+}
+
 /// <summary>
 /// #7571: the Current Waits tab's Waiting Tasks and Blocked Sessions charts read one row per collection time and key.
 /// A line per key joins moments hours apart into a ramp that never happened, so a bar at each collection time is drawn

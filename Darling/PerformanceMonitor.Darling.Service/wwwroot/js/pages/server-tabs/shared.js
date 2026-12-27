@@ -309,6 +309,19 @@ export function discontinuityStrip(data, opts) {
 }
 
 /**
+ * #13821: parts the picker's series that have a line from those with no value to draw, which get no legend entry. The note names
+ * three of them and then a count, with every name in its hover, in the desktop apps' words.
+ */
+export function splitByLine(drawn, valueKey, lead) {
+  const lined = drawn.filter((d) => d.rows.some((r) => Number.isFinite(r[valueKey])));
+  const names = drawn.filter((d) => !lined.includes(d)).map((d) => d.label);
+  if (!names.length) return { lined, note: null };
+  const more = names.length > 3 ? " and " + (names.length - 3) + " more" : "";
+  const note = el("div", { class: "strip notice", role: "status", title: names.join("\n"), text: lead + ": " + names.slice(0, 3).join(", ") + more + "." });
+  return { lined, note };
+}
+
+/**
  * A labelled <select>, calling back with the chosen value. An option is a plain string when its value IS its
  * label (a wait type, a counter name) and a {value, label} pair when it is not — the query picker's value is a
  * row index, because a query has no short name to key on and its text is far too long to be one. Both the value

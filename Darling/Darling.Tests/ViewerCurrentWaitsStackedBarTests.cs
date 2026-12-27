@@ -181,4 +181,22 @@ public sealed class ViewerCurrentWaitsStackedBarTests
         Assert.Contains("05:00:00", inWide, StringComparison.Ordinal);
         Assert.Contains("03:09:00", onNarrow, StringComparison.Ordinal);
     }
+    /* #13821: the CSV export of a chart of bars. */
+    [Fact]
+    public void BarRows_AreEachBarsOwnHeight_UnderItsLegendName_AtItsOwnTime()
+    {
+        var plot = new ScottPlot.Plot();
+        var lower = plot.Add.Bars(new[]
+        {
+            new ScottPlot.Bar { Position = 10, ValueBase = 0, Value = 3 },
+            new ScottPlot.Bar { Position = 11, ValueBase = 0, Value = 0 },
+        });
+        lower.LegendText = "A";
+        var upper = plot.Add.Bars(new[] { new ScottPlot.Bar { Position = 10.2, ValueBase = 3, Value = 8 } });
+        upper.LegendText = "B";
+
+        var rows = PerformanceMonitor.Ui.ChartBarRows.Of(plot, bars => ReferenceEquals(bars, upper) ? new Dictionary<double, double> { [10.2] = 10 } : null);
+
+        Assert.Equal(new[] { ("A", 10.0, 3.0), ("B", 10.0, 5.0) }, rows.Select(r => (r.Series, r.X, r.Value)).ToArray());
+    }
 }

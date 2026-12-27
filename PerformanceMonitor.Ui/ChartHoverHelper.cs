@@ -193,6 +193,10 @@ internal sealed class ChartHoverHelper
     public void Add(ScottPlot.Plottables.BarPlot barPlot, string label, IReadOnlyDictionary<double, double>? times = null) =>
         _barPlots.Add((barPlot, label, times));
 
+    /// <summary>The times registered with these bars, or null.</summary>
+    internal IReadOnlyDictionary<double, double>? TimesFor(ScottPlot.Plottables.BarPlot barPlot) =>
+        _barPlots.FirstOrDefault(b => ReferenceEquals(b.BarPlot, barPlot)).Times;
+
     /// <summary>
     /// Returns the nearest series label and data-point time for the given mouse position,
     /// or null if no series is close enough.

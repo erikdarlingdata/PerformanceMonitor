@@ -299,6 +299,7 @@ public partial class ViewerServerTab
             var zone = ViewerTimeHelper.CurrentDisplayZone();
             var sb = new StringBuilder();
             sb.AppendLine(ChartCsvHeaderLine(sep, zone));
+            var headerLength = sb.Length;
 
             var seriesIndex = 1;
             foreach (var plottable in chart.Plot.GetPlottables())
@@ -324,6 +325,18 @@ public partial class ViewerServerTab
 
                     seriesIndex++;
                 }
+            }
+
+            ChartHoverHelper.TryGetForChart(chart, out var hover);
+            foreach (var bar in ChartBarRows.Of(chart.Plot, hover is null ? null : hover.TimesFor))
+            {
+                sb.AppendLine(ChartCsvDataLine(bar.X, bar.Series, bar.Value, sep, zone));
+            }
+
+            if (sb.Length == headerLength)
+            {
+                MessageBox.Show("This chart has no data to export.", "Export Data to CSV", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
             }
 
             File.WriteAllText(saveDialog.FileName, sb.ToString(), Encoding.UTF8);

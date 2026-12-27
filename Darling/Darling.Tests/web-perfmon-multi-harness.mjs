@@ -171,6 +171,7 @@ const trendFor = (name) => data({
   discontinuities: [],
 });
 let failing = new Set();
+let once = new Set();
 let emptyTrends = false;
 let hintedEmpty = false;
 let statNames = NAMES;
@@ -181,6 +182,7 @@ answer = (url) => {
     const w = url.searchParams.get("counter_name");
     if (hintedEmpty && w === "SQL Compilations/sec") return data({ status: "no_data", message: "No trend data for counter '" + w + "'. It may not be a counter this server collects \u2014 see hints.collected_counters for the 2 that are.", hints: { collected_counters: ["Alpha/sec", "Beta pages"] } });
     if (emptyTrends) return data({ status: "no_data", message: "No trend rows for " + w + "." });
+    if (once.has(w)) return data({ server: "SRV1", counter_name: w, trend: [{ time: ago(5), value: 1000, delta_value: null, per_second: null }], discontinuities: [] });
     return failing.has(w) ? { status: 500, body: { error: "boom" } } : trendFor(w);
   }
   return data({});
@@ -421,6 +423,16 @@ const scenarios = {
     const search = all(rebuilt, (n) => n.tag === "input" && n.attrs.type === "search")[0].value;
     const other = await build("SRV2");
     return { rebuilt: checkedNames(rebuilt), search, other: checkedNames(other) };
+  },
+  noLine: async () => {
+    once = new Set(DEFAULTS.slice(0, 4));
+    const root = await build("SRV1");
+    const hover = (r) => all(r, (n) => String(n.className).includes("notice")).map((n) => n.attrs.title);
+    const out = { chart: chartInfo(), notes: notes(root), hovers: hover(root) };
+    once = new Set(DEFAULTS);
+    const drawn = modules.charts.chartCalls.length;
+    const none = await build("SRV2");
+    return { ...out, noneNotes: notes(none), noneCharts: modules.charts.chartCalls.length - drawn, noneEmpties: all(none, (n) => n.className === "strip empty").map((n) => n.textContent) };
   },
   oneFailed: async () => {
     failing = new Set(["SQL Compilations/sec"]);

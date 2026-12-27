@@ -11,7 +11,7 @@ import { estimatedPlotPx } from "../../trend-points.js";
 import { getPanelSignal, VIZ } from "../../panels.js";
 import { zoomableLineChart, chartZoomScope, CATEGORICAL_COLORS } from "../../charts.js";
 import { multiPicker, mergeSeriesRows } from "../../multi-picker.js";
-import { panelShell, discontinuityStrip, withPanelSignal } from "./shared.js";
+import { panelShell, discontinuityStrip, withPanelSignal, splitByLine } from "./shared.js";
 
 /** The most counters the Perfmon chart draws at once: one read each, and the palette has ten colors. */
 const MAX_COUNTERS_CHARTED = 10;
@@ -118,7 +118,6 @@ export async function drawPerfmonTrends(slot, server, ctx, checked) {
   let keptHours = 0;
   const seenSteps = new Map();
   let failed = 0;
-  let allRates = true;
   results.forEach((trend, i) => {
     const counter = counters[i];
     if (trend.kind !== "data") {
@@ -141,12 +140,12 @@ export async function drawPerfmonTrends(slot, server, ctx, checked) {
     const rate = points.some((p) => p && "per_second" in p);
     /* #7416: only a rate counter is a delta, so only it has a baseline that a restart starts over. */
     if (rate) for (const d of trend.data.discontinuities || []) seenSteps.set(d.at + "|" + d.reason, d);
-    if (!rate) allRates = false;
     drawn.push({
       key: "c" + i,
       label: counter,
       rows: points.map((p) => ({ time: p.time, v: rate ? p.per_second : p.value })),
       color: CATEGORICAL_COLORS[i % CATEGORICAL_COLORS.length],
+      rate,
     });
   });
 
@@ -159,15 +158,23 @@ export async function drawPerfmonTrends(slot, server, ctx, checked) {
     mount(slot, [failures.length ? failures : null, errorStrip("None of the " + counters.length + " checked counters returned a trend.")]);
     return;
   }
+  const { lined, note } = splitByLine(drawn, "v", "No rate or value to draw in this range");
+  if (!lined.length) {
+    mount(slot, [kept.length ? keptWindowStrip(kept[0]) : null, ...failures, note, emptyStrip("No line to draw in this range")]);
+    return;
+  }
+  /* Only the drawn lines decide the axis unit. */
+  const allRates = lined.every((d) => d.rate);
   mount(slot, [
     kept.length ? keptWindowStrip(kept[0]) : null,
     discontinuityStrip({ discontinuities: [...seenSteps.values()] }),
     ...failures,
+    note,
     zoomableLineChart({
       atTime: { server },
-      points: mergeSeriesRows(drawn, "time", "v"),
+      points: mergeSeriesRows(lined, "time", "v"),
       xKey: "time",
-      series: drawn.map((d) => ({ key: d.key, label: d.label, color: d.color })),
+      series: lined.map((d) => ({ key: d.key, label: d.label, color: d.color })),
       /* Rates print through fmtRate so a small real rate never reads as 0; a chart that mixes in a gauge or an
          average prints plain numbers, since one axis serves every line. */
       ...(allRates

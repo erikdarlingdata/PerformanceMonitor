@@ -306,6 +306,7 @@ public static class ContextMenuHelper
                     var sep = App.CsvSeparator;
                     var zone = displayZone();
                     sb.AppendLine(ChartCsvHeader(sep, zone));
+                    var headerLength = sb.Length;
 
                     var plottables = chart.Plot.GetPlottables();
                     int seriesIndex = 1;
@@ -333,6 +334,18 @@ public static class ContextMenuHelper
                             }
                             seriesIndex++;
                         }
+                    }
+
+                    ChartHoverHelper.TryGetForChart(chart, out var hover);
+                    foreach (var bar in ChartBarRows.Of(chart.Plot, hover is null ? null : hover.TimesFor))
+                    {
+                        sb.AppendLine(ChartCsvLine(bar.X, bar.Series, bar.Value, sep, zone));
+                    }
+
+                    if (sb.Length == headerLength)
+                    {
+                        MessageBox.Show("This chart has no data to export.", "Export Data to CSV", MessageBoxButton.OK, MessageBoxImage.Information);
+                        return;
                     }
 
                     File.WriteAllText(saveDialog.FileName, sb.ToString(), Encoding.UTF8);

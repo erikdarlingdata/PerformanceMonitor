@@ -161,6 +161,34 @@ LEFT JOIN enablement AS en
   ON  en.database_name = t.database_name
 ORDER BY t.database_name, t.query_id, t.plan_id";
 
+    /* #13821: two recommendations of one query at one capture: the one with a score is the one read. */
+    [Fact]
+    public async Task Recommendation_WithoutAScore_DoesNotWinOverAScoredOneOfTheSameCapture()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        var now = LiveClock.AnchoredEnd();
+
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, null, ct);
+        await using var seed = new NpgsqlCommand(@"
+INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, recommendation_name, query_id, score, regressed_plan_id)
+VALUES (1, $1, 1, 'srv1', 'alpha', 'PR_scored', 1, 10, 100),
+       (2, $1, 1, 'srv1', 'alpha', 'PR_unscored', 1, NULL, 200)", connection);
+        seed.Parameters.AddWithValue(DateTime.SpecifyKind(now.AddMinutes(-5), DateTimeKind.Unspecified));
+        await seed.ExecuteNonQueryAsync(ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        var states = await DarlingForcePlanTargetStateReader.ReadAsync(dataSource, ServerId, Targets, now, 60, cancellationToken: ct);
+
+        Assert.Equal(100, states[ForcePlanTargetKey.Of(Targets[0])].ApcRegressedPlanId);
+    }
+
     private static readonly ForcePlanTarget[] Targets =
     [
         new("alpha", 1, 10), new("beta", 2, 20), new("gamma", 3, 30), new("delta", 4, 40), new("eps", 5, 50),

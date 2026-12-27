@@ -28,7 +28,7 @@ public sealed class WebWaitStatsMultiSelectBehaviourTests
     private static readonly NodeScenarios Scenarios = new(
         "web-waits-harness.mjs",
         "defaults", "checkUncheck", "search", "cap", "survives", "oneFailed", "allFailed", "zoom", "allEmpty", "fastClicks",
-        "changedParameter", "soleWaiterUnchecks", "joinedAbort", "focusKept", "noFocusStolen", "capInDraw", "droppedOut");
+        "changedParameter", "soleWaiterUnchecks", "joinedAbort", "focusKept", "noFocusStolen", "capInDraw", "droppedOut", "noLine");
 
     private static JsonElement Run(string scenario)
     {
@@ -96,6 +96,14 @@ public sealed class WebWaitStatsMultiSelectBehaviourTests
         Assert.Equal("signal_wait_time_ms_per_second", r.GetProperty("metric").GetString());
         Assert.Equal(FirstTen, Strings(r.GetProperty("other")));
         Assert.Equal("wait_time_ms_per_second", r.GetProperty("otherMetric").GetString());
+    }
+
+    [Fact]
+    public void AWaitWithNoMeasuredInterval_HasNoLegendEntry_AndTheNoteNamesIt()
+    {
+        var r = Run("noLine");
+        Assert.Equal(9, r.GetProperty("chart").GetProperty("labels").GetArrayLength());
+        Assert.Contains(Strings(r.GetProperty("notes")), n => n.EndsWith(": WRITELOG."));
     }
 
     [Fact]
