@@ -335,12 +335,18 @@ public static partial class DarlingWebEndpoints
             refusedSentence);
     }
 
-    /// <summary>Every collector as the scope runs it: this server's value, else the all-servers one, else the built-in default.
+    /// <summary>Every collector as the scope runs it, by <see cref="CollectorScheduleResolver"/>, the service's own rule (#13424).
     /// Days kept are the all-servers value only, which is the one the purge reads. <c>databases_inherited</c> is false for a server
     /// with its own list, an empty one included, and <c>shared_databases</c> is the all-servers list.</summary>
     internal static JsonObject EffectiveSchedules(
         IReadOnlyList<DarlingCliCommands.CollectorScheduleReadbackRow> rows, IReadOnlyList<DarlingCliCommands.CollectorRunTimeReadbackRow> times, int? serverId)
     {
+        /* The all-servers scope resolves over the all-servers rows alone, so the server id asked for matches no row. */
+        var fleetRows = CollectorScheduleResolver.MergeRunTimes(
+            rows.Where(r => r.ServerId is null).Select(ToOverride).ToList(),
+            times.Where(t => t.ServerId is null).Select(ToRunTime).ToList());
+        var scopeRows = serverId is null ? fleetRows : CollectorScheduleResolver.MergeRunTimes(
+            rows.Select(ToOverride).ToList(), times.Select(ToRunTime).ToList());
         var list = new JsonArray();
         foreach (var (name, def) in CollectorScheduleDefaults.All.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
@@ -348,15 +354,16 @@ public static partial class DarlingWebEndpoints
             var own = serverId is null ? null : rows.FirstOrDefault(r => r.ServerId == serverId && string.Equals(r.CollectorName, name, StringComparison.OrdinalIgnoreCase));
             var fleetTime = times.FirstOrDefault(r => r.ServerId is null && string.Equals(r.CollectorName, name, StringComparison.OrdinalIgnoreCase));
             var ownTime = serverId is null ? null : times.FirstOrDefault(r => r.ServerId == serverId && string.Equals(r.CollectorName, name, StringComparison.OrdinalIgnoreCase));
-            var minute = (ownTime ?? fleetTime)?.RunAtMinute;
+            var runs = CollectorScheduleResolver.ResolveSchedule(name, serverId ?? 0, scopeRows);
+            var stored = CollectorScheduleResolver.ValidRunAt(ownTime?.RunAtMinute) ?? CollectorScheduleResolver.ValidRunAt(fleetTime?.RunAtMinute);
             var databases = own?.Databases ?? fleet?.Databases;
             list.Add(new JsonObject
             {
                 ["collector"] = name,
-                ["enabled"] = own?.Enabled ?? fleet?.Enabled ?? def.DefaultEnabled,
-                ["frequency_minutes"] = own?.FrequencyMinutes ?? fleet?.FrequencyMinutes ?? def.FrequencyMinutes,
-                ["run_at"] = minute is int m and >= 0 ? CollectorRunTime.Format(m) : minute is null ? "" : "none",
-                ["retention_days"] = fleet?.RetentionDays ?? def.RetentionDays,
+                ["enabled"] = runs.Enabled,
+                ["frequency_minutes"] = runs.FrequencyMinutes,
+                ["run_at"] = runs.RunAtMinute is int m ? CollectorRunTime.Format(m) : stored < 0 ? "none" : "",
+                ["retention_days"] = CollectorScheduleResolver.ResolveSchedule(name, serverId ?? 0, fleetRows).RetentionDays,
                 ["default_retention_days"] = def.RetentionDays,
                 ["databases"] = databases is null ? "" : string.Join(", ", databases),
                 ["databases_inherited"] = serverId is not null && own?.Databases is null,
@@ -366,6 +373,11 @@ public static partial class DarlingWebEndpoints
         }
 
         return new JsonObject { ["collectors"] = list };
+
+        static ScheduleOverride ToOverride(DarlingCliCommands.CollectorScheduleReadbackRow r) =>
+            new(r.ServerId, r.CollectorName, r.FrequencyMinutes, r.RetentionDays, r.Enabled, r.Databases);
+
+        static RunTimeOverride ToRunTime(DarlingCliCommands.CollectorRunTimeReadbackRow r) => new(r.ServerId, r.CollectorName, r.RunAtMinute);
     }
 
     /* One tool call per changed cell, in order, stopping at the first refusal. The writes before it stand, and the answer says how many. */

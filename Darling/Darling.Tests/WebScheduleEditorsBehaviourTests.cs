@@ -153,6 +153,31 @@ public sealed class WebScheduleEditorsBehaviourTests
         Assert.Equal("Keep 7 days of wait_stats? Older data is deleted at the next daily purge.", Texts(page.GetProperty("asked"))[0]);
     }
 
+    /* #13424: a server_config run time with no frequency, and a server's hourly frequency under a run time for all servers. */
+    [Fact]
+    public void CollectorSchedules_ShowsTheTimesTheServiceUses()
+    {
+        DarlingCliCommands.CollectorScheduleReadbackRow[] rows = [new(1, "database_config", 60, null, null, null, "SRV1")];
+        DarlingCliCommands.CollectorRunTimeReadbackRow[] times = [new(null, "server_config", 180, null), new(null, "database_config", 180, null)];
+        var stored = CollectorScheduleResolver.MergeRunTimes(
+            [new ScheduleOverride(1, "database_config", 60, null, null)],
+            [new RunTimeOverride(null, "server_config", 180), new RunTimeOverride(null, "database_config", 180)]);
+
+        /* Server 2 has no row of its own, so it runs the all-servers schedule. */
+        foreach (var (scope, server) in new (int?, int)[] { (1, 1), (2, 2), (null, 2) })
+        {
+            var page = DarlingWebEndpoints.EffectiveSchedules(rows, times, scope)["collectors"]!.AsArray();
+            foreach (var shown in page)
+            {
+                var name = shown!["collector"]!.GetValue<string>();
+                var runs = CollectorScheduleResolver.ResolveSchedule(name, server, stored);
+                Assert.Equal(
+                    (name, runs.Enabled, runs.FrequencyMinutes, runs.RunAtMinute is null ? "" : "03:00"),
+                    (name, shown["enabled"]!.GetValue<bool>(), shown["frequency_minutes"]!.GetValue<int>(), shown["run_at"]!.GetValue<string>()));
+            }
+        }
+    }
+
     private static async Task<WebApplication> HostAsync(NpgsqlDataSource store, bool canEdit, bool managedStore = false)
     {
         var builder = WebApplication.CreateBuilder();
