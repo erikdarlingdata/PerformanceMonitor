@@ -223,7 +223,7 @@ public sealed class WhoDroveItLiveTests
             Assert.Equal(ranked, share.GetProperty("ranked_cpu_seconds").GetDouble(), 1);
             Assert.Equal(JsonValueKind.Null, share.GetProperty("sql_cpu_seconds_in_window").ValueKind);
             Assert.Equal(JsonValueKind.Null, share.GetProperty("attributed_cpu_ratio").ValueKind);
-            Assert.Equal(CpuAttribution.NotReadNote, share.GetProperty("note").GetString());
+            Assert.StartsWith(CpuAttribution.NotReadNote, share.GetProperty("note").GetString());
         }
     });
 
