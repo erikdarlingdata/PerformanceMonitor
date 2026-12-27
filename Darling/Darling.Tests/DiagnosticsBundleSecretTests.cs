@@ -269,6 +269,14 @@ public sealed class DiagnosticsBundleSecretTests
     }
 
     [Fact]
+    public void AnArnsLogGroupWords_StayReadable()
+    {
+        var text = new BundleAliaser().Alias("arn:aws:logs:us-east-1:210987654321:log-group:/aws/rds/instance/ledger-pg/agent:* was refused, the agent log of ledger-pg");
+        Assert.Contains("the agent log of", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("ledger-pg", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AGoogleResourceNameAndEveryProject_AreRemoved_AndTheShapeCarriesOnlyCounts()
     {
         const string name = "projects/file-project-1/instances/orders-pg";

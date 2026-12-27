@@ -47,6 +47,10 @@ public sealed class McpDataDetailMasker
     /// <summary>What <c>undo_note</c> says when an answer's undo call is left out.</summary>
     public const string UndoLeftOut = "The undo is left out because mcp.dataDetail hides a value in it.";
 
+    /// <summary>What the undo of a removed server says in place of the password, which is never read back. The product writes it,
+    /// so it is kept at every level.</summary>
+    public const string PasswordPlaceholder = "<password>";
+
     private const string UndoKey = "undo";
 
     private readonly McpDataDetail _mode;
@@ -211,7 +215,7 @@ public sealed class McpDataDetailMasker
                 return MaskedAnswer(output);
             }
 
-            // The masker judges a string by its key alone, so the JSON text inside an undo is opened first.
+            // The masker judges a string by its key alone, so an undo's JSON arguments are opened first.
             JsonNode? opened = original?.DeepClone();
             if (!OpenUndos(opened)) return MaskedAnswer(output);
 
@@ -241,7 +245,7 @@ public sealed class McpDataDetailMasker
         {
             foreach (var (key, value) in obj.ToArray())
             {
-                if (string.Equals(key, UndoKey, StringComparison.Ordinal) && Opened(value) is { } call and not JsonValue)
+                if (string.Equals(key, UndoKey, StringComparison.Ordinal) && Opened(value, open: true) is { } call and not JsonValue)
                 {
                     obj[key] = call;
                     any = true;
@@ -256,21 +260,22 @@ public sealed class McpDataDetailMasker
         return any;
     }
 
-    /// <summary>A copy of <paramref name="node"/> with each string that holds a JSON object or array replaced by what it holds.</summary>
-    private static JsonNode? Opened(JsonNode? node)
+    /// <summary>A copy of <paramref name="node"/> with the JSON text of each <c>*_json</c> argument replaced by what it holds, and of
+    /// the node itself when <paramref name="open"/>. Any other text (a definition, a template) is one value, judged by its key.</summary>
+    private static JsonNode? Opened(JsonNode? node, bool open)
     {
         switch (node)
         {
             case JsonObject obj:
                 var copy = new JsonObject();
-                foreach (var (key, value) in obj) copy[key] = Opened(value);
+                foreach (var (key, value) in obj) copy[key] = Opened(value, key.EndsWith("_json", StringComparison.Ordinal));
                 return copy;
             case JsonArray items:
-                return new JsonArray(items.Select(Opened).ToArray());
-            case JsonValue text when text.TryGetValue(out string? held) && held.AsSpan().TrimStart() is ['{' or '[', ..]:
+                return new JsonArray(items.Select(item => Opened(item, open: false)).ToArray());
+            case JsonValue text when open && text.TryGetValue(out string? held) && held.AsSpan().TrimStart() is ['{' or '[', ..]:
                 try
                 {
-                    return Opened(JsonNode.Parse(held));
+                    return Opened(JsonNode.Parse(held), open: false);
                 }
                 catch (JsonException)
                 {
@@ -307,7 +312,9 @@ public sealed class McpDataDetailMasker
                 else
                 {
                     maskedObj[key] = null;
-                    maskedObj["undo_note"] = UndoLeftOut;
+                    maskedObj["undo_note"] = maskedObj["undo_note"] is JsonValue own && own.TryGetValue(out string? note) && note.Length > 0
+                        ? note + " " + UndoLeftOut
+                        : UndoLeftOut;
                     leftOut = true;
                 }
             }
@@ -568,7 +575,7 @@ public sealed class McpDataDetailMasker
     /// </summary>
     private string? Xml(string? key, string? value)
     {
-        if (string.IsNullOrEmpty(value)) return value;
+        if (string.IsNullOrEmpty(value) || string.Equals(value, PasswordPlaceholder, StringComparison.Ordinal)) return value;
 
         XDocument doc;
         try

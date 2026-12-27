@@ -395,7 +395,8 @@ internal sealed class BundleAliaser
     /// <summary>AWS's own path words in an ARN's resource (<c>log-group:/aws/rds/instance/name/postgresql</c>), which name no one.</summary>
     private static readonly HashSet<string> s_arnWords = new(StringComparer.OrdinalIgnoreCase)
     {
-        "aws", "rds", "cluster", "postgresql", "error", "log-stream", "service-role", "aws-service-role",
+        "aws", "rds", "cluster", "postgresql", "error", "agent", "upgrade", "iam-db-auth-error", "RDSOSMetrics", "log-stream",
+        "service-role", "aws-service-role",
     };
 
     /// <summary>Adds the account id of every ARN in <paramref name="text"/> and each part of its resource after the type
