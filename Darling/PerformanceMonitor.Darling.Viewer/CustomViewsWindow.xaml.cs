@@ -44,10 +44,14 @@ public partial class CustomViewsWindow : Window
     /* A slow read of one row can finish after the operator has moved to another; the newest claim wins, as on Fleet Sweeps. */
     private readonly PerformanceMonitor.Ui.ScopedLoadGenerations _loads = new();
 
+    /// <summary>The read of one view. Tests replace it to hold a read open.</summary>
+    internal Func<long, Task<CustomViewResult>> ReadView { get; set; }
+
     public CustomViewsWindow(ViewerDataService dataService)
     {
         InitializeComponent();
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
+        ReadView = id => _dataService.GetCustomViewAsync(id);
         UpdateButtons();
         Loaded += async (_, _) => await LoadAsync(null);
         Closing += (_, e) =>
@@ -68,13 +72,18 @@ public partial class CustomViewsWindow : Window
         }
     }
 
+    /// <summary>True when the editor holds the stored view the list shows as picked. A picked view that is still read does not
+    /// count, so no button acts on the one picked before it.</summary>
+    private bool PickedViewLoaded =>
+        _loaded is { } view && _pending is null && (ViewsGrid.SelectedItem is not CustomViewRow picked || picked.Id == view.Id);
+
     private bool EditorActive => _loaded is not null || _pending is not null;
 
     private bool CanSaveHere => _supported && ((_pending is not null && _access.CanInsert) || (_loaded is not null && _access.CanUpdate));
 
     private void UpdateButtons()
     {
-        var stored = _loaded is not null && _pending is null;
+        var stored = PickedViewLoaded;
         NewButton.IsEnabled = _supported && _access.CanInsert;
         ImportButton.IsEnabled = _supported && _access.CanInsert;
         RenameButton.IsEnabled = _supported && stored && _access.CanUpdate;
@@ -215,9 +224,10 @@ public partial class CustomViewsWindow : Window
         }
 
         var gen = _loads.Claim(nameof(ViewsGrid_SelectionChanged));
+        UpdateButtons();
         try
         {
-            var result = await _dataService.GetCustomViewAsync(row.Id);
+            var result = await ReadView(row.Id);
 
             /* Two quick selection changes whose reads finish out of order would leave the grid on the second row and the editor
                (and Save, Move/Rename and Delete, which act on _loaded) on the first. Drop a result the operator has moved past. */
@@ -260,6 +270,7 @@ public partial class CustomViewsWindow : Window
             ? null
             : collection.Cast<CustomViewRow>().FirstOrDefault(r => r.Id == _loaded.Id);
         _quiet = false;
+        UpdateButtons();
     }
 
     private static string HeaderFor(CustomView view) =>
@@ -458,7 +469,7 @@ public partial class CustomViewsWindow : Window
         string title, string prompt, Func<CustomView, string> initial, int maxLength, bool allowEmpty,
         Func<CustomView, string, (string Name, string? Folder)> apply, string verb)
     {
-        if (_loaded is not { } view || _pending is not null || !_access.CanUpdate)
+        if (_loaded is not { } view || !PickedViewLoaded || !_access.CanUpdate)
         {
             return;
         }
@@ -492,7 +503,7 @@ public partial class CustomViewsWindow : Window
 
     private async void Delete_Click(object sender, RoutedEventArgs e)
     {
-        if (_loaded is not { } view || _pending is not null || !_access.CanDelete)
+        if (_loaded is not { } view || !PickedViewLoaded || !_access.CanDelete)
         {
             return;
         }

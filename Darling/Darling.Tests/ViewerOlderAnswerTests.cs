@@ -608,4 +608,112 @@ public sealed class ViewerOlderAnswerTests
             }
         }
     });
+
+    /// <summary>#13502: the metric is changed while the first metric's read still runs, and the first read ends last.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOlderHeatmapRead_NeitherDrawsNorFailsOverTheNewerMetric(bool olderFails) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var reads = new List<TaskCompletionSource<HeatmapResult>>();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            HeatmapDataStart = (_, _) => Task.FromResult<DateTime?>(null),
+            Heatmap = (_, _, _) =>
+            {
+                reads.Add(new TaskCompletionSource<HeatmapResult>());
+                return reads[^1].Task;
+            },
+        };
+        static HeatmapResult Answer(int hour) => new() { Intensities = new double[,] { { 1 } }, TimeBuckets = [Day.AddHours(hour)], BucketLabels = ["0-1ms"], CellDetails = new HeatmapCell[1, 1] };
+        var load = typeof(ViewerServerTab).GetMethod("LoadQueryHeatmapAsync", Private)!;
+        var older = (Task)load.Invoke(tab, [Day, Day.AddDays(1), null])!;
+        var newer = (Task)load.Invoke(tab, [Day, Day.AddDays(1), null])!;
+        await UntilAsync(() => reads.Count == 2);
+
+        reads[1].SetResult(Answer(2));
+        await newer;
+        if (olderFails)
+        {
+            reads[0].SetException(new InvalidOperationException("older"));
+        }
+        else
+        {
+            reads[0].SetResult(Answer(1));
+        }
+
+        await older;
+        var drawn = (HeatmapResult)typeof(ViewerServerTab).GetField("_lastHeatmapResult", Private)!.GetValue(tab)!;
+        Assert.Equal(Day.AddHours(2), Assert.Single(drawn.TimeBuckets));
+    });
+
+    /// <summary>#13502: a drag on the Active Queries strip during a slower refresh keeps its rows.</summary>
+    [Fact]
+    public void AnOlderActiveQueriesRefresh_LeavesTheRowsOfTheDrag() => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var refresh = new TaskCompletionSource<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>();
+        var drag = new TaskCompletionSource<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads { ActiveQueriesLoad = (_, _) => refresh.Task, ActiveQueriesPick = (_, _) => drag.Task };
+        var grid = (DataGrid)tab.FindName("QuerySnapshotsGrid");
+        object? Row() => grid.ItemsSource is IEnumerable rows ? rows.Cast<object>().SingleOrDefault() : null;
+
+        var loading = (Task)typeof(ViewerServerTab).GetMethod("LoadActiveQueriesAsync", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!;
+        typeof(ViewerServerTab).GetMethod("OnActiveQueriesSlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(Day.AddHours(3), Day.AddHours(4))]);
+        var dragged = new ViewerQuerySnapshotRow();
+        drag.SetResult((1, [dragged]));
+        await UntilAsync(() => ReferenceEquals(Row(), dragged));
+
+        refresh.SetResult((1, [new ViewerQuerySnapshotRow()]));
+        /* The strip's own read has no store, so the load ends in a failure after its rows were judged. */
+        await Task.WhenAny(loading);
+        _ = loading.Exception;
+        Assert.Same(dragged, Row());
+    });
+
+    /// <summary>#13502: the late report of the request picked before does not appear, and Close Request closes the one that is shown.</summary>
+    [Fact]
+    public void CloseRequest_ClosesTheRequestThatIsShown() => RunThemed(async () =>
+    {
+        var window = new InvestigationsWindow(new ViewerDataService(NoStore), false, "tester");
+        var reads = new List<(Guid Id, TaskCompletionSource<InvestigationRequestDetail> Read)>();
+        var closed = new List<Guid>();
+        window.ReadDetail = id =>
+        {
+            reads.Add((id, new TaskCompletionSource<InvestigationRequestDetail>()));
+            return reads[^1].Read.Task;
+        };
+        window.CloseRequest = (id, _) =>
+        {
+            closed.Add(id);
+            return Task.FromResult(true);
+        };
+        void Answer(int read) => reads[read].Read.SetResult(new InvestigationRequestDetail { RequestId = reads[read].Id, BriefJson = reads[read].Id.ToString() });
+        var a = new InvestigationRequestViewRow { RequestId = Guid.NewGuid(), State = "reported" };
+        var b = new InvestigationRequestViewRow { RequestId = Guid.NewGuid(), State = "reported" };
+        var rows = (System.Collections.ObjectModel.ObservableCollection<InvestigationRequestViewRow>)window.RequestsGrid.ItemsSource;
+        rows.Add(a);
+        rows.Add(b);
+        window.CloseReasonBox.Text = "reviewed";
+
+        window.RequestsGrid.SelectedItem = a;
+        window.RequestsGrid.SelectedItem = b;
+        Assert.Equal([a.RequestId, b.RequestId], reads.Select(r => r.Id));
+        Answer(1);
+        await UntilAsync(() => window.BriefBox.Text == b.RequestId.ToString());
+        Answer(0);
+        await SettleAsync();
+        Assert.Equal(b.RequestId.ToString(), window.BriefBox.Text);
+
+        window.RequestsGrid.SelectedItem = a;
+        await window.CloseRequestCommandAsync();
+        Assert.Empty(closed);
+
+        Answer(2);
+        await UntilAsync(() => window.BriefBox.Text == a.RequestId.ToString());
+        await window.CloseRequestCommandAsync();
+        Assert.Equal([a.RequestId], closed);
+        window.Close();
+    });
 }

@@ -40,6 +40,16 @@ public partial class InvestigationsWindow : Window
     private readonly ObservableCollection<FeedbackReportItem> _feedbackReports = new();
     private IReadOnlyList<InvestigationProfileViewRow> _profiles = Array.Empty<InvestigationProfileViewRow>();
     private readonly string _login;
+    private readonly PerformanceMonitor.Ui.ScopedLoadGenerations _loads = new();
+
+    /// <summary>The request whose detail is on screen; null while another one is read.</summary>
+    private InvestigationRequestViewRow? _shownRequest;
+
+    /// <summary>The detail read. Tests replace it to choose which read ends last.</summary>
+    internal Func<Guid, Task<InvestigationRequestDetail>> ReadDetail { get; set; }
+
+    /// <summary>The write that closes a request. Tests replace it to see which request it closes.</summary>
+    internal Func<Guid, string, Task<bool>> CloseRequest { get; set; }
 
     /// <summary>False on a read-only seat; set once at construction.</summary>
     public bool IsEditable { get; }
@@ -58,6 +68,8 @@ public partial class InvestigationsWindow : Window
             "There are unsaved changes to the environment profile. Yes saves them, No discards them, and Cancel keeps editing.",
             "Save changes?", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
+        ReadDetail = id => _dataService.GetInvestigationRequestDetailAsync(id);
+        CloseRequest = (id, reason) => _dataService.CloseInvestigationRequestAsync(id, _login, reason);
         _login = login;
         IsEditable = !readOnly;
         RequestsGrid.ItemsSource = _requests;
@@ -223,18 +235,26 @@ public partial class InvestigationsWindow : Window
 
     private async Task LoadFeedbackAsync()
     {
+        var gen = _loads.Claim(nameof(LoadFeedbackAsync));
+        var days = FeedbackDays;
         try
         {
+            var (rows, truncated) = await _dataService.GetInvestigationFeedbackListAsync(days);
+            var counts = await _dataService.GetInvestigationFamilyCountsAsync(days);
+            if (_loads.Superseded(nameof(LoadFeedbackAsync), gen))
+            {
+                return;
+            }
+
             var selected = (FeedbackReportsGrid.SelectedItem as FeedbackReportItem)?.Row.RequestId;
-            var (rows, truncated) = await _dataService.GetInvestigationFeedbackListAsync(FeedbackDays);
-            FamilyCountsGrid.ItemsSource = await _dataService.GetInvestigationFamilyCountsAsync(FeedbackDays);
+            FamilyCountsGrid.ItemsSource = counts;
             _feedbackReports.Clear();
             foreach (var row in rows)
             {
                 _feedbackReports.Add(new FeedbackReportItem(row));
             }
 
-            FeedbackWindowText.Text = FeedbackWindowLabel(FeedbackDays);
+            FeedbackWindowText.Text = FeedbackWindowLabel(days);
             FeedbackWindowText.ToolTip = FeedbackRuleTooltip;
             FeedbackTruncatedText.Text = truncated
                 ? string.Create(CultureInfo.InvariantCulture, $"Showing the newest {ViewerDataService.InvestigationFeedbackListLimit} reports; the counts above cover all of them.")
@@ -244,7 +264,10 @@ public partial class InvestigationsWindow : Window
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ShowStatus("Could not read the report feedback: " + ex.Message);
+            if (!_loads.Superseded(nameof(LoadFeedbackAsync), gen))
+            {
+                ShowStatus("Could not read the report feedback: " + ex.Message);
+            }
         }
     }
 
@@ -393,10 +416,16 @@ public partial class InvestigationsWindow : Window
 
     private async Task LoadRequestsAsync()
     {
+        var gen = _loads.Claim(nameof(LoadRequestsAsync));
         try
         {
-            var selected = (RequestsGrid.SelectedItem as InvestigationRequestViewRow)?.RequestId;
             var rows = await _dataService.GetInvestigationRequestsAsync(SelectedStateFilter);
+            if (_loads.Superseded(nameof(LoadRequestsAsync), gen))
+            {
+                return;
+            }
+
+            var selected = (RequestsGrid.SelectedItem as InvestigationRequestViewRow)?.RequestId;
             _requests.Clear();
             foreach (var row in rows)
             {
@@ -407,7 +436,10 @@ public partial class InvestigationsWindow : Window
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ShowStatus("Could not read the investigation requests: " + ex.Message);
+            if (!_loads.Superseded(nameof(LoadRequestsAsync), gen))
+            {
+                ShowStatus("Could not read the investigation requests: " + ex.Message);
+            }
         }
     }
 
@@ -594,6 +626,8 @@ public partial class InvestigationsWindow : Window
 
     private async Task ShowDetailAsync(InvestigationRequestViewRow? row)
     {
+        var gen = _loads.Claim(nameof(ShowDetailAsync));
+        _shownRequest = null;
         if (row is null)
         {
             DetailHeader.Text = "Select a request to see its brief, alerts, report and journal.";
@@ -609,16 +643,25 @@ public partial class InvestigationsWindow : Window
             + (row.ClosedReason is { } reason ? " (" + reason + ")" : "");
         try
         {
-            var detail = await _dataService.GetInvestigationRequestDetailAsync(row.RequestId);
+            var detail = await ReadDetail(row.RequestId);
+            if (_loads.Superseded(nameof(ShowDetailAsync), gen))
+            {
+                return;
+            }
+
             BriefBox.Text = detail.BriefJson ?? "No brief yet: the brief is composed when an agent claims the request.";
             AlertsGrid.ItemsSource = detail.Alerts;
             JournalGrid.ItemsSource = detail.Journal;
             ReportBox.Text = FormatReports(detail.Reports);
             ShowReportLinks(detail.Reports.Count == 0 ? null : detail.Reports[0]);
+            _shownRequest = row;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ShowStatus("Could not read the request's detail: " + ex.Message);
+            if (!_loads.Superseded(nameof(ShowDetailAsync), gen))
+            {
+                ShowStatus("Could not read the request's detail: " + ex.Message);
+            }
         }
     }
 
@@ -800,11 +843,17 @@ public partial class InvestigationsWindow : Window
         ReportLinks.Visibility = Visibility.Visible;
     }
 
-    /// <summary>Close: checks the selection and the reason, then closes the request and reloads.</summary>
+    /// <summary>Close: checks the shown request and the reason, then closes that request and reloads.</summary>
     internal async Task CloseRequestCommandAsync()
     {
-        var selected = RequestsGrid.SelectedItem as InvestigationRequestViewRow;
-        if (CloseError(selected, CloseReasonBox.Text) is { } error)
+        var shown = _shownRequest;
+        if (shown is null && RequestsGrid.SelectedItem is not null)
+        {
+            ShowStatus("Nothing was closed: the detail of the selected request is not shown yet.");
+            return;
+        }
+
+        if (CloseError(shown, CloseReasonBox.Text) is { } error)
         {
             ShowStatus(error);
             return;
@@ -812,7 +861,7 @@ public partial class InvestigationsWindow : Window
 
         try
         {
-            var closed = await _dataService.CloseInvestigationRequestAsync(selected!.RequestId, _login, CloseReasonBox.Text);
+            var closed = await CloseRequest(shown!.RequestId, CloseReasonBox.Text);
             ShowStatus(closed ? "Request closed." : "The request was not closed: it is closed or expired already, or gone.");
             CloseReasonBox.Text = "";
             await LoadRequestsAsync();

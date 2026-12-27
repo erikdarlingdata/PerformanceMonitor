@@ -98,6 +98,42 @@ public sealed class ViewerUnsavedEditsTests
         });
     }
 
+    /// <summary>#13502: while a newly picked view is read, Move to folder cannot move the view that was picked before.</summary>
+    [Fact]
+    public async Task CustomViews_MoveWaitsForThePickedView()
+    {
+        const string definition = "{\"panels\":[{\"read\":\"get_wait_stats\",\"viz\":\"table\",\"params\":{\"hours\":4}}]}";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        var store = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        await using var viewer = new ViewerDataService(store);
+        Assert.IsType<CustomViewResult.Ok>(await viewer.CreateCustomViewAsync("One", null, definition, null, ct));
+        Assert.IsType<CustomViewResult.Ok>(await viewer.CreateCustomViewAsync("Two", null, definition, null, ct));
+        StaTestThread.Run(async () =>
+        {
+            using var theme = new Theme();
+            var window = new CustomViewsWindow(viewer);
+            var load = typeof(CustomViewsWindow).GetMethod("LoadAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            await (Task)load.Invoke(window, [null])!;
+            await UntilAsync(() => window.MoveButton.IsEnabled);
+
+            var release = new TaskCompletionSource();
+            var read = window.ReadView;
+            window.ReadView = async id =>
+            {
+                await release.Task;
+                return await read(id);
+            };
+            window.ViewsGrid.SelectedItem = window.ViewsGrid.Items.OfType<CustomViewRow>().Single(r => r.Name == "Two");
+            Assert.False(window.MoveButton.IsEnabled);
+
+            release.SetResult();
+            await UntilAsync(() => window.MoveButton.IsEnabled);
+            Assert.StartsWith("Two", window.EditorHeader.Text, StringComparison.Ordinal);
+            window.Close();
+        });
+    }
+
     private static Button ClippedButton(DependencyObject root, string start) =>
         Logical(root).OfType<Button>().Single(b => b.Content is string s && s.StartsWith(start, StringComparison.Ordinal));
 

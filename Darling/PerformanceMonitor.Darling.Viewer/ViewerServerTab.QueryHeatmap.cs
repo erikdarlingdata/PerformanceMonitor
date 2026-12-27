@@ -127,6 +127,20 @@ public partial class ViewerServerTab
     /// </summary>
     private async Task ReadAndDrawQueryHeatmapAsync(HeatmapMetric metric, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
+        var gen = _loads.Claim(nameof(ReadAndDrawQueryHeatmapAsync));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await ReadAndDrawQueryHeatmapAsync(gen, metric, startUtc, endUtc, timer);
+        }
+        catch (Exception ex) when (_loads.Superseded(nameof(ReadAndDrawQueryHeatmapAsync), gen))
+        {
+            _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Query Heatmap", null, clock.ElapsedMilliseconds, ex, hasRange: true);
+        }
+    }
+
+    private async Task ReadAndDrawQueryHeatmapAsync(int gen, HeatmapMetric metric, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
         var dataStartTask = Timed(timer, "data start", QueriesReadsOverride?.HeatmapDataStart?.Invoke(startUtc, endUtc) ?? _dataService.GetQueryHeatmapDataStartAsync(_server.ServerId, startUtc, endUtc));
         var dataReadTask = Timed(timer, "heatmap read", QueriesReadsOverride?.Heatmap?.Invoke(metric, startUtc, endUtc) ?? _dataService.GetQueryHeatmapAsync(_server.ServerId, metric, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Query Heatmap");
@@ -135,9 +149,15 @@ public partial class ViewerServerTab
         var unwatched = result.TimeBuckets.Length == 0
             ? await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_stats", startUtc, endUtc, readRaw: true)
             : null;
+        var dataStart = await DataStartOrNullAsync(dataStartTask, "Query Heatmap");
+        if (_loads.Superseded(nameof(ReadAndDrawQueryHeatmapAsync), gen))
+        {
+            return;
+        }
+
         UpdateQueryHeatmapChart(result);
         ChartPanel.ShowUnwatched(QueryHeatmapChart, unwatched);
-        await ShowEventDataStartAsync(QueryHeatmapTruncationBanner, dataStartTask, "Query Heatmap", startUtc, result.TimeBuckets.Select(t => (DateTime?)t));
+        await ShowEventDataStartAsync(QueryHeatmapTruncationBanner, Task.FromResult(dataStart), "Query Heatmap", startUtc, result.TimeBuckets.Select(t => (DateTime?)t));
     }
 
     private async void HeatmapMetric_SelectionChanged(object sender, SelectionChangedEventArgs e)
