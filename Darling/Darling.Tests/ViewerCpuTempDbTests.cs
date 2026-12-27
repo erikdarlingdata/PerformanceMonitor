@@ -679,11 +679,11 @@ public sealed class ViewerCpuTempDbLivePostgresTests
             Assert.Equal(new[] { "tempdb_data", "tempdb_log" }, rows.Select(r => r.FileName));
 
             /* tempdb_data: 100 stall / 10 reads = 10 ms read; 20 stall / 4 writes = 5 ms write. */
-            Assert.Equal(10.0, rows[0].AvgReadLatencyMs, precision: 3);
-            Assert.Equal(5.0, rows[0].AvgWriteLatencyMs, precision: 3);
-            /* tempdb_log: 0 reads → CASE ELSE 0 read latency; 80 stall / 8 writes = 10 ms write. */
-            Assert.Equal(0.0, rows[1].AvgReadLatencyMs, precision: 3);
-            Assert.Equal(10.0, rows[1].AvgWriteLatencyMs, precision: 3);
+            Assert.Equal(10.0, rows[0].AvgReadLatencyMs);
+            Assert.Equal(5.0, rows[0].AvgWriteLatencyMs);
+            /* tempdb_log: 0 reads, so no read latency (#13745); 80 stall / 8 writes = 10 ms write. */
+            Assert.Null((double?)rows[1].AvgReadLatencyMs);
+            Assert.Equal(10.0, rows[1].AvgWriteLatencyMs);
 
             bodySucceeded = true;
         }

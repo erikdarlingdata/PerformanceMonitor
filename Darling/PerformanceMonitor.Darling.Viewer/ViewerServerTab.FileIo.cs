@@ -136,9 +136,12 @@ public partial class ViewerServerTab
 
         foreach (var dbGroup in readFiles)
         {
-            var points = dbGroup.OrderBy(d => d.CollectionTime).ToList();
-            var times = points.Select(d => d.CollectionTime.ToOADate()).ToArray();
-            var readLatency = points.Select(d => d.AvgReadLatencyMs).ToArray();
+            var (times, readLatency) = FileIoChartFiles.LatencyLine(dbGroup, d => d.CollectionTime, d => d.AvgReadLatencyMs);
+            if (times.Length == 0)
+            {
+                continue;
+            }
+
             var color = ColorOf(dbGroup.Key);
 
             var readPlot = FileIoReadChart.Plot.Add.TimeSeries(times, readLatency);
@@ -151,10 +154,10 @@ public partial class ViewerServerTab
             /* Queued I/O overlay: dashed lines showing the queue wait portion of latency */
             if (hasQueuedData)
             {
-                var queuedReadLatency = points.Select(d => d.AvgQueuedReadLatencyMs).ToArray();
+                var (queuedTimes, queuedReadLatency) = FileIoChartFiles.LatencyLine(dbGroup, d => d.CollectionTime, d => d.AvgQueuedReadLatencyMs);
                 if (queuedReadLatency.Any(v => v > 0))
                 {
-                    var qReadPlot = FileIoReadChart.Plot.Add.TimeSeries(times, queuedReadLatency);
+                    var qReadPlot = FileIoReadChart.Plot.Add.TimeSeries(queuedTimes, queuedReadLatency);
                     qReadPlot.LegendText = $"{dbGroup.Key} (queued)";
                     qReadPlot.Color = color;
                     ChartStyle.StyleScatter(qReadPlot);
@@ -166,9 +169,12 @@ public partial class ViewerServerTab
 
         foreach (var dbGroup in writeFiles)
         {
-            var points = dbGroup.OrderBy(d => d.CollectionTime).ToList();
-            var times = points.Select(d => d.CollectionTime.ToOADate()).ToArray();
-            var writeLatency = points.Select(d => d.AvgWriteLatencyMs).ToArray();
+            var (times, writeLatency) = FileIoChartFiles.LatencyLine(dbGroup, d => d.CollectionTime, d => d.AvgWriteLatencyMs);
+            if (times.Length == 0)
+            {
+                continue;
+            }
+
             var color = ColorOf(dbGroup.Key);
 
             var writePlot = FileIoWriteChart.Plot.Add.TimeSeries(times, writeLatency);
@@ -180,10 +186,10 @@ public partial class ViewerServerTab
 
             if (hasQueuedData)
             {
-                var queuedWriteLatency = points.Select(d => d.AvgQueuedWriteLatencyMs).ToArray();
+                var (queuedTimes, queuedWriteLatency) = FileIoChartFiles.LatencyLine(dbGroup, d => d.CollectionTime, d => d.AvgQueuedWriteLatencyMs);
                 if (queuedWriteLatency.Any(v => v > 0))
                 {
-                    var qWritePlot = FileIoWriteChart.Plot.Add.TimeSeries(times, queuedWriteLatency);
+                    var qWritePlot = FileIoWriteChart.Plot.Add.TimeSeries(queuedTimes, queuedWriteLatency);
                     qWritePlot.LegendText = $"{dbGroup.Key} (queued)";
                     qWritePlot.Color = color;
                     ChartStyle.StyleScatter(qWritePlot);
