@@ -107,6 +107,17 @@ SELECT @count;";
         && !edition.Contains("Developer", StringComparison.OrdinalIgnoreCase)
         && !edition.Contains("Evaluation", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>#13429: the edition advice before SQL Server 2019 when the TDE read failed. It names no saving, because TDE there needs Enterprise.</summary>
+    internal static RecommendationRow TdeNotCheckedRecommendation(string agDowngradeCaveat) => new()
+    {
+        Category = "Licensing",
+        Severity = "Low",
+        Confidence = "Low",
+        Finding = "Enterprise Edition: TDE use could not be checked",
+        Detail = "Whether a database uses Transparent Data Encryption (TDE) could not be checked, because the read failed on this server. The log has the error. " +
+                 "On this version TDE needs Enterprise Edition, so check it before considering a downgrade." + agDowngradeCaveat
+    };
+
     /// <summary>
     /// Runs all Phase 1 recommendation checks and returns a consolidated list.
     /// Uses DuckDB for collected data and live SQL queries for server-specific checks.
@@ -231,17 +242,31 @@ END;", sqlConn);
                     featCmd.CommandTimeout = 30;
 
                     var tdeAllNames = new List<string>();
-                    using var featReader = await featCmd.ExecuteReaderAsync();
-                    while (await featReader.ReadAsync())
+                    var tdeRead = false;
+                    try
                     {
-                        if (!featReader.IsDBNull(0))
-                            tdeAllNames.Add(featReader.GetString(0));
+                        using var featReader = await featCmd.ExecuteReaderAsync();
+                        while (await featReader.ReadAsync())
+                        {
+                            if (!featReader.IsDBNull(0))
+                                tdeAllNames.Add(featReader.GetString(0));
+                        }
+
+                        tdeRead = true;
+                    }
+                    catch (SqlException ex)
+                    {
+                        AppLogger.Error("FinOps", $"TDE check failed: {ex.Message}", ex);
                     }
 
                     /* #5558: a secondary copy's TDE is the primary's to report. */
                     var tdeDbNames = AgReplicaScope.WithoutSecondaries(tdeAllNames, secondary);
 
-                    if (tdeAllNames.Count > 0 && tdeDbNames.Count == 0)
+                    if (!tdeRead)
+                    {
+                        recommendations.Add(TdeNotCheckedRecommendation(agDowngradeCaveat));
+                    }
+                    else if (tdeAllNames.Count > 0 && tdeDbNames.Count == 0)
                     {
                         /* Every TDE database here is a secondary copy: the blocker (and the licensing estimate that follows it) is
                            the primary's finding. "No Enterprise-only features" would be false, so nothing is said. */
@@ -792,11 +817,11 @@ SELECT
     SUM(delta_stall_write_ms) AS total_stall_write_ms,
     MIN(collection_time) AS first_sample,
     MAX(collection_time) AS last_sample,
-    COUNT(*) AS window_samples
+    COUNT(*) FILTER (WHERE delta_reads > 0) AS window_samples
 FROM v_file_io_stats
 WHERE server_id = $1
 AND   collection_time >= $2
-AND   delta_reads > 0
+AND   (delta_reads > 0 OR delta_writes > 0)
 GROUP BY database_name
 HAVING SUM(delta_reads) > 1000";
             ioCmd.Parameters.Add(new DuckDBParameter { Value = serverId });

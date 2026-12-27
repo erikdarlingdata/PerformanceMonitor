@@ -982,10 +982,12 @@ public sealed class DarlingMcpTools
                         /* not_applicable rows are counted on their own line and EXCLUDED here (rider 1): a
                            knob the engine does not consult was not checked, and folding it into the checked
                            count would inflate the audit's own idea of how much it looked at. */
-                        settings_checked = pgRecommendations.Count(r => r.Status != "not_applicable"),
+                        settings_checked = pgRecommendations.Count(r => r.Status is not ("not_applicable" or "unknown")),
                         warnings = pgRecommendations.Count(r => r.Status == "warning"),
                         needs_review = pgRecommendations.Count(r => r.Status == "review"),
-                        not_applicable = pgRecommendations.Count(r => r.Status == "not_applicable")
+                        not_applicable = pgRecommendations.Count(r => r.Status == "not_applicable"),
+                        /* The monitoring login or its database overrides the setting, so the server value is not known. */
+                        unknown = pgRecommendations.Count(r => r.Status == "unknown")
                     },
                     recommendations = pgRecommendations.Select(r => r.ToPayload()).ToList()
                 }, McpHelpers.JsonOptions);
@@ -1991,8 +1993,8 @@ internal static class ToolRecommendations
         ],
         ["PAGELATCH_UP"] =
         [
-            new("get_tempdb_trend", "Check tempdb allocation pressure behind the UP-mode waits"),
-            new("get_active_queries", "See the allocation page the waits sit on", new() { ["wait_type"] = "PAGELATCH_UP" }),
+            new("get_active_queries", "See the database and page the waits sit on: wait_resource starts with the database id, 2 is tempdb", new() { ["wait_type"] = "PAGELATCH_UP" }),
+            new("get_tempdb_trend", "Check tempdb allocation pressure when the pages are in tempdb"),
             new("get_wait_trend", "Track the PAGELATCH_UP wait over time", new() { ["wait_type"] = "PAGELATCH_UP" })
         ],
         ["MISSING_INDEX"] =

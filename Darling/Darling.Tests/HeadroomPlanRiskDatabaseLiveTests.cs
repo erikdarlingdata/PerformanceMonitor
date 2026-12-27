@@ -248,6 +248,33 @@ END $$");
         });
     }
 
+    /// <summary>0xD05: Sales has the most CPU and never spills. App spills. 0xD06: both spill, Sales with the most CPU.</summary>
+    private static async Task SeedSpillsElsewhereAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
+        var at = new DateTime(2026, 11, 24, 14, 30, 0, DateTimeKind.Utc);
+        await RowAsync(c, ct, 7, at, "Sales", "0xD05", 15_000_000, ScanOnlyPlanXml, 0);
+        await RowAsync(c, ct, 8, at.AddHours(1), "App", "0xD05", 5_000_000, ScanOnlyPlanXml, 9);
+        await RowAsync(c, ct, 9, at, "Sales", "0xD06", 15_000_000, ScanOnlyPlanXml, 4);
+        await RowAsync(c, ct, 10, at.AddHours(1), "App", "0xD06", 5_000_000, ScanOnlyPlanXml, 9);
+    }
+
+    [Fact]
+    public async Task AHashThatSpillsInAnotherDatabase_KeepsThoseSpillsOutOfTheJudgedDatabasesFigures()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedSpillsElsewhereAsync, async (postgres, ct) =>
+        {
+            var section = await SectionAsync(postgres, LateAsOf, ct);
+            var both = Query(section, "0xD06");
+            Assert.Equal("Sales", both.GetProperty("database_name").GetString());
+            Assert.Equal(4, both.GetProperty("spills").GetInt64());
+            Assert.Contains(PlanRiskEngine.SpilledElsewhereSentence(1), both.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            /* Only App spills 0xD05, so Sales's plan has no spill to explain. The section still names the hash. */
+            Assert.DoesNotContain(section.GetProperty("queries").EnumerateArray(), q => q.GetProperty("query_hash").GetString() == "0xD05");
+            Assert.Contains("0xD05", section.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>App's rows after Sales's: twice <see cref="DarlingHeadroomReader.PlanRiskWalkRows"/>, one a minute from 11-24, 1 ms each.</summary>
     private static int AppRows => 2 * DarlingHeadroomReader.PlanRiskWalkRows;
 

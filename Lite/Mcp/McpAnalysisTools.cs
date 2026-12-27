@@ -1612,8 +1612,8 @@ internal static class ToolRecommendations
         ],
         ["PAGELATCH_UP"] =
         [
-            new("get_tempdb_trend", "Check tempdb allocation pressure behind the UP-mode waits"),
-            new("get_active_queries", "See the allocation page the waits sit on", new() { ["wait_type"] = "PAGELATCH_UP" }),
+            new("get_active_queries", "See the database and page the waits sit on: wait_resource starts with the database id, 2 is tempdb", new() { ["wait_type"] = "PAGELATCH_UP" }),
+            new("get_tempdb_trend", "Check tempdb allocation pressure when the pages are in tempdb"),
             new("get_wait_trend", "Track the PAGELATCH_UP wait over time", new() { ["wait_type"] = "PAGELATCH_UP" })
         ],
         ["MISSING_INDEX"] =

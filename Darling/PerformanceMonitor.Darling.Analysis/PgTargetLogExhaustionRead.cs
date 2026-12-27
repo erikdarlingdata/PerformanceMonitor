@@ -119,6 +119,7 @@ AND   c.collection_time = (
           AND   collection_time >= $3
           AND   collection_time <= $2)
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   coalesce(c.source, '') NOT IN ('user', 'database', 'database user')
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
 AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multiplier', 'maintenance_work_mem', 'max_connections', 'superuser_reserved_connections', 'reserved_connections')";

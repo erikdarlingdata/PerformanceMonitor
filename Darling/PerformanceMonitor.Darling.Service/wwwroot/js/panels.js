@@ -23,6 +23,7 @@
 
 import { notePanelKey, balanceNow } from "./refresh-in-place.js";
 import {
+  localTime,
   storeHash,
   el,
   mount,
@@ -469,6 +470,9 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     const moreNotes = (desc.moreNoteKeys || []).map((k) => (k === LEFT_OUT_NOTE_KEY ? leftOutNoteText(res.data) : getPath(res.data, k)));
     /* #7428: a note the page composes from the answer's fields (`noteFrom(data)`), for a sentence the server does not write, such as why a tile is blank. */
     if (typeof desc.noteFrom === "function") moreNotes.push(desc.noteFrom(res.data));
+    /* `stampKey` names the field that holds the time of the one snapshot the panel shows. */
+    const stamp = desc.stampKey ? getPath(res.data, desc.stampKey) : null;
+    if (stamp) moreNotes.push("Read at " + localTime(stamp) + ".");
     /* #5644 W12: a row-capped panel stops claiming the window it was asked for in its heading. */
     applyDataSubtitle(body.parentNode, res.data, desc);
     markPartialSubtitle(body.parentNode, res.data, desc);

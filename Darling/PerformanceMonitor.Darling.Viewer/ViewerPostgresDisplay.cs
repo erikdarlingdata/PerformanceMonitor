@@ -216,6 +216,9 @@ internal static class PgDisplay
 
     internal sealed class AutovacuumRow
     {
+        /// <summary>The words of the severity the web page and the MCP read show for this row.</summary>
+        public string Severity { get; init; } = "";
+        public HealthSeverity SeverityBand { get; init; }
         public string DatabaseName { get; init; } = "";
         public string SchemaName { get; init; } = "";
         public string TableName { get; init; } = "";
@@ -276,6 +279,8 @@ internal static class PgDisplay
 
     internal static AutovacuumRow Autovacuum(DarlingPgAutovacuumReader.PgAutovacuumRow row) => new()
     {
+        Severity = PgSeverityGrades.Words(PgSeverityGrades.Autovacuum(row)),
+        SeverityBand = PgSeverityGrades.Band(PgSeverityGrades.Autovacuum(row)),
         DatabaseName = row.DatabaseName ?? "",
         SchemaName = row.SchemaName ?? "",
         TableName = row.TableName ?? "",
@@ -339,6 +344,9 @@ internal static class PgDisplay
 
     internal sealed class WraparoundRow
     {
+        /// <summary>The words of the severity the web page and the MCP read show for this row.</summary>
+        public string Severity { get; init; } = "";
+        public HealthSeverity SeverityBand { get; init; }
         public string DatabaseName { get; init; } = "";
         public string FrozenXidAge { get; init; } = "";
         public double PctTowardEmergencyVacuum { get; init; }
@@ -376,6 +384,8 @@ internal static class PgDisplay
 
     internal static WraparoundRow Wraparound(DarlingPgWraparoundReader.PgWraparoundRow row) => new()
     {
+        Severity = PgSeverityGrades.Words(PgSeverityGrades.Freeze(row)),
+        SeverityBand = PgSeverityGrades.Band(PgSeverityGrades.Freeze(row)),
         DatabaseName = row.DatabaseName,
         FrozenXidAge = Count(row.FrozenXidAge),
         PctTowardEmergencyVacuum = Math.Round(row.PctTowardEmergencyVacuum, 1),
@@ -626,6 +636,9 @@ internal static class PgDisplay
 
     internal sealed class SlotRow
     {
+        /// <summary>The words of the severity the web page and the MCP read show for this row.</summary>
+        public string Severity { get; init; } = "";
+        public HealthSeverity SeverityBand { get; init; }
         public string SlotName { get; init; } = "";
         public string SlotType { get; init; } = "";
         public string ActiveText { get; init; } = "";
@@ -691,6 +704,8 @@ internal static class PgDisplay
         return new()
         {
             SlotName = row.SlotName,
+            Severity = PgSeverityGrades.Words(PgSeverityGrades.Slot(row)),
+            SeverityBand = PgSeverityGrades.Band(PgSeverityGrades.Slot(row)),
             SlotType = row.SlotType ?? "",
             ActiveText = row.IsActive ? "active" : "inactive",
             WalStatus = row.WalStatus ?? "",
@@ -1984,7 +1999,8 @@ internal static class PgDisplay
             Row(group, metric, value?.ToString("N1", CultureInfo.CurrentCulture), value, note);
 
         static WriteStatRow MetricBytes(string group, string metric, decimal? value, string note) =>
-            Row(group, metric, value?.ToString("N0", CultureInfo.CurrentCulture), (double?)value, note);
+            Row(group, metric, value is { } v ? Bytes((long)v) : null, (double?)value,
+                value is { } raw ? string.Create(CultureInfo.CurrentCulture, $"{note} {raw:N0} bytes.") : note);
 
         static WriteStatRow Row(string group, string metric, string? formatted, double? sortValue, string note) => new()
         {
@@ -2073,6 +2089,7 @@ internal static class PgDisplay
         public string? LockType { get; init; }
         public string? Mode { get; init; }
         public bool Granted { get; init; }
+        public string GrantedText => Granted ? "Yes" : "No";
         public long? RelationOid { get; init; }
         public string? RelationName { get; init; }
         public long Captures { get; init; }
@@ -2753,11 +2770,11 @@ internal static class PgDisplay
         _ => checkName,
     };
 
-    /// <summary>Warning and review: what it means, the first 3 items and how many more, then the fix (#13184). Else the stored reason, and nothing for ok.</summary>
+    /// <summary>Warning and review: what it means, the first 3 items and how many more, then the fix (#13184). Else the stored reason, and for ok what it leaves open.</summary>
     internal static string SecurityDetails(DarlingPgSecurityChecksReader.PgSecurityCheckRow row)
     {
         if (row.State is "not_visible" or "not_applicable") return row.Reason ?? "";
-        if (row.State is not ("warning" or "review")) return "";
+        if (row.State is not ("warning" or "review")) return PgSecurityCheckText.WhenOk(row.CheckName);
 
         var shown = new List<string>();
         if (!string.IsNullOrEmpty(row.Items))
@@ -3580,7 +3597,7 @@ internal static class PgDisplay
 
     /// <summary>The line above the Patroni grids, empty when there is nothing to say.</summary>
     internal static string PatroniNote(
-        DarlingPgPatroniReader.PgPatroniSnapshot? snapshot, DarlingPgPatroniReader.PgPatroniRun? run, DateTime nowUtc)
+        DarlingPgPatroniReader.PgPatroniSnapshot? snapshot, DarlingPgPatroniReader.PgPatroniRun? run, DateTime endUtc)
     {
         var lines = new List<string>();
         if (snapshot?.Paused == true)
@@ -3588,7 +3605,10 @@ internal static class PgDisplay
             lines.Add("Failover is paused.");
         }
 
-        if (snapshot is not null && nowUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter)
+        /* A range can end later today, and the age of a snapshot is never measured from a time that has not come yet. */
+        var nowUtc = DateTime.UtcNow;
+        var asOfUtc = endUtc < nowUtc ? endUtc : nowUtc;
+        if (snapshot is not null && asOfUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter)
         {
             lines.Add($"Last read {SnapshotTime(snapshot.CollectionTimeUtc)}, more than 5 minutes ago.");
         }
@@ -3600,7 +3620,7 @@ internal static class PgDisplay
 
         if (snapshot is null && lines.Count == 0)
         {
-            lines.Add("No Patroni snapshot is stored yet.");
+            lines.Add("No Patroni snapshot is stored up to this time.");
         }
 
         return string.Join(" ", lines);
@@ -3992,8 +4012,10 @@ internal static class PgDisplay
     {
         /// <summary>#7410: the plain label for the step ("Auto_explain loaded at server start"), not the raw facet name.</summary>
         public string Facet { get; init; } = "";
-        /// <summary>The facet's raw name (<c>library_loaded</c>), shown as the Facet cell's tooltip.</summary>
+        /// <summary>The facet's raw name (<c>library_loaded</c>), shown in the Facet cell's tooltip.</summary>
         public string FacetName { get; init; } = "";
+        /// <summary>The Facet cell's tooltip: the whole label, which the cell can cut, then the raw name.</summary>
+        public string FacetTip => $"{Facet} ({FacetName})";
         /* Words, not a checkbox or a bare bool: "False" beside a remedy sentence reads as a failure rather than as a
            step not yet taken. */
         public string Satisfied { get; init; } = "";

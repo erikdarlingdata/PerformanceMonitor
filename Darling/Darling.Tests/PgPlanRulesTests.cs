@@ -112,6 +112,27 @@ public sealed class PgPlanRulesTests
         Assert.True(Skipped(Run(notAnalyzed), PgPlanRules.RuleSpill));
     }
 
+    /* #13473: the leader sorted in memory, or took no rows and has no sort figures, and two of three workers sorted on disk. */
+    [Theory]
+    [InlineData("\"Sort Method\":\"quicksort\",\"Sort Space Used\":25,\"Sort Space Type\":\"Memory\",")]
+    [InlineData("")]
+    public void Spill_OnlyInParallelWorkers_IsReportedWithWhatTheWorkersWrote(string leader)
+    {
+        var plan = """
+            {"Plan":{"Node Type":"Sort","Plan Rows":100,"Actual Rows":100,"Actual Loops":4,"Actual Total Time":70.0,LEADER
+              "Workers":[
+                {"Worker Number":0,"Sort Method":"external merge","Sort Space Used":30000,"Sort Space Type":"Disk"},
+                {"Worker Number":1,"Sort Method":"external merge","Sort Space Used":12000,"Sort Space Type":"Disk"},
+                {"Worker Number":2,"Sort Method":"quicksort","Sort Space Used":900,"Sort Space Type":"Memory"}]}}
+            """.Replace("LEADER", leader, System.StringComparison.Ordinal);
+        var analysis = Run(plan);
+
+        var fired = Assert.Single(Fired(analysis, PgPlanRules.RuleSpill));
+        Assert.Contains("2 parallel workers", fired.Message);
+        Assert.Contains("42,000 kB", fired.Message);
+        Assert.False(Skipped(analysis, PgPlanRules.RuleSpill));
+    }
+
     /* #12275: an Incremental Sort carries Full-sort Groups and Pre-sorted Groups objects, never a node-level Sort Space Type. */
     [Fact]
     public void Spill_IncrementalSortWithADiskGroup_FiresAndReportsTheDiskPeak()

@@ -368,7 +368,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
         return (McpHelpers.Status(
             "unavailable",
-            $"The newest run of the {collectorName} collector for {serverName} in this window {ended}, and no run in the window read {log}. "
+            (verdict.LostNote is { } lost ? lost + " " : string.Empty) + $"The newest run of the {collectorName} collector for {serverName} in this window {ended}, and no run in the window read {log}. "
             + $"An empty list here is NOT '{provider} recorded none'. {why}"), null, verdict);
     }
 
