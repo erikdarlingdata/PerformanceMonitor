@@ -457,20 +457,22 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
-    /// #13455: the reads whose figures are differences between the samples inside the window, so what ran before the first of them is not in
+    /// #13455: the reads whose figures come only from the samples inside the window, so what ran before the first of them is not in
     /// the figures. A run stores a row, so a late first sample is a gap in collection. Only <c>get_pg_wait_sampling</c> has no row before the
-    /// first wait it ever counted: there the date is that wait's, although the collector ran before it.
+    /// first wait it ever counted: there the date is that wait's, although the collector ran before it. An autovacuum run without a worker stores a row too.
     /// </summary>
     internal static readonly IReadOnlySet<string> FirstSampleReads = new HashSet<string>(StringComparer.Ordinal)
     {
+        "get_pg_autovacuum_workers",
         "get_pg_database_stats",
         "get_pg_io_stats",
         "get_pg_wait_sampling",
         "get_pg_write_stats",
     };
 
-    /// <summary>#13455: the reads that add up the difference stored with each sample. The rows are sparse, so the collector's runs show a gap.</summary>
-    internal static readonly IReadOnlySet<string> FirstRunReads = new HashSet<string>(StringComparer.Ordinal) { "get_pg_top_queries", "get_pg_wait_stats" };
+    /// <summary>#13455: the reads of sparse rows, where no row means that nothing was seen, so the collector's good runs show a gap. The statement and
+    /// wait reads add up stored differences. A plan capture reads the log written since the run before it, so its first run covers a short gap too.</summary>
+    internal static readonly IReadOnlySet<string> FirstRunReads = new HashSet<string>(StringComparer.Ordinal) { "get_pg_plans", "get_pg_top_queries", "get_pg_wait_stats" };
 
     /// <summary>#13455: the reads that take a window by its two ends (<c>window_start</c>, <c>window_end</c>) in place of <c>hours</c>.</summary>
     internal static readonly IReadOnlySet<string> RangeReads = new HashSet<string>(StringComparer.Ordinal) { "get_pg_top_queries" };

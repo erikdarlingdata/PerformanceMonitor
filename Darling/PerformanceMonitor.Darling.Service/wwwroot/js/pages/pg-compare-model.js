@@ -113,8 +113,8 @@ export function sideOf(reply, period) {
   if (res && res.kind === "data" && res.data) {
     const d = res.data;
     /* #13244: the web read sends range_start_held only when its coverage check ran and the data starts at or before the period's start. It is absent for
-       90 minutes or less and after a failed check. A cut list may hide a row. #13575: last_sample_utc says that the data ends early, for the five reads
-       of samples and runs only. Gaps inside a period are not checked. */
+       90 minutes or less and after a failed check. A cut list may hide a row. #13575: last_sample_utc says that the data ends early, for the reads
+       in FirstSampleReads and FirstRunReads (WebDataStartNote.cs) only. Gaps inside a period are not checked. */
     return { ok: true, data: d, ...heldOf(res, period), whole: d.range_start_held === true && !d.last_sample_utc && !res.keptHours && d.truncated !== true };
   }
   const why = res && res.message ? String(res.message).replace(/\s+/g, " ").trim() : "no data";
