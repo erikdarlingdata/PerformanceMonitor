@@ -6,7 +6,11 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
@@ -51,6 +55,59 @@ public class CustomAlertEvaluateNowTests
         Assert.Null(error);
         Assert.NotNull(def);
         return def!;
+    }
+
+    // ─────────────────────────── the time limit and the caller's token (#13393) ────────────────────────
+
+    /// <summary>Three servers, the second read hanging until its token fires. <paramref name="stop"/> is cancelled once that read has started.</summary>
+    private static async Task<(DarlingMcpCustomAlertTools.RuleTestRun Run, List<string> Asked)> RunWithAHangingReadAsync(
+        CancellationTokenSource stop, CancellationToken timeLimit, CancellationToken caller, List<string> asked)
+    {
+        var hanging = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = DarlingMcpCustomAlertTools.TestServersAsync(
+            TieredRule(),
+            new[] { ("s1", "One"), ("s2", "Two"), ("s3", "Three") },
+            async (server, ct) =>
+            {
+                asked.Add(server);
+                if (server == "s2")
+                {
+                    hanging.SetResult();
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+
+                return 1500;
+            },
+            (_, _) => Task.FromResult<string?>(null),
+            timeLimit, caller);
+        await hanging.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await stop.CancelAsync();
+        return (await run.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken), asked);
+    }
+
+    [Fact]
+    public async Task TheTimeLimit_EndsAHangingRead_AndTheAnswerNamesTheServersNotReached()
+    {
+        using var limit = new CancellationTokenSource();
+        var (run, asked) = await RunWithAHangingReadAsync(limit, limit.Token, CancellationToken.None, new List<string>());
+
+        Assert.Equal(new[] { "s1", "s2" }, asked);
+        var answer = ParseResponse(DarlingMcpCustomAlertTools.FormatRuleTest(7, "r", run));
+        Assert.Equal("partial", (string?)answer["status"]);
+        Assert.Equal(new[] { "Two", "Three" }, answer["servers_not_reached"]!.AsArray().Select(n => (string?)n));
+        var row = Assert.Single(answer["results"]!.AsArray())!;
+        Assert.Equal("One", (string?)row["server"]);
+        Assert.True((bool)row["breaching"]!);
+    }
+
+    [Fact]
+    public async Task TheCallersToken_EndsAHangingRead_AndReadsNoOtherServer()
+    {
+        using var caller = new CancellationTokenSource();
+        var asked = new List<string>();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => RunWithAHangingReadAsync(caller, CancellationToken.None, caller.Token, asked));
+        Assert.Equal(new[] { "s1", "s2" }, asked);
     }
 
     // ─────────────────────────── ClassifyTestValue (would-fire verdict) ───────────────────────────
