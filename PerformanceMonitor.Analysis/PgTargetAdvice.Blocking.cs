@@ -238,7 +238,7 @@ public static partial class PgTargetAdvice
             return s_lockWaitEventsStatic with
             {
                 Headline = $"Lock-wait events are not known for the last sampled blocking: the log was read only up to {readTo} UTC",
-                Investigation = $"log_lock_waits is on and no lock_wait line arrived, but the last successful log read in the window was at {readTo} UTC, before the last sampled blocking. " +
+                Investigation = $"log_lock_waits is on and no lock_wait line arrived, but the last successful log read in the window was at {readTo} UTC, before deadlock_timeout had passed since the last sampled blocking. " +
                                 $"Whether that wait outlived deadlock_timeout ({FormatDuration(deadlockTimeoutMs)}) is not known. The sampled chain (PG_BLOCKING_CHAIN) is the only evidence for it.",
                 Remediation = "Read get_pg_log_events again after the next log read. If the reads stay behind, check the pg_log_events collector in get_collection_health.",
             };

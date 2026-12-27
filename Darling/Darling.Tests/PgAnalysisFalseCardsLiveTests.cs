@@ -128,15 +128,18 @@ public sealed class PgAnalysisFalseCardsLiveTests
             Assert.Equal(walKeepMb == "4096" ? 4 * Gib : 0, fact.Metadata.GetValueOrDefault("wal_keep_bytes"));
     }
 
-    /// <summary>#13477: no lock_wait line is a measured zero only when the log was read after the last sampled blocking.</summary>
+    /// <summary>#13477: no lock_wait line is a measured zero only when the log was read deadlock_timeout or more after the last sampled blocking.</summary>
     [Theory]
-    [InlineData(120, false)]
-    [InlineData(5, true)]
-    public async Task NoLockWaitLine_IsAMeasuredZero_OnlyAfterALogReadPastTheBlocking(int logReadMinutesAgo, bool measuredZero)
+    [InlineData(120, false, 1_000)]
+    [InlineData(5, true, 1_000)]
+    [InlineData(25, false, 600_000)]
+    [InlineData(15, true, 600_000)]
+    public async Task NoLockWaitLine_IsAMeasuredZero_OnlyAfterALogReadPastTheBlocking(int logReadMinutesAgo, bool measuredZero, int deadlockTimeoutMs)
     {
         await using var store = await StoreAsync("postgres", 16);
         await store.ObservedAsync();
         await store.SettingAsync("log_lock_waits", "on", null);
+        await store.SettingAsync("deadlock_timeout", deadlockTimeoutMs.ToString(System.Globalization.CultureInfo.InvariantCulture), "ms");
         await store.BlockingAsync(minutesAgo: 60);
         await store.BlockingAsync(minutesAgo: 30);
         await store.LogReadAsync(logReadMinutesAgo);
@@ -167,6 +170,22 @@ public sealed class PgAnalysisFalseCardsLiveTests
         Assert.Equal("small", fact.ObjectName);
         Assert.Equal(5 * Gib, fact.Metadata[PgTargetScorer.GrowthBytesKey]);
         Assert.Contains($"large{largeDatabases - 1}", PgTargetScorer.GrowthNamedDatabases(fact));
+    }
+
+    /// <summary>#13478: a smaller database over the line does not push a larger gainer out of the names.</summary>
+    [Fact]
+    public async Task TheLargestGainers_AreAllNamedBesideTheGrowthSubject()
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        for (var n = 0; n < 3; n++)
+            await store.DatabaseSizesAsync($"large{n}", 2000 * Gib, (2100 + n) * Gib);
+        await store.DatabaseSizesAsync("small_a", 10 * Gib, 16 * Gib);
+        await store.DatabaseSizesAsync("small_b", 10 * Gib, 15 * Gib);
+
+        var fact = Assert.Single(await store.FactsAsync(), f => f.Key == PgTargetFactKeys.DatabaseGrowth);
+
+        Assert.Equal("small_a", fact.ObjectName);
+        Assert.Equal(["large0", "large1", "large2", "small_a"], PgTargetScorer.GrowthNamedDatabases(fact).Order(StringComparer.Ordinal).ToList());
     }
 
     /// <summary>#13479: a running worker whose errors stopped has recovered, and a failing one is named with its own figures.</summary>

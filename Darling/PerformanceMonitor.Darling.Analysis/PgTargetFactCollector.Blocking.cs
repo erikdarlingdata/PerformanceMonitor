@@ -733,7 +733,8 @@ LIMIT 25";
                 fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
                 fact.Metadata[PgTargetScorer.LockWaitReasonLogCollectorSilentKey] = 1;
             }
-            else if (lastLogReadAt < lastBlockingAt)
+            /* The engine writes the line only once the wait has lasted deadlock_timeout, which can end after the sample that saw it. */
+            else if (lastLogReadAt < lastBlockingAt?.AddMilliseconds(settings.DeadlockTimeoutMs))
             {
                 fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
                 fact.Metadata[PgTargetScorer.LockWaitReasonLogReadTooEarlyKey] = 1;

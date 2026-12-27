@@ -131,11 +131,11 @@ SELECT
     g.growth_bytes
 FROM summary AS s
 CROSS JOIN total_trend AS t
-LEFT JOIN ranked AS g ON g.subject_rank <= $7 OR g.growth_rank = 1
+LEFT JOIN ranked AS g ON g.subject_rank = 1 OR g.growth_rank <= $7
 ORDER BY g.subject_rank";
 
     /// <summary>
-    /// <c>PG_DATABASE_GROWTH</c>: the fastest-growing database across the lookback, with the top three and the instance total's trend.
+    /// <c>PG_DATABASE_GROWTH</c>: the fastest-growing database across the lookback, with the largest gainers and the instance total's trend.
     /// One read behind its own degrade so a pre-V136 store costs only this fact. No rows means no fact. Rows mean one fact, which names the
     /// withholding gate (<see cref="PgTargetScorer.GrowthUnavailableReasonKey"/>) when nothing could grade.
     /// Growth is a level, so nothing divides by <see cref="AnalysisContext.ObservedDurationMs"/>.
@@ -257,7 +257,7 @@ ORDER BY g.subject_rank";
                     StampSlope(fact, PgTargetScorer.GrowthBytesPerDayKey, PgTargetScorer.GrowthPctPerDayKey, PgTargetScorer.GrowthDaysToDoubleKey, growth, latest, spanHours, first);
                 }
 
-                /* Every returned row — the worst included — rides by name, so the advice can list the top three and
+                /* Every returned row — the worst included — rides by name, so the advice can list the largest gainers and
                    the graph can intersect on the database. The earliest-zero case carries no percentage. */
                 var rowName = reader.GetString(10);
                 var rowFirst = ToInt64(reader.GetValue(12));

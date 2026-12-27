@@ -60,10 +60,15 @@ public static partial class PgTargetAdvice
                   .Append(" of the pool on its own, before the knob, look at what reads it (get_pg_top_queries, the shape whose shared_blks_read dwarfs its shared_blks_hit) and at its bloat: one sequential scanner or one bloated relation can churn a cache no size would satisfy, and fixing the statement or the bloat is the cheaper move. ");
             }
 
-            if (summary.ColdShare is { } cold && ListedShareOfUsed(summary) is { } covered && covered >= BufferCompositionListedFloor)
+            if (summary.ColdShare is { } cold && ListedShareOfUsed(summary) is { } covered)
             {
-                sb.Append(cold >= BufferCompositionColdMajority
+                /* The unlisted buffers can be all warm or all cold, so the cold share of the used cache lies between these two. */
+                var coldAtLeast = cold * covered;
+                var coldAtMost = coldAtLeast + (1 - covered);
+                sb.Append(coldAtLeast >= BufferCompositionColdMajority
                     ? $"{KnobPct(cold)} of the listed relations' buffers ({KnobPct(covered)} of the used cache) sit in relations whose average usage count is at or below 1 (pages the clock sweep evicts first and nobody re-read), so a larger shared_buffers would mostly hold more of the same; raising it buys little here and still pays the counter-objective named above. "
+                    : coldAtMost >= BufferCompositionColdMajority
+                    ? $"{KnobPct(cold)} of the listed relations' buffers are cold (average usage count at or below 1), and those relations hold {KnobPct(covered)} of the used cache: the unlisted rest could turn the reading either way, so these shares do not settle the size. "
                     : $"Only {KnobPct(cold)} of the listed relations' buffers ({KnobPct(covered)} of the used cache) are cold (average usage count at or below 1), so what is in the cache is being re-read and a larger shared_buffers would hold pages that earn their place. ");
             }
 
@@ -85,11 +90,8 @@ public static partial class PgTargetAdvice
     /// </summary>
     internal const double BufferCompositionDominantRelationShare = 0.5;
 
-    /// <summary>The cold share at or above which the sentence says a larger cache would hold pages nobody re-reads: a majority. Chosen, not measured.</summary>
+    /// <summary>The cold share of the used cache at or above which the sentence says a larger cache would hold pages nobody re-reads: a majority. Chosen, not measured.</summary>
     internal const double BufferCompositionColdMajority = 0.5;
-
-    /// <summary>The listed relations' part of the used cache below which the card draws no sizing conclusion from the cold share: the collector leaves small relations out (#13480). Chosen, not measured.</summary>
-    internal const double BufferCompositionListedFloor = 0.8;
 
     /// <summary>How much of the used cache the listed relations hold. Null when the used count is unknown or zero.</summary>
     public static double? ListedShareOfUsed(PgTargetBufferCompositionSummary summary) =>

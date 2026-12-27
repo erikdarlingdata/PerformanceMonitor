@@ -237,6 +237,11 @@ public static partial class PgTargetAdvice
                 "checkpointer series beside the background-writer figures Aurora does supply.");
     }
 
+    /// <summary>Said when max_wal_size is under the size for the measured WAL: a sizing target from an average rate, which does not show what requested a checkpoint.</summary>
+    private const string WalCanBeTheCause =
+        "At the measured WAL rate max_wal_size does not hold the WAL between two timed checkpoints with headroom, so WAL can be the cause. " +
+        "A CHECKPOINT statement and a base backup request a checkpoint too, and the counters do not say which one did. ";
+
     private static AdviceBlock ComposeCheckpointPressure(IReadOnlyDictionary<string, Fact> facts)
     {
         var pressure = KnobFact(facts, PgTargetFactKeys.CheckpointPressure);
@@ -262,11 +267,10 @@ public static partial class PgTargetAdvice
         var total = KnobMeta(pressure, "checkpoints_total") ?? (requested + timed);
         var share = pressure.Value;
         var walHolds = PgConfigSizing.MaxWalSizeHoldsMeasuredWal(knob, pressure);
-        var walForced = walHolds == false;
 
         var sb = new StringBuilder(640);
         sb.Append("Over the observed window the engine ran ").Append(KnobNum(total)).Append(" checkpoints: ")
-          .Append(KnobNum(requested)).Append(walForced ? " requested (WAL reached max_wal_size) and " : " requested and ").Append(KnobNum(timed))
+          .Append(KnobNum(requested)).Append(" requested and ").Append(KnobNum(timed))
           .Append(" timed (checkpoint_timeout elapsed): a requested share of ").Append(KnobPct(share)).Append(". ");
 
         var expectedTimed = KnobMeta(pressure, "expected_timed_checkpoints");
@@ -275,12 +279,14 @@ public static partial class PgTargetAdvice
         {
             sb.Append("checkpoint_timeout is ").Append(KnobSeconds(timeoutSeconds.Value))
               .Append(", so the timer alone would have produced about ").Append(KnobNum(expectedTimed.Value))
-              .Append(walForced ? " over that time; every checkpoint beyond it was WAL-driven. " : " over that time. ");
+              .Append(" over that time. ");
         }
 
         AppendWalSentence(sb, pressure);
         if (walHolds is null)
             sb.Append("Whether WAL reached max_wal_size was not measured: a CHECKPOINT statement and a base backup request a checkpoint too. ");
+        else if (walHolds == false)
+            sb.Append(WalCanBeTheCause);
 
         var writeMs = KnobMeta(pressure, "checkpoint_write_ms") ?? 0;
         var syncMs = KnobMeta(pressure, "checkpoint_sync_ms") ?? 0;
@@ -309,7 +315,7 @@ public static partial class PgTargetAdvice
                   "on the clock.");
 
         return new AdviceBlock(
-            Headline: $"{(walForced ? "Checkpoints are being forced by WAL volume" : "Checkpoints are being requested early")}: {KnobNum(requested)} of {KnobNum(total)} checkpoints ({KnobPct(share)}) were requested, not timed",
+            Headline: $"Checkpoints are being requested early: {KnobNum(requested)} of {KnobNum(total)} checkpoints ({KnobPct(share)}) were requested, not timed",
             Investigation: sb.ToString(),
             Remediation: MaxWalSizeRemediation(knob, pressure));
     }
@@ -330,17 +336,18 @@ public static partial class PgTargetAdvice
         sb.Append("`max_wal_size` is the soft ceiling on WAL between checkpoints: when the WAL written since the last checkpoint " +
                   "reaches it, a checkpoint is REQUESTED regardless of checkpoint_timeout. ");
         var walHolds = PgConfigSizing.MaxWalSizeHoldsMeasuredWal(knob, pressure);
-        var walForced = walHolds == false;
         if (walHolds != true)
             sb.Append("1 GB is what every install ships with, sized for no workload in particular. ");
 
         if (pressure is not null && pressure.BaseSeverity > 0)
         {
-            sb.Append(walForced ? "The engine's own exhaustion signal co-fired this window: " : "Most checkpoints this window did not wait for the timer: ")
+            sb.Append("Most checkpoints this window did not wait for the timer: ")
               .Append(KnobNum(KnobMeta(pressure, "checkpoints_requested") ?? 0)).Append(" of ")
               .Append(KnobNum(KnobMeta(pressure, "checkpoints_total") ?? 0)).Append(" checkpoints (")
               .Append(KnobPct(pressure.Value)).Append(") were requested. ");
             AppendWalSentence(sb, pressure);
+            if (walHolds == false)
+                sb.Append(WalCanBeTheCause);
         }
         else if (pressure is not null)
         {
@@ -642,7 +649,7 @@ public static partial class PgTargetAdvice
             ? PgConfigSizing.MaxWalSizeHoldsMeasuredWal(KnobFact(facts, PgTargetFactKeys.ConfigMaxWalSize), checkpoint) switch
             {
                 true => " Checkpoint pressure co-fired this window, although max_wal_size holds the average WAL rate: that finding names the other causes.",
-                false => " Checkpoint pressure co-fired this window: the volume has already reached max_wal_size ahead of the timer; that finding carries the sizing arithmetic.",
+                false => " Checkpoint pressure co-fired this window: max_wal_size does not hold the average WAL rate with headroom, so WAL can be the cause; that finding names the others and carries the sizing arithmetic.",
                 null => " Checkpoint pressure co-fired this window: that finding names what can request a checkpoint.",
             }
             : " Checkpoints were not yet forced this window: this is the leading edge, before the checkpointer or a slot consumer shows it.";

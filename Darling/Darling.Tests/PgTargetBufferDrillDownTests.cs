@@ -224,6 +224,26 @@ public sealed class PgTargetBufferDrillDownTests
         }
     }
 
+    /// <summary>#13480: the card concludes on the size only when the unlisted part of the used cache cannot turn the reading.</summary>
+    [Theory]
+    [InlineData(12_320, 0.55, false, false)]
+    [InlineData(12_320, 0.40, false, false)]
+    [InlineData(5_000, 0.62, false, false)]
+    [InlineData(12_320, 0.70, true, false)]
+    [InlineData(10_000, 0.90, true, false)]
+    [InlineData(12_320, 0.30, false, true)]
+    public void TheSizingVerdict_IsGivenOnlyWhenTheUnlistedBuffersCannotTurnIt(int listed, double cold, bool saysLittleGain, bool saysPagesEarnTheirPlace)
+    {
+        var block = PgTargetAdvice.Compose(PgTargetFactKeys.BufferCachePressure,
+            new Dictionary<string, Fact>(StringComparer.Ordinal) { [PgTargetFactKeys.BufferCachePressure] = PressureFact(missShare: 0.5, aurora: false) })!;
+
+        var remediation = PgTargetAdvice.WithBufferComposition(block, TwentyRelations() with { BuffersListed = listed, ColdShare = cold }).Remediation;
+
+        Assert.Equal(saysLittleGain, remediation.Contains("buys little", StringComparison.Ordinal));
+        Assert.Equal(saysPagesEarnTheirPlace, remediation.Contains("earn their place", StringComparison.Ordinal));
+        Assert.Contains(cold.ToString("0 %", System.Globalization.CultureInfo.InvariantCulture), remediation, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheFold_AppendsTheSentence_ExtendsTheSizingSentenceWithoutRepeatingIt_OnceOnly_AndKeepsTheHeadline()
     {
@@ -267,10 +287,6 @@ public sealed class PgTargetBufferDrillDownTests
         Assert.Contains("The pool is only 75 % full: shared_buffers is not the constraint while it has room", foldedDominant.Remediation, StringComparison.Ordinal);
         Assert.Contains("On Aurora the hit ratio is stated but not graded", foldedDominant.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("Only 62 %", foldedDominant.Remediation, StringComparison.Ordinal);
-
-        /* #13480: a list that holds a third of the used cache says nothing about the size. */
-        var partial = PgTargetAdvice.WithBufferComposition(block, TwentyRelations() with { BuffersListed = 5000, ColdShare = 0.62 });
-        Assert.DoesNotContain("62 %", partial.Remediation, StringComparison.Ordinal);
 
         /* Nothing to show: the sentence lands, the remediation is the base one (no capture to size against). */
         foreach (var status in new[] { PgTargetBufferCompositionStatus.NoCapture, PgTargetBufferCompositionStatus.ExtensionAvailable, PgTargetBufferCompositionStatus.ExtensionAbsent })

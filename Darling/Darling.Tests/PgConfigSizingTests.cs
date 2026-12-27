@@ -281,6 +281,28 @@ public sealed class PgConfigSizingTests
         }
     }
 
+    /// <summary>#13477: max_wal_size under the size for the measured WAL does not show what requested the checkpoints.</summary>
+    [Theory]
+    [InlineData(PgTargetFactKeys.CheckpointPressure)]
+    [InlineData(PgTargetFactKeys.ConfigMaxWalSize)]
+    public void AMaxWalSizeUnderTheMeasuredWal_IsNotGivenAsTheCauseOfTheCheckpoints(string key)
+    {
+        const double rate = 4.0 * 1024 * 1024;
+        var knob = F(PgTargetFactKeys.ConfigMaxWalSize, 1024, ("checkpoint_timeout_s", 300), ("checkpoint_completion_target", 0.9));
+        knob.BaseSeverity = knob.Severity = 0.4;
+        var pressure = F(PgTargetFactKeys.CheckpointPressure, 0.9, ("wal_tracked", 1), ("wal_bytes", rate * 3600), ("wal_bytes_per_sec", rate),
+            ("checkpoints_requested", 18), ("checkpoints_timed", 2), ("checkpoints_total", 20), ("checkpoint_timeout_s", 300), ("expected_timed_checkpoints", 12));
+        pressure.BaseSeverity = pressure.Severity = 0.6;
+        Assert.False(PgConfigSizing.MaxWalSizeHoldsMeasuredWal(knob, pressure));
+
+        var card = FactAdvice.Compose(key, new[] { knob, pressure }.ToDictionary(f => f.Key))!;
+
+        Assert.Contains("CHECKPOINT statement", card.Investigation, StringComparison.Ordinal);
+        Assert.Contains("base backup", card.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("WAL-driven", card.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("forced by WAL", card.Headline, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheWorkMemAuditRow_NamesNoDrillDown_AndTheSpillCardDoes()
     {
