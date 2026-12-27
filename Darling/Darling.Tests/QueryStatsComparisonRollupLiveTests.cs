@@ -292,6 +292,39 @@ public sealed class QueryStatsComparisonRollupLiveTests
             }
         });
 
+    /// <summary>#13522: a recent half hour comes from raw rows and an older one from the hour that starts in it, so a steady query shows no change.</summary>
+    [Fact]
+    public Task Comparison_OfARecentRangeWithAnOlderHour_ComparesExecutionsPerHour() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var current = (Start: Hour.AddHours(-3).AddMinutes(50), End: Hour.AddHours(-2).AddMinutes(20));
+            var baseline = (From: current.Start.AddDays(-6), To: current.End.AddDays(-6));
+            foreach (var start in new[] { current.Start, baseline.From })
+            {
+                await using var seed = new NpgsqlCommand($"""
+                    INSERT INTO collect.query_stats
+                        (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text, delta_execution_count, delta_worker_time,
+                         delta_elapsed_time, delta_logical_reads, delta_logical_writes, delta_physical_reads, sample_interval_seconds)
+                    SELECT extract(epoch FROM t)::bigint, t, {ServerId}, '{ServerName}', 'DbSteady', '0xSTEADY', 'SELECT 1', 10, 1000, 1000, 100, 0, 1, 300
+                    FROM generate_series($1::timestamp - interval '1 hour', $1::timestamp + interval '2 hours', interval '5 minutes') AS t
+                    """, connection);
+                seed.Parameters.AddWithValue(NpgsqlDbType.Timestamp, start);
+                Assert.Equal(37, await seed.ExecuteNonQueryAsync(ct));
+            }
+
+            await RefreshRangeAsync(connection, Hour.AddDays(-8), ct);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            ((DateTime From, DateTime To) Current, (DateTime From, DateTime To) Baseline)? ranges = null;
+            var row = Assert.Single(await ViewerServerTab.WithWindowLengths(current.Start, current.End, baseline,
+                viewer.GetQueryStatsComparisonAsync(ServerId, current.Start, current.End, baseline.From, baseline.To, ["DbSteady"],
+                    rangesRead: (now, before) => ranges = (now, before), cancellationToken: ct), () => ranges));
+
+            Assert.Equal((60L, 120L), (row.ExecutionCount, row.BaselineExecutionCount));
+            Assert.Equal(0.0, row.ExecutionDeltaPct!.Value, 6);
+            Assert.Equal((baseline.From.AddMinutes(10), baseline.From.AddMinutes(70)), ranges!.Value.Baseline);
+        });
+
     private sealed record Row(string Database, string Hash, string Text, long Exec, double Duration, double Cpu, double? Reads,
         long BaselineExec, double BaselineDuration, double BaselineCpu, double? BaselineReads)
     {
