@@ -64,7 +64,7 @@ export const PG_EXTENSION_CENSUS_COLUMNS = [
 ];
 
 export const PG_EXTENSION_COLUMNS = [
-  { key: "state", label: "State" },
+  { key: "state", label: "State", cellClass: (r) => (r.state === "outdated" ? "sev-Warning" : null) },
   { key: "extension_name", label: "Extension" },
   { key: "database_name", label: "Database" },
   { key: "installed_version", label: "Installed" },
