@@ -14,6 +14,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -76,6 +77,74 @@ public sealed class ActualPlanSnapshotResolveLiveTests
             // A row stored with no database matches a request with no database, and only that request.
             Assert.Equal("SELECT 2 FROM dbo.Votes", await ResolveAsync(null, NullDbSessionId));
             Assert.Null(await ResolveAsync(StoredDb, NullDbSessionId));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #13498: one MARS session has two requests in one snapshot, a read and a write. The request the Viewer builds for
+    /// either one runs that one, a request that does not say which is refused, and so is a text that is not the confirmed one.
+    /// </summary>
+    [Fact]
+    public async Task SnapshotResolve_TwoRequestsOfOneSession_RunsOnlyTheConfirmedOne()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live actual-plan snapshot resolve test.");
+        var ct = TestContext.Current.CancellationToken;
+        const string read = "SELECT 1 FROM dbo.Posts";
+        const string write = "DELETE FROM dbo.Posts WHERE Id = 1";
+        const string single = "SELECT 3 FROM dbo.Users";
+        const int singleSessionId = 63;
+        var bodySucceeded = false;
+        try
+        {
+            using var connection = new NpgsqlConnection(cs);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DeleteRowsAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var captured = DarlingMcpTestData.Naive(DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-10));
+
+            // A stored NULL request id is request 0, as the Viewer reads it.
+            foreach (var (sessionId, requestId, text) in new (int, int?, string)[]
+                     { (SessionId, null, read), (SessionId, 1, write), (singleSessionId, 0, single) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, request_id, database_name, query_text) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+                    CollectionIdGenerator.Next(), captured, ServerId, ServerName, sessionId, requestId, StoredDb, text);
+            }
+
+            // The text the service would run, or null when it refuses.
+            async Task<string?> TextToRunAsync(ActualPlanRequest request)
+            {
+                var stored = await DarlingWorker.ReadStoredActualPlanTextAsync(connection, ServerId, request, ct);
+                Assert.NotNull(stored);
+                return stored.Refusal is null && DarlingWorker.RefuseChangedActualPlanText(request, stored.QueryText!) is null
+                    ? stored.QueryText
+                    : null;
+            }
+
+            ActualPlanRequest FromViewer(int sessionId, int requestId, string confirmed)
+            {
+                Assert.True(ActualPlanRequest.TryParse(
+                    ViewerDataService.BuildActualPlanArgsForSnapshot(captured, sessionId, requestId, StoredDb, confirmed), out var request));
+                return request;
+            }
+
+            var results = new[]
+            {
+                await TextToRunAsync(FromViewer(SessionId, 0, read)),
+                await TextToRunAsync(FromViewer(SessionId, 1, write)),
+                await TextToRunAsync(FromViewer(SessionId, 1, read)),
+                await TextToRunAsync(new ActualPlanRequest(null, null, captured, SessionId, StoredDb)),
+                await TextToRunAsync(new ActualPlanRequest(null, null, captured, singleSessionId, StoredDb)),
+            };
+            Assert.Equal(new[] { read, write, null, null, single }, results);
 
             bodySucceeded = true;
         }

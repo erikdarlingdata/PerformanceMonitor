@@ -176,5 +176,12 @@ if (scenario === "default" || scenario === "listEmpty" || scenario === "kept") {
   out.first = report(root);
   await choose(root, "latest");
   out.latest = report(root);
+} else if (scenario === "waitHeldPick") {
+  /* #13394: the wait's link names no time, so the snapshot picked before the click is still held. */
+  modules.util.setQueryWaitFilter("a", "PAGEIOLATCH_SH");
+  modules.snap.setSnapshotPick("a", "2026-10-21T11:30:00.0000000");
+  out.unlisted = report(await draw());
+  modules.snap.setSnapshotPick("a", SNAPSHOTS[1].collection_time);
+  out.listed = report(await draw());
 }
 console.log(JSON.stringify(out));
