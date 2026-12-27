@@ -98,7 +98,7 @@ public sealed class DarlingMcpPgTrendTools
                               + ", so there is nothing to follow: none was sampled, or the window holds a "
                               + "single collection (a trend needs at least two to difference)."
                               + DarlingMcpPgWaitSamplingTools.DescribeInstrumentForEmpty(
-                                  await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, cancellationToken))
+                                  await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken))
                               + " get_pg_extensions reports whether the pg_wait_sampling extension is loaded."), cancellationToken, start);
             }
 
@@ -118,21 +118,22 @@ public sealed class DarlingMcpPgTrendTools
                             : $"No samples for wait event '{chosen}' on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
                               + "A trend needs at least TWO snapshots to difference, so a "
                               + "window holding one collection is legitimately empty here even when the event is "
-                              + "being sampled. get_pg_wait_sampling lists the events this server does record."), cancellationToken, start);
+                              + "being sampled. get_pg_wait_sampling lists the events this server does record."
+                              + DarlingMcpPgWaitSamplingTools.DescribeSwitch(
+                                  await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken))), cancellationToken, start);
             }
 
             /* Counted from the buckets' own reset counts (#8319): the figure is intervals, as it always was. */
             var resets = points.Sum(p => p.CounterResets);
 
-            /* #7876: the instrument the NEWEST cycle recorded, on the data path as well as the empty one. The same recorded token
-               get_pg_wait_sampling echoes. It is not derived from the rows: a NULL sampled_ms means either the extension arm or a
-               row from before V133, so the rows cannot name the arm, and a window from before a switch can hold the other one's.
+            /* #7876, #13454: the instrument that wrote the window's newest rows, on the data path as well as the empty one, the token
+               get_pg_wait_sampling echoes. The points start after the last switch inside the window (#13412).
                #8074: on the engine_cumulative arm the arm itself is the instrument (the sampler's token on Aurora, #12055, describes the
                by-statement read and not this trend). */
-            var instrument = engineCounters
-                ? PgWaitInstrument.EngineCumulative
-                : DarlingMcpPgWaitSamplingTools.InstrumentToken(
-                    await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, cancellationToken));
+            var samplerState = engineCounters
+                ? null
+                : await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
+            var instrument = engineCounters ? PgWaitInstrument.EngineCumulative : DarlingMcpPgWaitSamplingTools.InstrumentToken(samplerState);
 
             /* #7010: where the store's coverage of the window starts, probed on the web's own source for this read (WebDataStartNote). A window of
                90 minutes or less starts no probe; a failed probe costs the notice, never the series. */
@@ -161,6 +162,7 @@ public sealed class DarlingMcpPgTrendTools
                 aggregate_note = TrendBuckets.AggregateNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
                 status = "wait_trend",
                 instrument,
+                instrument_changed_at = samplerState?.ChangedAtUtc,
                 point_count = points.Count,
                 /* The rated intervals the points summarize (#8319): one per collection, what point_count counted before bucketing. */
                 interval_count = points.Sum(p => p.Intervals),
@@ -182,10 +184,7 @@ public sealed class DarlingMcpPgTrendTools
                       + "the service_sampled instrument the seconds each collection actually sampled (30 of every "
                       + "300), the same denominator analyze_server uses. An estimate from a sampling profiler, not "
                       + "a measured duration, so the shape over time is the finding rather than the absolute value. "
-                      + "The instrument key is the instrument the newest collection cycle recorded for this server "
-                      + "(unknown when no collection has recorded it). Each point's rate is worked out from what that "
-                      + "point's own cycle observed, so the rates stay right across a switch of instrument, but a window "
-                      + "from before a switch can hold the other instrument's rows. Per SECOND because "
+                      + "The instrument key is the instrument that wrote the rows behind these points. Per SECOND because "
                       + "collection intervals are not uniform: a restart or a slow cycle stretches one, and a "
                       + "per-interval total would render that as a spike. backend_count is null on a point with no samples, "
                       + "because no backend waited on the event in that interval. On a point with samples it is the number of "
@@ -197,7 +196,8 @@ public sealed class DarlingMcpPgTrendTools
                           ? $"  {CountText.Plural(resets, "interval")} {(resets == 1 ? "spans" : "span")} a profile RESET - pg_wait_sampling_reset_profile() "
                             + "or a server restart - and report everything since the reset rather than a "
                             + "quiet interval, which is what clamping the difference at zero would have shown."
-                          : string.Empty),
+                          : string.Empty)
+                      + DarlingMcpPgWaitSamplingTools.DescribeSwitch(samplerState),
                 points = points.Select(p => new
                 {
                     collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
@@ -278,14 +278,17 @@ public sealed class DarlingMcpPgTrendTools
                             ? "on the engine's cumulative wait counters (the pg_wait_stats collector). A bucket needs a collection after the "
                               + "first, so a window holding one is legitimately empty. get_pg_wait_stats lists the events this server does record."
                             : "of the wait sampler (the pg_wait_sampling collector). A bucket needs a capture after the window's first, so a "
-                              + "window holding one is legitimately empty. get_pg_wait_sampling lists the events this server does record.")), cancellationToken, start);
+                              + "window holding one is legitimately empty. get_pg_wait_sampling lists the events this server does record."
+                              + DarlingMcpPgWaitSamplingTools.DescribeSwitch(
+                                  await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken)))), cancellationToken, start);
             }
 
-            /* The sampler token the newest cycle recorded (extension_sampled or service_sampled), echoed beside the estimated word so the
+            /* The sampler token of the window's newest rows (extension_sampled or service_sampled), echoed beside the estimated word so the
                two arms of the sampled instrument stay tellable. Not asked on the engine arm, whose figures are measured. */
-            var sampler = engineCounters
+            var samplerState = engineCounters
                 ? null
-                : DarlingMcpPgWaitSamplingTools.InstrumentToken(await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, cancellationToken));
+                : await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
+            var sampler = engineCounters ? null : DarlingMcpPgWaitSamplingTools.InstrumentToken(samplerState);
 
             var notice = await WindowNoticeAsync(emptyAnswer: false);
 
@@ -299,6 +302,7 @@ public sealed class DarlingMcpPgTrendTools
                 status = "ok",
                 instrument = engineCounters ? "measured" : "estimated",
                 sampler,
+                instrument_changed_at = samplerState?.ChangedAtUtc,
                 point_count = buckets.Count,
                 interval_count = buckets.Sum(b => b.Intervals),
                 counter_reset_count = buckets.Sum(b => b.CounterResets),
@@ -309,7 +313,8 @@ public sealed class DarlingMcpPgTrendTools
                     : "estimated: samples x the profiler's period per class, over the seconds the profiler watched in the bucket's captures, "
                       + "from a sampling profiler and not a measured duration, so the shape over time is the finding. event_count is samples "
                       + "gained. CPU (the backend was not waiting) and the generic Extension wait are left out. A capture that spans a profile "
-                      + "reset reports everything since the reset and sets counter_reset on its bucket.",
+                      + "reset reports everything since the reset and sets counter_reset on its bucket."
+                      + DarlingMcpPgWaitSamplingTools.DescribeSwitch(samplerState),
                 points = buckets.Select(b => new
                 {
                     collection_time = McpHelpers.FormatUtcInstant(b.BucketStartUtc),
