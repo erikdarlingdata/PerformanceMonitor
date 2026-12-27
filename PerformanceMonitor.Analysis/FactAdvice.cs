@@ -2114,7 +2114,11 @@ public static class FactAdvice
         var largest = FactMeta(facts, "PLAN_REGRESSION", "largest_regression_factor");
         var largestQuery = FactMeta(facts, "PLAN_REGRESSION", "largest_factor_query_id");
         if (largest is not null && largestQuery is not null && RatioText(largest.Value) != RatioText(factor.Value))
-            inv.Append($"; the largest regression factor is {RatioText(largest.Value)}×, on another query (query {largestQuery.Value:0})");
+        {
+            var database = facts["PLAN_REGRESSION"].LargestFactorDatabase;
+            inv.Append($"; the largest regression factor (the CPU ratio, or half the duration ratio when CPU did not double) is {RatioText(largest.Value)}×, on query {largestQuery.Value:0}{(string.IsNullOrEmpty(database) ? "" : $" in database {database}")}");
+        }
+
         /* #3953: the window reaches a full 14 days, so the faster plan can be two weeks old; say how old. */
         var bestAge = FactMeta(facts, "PLAN_REGRESSION", "best_plan_age_days");
         var bestAgeText = bestAge is null

@@ -443,12 +443,12 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
     private async Task<AgentChangeRow?> ReadAsync(NpgsqlConnection connection, long calledId, CancellationToken cancellationToken) =>
         (await ReadChangesAsync(connection, DateTime.UnixEpoch, 1, calledId, null, cancellationToken)).SingleOrDefault();
 
-    /// <summary>#6979: the calls of one request, oldest first, in the list's own row shape and by the list's own SQL (<see cref="ListSql"/>). Writes nothing.</summary>
+    /// <summary>#6979: the calls of one request, oldest first, in the list's own row shape and by the list's own SQL (<see cref="ListSql"/>). Writes nothing.
+    /// It does not set <see cref="AgentChangeRow.DeletedSince"/>: the report notice names the changes and offers no undo.</summary>
     public async Task<IReadOnlyList<AgentChangeRow>> ChangesOfRequestAsync(Guid requestId, CancellationToken cancellationToken = default)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         var rows = await ReadChangesAsync(connection, DateTime.UnixEpoch, 1000, null, requestId, cancellationToken);
-        rows = MarkDeletedSince(rows, await LaterChangesAsync(connection, rows, cancellationToken));
         rows.Reverse();
         return rows;
     }

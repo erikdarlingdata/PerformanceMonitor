@@ -50,7 +50,7 @@ public static class PlanRegressionRanking
     /// <summary>#13742: names the largest factor of the kept rows in the fact when it belongs to another query than the lead (the first row).
     /// A query is its database and id, so the lead's own second statement or replica names nothing.</summary>
     public static void AddLargestOtherFactor(
-        System.Collections.Generic.IDictionary<string, double> metadata,
+        Fact fact,
         System.Collections.Generic.IEnumerable<(string DatabaseName, long QueryId, double Factor)> rankedRows)
     {
         (string DatabaseName, long QueryId, double Factor)? lead = null, largest = null;
@@ -63,7 +63,8 @@ public static class PlanRegressionRanking
 
         if (lead is not { } first || largest is not { } top || (top.DatabaseName == first.DatabaseName && top.QueryId == first.QueryId))
             return;
-        metadata["largest_regression_factor"] = top.Factor;
-        metadata["largest_factor_query_id"] = top.QueryId;
+        fact.Metadata["largest_regression_factor"] = top.Factor;
+        fact.Metadata["largest_factor_query_id"] = top.QueryId;
+        fact.LargestFactorDatabase = top.DatabaseName;
     }
 }

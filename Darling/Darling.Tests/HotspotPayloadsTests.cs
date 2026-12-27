@@ -411,6 +411,19 @@ public sealed class HotspotPayloadsTests
         Assert.Equal(950.0, lastPoint["peak_total_reserved_mb"]!.GetValue<double>());
         Assert.Equal(5, analysis["active_requests"]!.AsArray().Count);
         Assert.Equal(5, analysis["concurrent_statements"]!.AsArray().Count);
+
+        /* #13742: a list find_hotspots shortens to fit its budget says so, though analyze_window had it whole. */
+        Assert.False(analysis["concurrent_statements_truncated"]!.GetValue<bool>());
+        string Embedded(int budget) => HotspotPayloads.BuildFindHotspotsEnvelope(
+            "tempdb", "TestServer", start, AnchorEnd, start.AddHours(-24), bucketMinutes: 5, focus: "DATA",
+            totalTempDbSnapshots: samples.Count, snapshotsWithLogHolder: 0, nearestDbSizeStatsUtc: null,
+            buckets, embeddedWindowAnalysis: analysis, budgetBytes: budget);
+        var whole = Encoding.UTF8.GetByteCount(Embedded(int.MaxValue));
+        using var trimmed = JsonDocument.Parse(Embedded(whole - 200));
+        var embedded = trimmed.RootElement.GetProperty("window_analysis");
+        Assert.True(embedded.GetProperty("concurrent_statements").GetArrayLength() < 5);
+        Assert.Equal(5, embedded.GetProperty("concurrent_statements_total").GetInt32());
+        Assert.True(embedded.GetProperty("concurrent_statements_truncated").GetBoolean());
     }
 
     [Fact]
@@ -438,6 +451,9 @@ public sealed class HotspotPayloadsTests
         Assert.Equal(HotspotPayloads.MaxCollapsedQuerySnapshotRows, coverage["query_snapshots_in_window"]!.GetValue<int>());
         Assert.True(coverage["query_snapshots_truncated"]!.GetValue<bool>());
         Assert.Contains("20,000", obj["query_snapshots_truncated_note"]!.GetValue<string>(), StringComparison.Ordinal);
+        /* #13742: every row read is shown here, but the read itself was cut, so there can be more. */
+        Assert.True(obj["active_requests_truncated"]!.GetValue<bool>());
+        Assert.True(obj["concurrent_statements_truncated"]!.GetValue<bool>());
     }
 
     [Fact]
