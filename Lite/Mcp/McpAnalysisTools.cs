@@ -1629,9 +1629,9 @@ internal static class ToolRecommendations
         ],
         ["PLAN_CACHE_BLOAT"] =
         [
-            new("get_plan_cache_bloat", "See single-use plan counts and size by database"),
+            new("get_plan_cache_bloat", "See single-use plan counts and size by plan type"),
             new("get_memory_clerks", "See how much memory the plan cache clerks hold"),
-            new("audit_config", "Check the optimize for ad hoc workloads setting")
+            new("get_server_config", "Check the optimize for ad hoc workloads setting")
         ],
         ["CONFIG_MAXDOP"] =
         [

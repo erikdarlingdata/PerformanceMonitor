@@ -60,24 +60,31 @@ internal static class DarlingPlanCacheSchedulerReader
     /// serves the same numbers that decided the level.</summary>
     public static (string Level, string Recommendation) ClassifyPlanCacheBloat(PlanCacheFigures figures) =>
         PlanCacheBloatRule.Classify(
-            figures.TotalPlans, figures.TotalSizeMb, figures.CompiledPlans, figures.CompiledSingleUsePlans, figures.CompiledSingleUseSizeMb);
+            figures.TotalPlans, figures.TotalSizeMb, figures.CompiledPlans, figures.CompiledSingleUsePlans, figures.CompiledSingleUseSizeMb, figures.Split);
 
     /// <summary>The whole-cache and compiled-only sums of the latest snapshot's groups: the one place they are
     /// computed (#7445), for both the bloat level and the tool's <c>compiled_*</c> reply fields.</summary>
     public static PlanCacheFigures SumPlanCache(IReadOnlyCollection<PlanCacheGroupRow> groups)
     {
+        long SingleUseMb(string objType) => groups
+            .Where(g => PlanCacheBloatRule.IsCompiled(g.CacheObjType) && string.Equals(g.ObjType, objType, StringComparison.Ordinal))
+            .Sum(g => (long)g.SingleUseSizeMb);
+        var adHocMb = SingleUseMb(PlanCacheBloatRule.AdHocObjType);
+        var preparedMb = SingleUseMb(PlanCacheBloatRule.PreparedObjType);
         var compiled = groups.Where(g => PlanCacheBloatRule.IsCompiled(g.CacheObjType)).ToList();
         return new PlanCacheFigures(
             groups.Sum(g => (long)g.TotalPlans), groups.Sum(g => (long)g.TotalSizeMb),
             groups.Sum(g => (long)g.SingleUsePlans), groups.Sum(g => (long)g.SingleUseSizeMb),
-            compiled.Sum(g => (long)g.TotalPlans), compiled.Sum(g => (long)g.SingleUsePlans), compiled.Sum(g => (long)g.SingleUseSizeMb));
+            compiled.Sum(g => (long)g.TotalPlans), compiled.Sum(g => (long)g.SingleUsePlans), compiled.Sum(g => (long)g.SingleUseSizeMb),
+            new PlanCacheSingleUseSplit(adHocMb, preparedMb, compiled.Sum(g => (long)g.SingleUseSizeMb) - adHocMb - preparedMb,
+                groups.FirstOrDefault()?.OptimizeForAdHocOn));
     }
 
     /// <summary>Plan-cache sums over every cache type, and over compiled plans only (parse trees and extended
     /// procedures left out).</summary>
     public sealed record PlanCacheFigures(
         long TotalPlans, long TotalSizeMb, long SingleUsePlans, long SingleUseSizeMb,
-        long CompiledPlans, long CompiledSingleUsePlans, long CompiledSingleUseSizeMb);
+        long CompiledPlans, long CompiledSingleUsePlans, long CompiledSingleUseSizeMb, PlanCacheSingleUseSplit Split);
 
     /* ─────────────────────────── cpu scheduler (latest snapshot) ─────────────────────────── */
 

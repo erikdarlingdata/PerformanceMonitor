@@ -28,13 +28,16 @@ public sealed class FinOpsRecommendationsCharacterizationTests
         "This is an Availability Group secondary replica, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
         "A failover-only secondary may be covered by Software Assurance rather than separately licensed.";
 
+    private const string NotCompared =
+        " Memory and cores were not compared with the limits of Standard Edition, because the figures were not collected.";
+
     private const string Modern2019Detail =
         "Since SQL Server 2019, TDE, compression, partitioning, columnstore and most other former Enterprise-only features are in Standard Edition. " +
-        "Before downgrading, check whether any other Enterprise-only feature is in use, such as Always On availability groups with multiple secondaries.";
+        "Before downgrading, check whether any other Enterprise-only feature is in use, such as Always On availability groups with multiple secondaries." + NotCompared;
 
     private const string PreTdeDetail =
-        "No database uses Transparent Data Encryption (TDE), and nothing else was checked. Resource Governor, online index operations, or more cores or memory than Standard Edition can use " +
-        "can also need Enterprise on this version, so check your workload against Standard Edition before downgrading to save on licensing.";
+        "No database uses Transparent Data Encryption (TDE), and no other feature was checked. Resource Governor or online index operations " +
+        "can also need Enterprise on this version, so check your workload against Standard Edition before downgrading to save on licensing." + NotCompared;
 
     private const string AgCaveat =
         " This is the primary replica of an Always On Availability Group. Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations).";
@@ -95,7 +98,7 @@ public sealed class FinOpsRecommendationsCharacterizationTests
 
             var preStandalone = ViewerDataService.BuildEditionAuditRecommendations(Enterprise, 13, 16, none, monthly, "Standalone", false);
             AssertRow(Assert.Single(preStandalone), "Licensing", "High", "Medium",
-                "Enterprise Edition: no database uses TDE (only TDE was checked)", PreTdeDetail, forty);
+                "Enterprise Edition: no database uses TDE (no other feature was checked)", PreTdeDetail, forty);
 
             var prePrimary = ViewerDataService.BuildEditionAuditRecommendations(Enterprise, 13, 16, none, monthly, "Primary", true);
             AssertRow(Assert.Single(prePrimary), "Licensing", "High", "Low",
