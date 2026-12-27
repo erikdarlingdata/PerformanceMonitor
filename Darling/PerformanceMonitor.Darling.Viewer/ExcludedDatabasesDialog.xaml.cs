@@ -16,6 +16,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -242,6 +243,7 @@ public partial class ExcludedDatabasesDialog : Window
             return;
         }
 
+        SaveButton.IsEnabled = false;
         try
         {
             /* A name typed but not added counts as added. */
@@ -263,7 +265,10 @@ public partial class ExcludedDatabasesDialog : Window
             }
 
             ExclusionsModified = true;
-            DialogResult = true;
+            if (!this.IsGone())
+            {
+                DialogResult = true;
+            }
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -281,6 +286,10 @@ public partial class ExcludedDatabasesDialog : Window
         {
             StatusText.Text = $"Failed to save: {ex.Message}";
             ViewerLogger.Error("ExcludedDatabasesDialog", "Failed to save exclusions", ex);
+        }
+        finally
+        {
+            SaveButton.IsEnabled = true;
         }
     }
 

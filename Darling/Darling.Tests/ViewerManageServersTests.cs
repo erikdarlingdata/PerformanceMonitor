@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
@@ -70,6 +72,30 @@ public sealed class ViewerManageServersColumnTests
     public void LastCollectedDisplay_ReadsNever_WhenTheServiceHasNotCollectedYet()
     {
         Assert.Equal("Never", Item(lastCollectedUtc: null).LastCollectedDisplay);
+    }
+
+    /// <summary>#13516: a failed read is said, and a time that was read still shows when only the registry read failed.</summary>
+    [Fact]
+    public void LastCollected_SaysItCouldNotBeRead_WhenAReadFailed()
+    {
+        var now = new DateTime(2026, 7, 1, 15, 0, 0, DateTimeKind.Utc);
+        MonitoredServerRow[] rows = [new() { ServerId = 1, Host = "a", Name = "a" }, new() { ServerId = 2, Host = "b", Name = "b" }];
+        var times = new Dictionary<int, DateTime> { [1] = new(2026, 7, 1, 14, 30, 0, DateTimeKind.Unspecified) };
+        string[] Cells(Dictionary<int, DateTime>? freshness, Dictionary<int, DarlingServer>? registered) =>
+            ManageServersWindow.BuildItems(rows, freshness, registered, new Dictionary<int, ServerClock>(), _ => false, now).Select(i => i.LastCollectedDisplay).ToArray();
+
+        var savedMode = ViewerTimeHelper.CurrentDisplayMode;
+        try
+        {
+            ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.UTC;
+            Assert.Equal(["Could not be read", "Could not be read"], Cells(null, []));
+            Assert.Equal(["2026-07-01 14:30", "Could not be read"], Cells(times, null));
+            Assert.Equal(["2026-07-01 14:30", "Never"], Cells(times, []));
+        }
+        finally
+        {
+            ViewerTimeHelper.CurrentDisplayMode = savedMode;
+        }
     }
 
     [Fact]

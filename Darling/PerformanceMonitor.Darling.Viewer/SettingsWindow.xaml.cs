@@ -2693,6 +2693,9 @@ public partial class SettingsWindow : Window
 
     // ── Save / Close ──
 
+    /// <summary>Stands in for Save's store writes in a test. Answers whether they succeeded.</summary>
+    internal Func<Task<bool>>? StoreWriteOverride { get; set; }
+
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         var errors = new SettingsValidationErrors();
@@ -2787,14 +2790,14 @@ public partial class SettingsWindow : Window
         /* Write the operator config to the control-plane store (the service reloads on the config_version bump). */
         if (_dataService is not null)
         {
-            try
+            async Task<bool> WriteToStoreAsync()
             {
                 var sealRefusal = await SealSmtpPasswordAsync(notifyRow);
                 if (sealRefusal is not null)
                 {
                     SmtpStatusText.Text = sealRefusal;
                     MessageBox.Show(sealRefusal, "SMTP password not saved", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return;
+                    return false;
                 }
 
                 await SealWebhookValuesAsync(notifyRow);
@@ -2810,6 +2813,18 @@ public partial class SettingsWindow : Window
                     MessageBox.Show(
                         ViewerWebhookSealing.RouteValuesNeedEnteringAgainText,
                         "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+
+                return true;
+            }
+
+            /* One save at a time: a second click would write the same rows again and end a window that is already closed. */
+            SaveButton.IsEnabled = false;
+            try
+            {
+                if (!await (StoreWriteOverride is { } write ? write() : WriteToStoreAsync()))
+                {
+                    return;
                 }
             }
             catch (ViewerReadOnlyException ex)
@@ -2836,6 +2851,15 @@ public partial class SettingsWindow : Window
                     "Settings", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
+            finally
+            {
+                SaveButton.IsEnabled = true;
+            }
+        }
+
+        if (this.IsGone())
+        {
+            return;
         }
 
         DialogResult = true;

@@ -67,6 +67,7 @@ public partial class AddServerDialog : Window
         _serverStore = serverStore;
         _profileStore = profileStore;
         PopulateProfilePicker();
+        Closed += (_, _) => _closed = true;
 
         if (!string.IsNullOrWhiteSpace(seedServerName))
         {
@@ -141,12 +142,7 @@ public partial class AddServerDialog : Window
             ?? CapturePlansBox.Items[0];
         FavoriteCheckBox.IsChecked = isFavorite;
 
-        EncryptModeComboBox.SelectedIndex = existing.EncryptMode switch
-        {
-            "Mandatory" => 1,
-            "Strict" => 2,
-            _ => 0
-        };
+        EncryptModeComboBox.SelectedIndex = EncryptBoxIndexFor(existing.EncryptMode);
 
         if (string.Equals(existing.Auth, ServerStoreCredential.Sql, StringComparison.OrdinalIgnoreCase))
         {
@@ -386,12 +382,30 @@ public partial class AddServerDialog : Window
         return (cost, null);
     }
 
-    private string GetSelectedEncryptMode() => EncryptModeComboBox.SelectedIndex switch
+    /// <summary>The Encryption box position of a stored mode, read as the service reads it: any case, and an unknown or blank word is Mandatory.</summary>
+    internal static int EncryptBoxIndexFor(string? encryptMode) => encryptMode?.Trim().ToUpperInvariant() switch
     {
-        1 => "Mandatory",
-        2 => "Strict",
-        _ => "Optional"
+        "OPTIONAL" => 0,
+        "STRICT" => 2,
+        _ => 1
     };
+
+    /// <summary>The mode to save. An edit that leaves the box where the stored word put it keeps that word (#13516).</summary>
+    private string GetSelectedEncryptMode()
+    {
+        var index = EncryptModeComboBox.SelectedIndex;
+        if (_existing is not null && index == EncryptBoxIndexFor(_existing.EncryptMode))
+        {
+            return _existing.EncryptMode;
+        }
+
+        return index switch
+        {
+            1 => "Mandatory",
+            2 => "Strict",
+            _ => "Optional"
+        };
+    }
 
     private static string KeepStoredSecretHint(string what) =>
         $"Leave the {what} blank to keep the stored one. If you change how the server is reached (address, database, login or encryption settings), enter it again.";
@@ -933,6 +947,9 @@ public partial class AddServerDialog : Window
         _ => "Not saved: nothing was written. Try again.",
     };
 
+    /* A window closed before the write saves nothing. */
+    private bool _closed;
+
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         if (_dataService is null)
@@ -946,6 +963,11 @@ public partial class AddServerDialog : Window
 
             /* Build (incl. sealing the password) inside the try so nothing escapes this async void. */
             var (row, error) = await BuildSealedRowFromFormAsync();
+            if (_closed)
+            {
+                return;
+            }
+
             if (row is null)
             {
                 StatusText.Text = error;
@@ -966,6 +988,11 @@ public partial class AddServerDialog : Window
                merely shares its host — the guard was comparing a narrower identity than the product keys on. */
             var occupant = await _dataService.GetMonitoredServerByAddressAsync(
                 row.Host, row.Database, row.ReadOnlyIntent, row.IsPostgres, row.Port);
+            if (_closed)
+            {
+                return;
+            }
+
             if (occupant is not null && occupant.ServerId != row.ServerId)
             {
                 StatusText.Text = AlreadyMonitoredMessage;
@@ -1004,8 +1031,11 @@ public partial class AddServerDialog : Window
             _serverStore.SetFavorite(row.ServerId, FavoriteCheckBox.IsChecked == true, _existing?.Host, row.Host);
 
             SavedDisplayName = row.Name;
-            DialogResult = true;
-            Close();
+            if (!this.IsGone())
+            {
+                DialogResult = true;
+                Close();
+            }
         }
         catch (ViewerReadOnlyException ex)
         {

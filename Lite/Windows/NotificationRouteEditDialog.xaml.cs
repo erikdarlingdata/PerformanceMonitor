@@ -455,7 +455,10 @@ public partial class NotificationRouteEditDialog : Window
                 return;
             }
 
-            DialogResult = true;
+            if (!this.IsGone())
+            {
+                DialogResult = true;
+            }
         }
         catch (ArgumentException ex)
         {

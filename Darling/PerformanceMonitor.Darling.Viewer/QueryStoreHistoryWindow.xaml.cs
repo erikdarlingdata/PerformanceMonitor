@@ -45,6 +45,9 @@ public partial class QueryStoreHistoryWindow : Window
     private ColumnFilterPopup? _filterPopupContent;
     private System.Threading.CancellationTokenSource? _actualPlanCts;
 
+    /// <summary>View Plan's read of one stored plan, the store's unless a test sets it.</summary>
+    internal Func<long, Task<string?>> ReadPlanText { get; set; }
+
     public QueryStoreHistoryWindow(
         ViewerDataService dataService, int serverId, string serverName, string databaseName, long queryId, long planId,
         string queryText, DateTime startUtc, DateTime endUtc)
@@ -55,6 +58,7 @@ public partial class QueryStoreHistoryWindow : Window
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         LocationChanged += (_, _) => WindowWorkArea.Clamp(this);
         _dataService = dataService;
+        ReadPlanText = id => _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, id);
         _serverId = serverId;
         _serverName = serverName;
         _databaseName = databaseName;
@@ -263,11 +267,16 @@ public partial class QueryStoreHistoryWindow : Window
         string? planXml;
         try
         {
-            planXml = await _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, planId);
+            planXml = await ReadPlanText(planId);
         }
         catch (Exception ex)
         {
             MessageBox.Show(this, $"Could not read this Query Store plan from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (this.IsGone())
+        {
             return;
         }
 
@@ -294,7 +303,12 @@ public partial class QueryStoreHistoryWindow : Window
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 
