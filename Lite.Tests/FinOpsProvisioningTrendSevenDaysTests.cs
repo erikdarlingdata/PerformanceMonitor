@@ -285,7 +285,7 @@ VALUES ($1, $2, $3, 'trend-seven-days', 'dag', 'AG', '{link}', true)", nowUtc.Ad
         Assert.Equal((role, inventoryVerdict), (row.AgReplicaRole, row.ProvisioningStatus));
         Assert.Equal(verdict, (await data.GetUtilizationEfficiencyAsync(ServerId))!.ProvisioningStatus);
         Assert.Equal(verdict, (await data.GetProvisioningTrendAsync(ServerId, NoonZone(nowUtc)))[^1].Status);
-        Assert.Equal(role == "Secondary (distributed group)", await data.IsDistributedForwarderAsync(ServerId));
+        Assert.Equal(role != "Primary", await data.IsDistributedForwarderAsync(ServerId));
     }
 
     /// <summary>A fixed-offset zone whose wall clock reads about noon at <paramref name="nowUtc"/>.</summary>

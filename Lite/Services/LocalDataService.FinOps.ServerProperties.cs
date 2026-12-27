@@ -245,7 +245,7 @@ SELECT
     WHERE f.groups IS NOT NULL
     GROUP BY f.server_id, f.collection_time";
 
-    /// <summary>#13748: whether a server that is a primary now is one only in its own group, and gets its data through a distributed group.</summary>
+    /// <summary>#13748: whether a server whose own read says Primary gets its data through a distributed group. Asked for such a server only.</summary>
     internal async Task<bool> IsDistributedForwarderAsync(int serverId)
     {
         using var connection = await OpenConnectionAsync();
