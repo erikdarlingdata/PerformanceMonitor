@@ -76,8 +76,8 @@ public sealed record WaitPileupUnreadDatabase(string DatabaseName, IReadOnlyDict
 /// <summary>One database's share of an open Wait Pile-up alert (#13775).</summary>
 /// <param name="WaitType">The wait type that held the bar.</param>
 /// <param name="DatabaseName">The database, empty when the snapshot had none.</param>
-/// <param name="Requests">Its requests in the newest capture.</param>
-/// <param name="JudgedAt">The last evaluation in which the wait type held the bar, where the stale limit starts.</param>
+/// <param name="Requests">Its requests as last seen, the fewest of the runs that read it when only some did.</param>
+/// <param name="JudgedAt">The last evaluation in which the wait type held the bar with this database judged. The stale limit starts there.</param>
 /// <param name="ReadAt">The last evaluation that could judge the database.</param>
 public sealed record WaitPileupShare(string WaitType, string DatabaseName, int Requests, DateTime JudgedAt, DateTime ReadAt);
 
@@ -648,7 +648,8 @@ public static class WaitPileupEvaluator
             .Any(g => reading is null || HoldsBar(g, reading, warningRequests));
     }
 
-    /* The shares are those of unread databases alone: the reading's own figure holds the others. */
+    /* The shares are those of unread databases, the reading's own figure holds the others. Runs that read different ones of them can count
+       requests twice: the alert then stays open longer, at most to the stale limit. */
     private static bool HoldsBar(IGrouping<string, WaitPileupShare> shares, WaitPileupReading reading, int warningRequests) =>
         shares.Sum(s => s.Requests) + reading.FewestRequests.GetValueOrDefault(shares.Key) >= ClampBars(warningRequests, warningRequests).Warning;
 
