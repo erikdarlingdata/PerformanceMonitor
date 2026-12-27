@@ -78,6 +78,15 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
         _ => this,
     };
 
+    /// <summary>
+    /// This notice for an answer that a clean run in the range proves (#13617). A run that finds nothing stores no row, so an empty table leaves
+    /// the row floor without a start, which <see cref="Judged"/> reads as <c>not_held</c>. Rows that were purged since have a <see cref="WatchSentence"/>.
+    /// </summary>
+    internal McpWindowNotice WithCleanRun() =>
+        WindowState == "not_held" && EffectiveStart is null && WatchSentence is null
+            ? new McpWindowNotice(null, false, null) { WindowState = "all_clear" }
+            : this;
+
     /// <summary>Adds the window keys to hints built by hand: none for a failed probe, the watched-range keys only when it was judged (#12948).</summary>
     internal void AddTo(IDictionary<string, object?> hints)
     {
