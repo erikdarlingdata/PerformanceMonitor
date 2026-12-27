@@ -126,6 +126,22 @@ public static class CollectorWatchReader
         AND   (server_id = $1 OR server_id IS NULL)
         """;
 
+    /// <summary>The frequency rows of the collector $2 for the servers $1, and the fleet's.</summary>
+    private const string FleetScheduleSql = """
+        SELECT server_id, frequency_minutes
+        FROM config.config_collector_schedules
+        WHERE LOWER(collector_name) = LOWER($2)
+        AND   (server_id = ANY($1) OR server_id IS NULL)
+        """;
+
+    /// <summary>The run-time rows of the collector $2 for the servers $1, and the fleet's.</summary>
+    private const string FleetRunTimeSql = """
+        SELECT server_id, run_at_minute
+        FROM config.config_collector_run_times
+        WHERE LOWER(collector_name) = LOWER($2)
+        AND   (server_id = ANY($1) OR server_id IS NULL)
+        """;
+
     /// <summary>The newest partly read run of $1 server_id, $2 collector in the range $3 to $4, or in the first good run after it, which
     /// read the range's last minutes. $5 is how far back that run reads at most.</summary>
     private const string PartReadSql = $$"""
@@ -432,6 +448,43 @@ public static class CollectorWatchReader
             ?? (!CollectorScheduleDefaults.All.TryGetValue(collectorName, out var schedule) || schedule.DefaultEnabled);
     }
 
+    /// <summary>
+    /// The minutes between two runs of one collector on each of <paramref name="serverIds"/>, from one read of each schedule table for all of
+    /// them (#13441): the server's own row, the fleet's, then the default.
+    /// </summary>
+    internal static async Task<Dictionary<int, int?>> EffectiveIntervalMinutesByServerAsync(
+        NpgsqlConnection connection, IReadOnlyCollection<int> serverIds, string collectorName, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        async Task<List<(int? ServerId, int? Value)>> ReadAsync(string sql)
+        {
+            await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = commandTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = new List<int>(serverIds) });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = collectorName });
+            return await ReadPairsAsync(command, cancellationToken);
+        }
+
+        var frequencies = await ReadAsync(FleetScheduleSql);
+        List<(int? ServerId, int? Value)> runTimes;
+        try
+        {
+            runTimes = await ReadAsync(FleetRunTimeSql);
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InsufficientPrivilege)
+        {
+            /* A store the service has not migrated yet has no run times. */
+            runTimes = [];
+        }
+
+        var intervals = new Dictionary<int, int?>();
+        foreach (var serverId in serverIds)
+        {
+            intervals[serverId] = CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(
+                collectorName, serverId, LayersOf(serverId, collectorName, frequencies, runTimes));
+        }
+
+        return intervals;
+    }
+
     private static async Task<List<Layer>> ReadLayersAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken)
     {
@@ -447,6 +500,12 @@ public static class CollectorWatchReader
             runTimes = [];
         }
 
+        return LayersOf(serverId, collectorName, frequencies, runTimes);
+    }
+
+    private static List<Layer> LayersOf(
+        int serverId, string collectorName, List<(int? ServerId, int? Value)> frequencies, List<(int? ServerId, int? Value)> runTimes)
+    {
         var layers = new List<Layer>();
         foreach (var scope in new int?[] { null, serverId })
         {
@@ -462,9 +521,14 @@ public static class CollectorWatchReader
     private static async Task<List<(int? ServerId, int? Value)>> ReadPairsAsync(
         NpgsqlDataSource postgres, string sql, int serverId, string collectorName, CancellationToken cancellationToken)
     {
-        var rows = new List<(int?, int?)>();
         await using var command = Command(postgres, sql);
         AddServerAndCollector(command, serverId, collectorName);
+        return await ReadPairsAsync(command, cancellationToken);
+    }
+
+    private static async Task<List<(int? ServerId, int? Value)>> ReadPairsAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        var rows = new List<(int?, int?)>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

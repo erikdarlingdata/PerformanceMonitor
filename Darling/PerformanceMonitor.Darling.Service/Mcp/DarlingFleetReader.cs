@@ -944,8 +944,8 @@ AND   c.column_name IS NOT NULL";
     }
 
     /// <summary>#7647: each SQL Server target's database states, through the Database State alert's own statement
-    /// (<see cref="DarlingDatabaseStateDeviations.ReadAsync"/>), one bounded probe per server on one connection. A PostgreSQL target has no such snapshot and is
-    /// left out of the map. A server whose read finds no snapshot inside <see cref="DarlingDatabaseStateDeviations.Freshness"/> maps to "not collected".</summary>
+    /// (<see cref="DarlingDatabaseStateDeviations.ReadWithinAsync"/>), one bounded probe per server on one connection. A PostgreSQL target has no such snapshot and is
+    /// left out of the map. A server without two snapshots inside its limit (<see cref="DarlingDatabaseStateDeviations.ReadFreshnessAsync"/>, read once for all) maps to "not collected".</summary>
     internal static Task<Dictionary<int, FleetDatabaseStates>> ReadDatabaseStatesAsync(
         NpgsqlDataSource postgres, IReadOnlyList<FleetServerRow> servers, DateTime nowUtc, CancellationToken cancellationToken) =>
         ReadDatabaseStatesAsync(postgres, servers.Where(s => !MonitoredEngineKind.IsPostgres(s.EngineKind)).Select(s => s.ServerId), nowUtc, cancellationToken);
@@ -961,9 +961,11 @@ AND   c.column_name IS NOT NULL";
     {
         var map = new Dictionary<int, FleetDatabaseStates>();
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        foreach (var serverId in serverIds)
+        var ids = serverIds.Distinct().ToArray();
+        var limits = await DarlingDatabaseStateDeviations.ReadFreshnessAsync(connection, ids, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        foreach (var serverId in ids)
         {
-            var read = await DarlingDatabaseStateDeviations.ReadAsync(connection, serverId, nowUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            var read = await DarlingDatabaseStateDeviations.ReadWithinAsync(connection, serverId, nowUtc, limits[serverId], McpCommandDeadlines.ReadSeconds, cancellationToken);
             map[serverId] = FleetDatabaseStates.Of(read);
         }
 
@@ -1806,7 +1808,8 @@ SELECT r.server_id, r.collection_time,{DarlingDatabaseProtectionReader.RolledCol
 FROM (
     SELECT d.*,
            CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_full_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_full_time,
-           CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_log_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_log_time
+           CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_log_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_log_time,
+           o.prior_create_date, o.prior_full_time, o.prior_log_time
     FROM servers AS s
     CROSS JOIN LATERAL
     (
@@ -1815,7 +1818,7 @@ FROM (
         WHERE x.server_id = s.server_id
         AND   x.collection_time >= $1
     ) AS n
-    JOIN collect.database_protection AS d ON d.server_id = s.server_id AND d.collection_time = n.collection_time
+    JOIN collect.database_protection AS d ON d.server_id = s.server_id AND d.collection_time = n.collection_time{DarlingDatabaseProtectionReader.PriorNameJoinSql}
     WHERE s.is_enabled
     AND   {SqlServerCollectedTargetSql}
 ) AS r";
