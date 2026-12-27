@@ -48,10 +48,17 @@ public partial class FinOpsTab
     private async Task LoadFinOpsIndexAnalysisAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
-        var read = await ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(server.ServerId));
-        ViewerServerTab.ClientStep(timer, "index analysis bind", () => BindIndexAnalysis(read));
-        MarkShown(FinOpsIndexAnalysisDetailGrid, server);
+        await _finopsIndexAnalysisLoads.RunAsync(
+            () => ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(server.ServerId)),
+            read => ViewerServerTab.ClientStep(timer, "index analysis bind", () =>
+            {
+                BindIndexAnalysis(read);
+                MarkShown(FinOpsIndexAnalysisDetailGrid, server);
+            }),
+            () => IsPicked(server), () => ShowFailedRead(server, FinOpsIndexAnalysisDetailGrid));
     }
+
+    private readonly FinOpsLoadSequence _finopsIndexAnalysisLoads = new();
 
     private const string AllDatabasesChoice = "All Databases";
 

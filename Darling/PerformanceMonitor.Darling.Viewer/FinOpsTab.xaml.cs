@@ -239,7 +239,7 @@ public partial class FinOpsTab : UserControl
 
     /// <summary>
     /// Loads the active FinOps sub-tab with an overlap guard mirroring the per-server tab's <c>RefreshActiveInnerTabAsync</c>.
-    /// A switch mid-load bounces off the guard and the running loop reloads once more, so no sub-tab is left stale.
+    /// A switch mid-load, of the sub-tab or of the server, bounces off the guard and the running loop reloads once more, so no sub-tab is left stale.
     /// </summary>
     public async Task RefreshActiveSubTabAsync()
     {
@@ -257,19 +257,17 @@ public partial class FinOpsTab : UserControl
         _refreshInFlight = true;
         try
         {
+            int loadedTab;
+            DarlingServer loadedServer;
             do
             {
                 _refreshRequested = false;
-
-                int loadedTab;
-                do
-                {
-                    loadedTab = FinOpsSubTabControl.SelectedIndex;
-                    await LoadActiveSubTabGuardedAsync();
-                }
-                while (FinOpsSubTabControl.SelectedIndex != loadedTab);
+                loadedTab = FinOpsSubTabControl.SelectedIndex;
+                loadedServer = _server;
+                await LoadActiveSubTabGuardedAsync();
             }
-            while (_refreshRequested);
+            while (ServerSelector.SelectedItem is DarlingServer
+                && (_refreshRequested || FinOpsSubTabControl.SelectedIndex != loadedTab || !IsPicked(loadedServer)));
         }
         finally
         {
@@ -302,19 +300,18 @@ public partial class FinOpsTab : UserControl
     /// slow FinOps open names the read or panel that was slow.</summary>
     internal async Task LoadActiveSubTabGuardedAsync(ViewerLoadTimer timer, bool logSlowLoad)
     {
-        var boundBefore = _bindCount;
+        var server = _server;
         try
         {
             await LoadFinOpsAsync(timer);
             /* #8549: the page's grids and cards are measured and drawn after the loader's own code, so the clock waits for that pass and the line names it. */
             await timer.SettleLayoutAsync(Dispatcher);
-            StatusChanged?.Invoke($"{_server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
+            ReportRefreshed(server);
         }
         catch (Exception ex)
         {
-            ShowFailedRead(boundBefore);
             var failed = timer.FailedRead(ex);
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: FinOps", failed?.Phase, failed?.Ms ?? timer.ElapsedMs, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{server.DisplayName}: FinOps", failed?.Phase, failed?.Ms ?? timer.ElapsedMs, ex));
         }
         finally
         {
@@ -322,6 +319,15 @@ public partial class FinOpsTab : UserControl
             {
                 timer.FinishAndLog(ActiveSubTabSurface, SlowLoadSink);
             }
+        }
+    }
+
+    /// <summary>The status line of a load that ended well. A load whose server is no longer picked showed nothing, so it says nothing.</summary>
+    private void ReportRefreshed(DarlingServer server)
+    {
+        if (IsPicked(server))
+        {
+            StatusChanged?.Invoke($"{server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
         }
     }
 

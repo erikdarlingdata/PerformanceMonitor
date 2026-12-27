@@ -29,6 +29,13 @@ public partial class FinOpsTab
     private enum FinOpsStorageDrillLevel { Parent, Objects, Indexes }
 
     private FinOpsStorageDrillLevel _finopsStorageLevel = FinOpsStorageDrillLevel.Parent;
+
+    /* One sequence per level. The count of a level that is not on screen waits in _finopsStorageCounts. */
+    private readonly FinOpsLoadSequence _finopsStorageGrowthLoads = new();
+    private readonly FinOpsLoadSequence _finopsObjectGrowthLoads = new();
+    private readonly FinOpsLoadSequence _finopsObjectIndexLoads = new();
+    private readonly string[] _finopsStorageCounts = ["", "", ""];
+
     private string _finopsObjDrillDb = "";
     private string _finopsObjDrillSchema = "";
     private string _finopsObjDrillTable = "";
@@ -78,18 +85,48 @@ public partial class FinOpsTab
     private async Task LoadFinOpsStorageGrowthAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
-        var data = await ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter));
-        ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
-        {
-            _finopsStorageGrowthFilterMgr!.UpdateData(data);
-            FinOpsNoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            FinOpsStorageGrowthCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
+        /* The answer binds behind an open drill too: Back shows these rows and starts no read. */
+        await _finopsStorageGrowthLoads.RunAsync(
+            () => ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter)),
+            data => ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
+            {
+                _finopsStorageGrowthFilterMgr!.UpdateData(data);
+                FinOpsNoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                ShowStorageCount(FinOpsStorageDrillLevel.Parent, data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "");
 
-            /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets no
-               empty column. */
-            FinOpsStorageGrowthNoteColumn.Visibility = data.Any(r => r.Note != null) ? Visibility.Visible : Visibility.Collapsed;
-            MarkShown(FinOpsStorageGrowthDataGrid, server);
-        });
+                /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets no
+                   empty column. */
+                FinOpsStorageGrowthNoteColumn.Visibility = data.Any(r => r.Note != null) ? Visibility.Visible : Visibility.Collapsed;
+                MarkShown(FinOpsStorageGrowthDataGrid, server);
+            }),
+            () => IsPicked(server), () => ShowFailedStorageRead(server, FinOpsStorageDrillLevel.Parent));
+    }
+
+    private void ShowStorageCount(FinOpsStorageDrillLevel level, string text)
+    {
+        _finopsStorageCounts[(int)level] = text;
+        if (level == _finopsStorageLevel)
+        {
+            FinOpsStorageGrowthCountIndicator.Text = text;
+        }
+    }
+
+    /// <summary>The read of <paramref name="failed"/> failed. The levels that are not on screen lose another server's rows with it.</summary>
+    private void ShowFailedStorageRead(DarlingServer server, FinOpsStorageDrillLevel failed)
+    {
+        FrameworkElement[] panels = [FinOpsStorageGrowthDataGrid, FinOpsObjectGrowthDetailGrid, FinOpsObjectIndexDetailGrid];
+        for (var level = 0; level < panels.Length; level++)
+        {
+            if (level == (int)failed || level != (int)_finopsStorageLevel)
+            {
+                ShowFailedRead(server, panels[level]);
+            }
+        }
+
+        if (failed != _finopsStorageLevel)
+        {
+            _finopsStorageCounts[(int)failed] = ShownServer.WithKeptNote(_finopsStorageCounts[(int)failed]);
+        }
     }
 
     /// <summary>Refresh button — reloads whichever drill level is showing (mirrors Lite's RefreshStorageGrowth_Click).</summary>
@@ -98,7 +135,10 @@ public partial class FinOpsTab
 
     private void ShowFinOpsStorageView(FinOpsStorageDrillLevel level)
     {
+        /* Each level keeps its own count, so Back does not leave the drill's count over the parent's rows. */
+        _finopsStorageCounts[(int)_finopsStorageLevel] = FinOpsStorageGrowthCountIndicator.Text;
         _finopsStorageLevel = level;
+        FinOpsStorageGrowthCountIndicator.Text = _finopsStorageCounts[(int)level];
         FinOpsStorageParentView.Visibility = level == FinOpsStorageDrillLevel.Parent ? Visibility.Visible : Visibility.Collapsed;
         FinOpsStorageObjectView.Visibility = level == FinOpsStorageDrillLevel.Objects ? Visibility.Visible : Visibility.Collapsed;
         FinOpsStorageIndexView.Visibility = level == FinOpsStorageDrillLevel.Indexes ? Visibility.Visible : Visibility.Collapsed;
@@ -146,24 +186,37 @@ public partial class FinOpsTab
     {
         if (!IsLoaded) return;
         if (_finopsStorageLevel != FinOpsStorageDrillLevel.Objects || string.IsNullOrEmpty(_finopsObjDrillDb)) return;
-        await RunFinOpsLoad(() => LoadFinOpsObjectGrowthAsync(_finopsObjDrillDb), FinOpsObjectGrowthDetailGrid);
+        await RunFinOpsLoad(() => LoadFinOpsObjectGrowthAsync(_finopsObjDrillDb));
     }
 
     private async Task DrillFinOpsToObjectsAsync(string databaseName)
     {
         if (string.IsNullOrEmpty(databaseName)) return;
+        if (_finopsObjDrillDb != databaseName)
+        {
+            /* The rows are another database's, so a failed read empties them. */
+            ReadParts[FinOpsObjectGrowthDetailGrid].Forget();
+        }
+
         _finopsObjDrillDb = databaseName;
         ShowFinOpsStorageView(FinOpsStorageDrillLevel.Objects);
-        await RunFinOpsLoad(() => LoadFinOpsObjectGrowthAsync(databaseName), FinOpsObjectGrowthDetailGrid);
+        await RunFinOpsLoad(() => LoadFinOpsObjectGrowthAsync(databaseName));
     }
 
     private async Task DrillFinOpsToIndexesAsync(string databaseName, string schemaName, string tableName)
     {
         if (string.IsNullOrEmpty(tableName)) return;
+        if ((_finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable) != (databaseName, schemaName, tableName))
+        {
+            ReadParts[FinOpsObjectIndexDetailGrid].Forget();
+        }
+
+        /* The row can be of the database drilled into before, while the newer one is still read: the drill follows the row. */
+        _finopsObjDrillDb = databaseName;
         _finopsObjDrillSchema = schemaName;
         _finopsObjDrillTable = tableName;
         ShowFinOpsStorageView(FinOpsStorageDrillLevel.Indexes);
-        await RunFinOpsLoad(() => LoadFinOpsObjectIndexDetailAsync(databaseName, schemaName, tableName), FinOpsObjectIndexDetailGrid);
+        await RunFinOpsLoad(() => LoadFinOpsObjectIndexDetailAsync(databaseName, schemaName, tableName));
     }
 
     /// <summary>The unclocked load. Its name stays the one callers (and tests that reach it by name) know; the clocked form is
@@ -174,14 +227,25 @@ public partial class FinOpsTab
     {
         var server = _server;
         var days = GetFinOpsObjectHeatmapDaysBack();
-        /* The heatmap's columns are days of the selected time display on this server's clock, the days the FinOps day tables count. The
-           heatmap read needs the zone, so these two reads follow each other. */
-        var dayZone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId));
-        var (objects, samples) = await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days));
-
-        ViewerServerTab.ClientStep(timer, "object growth grid and heatmap", () => BindFinOpsObjectGrowth(databaseName, objects, samples));
-        FinOpsStorageGrowthCountIndicator.Text = objects.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(objects.Count, "object") : "";
-        MarkShown(FinOpsObjectGrowthDetailGrid, server);
+        var (level, drilledDb, rangePicked) = (_finopsStorageLevel, _finopsObjDrillDb, StillPicked(server, FinOpsObjectHeatmapWindowCombo));
+        await _finopsObjectGrowthLoads.RunAsync(
+            async () =>
+            {
+                /* The heatmap's columns are days of the selected time display on this server's clock, the days the FinOps day tables count. The
+                   heatmap read needs the zone, so these two reads follow each other. */
+                var dayZone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId));
+                return await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days));
+            },
+            answer =>
+            {
+                var (objects, samples) = answer;
+                ViewerServerTab.ClientStep(timer, "object growth grid and heatmap", () => BindFinOpsObjectGrowth(databaseName, objects, samples));
+                ShowStorageCount(FinOpsStorageDrillLevel.Objects, objects.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(objects.Count, "object") : "");
+                MarkShown(FinOpsObjectGrowthDetailGrid, server);
+            },
+            /* The index level is a drill of these rows and Back returns to them, so they bind behind it. */
+            () => rangePicked() && _finopsObjDrillDb == drilledDb && (_finopsStorageLevel == level || _finopsStorageLevel == FinOpsStorageDrillLevel.Indexes),
+            () => ShowFailedStorageRead(server, FinOpsStorageDrillLevel.Objects));
     }
 
     private void BindFinOpsObjectGrowth(string databaseName, List<ObjectSizeGrowthRow> objects, List<FinOpsObjectDaySample> samples)
@@ -217,14 +281,18 @@ public partial class FinOpsTab
     private async Task LoadFinOpsObjectIndexDetailTimedAsync(string databaseName, string schemaName, string tableName, ViewerLoadTimer? timer)
     {
         var server = _server;
-        var data = await ViewerServerTab.Timed(timer, "index detail read", _dataService.GetObjectIndexDetailAsync(server.ServerId, databaseName, schemaName, tableName));
-        ViewerServerTab.ClientStep(timer, "index detail bind", () =>
-        {
-            FinOpsObjectIndexDetailGrid.ItemsSource = data;
-            FinOpsStorageGrowthCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "index", "indexes") : "";
-            FinOpsObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            MarkShown(FinOpsObjectIndexDetailGrid, server);
-        });
+        var drilled = (_finopsStorageLevel, _finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable);
+        await _finopsObjectIndexLoads.RunAsync(
+            () => ViewerServerTab.Timed(timer, "index detail read", _dataService.GetObjectIndexDetailAsync(server.ServerId, databaseName, schemaName, tableName)),
+            data => ViewerServerTab.ClientStep(timer, "index detail bind", () =>
+            {
+                FinOpsObjectIndexDetailGrid.ItemsSource = data;
+                ShowStorageCount(FinOpsStorageDrillLevel.Indexes, data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "index", "indexes") : "");
+                FinOpsObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                MarkShown(FinOpsObjectIndexDetailGrid, server);
+            }),
+            () => IsPicked(server) && (_finopsStorageLevel, _finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable) == drilled,
+            () => ShowFailedStorageRead(server, FinOpsStorageDrillLevel.Indexes));
     }
 
     /// <summary>Finds the row a FinOps context-menu item was opened on (menu placed on the DataGridRow via its RowStyle).</summary>

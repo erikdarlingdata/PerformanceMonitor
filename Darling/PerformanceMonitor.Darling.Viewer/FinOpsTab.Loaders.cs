@@ -191,92 +191,117 @@ public partial class FinOpsTab
     private async Task LoadFinOpsUtilizationAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
-        var data = await ViewerServerTab.Timed(timer, "utilization read", _dataService.GetUtilizationEfficiencyAsync(server.ServerId));
+        var token = _finopsUtilizationLoads.Begin();
+        bool Picked() => IsPicked(server);
 
-        List<DatabaseSizeRow> dbSizes = [];
-        (List<TopResourceConsumerRow> ByTotal, List<TopResourceConsumerRow> ByAvg) topConsumers = default;
-        List<DatabaseSizeSummaryRow> dbSizeSummary = [];
-        List<ProvisioningTrendRow> trend = [];
-        if (data != null)
+        var answered = false;
+        UtilizationEfficiencyRow? data = null;
+        await _finopsUtilizationLoads.ApplyAsync(token,
+            () => ViewerServerTab.Timed(timer, "utilization read", _dataService.GetUtilizationEfficiencyAsync(server.ServerId)),
+            row =>
+            {
+                answered = true;
+                data = row;
+                if (row is null)
+                {
+                    ViewerServerTab.ClientStep(timer, "utilization summary", () => ShowNoUtilization(server));
+                }
+            },
+            Picked, () => ShowFailedRead(server, FinOpsSummaryContent, FinOpsTopTotalGrid, FinOpsDbSizeChart, FinOpsProvisioningTrendGrid));
+        if (!answered || data is null)
         {
-            /* Per-server FinOps budget (0 = hide the cost cards, like Lite). */
-            data.MonthlyCost = server.MonthlyCostUsd;
-
-            /* #8549: the four reads below do not depend on each other, so they run side by side. They ran one after another, so the page waited for the
-               sum of four round trips to the store, plus the display-zone read the trend needs first, where it now waits for the slowest. */
-            using var readFanOut = ViewerReadFanOut.Of(4);
-
-            /* #5312: deliberately NOT narrowed by the saved database filter. The free-space figure is the server's volume headroom, a
-               server-level health score, not a per-database size, so it reads every database's files whatever the filter says. */
-            var sizesRead = ViewerServerTab.Timed(timer, "database sizes read", _dataService.GetDatabaseSizeLatestAsync(server.ServerId));
-            /* #4227: one round trip feeds both grids instead of two independent 24h query_stats scans. */
-            var topRead = ViewerServerTab.Timed(timer, "top consumers read", _dataService.GetTopResourceConsumersAsync(server.ServerId));
-            var summaryRead = ViewerServerTab.Timed(timer, "database size summary read", _dataService.GetDatabaseSizeSummaryAsync(server.ServerId, databaseNames: SelectedDatabaseFilter));
-            var trendRead = ReadProvisioningTrendAsync(timer);
-            await Task.WhenAll(sizesRead, topRead, summaryRead, trendRead);
-            dbSizes = sizesRead.Result;
-            topConsumers = topRead.Result;
-            dbSizeSummary = summaryRead.Result;
-            trend = trendRead.Result;
-
-            /* Free space % for the storage health score, from the latest database sizes. */
-            var totalStorageMb = DatabaseSizeRow.AllocatedTotalMb(dbSizes);
-            var totalFreeMb = DatabaseSizeRow.FreeTotalMb(dbSizes);
-            data.FreeSpacePct = FinOpsUtilizationFigures.FreeSpacePct(totalStorageMb, totalFreeMb);
+            return;
         }
 
-        ViewerServerTab.ClientStep(timer, "utilization summary", () =>
-        {
-            UpdateUtilizationSummary(data);
-            FinOpsNoUtilizationMessage.Visibility = data == null ? Visibility.Visible : Visibility.Collapsed;
-            FinOpsSummaryContent.Visibility = data == null ? Visibility.Collapsed : Visibility.Visible;
-        });
+        /* Per-server FinOps budget (0 = hide the cost cards, like Lite). */
+        data.MonthlyCost = server.MonthlyCostUsd;
 
-        if (data != null)
-        {
-            ViewerServerTab.ClientStep(timer, "top consumer grids bind", () =>
+        /* #8549: the four reads below do not depend on each other, so they run side by side. They ran one after another, so the page waited for the
+           sum of four round trips to the store, plus the display-zone read the trend needs first, where it now waits for the slowest. */
+        using var readFanOut = ViewerReadFanOut.Of(4);
+
+        /* #5312: deliberately NOT narrowed by the saved database filter. The free-space figure is the server's volume headroom, a
+           server-level health score, not a per-database size, so it reads every database's files whatever the filter says. */
+        var sizesRead = ViewerServerTab.Timed(timer, "database sizes read", _dataService.GetDatabaseSizeLatestAsync(server.ServerId));
+        /* #4227: one round trip feeds both grids instead of two independent 24h query_stats scans. */
+        var topRead = ViewerServerTab.Timed(timer, "top consumers read", _dataService.GetTopResourceConsumersAsync(server.ServerId));
+        var summaryRead = ViewerServerTab.Timed(timer, "database size summary read", _dataService.GetDatabaseSizeSummaryAsync(server.ServerId, databaseNames: SelectedDatabaseFilter));
+        var trendRead = ReadProvisioningTrendAsync(server, timer);
+
+        await Task.WhenAll(
+            _finopsUtilizationLoads.ApplyAsync(token, () => sizesRead, dbSizes => ViewerServerTab.ClientStep(timer, "utilization summary", () =>
+            {
+                /* Free space % for the storage health score, from the latest database sizes. */
+                data.FreeSpacePct = FinOpsUtilizationFigures.FreeSpacePct(DatabaseSizeRow.AllocatedTotalMb(dbSizes), DatabaseSizeRow.FreeTotalMb(dbSizes));
+                UpdateUtilizationSummary(data);
+                FinOpsNoUtilizationMessage.Visibility = Visibility.Collapsed;
+                FinOpsSummaryContent.Visibility = Visibility.Visible;
+                MarkShown(FinOpsSummaryContent, server);
+            }), Picked, () => ShowFailedRead(server, FinOpsSummaryContent)),
+            _finopsUtilizationLoads.ApplyAsync(token, () => topRead, topConsumers => ViewerServerTab.ClientStep(timer, "top consumer grids bind", () =>
             {
                 FinOpsTopTotalGrid.ItemsSource = topConsumers.ByTotal;
                 FinOpsTopAvgGrid.ItemsSource = topConsumers.ByAvg;
-            });
-            ViewerServerTab.ClientStep(timer, "database size chart bind", () =>
+                MarkShown(FinOpsTopTotalGrid, server);
+            }), Picked, () => ShowFailedRead(server, FinOpsTopTotalGrid)),
+            _finopsUtilizationLoads.ApplyAsync(token, async () =>
             {
-                FinOpsDbSizeChart.ItemsSource = dbSizeSummary;
+                await Task.WhenAll(sizesRead, summaryRead);
+                return (DbSizes: await sizesRead, Bars: await summaryRead);
+            }, sizes => ViewerServerTab.ClientStep(timer, "database size chart bind", () =>
+            {
+                FinOpsDbSizeChart.ItemsSource = sizes.Bars;
                 /* A server with no CPU sample in the window is stale or not collecting: its latest sizes can be days old, so the chart is
                    hidden rather than shown as if they were current. */
                 FinOpsDbSizeChartGroup.Visibility = data.ShowsDatabaseSizeChart ? Visibility.Visible : Visibility.Collapsed;
                 /* The caption names only the databases that have a bar, so it is built from the list the chart is painted from. */
-                var chartCaption = DatabaseSizeRow.ChartCaption(dbSizes, dbSizeSummary.Select(b => b.DatabaseName));
+                var chartCaption = DatabaseSizeRow.ChartCaption(sizes.DbSizes, sizes.Bars.Select(b => b.DatabaseName));
                 FinOpsDbSizeChartCaption.Text = chartCaption ?? "";
                 FinOpsDbSizeChartCaption.Visibility = chartCaption is null ? Visibility.Collapsed : Visibility.Visible;
-            });
-            ViewerServerTab.ClientStep(timer, "provisioning trend bind", () => FinOpsProvisioningTrendGrid.ItemsSource = trend);
-        }
-        else
-        {
-            EmptyUtilizationGrids();
-        }
-
-        MarkShown(FinOpsSummaryContent, server);
+                MarkShown(FinOpsDbSizeChart, server);
+            }), Picked, () => ShowFailedRead(server, FinOpsDbSizeChart)),
+            _finopsUtilizationLoads.ApplyAsync(token, () => trendRead, trend => ViewerServerTab.ClientStep(timer, "provisioning trend bind", () =>
+            {
+                FinOpsProvisioningTrendGrid.ItemsSource = trend;
+                MarkShown(FinOpsProvisioningTrendGrid, server);
+            }), Picked, () => ShowFailedRead(server, FinOpsProvisioningTrendGrid)));
     }
 
-    private void EmptyUtilizationGrids()
+    /// <summary>The page of a server with no utilization row: the empty text, and no figure of an earlier read.</summary>
+    private void ShowNoUtilization(DarlingServer server)
+    {
+        UpdateUtilizationSummary(null);
+        FinOpsNoUtilizationMessage.Visibility = Visibility.Visible;
+        FinOpsSummaryContent.Visibility = Visibility.Collapsed;
+        EmptyTopConsumers();
+        EmptyDatabaseSizeChart();
+        FinOpsProvisioningTrendGrid.ItemsSource = null;
+        MarkShown(FinOpsSummaryContent, server);
+        MarkShown(FinOpsTopTotalGrid, server);
+        MarkShown(FinOpsDbSizeChart, server);
+        MarkShown(FinOpsProvisioningTrendGrid, server);
+    }
+
+    private void EmptyTopConsumers()
     {
         FinOpsTopTotalGrid.ItemsSource = null;
         FinOpsTopAvgGrid.ItemsSource = null;
+    }
+
+    private void EmptyDatabaseSizeChart()
+    {
         FinOpsDbSizeChart.ItemsSource = null;
         FinOpsDbSizeChartGroup.Visibility = Visibility.Collapsed;
         FinOpsDbSizeChartCaption.Text = "";
         FinOpsDbSizeChartCaption.Visibility = Visibility.Collapsed;
-        FinOpsProvisioningTrendGrid.ItemsSource = null;
     }
 
     /// <summary>The provisioning trend: the display zone its days are counted in, then the trend read. The trend's days are counted in the selected time
     /// display on this server's clock, as every other time on the page reads.</summary>
-    private async Task<List<ProvisioningTrendRow>> ReadProvisioningTrendAsync(ViewerLoadTimer? timer)
+    private async Task<List<ProvisioningTrendRow>> ReadProvisioningTrendAsync(DarlingServer server, ViewerLoadTimer? timer)
     {
-        var dayZone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(_server.ServerId));
-        return await ViewerServerTab.Timed(timer, "provisioning trend read", _dataService.GetProvisioningTrendAsync(_server.ServerId, dayZone));
+        var dayZone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId));
+        return await ViewerServerTab.Timed(timer, "provisioning trend read", _dataService.GetProvisioningTrendAsync(server.ServerId, dayZone));
     }
 
     private void UpdateUtilizationSummary(UtilizationEfficiencyRow? data)
@@ -427,11 +452,25 @@ public partial class FinOpsTab
 
     // ── Database Resources ──
 
-    /* #13050: newest load wins, one sequence per panel. */
+    /* #13050, #13605: newest load wins, one sequence per loader. */
+    private readonly FinOpsLoadSequence _finopsUtilizationLoads = new();
+    private readonly FinOpsLoadSequence _finopsDatabaseSizesLoads = new();
+    private readonly FinOpsLoadSequence _finopsPvsLoads = new();
+    private readonly FinOpsLoadSequence _finopsAppConnectionsLoads = new();
+    private readonly FinOpsLoadSequence _finopsIdleDatabasesLoads = new();
+    private readonly FinOpsLoadSequence _finopsTempdbLoads = new();
+    private readonly FinOpsLoadSequence _finopsMemoryGrantLoads = new();
     private readonly FinOpsLoadSequence _finopsDatabaseResourcesLoads = new();
     private readonly FinOpsLoadSequence _finopsHighImpactLoads = new();
     private readonly FinOpsLoadSequence _finopsWaitCategoryLoads = new();
     private readonly FinOpsLoadSequence _finopsExpensiveQueriesLoads = new();
+
+    /// <summary>What a ranged panel's load checks before it binds: its server and its range are both still picked.</summary>
+    private Func<bool> StillPicked(DarlingServer server, TimeRangePicker picker)
+    {
+        var range = picker.Value;
+        return () => IsPicked(server) && Equals(picker.Value, range);
+    }
 
     private async Task LoadFinOpsDatabaseResourcesAsync() => await LoadFinOpsDatabaseResourcesAsync(null);
 
@@ -447,7 +486,8 @@ public partial class FinOpsTab
                 FinOpsNoDatabaseResourcesMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 FinOpsDbResourcesCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
                 MarkShown(FinOpsDatabaseResourcesDataGrid, server);
-            }));
+            }),
+            StillPicked(server, FinOpsResourceUsageTimeRangeCombo), () => ShowFailedRead(server, FinOpsDatabaseResourcesDataGrid));
     }
 
     // ── Database Sizes ──
@@ -467,41 +507,39 @@ public partial class FinOpsTab
         var sizesRead = ViewerServerTab.Timed(timer, "database sizes read", _dataService.GetDatabaseSizeLatestWithCostShareAsync(server.ServerId, SelectedDatabaseFilter, server.MonthlyCostUsd));
         var tablesRead = ViewerServerTab.Timed(timer, "table sizes read", _dataService.GetTableSizesAsync(server.ServerId, SelectedDatabaseFilter));
 
-        var data = await sizesRead;
-        ViewerServerTab.ClientStep(timer, "database sizes bind", () =>
-        {
-            _finopsDbSizesFilterMgr!.UpdateData(data);
-            FinOpsNoDbSizesMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            FinOpsDbSizeCountIndicator.Text = DatabaseSizeRow.Caption(data);
+        var token = _finopsDatabaseSizesLoads.Begin();
+        await Task.WhenAll(
+            _finopsDatabaseSizesLoads.ApplyAsync(token, () => sizesRead, data => ViewerServerTab.ClientStep(timer, "database sizes bind", () =>
+            {
+                _finopsDbSizesFilterMgr!.UpdateData(data);
+                FinOpsNoDbSizesMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                FinOpsDbSizeCountIndicator.Text = DatabaseSizeRow.Caption(data);
 
-            /* The Note column holds words only for a row that has a note, so a server with none gets no empty column. */
-            FinOpsDatabaseSizesNoteColumn.Visibility = data.Any(r => r.Note != null) ? Visibility.Visible : Visibility.Collapsed;
-            MarkShown(FinOpsDatabaseSizesDataGrid, server);
-        });
-
-        await LoadFinOpsTableSizesAsync(tablesRead, timer);
-        MarkShown(FinOpsTableSizesDataGrid, server);
+                /* The Note column holds words only for a row that has a note, so a server with none gets no empty column. */
+                FinOpsDatabaseSizesNoteColumn.Visibility = data.Any(r => r.Note != null) ? Visibility.Visible : Visibility.Collapsed;
+                MarkShown(FinOpsDatabaseSizesDataGrid, server);
+            }), () => IsPicked(server), () => ShowFailedRead(server, FinOpsDatabaseSizesDataGrid)),
+            _finopsDatabaseSizesLoads.ApplyAsync(token, () => tablesRead,
+                rows => ViewerServerTab.ClientStep(timer, "table sizes bind", () => BindFinOpsTableSizes(rows, server)),
+                () => IsPicked(server), () => ShowFailedRead(server, FinOpsTableSizesDataGrid)));
     }
 
     /// <summary>#6388: Table &amp; Index Sizes under the database files, the same shared read as the web's <c>get_table_index_sizes</c>
     /// (one page of the largest tables, one row past it observing truncation). A moment, not the toolbar's window. The caller starts
     /// the read (#8549) so it runs beside the database sizes read.</summary>
-    private async Task LoadFinOpsTableSizesAsync(Task<List<TableSizeGrowthRow>> tablesRead, ViewerLoadTimer? timer)
+    private void BindFinOpsTableSizes(List<TableSizeGrowthRow> rows, DarlingServer server)
     {
-        var rows = await tablesRead;
-        ViewerServerTab.ClientStep(timer, "table sizes bind", () =>
-        {
-            var truncated = rows.Count > DarlingTableSizeGrowthReader.TopTables;
-            var page = truncated ? rows.Take(DarlingTableSizeGrowthReader.TopTables).ToList() : rows;
+        var truncated = rows.Count > DarlingTableSizeGrowthReader.TopTables;
+        var page = truncated ? rows.Take(DarlingTableSizeGrowthReader.TopTables).ToList() : rows;
 
-            FinOpsTableSizesDataGrid.ItemsSource = page;
-            FinOpsNoTableSizesMessage.Visibility = page.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            FinOpsTableSizesNote.Text = page.Count == 0
-                ? ""
-                : $"{CountText.Plural(page.Count, "table")}, largest first, at the {HistoryTime.SnapshotCollected(page[0].LatestSnapshotTime, "--")} snapshot"
-                  + (truncated ? $"; the {DarlingTableSizeGrowthReader.TopTables} largest of more" : "")
-                  + (page[0].DaysOfData < 30 ? $"; the store holds {CountText.Plural(page[0].DaysOfData, "day")} of snapshots, so growth the history does not reach shows n/a" : "");
-        });
+        FinOpsTableSizesDataGrid.ItemsSource = page;
+        FinOpsNoTableSizesMessage.Visibility = page.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        FinOpsTableSizesNote.Text = page.Count == 0
+            ? ""
+            : $"{CountText.Plural(page.Count, "table")}, largest first, at the {HistoryTime.SnapshotCollected(page[0].LatestSnapshotTime, "--")} snapshot"
+              + (truncated ? $"; the {DarlingTableSizeGrowthReader.TopTables} largest of more" : "")
+              + (page[0].DaysOfData < 30 ? $"; the store holds {CountText.Plural(page[0].DaysOfData, "day")} of snapshots, so growth the history does not reach shows n/a" : "");
+        MarkShown(FinOpsTableSizesDataGrid, server);
     }
 
     // ── Version Store (PVS) ──
@@ -519,21 +557,24 @@ public partial class FinOpsTab
            family as Storage Growth. Top-5 databases by current PVS size, 7 days of hourly points. */
         var trendRead = ViewerServerTab.Timed(timer, "version store trend read", _dataService.GetPvsTrendAsync(server.ServerId, DateTime.UtcNow.AddDays(-7), SelectedDatabaseFilter));
 
-        var (data, secondaryNote) = await statsRead;
-        ViewerServerTab.ClientStep(timer, "version store grid bind", () =>
-        {
-            /* #7706: a database held only as an availability group secondary copy has no row here; the strip says so, as the web page does. */
-            FinOpsPvsSecondaryNote.Text = secondaryNote ?? "";
-            FinOpsPvsSecondaryNote.Visibility = secondaryNote is null ? Visibility.Collapsed : Visibility.Visible;
-            _finopsPvsStatsFilterMgr!.UpdateData(data);
-            FinOpsNoPvsStatsMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            FinOpsPvsCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
-            MarkShown(FinOpsPvsStatsDataGrid, server);
-        });
-
-        var trend = await trendRead;
-        ViewerServerTab.ClientStep(timer, "version store trend chart", () => RenderPvsTrendChart(trend));
-        MarkShown(FinOpsPvsTrendChart, server);
+        var token = _finopsPvsLoads.Begin();
+        await Task.WhenAll(
+            _finopsPvsLoads.ApplyAsync(token, () => statsRead, stats => ViewerServerTab.ClientStep(timer, "version store grid bind", () =>
+            {
+                var (data, secondaryNote) = stats;
+                /* #7706: a database held only as an availability group secondary copy has no row here; the strip says so, as the web page does. */
+                FinOpsPvsSecondaryNote.Text = secondaryNote ?? "";
+                FinOpsPvsSecondaryNote.Visibility = secondaryNote is null ? Visibility.Collapsed : Visibility.Visible;
+                _finopsPvsStatsFilterMgr!.UpdateData(data);
+                FinOpsNoPvsStatsMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                FinOpsPvsCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
+                MarkShown(FinOpsPvsStatsDataGrid, server);
+            }), () => IsPicked(server), () => ShowFailedRead(server, FinOpsPvsStatsDataGrid)),
+            _finopsPvsLoads.ApplyAsync(token, () => trendRead, trend => ViewerServerTab.ClientStep(timer, "version store trend chart", () =>
+            {
+                RenderPvsTrendChart(trend);
+                MarkShown(FinOpsPvsTrendChart, server);
+            }), () => IsPicked(server), () => ShowFailedRead(server, FinOpsPvsTrendChart)));
     }
 
     /// <summary>
@@ -585,20 +626,22 @@ public partial class FinOpsTab
     private async Task LoadFinOpsApplicationConnectionsAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
-        var data = await ViewerServerTab.Timed(timer, "application connections read", _dataService.GetApplicationConnectionsAsync(server.ServerId));
-        ViewerServerTab.ClientStep(timer, "application connections bind", () =>
-        {
-            _finopsAppConnectionsFilterMgr!.UpdateData(data);
-            FinOpsNoAppConnectionsMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            FinOpsAppConnectionsCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "application") : "";
-            MarkShown(FinOpsApplicationConnectionsDataGrid, server);
-        });
+        await _finopsAppConnectionsLoads.RunAsync(
+            () => ViewerServerTab.Timed(timer, "application connections read", _dataService.GetApplicationConnectionsAsync(server.ServerId)),
+            data => ViewerServerTab.ClientStep(timer, "application connections bind", () =>
+            {
+                _finopsAppConnectionsFilterMgr!.UpdateData(data);
+                FinOpsNoAppConnectionsMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                FinOpsAppConnectionsCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "application") : "";
+                MarkShown(FinOpsApplicationConnectionsDataGrid, server);
+            }),
+            () => IsPicked(server), () => ShowFailedRead(server, FinOpsApplicationConnectionsDataGrid));
     }
 
     // ── High Impact ──
 
     /// <summary>#12948: the empty text of a panel over raw rows, which says so when its collector did not watch the whole range. Null when the panel has rows.</summary>
-    private async Task<string?> WatchedEmptyTextAsync(string collectorName, string usual, int rowCount, int hoursBack)
+    private async Task<string?> WatchedEmptyTextAsync(DarlingServer server, string collectorName, string usual, int rowCount, int hoursBack)
     {
         if (rowCount > 0)
         {
@@ -606,7 +649,7 @@ public partial class FinOpsTab
         }
 
         var now = DateTime.UtcNow;
-        return await _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, now.AddHours(-hoursBack), now, readRaw: true) ?? usual;
+        return await _dataService.EmptyRangeClaimAsync(server.ServerId, collectorName, now.AddHours(-hoursBack), now, readRaw: true) ?? usual;
     }
 
     private async Task LoadFinOpsHighImpactAsync() => await LoadFinOpsHighImpactAsync(null);
@@ -620,7 +663,7 @@ public partial class FinOpsTab
             {
                 var data = await ViewerServerTab.Timed(timer, "high impact queries read", _dataService.GetHighImpactQueriesAsync(server.ServerId, hoursBack));
                 foreach (var row in data) row.Server = server;
-                return (Data: data, EmptyText: await WatchedEmptyTextAsync("query_stats", "No high-impact queries found for this time range.", data.Count, hoursBack));
+                return (Data: data, EmptyText: await WatchedEmptyTextAsync(server, "query_stats", "No high-impact queries found for this time range.", data.Count, hoursBack));
             },
             answer => ViewerServerTab.ClientStep(timer, "high impact queries bind", () =>
             {
@@ -630,7 +673,8 @@ public partial class FinOpsTab
                 FinOpsHighImpactNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 FinOpsHighImpactCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "high-impact query", "high-impact queries") : "";
                 MarkShown(FinOpsHighImpactDataGrid, server);
-            }));
+            }),
+            StillPicked(server, FinOpsHighImpactTimeRangeCombo), () => ShowFailedRead(server, FinOpsHighImpactDataGrid));
     }
 
     // ── Optimization (idle DBs + tempdb + wait categories + expensive queries + memory grants) ──
@@ -654,21 +698,32 @@ public partial class FinOpsTab
     private async Task LoadFinOpsIdleDatabasesAsync()
     {
         var server = _server;
-        var (covered, data) = await _dataService.GetIdleDatabaseReadAsync(server.ServerId);
-        _finopsIdleDbsFilterMgr!.UpdateData(data);
-        FinOpsIdleDatabasesNoDataMessage.Text = DarlingFinOpsOptimizationReader.IdleDatabasesEmptyText(covered);
-        FinOpsIdleDatabasesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        FinOpsIdleDatabasesCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "idle database") : "";
-        MarkShown(FinOpsIdleDatabasesDataGrid, server);
+        await _finopsIdleDatabasesLoads.RunAsync(
+            () => _dataService.GetIdleDatabaseReadAsync(server.ServerId),
+            answer =>
+            {
+                var (covered, data) = answer;
+                _finopsIdleDbsFilterMgr!.UpdateData(data);
+                FinOpsIdleDatabasesNoDataMessage.Text = DarlingFinOpsOptimizationReader.IdleDatabasesEmptyText(covered);
+                FinOpsIdleDatabasesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                FinOpsIdleDatabasesCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "idle database") : "";
+                MarkShown(FinOpsIdleDatabasesDataGrid, server);
+            },
+            () => IsPicked(server), () => ShowFailedRead(server, FinOpsIdleDatabasesDataGrid));
     }
 
     private async Task LoadFinOpsTempdbSummaryAsync()
     {
         var server = _server;
-        var data = await _dataService.GetTempdbSummaryAsync(server.ServerId);
-        _finopsTempdbFilterMgr!.UpdateData(data);
-        FinOpsTempdbPressureNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        MarkShown(FinOpsTempdbPressureDataGrid, server);
+        await _finopsTempdbLoads.RunAsync(
+            () => _dataService.GetTempdbSummaryAsync(server.ServerId),
+            data =>
+            {
+                _finopsTempdbFilterMgr!.UpdateData(data);
+                FinOpsTempdbPressureNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                MarkShown(FinOpsTempdbPressureDataGrid, server);
+            },
+            () => IsPicked(server), () => ShowFailedRead(server, FinOpsTempdbPressureDataGrid));
     }
 
     private async Task LoadFinOpsWaitCategorySummaryAsync()
@@ -679,13 +734,14 @@ public partial class FinOpsTab
             async () =>
             {
                 var data = await _dataService.GetWaitCategorySummaryAsync(server.ServerId, hoursBack);
-                return (Data: data, EmptyText: await WatchedEmptyTextAsync("wait_stats", "No wait stats data available", data.Count, hoursBack));
+                return (Data: data, EmptyText: await WatchedEmptyTextAsync(server, "wait_stats", "No wait stats data available", data.Count, hoursBack));
             },
             answer =>
             {
                 ShowWaitCategorySummary(answer.Data, answer.EmptyText, hoursBack);
                 MarkShown(FinOpsWaitCategorySummaryDataGrid, server);
-            });
+            },
+            StillPicked(server, FinOpsWaitStatsTimeRangeCombo), () => ShowFailedRead(server, FinOpsWaitCategorySummaryDataGrid));
     }
 
     private void ShowWaitCategorySummary(List<WaitCategorySummaryRow> data, string? emptyText, int hoursBack)
@@ -715,13 +771,14 @@ public partial class FinOpsTab
             async () =>
             {
                 var data = await _dataService.GetExpensiveQueriesAsync(server.ServerId, hoursBack);
-                return (Data: data, EmptyText: await WatchedEmptyTextAsync("query_stats", "No expensive queries found", data.Count, hoursBack));
+                return (Data: data, EmptyText: await WatchedEmptyTextAsync(server, "query_stats", "No expensive queries found", data.Count, hoursBack));
             },
             answer =>
             {
                 ShowExpensiveQueries(answer.Data, answer.EmptyText, hoursBack);
                 MarkShown(FinOpsExpensiveQueriesDataGrid, server);
-            });
+            },
+            StillPicked(server, FinOpsExpensiveQueriesTimeRangeCombo), () => ShowFailedRead(server, FinOpsExpensiveQueriesDataGrid));
     }
 
     private void ShowExpensiveQueries(List<ExpensiveQueryRow> data, string? emptyText, int hoursBack)
@@ -750,12 +807,20 @@ public partial class FinOpsTab
     private async Task LoadFinOpsMemoryGrantEfficiencyAsync()
     {
         var server = _server;
-        /* The rows' days are counted in the selected time display on this server's clock, as every other time on the page reads. */
-        var dayZone = await _dataService.DisplayDayZoneAsync(server.ServerId);
-        var data = await _dataService.GetMemoryGrantEfficiencyAsync(server.ServerId, dayZone);
-        _finopsMemoryGrantFilterMgr!.UpdateData(data);
-        FinOpsMemoryGrantEfficiencyNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        MarkShown(FinOpsMemoryGrantEfficiencyDataGrid, server);
+        await _finopsMemoryGrantLoads.RunAsync(
+            async () =>
+            {
+                /* The rows' days are counted in the selected time display on this server's clock, as every other time on the page reads. */
+                var dayZone = await _dataService.DisplayDayZoneAsync(server.ServerId);
+                return await _dataService.GetMemoryGrantEfficiencyAsync(server.ServerId, dayZone);
+            },
+            data =>
+            {
+                _finopsMemoryGrantFilterMgr!.UpdateData(data);
+                FinOpsMemoryGrantEfficiencyNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                MarkShown(FinOpsMemoryGrantEfficiencyDataGrid, server);
+            },
+            () => IsPicked(server), () => ShowFailedRead(server, FinOpsMemoryGrantEfficiencyDataGrid));
     }
 
     // ── Server Inventory (cross-server) ──
@@ -768,8 +833,22 @@ public partial class FinOpsTab
     /// <summary>#8549: the inventory read and the fleet metrics read are each booked on the load's clock by name.</summary>
     private async Task LoadFinOpsServerInventoryAsync(ViewerLoadTimer? timer)
     {
-        var token = _finopsInventoryLoads.Begin();
         var includeRemoved = FinOpsServerChoice.IncludeRemoved(FinOpsShowRemovedCheck.IsChecked);
+        /* The list holds the whole fleet, so another picked server does not drop it. */
+        await _finopsInventoryLoads.RunAsync(
+            () => ReadServerInventoryAsync(includeRemoved, timer),
+            servers =>
+            {
+                _finopsServerInventoryFilterMgr!.UpdateData(servers);
+                FinOpsNoServerInventoryMessage.Text = FinOpsServerChoice.InventoryEmptyText((ServerSelector.ItemsSource as IEnumerable<DarlingServer>)?.ToList());
+                FinOpsNoServerInventoryMessage.Visibility = servers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                FinOpsServerInventoryCountIndicator.Text = FinOpsServerChoice.InventoryCountText(servers.Count, includeRemoved);
+            },
+            () => FinOpsServerChoice.IncludeRemoved(FinOpsShowRemovedCheck.IsChecked) == includeRemoved);
+    }
+
+    private async Task<List<ServerPropertyRow>> ReadServerInventoryAsync(bool includeRemoved, ViewerLoadTimer? timer)
+    {
         var servers = await ViewerServerTab.Timed(timer, "server inventory read", _dataService.GetServerInventoryAsync(includeRemoved));
 
         /* Overlay each server's collected metrics + health score (mirrors Lite's LoadServerInventoryAsync minus the live query).
@@ -777,7 +856,6 @@ public partial class FinOpsTab
            this loop used to need (#3016) existed only to bound how many PER-SERVER reads ran concurrently,
            and there is now exactly one read total. */
         var metrics = await ViewerServerTab.Timed(timer, "server metrics read", _dataService.GetServerMetricsAsync());
-        if (!_finopsInventoryLoads.IsCurrent(token)) return;
         foreach (var item in servers)
         {
             if (metrics.TryGetValue(item.ServerId, out var row))
@@ -792,10 +870,7 @@ public partial class FinOpsTab
             }
         }
 
-        _finopsServerInventoryFilterMgr!.UpdateData(servers);
-        FinOpsNoServerInventoryMessage.Text = FinOpsServerChoice.InventoryEmptyText((ServerSelector.ItemsSource as IEnumerable<DarlingServer>)?.ToList());
-        FinOpsNoServerInventoryMessage.Visibility = servers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        FinOpsServerInventoryCountIndicator.Text = FinOpsServerChoice.InventoryCountText(servers.Count, includeRemoved);
+        return servers;
     }
 
     // ── Refresh buttons + time-range combos (all route through the shell's overlap-guarded loop where they
@@ -826,13 +901,13 @@ public partial class FinOpsTab
     private async void FinOpsWaitStatsTimeRange_Changed(object? sender, TimeRangeChangedEventArgs e)
     {
         if (!IsLoaded) return;
-        await RunFinOpsLoad(LoadFinOpsWaitCategorySummaryAsync, FinOpsWaitCategorySummaryDataGrid);
+        await RunFinOpsLoad(LoadFinOpsWaitCategorySummaryAsync);
     }
 
     private async void FinOpsExpensiveQueriesTimeRange_Changed(object? sender, TimeRangeChangedEventArgs e)
     {
         if (!IsLoaded) return;
-        await RunFinOpsLoad(LoadFinOpsExpensiveQueriesAsync, FinOpsExpensiveQueriesDataGrid);
+        await RunFinOpsLoad(LoadFinOpsExpensiveQueriesAsync);
     }
 
     private async void FinOpsHighImpactTimeRange_Changed(object? sender, TimeRangeChangedEventArgs e)
@@ -904,20 +979,23 @@ public partial class FinOpsTab
         }
     }
 
-    /// <summary>Runs a FinOps loader with the same status-bar error surfacing the shell's <see cref="LoadInnerTabAsync"/> uses.</summary>
-    private async Task RunFinOpsLoad(Func<Task> loader, params FrameworkElement[] panels)
+    /// <summary>Runs a FinOps loader with the same status-bar error surfacing the shell's <see cref="LoadInnerTabAsync"/> uses. The loader marks its own panels.</summary>
+    private async Task RunFinOpsLoad(Func<Task> loader)
     {
-        var boundBefore = _bindCount;
+        if (ServerSelector.SelectedItem is not DarlingServer server)
+        {
+            return;
+        }
+
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             await loader();
-            StatusChanged?.Invoke($"{_server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
+            ReportRefreshed(server);
         }
         catch (Exception ex)
         {
-            ShowFailedRead(boundBefore, panels);
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: FinOps", null, clock.ElapsedMilliseconds, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{server.DisplayName}: FinOps", null, clock.ElapsedMilliseconds, ex));
         }
     }
 }

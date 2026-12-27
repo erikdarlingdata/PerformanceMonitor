@@ -31,11 +31,9 @@ public partial class FinOpsTab
         FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
         FinOpsRecommendationsNoCostNote.Visibility = server.MonthlyCostUsd > 0 || server.IsPostgres ? Visibility.Collapsed : Visibility.Visible;
         FinOpsRecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
-        try
-        {
-            await _finopsRecommendationsLoads.RunAsync(
-                () => ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsViewAsync(server)),
-                view => ViewerServerTab.ClientStep(timer, "recommendations bind", () =>
+        await _finopsRecommendationsLoads.RunAsync(
+            () => ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsViewAsync(server)),
+            view => ViewerServerTab.ClientStep(timer, "recommendations bind", () =>
             {
                 /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
                 FinOpsRecommendationsSecondaryNote.Text = view.Note ?? "";
@@ -46,15 +44,15 @@ public partial class FinOpsTab
                 FinOpsRecommendationsNoDataMessage.Visibility = view.Rows.Count == 0 && view.EmptyText is not null ? Visibility.Visible : Visibility.Collapsed;
                 FinOpsRecommendationsCountIndicator.Text = view.NotCollected || (view.ChecksFailed && view.Rows.Count == 0) ? "" : FinOpsRecommendationsCountText.For(view.Rows.Count);
                 MarkShown(FinOpsRecommendationsDataGrid, server);
-            }));
-        }
-        catch
-        {
-            /* The shell's status bar carries the error; whatever ended the load, the count must not keep saying it is loading over the
-               rows the grid already shows. */
-            FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Failed;
-            throw;
-        }
+            }),
+            () => IsPicked(server),
+            () =>
+            {
+                /* The shell's status bar carries the error, and the count must not keep saying it is loading over the rows the
+                   grid already shows. */
+                FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Failed;
+                ShowFailedRead(server, FinOpsRecommendationsDataGrid);
+            });
     }
 
     /// <summary>Refresh button — re-runs the checks over the latest collected data with the shell's status-bar error surfacing.</summary>
