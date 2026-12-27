@@ -36,7 +36,7 @@ public sealed record ServerActionSwitchState(string Action, bool Valid, bool Ena
 /// <summary>One monitored server and its action switches (#6269).</summary>
 public sealed record ServerActionSwitchRow(int ServerId, string ServerName, string Engine, IReadOnlyList<ServerActionSwitchState> Actions)
 {
-    /// <summary>The engine the registry's raw spelling names (pg, aurora and mixed case read as PostgreSQL), through the one shared parser. Both screens label the engine from this (#6269).</summary>
+    /// <summary>The engine the registry's raw spelling names (pg, aurora and mixed case read as PostgreSQL), through the one shared parser (#6269).</summary>
     public CollectorTargetEngine EngineKind => MonitoredEngineKind.ParseConfiguredEngine(Engine);
 
     /// <summary>The platform the server reported on its last connect (<c>servers.engine_kind</c>), or null before the first one.</summary>

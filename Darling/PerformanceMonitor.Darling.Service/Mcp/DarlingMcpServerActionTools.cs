@@ -127,7 +127,7 @@ public sealed class DarlingMcpServerActionTools
         }
     }
 
-    /// <summary>The list as the MCP read and the web GET both answer it: <c>{servers_returned, servers: [{server_id, server_name, engine, engine_kind (postgresql|sqlserver), actions: [{action, valid, enabled, set_by, updated_at_utc}]}]}</c>.</summary>
+    /// <summary>The list as the MCP read and the web GET both answer it: <c>{servers_returned, servers: [{server_id, server_name, engine, engine_kind (postgresql|sqlserver), engine_name, actions: [{action, valid, enabled, set_by, updated_at_utc}]}]}</c>.</summary>
     internal static JsonObject ListToJson(System.Collections.Generic.IReadOnlyList<ServerActionSwitchRow> rows) => new()
     {
         ["servers_returned"] = rows.Count,
