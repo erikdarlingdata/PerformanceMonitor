@@ -336,7 +336,7 @@ public class PgSchemaDiffTests
         var after = before with { Schema = "other" };
         var index = Obj("index", 2, "ix", Index("public"), before);
         var result = Run(
-            [before, index], [after, Obj("index", 2, "ix", Index("other"), after, "other")]);
+            [before, index], [after, Obj("index", 2, "ix", Index("other"), after, "other") with { Hash = index.Hash }]);
 
         Assert.Equal("renamed t", Summary(result));
     }
