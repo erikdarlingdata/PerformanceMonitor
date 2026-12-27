@@ -293,7 +293,13 @@ public sealed partial class ViewerDataService
         var start = now - s_analysisWindow;
         var verdict = await CollectorWatchReader.JudgeAsync(
             _dataSource, serverId, null, isPostgres ? "pg_database_stats" : "wait_stats", start, now, formatTime, overRows: true,
-            onFailure: ex => ViewerLogger.Warn("Recommendations", $"watched range read failed: {ex.Message}"), cancellationToken: cancellationToken);
+            onFailure: ex =>
+            {
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    ViewerLogger.Warn("Recommendations", $"watched range read failed: {ex.Message}");
+                }
+            }, cancellationToken: cancellationToken);
         if (verdict.Sentence is not null || state.AnalysisTimeUtc >= start)
         {
             return verdict.Sentence;
@@ -313,7 +319,7 @@ public sealed partial class ViewerDataService
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             return await command.ExecuteScalarAsync(cancellationToken) is int minutes ? TimeSpan.FromMinutes(minutes) : TimeSpan.Zero;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             ViewerLogger.Warn("Recommendations", $"analysis interval read failed: {ex.Message}");
             return TimeSpan.Zero;

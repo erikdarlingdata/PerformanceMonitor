@@ -234,12 +234,14 @@ public sealed class ViewerServerTabFirstRefreshTests
         Assert.DoesNotContain("client fault", status);
     }
 
-    /// <summary>A server list reload with no sidebar row (the search matches none) loads the FinOps tab on screen when its server is gone, and
-    /// starts nothing when that server is still listed. The test holds the fleet lane, so a load asked for is one more pass of it.</summary>
+    /// <summary>A server list reload with no sidebar row (the search matches none) loads the FinOps or Recommendations tab on screen when its server is gone
+    /// (#13688), and starts nothing when that server is still listed. The test holds the fleet lane, so a load asked for is one more pass of it.</summary>
     [Theory]
-    [InlineData(true, 2)]
-    [InlineData(false, 1)]
-    public async Task AServerListReload_WithNoSidebarRow_LoadsFinOpsOnlyWhenItsServerIsGone(bool gone, int passesExpected)
+    [InlineData(true, 2, false)]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 2, true)]
+    [InlineData(false, 1, true)]
+    public async Task AServerListReload_WithNoSidebarRow_LoadsTheTabOnlyWhenItsServerIsGone(bool gone, int passesExpected, bool recommendations)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await QueryGridSeed.OpenScratchAsync(ct);
@@ -262,9 +264,22 @@ public sealed class ViewerServerTabFirstRefreshTests
             var w = Shell();
             var finOps = (FinOpsTab)w.FindName("FinOpsContent");
             finOps.Initialize(service, null);
-            finOps.SetServers(
-                [new DarlingServer(7104, "reload-gone-host", "gone", true, 16), new DarlingServer(7105, "reload-left-host", "left", true, 16)], 7104, keepSelection: false);
-            ((TabControl)w.FindName("MainTabs")).SelectedItem = w.FindName("FinOpsTab");
+            List<DarlingServer> servers = [new DarlingServer(7104, "reload-gone-host", "gone", true, 16), new DarlingServer(7105, "reload-left-host", "left", true, 16)];
+            var picker = recommendations ? (ComboBox)w.FindName("RecommendationsServerSelector") : (ComboBox)finOps.FindName("ServerSelector");
+            var cards = (ItemsControl)w.FindName("RecommendationsSectionsList");
+            string[] old = ["a card of the server before"];
+            if (recommendations)
+            {
+                picker.ItemsSource = servers;
+                picker.SelectedItem = servers[0];
+                cards.ItemsSource = old;
+            }
+            else
+            {
+                finOps.SetServers(servers, 7104, keepSelection: false);
+            }
+
+            ((TabControl)w.FindName("MainTabs")).SelectedItem = w.FindName(recommendations ? "RecommendationsTab" : "FinOpsTab");
             Field<FleetView>(w, "_fleet").SetSearch("matches no server");
             typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, service);
 
@@ -277,7 +292,11 @@ public sealed class ViewerServerTabFirstRefreshTests
             await (Task)typeof(MainWindow).GetMethod("LoadServersAsync", Instance)!.Invoke(w, [true])!;
             held.SetResult();
             await lane;
-            picked = ((DarlingServer)((ComboBox)finOps.FindName("ServerSelector")).SelectedItem).ServerId;
+            picked = ((DarlingServer)picker.SelectedItem).ServerId;
+            if (recommendations)
+            {
+                Assert.Equal(gone ? null : old, cards.ItemsSource);
+            }
         });
 
         Assert.Equal((gone ? 7105 : 7104, passesExpected), (picked, passes));
@@ -337,6 +356,213 @@ public sealed class ViewerServerTabFirstRefreshTests
             Assert.StartsWith("picked: refreshed", Assert.Single(status), StringComparison.Ordinal);
         });
     }
+
+    /// <summary>#13688: a pick during any read of the Recommendations tab ends that read and starts the picked server's load, whichever control
+    /// picked. From the pick on the tab says that it is loading, and the ended read says nothing, also when the driver reports a lost connection.</summary>
+    [Theory]
+    [InlineData(false, 0, false)]
+    [InlineData(true, 0, false)]
+    [InlineData(false, 1, false)]
+    [InlineData(false, 2, true)]
+    [InlineData(false, 3, false)]
+    [InlineData(false, 4, true)]
+    public void APickDuringARecommendationsRead_StartsThePickedServersLoad(bool bySidebar, int readsBefore, bool lostConnection)
+    {
+        RunThemed(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore { HangsUpOnCancel = lostConnection };
+            var w = RecommendationsShell(store);
+            var oneLoad = await OneLoad(w, store);
+            var status = (TextBlock)w.FindName("StatusText");
+            var note = (TextBlock)w.FindName("RecommendationsStatusText");
+            var cards = (ItemsControl)w.FindName("RecommendationsSectionsList");
+
+            var held = store.Hold();
+            var lane = Refresh(w);
+            await Within(held.Reached);
+            for (var read = 0; read < readsBefore; read++)
+            {
+                var following = store.Hold();
+                held.Open();
+                await Within(following.Reached);
+                held = following;
+            }
+
+            note.Text = "of the server before";
+            cards.ItemsSource = new[] { "a card of the server before" };
+            var before = store.Statements;
+            var next = store.Hold();
+            if (bySidebar)
+            {
+                typeof(MainWindow).GetMethod("SyncAggregateServerSelectors", Instance)!.Invoke(w, [s_picked]);
+                await Refresh(w);
+            }
+            else
+            {
+                ((ComboBox)w.FindName("RecommendationsServerSelector")).SelectedItem = s_picked;
+            }
+
+            var atThePick = (note.Text, cards.ItemsSource, status.Text, ((UIElement)w.FindName("RecommendationsLoadingText")).Visibility);
+            await Within(next.Reached);
+            Assert.Equal(("", null, "", Visibility.Visible), atThePick);
+            Assert.Equal("", status.Text);
+            store.LetThrough();
+            next.Open();
+            await Within(lane);
+
+            Assert.StartsWith("picked: refreshed", status.Text, StringComparison.Ordinal);
+            Assert.Equal(before + oneLoad, store.Statements);
+            Assert.Equal(Visibility.Collapsed, ((UIElement)w.FindName("RecommendationsLoadingText")).Visibility);
+        });
+    }
+
+    /// <summary>#13688: ten picks while the first read is out leave one load, the last one, and a refresh of the same server cancels nothing.</summary>
+    [Fact]
+    public void FastRecommendationsPicks_LeaveOneLoad()
+    {
+        RunThemed(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore();
+            var w = RecommendationsShell(store);
+            var oneLoad = await OneLoad(w, store);
+            var picker = (ComboBox)w.FindName("RecommendationsServerSelector");
+
+            var held = store.Hold();
+            var lane = Refresh(w);
+            await Within(held.Reached);
+            store.LetThrough();
+            var before = store.Statements;
+            for (var pick = 1; pick <= 10; pick++)
+            {
+                picker.SelectedItem = pick % 2 == 0 ? s_left : s_picked;
+            }
+
+            await Within(lane);
+            Assert.Equal(before + oneLoad, store.Statements);
+            Assert.StartsWith("left: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
+
+            before = store.Statements;
+            held = store.Hold();
+            lane = Refresh(w);
+            await Within(held.Reached);
+            await Refresh(w);
+            store.LetThrough();
+            held.Open();
+            await Within(lane);
+            Assert.Equal(before + 2 * oneLoad, store.Statements);
+        });
+    }
+
+    /// <summary>#13688: "Generate now" that did not complete says so beside the buttons after the tab's reload, which writes the same text.</summary>
+    [Fact]
+    public void AGenerateNow_ThatDidNotComplete_KeepsItsNoteAfterTheReload()
+    {
+        RunThemed(async () =>
+        {
+            using var store = new HeldStore { CommandResult = (ViewerDataService.StatusFailed, "held result") };
+            var w = RecommendationsShell(store);
+            var button = (Button)w.FindName("RecommendationsGenerateButton");
+            typeof(MainWindow).GetMethod("RecommendationsGenerateNow_Click", Instance)!.Invoke(w, [button, new RoutedEventArgs()]);
+            while (!button.IsEnabled)
+            {
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            }
+
+            Assert.StartsWith("left: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
+            Assert.Contains("held result", ((TextBlock)w.FindName("RecommendationsStatusText")).Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13688: a failed read of the server's clock does not leave the Recommendations tab saying that it is loading.</summary>
+    [Fact]
+    public void AFailedClockRead_DoesNotLeaveTheRecommendationsTabLoading()
+    {
+        RunThemed(async () =>
+        {
+            using var store = new HeldStore { Failing = "utc_offset_minutes IS NOT NULL" };
+            var w = RecommendationsShell(store);
+            await Within(Refresh(w));
+
+            Assert.Equal(Visibility.Collapsed, ((UIElement)w.FindName("RecommendationsLoadingText")).Visibility);
+            Assert.StartsWith("left: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13688: "Generate now" that fails after another server was picked writes nothing on that server's page, whether the request itself
+    /// failed or the pass did.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AGenerateNow_ThatEndsAfterAnotherPick_WritesNothing(bool passFailed)
+    {
+        RunThemed(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore
+            {
+                Failing = passFailed ? null : ViewerDataService.CommandPollSql,
+                CommandResult = (ViewerDataService.StatusFailed, "held result"),
+            };
+            var w = RecommendationsShell(store);
+            var note = (TextBlock)w.FindName("RecommendationsStatusText");
+            var button = (Button)w.FindName("RecommendationsGenerateButton");
+
+            var held = store.Hold();
+            typeof(MainWindow).GetMethod("RecommendationsGenerateNow_Click", Instance)!.Invoke(w, [button, new RoutedEventArgs()]);
+            await Within(held.Reached);
+            store.LetThrough();
+            typeof(MainWindow).GetMethod("SyncAggregateServerSelectors", Instance)!.Invoke(w, [s_picked]);
+            await Within(Refresh(w));
+            var (shown, before) = (note.Text, store.Statements);
+
+            held.Open();
+            while (!button.IsEnabled)
+            {
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            }
+
+            Assert.DoesNotContain("Analyzing", shown, StringComparison.Ordinal);
+            Assert.Equal(shown, note.Text);
+            /* The one read of the request's result. */
+            Assert.Equal(before + 1, store.Statements);
+        });
+    }
+
+    private static readonly DarlingServer s_left = new(7108, "left", "left", true, 16);
+
+    private static readonly DarlingServer s_picked = new(7109, "picked", "picked", true, 16);
+
+    /// <summary>The main window with the Recommendations tab on screen, <see cref="s_left"/> picked and nothing read yet.</summary>
+    private static MainWindow RecommendationsShell(HeldStore store)
+    {
+        var w = Shell();
+        var picker = (ComboBox)w.FindName("RecommendationsServerSelector");
+        picker.ItemsSource = new List<DarlingServer> { s_left, s_picked };
+        picker.SelectedItem = s_left;
+        ((TabControl)w.FindName("MainTabs")).SelectedItem = w.FindName("RecommendationsTab");
+        typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, new ViewerDataService(store.ConnectionString));
+        return w;
+    }
+
+    /// <summary>How many statements one load of the tab sends.</summary>
+    private static async Task<int> OneLoad(MainWindow w, HeldStore store)
+    {
+        await Within(Refresh(w));
+        var opened = store.Statements;
+        await Within(Refresh(w));
+        Assert.True(store.Statements > opened);
+        return store.Statements - opened;
+    }
+
+    private static Task Refresh(MainWindow w) => (Task)typeof(MainWindow).GetMethod("RefreshVisibleAsync", Instance)!.Invoke(w, null)!;
+
+    /// <summary>Reads that wait far longer than <see cref="Within"/>, so a held read ends by the pick and not by its own time limit.</summary>
+    private static ViewerReadFanOut.Scope LongReads() => ViewerReadFanOut.Of(ViewerReadFanOut.MaxConcurrentReads);
+
+    /// <summary>A guard against a wait that never ends. A test that passes does not come near it.</summary>
+    private static Task Within(Task wait) => wait.WaitAsync(TimeSpan.FromSeconds(20));
 
     private static T Field<T>(MainWindow w, string name) => (T)typeof(MainWindow).GetField(name, Instance)!.GetValue(w)!;
 
@@ -539,57 +765,6 @@ public sealed class ViewerServerTabFirstRefreshTests
 
         Assert.Equal(new List<int> { 2, 2, 2, 3 }, shown);
         Assert.DoesNotContain(true, failed);
-    }
-
-    /// <summary>The sidebar search matches only the removed server, so the reload has no sidebar row to load for, and the
-    /// Recommendations picker moves to the server that is left.</summary>
-    [Fact]
-    public void Recommendations_LoadsTheServerThePickerMovedTo_WhenNoSidebarRowIsLeft()
-    {
-        var picked = 0;
-        var loaded = false;
-        StaTestThread.Run(async () =>
-        {
-            var w = Shell();
-            typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, new ViewerDataService(ClosingStore));
-            var servers = new List<DarlingServer> { new(1, "alpha", "alpha", true, 16), new(2, "beta", "beta", true, 16) };
-            w.ReadServers = () => Task.FromResult(servers.ToList());
-            var order = (PerformanceMonitor.Ui.ReloadOrder)typeof(MainWindow).GetField("_recommendationsOrder", Instance)!.GetValue(w)!;
-            var fleet = (FleetView)typeof(MainWindow).GetField("_fleet", Instance)!.GetValue(w)!;
-            Task Reload() => (Task)typeof(MainWindow).GetMethod("LoadServersAsync", Instance)!.Invoke(w, [true])!;
-            try
-            {
-                await Reload();
-                w.RecommendationsServerSelector.SelectedItem = w.RecommendationsServerSelector.Items[0];
-                fleet.SetSearch("alpha");
-                var opened = order.Begin();
-                w.MainTabs.SelectedItem = w.RecommendationsTab;
-                await Within(() => !order.IsNewest(opened));
-                servers.RemoveAt(0);
-                var before = order.Begin();
-                await Reload();
-
-                /* The load waits its turn behind the one that opening the tab started. */
-                loaded = await Within(() => !order.IsNewest(before));
-                picked = (w.RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId ?? 0;
-            }
-            finally
-            {
-                w.Close();
-            }
-        });
-
-        Assert.Equal((2, true), (picked, loaded));
-
-        static async Task<bool> Within(Func<bool> done)
-        {
-            for (var i = 0; i < 1000 && !done(); i++)
-            {
-                await Task.Delay(20);
-            }
-
-            return done();
-        }
     }
 
     /// <summary>The main window, built and never shown. Its XAML asks for theme styles by StaticResource, so the Dark theme sits in the application

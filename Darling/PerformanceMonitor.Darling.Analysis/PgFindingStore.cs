@@ -652,15 +652,15 @@ ORDER BY local_bucket, story_path_hash";
 
     /// <summary>
     /// The latest run's findings, most severe first, including remediation_action_json. Off the analysis pass, so
-    /// failures give an empty list (#12291: <see cref="ReadLatestFindingsAsync"/> throws and takes a token).
+    /// failures give an empty list (#12291: <see cref="ReadLatestFindingsAsync"/> throws). A cancelled read throws (#13688).
     /// </summary>
-    public async Task<List<AnalysisFinding>> GetLatestFindingsAsync(int serverId)
+    public async Task<List<AnalysisFinding>> GetLatestFindingsAsync(int serverId, CancellationToken cancellationToken = default)
     {
         try
         {
-            return await ReadLatestFindingsAsync(serverId, CancellationToken.None);
+            return await ReadLatestFindingsAsync(serverId, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger?.LogError("[PgFindingStore] GetLatestFindingsAsync failed: {Message}", ex.Message);
             return [];
@@ -668,7 +668,7 @@ ORDER BY local_bucket, story_path_hash";
     }
 
     /// <summary>
-    /// #12291: <see cref="GetLatestFindingsAsync"/> without the swallow, and with a token. A failure throws, so a caller that must tell an
+    /// #12291: <see cref="GetLatestFindingsAsync"/> without the swallow. A failure throws, so a caller that must tell an
     /// unreadable store from a pass that raised nothing (the single-query read) does not take an empty list for an all-clear.
     /// </summary>
     public async Task<List<AnalysisFinding>> ReadLatestFindingsAsync(int serverId, CancellationToken cancellationToken)
@@ -786,20 +786,20 @@ ORDER BY local_bucket, story_path_hash";
     /// <summary>
     /// Muted rows visible to a server (own plus global, where <c>server_id</c> is NULL or the legacy 0), with
     /// <c>mute_id</c>. The viewer does not unmute a global row, which would unmute it everywhere. Failures give an
-    /// empty list. #2443 exempt: off the analysis pass, no pass token.
+    /// empty list. A cancelled read throws (#13688).
     /// </summary>
-    public async Task<List<MutedStory>> GetMutedStoriesAsync(int serverId)
+    public async Task<List<MutedStory>> GetMutedStoriesAsync(int serverId, CancellationToken cancellationToken = default)
     {
         var stories = new List<MutedStory>();
 
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, CancellationToken.None);
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, cancellationToken);
             using var command = new NpgsqlCommand(GetMutedStoriesSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
             command.Parameters.AddWithValue(serverId);
 
-            using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
                 stories.Add(new MutedStory(
                     reader.GetInt64(0),
@@ -810,7 +810,7 @@ ORDER BY local_bucket, story_path_hash";
                     reader.IsDBNull(5) ? null : reader.GetString(5)));
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger?.LogError("[PgFindingStore] GetMutedStoriesAsync failed: {Message}", ex.Message);
         }

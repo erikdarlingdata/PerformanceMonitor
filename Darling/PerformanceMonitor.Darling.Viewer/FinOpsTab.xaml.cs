@@ -44,7 +44,7 @@ public partial class FinOpsTab : UserControl
     /// <summary>Counts the loads the refresh loop began, so the shell can tell that one began while it read the server list.</summary>
     internal int RefreshesBegun { get; private set; }
 
-    private readonly FinOpsServerLoads _serverLoads = new();
+    private readonly PickedServerLoads _serverLoads = new();
 
     /// <summary>Raised after a load (or on failure) so the shell can surface progress/errors in its status bar.</summary>
     public event Action<string>? StatusChanged;

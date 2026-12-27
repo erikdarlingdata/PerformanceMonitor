@@ -15,10 +15,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The FinOps loads of the picked server (#13676). Each has a cancel of its own, handed to its reads by <see cref="ViewerReadScope"/>, so
+/// The loads one tab runs for its picked server (FinOps #13676, Recommendations #13688). Each has a cancel of its own, handed to its reads by <see cref="ViewerReadScope"/>, so
 /// leaving the server cannot reach a load that starts afterwards. UI thread only.
 /// </summary>
-internal sealed class FinOpsServerLoads
+internal sealed class PickedServerLoads
 {
     private readonly List<(CancellationTokenSource Cancel, Task Ended)> _running = [];
 

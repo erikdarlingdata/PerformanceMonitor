@@ -936,6 +936,7 @@ public partial class MainWindow : Window
                 _populatingRecoServers = true;
                 RecommendationsServerSelector.SelectedItem = match;
                 _populatingRecoServers = false;
+                LeaveRecommendationsServer();
             }
         }
 
@@ -1137,6 +1138,8 @@ public partial class MainWindow : Window
 
     private readonly ReloadOrder _recommendationsOrder = new();
 
+    private readonly PickedServerLoads _recommendationsLoads = new();
+
     private async Task LoadServersAsync(bool preserveSelection = false)
     {
         if (_dataService is null)
@@ -1190,6 +1193,11 @@ public partial class MainWindow : Window
             RecommendationsServerSelector.SelectedItem = ViewerServerSetSync.PickerSelectionAfterReload(
                 servers, preserveSelection ? previousRecoServer : null, sidebarServerId);
             _populatingRecoServers = false;
+            var recommendationsMoved = (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId != previousRecoServer;
+            if (recommendationsMoved)
+            {
+                LeaveRecommendationsServer();
+            }
 
             /* The FinOps aggregate tab has its OWN server selector too; hand it the same list. It keeps or falls
                back the same way, and suppresses its selector's SelectionChanged during population (like the
@@ -1208,12 +1216,11 @@ public partial class MainWindow : Window
                    the restore does not move the two pickers populated above to the sidebar's server. */
                 RestoreSidebarSelection(sidebarRow);
 
-                /* With no sidebar row (a search that matches no server) nothing was loaded, so a picker that had to leave a removed
-                   server loads its new one here. */
-                var recommendationsMoved = (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId != previousRecoServer;
+                /* With no sidebar row the restore loads nothing, so a FinOps or Recommendations tab on screen that moved to another server asks
+                   for its load here. */
                 if (sidebarRow is null
-                    && ((recommendationsMoved && ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))
-                        || (finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))))
+                    && ((finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
+                        || (recommendationsMoved && ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))))
                 {
                     _ = RefreshVisibleAsync();
                 }
@@ -2074,26 +2081,56 @@ public partial class MainWindow : Window
     /// Reads the latest analysis findings and the per-server analysis-state marker (V19) for the Recommendations tab's server and renders advise-only,
     /// incident-grouped cards. The marker separates the zero-finding cases: "still collecting" (the engine skipped for its 24h data-span gate),
     /// "collection appears broken" (span gate passed, nothing collected, #3524, #3551), and a genuine all-clear.
+    /// True when this load ended as the newest one, so the tab shows its answer.
     /// </summary>
-    private async Task LoadRecommendationsAsync()
+    private async Task<bool> LoadRecommendationsAsync()
     {
         if (_dataService is null)
         {
-            return;
+            return false;
         }
 
         var load = _recommendationsOrder.Begin();
+        if (_recommendationsLoads.Leaving is { } leaving)
+        {
+            await leaving;
+            /* A pick or a load that came during this wait has its own load. */
+            if (!_recommendationsOrder.IsNewest(load))
+            {
+                return false;
+            }
+        }
+
         if (RecommendationsServerSelector.SelectedItem is not DarlingServer server)
         {
             ApplyRecommendationsViewModel(
                 RecommendationsViewModel.FromFindings(Array.Empty<ViewerFindingRow>(), string.Empty));
             RecommendationsStatusText.Text = string.Empty;
-            return;
+            return false;
         }
 
         ApplyRecommendationsViewModel(RecommendationsViewModel.Loading());
+        await _recommendationsLoads.RunAsync(async left =>
+        {
+            try
+            {
+                await LoadRecommendationsAsync(_dataService, server, load, left);
+            }
+            catch (Exception) when (left.IsCancellationRequested)
+            {
+                /* The driver can report the cancel as a failure of its own. The picked server's load owns the tab. */
+            }
+        });
+        return _recommendationsOrder.IsNewest(load);
+    }
 
-        var rows = await _dataService.GetLatestFindingsAsync(server.ServerId);
+    /// <param name="store">The store to read.</param>
+    /// <param name="server">The server picked when the load began.</param>
+    /// <param name="load">The load's number in <see cref="_recommendationsOrder"/>.</param>
+    /// <param name="left">Cancelled when another server is picked (#13688). Every read takes it.</param>
+    private async Task LoadRecommendationsAsync(ViewerDataService store, DarlingServer server, int load, System.Threading.CancellationToken left)
+    {
+        var rows = await store.GetLatestFindingsAsync(server.ServerId, left);
 
         /* Read the per-server analysis-state marker (V19) the Darling service persists after each pass, so
            a zero-finding read on a young deployment renders "still collecting" (the engine skipped for its
@@ -2101,33 +2138,41 @@ public partial class MainWindow : Window
            marker's false-with-a-message shape) renders "collection appears broken". The marker only decides
            the ZERO-finding case; a server with findings shows them regardless. Null (no pass
            has finished), a failed read (#12948) and a pass over hours nothing watched (#13021) are no all-clear. */
-        var analysisState = await _dataService.GetAnalysisStateAsync(server.ServerId);
+        var analysisState = await store.GetAnalysisStateAsync(server.ServerId, left);
 
         /* #4766: the Ask-AI prompt names each finding's window in the SELECTED server's local time, so the cards
            take that server's own clock (its time zone where SQL Server reported one, else its offset), from the
            per-server source the viewer's other reads use, and convert each end of the window at its own instant.
            This used to be the viewer machine's offset in force now, added to every window: another zone's clock
            for a server elsewhere, and an hour off for a finding from before a daylight saving change. A server
-           with no collected clock yet gets the machine's offset, which is what Server mode shows for it, not UTC. */
-        var serverClock = ViewerTimeHelper.ClockForServerOrMachine(
-            await _dataService.GetServerClocksAsync(server.ServerId, System.Threading.CancellationToken.None),
-            server.ServerId, TimeZoneInfo.Local, DateTime.UtcNow);
+           with no collected clock yet gets the machine's offset, which is what Server mode shows for it, not UTC. So does one whose clock read failed (#13688): no other read here throws. */
+        var clocks = new Dictionary<int, PerformanceMonitor.Analysis.Baselines.ServerClock>();
+        try
+        {
+            clocks = await store.GetServerClocksAsync(server.ServerId, left);
+        }
+        catch (Exception ex) when (!left.IsCancellationRequested)
+        {
+            ViewerLogger.Warn("Recommendations", $"server clock read failed for {server.DisplayName}: {ex.Message}");
+        }
+
+        var serverClock = ViewerTimeHelper.ClockForServerOrMachine(clocks, server.ServerId, TimeZoneInfo.Local, DateTime.UtcNow);
 
         var unwatchedNote = rows.Count == 0 && analysisState is { ReadFailed: false, InsufficientData: false, WindowEmpty: false }
-            ? await _dataService.UnwatchedAnalysisNoteAsync(server.ServerId, server.IsPostgres, analysisState,
-                at => ViewerTimeHelper.FormatForDisplay(at, ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, serverClock), "yyyy-MM-dd HH:mm"))
+            ? await store.UnwatchedAnalysisNoteAsync(server.ServerId, server.IsPostgres, analysisState,
+                at => ViewerTimeHelper.FormatForDisplay(at, ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, serverClock), "yyyy-MM-dd HH:mm"), left)
             : null;
 
         /* #5558: the shared note when this server's node holds a secondary availability group copy of any database. */
-        var replicaNote = await _dataService.GetSecondaryReplicaNoteAsync(server.ServerId);
+        var replicaNote = await store.GetSecondaryReplicaNoteAsync(server.ServerId, left);
 
         /* The store's forcing and automatic-plan-correction state for the force-plan targets these findings carry: a
            card gives no force statement for a plan the store blocks. A failed read does not fail the tab; the states
            are then null and the reason opens each force-plan card's copy-paste text. */
         var (forcePlanStates, forcePlanStateUnavailableReason) =
-            await _dataService.GetForcePlanTargetStatesAsync(server.ServerId, rows);
+            await store.GetForcePlanTargetStatesAsync(server.ServerId, rows, left);
 
-        /* #13634: "Generate now" loads beside the tab's own refresh, which can be for a server picked since. */
+        /* #13634: "Generate now" loads beside the tab's own refresh, and a pick makes every running load out of date. */
         if (!_recommendationsOrder.IsNewest(load))
         {
             return;
@@ -2161,6 +2206,25 @@ public partial class MainWindow : Window
             RecommendationsStatusText.Text, server.CardStatus == ServerCollectionStatus.Offline);
         SetTabStatus(RecommendationsTab, $"{server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
     }
+
+    /// <summary>
+    /// The picker moved to another server (#13688), so the running loads are cancelled and can no longer draw, and nothing of the server before
+    /// stays on the tab. The caller starts the new server's load when the tab is on screen. Off screen, opening the tab does.
+    /// </summary>
+    private void LeaveRecommendationsServer()
+    {
+        _recommendationsOrder.Begin();
+        _recommendationsLoads.Leave();
+        ApplyRecommendationsViewModel(RecommendationsServerSelector.SelectedItem is DarlingServer
+            ? RecommendationsViewModel.Loading()
+            : RecommendationsViewModel.FromFindings(Array.Empty<ViewerFindingRow>(), string.Empty));
+        RecommendationsSectionsList.ItemsSource = null;
+        RecommendationsStatusText.Text = string.Empty;
+        SetTabStatus(RecommendationsTab, string.Empty);
+    }
+
+    private bool RecommendationsShows(DarlingServer server) =>
+        (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId == server.ServerId;
 
     /// <summary>Swaps the visible content region to match the view-model's state (mirrors Lite's ApplyViewModel).</summary>
     private void ApplyRecommendationsViewModel(RecommendationsViewModel vm)
@@ -2230,6 +2294,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        LeaveRecommendationsServer();
         await RefreshVisibleAsync();
     }
 
@@ -2238,7 +2303,8 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// "Generate now": asks the Darling service for an immediate analysis pass through <c>analyze_now</c>, then refreshes the cards. Disabled on a
-    /// read-only seat. A timeout surfaces a "still running" note.
+    /// read-only seat. A timeout surfaces a "still running" note. Once another server is picked the pass goes on, and its end writes nothing on the
+    /// tab (#13688). Every failure goes to the log, since a newer load can replace the note.
     /// </summary>
     private async void RecommendationsGenerateNow_Click(object sender, RoutedEventArgs e)
     {
@@ -2257,16 +2323,22 @@ public partial class MainWindow : Window
         try
         {
             var result = await _dataService.RequestAnalyzeNowAsync(server.ServerId);
+            string? note = null;
             if (result is null)
             {
-                RecommendationsStatusText.Text = "Analysis is still running: refresh in a moment.";
+                note = "Analysis is still running: refresh in a moment.";
             }
             else if (result.Status != ViewerDataService.StatusSucceeded)
             {
-                RecommendationsStatusText.Text = $"Analysis did not complete: {result.ResultStatus}";
+                note = $"Analysis did not complete: {result.ResultStatus}";
+                ViewerLogger.Warn("Recommendations", $"Generate now for {server.DisplayName}: {note}");
             }
 
-            await LoadRecommendationsAsync();
+            /* The load writes the same text, so the note comes after it. */
+            if (RecommendationsShows(server) && await LoadRecommendationsAsync() && note is not null)
+            {
+                RecommendationsStatusText.Text = note;
+            }
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -2278,7 +2350,11 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            RecommendationsStatusText.Text = $"Generate now failed: {ex.Message}";
+            ViewerLogger.Warn("Recommendations", $"Generate now failed for {server.DisplayName}: {ex.Message}");
+            if (RecommendationsShows(server))
+            {
+                RecommendationsStatusText.Text = $"Generate now failed: {ex.Message}";
+            }
         }
         finally
         {
@@ -2390,7 +2466,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            RecommendationsStatusText.Text = $"Open in Active Queries failed: {ex.Message}";
+            RecommendationsStatusText.Text = $"Open in Active Queries failed for {server.DisplayName}: {ex.Message}";
         }
     }
 
