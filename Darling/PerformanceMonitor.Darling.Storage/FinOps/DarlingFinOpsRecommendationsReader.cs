@@ -343,18 +343,19 @@ ORDER BY lower(database_name), database_name";
                 var isEnterprise = FinOpsRecommendationFigures.EditionNeedsLicensingAdvice(f.Edition);
 
                 // TDE is only the deciding factor on pre-2019 Enterprise — read the config snapshot just then.
-                var tdeDbNames = new List<string>();
+                List<string>? tdeDbNames = null;
                 var tdeSecondaryOnly = false;
                 if (isEnterprise && f.MajorVersion < 15)
                 {
-                    var tdeAllNames = FinOpsRecommendationFigures.SelectTdeDatabaseNames(
-                        await GetDatabaseEncryptionFactsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken));
+                    var encryption = await GetDatabaseEncryptionFactsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+                    var tdeAllNames = FinOpsRecommendationFigures.SelectTdeDatabaseNames(encryption);
                     /* #5558: a secondary copy's TDE is the primary's to report. When every TDE database here is a secondary copy,
                        "no Enterprise-only features" would be false and the blocker is the primary's, so the audit says nothing
                        (a secondary-role instance keeps its own edition note, which never reads this list). */
-                    tdeDbNames = AgReplicaScope.WithoutSecondaries(tdeAllNames, secondaryDatabases)
+                    var tdeHere = AgReplicaScope.WithoutSecondaries(tdeAllNames, secondaryDatabases)
                         .Where(name => !CurrentDatabaseScope.IsDropped(currentDatabases, name)).ToList();
-                    tdeSecondaryOnly = tdeAllNames.Count > 0 && tdeDbNames.Count == 0
+                    tdeDbNames = encryption.Count > 0 ? tdeHere : null;
+                    tdeSecondaryOnly = tdeAllNames.Count > 0 && tdeHere.Count == 0
                         && !string.Equals(f.AgReplicaRole.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase);
                 }
 
