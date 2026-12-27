@@ -245,26 +245,6 @@ public sealed partial class ViewerDataService
             EXISTS (SELECT 1 FROM query_snapshots WHERE server_id = $1)
         """;
 
-    /// <summary>
-    /// The log note of the run that wrote the capture at $2 on server $1 (#13682). A log row is stamped when its run ends, and the runs of
-    /// one server never overlap, so the writer is the first run logged from $2 on, unless another capture lies between the two. The
-    /// row count has to agree as well: a run whose log row was lost leaves the next run in first place.
-    /// </summary>
-    internal const string SnapshotRunNoteSql = """
-        SELECT run.error_message
-        FROM (SELECT collection_time, rows_collected, error_message
-              FROM collection_log
-              WHERE server_id = $1
-              AND   collector_name = 'query_snapshots'
-              AND   collection_time >= $2
-              AND   collection_time <= $2 + INTERVAL '1 hour'
-              ORDER BY collection_time
-              LIMIT 1) AS run
-        WHERE run.error_message IS NOT NULL
-        AND   run.rows_collected = (SELECT COUNT(*) FROM query_snapshots WHERE server_id = $1 AND collection_time = $2)
-        AND   NOT EXISTS (SELECT 1 FROM query_snapshots WHERE server_id = $1 AND collection_time > $2 AND collection_time <= run.collection_time)
-        """;
-
     /// <summary>Active-Queries grid rows over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], newest
     /// <see cref="MaxLatestQuerySnapshotRows"/> only. TotalCount is the full window's pre-cap match count, so
     /// the caller can show a "showing newest N of total" note when the window holds more than the cap.</summary>
@@ -424,18 +404,10 @@ public sealed partial class ViewerDataService
         return command;
     }
 
-    /// <summary>
-    /// How many databases the run behind the capture at <paramref name="captureTimeUtc"/> reached when it stopped early (#13682). Null when
-    /// it read them all, or when no run can be tied to the capture for certain.
-    /// </summary>
-    internal async Task<(int Reached, int Total)?> GetSnapshotPassStopAsync(int serverId, DateTime captureTimeUtc, CancellationToken cancellationToken = default)
-    {
-        await using var command = _dataSource.CreateCommand(SnapshotRunNoteSql);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(captureTimeUtc, DateTimeKind.Unspecified) });
-        return PerformanceMonitor.Collectors.PassBudget.ReadStopNote(await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) as string);
-    }
+    /// <summary>What the run behind the capture at <paramref name="captureTimeUtc"/> did not read (#13682, #13703). Null when it read every
+    /// database, or when no run can be tied to the capture for certain.</summary>
+    internal Task<SnapshotRunReach?> GetSnapshotRunReachAsync(int serverId, DateTime captureTimeUtc, CancellationToken cancellationToken = default) =>
+        SnapshotRunReach.ReadAsync(_dataSource, serverId, captureTimeUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
 
     /// <summary>
     /// The stored estimated plan for one snapshot row. query_snapshots enforces no key uniqueness, so <c>IS NOT NULL</c> and

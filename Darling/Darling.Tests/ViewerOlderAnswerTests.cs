@@ -1083,7 +1083,7 @@ public sealed class ViewerOlderAnswerTests
         tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
         {
             ActiveQueriesLatest = () => Task.FromResult<(DateTime?, List<ViewerQuerySnapshotRow>)>((Day, [])),
-            ActiveQueriesLatestStop = _ => Task.FromResult<(int Reached, int Total)?>((3, 12)),
+            ActiveQueriesLatestReach = _ => Task.FromResult<SnapshotRunReach?>(new SnapshotRunReach((3, 12), 0, 0, [])),
             ActiveQueriesPick = (_, _) => Task.FromResult((1, new List<ViewerQuerySnapshotRow> { picked })),
         };
         var grid = (DataGrid)tab.FindName("QuerySnapshotsGrid");

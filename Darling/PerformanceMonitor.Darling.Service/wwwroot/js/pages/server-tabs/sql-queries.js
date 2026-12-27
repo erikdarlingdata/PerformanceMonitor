@@ -306,7 +306,7 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
       ? "No active queries" + (wait ? " waiting on " + wait : "") + " in this snapshot."
       : wait ? "No active queries waiting on " + wait + " were captured in this window." : "No active-query snapshots in this window.",
     2,
-    null,
+    snapshotTime ? "snapshot_incomplete" : null,
     null,
     null,
     control,

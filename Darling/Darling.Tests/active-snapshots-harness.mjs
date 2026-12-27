@@ -86,12 +86,12 @@ const answerFor = (name, q) => {
   }
   if (q.get("snapshots_only") === "true") {
     if (scenario === "listEmpty") return { status: "empty", message: "No active query snapshots found in the requested time range." };
-    return { server: "a", hours_back: 1, total_snapshot_times: 3, snapshot_times_returned: 3, truncated: false, snapshots: SNAPSHOTS };
+    return { server: "a", hours_back: 1, total_snapshot_times: 3, snapshot_times_returned: 3, truncated: false, snapshots: SNAPSHOTS, ...(scenario === "incomplete" ? { snapshot_incomplete: "LIST-MISSED db9" } : {}) };
   }
   const one = q.get("collection_time");
   if (one) {
     const hit = SNAPSHOTS.find((s) => s.collection_time === one);
-    return { server: "a", hours_back: 1, collection_time: one, queries: rowsAt(one, hit ? hit.row_count : 0) };
+    return { server: "a", hours_back: 1, collection_time: one, queries: rowsAt(one, hit ? hit.row_count : 0), ...(scenario === "incomplete" ? { snapshot_incomplete: "ROWS-MISSED db9" } : {}) };
   }
   return { server: "a", hours_back: 1, queries: SNAPSHOTS.flatMap((s) => rowsAt(s.collection_time, s.row_count)) };
 };
@@ -152,7 +152,7 @@ const choose = async (root, value) => {
 };
 
 const out = {};
-if (scenario === "default" || scenario === "listEmpty" || scenario === "kept") {
+if (scenario === "default" || scenario === "incomplete" || scenario === "listEmpty" || scenario === "kept") {
   out.first = report(await draw());
 } else if (scenario === "pick") {
   const root = await draw();

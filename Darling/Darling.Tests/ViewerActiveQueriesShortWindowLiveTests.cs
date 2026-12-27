@@ -190,21 +190,38 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
         await InsertAsync(connection, at, 61, 0, "SELECT 2", ct, program: MonitorApplicationNames.Darling);
         await LogAsync(-5, 2, PassBudget.StopNote(40, 7, 1200));
         await LogAsync(100, 0, PassBudget.StopNote(40, 5, 1200));
-        Assert.Null(await viewer.GetSnapshotPassStopAsync(ServerId, at, ct));
+        Assert.Null((await viewer.GetSnapshotRunReachAsync(ServerId, at, ct))?.Stop);
 
         await LogAsync(45, 2, "1 of 3 database(s) failed: timeout; " + PassBudget.StopNote(40, 3, 1200));
-        Assert.Equal((3, 1200), await viewer.GetSnapshotPassStopAsync(ServerId, at, ct));
+        Assert.Equal((3, 1200), (await viewer.GetSnapshotRunReachAsync(ServerId, at, ct))?.Stop);
 
         /* A second capture whose run wrote the same number of rows, and no log row for the first one. */
         await InsertAsync(connection, at.AddSeconds(46), 62, 0, "SELECT 3", ct);
         await InsertAsync(connection, at.AddSeconds(46), 63, 0, "SELECT 4", ct);
         await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM collect.collection_log WHERE server_id = {ServerId}");
         await LogAsync(90, 2, PassBudget.StopNote(40, 9, 1200));
-        Assert.Null(await viewer.GetSnapshotPassStopAsync(ServerId, at, ct));
-        Assert.Equal((9, 1200), await viewer.GetSnapshotPassStopAsync(ServerId, at.AddSeconds(46), ct));
+        Assert.Null((await viewer.GetSnapshotRunReachAsync(ServerId, at, ct))?.Stop);
+        Assert.Equal((9, 1200), (await viewer.GetSnapshotRunReachAsync(ServerId, at.AddSeconds(46), ct))?.Stop);
 
         await DarlingMcpTestData.ExecAsync(connection, ct, $"UPDATE collect.collection_log SET error_message = NULL WHERE server_id = {ServerId}");
-        Assert.Null(await viewer.GetSnapshotPassStopAsync(ServerId, at.AddSeconds(46), ct));
+        Assert.Null((await viewer.GetSnapshotRunReachAsync(ServerId, at.AddSeconds(46), ct))?.Stop);
+    });
+
+    /// <summary>#13703: a picked database that failed in the run behind the newest capture was not read, whatever else that capture holds.</summary>
+    [Fact]
+    public Task ALatestSnapshotOfAPickedDatabaseThatFailed_KnowsItWasNotRead() => WithViewerAsync(async (connection, viewer, at, ct) =>
+    {
+        await InsertAsync(connection, at, 60, 0, "SELECT 1", ct, database: "ReadDb");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message) VALUES ($1, $2, $3, 'query_snapshots', $4, 40000, 'SUCCESS', 1, $5)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(at.AddSeconds(20)),
+            EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, ["PickedDb"], "timeout")!);
+
+        var batch = await viewer.GetLatestQuerySnapshotBatchAsync(ServerId, ["PickedDb"], ct);
+        Assert.Empty(batch.Rows);
+        var reach = await viewer.GetSnapshotRunReachAsync(ServerId, batch.BatchTime!.Value, ct);
+        Assert.Contains("PickedDb", ViewerActiveQueriesText.LatestSnapshotEmptyText(true, false, ["PickedDb"], false, reach), StringComparison.Ordinal);
+        Assert.Null(reach!.MissingText(["ReadDb"]));
     });
 
     [Fact]
