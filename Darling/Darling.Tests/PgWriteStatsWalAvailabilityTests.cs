@@ -68,6 +68,8 @@ public sealed class PgWriteStatsWalAvailabilityTests
         var current = AvailabilityOf(replies["aurora16"]);
         Assert.StartsWith("not_collected", current, StringComparison.Ordinal);
         Assert.Contains("Aurora", current, StringComparison.Ordinal);
+        Assert.Contains(PgWriteStatsText.AuroraStatementWalNote, current, StringComparison.Ordinal);
+        Assert.Contains(PgWriteStatsText.AuroraStatementWalNote, NoteOf(replies["aurora16"]), StringComparison.Ordinal);
 
         /* An Aurora server on a major below 14 is told the Aurora reason and the Aurora note too: it is the engine, not the version, that has no pg_stat_wal. */
         Assert.Equal(current, AvailabilityOf(replies["aurora12"]));

@@ -103,7 +103,9 @@ public sealed class DarlingMcpPgWraparoundTools
                    part of the window the store holds. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
                     postgres, "get_pg_wraparound_risk", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, logger, cancellationToken);
-                return await DarlingServerOfflineNote.UnavailableAsync(
+                return await DarlingServerOfflineNote.AddedAfterRangeAsync(
+                        postgres, resolved.ServerId, now.AddHours(-hours_back), now, emptyNotice.AsHints(), cancellationToken)
+                    ?? await DarlingServerOfflineNote.UnavailableAsync(
                         postgres, resolved.ServerId, resolved.DisplayName,
                         /* W6 (release walk): said in plain words, offline first. An offline server collects nothing, so an
                            empty window is the likeliest reason; the store-internal engine wording is gone. */

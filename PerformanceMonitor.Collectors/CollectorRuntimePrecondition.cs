@@ -45,7 +45,7 @@ public static class CollectorRuntimePrecondition
 
     /// <summary>
     /// collection_log status meaning a declared PostgreSQL extension is not installed (#3240), or is created while its library is not
-    /// loaded (<see cref="IsLibraryNotLoaded"/>). No grant helps, so it is split from <see cref="DegradedStatus"/> and its pg_monitor hint.
+    /// loaded (<see cref="IsLibraryNotLoaded"/>). Performance Insights off and auto_explain not loaded are stored under it too (#13734). No grant helps, so it is split from <see cref="DegradedStatus"/> and its pg_monitor hint.
     /// <para>Baked into <c>collect.collection_health_hourly</c>: changing it needs the aggregate rebuilt (#3893).</para>
     /// </summary>
     public const string ExtensionMissingStatus = "EXTENSION_MISSING";
@@ -55,6 +55,18 @@ public static class CollectorRuntimePrecondition
 
     /// <summary>#13230: whether a stored text, or a message that quotes it, is about an extension that is created but not loaded.</summary>
     public static bool IsLibraryNotLoaded(string? text) => text?.Contains(LibraryNotLoadedText, StringComparison.Ordinal) == true;
+
+    /// <summary>#13734: how the stored text of an <see cref="ExtensionMissingStatus"/> run opens when Performance Insights is off on the instance.</summary>
+    public const string PerformanceInsightsOffText = "Performance Insights is off on this instance";
+
+    /// <summary>#13734: how the stored text of an <see cref="ExtensionMissingStatus"/> run opens when <c>auto_explain</c>, a library without an extension, is not loaded.</summary>
+    public const string AutoExplainNotLoadedText = "auto_explain is not loaded on this target";
+
+    /// <summary>#13734: whether a stored text, or a message that quotes it, says that Performance Insights is off.</summary>
+    public static bool IsPerformanceInsightsOff(string? text) => text?.Contains(PerformanceInsightsOffText, StringComparison.Ordinal) == true;
+
+    /// <summary>#13734: whether a stored text, or a message that quotes it, says that <c>auto_explain</c> is not loaded.</summary>
+    public static bool IsAutoExplainNotLoaded(string? text) => text?.Contains(AutoExplainNotLoadedText, StringComparison.Ordinal) == true;
 
     /// <summary>
     /// Statuses meaning the run stood down because a runtime precondition was unmet. Built from the constants so a
@@ -175,6 +187,10 @@ public static class CollectorRuntimePrecondition
         var cause = Is(CaptureSessionMissingStatus) ? $"{serverName} did not have the Extended Events session the {collectorName} collector reads"
             : Is(ExtensionMissingStatus) && IsLibraryNotLoaded(errorMessage)
                 ? $"the library of the PostgreSQL extension the {collectorName} collector reads was not loaded on {serverName}"
+            : Is(ExtensionMissingStatus) && IsPerformanceInsightsOff(errorMessage)
+                ? $"Performance Insights, which the {collectorName} collector reads, was off on {serverName}"
+            : Is(ExtensionMissingStatus) && IsAutoExplainNotLoaded(errorMessage)
+                ? $"the auto_explain library, which the {collectorName} collector needs, was not loaded on {serverName}"
             : Is(ExtensionMissingStatus) ? $"the PostgreSQL extension the {collectorName} collector reads was not installed on {serverName}"
             : Is(DegradedStatus) ? $"the {collectorName} collector could not read its source on {serverName}"
             : null;
@@ -244,6 +260,25 @@ public static class CollectorRuntimePrecondition
                    $"is not loaded there: its last run{observed} was recorded as a named non-fatal skip, so nothing from " +
                    $"{CapturePathOf(collectorName)} is being stored.{said} " +
                    "Loading the library at server start is the remedy, which takes a restart. No grant will change this. " +
+                   PreconditionEpilogue;
+        }
+
+        if (string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase) && IsPerformanceInsightsOff(errorMessage))
+        {
+            return $"The {collectorName} collector is running against {serverName}, but Performance Insights, which it reads, " +
+                   $"is off there: its last run{observed} was recorded as a named non-fatal skip, so nothing from " +
+                   $"{CapturePathOf(collectorName)} is being stored.{said} " +
+                   "Turning Performance Insights on for the instance is the remedy. Leaving it off is also a legitimate choice. " +
+                   PreconditionEpilogue;
+        }
+
+        if (string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase) && IsAutoExplainNotLoaded(errorMessage))
+        {
+            return $"The {collectorName} collector is running against {serverName}, but the auto_explain library is not loaded there: " +
+                   $"its last run{observed} was recorded as a named non-fatal skip, so nothing from " +
+                   $"{CapturePathOf(collectorName)} is being stored.{said} " +
+                   "Adding auto_explain to shared_preload_libraries is the remedy, which takes a restart. It has no CREATE EXTENSION step, " +
+                   "and no grant will change this. " +
                    PreconditionEpilogue;
         }
 
@@ -395,6 +430,13 @@ public static class CollectorRuntimePrecondition
             " ",
             collectorName.Split('_').Select(w => w.Length == 0 ? w : char.ToUpperInvariant(w[0]) + w[1..]));
 
+    /// <summary>The reason word of an <see cref="ExtensionMissingStatus"/> run, told apart by its stored text (#13734).</summary>
+    private static string ExtensionMissingReason(string? message) =>
+        IsLibraryNotLoaded(message) ? "extension_not_loaded"
+        : IsPerformanceInsightsOff(message) ? "performance_insights_off"
+        : IsAutoExplainNotLoaded(message) ? "auto_explain_not_loaded"
+        : "extension_missing";
+
     /// <summary>
     /// Structured fields the web page builds its sentence from, so it never parses the tool's message (#7410).
     /// Null for any other status. Lite and Darling both call it. <paramref name="message"/> is the answer that quotes the run's stored text.
@@ -405,7 +447,7 @@ public static class CollectorRuntimePrecondition
         if (pastRange)
         {
             var reason = string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase)
-                    ? (IsLibraryNotLoaded(message) ? "extension_not_loaded" : "extension_missing")
+                    ? ExtensionMissingReason(message)
                 : string.Equals(status, DegradedStatus, StringComparison.OrdinalIgnoreCase) ? "source_unreadable"
                 : string.Equals(status, CaptureSessionMissingStatus, StringComparison.OrdinalIgnoreCase) ? "capture_session_missing"
                 : null;
@@ -417,10 +459,10 @@ public static class CollectorRuntimePrecondition
             var required = CollectorCatalog.Find(collectorName)?.RequiredPgExtensions ?? Array.Empty<PgExtensionDependency>();
             return new
             {
-                reason = IsLibraryNotLoaded(message) ? "extension_not_loaded" : "extension_missing",
+                reason = ExtensionMissingReason(message),
                 collector = collectorName,
                 extensions = required.Select(r => r.ExtensionName).ToArray(),
-                restart_required = required.Any(r => r.InstallKind == PgExtensionInstallKind.SharedPreloadLibraries),
+                restart_required = IsAutoExplainNotLoaded(message) || required.Any(r => r.InstallKind == PgExtensionInstallKind.SharedPreloadLibraries),
             };
         }
 

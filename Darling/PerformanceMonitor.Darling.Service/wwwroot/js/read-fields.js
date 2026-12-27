@@ -680,6 +680,7 @@ export const READ_FIELDS = {
       emptyText: "No cost samples for this collector.",
       columns: [
         { key: "day", label: "Day" },
+        { key: "partial", label: "Part Of A Day", format: "bool" },
         { key: "run_count", label: "Runs", format: "int" },
         { key: "total_sql_ms", label: "Total SQL", format: "ms" },
         { key: "avg_sql_ms", label: "Avg SQL", format: "ms" },
