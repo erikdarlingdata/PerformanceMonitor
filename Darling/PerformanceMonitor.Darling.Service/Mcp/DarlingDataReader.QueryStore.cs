@@ -777,11 +777,11 @@ internal static partial class DarlingDataReader
                 connection, transaction, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
             var rawSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, QueryTagReadJoin.Apply(byQuery ? QueryStoreTopByQuery(QueryStoreTopSql) : QueryStoreTopSql, serverId, tags), cancellationToken);
-            rawSql = TopKeyFilter.Mark(rawSql, keys, TopKeyFilter.Anchor.QueryStoreRows);
+            rawSql = databases.Apply(TopKeyFilter.Mark(rawSql, keys, TopKeyFilter.Anchor.QueryStoreRows), QueryStoreTopDatabasesParameter);
             await using var command = new NpgsqlCommand(rawSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
             AddWindow(command, serverId, startUtc, endUtc);
             AddInt(command, top);
-            AddDatabases(command, databases);
+            AddDatabasesOrExclusion(command, databases);
             AddNullableText(command, executionType);
             AddNullableText(command, moduleName);
             AddInt(command, TopFill.FinalCandidates(top));
@@ -802,6 +802,13 @@ internal static partial class DarlingDataReader
         await QueryStoreSelfKeys.ReadyAsync(connection, transaction, McpCommandDeadlines.ReadSeconds, cancellationToken)
             ? QueryStoreSelfStatement.WithRankedKeyTest(sql)
             : sql;
+
+    /// <summary>The databases' place in the top statements: $5.</summary>
+    private const int QueryStoreTopDatabasesParameter = 5;
+
+    /// <summary>#13437: the parameter of a statement that went through <see cref="DatabaseFilter.Apply"/>.</summary>
+    private static void AddDatabasesOrExclusion(NpgsqlCommand command, DatabaseFilter databases) =>
+        command.Parameters.Add(databases.ExcludedNames.Count > 0 ? databases.ExcludeParameter() : databases.Parameter());
 
     /// <summary>The transaction's read-only statement (#3953). A named constant so the construction keeps the
     /// two-argument <c>NpgsqlCommand(sqlIdentifier, connection)</c> shape that <c>McpReadCommandTimeoutTests</c> accepts.</summary>
@@ -929,7 +936,7 @@ internal static partial class DarlingDataReader
                 topSql = QueryStoreTopModuleParts.Apply(topSql);
             }
 
-            topSql = TopKeyFilter.Mark(topSql, keys, TopKeyFilter.Anchor.QueryStoreRows);
+            topSql = databases.Apply(TopKeyFilter.Mark(topSql, keys, TopKeyFilter.Anchor.QueryStoreRows), QueryStoreTopDatabasesParameter);
 
             /* #5313: the same candidate limit as the raw read, bound LAST ($8 on the interval table read, $10 on the
                daily read, after its two dates). #5815: one run at TopFill's final limit; each fill round used to
@@ -941,7 +948,7 @@ internal static partial class DarlingDataReader
                 AddTimestamp(command, plan.ReadStart);
                 AddTimestamp(command, endUtc);
                 AddInt(command, top);
-                AddDatabases(command, databases);
+                AddDatabasesOrExclusion(command, databases);
                 AddNullableText(command, executionType);
                 AddNullableText(command, moduleName);
                 if (dailySpan is var (spanStart, spanEnd))

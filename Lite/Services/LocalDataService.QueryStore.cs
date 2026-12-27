@@ -649,12 +649,14 @@ ORDER BY p.page_ord";
     /// <summary>
     /// Gets query store comparison between a current time range and a baseline range.
     /// Uses weighted averages (execution_count * avg_metric) for accurate aggregation. Each range is [start, end) by interval start (#13342).
+    /// <paramref name="excludedDatabases"/> leave both ranges before the top 100 are picked (#13437).
     /// </summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStoreComparisonAsync(
         int serverId,
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
-        IReadOnlyList<string>? databaseNames = null)
+        IReadOnlyList<string>? databaseNames = null,
+        IReadOnlyList<string>? excludedDatabases = null)
     {
         using var _q = TimeQuery("GetQueryStoreComparisonAsync", "v_query_store_stats comparison");
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
@@ -667,6 +669,8 @@ ORDER BY p.page_ord";
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         var dbClause = BuildDbInClause(databaseNames, "database_name", 7, out var dbValues);
+        dbClause += BuildDbExcludeClause(excludedDatabases, "database_name", 7 + dbValues.Count, out var excludedValues);
+        dbValues.AddRange(excludedValues);
 
         command.CommandText = @"
 WITH deduped_current AS (

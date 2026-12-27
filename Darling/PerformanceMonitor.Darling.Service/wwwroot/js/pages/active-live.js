@@ -14,7 +14,7 @@
  * the note that says where to read it instead.
  */
 
-import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail } from "../util.js";
+import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail, getActiveDatabaseFilter, localTime } from "../util.js";
 import { getSession } from "../views-api.js";
 import { VIZ, getPanelSignal } from "../panels.js";
 import { canReachPage } from "../refresh-in-place.js";
@@ -47,6 +47,27 @@ export function liveRows(result, includeMonitor = false) {
     for (const [key, value] of Object.entries(row || {})) out[snakeKey(key)] = value;
     return out;
   });
+}
+
+/** The rows and the status line for one finished read, under the database filter of now (#13644). Names match exactly, as the stored
+ *  grid's read matches them (#13444). */
+function liveView({ result, includeMonitor, server }) {
+  const filter = getActiveDatabaseFilter();
+  const picked = filter && filter.server === server ? filter.databases : null;
+  const kept = liveRows(result, includeMonitor);
+  const rows = picked ? kept.filter((row) => picked.includes(row.database_name)) : kept;
+  const hidden = rows.length < kept.length;
+  /* #13661: the databases of an Azure SQL Database server the read has no rows of. */
+  const notRead = result && result.note ? " " + result.note : "";
+  const text = rows.length
+    ? rows.length + (rows.length === 1 ? " running request" : " running requests") + " read live, kept for about an hour."
+    : (hidden ? "No user requests running in the picked databases" : notRead ? "Nothing is running in the databases that were read" : "Nothing is running on this server")
+      /* A refresh or a new filter draws a kept read again, so an empty list names the time of the read. */
+      + (result && result.fetchedAtUtc ? " as of " + localTime(result.fetchedAtUtc) : "") + ".";
+  return {
+    rows,
+    text: text + notRead + (hidden ? " Requests in other databases are left out." : "") + (rows.length === 0 && !includeMonitor ? " The monitor's own statements are left out." : ""),
+  };
 }
 
 function refusalText(res) {
@@ -126,14 +147,15 @@ function notify(server) {
 
 /* Draw what is known for the server into one bar. */
 function drawBar(bar) {
-  const state = shown.get(bar.server) || { text: "", rows: [] };
+  const known = shown.get(bar.server) || { text: "", rows: [] };
+  const state = known.read ? liveView(known.read) : known;
   bar.button.disabled = running.has(bar.server);
   bar.status.textContent = state.text;
   mount(bar.output, state.rows.length ? [VIZ.table({ rows: state.rows }, { rowsKey: "rows", columns: bar.columns })] : []);
 }
 
-function say(server, text, rows) {
-  shown.set(server, { text, rows: rows || [] });
+function say(server, text, read) {
+  shown.set(server, { text, rows: [], read });
   reachableBars(server).forEach(drawBar);
 }
 
@@ -177,24 +199,14 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
       if (running.has(server)) return;
       running.add(server);
       notify(server);
-      say(server, "Reading the running requests now...", []);
+      say(server, "Reading the running requests now...");
       try {
         const outcome = await runLiveActiveQueries(server);
         if (!outcome.ok) {
-          say(server, "Not read: " + outcome.message, []);
+          say(server, "Not read: " + outcome.message);
           return;
         }
-        const rows = liveRows(outcome.result, includeMonitor);
-        /* #13661: the databases of an Azure SQL Database server the read has no rows of. */
-        const notRead = outcome.result.note ? " " + outcome.result.note : "";
-        say(
-          server,
-          (rows.length === 0
-            ? (notRead ? "Nothing is running in the databases that were read." : "Nothing is running on this server right now.") +
-              (includeMonitor ? "" : " The monitor's own statements are left out.")
-            : rows.length + (rows.length === 1 ? " running request" : " running requests") + " read live, kept for about an hour.") + notRead,
-          rows
-        );
+        say(server, "", { result: outcome.result, includeMonitor, server });
       } finally {
         running.delete(server);
         notify(server);

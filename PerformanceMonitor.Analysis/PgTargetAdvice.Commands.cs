@@ -47,6 +47,13 @@ public static partial class PgTargetAdvice
     /// <summary>A setting's value for a command: a decimal point and no group separator, whatever the culture of the process.</summary>
     private static string CommandNumber(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
 
-    /// <summary>Text inside a single-quoted SQL literal.</summary>
-    private static string InLiteral(string text) => text.Replace("'", "''", StringComparison.Ordinal);
+    /// <summary>
+    /// The text as a SQL literal that reads the same whatever <c>standard_conforming_strings</c> is in the session that runs it:
+    /// a backslash takes the <c>E''</c> form (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-ESCAPE).
+    /// </summary>
+    private static string Literal(string text)
+    {
+        var quoted = text.Replace("'", "''", StringComparison.Ordinal);
+        return quoted.Contains('\\', StringComparison.Ordinal) ? $"E'{quoted.Replace("\\", "\\\\", StringComparison.Ordinal)}'" : $"'{quoted}'";
+    }
 }

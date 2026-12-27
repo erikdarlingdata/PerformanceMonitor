@@ -154,7 +154,13 @@ public sealed partial class ViewerDataService
     /// keeps chunk exclusion and the <c>collection_time</c> index. A per-row lookup would decompress a batch per probe. The tail
     /// <c>LIMIT</c> repeats the cap because rows can share a <c>collection_id</c>. A window with no row returns no row.</para>
     /// </summary>
-    public static readonly string LatestQuerySnapshotsSql = $"""
+    public static readonly string LatestQuerySnapshotsSql = QuerySnapshotPageSql("collection_time DESC, cpu_time_ms DESC, session_id, request_id");
+
+    /// <summary><see cref="LatestQuerySnapshotsSql"/> cut by the wait drill-down's figure instead of by time (#13459).</summary>
+    internal static string RankedQuerySnapshotsSql(string sortProperty) => QuerySnapshotPageSql(
+        $"{PerformanceMonitor.Common.WaitDrillDownHelper.SortColumn(sortProperty)} DESC NULLS LAST, collection_time DESC, session_id, request_id");
+
+    private static string QuerySnapshotPageSql(string order) => $"""
         WITH heads AS (
             SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session, {SnapshotSessionScope.Of("")} AS head_scope
             FROM query_snapshots
@@ -171,7 +177,7 @@ public sealed partial class ViewerDataService
         page AS MATERIALIZED (
             SELECT collection_time, collection_id
             {QuerySnapshotPopulation}
-            ORDER BY collection_time DESC, cpu_time_ms DESC, session_id, request_id
+            ORDER BY {order}
             LIMIT {MaxLatestQuerySnapshotRows}
         )
         SELECT
@@ -180,7 +186,7 @@ public sealed partial class ViewerDataService
         {QuerySnapshotPopulation}
         AND   collection_time >= (SELECT min(collection_time) FROM page)
         AND   collection_id = ANY (ARRAY(SELECT collection_id FROM page))
-        ORDER BY collection_time DESC, cpu_time_ms DESC, session_id, request_id
+        ORDER BY {order}
         LIMIT {MaxLatestQuerySnapshotRows}
         """;
 
@@ -224,6 +230,75 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(DatabaseFilterParameter(databaseNames));
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = includeMonitor });
         return await ReadQuerySnapshotsWithTotalAsync(command, cancellationToken);
+    }
+
+    /// <summary>
+    /// The wait drill-down's rows for a wait too brief to be caught (#13459): the highest <see cref="MaxLatestQuerySnapshotRows"/> of the range
+    /// by <paramref name="sortProperty"/>, with the count before the cap.
+    /// </summary>
+    public async Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)> GetRankedQuerySnapshotsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, string sortProperty, CancellationToken cancellationToken = default)
+    {
+        await using var command = _dataSource.CreateCommand(RankedQuerySnapshotsSql(sortProperty));
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        AddServerWindowParameters(command, serverId, startUtc, endUtc);
+        command.Parameters.Add(DatabaseFilterParameter(null));
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = false });
+        return await ReadQuerySnapshotsWithTotalAsync(command, cancellationToken);
+    }
+
+    /// <summary>The full rows of a set of collection ids, every request of a session (#13459). $1 server_id, $2/$3 first and last snapshot, $4 ids.</summary>
+    internal static readonly string QuerySnapshotsByRowKeySql = $"""
+        SELECT
+        {QuerySnapshotColumns}
+        FROM query_snapshots
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+        AND   collection_id = ANY ($4)
+        ORDER BY collection_time DESC, cpu_time_ms DESC, session_id, request_id
+        """;
+
+    /// <summary>
+    /// A lock wait's head blockers over the range (#13459), the monitor's sessions included (#7573), each stamped with its blocked count and path.
+    /// A head that runs nothing has no stored row, so its row holds the session and <c>no running request</c> only.
+    /// </summary>
+    public async Task<(PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainRead Chains, List<ViewerQuerySnapshotRow> Heads)> GetHeadBlockersAsync(
+        int serverId, string waitType, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var chains = await BlockingChainReader.ReadAsync(
+            _dataSource, serverId, startUtc, endUtc, waitType, DatabaseFilter.All, tags: null, includeMonitor: false,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        var heads = chains.ShownHeads;
+        var (keys, first, last) = chains.ShownRows();
+        var byKey = new Dictionary<(DateTime, int, string), ViewerQuerySnapshotRow>();
+        if (keys.Length > 0)
+        {
+            await using var command = _dataSource.CreateCommand(QuerySnapshotsByRowKeySql);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            AddServerWindowParameters(command, serverId, first, last);
+            command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = keys });
+            foreach (var row in await ReadQuerySnapshotsAsync(command, cancellationToken))
+                byKey.TryAdd(chains.Key(row.CollectionTime, row.SessionId, row.DatabaseName), row);
+        }
+
+        var rows = new List<ViewerQuerySnapshotRow>(heads.Count);
+        foreach (var head in heads)
+        {
+            if (!byKey.TryGetValue(chains.Key(head.CollectionTime, head.SessionId, head.DatabaseName), out var row))
+                row = new ViewerQuerySnapshotRow
+                {
+                    CollectionTime = head.CollectionTime,
+                    SessionId = head.SessionId,
+                    DatabaseName = head.DatabaseName,
+                    Status = head.StatusWithoutRequest,
+                };
+            row.BlockedSessionCount = head.BlockedSessionCount;
+            row.ChainBlockingPath = head.BlockingPath;
+            rows.Add(row);
+        }
+
+        return (chains, rows);
     }
 
     /// <summary>

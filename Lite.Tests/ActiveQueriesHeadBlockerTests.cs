@@ -130,9 +130,9 @@ VALUES ($1, $2, $3, $4, $5, $9, $6, 'suspended', $7, $8, 10, 300000, 'Orders.Api
         Assert.Equal(expected, page.Where(r => r.SessionId == Head).Select(r => r.DatabaseName).Order(StringComparer.Ordinal));
 
         var all = new[] { ("alpha", Head, 0), ("beta", Head, 0), ("beta", Victim, Head) }
-            .Select(r => new PerformanceMonitor.Common.WaitDrillDownHelper.SnapshotInfo { DatabaseName = r.Item1, SessionId = r.Item2, BlockingSessionId = r.Item3, CollectionTime = at })
+            .Select(r => new PerformanceMonitor.Common.WaitDrillDownHelper.SnapshotInfo { SessionScope = edition == 5 ? r.Item1 : "", SessionId = r.Item2, BlockingSessionId = r.Item3, CollectionTime = at })
             .ToList();
-        var head = Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains([all[2]], all, sessionIdsPerDatabase: edition == 5));
+        var head = Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains([all[2]], all));
         Assert.Equal((Head, 1), (head.SessionId, head.BlockedSessionCount));
         if (edition == 5) Assert.Equal("beta", head.DatabaseName);
     }

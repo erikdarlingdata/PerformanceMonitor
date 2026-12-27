@@ -8,9 +8,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -116,6 +118,26 @@ public sealed partial class ViewerDataService
         }
 
         return kept;
+    }
+
+    /// <summary>
+    /// The rows and the status line of Current Active Queries for one finished read (#13644): the Monitor statements switch first, then
+    /// the picked databases by exact name, as the stored grid's <c>database_name = ANY</c> matches them (#13444). <paramref name="notRead"/> names
+    /// the databases of an Azure SQL Database server the read has no rows of (#13661).
+    /// </summary>
+    public static (List<ViewerQuerySnapshotRow> Rows, string Line) CurrentActiveQueriesView(
+        IReadOnlyList<ViewerQuerySnapshotRow> rows, bool includeMonitor, IReadOnlyList<string>? databaseNames, string stamp, string? notRead = null)
+    {
+        var kept = LeaveOutMonitorRows(rows, includeMonitor);
+        var monitorNote = kept.Count < rows.Count ? " The monitor's own statements are left out." : "";
+        var shown = databaseNames is { Count: > 0 }
+            ? kept.FindAll(r => databaseNames.Contains(r.DatabaseName, StringComparer.Ordinal))
+            : kept;
+        var databaseNote = shown.Count < kept.Count ? " Requests in other databases are left out." : "";
+        var line = shown.Count > 0 ? $"{CountText.Plural(shown.Count, "running request")} as of {stamp}."
+            : databaseNote.Length > 0 ? $"No user requests running in the picked databases as of {stamp}."
+            : $"No user requests running as of {stamp}.";
+        return (shown, line + (notRead is null ? "" : " " + notRead) + databaseNote + monitorNote);
     }
 
     /// <summary>

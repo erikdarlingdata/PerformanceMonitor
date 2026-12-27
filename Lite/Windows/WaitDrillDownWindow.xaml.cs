@@ -145,7 +145,7 @@ public partial class WaitDrillDownWindow : Window
         _filterManager!.UpdateData(data);
 
         var timeRange = GetTimeRangeDescription(data, _displayZone);
-        var truncated = data.Count >= 500 ? " (limited to 500 rows)" : "";
+        var truncated = Appended(RankedCutText(classification.SortProperty, data.Count, data[0].MatchedRowCount));
         SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")}, {classification.Description}, {timeRange}{truncated}";
 
         // Set initial sort on the DataGrid
@@ -156,7 +156,7 @@ public partial class WaitDrillDownWindow : Window
     {
         // Fetch ALL queries in the time range (no wait type filter)
         var data = await System.Threading.Tasks.Task.Run(() => _dataService.GetAllQuerySnapshotsInRangeAsync(
-            _serverId, _hoursBack, _fromDate, _toDate));
+            _serverId, _hoursBack, _fromDate, _toDate, sortProperty: classification.SortProperty));
 
         if (data.Count == 0)
         {
@@ -168,7 +168,7 @@ public partial class WaitDrillDownWindow : Window
         _filterManager!.UpdateData(data);
 
         var timeRange = GetTimeRangeDescription(data, _displayZone);
-        var truncated = data.Count >= 500 ? " (limited to 500 rows)" : "";
+        var truncated = Appended(RankedCutText(classification.SortProperty, data.Count, data[0].MatchedRowCount));
         SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")}, {classification.Description}, {timeRange}{truncated}";
 
         ApplyInitialSort(classification.SortProperty);
@@ -176,59 +176,22 @@ public partial class WaitDrillDownWindow : Window
 
     private async System.Threading.Tasks.Task LoadChainDataAsync(WaitClassification classification)
     {
-        // Get waiters with the target wait type
-        var waiters = await System.Threading.Tasks.Task.Run(() => _dataService.GetQuerySnapshotsByWaitTypeAsync(
+        var (chains, headBlockerRows) = await System.Threading.Tasks.Task.Run(() => _dataService.GetHeadBlockersAsync(
             _serverId, _waitType, _hoursBack, _fromDate, _toDate));
-
-        if (waiters.Count == 0)
-        {
-            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
-            return;
-        }
-
-        // Get all snapshots in range for chain walking (#7573: monitor sessions included, so a chain headed by one reaches its head)
-        var allSnapshots = await System.Threading.Tasks.Task.Run(() => _dataService.GetAllQuerySnapshotsInRangeAsync(
-            _serverId, _hoursBack, _fromDate, _toDate, includeMonitor: true));
-
-        // Map to SnapshotInfo for the chain walker
-        var waiterInfos = waiters.Select(ToSnapshotInfo).ToList();
-        var allInfos = allSnapshots.Select(ToSnapshotInfo).ToList();
-
-        var headBlockerInfos = WalkBlockingChains(waiterInfos, allInfos,
-            sessionIdsPerDatabase: await System.Threading.Tasks.Task.Run(() => _dataService.GetSqlEngineEditionAsync(_serverId)) == PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
-
-        if (headBlockerInfos.Count == 0)
-        {
-            // No chain found — fall back to showing the waiters directly
-            _filterManager!.UpdateData(waiters);
-            var timeRange = GetTimeRangeDescription(waiters, _displayZone);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {timeRange}, No blocking chains found, showing waiters";
-            return;
-        }
-
-        // Look up original full rows for each head blocker and set chain metadata
-        var snapshotLookup = allSnapshots
-            .GroupBy(s => (s.CollectionTime, s.SessionId, s.DatabaseName))
-            .ToDictionary(g => g.Key, g => g.First());
-
-        var headBlockerRows = new List<QuerySnapshotRow>();
-        foreach (var hb in headBlockerInfos)
-        {
-            if (snapshotLookup.TryGetValue((hb.CollectionTime, hb.SessionId, hb.DatabaseName), out var row))
-            {
-                // Overwrite the SQL-derived same-snapshot count with the chain walker's transitive count
-                row.BlockedSessionCount = hb.BlockedSessionCount;
-                row.ChainBlockingPath = hb.BlockingPath;
-                headBlockerRows.Add(row);
-            }
-        }
 
         if (headBlockerRows.Count == 0)
         {
-            // Head blockers not found in snapshots — show waiters instead
+            List<QuerySnapshotRow> waiters = chains.WaiterCount == 0 ? [] : await System.Threading.Tasks.Task.Run(() => _dataService.GetQuerySnapshotsByWaitTypeAsync(
+                _serverId, _waitType, _hoursBack, _fromDate, _toDate));
+            if (waiters.Count == 0)
+            {
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
+                return;
+            }
+
             _filterManager!.UpdateData(waiters);
-            var timeRange = GetTimeRangeDescription(waiters, _displayZone);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {timeRange}, Head blockers not in snapshots, showing waiters";
+            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(waiters, _displayZone)}, No blocking chains found, showing waiters" +
+                               Appended(chains.CutText()) + Appended(RankedCutText("WaitTimeMs", waiters.Count, waiters[0].MatchedRowCount));
             return;
         }
 
@@ -238,8 +201,8 @@ public partial class WaitDrillDownWindow : Window
         _filterManager!.UpdateData(headBlockerRows);
 
         var timeRangeDesc = GetTimeRangeDescription(headBlockerRows, _displayZone);
-        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(waiters.Count, "waiting session")}, " +
-                           $"{classification.Description}, {timeRangeDesc}";
+        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(chains.WalkedWaiterCount, "waiting request")}, " +
+                           $"{classification.Description}, {timeRangeDesc}{Appended(chains.CutText())}";
     }
 
     private void InsertChainColumns()
@@ -314,21 +277,7 @@ public partial class WaitDrillDownWindow : Window
         WarningText.SetResourceReference(TextBlock.ForegroundProperty, "InfoTextBrush");
     }
 
-    private static SnapshotInfo ToSnapshotInfo(QuerySnapshotRow row) => new()
-    {
-        SessionId = row.SessionId,
-        BlockingSessionId = row.BlockingSessionId,
-        CollectionTime = row.CollectionTime,
-        DatabaseName = row.DatabaseName,
-        Status = row.Status,
-        QueryText = row.QueryText,
-        WaitType = row.WaitType,
-        WaitTimeMs = row.WaitTimeMs,
-        CpuTimeMs = row.CpuTimeMs,
-        Reads = row.Reads,
-        Writes = row.Writes,
-        LogicalReads = row.LogicalReads
-    };
+    private static string Appended(string cut) => cut.Length == 0 ? "" : ", " + cut;
 
     private static List<QuerySnapshotRow> SortByProperty(List<QuerySnapshotRow> data, string property) =>
         property switch

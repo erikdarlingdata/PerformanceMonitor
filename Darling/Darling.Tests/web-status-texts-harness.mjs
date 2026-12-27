@@ -41,7 +41,8 @@ class FakeNode {
   getAttribute(name) {
     return name in this.attrs ? this.attrs[name] : null;
   }
-  addEventListener() {}
+  addEventListener(type, fn) { ((this.listeners ||= {})[type] ||= []).push(fn); }
+  fire(type) { for (const fn of (this.listeners || {})[type] || []) fn({ target: this }); }
   set textContent(value) {
     this.children = [];
     this.text = String(value);
@@ -148,6 +149,58 @@ try {
     return section ? section.textContent : null;
   };
 
+  /* #13644: one live read, then the same read drawn again (a rebuilt bar) after each change of the database filter. */
+  const liveUnderFilter = async () => {
+    const util = await import(pathToFileURL(path.join(scratch, "util.js")).href);
+    const answer = globalThis.fetch;
+    const timer = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...rest) => timer(fn, ms === 1000 ? 0 : ms, ...rest);
+    const reply = (status, body) => ({ status, ok: true, text: async () => JSON.stringify(body) });
+    let rows = [];
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes("/live/available")) return reply(200, { can_queue: true });
+      if (u.includes("/active-queries/live")) {
+        return init && init.method === "POST"
+          ? reply(202, { command_id: 1 })
+          : reply(200, { finished: true, status: "succeeded", result: { fetchedAtUtc: "2026-10-21T12:00:00Z", rows } });
+      }
+      return answer(url, init);
+    };
+    const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => timer(r, 0)); };
+    const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
+    const draw = async (databases, includeMonitor = false) => {
+      util.setActiveDatabaseFilter({ server: "srv-live", databases });
+      const bar = live.activeQueriesLiveBar("srv-live", [{ key: "session_id", label: "Session" }], includeMonitor);
+      await flush();
+      return bar;
+    };
+    const state = (bar) => ({
+      text: all(bar).find((n) => n.attrs.role === "status").textContent,
+      rows: all(bar).filter((n) => n.tag === "td").map((n) => Number(n.textContent)),
+    });
+    const read = async (read_rows, databases) => {
+      rows = read_rows;
+      const bar = await draw(databases);
+      all(bar).find((n) => n.tag === "button").fire("click");
+      await flush();
+      return state(bar);
+    };
+    const row = (SessionId, DatabaseName, ProgramName = "Orders.Api") => ({ SessionId, DatabaseName, ProgramName });
+    const mixed = [row(1, "Sales"), row(2, "sales"), row(3, "hr", "PerformanceMonitorLite"), row(4, "hr")];
+
+    const out = { one: await read(mixed, ["Sales"]) };
+    out.several = state(await draw(["sales", "hr"]));
+    out.all = state(await draw([]));
+    out.other = state(await draw(["nobody"]));
+    out.idle = await read([], ["Sales"]);
+    out.monitorOnly = await read([row(3, "hr", "PerformanceMonitorLite")], ["hr"]);
+    util.setActiveDatabaseFilter(null);
+    globalThis.fetch = answer;
+    globalThis.setTimeout = timer;
+    return out;
+  };
+
   /* The Active Queries live bar for the seat this run signed in as: what it says, and how many buttons it draws. */
   const liveBarFor = async () => {
     const bar = live.activeQueriesLiveBar("srv-bar", []);
@@ -194,6 +247,7 @@ try {
       liveBar: await liveBarFor(),
       liveRowsDefault: live.liveRows(liveSample).map((r) => r.session_id),
       liveRowsIncluded: live.liveRows(liveSample, true).map((r) => r.session_id),
+      liveFiltered: seat === "edit" ? await liveUnderFilter() : null,
     })
   );
 } finally {

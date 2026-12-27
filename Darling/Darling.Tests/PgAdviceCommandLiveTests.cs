@@ -38,12 +38,14 @@ public sealed class PgAdviceCommandLiveTests
     private static string Quoted(string name) => "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
     [Theory]
-    [InlineData("Orders")]
-    [InlineData("or.ders")]
-    [InlineData("or ders")]
-    [InlineData("or\"ders")]
-    [InlineData("order's")]
-    public async Task EveryPrintedCommand_RunsAgainstTheTableItIsAbout(string table)
+    [InlineData("Orders", "on")]
+    [InlineData("or.ders", "on")]
+    [InlineData("or ders", "on")]
+    [InlineData("or\"ders", "on")]
+    [InlineData("order's", "on")]
+    [InlineData("order\\'s", "on")]
+    [InlineData("order\\'s", "off")]
+    public async Task EveryPrintedCommand_RunsAgainstTheTableItIsAbout(string table, string conformingStrings)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the printed commands.");
@@ -74,6 +76,7 @@ public sealed class PgAdviceCommandLiveTests
                 [new("app", Schema, table, PgIndexGapsCollector.KindForeignKey, null, null, "\"Id\", \"order\"", null, "fk", "public", "p", null, null, 1, null, null, null, now, null, null, null, null, null)],
                 new Dictionary<(string, string, string), PgIndexGapsFinding.TableRate>(), new Dictionary<(string, string), PgIndexGapsFinding.LockWait>(), ServerId)!);
 
+            await ExecAsync(connection, $"SET standard_conforming_strings = {conformingStrings}", ct);
             var failed = new List<string>();
             foreach (var (key, atLeast) in new[]
             {
