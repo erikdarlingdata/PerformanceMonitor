@@ -116,7 +116,15 @@ ORDER BY lower(database_name), database_name";
         CancellationToken cancellationToken = default)
     {
         var (message, status) = await ReadMessageAsync(postgres, serverId, serverName, collectorName, range, cancellationToken);
-        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message, WatchedRange.IsPast(range)));
+        if (message is null)
+        {
+            return null;
+        }
+
+        /* #13524: the page words a structured reason itself and would leave out the time no run can read any more, so that answer has none. */
+        return range is { } asked && await CollectorWatchReader.PartReadNoteAsync(postgres, serverId, collectorName, asked.StartUtc, asked.EndUtc, cancellationToken: cancellationToken) is { } lost
+            ? McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, $"{lost} {message}")
+            : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message, WatchedRange.IsPast(range)));
     }
 
     /// <summary>

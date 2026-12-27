@@ -344,6 +344,16 @@ public sealed class PgInstanceEventsReadLiveTests
             var note = answer.GetProperty("events_note").GetString();
             Assert.Contains(WatchedRange.DefaultTime(now.AddDays(-40)), note, StringComparison.Ordinal);
             Assert.Contains(WatchedRange.DefaultTime(now.AddDays(-10) - CollectorWatchRules.MaxCatchup(Collector)!.Value), note, StringComparison.Ordinal);
+
+            /* A range inside the stop, whose own run was refused, names the lost time and the grant. */
+            await InsertRunAtAsync(connection, ct, now.AddDays(-29), CollectorRuntimePrecondition.DegradedStatus, "The role is not authorized to perform rds:DescribeEvents. Nothing was read.");
+            var insideAsOf = now.AddDays(-28).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            var inside = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 48, as_of: insideAsOf, cancellationToken: ct));
+            Assert.Equal(CollectorRuntimePrecondition.StatusWord, inside.GetProperty("status").GetString());
+            Assert.StartsWith(note!, inside.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains("rds:DescribeEvents", inside.GetProperty("message").GetString(), StringComparison.Ordinal);
+            /* The web page shows the message only when the answer has no structured reason. */
+            Assert.False(inside.TryGetProperty("hints", out _));
         });
     }
 
@@ -666,12 +676,12 @@ public sealed class PgInstanceEventsReadLiveTests
         });
     }
 
-    private static Task InsertRunAtAsync(NpgsqlConnection connection, CancellationToken ct, DateTime atUtc) =>
+    private static Task InsertRunAtAsync(NpgsqlConnection connection, CancellationToken ct, DateTime atUtc, string status = "SUCCESS", string? errorMessage = null) =>
         DarlingMcpTestData.ExecAsync(
             connection, ct,
             @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message)
-              VALUES ($1, $2, $3, $4, $5, 'SUCCESS', NULL)",
-            CollectionIdGenerator.Next(), ServerId, ServerName, Collector, DarlingMcpTestData.Naive(atUtc));
+              VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, Collector, DarlingMcpTestData.Naive(atUtc), status, errorMessage);
 
     private static Task InsertRunAsync(NpgsqlConnection connection, CancellationToken ct, string status, string? errorMessage) =>
         DarlingMcpTestData.ExecAsync(
