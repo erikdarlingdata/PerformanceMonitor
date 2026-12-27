@@ -427,7 +427,7 @@
 
 /* The folded Advanced block (unit / per-panel time / percentile note). */
 .composed-advanced { margin-top: 0.85rem; }
-.composed-advanced > summary { cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+.composed-advanced > summary { list-style: none; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
 .composed-advanced > summary:hover { color: var(--fg); }
 .composed-advanced > summary::-webkit-details-marker { display: none; }
 .composed-advanced > summary::before { content: "▸ "; color: var(--muted); }
@@ -619,7 +619,7 @@ button.template-item:focus-visible { outline: 2px solid var(--muted); outline-of
 
 /* The alert editor's advanced (cadence) disclosure — the twin of the composer's Advanced. */
 .alert-advanced { margin: 0.85rem 0 1.25rem; }
-.alert-advanced > summary { cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+.alert-advanced > summary { list-style: none; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
 .alert-advanced > summary:hover { color: var(--fg); }
 .alert-advanced > summary::-webkit-details-marker { display: none; }
 .alert-advanced > summary::before { content: "▸ "; color: var(--muted); }

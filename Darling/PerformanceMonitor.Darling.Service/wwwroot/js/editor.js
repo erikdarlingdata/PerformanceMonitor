@@ -1678,6 +1678,7 @@ function measureCaption(m, compose) {
 /* The per-server-type constraints on an appliesTo gate (design D4), shared by measures AND annotation sources (both
    carry the identical appliesTo node — the same BuildAppliesToNode on the server). Returns null when it collects
    everywhere with no msdb dependency (the common case — no badge). `missing` names the platforms it can't collect on;
+   `only` replaces that list when no SQL Server platform collects it, and names the engine that does;
    `needsMsdb` flags a SQL-Agent (job) dependency. These drive the always-on informational BADGES; when the view's
    $server resolves to one concrete server (scopeServerPlatform) the measure picker layers a stronger per-server GREY
    on top (measureUnavailableOn). AWS RDS + msdb have no reliable per-server signal, so they stay badges only. */
@@ -1689,14 +1690,17 @@ function availabilityConstraints(a) {
   if (a.awsRds === false) missing.push("AWS RDS");
   if (a.onPrem === false) missing.push("on-prem");
   const needsMsdb = a.needsMsdb === true;
+  const only = missing.length < 4 ? null : a.postgres === true ? "PostgreSQL only" : a.aurora === true ? "Aurora PostgreSQL only" : null;
+  if (only) return { only, missing: [], needsMsdb };
   if (!missing.length && !needsMsdb) return null;
-  return { missing, needsMsdb };
+  return { only: null, missing, needsMsdb };
 }
 
 /** A compact one-line availability summary from constraints (a picker option/chip's hover title), or "". */
 function availabilitySummary(c) {
   if (!c) return "";
   const parts = [];
+  if (c.only) parts.push(c.only);
   if (c.missing.length) parts.push("not on " + c.missing.join(", "));
   if (c.needsMsdb) parts.push("needs SQL Agent (msdb)");
   return parts.join("; ");
@@ -1766,6 +1770,7 @@ function measureAvailabilityNote(m, scopeServer) {
     badges.push(el("span", { class: "measure-badge grey", text: "Not collected on " + platform }));
     if (c && c.needsMsdb) badges.push(el("span", { class: "measure-badge", text: "Needs SQL Agent (msdb)" }));
   } else if (c) {
+    if (c.only) badges.push(el("span", { class: "measure-badge warn", text: c.only }));
     if (c.missing.length) badges.push(el("span", { class: "measure-badge warn", text: "Not on " + c.missing.join(", ") }));
     if (c.needsMsdb) badges.push(el("span", { class: "measure-badge", text: "Needs SQL Agent (msdb)" }));
   }
