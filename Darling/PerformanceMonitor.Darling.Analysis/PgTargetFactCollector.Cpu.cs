@@ -57,8 +57,8 @@ SELECT
     EXISTS (SELECT 1
             FROM pg_cpu_utilization AS o
             WHERE o.server_id = $1
-            AND   o.collection_time >= $3 - interval '7 days'
-            AND   o.collection_time <= $3 - interval '60 minutes') AS has_hour_of_history
+            AND   o.collection_time >= MAX(w.collection_time) FILTER (WHERE w.cpu_percent IS NOT NULL) - interval '7 days'
+            AND   o.collection_time <= MAX(w.collection_time) FILTER (WHERE w.cpu_percent IS NOT NULL) - interval '60 minutes') AS has_hour_of_history
 FROM pg_cpu_utilization AS w
 WHERE w.server_id = $1
 AND   w.collection_time >= $2

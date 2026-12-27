@@ -52,20 +52,15 @@ public static class DarlingPgCpuUtilizationReader
     /// </summary>
     public static readonly TimeSpan MinimumHistoryForProvisioned = TimeSpan.FromMinutes(60);
 
-    /// <summary>The target's oldest stored row in the lookback, and whether any row in it carries a capacity figure.</summary>
-    internal const string CapacityHistorySql = """
-        SELECT (SELECT MIN(collection_time)
-                FROM pg_cpu_utilization
-                WHERE server_id = $1
-                AND   collection_time >= $2),
-               EXISTS (
-                SELECT 1
-                FROM pg_cpu_utilization
-                WHERE server_id = $1
-                AND   collection_time >= $2
-                AND   (acu_utilization_percent IS NOT NULL
-                       OR serverless_capacity_acu IS NOT NULL
-                       OR max_configured_acu IS NOT NULL))
+    /// <summary>The fleet card's own columns at the target's newest reading, so the alert and the card judge the hour at the same instant (#13481).</summary>
+    internal const string CapacityHistorySql = "SELECT " + CapacityHistoryColumns + """
+
+        FROM pg_cpu_utilization c
+        WHERE c.server_id = $1
+        AND   c.collection_time >= $2
+        AND   c.cpu_percent IS NOT NULL
+        ORDER BY c.collection_time DESC, c.sample_time DESC
+        LIMIT 1
         """;
 
     /// <summary>
@@ -87,15 +82,13 @@ public static class DarlingPgCpuUtilizationReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(nowUtc - CapacityHistoryLookback, DateTimeKind.Unspecified));
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return false;
         }
 
-        /* The column is the naive-UTC `timestamp` the writers stamp, so the comparison is in the same clock as nowUtc. */
-        var oldest = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
         return FleetCpuProvenance.IsKnownProvisioned(
-            isAurora: !waiveHistoryFloor, hasCapacityHistory: reader.GetBoolean(1), hasHourOfHistory: nowUtc - oldest >= MinimumHistoryForProvisioned);
+            isAurora: !waiveHistoryFloor, hasCapacityHistory: reader.GetBoolean(0), hasHourOfHistory: reader.GetBoolean(1));
     }
 
     /// <summary>

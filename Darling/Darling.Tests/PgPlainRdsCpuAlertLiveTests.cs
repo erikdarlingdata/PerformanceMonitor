@@ -192,14 +192,15 @@ public sealed class PgPlainRdsCpuAlertLiveTests
     /// <summary>#13481: the alert, the fleet card and the analysis agree on an Aurora target with no capacity figure. An hour of history
     /// without one is a provisioned instance, less history is not known yet, and any capacity figure in the week is Serverless.</summary>
     [Theory]
-    [InlineData(90, false, true)]
-    [InlineData(30, false, false)]
-    [InlineData(90, true, false)]
-    public async Task TheAlertTheCardAndTheAnalysis_AgreeOnAnAuroraTargetWithNoCapacityFigure(int historyMinutes, bool acuHistory, bool provisioned)
+    [InlineData(90, 1, false, true)]
+    [InlineData(30, 1, false, false)]
+    [InlineData(90, 1, true, false)]
+    [InlineData(60, 2, false, false)]
+    public async Task TheAlertTheCardAndTheAnalysis_AgreeOnAnAuroraTargetWithNoCapacityFigure(int samples, int newestMinutesAgo, bool acuHistory, bool provisioned)
     {
         await RunAsync(async h =>
         {
-            await h.SeedAsync(97, historyMinutes);
+            await h.SeedAsync(97, samples, newestMinutesAgo);
             if (acuHistory)
             {
                 await h.SeedAcuHistoryAsync();
@@ -389,13 +390,13 @@ public sealed class PgPlainRdsCpuAlertLiveTests
             return new Life { CpuPass = () => (Task)evaluate.Invoke(worker, new object[] { runtime, snapshot, config, ct })! };
         }
 
-        /// <summary>A run of one-minute samples ending a minute ago, each at the stated instance CPU with no ACU figure.</summary>
-        public async Task SeedAsync(double cpu, int samples)
+        /// <summary>A run of one-minute samples, the newest <paramref name="newestMinutesAgo"/> old, each at the stated instance CPU with no ACU figure.</summary>
+        public async Task SeedAsync(double cpu, int samples, int newestMinutesAgo = 1)
         {
             var now = DateTime.UtcNow;
             for (var i = 0; i < samples; i++)
             {
-                var at = DateTime.SpecifyKind(now.AddMinutes(-(samples - i)), DateTimeKind.Unspecified);
+                var at = DateTime.SpecifyKind(now.AddMinutes(1 - newestMinutesAgo - (samples - i)), DateTimeKind.Unspecified);
                 await using var command = Source.CreateCommand(
                     "INSERT INTO pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent) "
                     + "VALUES ($1, $2, $3, $4, $2, $5)");

@@ -132,6 +132,23 @@ public sealed class PgAnalysisFalseCardsLiveTests
         Assert.Equal(backlog, (await store.FactsAsync()).Any(f => f.Key == key));
     }
 
+    /// <summary>#13467: a newer capture that holds only a partitioned parent also says that the table has nothing pending.</summary>
+    [Theory]
+    [InlineData(PgTargetFactKeys.AutovacuumBacklog, false)]
+    [InlineData(PgTargetFactKeys.AutovacuumBacklog, true)]
+    [InlineData(PgTargetFactKeys.StaleStatistics, false)]
+    [InlineData(PgTargetFactKeys.StaleStatistics, true)]
+    public async Task ANewerCaptureWithOnlyAPartitionedParent_RetiresTheOlderTable(string key, bool newerCapture)
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        for (var hour = newerCapture ? 0 : 1; hour < 6; hour++)
+            await store.AutovacuumAsync(hour, dead: 0, inserts: 0, autovacuumCount: 0, table: "parent", partitionedParent: true);
+        for (var hour = 1; hour < 6; hour++)
+            await store.AutovacuumAsync(hour, dead: 5_000, inserts: 0, autovacuumCount: 1_000, mods: 5_000);
+
+        Assert.Equal(!newerCapture, (await store.FactsAsync()).Any(f => f.Key == key));
+    }
+
     [Theory]
     [InlineData("8192", null, false)]
     [InlineData("4096", null, true)]
@@ -193,13 +210,13 @@ VALUES ($1, $2, $3, $4, $5, $6, nullif($7, ''), 'sighup', 'configuration file', 
             CollectionIdGenerator.Next(), s_end.AddMinutes(-40), ServerId, ServerName, name, setting, unit ?? string.Empty);
 
         public Task AutovacuumAsync(int hoursAgo, long dead, long inserts, long autovacuumCount, string table = "events", long deadLine = 1_000,
-            long vacuumCount = 0, bool disabled = false, string database = "appdb") => DarlingMcpTestData.ExecAsync(connection, ct, @"
+            long vacuumCount = 0, bool disabled = false, string database = "appdb", long mods = 0, bool partitionedParent = false) => DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_autovacuum_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name,
      live_tuples, dead_tuples, vacuum_threshold, mods_since_analyze, analyze_threshold,
-     inserts_since_vacuum, insert_vacuum_threshold, autovacuum_disabled, total_bytes, autovacuum_count, vacuum_count)
-VALUES ($1, $2, $3, $4, $12, 'public', $8, 10000, $5, $9, 0, 500, $6, 1000, $11, 1000000, $7, $10)",
-            CollectionIdGenerator.Next(), s_end.AddHours(-hoursAgo).AddMinutes(-5), ServerId, ServerName, dead, inserts, autovacuumCount, table, deadLine, vacuumCount, disabled, database);
+     inserts_since_vacuum, insert_vacuum_threshold, autovacuum_disabled, total_bytes, autovacuum_count, vacuum_count, is_partitioned_parent)
+VALUES ($1, $2, $3, $4, $12, 'public', $8, 10000, $5, $9, $13, 500, $6, 1000, $11, 1000000, $7, $10, $14)",
+            CollectionIdGenerator.Next(), s_end.AddHours(-hoursAgo).AddMinutes(-5), ServerId, ServerName, dead, inserts, autovacuumCount, table, deadLine, vacuumCount, disabled, database, mods, partitionedParent);
 
         public Task WalDirectoryAsync(double hoursAgo, long bytes) => DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_disk_usage (collection_id, collection_time, server_id, server_name, archive_mode, wal_dir_bytes, wal_dir_files, wal_readable)
