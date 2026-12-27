@@ -583,7 +583,7 @@ public sealed class McpBlockingTools
         }
     }
 
-    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both)." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetBlockingTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -668,9 +668,9 @@ public sealed class McpBlockingTools
                 server = resolved.DisplayName,
                 hours_back,
                 /* #5244: the database the trend is limited to (null for all), and which collector answered: the blocked-process
-                   reports, or the DMV snapshot when those have no rows for the chosen databases. One source per answer. */
+                   reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 database_name = database,
-                source = points[0].Source,
+                source = BlockingWaits.Combine(points.Select(p => p.Source)),
                 trend = result
             }, McpHelpers.JsonOptions),
                 dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, anchorEnd.AddHours(-hours_back), anchorEnd, "blocked_process_report"),

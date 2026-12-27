@@ -34,11 +34,12 @@ public sealed class BlockingCountsPerDatabaseLiveTests
     private const int Reports = 13667_01;
     private const int Snapshots = 13667_02;
     private const int Mixed = 13667_03;
+    internal const int Charts = 13667_04;
     private const int ReportWaitMs = 6000;
     private static readonly int[] ReportsOnly = [Reports];
     private static readonly string[] BothDatabases = ["alpha", "beta"];
 
-    private static string Name(int id) => "blocking-scope-" + id;
+    internal static string Name(int id) => "blocking-scope-" + id;
 
     private static async Task WithStoreAsync(int edition, Func<string, DateTime, CancellationToken, Task> body)
     {
@@ -90,6 +91,83 @@ public sealed class BlockingCountsPerDatabaseLiveTests
         DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocking_status) VALUES ($1, $2, $3, $4, $2, $5, 82, 90, $6, 'S', 'sleeping')",
             CollectionIdGenerator.Next(), at, id, Name(id), database, waitMs);
+
+    /// <summary>The first minute of the chart rows, inside the window the tests read.</summary>
+    internal static DateTime ChartMinute(DateTime at) => at.AddTicks(-(at.Ticks % TimeSpan.TicksPerMinute)).AddMinutes(-5);
+
+    /// <summary>
+    /// alpha has reports (two in minute 1, one in minute 2) and a snapshot row in minute 3. beta has snapshot rows only (minutes 0 and 1),
+    /// and so has a row that names no database (minute 0). All rows carry the same two session ids.
+    /// </summary>
+    internal static async Task WithChartsAsync(int edition, Func<string, DateTime, CancellationToken, Task> body) => await WithStoreAsync(edition, async (cs, at, ct) =>
+    {
+        await using (var connection = new NpgsqlConnection(cs))
+        {
+            await connection.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, created_date, modified_date) VALUES ($1, $2, $2, TRUE, $3, 16, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')",
+                Charts, Name(Charts), edition);
+            await SeedChartsAsync(connection, ChartMinute(at), ct);
+        }
+
+        await body(cs, at, ct);
+    });
+
+    private static async Task SeedChartsAsync(NpgsqlConnection connection, DateTime minute, CancellationToken ct)
+    {
+        await SnapshotAsync(connection, Charts, minute.AddSeconds(3), "beta", 4000, ct);
+        await SnapshotAsync(connection, Charts, minute.AddSeconds(3), "nameless", 4000, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE dmv_blocking_snapshots SET database_name = NULL WHERE server_id = $1 AND database_name = 'nameless'", Charts);
+        await ReportAsync(connection, Charts, minute.AddMinutes(1).AddSeconds(1), "alpha", ct);
+        await ReportAsync(connection, Charts, minute.AddMinutes(1).AddSeconds(2), "alpha", ct);
+        await SnapshotAsync(connection, Charts, minute.AddMinutes(1).AddSeconds(3), "beta", 2 * ReportWaitMs, ct);
+        await ReportAsync(connection, Charts, minute.AddMinutes(2).AddSeconds(1), "alpha", ct);
+        await SnapshotAsync(connection, Charts, minute.AddMinutes(3).AddSeconds(3), "alpha", 9000, ct);
+    }
+
+    private const string Report = "blocked-process-report";
+    private const string Snapshot = "DMV snapshot";
+    private const string Both = "blocked-process-report and DMV snapshot";
+
+    /// <summary>minute | rows | source.</summary>
+    internal static string[] ExpectedTrend(int edition) => edition == 5
+        ? ["0|2|" + Snapshot, "1|3|" + Both, "2|1|" + Report]
+        : ["1|2|" + Report, "2|1|" + Report];
+
+    /// <summary>minute | rows | total | longest | average | source.</summary>
+    internal static string[] ExpectedStats(int edition) => edition == 5
+        ? ["0|2|8000|4000|4000|" + Snapshot, "1|3|24000|12000|8000|" + Both, "2|1|6000|6000|6000|" + Report]
+        : ["1|2|12000|6000|6000|" + Report, "2|1|6000|6000|6000|" + Report];
+
+    [Theory]
+    [InlineData(5, Both)]
+    [InlineData(3, Report)]
+    public async Task TheServiceCharts_TakeReportsOrSnapshotsPerDatabase(int edition, string answerSource) => await WithChartsAsync(edition, async (cs, at, ct) =>
+    {
+        await using var postgres = NpgsqlDataSource.Create(cs);
+        var start = at.AddMinutes(-20);
+        var end = at.AddMinutes(5);
+        var minute = ChartMinute(at);
+
+        var trend = await DarlingBlockingTrendReader.GetBlockingTrendAsync(postgres, Charts, start, end, DatabaseFilter.All, ct);
+        Assert.Equal(ExpectedTrend(edition), trend.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.Count}|{p.Source}"));
+
+        var stats = await DarlingDataReader.GetBlockingDurationStatsAsync(postgres, Charts, start, end, ct);
+        Assert.Equal(ExpectedStats(edition), stats.Select(p =>
+            $"{(p.Time - minute).TotalMinutes:0}|{p.EventCount}|{p.TotalDurationMs}|{p.MaxDurationMs}|{p.AvgDurationMs:0.##}|{p.Source}"));
+
+        /* The first minute has snapshots only, so the answer's source is not the first point's. */
+        foreach (var json in new[]
+        {
+            await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Name(Charts), 1, end.ToString("o"), DatabaseFilter.All, cancellationToken: ct),
+            await DarlingMcpDataTools.GetBlockingStats(postgres, Name(Charts), 1, DatabaseFilter.All, end.ToString("o"), null, ct),
+        })
+        {
+            using var answer = JsonDocument.Parse(json);
+            Assert.Equal(answerSource, answer.RootElement.GetProperty("source").GetString());
+        }
+    });
 
     /// <summary>Every read is compared at once, so a failure names each read that is wrong.</summary>
     private static void AssertCounts(long expected, List<(string Read, long Count)> counts) =>

@@ -112,7 +112,6 @@ public sealed class ViewerBlockingDepthSqlTests
     {
         Assert.Contains("FROM v_blocked_process_reports", ViewerDataService.BlockingSlicerSql, StringComparison.Ordinal);
         Assert.Contains("FROM v_dmv_blocking_snapshots", ViewerDataService.BlockingSlicerSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE NOT EXISTS (SELECT 1 FROM bpr)", ViewerDataService.BlockingSlicerSql, StringComparison.Ordinal);
         Assert.Contains("date_bin(CAST($6 AS integer) * INTERVAL '1 minute', collection_time,", ViewerDataService.BlockingSlicerSql, StringComparison.Ordinal);
         Assert.Contains("AS distinct_blockers", ViewerDataService.BlockingSlicerSql, StringComparison.Ordinal);
     }

@@ -1747,7 +1747,7 @@ public sealed class McpHealthTools
         deadlocks = new { state = watched.Deadlocks.State, note = watched.Deadlocks.Sentence },
     };
 
-    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). Incident counts say how OFTEN; this says how BAD. Ten one-second blocks and one ten-minute block are the same count and are not the same problem. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). Incident counts say how OFTEN; this says how BAD. Ten one-second blocks and one ten-minute block are the same count and are not the same problem. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both)." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetBlockingStats(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -1861,8 +1861,8 @@ public sealed class McpHealthTools
                    After the three notice keys, as on Darling's twin. */
                 database_name = database,
                 /* #5244: which collector the blocking series came from (null when it has no rows): the blocked-process reports, or the
-                   DMV snapshot when those have no rows for the chosen databases. One source per answer. */
-                source = blocking.Count == 0 ? null : blocking[0].Source,
+                   DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
+                source = BlockingWaits.Combine(blocking.Select(b => b.Source)),
                 blocking_duration = blocking.Select(b => new
                 {
                     time = McpHelpers.FormatUtcInstant(b.Time),

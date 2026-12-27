@@ -31,21 +31,10 @@ public partial class ViewerServerTab
     /// where there is a whole line of width for it.</summary>
     internal const string BlockingTrendAxisTitle = "reports/min";
 
-    /// <summary>#8151: the same title when the DMV snapshot answered and the points are snapshot rows, not reports.</summary>
-    internal const string BlockingTrendSnapshotAxisTitle = "snapshots/min";
-
     /// <summary>#8151: the collector that answered a severity chart (blocked-process-report or DMV snapshot), for the card subtitle now that the Y axis shows only the unit.
     /// Empty when no row names one, so nothing answered and nothing is named.</summary>
-    internal static string BlockingSourceNote(IEnumerable<string?> sources)
-    {
-        foreach (var source in sources)
-        {
-            if (source is PerformanceMonitor.Ui.BlockingSourceLabel.BlockedProcessReport or PerformanceMonitor.Ui.BlockingSourceLabel.DmvSnapshot)
-                return "Source: " + PerformanceMonitor.Ui.BlockingSourceLabel.Words(source);
-        }
-
-        return string.Empty;
-    }
+    internal static string BlockingSourceNote(IEnumerable<string?> sources) =>
+        PerformanceMonitor.Common.BlockingWaits.Combine(sources) is { } source ? "Source: " + PerformanceMonitor.Ui.BlockingSourceLabel.Words(source) : string.Empty;
 
     private ChartHoverHelper? _lockWaitTrendHover;
     private ChartHoverHelper? _blockingTrendHover;
@@ -875,7 +864,7 @@ public partial class ViewerServerTab
         BlockingTrendChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
         BlockingTrendChart.Plot.Axes.SetLimitsX(ChartXStart(BlockingTrendChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
         ReapplyAxisColors(BlockingTrendChart);
-        BlockingTrendChart.Plot.YLabel(PerformanceMonitor.Ui.BlockingTrendLabels.AnsweredBySnapshot(sources) ? BlockingTrendSnapshotAxisTitle : BlockingTrendAxisTitle);
+        BlockingTrendChart.Plot.YLabel(PerformanceMonitor.Ui.BlockingTrendLabels.AxisUnitFor(sources));
         PerformanceMonitor.Ui.ChartStyle.UseCountAxis(BlockingTrendChart); // #7606: a count, whole-number ticks
         SetChartYLimitsWithLegendPadding(BlockingTrendChart, 0, data.Max(d => d.Count));
         ShowChartLegend(BlockingTrendChart);

@@ -53,10 +53,9 @@ public sealed class WaitsDatabaseFilterLiveTests
     {
         Assert.Contains("($5::text[] IS NULL OR database_name = ANY($5))", DarlingSessionReader.WaitingTasksSql, StringComparison.Ordinal);
         Assert.Contains("($4::text[] IS NULL OR database_name = ANY($4))", DarlingDataReader.BlockedSessionTrendSql, StringComparison.Ordinal);
-        /* Both arms of the blocking series carry it, and the source choice reads the FILTERED bpr (Lite's and get_blocking_trend's rule). */
+        /* Both arms of the blocking series carry it. */
         var stats = DarlingDataReader.BlockingDurationStatsSql;
         Assert.Equal(2, CountOf(stats, "($5::text[] IS NULL OR database_name = ANY($5))"));
-        Assert.Contains("NOT EXISTS (SELECT 1 FROM bpr)", stats, StringComparison.Ordinal);
         Assert.DoesNotContain("xe_any", stats, StringComparison.Ordinal);
         foreach (var sql in new[] { DarlingSessionReader.WaitingTasksSql, DarlingDataReader.BlockedSessionTrendSql, stats })
         {

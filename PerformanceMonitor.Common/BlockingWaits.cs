@@ -38,6 +38,33 @@ public static class BlockingWaits
     /// </summary>
     public const string SelfWaitSql = "COALESCE(blocked_spid = blocking_spid AND blocked_spid <> 0, FALSE)";
 
+    /// <summary>The <c>source</c> of a blocking chart row counted from blocked process reports.</summary>
+    public const string ReportSource = "blocked-process-report";
+
+    /// <summary>The <c>source</c> of a blocking chart row counted from the DMV snapshots.</summary>
+    public const string SnapshotSource = "DMV snapshot";
+
+    /// <summary>#13667: the <c>source</c> where both kinds of row were counted: each database of an Azure SQL Database server has its own.</summary>
+    public const string MixedSource = ReportSource + " and " + SnapshotSource;
+
+    /// <summary>The <c>source</c> of a group of rows that each carry <see cref="ReportSource"/> or <see cref="SnapshotSource"/>. Twin of <see cref="Combine"/>.</summary>
+    public const string CombinedSourceSql = "CASE WHEN MIN(source) = MAX(source) THEN MIN(source) ELSE '" + MixedSource + "' END";
+
+    /// <summary>The one <c>source</c> of an answer: the tag its points share, else <see cref="MixedSource"/>. Null when no point carries a known tag.</summary>
+    public static string? Combine(IEnumerable<string?> sources)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        var reports = false;
+        var snapshots = false;
+        foreach (var source in sources)
+        {
+            reports |= source is ReportSource or MixedSource;
+            snapshots |= source is SnapshotSource or MixedSource;
+        }
+
+        return reports && snapshots ? MixedSource : reports ? ReportSource : snapshots ? SnapshotSource : null;
+    }
+
     /// <summary>How far apart (milliseconds) two reports' derived wait starts may be and still be one wait. The
     /// threshold is at least 5 s, so 2 s cannot merge two blocked-process-report waits and is far above the few
     /// milliseconds of timestamp jitter between reports of one wait. It alone is not enough for DMV snapshots: see <see cref="WaitStartJitterMs"/>.</summary>
