@@ -10,7 +10,7 @@
    (view database_resources) over a window picked on the shared time range picker (#5562: a rolling length of at least an hour, within the read's reach), with each database's share of the server's CPU and I/O. */
 
 import { VIZ } from "../../panels.js";
-import { el, mount, loadingStrip, captionStrip, readErrorStrip, errorStrip, readTool } from "../../util.js";
+import { el, mount, loadingStrip, captionStrip, readErrorStrip, errorStrip, readTool, localTime } from "../../util.js";
 import { gatedEmptyStrip } from "./gate.js";
 import { finopsWindowControl } from "./window.js";
 
@@ -42,6 +42,14 @@ function noticeText(data) {
   return text;
 }
 
+// #13381: what the CPU columns leave out, from the answer's edge fields. Null when they cover the window.
+function edgesText(data) {
+  if (!data.window_edges_note) return null;
+  if (data.materialized_to) return "CPU, reads and writes end at " + localTime(data.materialized_to) + ". The I/O columns run up to now.";
+  if (data.start_dropped_from && !data.end_unknown) return "CPU, reads and writes start at " + localTime(data.served_start) + ".";
+  return "The newest hours of CPU, reads and writes can be missing.";
+}
+
 export const tab = {
   id: "database-resources",
   label: "Database Resources",
@@ -61,6 +69,7 @@ export const tab = {
         const data = res.data || {};
         mount(body, [
           captionStrip(noticeText(data), data.truncated === true),
+          edgesText(data) ? captionStrip(edgesText(data), true) : null,
           VIZ.table(data, { rowsKey: "rows", columns: COLUMNS, emptyText: "No database resource data yet." }),
         ]);
       } catch (e) {

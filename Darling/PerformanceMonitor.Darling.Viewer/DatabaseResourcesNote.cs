@@ -1,0 +1,54 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Darling.Storage.FinOps;
+using PerformanceMonitor.Ui;
+
+namespace PerformanceMonitor.Darling.Viewer;
+
+/// <summary>What the CPU part of Database Resources leaves out (#13381): one short line, and the whole text for its tooltip.</summary>
+public sealed record DatabaseResourcesNote(string Text, string Detail)
+{
+    public static DatabaseResourcesNote From(DarlingFinOpsDatabaseResourcesReader.CpuEdges edges, TimeDisplayMode mode, ServerClock clock)
+    {
+        ArgumentNullException.ThrowIfNull(edges);
+        string At(DateTime utc)
+        {
+            var naive = DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+            return ViewerTimeHelper.ConvertToDisplay(naive, mode, clock).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+                + " " + ViewerTimeHelper.GetTimezoneLabel(mode, clock, naive);
+        }
+
+        var grain = edges.Daily ? "daily" : "hourly";
+        var text = edges.MaterializedToUtc is DateTime end ? $"CPU, reads and writes end at {At(end)}."
+            : edges.EndUnknown ? "The newest hours of CPU, reads and writes can be missing."
+            : $"CPU, reads and writes start at {At(edges.ServedStartUtc)}.";
+
+        var detail = new List<string>();
+        if (edges.StartDroppedFromUtc is DateTime from)
+        {
+            detail.Add($"CPU, reads, writes and executions from {At(from)} to {At(edges.ServedStartUtc)} are not included.");
+        }
+
+        if (edges.MaterializedToUtc is DateTime built)
+        {
+            detail.Add($"They come from the {grain} summary, which is built only to {At(built)}. Pick a shorter range to include the newest data.");
+        }
+        else if (edges.EndUnknown)
+        {
+            detail.Add($"How far the {grain} summary is built is not known, so the newest hours can be missing.");
+        }
+
+        detail.Add("The I/O columns run up to now.");
+        return new DatabaseResourcesNote(text, string.Join(" ", detail));
+    }
+}
