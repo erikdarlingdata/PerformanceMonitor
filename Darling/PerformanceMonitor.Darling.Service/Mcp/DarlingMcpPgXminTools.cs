@@ -98,14 +98,15 @@ public sealed class DarlingMcpPgXminTools
 
     /// <summary>
     /// The advice for the holder the row names, graded on that holder's own peak (#13453). A window peak that another holder set is
-    /// named after it, so nobody acts on the current holder for it.
+    /// pointed out after it, so nobody acts on the current holder for it. No holder's name is in the text: it can be a client address,
+    /// which the masked fields hide.
     /// </summary>
     internal static string RemedyFor(DarlingPgXminReader.PgXminRow row)
     {
         var remedy = RemedyFor(row.Source, row.HolderPeakXminAge ?? row.PeakXminAge, row.Detail);
         return row.PeakIsAnotherHolders
-            ? remedy + $" The window's peak xmin age of {CountText.Plural(row.PeakXminAge, "transaction")} was set by another holder, "
-                + $"{row.PeakHolder ?? "(unnamed)"}, at {McpHelpers.FormatUtcInstant(row.PeakMeasuredAt)}, not by {row.Holder ?? "the current one"}."
+            ? remedy + $" The window's peak xmin age of {CountText.Plural(row.PeakXminAge, "transaction")} was set by another holder "
+                + $"(peak_holder), at {McpHelpers.FormatUtcInstant(row.PeakMeasuredAt)}, not by the current one."
             : remedy;
     }
 
