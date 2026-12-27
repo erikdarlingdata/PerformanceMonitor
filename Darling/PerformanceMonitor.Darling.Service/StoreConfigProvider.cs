@@ -2302,6 +2302,56 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
         }
     }
 
+    /// <summary>How long a start waits between two tries to read the settings.</summary>
+    internal static readonly TimeSpan StartupViewRetryDelay = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The view a start runs on (#13427). While the settings cannot be read, darling.json may name servers the operator removed, so
+    /// this waits and tries again. Null only when the first-run import is known not to be finished: the file is the source then.
+    /// </summary>
+    public async Task<StoreConfigView?> LoadStartupViewAsync(
+        DarlingConfig bootstrap, TimeSpan retryDelay, CancellationToken cancellationToken)
+    {
+        var warned = false;
+        while (true)
+        {
+            var view = await LoadViewAsync(bootstrap, cancellationToken);
+            if (view is not null || await ImportKnownUnfinishedAsync(cancellationToken))
+            {
+                return view;
+            }
+
+            if (!warned)
+            {
+                warned = true;
+                _logger?.LogWarning(
+                    "The settings in the store cannot be read, so no server is monitored yet. The server list in darling.json is not used, because the store's list replaces it after the first start. Trying again every {Seconds} seconds.",
+                    retryDelay.TotalSeconds);
+            }
+
+            await Task.Delay(retryDelay, cancellationToken);
+        }
+    }
+
+    /// <summary>True when the store answers that it holds no <c>config_service</c> row, or no such table yet. False when the row is there or the store does not answer.</summary>
+    private async Task<bool> ImportKnownUnfinishedAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.StoreConfig, cancellationToken);
+            return await CountAsync(connection, "config_service", cancellationToken) == 0;
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogDebug("Could not read whether the first-run import is done: {Message}", ex.Message);
+            return false;
+        }
+    }
+
     /// <summary>The V59 collector-memory knob clamps (#2164/#2170) — a bad stored value degrades to a sane
     /// one rather than failing the config load, matching the alert knobs' posture.</summary>
     internal const int MinTextBudgetMb = PerformanceMonitor.Darling.Storage.ServiceFlagLimits.TextBudgetMbMin;
