@@ -20,9 +20,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// The Wait Stats inner tab: Lite's wait-stats picker and chart with reads on PostgreSQL, windowed on the toolbar range.
-/// The picker defaults to the poison / usual-suspect / PAGELATCH_ waits (30-type cap), checks to the top, and has a search
+/// The picker defaults to the poison / usual-suspect / PAGELATCH_ waits, checks to the top, and has a search
 /// filter and "Top Waits" / "Clear All" (which clears only the filtered set). A reentrancy guard covers programmatic checkbox
-/// writes. The chart update is generation-guarded and batched, with a 20-series cap and an ms/sec and ms/wait metric swap.
+/// writes. The chart update is generation-guarded and batched, capped at <see cref="PickerLimits.WaitTypes"/> series with an ms/sec and ms/wait metric swap.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -35,6 +35,7 @@ public partial class ViewerServerTab
     private static readonly string[] UsualSuspectPrefixes = { "PAGELATCH_" };
 
     private List<SelectableItem> _waitTypeItems = new();
+    private List<string> _waitTypesByWaitTime = new();
     private bool _isUpdatingWaitTypeSelection;
     private int _waitStatsPickerGen;
     private ChartHoverHelper? _waitStatsHover;
@@ -48,12 +49,12 @@ public partial class ViewerServerTab
             if (availableWaitTypes.Contains(w)) defaults.Add(w);
         foreach (var prefix in UsualSuspectPrefixes)
             foreach (var w in availableWaitTypes)
-                if (w.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                if (defaults.Count < PickerLimits.WaitTypes && w.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     defaults.Add(w);
         int added = 0;
         foreach (var w in availableWaitTypes)
         {
-            if (defaults.Count >= 30) break;
+            if (defaults.Count >= PickerLimits.WaitTypes) break;
             if (added >= 10) break;
             if (defaults.Add(w)) { added++; }
         }
@@ -91,12 +92,13 @@ public partial class ViewerServerTab
     {
         var previouslySelected = new HashSet<string>(_waitTypeItems.Where(i => i.IsSelected).Select(i => i.DisplayName));
         var topWaits = previouslySelected.Count == 0 ? GetDefaultWaitTypes(waitTypes) : null;
+        _waitTypesByWaitTime = waitTypes;
         _waitTypeItems = waitTypes.Select(w => new SelectableItem
         {
             DisplayName = w,
             IsSelected = previouslySelected.Contains(w) || (topWaits != null && topWaits.Contains(w))
         }).ToList();
-        /* Sort checked items to top, then preserve original order (by total wait time desc) */
+        /* Checked items to the top, then by name */
         _waitTypeRefresh?.Invalidate();
         RefreshWaitTypeListOrder();
     }
@@ -116,8 +118,8 @@ public partial class ViewerServerTab
     {
         if (_waitTypeItems == null || WaitTypeCountText == null) return;
         int count = _waitTypeItems.Count(x => x.IsSelected);
-        WaitTypeCountText.Text = $"{count} / 30 selected";
-        WaitTypeCountText.Foreground = count >= 30
+        WaitTypeCountText.Text = PickerLimits.CountText(count, PickerLimits.WaitTypes);
+        WaitTypeCountText.Foreground = count >= PickerLimits.WaitTypes
             ? new SolidColorBrush((System.Windows.Media.Color)ColorConverter.ConvertFromString("#E57373")!)
             : (System.Windows.Media.Brush)FindResource("ForegroundBrush");
     }
@@ -137,7 +139,7 @@ public partial class ViewerServerTab
     private void WaitTypeSelectAll_Click(object sender, RoutedEventArgs e)
     {
         _isUpdatingWaitTypeSelection = true;
-        var topWaits = GetDefaultWaitTypes(_waitTypeItems.Select(x => x.DisplayName).ToList());
+        var topWaits = GetDefaultWaitTypes(_waitTypesByWaitTime);
         foreach (var item in _waitTypeItems)
         {
             item.IsSelected = topWaits.Contains(item.DisplayName);
@@ -174,6 +176,12 @@ public partial class ViewerServerTab
     private void WaitType_CheckChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingWaitTypeSelection) return;
+        if (sender is CheckBox { IsChecked: true, DataContext: SelectableItem ticked } box
+            && PickerLimits.Refuses(_waitTypeItems.Count(i => i.IsSelected && i != ticked), PickerLimits.WaitTypes))
+        {
+            box.IsChecked = false;
+            return;
+        }
         (_waitTypeRefresh ??= new PickerRefreshCoalescer(
             a => Dispatcher.BeginInvoke(a, System.Windows.Threading.DispatcherPriority.Background),
             () =>
@@ -197,7 +205,7 @@ public partial class ViewerServerTab
         var gen = ++_waitStatsPickerGen;
         try
         {
-            var selected = _waitTypeItems.Where(i => i.IsSelected).Take(20).ToList();
+            var selected = PickerLimits.Drawn(_waitTypeItems.Where(i => i.IsSelected), i => i.DisplayName, _waitTypesByWaitTime, PickerLimits.WaitTypes);
 
             ClearChart(WaitStatsChart);
             ApplyTheme(WaitStatsChart);
@@ -254,6 +262,8 @@ public partial class ViewerServerTab
                     plot.LegendText = selected[i].DisplayName;
                     plot.Color = ScottPlot.Color.FromHex(SeriesColors[i % SeriesColors.Length]);
                     ChartStyle.StyleScatter(plot);
+                    /* The colours repeat past the palette's end, so those lines are dashed */
+                    if (i >= SeriesColors.Length) plot.LinePattern = ScottPlot.LinePattern.Dashed;
                     _waitStatsHover?.Add(plot, selected[i].DisplayName);
 
                     if (values.Length > 0) globalMax = Math.Max(globalMax, values.Max());

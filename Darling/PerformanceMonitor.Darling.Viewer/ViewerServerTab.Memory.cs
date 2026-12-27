@@ -39,6 +39,7 @@ public partial class ViewerServerTab
        items, the reentrancy guard on programmatic checkbox writes, and the generation guard the batched
        chart update bumps on entry to discard a stale in-flight run. */
     private List<SelectableItem> _memoryClerkItems = new();
+    private List<string> _memoryClerksBySize = new();
     private bool _isUpdatingMemoryClerkSelection;
     private int _memoryClerksPickerGen;
 
@@ -616,6 +617,7 @@ public partial class ViewerServerTab
     {
         var previouslySelected = new HashSet<string>(_memoryClerkItems.Where(i => i.IsSelected).Select(i => i.DisplayName));
         var topClerks = previouslySelected.Count == 0 ? new HashSet<string>(clerkTypes.Take(5)) : null;
+        _memoryClerksBySize = clerkTypes;
         _memoryClerkItems = clerkTypes.Select(c => new SelectableItem
         {
             DisplayName = c,
@@ -640,7 +642,7 @@ public partial class ViewerServerTab
     {
         if (_memoryClerkItems == null || MemoryClerkCountText == null) return;
         int count = _memoryClerkItems.Count(x => x.IsSelected);
-        MemoryClerkCountText.Text = $"{count} selected";
+        MemoryClerkCountText.Text = PickerLimits.CountText(count, PickerLimits.MemoryClerks);
     }
 
     private void ApplyMemoryClerkFilter()
@@ -658,7 +660,7 @@ public partial class ViewerServerTab
     private void MemoryClerkSelectTop_Click(object sender, RoutedEventArgs e)
     {
         _isUpdatingMemoryClerkSelection = true;
-        var topClerks = new HashSet<string>(_memoryClerkItems.Take(5).Select(x => x.DisplayName));
+        var topClerks = new HashSet<string>(_memoryClerksBySize.Take(5));
         foreach (var item in _memoryClerkItems)
         {
             item.IsSelected = topClerks.Contains(item.DisplayName);
@@ -687,6 +689,12 @@ public partial class ViewerServerTab
     private void MemoryClerk_CheckChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingMemoryClerkSelection) return;
+        if (sender is CheckBox { IsChecked: true, DataContext: SelectableItem ticked } box
+            && PickerLimits.Refuses(_memoryClerkItems.Count(i => i.IsSelected && i != ticked), PickerLimits.MemoryClerks))
+        {
+            box.IsChecked = false;
+            return;
+        }
         (_memoryClerkRefresh ??= new PickerRefreshCoalescer(
             a => Dispatcher.BeginInvoke(a, System.Windows.Threading.DispatcherPriority.Background),
             () =>
@@ -701,7 +709,7 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// Redraws the Memory Clerks chart from the picker selection (Lite's <c>UpdateMemoryClerksChartFromPickerAsync</c>): the
-    /// batched trend for up to 20 selected clerks, plus the non-buffer-pool total and top-clerk summary. The generation guard
+    /// batched trend for the selected clerks, plus the non-buffer-pool total and top-clerk summary. The generation guard
     /// discards a stale run when the selection changes mid-query.
     /// </summary>
     private async Task UpdateMemoryClerksChartFromPickerAsync(ViewerLoadTimer? timer = null)
@@ -709,7 +717,7 @@ public partial class ViewerServerTab
         var gen = ++_memoryClerksPickerGen;
         try
         {
-            var selected = _memoryClerkItems.Where(i => i.IsSelected).Take(20).ToList();
+            var selected = PickerLimits.Drawn(_memoryClerkItems.Where(i => i.IsSelected), i => i.DisplayName, _memoryClerksBySize, PickerLimits.MemoryClerks);
 
             ClearChart(MemoryClerksChart);
             ApplyTheme(MemoryClerksChart);
