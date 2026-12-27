@@ -21,6 +21,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>The settings and security checks that the PostgreSQL analysis reads: those of its own range (#13466), and only the server's own (#13465).</summary>
+/* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
 public sealed class PgPastRangeLiveTests
 {
     private const int ServerId = 913466;

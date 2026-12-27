@@ -56,6 +56,18 @@ public static class PgIndexCandidateComposition
     public const string NoStoredPredicateNamesOne =
         "The predicates stored in the window name no candidate, but no run in it is logged as complete, so a database can be missing from them.";
 
+    private static async Task<bool> HasCompleteRunAsync(
+        NpgsqlDataSource postgres, int serverId, string collector, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(CollectorOutcomeStatements.CleanRunInWindowSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collector });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime;
+    }
+
     /// <summary>A source that found nothing, under the verdict on its collector's runs over the range: a range not watched whole is no all-clear.</summary>
     public static SourceResult Watched(SourceResult quiet, WatchVerdict verdict)
     {
@@ -109,7 +121,11 @@ public static class PgIndexCandidateComposition
             if (foreignKeys.Count == 0 && gaps.Count > 0)
             {
                 var none = new SourceResult(PgIndexCandidates.SourceForeignKey, "empty", $"The pg_index_gaps capture of {Format(gaps.Max(g => g.CapturedAt))} lists no foreign key without an index.", 0, gaps.Max(g => g.CapturedAt));
-                sources.Add(watch is null ? none : await watch(none, ForeignKeyCollector, startUtc, endUtc, cancellationToken));
+                /* The rows of one database say nothing for a database the run could not read, which its log row notes (#13472). */
+                if (!await HasCompleteRunAsync(postgres, serverId, ForeignKeyCollector, startUtc, endUtc, cancellationToken))
+                    sources.Add(none with { State = "unavailable", Reason = $"{none.Reason} No run in the window is logged as complete, so a database can be missing from it." });
+                else
+                    sources.Add(watch is null ? none : await watch(none, ForeignKeyCollector, startUtc, endUtc, cancellationToken));
             }
             else
             {

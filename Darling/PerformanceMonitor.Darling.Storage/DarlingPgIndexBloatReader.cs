@@ -51,7 +51,7 @@ public static class DarlingPgIndexBloatReader
         double? LeafFragmentation,
         long? EstimatedReclaimableBytes,
         string? SkippedReason,
-        /// <summary><c>estimated</c> or <c>measured</c> — this row's PROVENANCE, not its outcome.</summary>
+        /// <summary><c>estimated</c>, <c>measured</c>, or <c>skipped</c> for a row with neither figure.</summary>
         string? MeasurementKind,
         double? EstBloatPct,
         long? IndexPages,
@@ -209,7 +209,9 @@ public static class DarlingPgIndexBloatReader
                       an operator to opposite conclusions. Keyed on est_tuple_bytes rather than on the
                       density, because the estimate populates it even when the gate suppresses the answer -
                       so it distinguishes the row's PROVENANCE rather than its outcome. */
-                   CASE WHEN est_tuple_bytes IS NOT NULL THEN 'estimated' ELSE 'measured' END
+                   CASE WHEN est_tuple_bytes IS NOT NULL THEN 'estimated'
+                        WHEN skipped_reason IS NOT NULL AND avg_leaf_density IS NULL THEN 'skipped'
+                        ELSE 'measured' END
                        AS measurement_kind,
                    est_bloat_pct, index_pages, table_rows, fillfactor, est_tuple_bytes, est_leaf_pages,
                    pgstattuple_available,

@@ -26,7 +26,7 @@ public static class DarlingPgPredicateStatsReader
     /// <param name="FilteredPct">Rows discarded as a percentage of rows evaluated. High with no index is
     /// the index-candidate signal. Null when nothing was evaluated.</param>
     /// <param name="WorstEstimateErrorRatio">How far the planner's row estimate was from reality. Large
-    /// means the plan rests on a wrong number, which an index alone will not fix.</param>
+    /// means the plan rests on a wrong number, which an index alone will not fix. Null when no estimate error was recorded.</param>
     /// <param name="SampleRate">Fraction of executions the extension recorded. Usually not 1, the default
     /// is <c>1/max_connections</c>.</param>
     public sealed record PgPredicateStatRow(
@@ -40,7 +40,7 @@ public static class DarlingPgPredicateStatsReader
         long RowsEvaluated,
         long RowsFiltered,
         double? FilteredPct,
-        double WorstEstimateErrorRatio,
+        double? WorstEstimateErrorRatio,
         double SampleRate,
         DateTime CaptureTime,
         string? QueryText = null);
@@ -185,7 +185,7 @@ public static class DarlingPgPredicateStatsReader
         RowsEvaluated: reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
         RowsFiltered: reader.IsDBNull(8) ? 0 : reader.GetInt64(8),
         FilteredPct: reader.IsDBNull(9) ? null : reader.GetDouble(9),
-        WorstEstimateErrorRatio: reader.IsDBNull(10) ? 0 : reader.GetDouble(10),
+        WorstEstimateErrorRatio: reader.IsDBNull(10) ? null : reader.GetDouble(10),
         SampleRate: reader.IsDBNull(11) ? 1.0 : reader.GetDouble(11),
         CaptureTime: reader.IsDBNull(12)
             ? default
