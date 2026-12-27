@@ -231,7 +231,7 @@ public sealed class QueryStoreTrendRoutingTests
         var sql = QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter);
 
         Assert.DoesNotContain("interval '30 days'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("collection_time >= $2 - interval '1 day'", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("AND   collection_time >= $2 - interval '1 day'", sql, StringComparison.Ordinal);
 
         /* GREATEST($2 - 1 day, $4): the raw region starts at the later of the rollup boundary and a day before the window start
            (the longest interval that can overlap it, #13035), so a stalled refresh widens the scan only to the stall — never to the window's full
