@@ -128,7 +128,7 @@ internal sealed class AzureMonitorMetricsIngestor
         }
         else
         {
-            (rows, note) = await _sql.ReadAsync(client, token, id, sourceId, AzureSqlInstancesIngestor.OnlyDatabaseOf(id, database), from, now, cancellationToken, serverId);
+            (rows, note) = await _sql.ReadAsync(serverId, client, token, id, sourceId, AzureSqlInstancesIngestor.OnlyDatabaseOf(id, database), from, now, cancellationToken);
         }
 
         var store = new RdsStorePhase(null);

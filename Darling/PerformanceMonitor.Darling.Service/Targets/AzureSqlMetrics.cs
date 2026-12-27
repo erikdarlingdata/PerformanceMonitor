@@ -82,8 +82,7 @@ internal sealed class AzureSqlMetrics
 
     /// <summary>The rows of the span, and a note when a database was left out or could not be read. Throws when nothing could be read.</summary>
     internal async Task<(List<Row> Rows, string? Note)> ReadAsync(
-        AzureMonitorClient client, string token, string id, string sourceId, string? onlyDatabase, DateTime from, DateTime now, CancellationToken cancellationToken,
-        int serverId)
+        int serverId, AzureMonitorClient client, string token, string id, string sourceId, string? onlyDatabase, DateTime from, DateTime now, CancellationToken cancellationToken)
     {
         if (AzureResourceSettings.IsManagedInstanceId(id))
         {
