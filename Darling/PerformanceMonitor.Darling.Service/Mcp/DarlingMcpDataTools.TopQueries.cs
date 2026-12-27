@@ -391,7 +391,7 @@ public sealed partial class DarlingMcpDataTools
                ratio is omitted rather than invented when a denominator piece is missing. The two reads
                are independent, so they run concurrently (review catch). */
             var attributionOf = keys is null
-                ? await CpuAttributionAsync(postgres, resolved.ServerId, hourly, requestedStart, now, floor, routed.HourlyCeiling, cancellationToken)
+                ? await CpuAttributionAsync(postgres, resolved.ServerId, hourly, requestedStart, now, floor, routed.HourlyCeiling, logger, "get_top_queries_by_cpu", cancellationToken)
                 : null;
             var cpuAttribution = attributionOf?.Invoke(rows.Sum(r => r.TotalCpuUs));
 
@@ -848,7 +848,7 @@ public sealed partial class DarlingMcpDataTools
             /* #2320: same attributed-CPU disclosure as the queries tool — one shared computation,
                same concurrent independent reads. */
             var attributionOf = keys is null
-                ? await CpuAttributionAsync(postgres, resolved.ServerId, hourly, requestedStart, now, floor, routed.HourlyCeiling, cancellationToken)
+                ? await CpuAttributionAsync(postgres, resolved.ServerId, hourly, requestedStart, now, floor, routed.HourlyCeiling, logger, "get_top_procedures_by_cpu", cancellationToken)
                 : null;
             var cpuAttribution = attributionOf?.Invoke(rows.Sum(r => r.TotalCpuUs));
 
@@ -979,24 +979,32 @@ public sealed partial class DarlingMcpDataTools
     /// ranking of the window (#13236).</summary>
     private static async Task<Func<long, object>> CpuAttributionAsync(
         NpgsqlDataSource postgres, int serverId, bool hourly, DateTime requestedStart, DateTime now, DateTime? floor, DateTime? ceiling,
-        CancellationToken cancellationToken)
+        ILogger? logger, string tool, CancellationToken cancellationToken)
     {
         var (attrStart, attrEnd, spanNote) = HourlyAttributionSpan(hourly, requestedStart, now, floor, ceiling);
-        var cpuAggregateTask = DarlingDataReader.GetCpuWindowAggregateAsync(postgres, serverId, attrStart, attrEnd, cancellationToken);
-        var propertiesTask = DarlingDataReader.GetLatestServerPropertiesAsync(postgres, serverId, cancellationToken);
-        await Task.WhenAll(cpuAggregateTask, propertiesTask);
-        var cpuAggregate = await cpuAggregateTask;
-        var properties = await propertiesTask;
-        /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
-           which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
-           an elastic pool (see CpuAttribution). */
-        return rankedCpuUs =>
+        /* A failed read of the server's CPU or cores leaves the ratio not known and never costs the rows (#13660). */
+        var attributionOf = await ExplainingRead.OrElseAsync<Func<double, CpuAttribution.Result>>(async ct =>
         {
-            var attribution = CpuAttribution.Compute(
-                rankedCpuUs / 1_000_000.0,
+            var cpuAggregateTask = DarlingDataReader.GetCpuWindowAggregateAsync(postgres, serverId, attrStart, attrEnd, ct);
+            var propertiesTask = DarlingDataReader.GetLatestServerPropertiesAsync(postgres, serverId, ct);
+            await Task.WhenAll(cpuAggregateTask, propertiesTask);
+            var cpuAggregate = await cpuAggregateTask;
+            var properties = await propertiesTask;
+            /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
+               which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
+               an elastic pool (see CpuAttribution). */
+            return rankedCpuSeconds => CpuAttribution.Compute(
+                rankedCpuSeconds,
                 attrStart, attrEnd,
                 cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
                 properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+        },
+        CpuAttribution.NotRead,
+        ex => logger?.LogWarning(ex, "The server's CPU could not be read, so {Tool} answers without cpu_attribution's ratio.", tool),
+        cancellationToken);
+        return rankedCpuUs =>
+        {
+            var attribution = attributionOf(rankedCpuUs / 1_000_000.0);
             return new
             {
                 ranked_cpu_seconds = attribution.RankedCpuSeconds,
@@ -1023,7 +1031,7 @@ public sealed partial class DarlingMcpDataTools
             /* The list's own start, also inside the slack that calls the window truncated; the note is for a truncated window. */
             var held = RawWindowFloor.EffectiveStart(firstBucket, requestedStart);
             return (held, requestedEnd, !RawWindowFloor.IsTruncated(firstBucket, requestedStart) ? null : string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"The raw data starts at {McpHelpers.FormatEffectiveStart(held)}: ranked CPU and the measured denominator both cover the time from there."));
+                $"The raw data starts at {McpHelpers.FormatEffectiveStart(held)}: cpu_attribution covers the time from there."));
         }
 
         var (start, end) = HourlyWindowEdges.ServedSpan(requestedStart, firstBucket, requestedEnd, ceiling);
@@ -1035,7 +1043,7 @@ public sealed partial class DarlingMcpDataTools
         }
 
         return (start, end.Value, string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"Hourly tier: ranked CPU and the measured denominator both cover the served span {McpHelpers.FormatEffectiveStart(start)} to {McpHelpers.FormatEffectiveStart(end.Value)}."));
+            $"Hourly tier: cpu_attribution covers the served span {McpHelpers.FormatEffectiveStart(start)} to {McpHelpers.FormatEffectiveStart(end.Value)}."));
     }
 
     /// <summary>

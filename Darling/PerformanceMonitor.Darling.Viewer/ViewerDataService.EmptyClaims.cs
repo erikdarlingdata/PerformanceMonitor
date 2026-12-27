@@ -97,6 +97,12 @@ public sealed partial class ViewerDataService
         int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, bool overRows, CancellationToken cancellationToken = default) =>
         JudgeEmptyRangeAsync(serverId, collectorName, startUtc, endUtc, readRaw, cancellationToken, PerformanceMonitor.Ui.ComparisonBaselineNote.SpokenCollector(collectorName), overRows);
 
+    /// <summary>#13665: the databases whose Query Store stopped in a compared period, or null when the captures could not be read.</summary>
+    internal Task<IReadOnlyList<QueryStoreStop>?> ReadQueryStoreStopsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyCollection<string> databases, CancellationToken cancellationToken = default) =>
+        QueryStoreStopReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, databases,
+            ex => ViewerLogger.Warn("Viewer", $"Query Store states of a compared period could not be read: {ex.Message}"), cancellationToken: cancellationToken);
+
     /// <summary>The verdict behind <see cref="EmptyRangeClaimAsync"/>.</summary>
     private Task<WatchVerdict> JudgeEmptyRangeAsync(
         int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken, string? spokenName = null, bool overRows = false) =>

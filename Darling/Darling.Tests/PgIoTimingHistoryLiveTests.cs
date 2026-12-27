@@ -30,7 +30,7 @@ public sealed class PgIoTimingHistoryLiveTests
     /// (2 ms a read or write), <paramref name="walTimed"/> adds a WAL row of 30 writes each and says which took time (4 ms a write), <paramref name="settings"/> is the settings history, in minutes from 10:00.</summary>
     private static async Task<JsonElement> TrendAsync(
         Func<DateTime, bool> timed, (int Minute, string Value)[] settings, int bucketMinutes = 10, bool checkpointer = false, bool stats = false,
-        Func<DateTime, bool>? walTimed = null, int[]? collectorsOwnAt = null)
+        Func<DateTime, bool>? walTimed = null, int[]? collectorsOwnAt = null, Func<string, Task>? unread = null)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O timing history tests.");
@@ -93,6 +93,12 @@ public sealed class PgIoTimingHistoryLiveTests
                 100L + i, at, ServerId, ServerName, 30L * i, walTime, 245_760m * i);
         }
 
+        if (unread is not null)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE pg_server_config RENAME COLUMN vartype TO vartype_gone");
+            await unread(scratch.ConnectionString);
+        }
+
         var json = stats
             ? await DarlingMcpPgIoTools.GetPgIoStats(postgres, ServerName, 3, as_of: "2026-03-05T13:00:00Z", cancellationToken: ct)
             : await DarlingMcpPgTrendTools.GetPgIoTrend(postgres, ServerName, null, null, 3, "2026-03-05T13:00:00Z", bucketMinutes, cancellationToken: ct);
@@ -124,6 +130,38 @@ public sealed class PgIoTimingHistoryLiveTests
         var stats = await TrendAsync(at => at > T0.AddMinutes(90), settings, stats: true);
         Assert.Equal(JsonValueKind.Null, stats.GetProperty("combinations")[0].GetProperty("avg_read_ms").ValueKind);
         Assert.Contains("switched on between", Note(stats), StringComparison.Ordinal);
+    }
+
+    /// <summary>#13660: the settings history only explains the latencies, so its failure leaves the rows and says "not known".</summary>
+    [Fact]
+    public async Task AnUnreadableSettingsHistory_KeepsTheRows_AndSaysTheSettingIsNotKnown()
+    {
+        (int, string)[] settings = [(-60, "on"), (180, "on")];
+        async Task Viewer(string cs)
+        {
+            var ct = TestContext.Current.CancellationToken;
+            await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(cs);
+            var grid = await viewer.GetPgIoTimingAsync(ServerId, T0, T0.AddHours(3), ct);
+            Assert.True(grid.ReadFailed);
+            Assert.Null(grid.OnThroughout);
+            var trend = await viewer.GetPgIoTrendAsync(ServerId, T0, T0.AddHours(3), ct);
+            Assert.NotEmpty(trend.Points);
+            Assert.True(trend.Timing.ReadFailed);
+        }
+
+        var root = await TrendAsync(_ => true, settings, unread: Viewer);
+        Assert.Equal("io_trend", root.GetProperty("status").GetString());
+        Assert.Equal(18, root.GetProperty("points").GetArrayLength());
+        Assert.True(root.GetProperty("io_timing_read_failed").GetBoolean());
+        Assert.StartsWith("inferred", root.GetProperty("io_timing_source").GetString(), StringComparison.Ordinal);
+
+        var stats = await TrendAsync(_ => true, settings, stats: true, unread: _ => Task.CompletedTask);
+        Assert.Equal(1800, stats.GetProperty("total_reads").GetInt64());
+        Assert.True(stats.GetProperty("io_timing_read_failed").GetBoolean());
+        Assert.StartsWith("inferred", stats.GetProperty("io_timing_source").GetString(), StringComparison.Ordinal);
+
+        /* A server without snapshots is "not collected", which is another answer. */
+        Assert.False((await TrendAsync(_ => true, [], stats: true)).GetProperty("io_timing_read_failed").GetBoolean());
     }
 
     [Fact]

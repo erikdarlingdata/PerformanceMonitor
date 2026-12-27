@@ -2186,6 +2186,7 @@ public partial class SettingsWindow : Window
 
         _genericSigningOrder.Begin();
         GenericSigningKeyButton.IsEnabled = false;
+        GenericSigningKeyRemoveButton.IsEnabled = false;
         SaveButton.IsEnabled = false;
         GenericSigningKeyStatusText.Text = "Making the key…";
         _makingKey = true;
@@ -2231,7 +2232,8 @@ public partial class SettingsWindow : Window
 
     private async void GenericSigningKeyRemoveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null
+        /* One change of the key at a time: a removal and a new key can finish in either order. */
+        if (_dataService is null || !SaveButton.IsEnabled
             || MessageBox.Show(
                 "Remove the signing key and the previous key? Posts to this URL go out unsigned from the next alert, and a receiver that checks signatures will refuse them.",
                 "Remove signing key", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
@@ -2240,6 +2242,9 @@ public partial class SettingsWindow : Window
         }
 
         _genericSigningOrder.Begin();
+        GenericSigningKeyButton.IsEnabled = false;
+        GenericSigningKeyRemoveButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
         try
         {
             await _dataService.RemoveSettingsSigningKeyAsync();
@@ -2255,6 +2260,7 @@ public partial class SettingsWindow : Window
         }
         finally
         {
+            SaveButton.IsEnabled = true;
             await RefreshGenericSigningKeyAsync();
         }
     }
