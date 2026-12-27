@@ -344,10 +344,15 @@ public sealed class PgQueryTagRollupLiveTests
             Assert.Equal("unavailable", mixed.GetProperty("status").GetString());
             var words = mixed.GetProperty("postgres").GetProperty("message").GetString()!;
 
-            foreach (var alone in new[] { await TestAsync("application", "billing-*", PgServer), await TestAsync("comment", "app=web", null) })
+            /* #13742: the same fact in each reply, and server_id is named only when the call left it out. */
+            var fact = words[..(words.IndexOf('.', StringComparison.Ordinal) + 1)];
+            Assert.Contains("server_id", words, StringComparison.Ordinal);
+            foreach (var (server, alone) in new[] { ((int?)PgServer, await TestAsync("application", "billing-*", PgServer)), (null, await TestAsync("comment", "app=web", null)) })
             {
                 Assert.Equal("error", alone.GetProperty("status").GetString());
-                Assert.Contains(words, alone.GetProperty("message").GetString(), StringComparison.Ordinal);
+                var message = alone.GetProperty("message").GetString()!;
+                Assert.Contains(fact, message, StringComparison.Ordinal);
+                Assert.Equal(server is null, message.Contains("server_id", StringComparison.Ordinal));
             }
 
             foreach (var server in new int?[] { PgServer, null })

@@ -282,6 +282,31 @@ public sealed class HotspotPayloadsTests
         Assert.Equal(sessions, Assert.Single(obj["concurrent_statements"]!.AsArray())!["distinct_sessions"]!.GetValue<int>());
     }
 
+    /// <summary>#13742: a list cut at <c>top</c> says so and gives the count it was cut from.</summary>
+    [Theory]
+    [InlineData(2, 2, true)]
+    [InlineData(3, 3, false)]
+    public void AttributionLists_GiveTheirTotal_AndSayWhenTopCutThem(int top, int shown, bool truncated)
+    {
+        var start = AnchorEnd.AddMinutes(-30);
+        var snapshots = Enumerable.Range(51, 3)
+            .Select(spid => new HotspotPayloads.TempDbQuerySnapshotRow(
+                start.AddMinutes(2), spid, "AppDb", "u", "h", "a", "running", null, null, 5000, 1000, 200 + spid, 250 + spid, 10, 1, $"0xH{spid}", $"SELECT {spid}"))
+            .ToList();
+
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+            "TestServer", start, AnchorEnd, sessionId: null, focus: "BOTH", bucketMinutes: 1, top: top,
+            [Sample(start.AddMinutes(2), reservedMb: 900, unallocatedMb: 100)], [], [], [], snapshots, [],
+            earliestTempDbUtc: start.AddHours(-24), earliestQuerySnapshotUtc: start.AddHours(-24));
+
+        foreach (var list in new[] { "active_requests", "concurrent_statements" })
+        {
+            Assert.Equal(shown, obj[list]!.AsArray().Count);
+            Assert.Equal(3, obj[list + "_total"]?.GetValue<int>());
+            Assert.Equal(truncated, obj[list + "_truncated"]?.GetValue<bool>());
+        }
+    }
+
     [Fact]
     public void AutoAnalyzeSingle_Enforces32KbResponseBudget_AndContainsNoKillCandidates()
     {
@@ -386,6 +411,19 @@ public sealed class HotspotPayloadsTests
         Assert.Equal(950.0, lastPoint["peak_total_reserved_mb"]!.GetValue<double>());
         Assert.Equal(5, analysis["active_requests"]!.AsArray().Count);
         Assert.Equal(5, analysis["concurrent_statements"]!.AsArray().Count);
+
+        /* #13742: a list find_hotspots shortens to fit its budget says so, though analyze_window had it whole. */
+        Assert.False(analysis["concurrent_statements_truncated"]!.GetValue<bool>());
+        string Embedded(int budget) => HotspotPayloads.BuildFindHotspotsEnvelope(
+            "tempdb", "TestServer", start, AnchorEnd, start.AddHours(-24), bucketMinutes: 5, focus: "DATA",
+            totalTempDbSnapshots: samples.Count, snapshotsWithLogHolder: 0, nearestDbSizeStatsUtc: null,
+            buckets, embeddedWindowAnalysis: analysis, budgetBytes: budget);
+        var whole = Encoding.UTF8.GetByteCount(Embedded(int.MaxValue));
+        using var trimmed = JsonDocument.Parse(Embedded(whole - 200));
+        var embedded = trimmed.RootElement.GetProperty("window_analysis");
+        Assert.True(embedded.GetProperty("concurrent_statements").GetArrayLength() < 5);
+        Assert.Equal(5, embedded.GetProperty("concurrent_statements_total").GetInt32());
+        Assert.True(embedded.GetProperty("concurrent_statements_truncated").GetBoolean());
     }
 
     [Fact]
@@ -413,6 +451,9 @@ public sealed class HotspotPayloadsTests
         Assert.Equal(HotspotPayloads.MaxCollapsedQuerySnapshotRows, coverage["query_snapshots_in_window"]!.GetValue<int>());
         Assert.True(coverage["query_snapshots_truncated"]!.GetValue<bool>());
         Assert.Contains("20,000", obj["query_snapshots_truncated_note"]!.GetValue<string>(), StringComparison.Ordinal);
+        /* #13742: every row read is shown here, but the read itself was cut, so there can be more. */
+        Assert.True(obj["active_requests_truncated"]!.GetValue<bool>());
+        Assert.True(obj["concurrent_statements_truncated"]!.GetValue<bool>());
     }
 
     [Fact]

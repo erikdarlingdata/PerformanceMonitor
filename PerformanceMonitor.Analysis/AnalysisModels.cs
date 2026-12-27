@@ -85,6 +85,10 @@ public class Fact
     /// </summary>
     public long? QueryId { get; set; }
 
+    /// <summary>The database of the query PLAN_REGRESSION's <c>largest_factor_query_id</c> names (#13742): a Query Store id is unique only within
+    /// its database. Not persisted and in no payload, the advice text carries it.</summary>
+    public string? LargestFactorDatabase { get; set; }
+
     /// <summary>
     /// Raw metric values for analysis and audit trail.
     /// Keys are metric-specific (e.g., "wait_time_ms", "waiting_tasks_count").
