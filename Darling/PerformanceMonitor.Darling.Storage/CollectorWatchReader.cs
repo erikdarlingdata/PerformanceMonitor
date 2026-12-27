@@ -64,7 +64,9 @@ public static class CollectorWatchReader
                COUNT(*) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL AND t - c > make_interval(mins => $5)),
                (ARRAY_AGG(c ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1],
                (ARRAY_AGG(t ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1],
-               COALESCE(CAST(SUM(n) FILTER (WHERE s = 'PERMISSIONS' AND i) AS bigint), 0)
+               COALESCE(CAST(SUM(n) FILTER (WHERE s = 'PERMISSIONS' AND i) AS bigint), 0),
+               COALESCE(SUM(t - c) FILTER (WHERE ok AND i AND p IS NOT NULL AND t - c > make_interval(mins => $5)), INTERVAL '0'),
+               COALESCE(SUM(t - c) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL AND t - c > make_interval(mins => $5)), INTERVAL '0')
         FROM g
         """;
 
@@ -344,6 +346,8 @@ public static class CollectorWatchReader
                 FreshHoleFromUtc = Utc(reader, 16),
                 FreshHoleToUtc = Utc(reader, 17),
                 RefusedRowsStored = reader.GetInt64(18),
+                HoleTotal = reader.GetTimeSpan(19),
+                FreshHoleTotal = reader.GetTimeSpan(20),
             };
         }
 

@@ -60,6 +60,9 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     /// <summary>The longest gap the sentence names, zero when it names none (#13018).</summary>
     public TimeSpan LongestGap { get; init; }
 
+    /// <summary>All the gaps together, zero when the sentence names none (#13522).</summary>
+    public TimeSpan UnwatchedGaps { get; init; }
+
     /// <summary>The <c>window_state</c> word of a reply.</summary>
     public string State => Kind switch
     {
@@ -154,6 +157,8 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 /// <param name="FirstLookUtc">Where the collector's first good run ever started to read, when that run came after the start of the range and
 /// reached into it (#13314). Null for a collector whose first run reads nothing from before itself.</param>
 /// <param name="PartReadUtc">The newest run that covers the range and left a part of its source unread (#13386), else null.</param>
+/// <param name="HoleTotal">The length of the holes of <paramref name="HoleCount"/> together (#13522).</param>
+/// <param name="FreshHoleTotal">The length of the holes of <paramref name="FreshHoleCount"/> together.</param>
 public sealed record WatchedRange(
     string CollectorName,
     DateTime StartUtc,
@@ -185,7 +190,9 @@ public sealed record WatchedRange(
     DateTime? FreshHoleToUtc = null,
     long RefusedRowsStored = 0,
     DateTime? FirstLookUtc = null,
-    DateTime? PartReadUtc = null)
+    DateTime? PartReadUtc = null,
+    TimeSpan HoleTotal = default,
+    TimeSpan FreshHoleTotal = default)
 {
     /// <summary>With fewer good runs than this the median says nothing about the collector's pace.</summary>
     private const int RunsForTypical = 4;
@@ -363,13 +370,15 @@ public sealed record WatchedRange(
             StoppedAtUtc = ends ? null : lastOk,
             OnlyOlderPartUnknown = historyEdge && ends && hole is null,
             LongestGap = hole is { } longest ? longest.To - longest.From : TimeSpan.Zero,
+            UnwatchedGaps = hole is { } counted ? counted.Total : TimeSpan.Zero,
         };
     }
 
-    /// <summary>The longest hole that no run caught up on, or null. When runs catch up, only one that ends at a fresh run is left (#13020).</summary>
-    private (DateTime From, DateTime To)? CountedHole() =>
-        HoleCount > 0 && HoleFromUtc is { } from && HoleToUtc is { } to && !CaughtUp(from, to) && OutlastsPace(from, to) ? (from, to)
-        : FreshHoleCount > 0 && FreshHoleFromUtc is { } freshFrom && FreshHoleToUtc is { } freshTo && OutlastsPace(freshFrom, freshTo) ? (freshFrom, freshTo)
+    /// <summary>The longest hole that no run caught up on, or null. When runs catch up, only one that ends at a fresh run is left (#13020).
+    /// <c>Total</c> is the length of all the holes it is the longest of (#13522).</summary>
+    private (DateTime From, DateTime To, TimeSpan Total)? CountedHole() =>
+        HoleCount > 0 && HoleFromUtc is { } from && HoleToUtc is { } to && !CaughtUp(from, to) && OutlastsPace(from, to) ? (from, to, HoleTotal)
+        : FreshHoleCount > 0 && FreshHoleFromUtc is { } freshFrom && FreshHoleToUtc is { } freshTo && OutlastsPace(freshFrom, freshTo) ? (freshFrom, freshTo, FreshHoleTotal)
         : null;
 
     /// <summary>The hole is longer than the collector's own pace over the range explains.</summary>
