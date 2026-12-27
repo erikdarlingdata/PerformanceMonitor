@@ -209,6 +209,24 @@ public sealed class PgAnalysisFalseCardsLiveTests
         }
     }
 
+    /// <summary>#13479: an attempt that copies a large table runs for longer than 3 captures before it fails again, so a quiet stretch as long as
+    /// the last one, or a copy that runs after a failed one, is no recovery. A stretch far longer than the last one is.</summary>
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    public async Task ASubscriptionThatFailsSlowly_StaysStalled(bool copyRuns, bool longQuiet, bool stalled)
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        long[] counts = [0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2];
+        if (longQuiet)
+            counts = [.. counts, .. Enumerable.Repeat(2L, 10)];
+        await store.SubscriptionAsync("orders", counts);
+        await store.CopyErrorsAsync("orders", copyRuns ? 1 : 0);
+
+        Assert.Equal(stalled, (await store.FactsAsync()).Any(f => f.Key == PgTargetFactKeys.SubscriptionStalled));
+    }
+
     private static async Task<Store> StoreAsync(string engineKind, int major)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -300,6 +318,10 @@ INSERT INTO pg_subscription_stats (collection_id, collection_time, server_id, se
 VALUES ($1, $2, $3, $4, $5, 'appdb', true, 4242, 0, $6, 0)",
                     CollectionIdGenerator.Next(), s_end.AddMinutes(-5 * (applyErrorCounts.Length - i)), ServerId, ServerName, name, applyErrorCounts[i]);
         }
+
+        public Task CopyErrorsAsync(string name, int copyWorkers) => DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE pg_subscription_stats SET sync_error_count = apply_error_count, apply_error_count = 0, sync_worker_count = $3 WHERE server_id = $1 AND subscription_name = $2",
+            ServerId, name, copyWorkers);
 
         public async ValueTask DisposeAsync()
         {

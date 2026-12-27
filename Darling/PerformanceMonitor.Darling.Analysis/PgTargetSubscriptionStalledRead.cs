@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// <summary>
 /// #12101: the decision behind <see cref="PgTargetFactKeys.SubscriptionStalled"/>. It takes the rows <c>get_pg_subscriptions</c>
 /// returns, so the analysis and the read state the same numbers. A subscription counts when it is enabled with no apply worker, or
-/// its apply or sync errors rose in the window. With a worker running the errors must have risen in the newest captures too, because
+/// its apply or sync errors rose in the window. With a worker running they must not have stopped (<see cref="Recovered"/>), because
 /// an older error is one it recovered from (#13479). For a disabled subscription the whole window counts, because
 /// <c>disable_on_error</c> disables a subscription on the very error that stalled it. A disabled subscription with no new errors is
 /// its owner's choice. The error counters are NULL below PostgreSQL 15, and NULL counts as no errors.
@@ -46,7 +46,7 @@ public static class PgTargetSubscriptionStalledFinding
             var sync = row.SyncErrorsInWindow ?? 0;
             if (!missing && apply <= 0 && sync <= 0)
                 continue;
-            if (row.State == DarlingPgSubscriptionReader.StateStreaming && row.ErrorsInNewestCaptures == 0)
+            if (row.State == DarlingPgSubscriptionReader.StateStreaming && Recovered(row))
                 continue;
 
             stalled.Add(row);
@@ -57,6 +57,18 @@ public static class PgTargetSubscriptionStalledFinding
         }
 
         return stalled.Count == 0 ? null : new Decision(stalled, noWorker, applyErrors, syncErrors);
+    }
+
+    /// <summary>
+    /// Whether the errors of a streaming subscription stopped: none in the newest captures, no table copy running after a failed one, and quiet for
+    /// twice the time between the last two errors, because an attempt that copies a large table can run for an hour before it fails again.
+    /// </summary>
+    private static bool Recovered(DarlingPgSubscriptionReader.PgSubscriptionRow row)
+    {
+        if (row.ErrorsInNewestCaptures != 0 || (row.SyncErrorsInWindow > 0 && row.SyncWorkerCount > 0))
+            return false;
+
+        return row.LastErrorAt is not { } last || row.PreviousErrorAt is not { } previous || row.CapturedAt - last > (last - previous) * 2;
     }
 
     /// <summary>The fact for <paramref name="decision"/>: Value is how many subscriptions are stalled, the first one rides in the names and its own figures in the metadata.</summary>

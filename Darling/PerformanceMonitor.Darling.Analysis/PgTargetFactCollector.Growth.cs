@@ -19,14 +19,13 @@ public sealed partial class PgTargetFactCollector
 {
     /// <summary>
     /// Database growth trend over <c>pg_database_size_stats</c> (V136): per database with a sized sample in the lookback, the latest sample
-    /// beside the earliest, top <c>$7</c> by growth, each row carrying server-wide counts and the instance total's trend. One row of counts
+    /// beside the earliest, the fact's subject and the top <c>$7</c> by growth, each row carrying server-wide counts and the instance total's trend. One row of counts
     /// with NULL database columns when none qualified (the <c>LEFT JOIN</c> to the summary).
     /// Sized means <c>size_bytes IS NOT NULL</c>: NULL is "could not measure" (no CONNECT or <c>pg_read_all_stats</c>), never zero.
     /// The instance total trends from <c>total_bytes</c>, never a sum, because the collector writes it NULL on every row when any
     /// database is unsized (R5). <c>databases_over_line</c> uses the scorer's two-arm line so count and grade agree.
-    /// Window functions run before the <c>LIMIT</c>.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> lookback (naive UTC, <see cref="PgTargetScorer.GrowthLookbackDays"/>, not the pass window),
-    /// <c>$4</c> minimum samples, <c>$5</c> growth line bytes, <c>$6</c> growth line fraction, <c>$7</c> row limit.
+    /// <c>$4</c> minimum samples, <c>$5</c> growth line bytes, <c>$6</c> growth line fraction, <c>$7</c> how many of the largest gainers.
     /// </summary>
     public const string PgTargetDatabaseGrowthSql = @"
 WITH rows_in AS (

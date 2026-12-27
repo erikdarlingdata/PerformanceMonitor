@@ -375,16 +375,16 @@ public static partial class PgTargetAdvice
             Remediation: MaxWalSizeRemediation(knob, pressure));
     }
 
+    private const string UnmeasuredWalSteps =
+        "A CHECKPOINT statement on a schedule and a base backup request one too: check for both first. log_checkpoints writes the reason of each " +
+        "checkpoint to the server log. Only when it names WAL does a larger max_wal_size help. ";
+
     /// <summary>
     /// Why the WAL figures are absent from <c>PG_CHECKPOINT_PRESSURE</c> (#7457): each cause gets its own words, and
     /// only an Aurora target is told about Aurora. The collector stamps the cause (<c>not_applicable_on_aurora</c>,
     /// <c>reason_pg_stat_wal_absent</c>, <c>wal_not_populated</c>, <c>wal_cause_unknown</c>), and a fact with none is a
     /// gap of unknown cause.
     /// </summary>
-    private const string UnmeasuredWalSteps =
-        "A CHECKPOINT statement on a schedule and a base backup request one too: check for both first. log_checkpoints writes the reason of each " +
-        "checkpoint to the server log. Only when it names WAL does a larger max_wal_size help. ";
-
     private static (string Investigation, string Remediation) WalGapWords(Fact? pressure)
     {
         if ((KnobMeta(pressure, "not_applicable_on_aurora") ?? 0) > 0)

@@ -2406,10 +2406,10 @@ public partial class ViewerServerTab
             "This server has no logical replication subscription in this window, so there is no subscriber to fall behind. Zero rows is the healthy answer here, not a missing read.");
         ShowNote(PgSubscriptionsNote, rows.Count == 0
             ? PanelNoteParts("pg_subscription_stats", 0, subscriptionShort, subscriptionFull)
-            : new PanelNoteText($"{CountText.Plural(rows.Count, "subscription")}, {stalled} with no apply worker or with errors in the window"
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "subscription")}, {stalled} with no apply worker or with errors that continue"
               + (stalled == 0 ? "" : " (tinted, listed first)")
               + ". A blank error count means the server is older than PostgreSQL 15, so it is unknown.",
-                "Errors are counted across the window. A disabled subscription is not flagged unless it logged errors."));
+                "The error columns count the whole window. A subscription whose errors stopped is not flagged, and a disabled one is flagged only when it logged errors."));
     }
 
     /// <summary>
