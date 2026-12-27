@@ -81,6 +81,7 @@ namespace PerformanceMonitor.Common
                 var perDatabaseAnalyzed = new List<WorkIndex>();
                 var dbIndexes = analyzableByDatabase.TryGetValue(databaseId, out var found) ? found : new List<WorkIndex>();
                 bool secondary = options.SecondaryDatabases.Contains(databaseName);
+                bool recentSecondary = !secondary && options.RecentSecondaryDatabases.Contains(databaseName);
                 var dbHeaps = heapsByDatabase.TryGetValue(databaseId, out var heapRows) ? heapRows : new List<IndexCleanupRecommendation>();
 
                 foreach (var scope in dbIndexes
@@ -94,7 +95,7 @@ namespace PerformanceMonitor.Common
                         continue;
                     }
 
-                    ApplyRules(scopeIndexes, dedupeOnly, uptimeWarning, secondary);
+                    ApplyRules(scopeIndexes, dedupeOnly, uptimeWarning, secondary || recentSecondary);
                     perDatabaseAnalyzed.AddRange(scopeIndexes);
                 }
 
@@ -112,7 +113,7 @@ namespace PerformanceMonitor.Common
 
                 recommendations.AddRange(BuildRecommendations(perDatabaseAnalyzed, options));
                 recommendations.AddRange(dbHeaps);
-                databaseRollups.Add(BuildRollup(databaseName, databaseId, perDatabaseAnalyzed, options) with { Heaps = dbHeaps.Count, ReadableSecondary = secondary });
+                databaseRollups.Add(BuildRollup(databaseName, databaseId, perDatabaseAnalyzed, options) with { Heaps = dbHeaps.Count, ReadableSecondary = secondary, RecentSecondary = recentSecondary });
             }
 
             var ordered = recommendations
@@ -160,8 +161,8 @@ namespace PerformanceMonitor.Common
             // unique constraint).
             ApplyUniqueConstraintReplacement(scope);
 
-            // #13735: a secondary's counters do not say what the primary uses. The structure rules run first, and an index
-            // that they leave in place is a review row when this replica never read it.
+            // #13735, #13760: the counters of a secondary, or of a database that was one until recently, do not say what the primary
+            // uses. The structure rules run first, and an index that they leave in place is a review row when it has no reads here.
             if (!dedupeOnly && secondary)
             {
                 foreach (var w in scope.Where(w => w.Action is IndexCleanupAction.None or IndexCleanupAction.Keep && HasNoReads(w)))
@@ -837,14 +838,15 @@ namespace PerformanceMonitor.Common
 
                 if (w.UnusedOnSecondary)
                 {
+                    bool secondary = options.SecondaryDatabases.Contains(w.Src.DatabaseName);
                     yield return NewRecommendation(w) with
                     {
                         Action = IndexCleanupAction.Keep,
                         ResultKind = IndexCleanupResultKind.Review,
-                        ConsolidationRule = IndexCleanupRules.UnusedOnSecondary,
+                        ConsolidationRule = secondary ? IndexCleanupRules.UnusedOnSecondary : IndexCleanupRules.UnusedAfterSecondary,
                         ScriptType = "REVIEW",
-                        Script = "",   // only the primary can disable an index
-                        AdditionalInfo = ReadableSecondaryIndexUsage.Note,
+                        Script = "",
+                        AdditionalInfo = secondary ? ReadableSecondaryIndexUsage.Note : ReadableSecondaryIndexUsage.RecentNote,
                     };
                 }
             }
