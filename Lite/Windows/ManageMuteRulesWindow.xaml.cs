@@ -7,6 +7,7 @@
  */
 
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -59,11 +60,10 @@ public partial class ManageMuteRulesWindow : Window
     {
         if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
         if (RulesGrid.SelectedItem is not MuteRule selected) return;
-        var index = RulesGrid.SelectedIndex;
         var saved = await _muteRuleService.SetRuleEnabledAsync(selected.Id, !selected.Enabled);
         if (!saved) PendingRestoreNotice.SaveFailed(this);
         RefreshList();
-        if (index < _rules.Count) RulesGrid.SelectedIndex = index;
+        RulesGrid.SelectedItem = _rules.FirstOrDefault(r => r.Id == selected.Id);
         RulesGrid.Focus();
     }
 
