@@ -537,7 +537,7 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
             }
 
             /* The index candidates read gives its reason per source and has no window state here. */
-            Assert.Equal(OlderReads.Select(r => $"unavailable {r.Read}{(r.Read is "index_gaps" or "index_candidates" ? "" : " not_watched")}"), answers);
+            Assert.Equal(OlderReads.Select(r => $"unavailable {r.Read}{(r.Read == "index_candidates" ? "" : " not_watched")}"), answers);
         });
 
     /// <summary>#13018: an old range whose rows were purged is not held, also when only a daily run before it covers it.</summary>

@@ -46,7 +46,7 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         var lateStart = Held(catchesUp: true) with { FirstOkUtc = Start.AddHours(5), PriorOkUtc = Start.AddHours(-2) };
         var daily = Held() with { IntervalMinutes = 1440, FirstOkUtc = Start.AddHours(-20), LastOkUtc = Start.AddHours(-20), OkRuns = 0, RowsStored = null };
         var dailyFailed = daily with { OtherRuns = 1, LastOtherStatus = "ERROR", LastOtherUtc = Start.AddHours(4) };
-        var betweenRuns = daily;
+        var betweenRuns = daily with { FirstOkUtc = Start.AddHours(-8), LastOkUtc = Start.AddHours(-8) };
         var notStarted = none with { StartUtc = End.AddHours(1) };
         var historyEdge = Held() with { FirstOkUtc = Start.AddHours(5), LogFromUtc = Start.AddHours(5).AddMinutes(-1) };
         var thresholdOff = none with { CollectorName = "blocked_process_report", CatchesUp = true, OtherRuns = 3, LostRuns = 3, LastOtherStatus = "SUCCESS", LastOtherUtc = End };
@@ -73,8 +73,8 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
             ("a hole whose session was missing", caughtUp with { LostRuns = 1 }, WatchKind.PartlyWatched),
             ("a slower schedule", hole with { TypicalMinutes = 240 }, WatchKind.AllClear),
             ("a daily collector", betweenRuns, WatchKind.NotWatched),
-            ("a daily collector that reads back", daily with { CatchesUp = true }, WatchKind.AllClear),
-            ("a daily collector whose run is late", daily with { FirstOkUtc = Start.AddHours(-30), LastOkUtc = Start.AddHours(-30) }, WatchKind.AllClear),
+            ("a daily collector that reads back", betweenRuns with { CatchesUp = true }, WatchKind.AllClear),
+            ("a daily collector whose run is late", daily, WatchKind.AllClear),
             ("a daily collector whose run failed", dailyFailed, WatchKind.EveryRunFailed),
             ("a failed run that was caught up", dailyFailed with { CatchesUp = true, NextOkUtc = End.AddHours(1) }, WatchKind.AllClear),
             ("a failed run after a missing session", dailyFailed with { CatchesUp = true, NextOkUtc = End.AddHours(1), LostRuns = 1 }, WatchKind.EveryRunFailed),
