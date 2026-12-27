@@ -100,6 +100,20 @@ public partial class FinOpsTab : UserControl
 
         /* Headers show in full with their unit: each column is at least as wide as its own header (the fixed widths cut "Current Size M"). */
         Loaded += (_, _) => DataGridHeaderFit.Apply(this);
+        Loaded += (_, _) =>
+        {
+            ThemeManager.ThemeChanged -= OnThemeChanged;
+            ThemeManager.ThemeChanged += OnThemeChanged;
+            OnThemeChanged(ThemeManager.CurrentTheme); // the theme can change while the tab is not shown
+        };
+        Unloaded += (_, _) => ThemeManager.ThemeChanged -= OnThemeChanged;
+    }
+
+    /// <summary>#13798: the version store chart takes the colours of the theme in force. Its data, limits and ticks stay.</summary>
+    private void OnThemeChanged(string _)
+    {
+        ChartStyle.Restyle(FinOpsPvsTrendChart);
+        FinOpsPvsTrendChart.Refresh();
     }
 
     /// <summary>The selector's currently-selected server. Entry points guard on a valid selection before any loader runs, so the loaders read this non-null.</summary>

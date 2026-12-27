@@ -7,7 +7,13 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Shapes;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -184,5 +190,81 @@ public sealed class StripSelectionTests
     {
         var before = new DateTime(2026, 10, 22, 7, 0, 0, DateTimeKind.Utc);
         Assert.Equal((DayStart, before.AddHours(4)), StripSelection.Move(before, before.AddHours(1), TimeSpan.Zero, DayStart, DayEnd, 60));
+    }
+
+    /// <summary>#13798: a picked row's dots reach the end of the loaded range, inside the strip, on strips of any bucket width. None is drawn from outside it.</summary>
+    [Theory]
+    [InlineData(60, 1)]
+    [InlineData(240, 60)]
+    [InlineData(1440, 60)]
+    [InlineData(99, 5)]
+    public void PickedRowDots_CoverTheLoadedRange_AndNothingOutsideIt(int rangeMinutes, int bucketMinutes)
+    {
+        var start = new DateTime(2026, 10, 22, 10, 20, 30, DateTimeKind.Utc);
+        var end = start.AddMinutes(rangeMinutes);
+        var (inside, outside, width) = StaTestThread.Run(() =>
+        {
+            var slicer = new TimeRangeSlicerControl();
+            slicer.Measure(new Size(800, 200));
+            slicer.Arrange(new Rect(0, 0, 800, 200));
+            var bucket = SlicerBuckets.Floor(start.AddMinutes(rangeMinutes / 2), bucketMinutes);
+            slicer.LoadData([new TimeSliceBucket { BucketTime = bucket, Value = 5 }], "Sessions", start, end, bucketMinutes);
+
+            List<double> Dots(params DateTime[] times)
+            {
+                slicer.SetOverlay(times.Select(t => (t, 1.0)).ToList(), "row");
+                return ((Canvas)slicer.FindName("SlicerCanvas")).Children.OfType<Ellipse>().Select(Canvas.GetLeft).ToList();
+            }
+
+            return (Dots(start.AddSeconds(1), end.AddSeconds(-20), end), Dots(start.AddSeconds(-10), end.AddSeconds(1)),
+                ((Border)slicer.FindName("SlicerBorder")).ActualWidth);
+        });
+
+        Assert.Equal(3, inside.Count);
+        Assert.All(inside, x => Assert.InRange(x, 0, width - 5));
+        Assert.Empty(outside);
+    }
+
+    /// <summary>
+    /// #13798: an event chart is at 0 beside each event and over watched time, breaks where no collector looked, and hovers its events alone.
+    /// Events sit at the start, two in neighbouring minutes, one inside the outage and one at the end.
+    /// </summary>
+    [Fact]
+    public void AnEventLine_IsZeroWhereWatched_BrokenWhereNot_AndHoversOnlyItsEvents()
+    {
+        var start = new DateTime(2026, 10, 22, 10, 0, 30, DateTimeKind.Utc);
+        var end = start.AddHours(4);
+        var (off, on) = (start.AddMinutes(90), start.AddMinutes(150));
+        List<DateTime> runs = [.. Enumerable.Range(0, 241).Select(i => start.AddMinutes(i)).Where(t => t <= off || t >= on)];
+        var never = new StripRuns([], [.. runs]);
+
+        Assert.Empty(EventSeries.UnwatchedSpans([null], start, end));
+        Assert.Empty(EventSeries.UnwatchedSpans([never, new StripRuns([.. Enumerable.Range(0, 241).Select(i => start.AddMinutes(i))], runs)], start, end));
+        var spans = EventSeries.UnwatchedSpans([new StripRuns(runs, runs), never], start, end);
+        Assert.Equal(new[] { (off.ToOADate(), on.ToOADate()) }, spans);
+
+        (DateTime Time, double Value)[] events = [(start.AddSeconds(-30), 7), (start.AddMinutes(30), 100), (start.AddMinutes(31), 50), (start.AddMinutes(120), 40), (end, 9)];
+        var plot = new ScottPlot.Plot();
+        var line = EventSeries.Add(plot, events, start, end, spans, "#FF0000", dots: true);
+        var points = line.Data.GetScatterPoints();
+
+        double At(DateTime t)
+        {
+            var x = t.ToOADate();
+            var i = points.ToList().FindLastIndex(p => p.X <= x);
+            if (points[i].X == x || i + 1 == points.Count) return points[i].Y;
+            return points[i].Y + ((points[i + 1].Y - points[i].Y) * (x - points[i].X) / (points[i + 1].X - points[i].X));
+        }
+
+        Assert.Equal(new double[] { 7, 100, 50, 40, 9 }, new[] { start, start.AddMinutes(30), start.AddMinutes(31), start.AddMinutes(120), end }.Select(At));
+        Assert.All(new[] { 1, 29, 32, 89, 151, 239 }, m => Assert.Equal(0, At(start.AddMinutes(m))));
+        Assert.Equal(0, At(start.AddMinutes(30.5)));
+        Assert.All(new[] { 91, 119, 121, 149 }, m => Assert.True(double.IsNaN(At(start.AddMinutes(m))), $"minute {m}"));
+
+        plot.Axes.SetLimits(start.ToOADate(), end.ToOADate(), 0, 120);
+        plot.GetImage(800, 400);
+        Assert.False(line.Data.GetNearest(new(start.AddMinutes(60).ToOADate(), 0), plot.LastRender).IsReal);
+        Assert.Equal(40, line.Data.GetNearest(new(start.AddMinutes(120).ToOADate(), 40), plot.LastRender).Y);
+        Assert.Equal(events.Select(e => e.Value), EventSeries.DataPoints(line).Select(p => p.Y));
     }
 }

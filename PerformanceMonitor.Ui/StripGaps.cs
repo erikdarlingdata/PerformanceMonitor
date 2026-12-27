@@ -59,6 +59,48 @@ public static class StripGaps
     }
 
     /// <summary>
+    /// The spans in which a collector did not look, as OLE dates for a chart (#13798), by the rule a strip of minutes takes from the runs. A span
+    /// that reaches the start or end of the range is open there (infinity). Empty when the runs do not tell how often it runs.
+    /// </summary>
+    internal static IReadOnlyList<(double From, double To)> SpansWithoutRuns(StripRuns runs, DateTime startUtc, DateTime endUtc)
+    {
+        static List<long> Ticks(IEnumerable<DateTime> times) => times.Select(t => t.Ticks).Distinct().Order().ToList();
+        static double Oa(long ticks) => new DateTime(ticks).ToOADate();
+
+        var looked = Ticks(runs.Looked);
+        if (GapThresholdTicks(looked.Count >= 3 ? looked : Ticks(runs.All)) is not long threshold)
+        {
+            return [];
+        }
+
+        if (looked.Count == 0)
+        {
+            return [(double.NegativeInfinity, double.PositiveInfinity)];
+        }
+
+        var spans = new List<(double From, double To)>();
+        if (looked[0] - startUtc.Ticks > threshold)
+        {
+            spans.Add((double.NegativeInfinity, Oa(looked[0])));
+        }
+
+        for (var i = 0; i + 1 < looked.Count; i++)
+        {
+            if (looked[i + 1] - looked[i] > threshold)
+            {
+                spans.Add((Oa(looked[i]), Oa(looked[i + 1])));
+            }
+        }
+
+        if (endUtc.Ticks - looked[^1] > threshold)
+        {
+            spans.Add((Oa(looked[^1]), double.PositiveInfinity));
+        }
+
+        return spans;
+    }
+
+    /// <summary>
     /// #6651: the pieces the strip's line and area are drawn in, as (first index, count) into the filled buckets. The gap is
     /// decided on the real buckets (<paramref name="realTimes"/>), because <c>FillEmptyBuckets</c> leaves no bucket
     /// out and hides it. Times are compared as buckets of <paramref name="bucketMinutes"/>, the width of the strip (#13506).

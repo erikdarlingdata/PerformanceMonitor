@@ -606,6 +606,7 @@ public partial class FinOpsTab
         }
 
         FinOpsPvsTrendChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
+        ChartStyle.ReapplyAxisColors(FinOpsPvsTrendChart); // #13798: the time axis is a new one, in the library's colours
         FinOpsPvsTrendChart.Plot.Axes.AutoScale();
         FinOpsPvsTrendChart.Plot.YLabel("MB");
         _chartHelper.ShowChartLegend(FinOpsPvsTrendChart); // #8086: beside or under the plot, never over it

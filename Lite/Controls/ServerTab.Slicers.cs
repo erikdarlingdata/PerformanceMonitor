@@ -86,13 +86,33 @@ public partial class ServerTab : UserControl
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         if (buckets == 0 || StripReadsOverride is not null || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
+        return await RunsOrNullAsync(collectorName, startUtc, endUtc);
+    }
+
+    /// <summary>The spans an event chart with <paramref name="rows"/> events draws no line over, because no collector looked (#13798).</summary>
+    private async System.Threading.Tasks.Task<IReadOnlyList<(double From, double To)>> UnwatchedSpansAsync(int rows, string[] collectors, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    {
+        if (rows == 0) return [];
+        var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+        var runs = new List<StripRuns?>();
+        foreach (var collector in collectors)
+        {
+            runs.Add(await RunsOrNullAsync(collector, startUtc, endUtc));
+        }
+
+        return PerformanceMonitor.Ui.EventSeries.UnwatchedSpans(runs, startUtc, endUtc);
+    }
+
+    /// <summary>A collector's runs over the range, or null when the read fails.</summary>
+    private async System.Threading.Tasks.Task<StripRuns?> RunsOrNullAsync(string collectorName, DateTime startUtc, DateTime endUtc)
+    {
         try
         {
             return await Task.Run(() => _dataService.GetStripRunsAsync(_serverId, collectorName, startUtc, endUtc));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] The {collectorName} runs behind a time strip could not be read: {ex.Message}");
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] The {collectorName} runs behind a time strip or chart could not be read: {ex.Message}");
             return null;
         }
     }
