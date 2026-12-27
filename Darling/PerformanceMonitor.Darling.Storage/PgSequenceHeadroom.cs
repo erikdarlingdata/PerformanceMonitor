@@ -42,7 +42,6 @@ public static class PgSequenceHeadroom
     public const double WarningDays = 30;
     public const double CriticalDays = 7;
 
-    /// <summary>The smallest span between two samples a rate is taken over, so two reads minutes apart never project.</summary>
     /// <summary>The shortest time between the oldest and newest sample that gives a rate.</summary>
     public static readonly TimeSpan MinRateSpan = TimeSpan.FromHours(12);
 
