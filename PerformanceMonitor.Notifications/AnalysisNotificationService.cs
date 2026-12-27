@@ -350,7 +350,7 @@ public sealed class AnalysisNotificationService : IDisposable
             string BucketKey(AnalysisFinding f)
             {
                 var key = f.Severity >= CriticalSeverityCutoff
-                    ? $"{serverId}:{f.StoryPathHash}"
+                    ? CriticalBucketKey(serverId, f)
                     : $"{serverId}:{IncidentToken(f)}";
                 return route == FindingRoute.Digest ? DigestBucketPrefix + key : key;
             }
@@ -847,6 +847,15 @@ public sealed class AnalysisNotificationService : IDisposable
     /// </summary>
     private static string IncidentToken(AnalysisFinding f) =>
         string.IsNullOrEmpty(f.IncidentId) ? f.StoryPathHash : f.IncidentId;
+
+    /// <summary>
+    /// A critical finding's page bucket. A same-statement pile-up's hash names the statement but not the database, and the
+    /// queue keeps one page per key, so its key also holds the incident, which is one per statement and database (#13707).
+    /// </summary>
+    private static string CriticalBucketKey(string serverId, AnalysisFinding f) =>
+        f.RootFactKey == SameStatementPileupDetector.RootFactKey
+            ? $"{serverId}:{f.StoryPathHash}:{IncidentToken(f)}"
+            : $"{serverId}:{f.StoryPathHash}";
 
     /// <summary>
     /// A finding's title for the co-fired cross-reference: its advice headline when the shared library has one,
