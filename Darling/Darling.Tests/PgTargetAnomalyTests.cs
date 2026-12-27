@@ -238,6 +238,7 @@ public sealed class PgTargetAnomalyTests
         PgTargetAnomalyDetector.WaitRateWindowSql,
         PgTargetAnomalyDetector.WaitRateTileWindowSql,
         PgTargetAnomalyDetector.WaitContribWindowSql,
+        PgTargetAnomalyDetector.WaitContribTileSql,
         /* v2 (#3691) lane 11 */
         PgTargetAnomalyDetector.IoLatencyWindowSql,
         PgTargetAnomalyDetector.ReplayLagWindowSql,   /* lane 12 (#3691) */
@@ -254,6 +255,7 @@ public sealed class PgTargetAnomalyTests
         /* lane 24 (#3691): the sampled wait profile's two reads */
         PgTargetAnomalyDetector.SampledWaitRateWindowSql,
         PgTargetAnomalyDetector.SampledWaitContribWindowSql,
+        PgTargetAnomalyDetector.SampledWaitContribTileSql,
         /* #3653 A8 option B (lane L3c): the sampled-waits tile twin (robust arm only) */
         PgTargetAnomalyDetector.SampledWaitRateTileWindowSql,
         /* lane 28 (#3691 v3): the CPU-burn window read, the collector's text by alias */

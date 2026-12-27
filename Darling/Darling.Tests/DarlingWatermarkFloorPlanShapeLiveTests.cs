@@ -100,7 +100,7 @@ public sealed class DarlingWatermarkFloorPlanShapeLiveTests
             var expectedIndex = await ScalarMaxAsync(connection, ct, OldUnboundedSql, "index_object_stats");
 
             await using var postgres = NpgsqlDataSource.Create(connectionString!);
-            var watermarks = await DarlingWorker.ReadCollectorWatermarksAsync(postgres, LiveServerId, logger: null, ct);
+            var watermarks = await DarlingWorker.ReadCollectorWatermarksAsync(postgres, LiveServerId, [], logger: null, ct);
 
             Assert.Equal(expectedWait, watermarks["wait_stats"].Ticks);
             Assert.Equal(expectedIndex, watermarks["index_object_stats"].Ticks);

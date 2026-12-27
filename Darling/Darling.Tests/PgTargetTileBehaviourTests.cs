@@ -473,6 +473,57 @@ public sealed class PgTargetTileBehaviourTests
         }
     }
 
+    private const string WaitContribServerName = "darling-pg-tile-wait-contrib";
+    private static readonly int WaitContribServerId = ServerIdHelper.GetDeterministicHashCode(WaitContribServerName);
+
+    /// <summary>#13468: the last hour waits 6,000 ms a second on Lock:relation and fires. The three hours before it wait the usual 2,200 on
+    /// IO:DataFileRead, which adds up to more over the window. The anomaly names the waits of the hour that fired.</summary>
+    [Fact]
+    public async Task WaitProfile_TheLeadingWaitsAreThoseOfTheHourThatFired()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the tile behaviour tests.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteWaitRowsAsync(connection, WaitContribServerId, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, WaitContribServerId, WaitContribServerName, MonitoredEngineKind.AuroraPostgres, 17, ct);
+            await PlantWaitHistoryAsync(connection, WaitContribServerId, WaitContribServerName, WindowStartT, ct);
+            await PlantWaitWindowAsync(connection, WaitContribServerId, WaitContribServerName, WindowStartT, 200L, 200L, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+UPDATE pg_wait_stats SET delta_wait_time_us = delta_wait_time_us + 2000 * 60000::bigint
+WHERE server_id = $1 AND wait_type = 'Lock'", WaitContribServerId);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+UPDATE pg_wait_stats
+SET delta_wait_time_us = CASE WHEN collection_time >= $2 + interval '3 hours' THEN 6000 * 60000::bigint ELSE delta_wait_time_us END,
+    wait_type = CASE WHEN collection_time >= $2 + interval '3 hours' THEN 'Lock' ELSE 'IO' END,
+    wait_event = CASE WHEN collection_time >= $2 + interval '3 hours' THEN 'relation' ELSE 'DataFileRead' END
+WHERE server_id = $1 AND wait_type = 'Lock' AND collection_time >= $2", WaitContribServerId, WindowStartT);
+
+            var detector = new PgTargetAnomalyDetector(postgres, new PgTargetBaselineProvider(postgres));
+            var facts = await detector.DetectAnomaliesAsync(FourHourContext(WaitContribServerId, WaitContribServerName));
+            var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.AnomalyWaitProfile);
+
+            Assert.Equal(13, fact.Metadata["tile_local_hour"]);
+            var leading = Assert.Single(fact.Metadata, m => m.Key.StartsWith("contrib_", StringComparison.Ordinal));
+            Assert.Equal("contrib_Lock:relation", leading.Key);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteWaitRowsAsync(cleanup, WaitContribServerId, cleanupCt));
+        }
+    }
+
     /* ───────────────────────── planting: sessions ───────────────────────── */
 
     /// <summary><see cref="PgTargetAnomalyDetector.HasBaselineDataAsync"/>'s canary reads <c>pg_database_stats</c>

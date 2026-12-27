@@ -106,13 +106,17 @@ public static class SchemaHistoryReader
             .Append(q.P(NpgsqlDbType.Integer, serverId))
             .Append(" AND collection_time >= ").Append(q.P(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(nowUtc.AddDays(-7), DateTimeKind.Unspecified)))
             .Append(" AND group_id IS NOT NULL");
+        var exactFirst = string.Empty;
         if (database != null)
         {
-            q.Text.Append(" AND lower(database_name) = lower(").Append(q.P(NpgsqlDbType.Text, database)).Append(')');
+            var name = q.P(NpgsqlDbType.Text, database);
+            q.Text.Append(" AND lower(database_name) = lower(").Append(name).Append(')');
+            exactFirst = $"(database_name = {name}) DESC, ";
         }
 
-        /* An availability group dropped and recreated within the week leaves two group ids for one database: the newest sighting first. */
-        q.Text.Append(" GROUP BY group_id, database_name ORDER BY max(collection_time) DESC");
+        /* An availability group dropped and recreated within the week leaves two group ids for one database: the newest sighting first.
+           A name spelled exactly as asked comes before one that differs by case (#13444). */
+        q.Text.Append(" GROUP BY group_id, database_name ORDER BY ").Append(exactFirst).Append("max(collection_time) DESC, database_name COLLATE \"C\", group_id");
         var result = new List<SchemaAgMembership>();
         await using var cmd = q.Command(c, null);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
