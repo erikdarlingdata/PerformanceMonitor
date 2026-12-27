@@ -368,7 +368,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_plan_force_precheck"), Description(
-        "Reads one Query Store plan before anyone forces it. This read blocks only a force that cannot work: verdict blocked when the store holds no Query Store row of the plan (plan_not_found) or it is already the query's forced plan (plan_already_forced), not_in_window when the plan has rows only outside the window (nothing was checked: ask again with the window the answer names), else not_blocked, which never means the force is safe or will help. " +
+        "Reads one Query Store plan before anyone forces it. This read blocks only a force that cannot work: verdict blocked when the store holds no Query Store row of the plan (plan_not_found) or it is already the query's forced plan (plan_already_forced), not_in_window when the plan has rows only outside the window (nothing was checked: ask again with the hours_back_needed or as_of_needed of the answer), else not_blocked, which never means the force is safe or will help. " +
         "Everything else that fired is a warning, never a block: the agent's own instructions decide what to do with it. Each warning carries a stable code, one sentence and the evidence. <<GUIDE>> " +
         "shown holds what a person reads first; unknown lists checks the store could not answer, which are neither blockers nor warnings. Store-only and read-only. " +
         "Warning codes: the force gate's own findings by name (parameter_sensitivity_cofired, secondary_replica_evidence, apc_owns_it, already_forced (another plan of the query is forced; forcing this one replaces it), forcing_failed_on_this_plan, apc_withdrew_it, apc_resolved_differently, " +
@@ -619,18 +619,20 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     }
 
     /// <summary>
-    /// $1 server, $2 database, $3 query, $4 plan, $5 as_of. Whether the interval table holds the plan at all, and its last run at or before as_of
-    /// (#13445). It keeps <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/> days.
+    /// $1 server, $2 database, $3 query, $4 plan, $5 as_of. Whether the interval table holds the plan at all, the last run and the
+    /// newest collection at or before as_of, and the first collection after it (#13445). It keeps <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/> days.
     /// </summary>
     internal const string HeldPlanTableSql = """
-        SELECT COUNT(*) > 0, MAX(last_execution_time) FILTER (WHERE last_execution_time <= $5)
+        SELECT COUNT(*) > 0, MAX(last_execution_time) FILTER (WHERE collection_time <= $5),
+               MAX(collection_time) FILTER (WHERE collection_time <= $5), MIN(collection_time) FILTER (WHERE collection_time > $5)
         FROM query_store_interval_wide
         WHERE server_id = $1 AND database_name = $2 AND query_id = $3 AND plan_id = $4
         """;
 
     /// <summary><see cref="HeldPlanTableSql"/> over the raw rows, for a store whose interval table does not hold the plan.</summary>
     internal const string HeldPlanRawSql = """
-        SELECT COUNT(*) > 0, MAX(last_execution_time) FILTER (WHERE last_execution_time <= $5)
+        SELECT COUNT(*) > 0, MAX(last_execution_time) FILTER (WHERE collection_time <= $5),
+               MAX(collection_time) FILTER (WHERE collection_time <= $5), MIN(collection_time) FILTER (WHERE collection_time > $5)
         FROM query_store_stats
         WHERE server_id = $1 AND database_name = $2 AND query_id = $3 AND plan_id = $4
         """;
@@ -641,7 +643,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         McpWindowNotice notice, List<PlanFold> plans, CancellationToken cancellationToken)
     {
         var held = false;
-        DateTime? lastRun = null;
+        DateTime? lastRun = null, collectedBefore = null, collectedAfter = null;
         foreach (var sql in new[] { HeldPlanTableSql, HeldPlanRawSql })
         {
             await using var command = postgres.CreateCommand(sql);
@@ -657,6 +659,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             if (held)
             {
                 lastRun = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
+                collectedBefore = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
+                collectedAfter = reader.IsDBNull(3) ? null : reader.GetDateTime(3);
                 break;
             }
         }
@@ -664,12 +668,32 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         if (!held)
             return PlanNotFound(serverName, database, queryId, planId, comparePlanId, hoursBack, windowEnd, notice, plans);
 
-        /* A run inside the window with no row in it was collected after as_of, so only a later as_of reaches it. */
-        var hoursNeeded = lastRun is { } ran && ran <= windowEnd.AddHours(-hoursBack) ? (int)Math.Floor((windowEnd - ran).TotalHours) + 1 : (int?)null;
-        var sentence = $"plan_id {planId} of query_id {queryId} in database '{database}' has no Query Store row in the {hoursBack}-hour window searched, "
-            + (hoursNeeded is int hours
-                ? $"and it last ran at {FormatTime(lastRun)}. Ask again with hours_back {hours} or more to check it."
-                : "and the store holds rows of it collected after as_of. Ask again with a later as_of to check it.");
+        /* The window keeps rows by collection time, and hours_back has a limit, past which only an as_of just after the row reaches it. */
+        int? hoursNeeded = null;
+        DateTime? asOfNeeded = null;
+        string advice;
+        if (collectedBefore is { } before && before <= windowEnd.AddHours(-hoursBack))
+        {
+            var hours = (int)Math.Floor((windowEnd - before).TotalHours) + 1;
+            if (hours <= McpHelpers.MaxHoursBack)
+                hoursNeeded = hours;
+            else
+                asOfNeeded = WholeSecondAfter(before);
+            advice = $"and it last ran at {FormatTime(lastRun)}. Ask again with " + (hoursNeeded is not null
+                ? $"hours_back {hours} or more to check it."
+                : $"as_of {FormatTime(asOfNeeded)} to check it, because hours_back goes to {McpHelpers.MaxHoursBack} at most.");
+        }
+        else if (collectedBefore is null && collectedAfter is { } after)
+        {
+            asOfNeeded = WholeSecondAfter(after);
+            advice = $"and its first row after the window was collected later than as_of. Ask again with as_of {FormatTime(asOfNeeded)} or later to check it.";
+        }
+        else
+        {
+            advice = $"and it last ran at {FormatTime(lastRun)}. That run is in the raw rows and not in the interval table this window is read from yet, so it cannot be checked now.";
+        }
+
+        var sentence = $"plan_id {planId} of query_id {queryId} in database '{database}' has no Query Store row in the {hoursBack}-hour window searched, " + advice;
         return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new Dictionary<string, object?>
         {
             ["server"] = serverName,
@@ -685,6 +709,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             ["verdict"] = VerdictNotInWindow,
             ["last_execution_time"] = FormatTime(lastRun),
             ["hours_back_needed"] = hoursNeeded,
+            ["as_of_needed"] = FormatTime(asOfNeeded),
             ["blockers"] = Array.Empty<object>(),
             ["warnings"] = Array.Empty<object>(),
             ["shown"] = new Dictionary<string, object?>(),
@@ -692,6 +717,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             ["note"] = "not_in_window means that no check was run. It does not mean that the force cannot work, or that it is safe.",
         }, McpHelpers.JsonOptions), notice);
     }
+
+    private static DateTime WholeSecondAfter(DateTime at) => new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerSecond, at.Kind).AddSeconds(1);
 
     /// <summary>The blocked answer for a plan the store holds no Query Store row of: nothing else is read, because there is nothing to force.</summary>
     private static string PlanNotFound(
@@ -714,14 +741,14 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 new
                 {
                     code = BlockerPlanNotFound,
-                    sentence = $"The store holds no Query Store row of plan_id {planId} for query_id {queryId} in database '{database}', in the {hoursBack}-hour window searched or outside it, so there is no plan to force. It keeps those rows for about {QueryStoreIntervalPartitions.WideHorizonDays} days after a plan was last collected.",
+                    sentence = $"The store holds no Query Store row of plan_id {planId} for query_id {queryId} in database '{database}', in the {hoursBack}-hour window searched or outside it, so Darling has no plan to force. It keeps those rows for about {QueryStoreIntervalPartitions.WideHorizonDays} days after a plan was last collected.",
                     evidence = (object)new { plans_in_window = plans.Count, plan_ids_in_window = plans.Select(p => p.PlanId).Take(MaxListed).ToList() },
                 },
             },
             ["warnings"] = Array.Empty<object>(),
             ["shown"] = new Dictionary<string, object?>(),
             ["unknown"] = Array.Empty<object>(),
-            ["note"] = "blocked means the force cannot work; the other checks were not run. not_blocked would not mean the force is safe or will help.",
+            ["note"] = "blocked means that Darling cannot force this plan. The other checks were not run. not_blocked would not mean the force is safe or will help.",
         }, McpHelpers.JsonOptions), notice);
 
     private static string? FormatTime(DateTime? t) => McpHelpers.FormatUtcInstant(t);

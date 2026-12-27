@@ -148,21 +148,45 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         Assert.Empty(Codes(answer, "blockers"));
         Assert.Equal(S.AddHours(1).AddMinutes(9), DateTime.Parse(answer.GetProperty("last_execution_time").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal));
 
-        if (!onlyInRaw)
+        /* The interval table answers these windows. Where only raw holds the plan, the longer window says so and names no other. */
+        var longer = await PrecheckAsync(rig, 5, answer.GetProperty("hours_back_needed").GetInt32(), asOf, ct);
+        Assert.Equal(onlyInRaw ? "not_in_window" : "not_blocked", longer.GetProperty("verdict").GetString());
+        if (onlyInRaw)
         {
-            var longer = await PrecheckAsync(rig, 5, answer.GetProperty("hours_back_needed").GetInt32(), asOf, ct);
-            Assert.Equal("not_blocked", longer.GetProperty("verdict").GetString());
+            Assert.Equal(JsonValueKind.Null, longer.GetProperty("hours_back_needed").ValueKind);
+            Assert.Equal(JsonValueKind.Null, longer.GetProperty("as_of_needed").ValueKind);
         }
 
-        /* Collected only after as_of: a longer window cannot reach it, so none is named. */
+        /* Collected only after as_of: a longer window cannot reach it, a later as_of can. */
         var early = await PrecheckAsync(rig, 5, 24, S, ct);
         Assert.Equal("not_in_window", early.GetProperty("verdict").GetString());
         Assert.Equal(JsonValueKind.Null, early.GetProperty("hours_back_needed").ValueKind);
+        if (!onlyInRaw)
+            Assert.Equal("not_blocked", (await PrecheckAsync(rig, 5, 24, AsOfNeeded(early), ct)).GetProperty("verdict").GetString());
 
         /* Query 77 has no row anywhere. */
         var unknown = await PrecheckAsync(rig, 77, 24, asOf, ct);
         Assert.Equal("blocked", unknown.GetProperty("verdict").GetString());
         Assert.Equal("plan_not_found", Assert.Single(Codes(unknown, "blockers")));
+    }
+
+    private static DateTime AsOfNeeded(JsonElement answer) =>
+        DateTime.Parse(answer.GetProperty("as_of_needed").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal);
+
+    /// <summary>#13445: the last run is further back than hours_back can go, so the answer names an as_of, and that call checks the plan.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_NamesAnAsOf_ForAPlanPastTheLongestWindow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddDays(-2), ct);
+        await SetCoverageSinceAsync(rig, S.AddDays(-5), ct);
+        await DropDaySFromRawAsync(rig, ct);
+
+        var answer = await PrecheckAsync(rig, 5, 24, S.AddDays(6), ct);
+        Assert.Equal("not_in_window", answer.GetProperty("verdict").GetString());
+        Assert.Equal(JsonValueKind.Null, answer.GetProperty("hours_back_needed").ValueKind);
+        Assert.Equal("not_blocked", (await PrecheckAsync(rig, 5, 24, AsOfNeeded(answer), ct)).GetProperty("verdict").GetString());
     }
 
     [Fact]
