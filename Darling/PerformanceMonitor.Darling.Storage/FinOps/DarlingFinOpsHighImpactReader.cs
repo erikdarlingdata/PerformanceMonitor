@@ -116,17 +116,6 @@ per_hash AS
     GROUP BY query_hash
     HAVING SUM(executions) > 0
 ),
-totals AS
-(
-    -- #13749: the totals of every hash of the window, the denominators of the shares.
-    SELECT SUM(total_worker_time) AS all_worker_time,
-           SUM(total_elapsed_time) AS all_elapsed_time,
-           SUM(total_reads) AS all_reads,
-           SUM(total_writes) AS all_writes,
-           SUM(total_executions) AS all_executions,
-           SUM(NULLIF(newest[4], -1)) AS all_grant_kb
-    FROM per_hash
-),
 ranked AS
 (
     -- The scorer keeps the top $3 hashes on each of its six measures and scores that union. Each rank breaks a tie the
@@ -140,6 +129,17 @@ ranked AS
            ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(h.newest[4], 0), 0) DESC, h.total_worker_time DESC, h.query_hash) AS memory_rank,
            ROW_NUMBER() OVER (ORDER BY h.total_executions DESC, h.total_worker_time DESC, h.query_hash) AS executions_rank
     FROM per_hash AS h
+),
+totals AS
+(
+    -- #13749: the totals of every hash of the window, the denominators of the shares.
+    SELECT SUM(total_worker_time) AS all_worker_time,
+           SUM(total_elapsed_time) AS all_elapsed_time,
+           SUM(total_reads) AS all_reads,
+           SUM(total_writes) AS all_writes,
+           SUM(total_executions) AS all_executions,
+           SUM(NULLIF(newest[4], -1)) AS all_grant_kb
+    FROM ranked
 )
 SELECT
     r.query_hash,
