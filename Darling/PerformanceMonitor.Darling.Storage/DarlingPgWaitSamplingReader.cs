@@ -342,6 +342,7 @@ public static class DarlingPgWaitSamplingReader
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
+        var recorded = await GetWaitInstrumentAsync(postgres, serverId, cancellationToken);
         await using (var command = postgres.CreateCommand(RangeInstrumentSql))
         {
             command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
@@ -352,6 +353,12 @@ public static class DarlingPgWaitSamplingReader
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
+                /* A NULL sampled_ms on a store that never recorded an instrument can be a sampler row from before the column existed (V133). */
+                if (!reader.GetBoolean(0) && recorded is null)
+                {
+                    return null;
+                }
+
                 return new WaitInstrumentState(
                     reader.GetBoolean(0) ? PgWaitInstrument.ServiceSampled : PgWaitInstrument.ExtensionSampled,
                     DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
@@ -359,7 +366,7 @@ public static class DarlingPgWaitSamplingReader
             }
         }
 
-        return await GetWaitInstrumentAsync(postgres, serverId, cancellationToken);
+        return recorded;
     }
 
     /// <summary>Runs <see cref="InstrumentSql"/>. An unrecognised token is returned as-is; the tool decides

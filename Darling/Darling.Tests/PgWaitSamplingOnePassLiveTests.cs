@@ -314,6 +314,17 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", connection);
         await AddAsync(toExtension, "DataFileRead", 1, 30, 5_040);
         await AddAsync(toExtension, "DataFileExtend", 3, 30, 7);
 
+        /* What the collector records is the newest arm, which wrote nothing in the range before the switch. */
+        await using (var state = new NpgsqlCommand(@"
+INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
+VALUES ($1, 'pg_wait_sampling', 'instrument', $2, $3)", connection))
+        {
+            state.Parameters.AddWithValue(ServerId);
+            state.Parameters.AddWithValue(toExtension ? PgWaitInstrument.ExtensionSampled : PgWaitInstrument.ServiceSampled);
+            state.Parameters.AddWithValue(End);
+            await state.ExecuteNonQueryAsync(ct);
+        }
+
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var newer = toExtension ? PgWaitInstrument.ExtensionSampled : PgWaitInstrument.ServiceSampled;
         var older = toExtension ? PgWaitInstrument.ServiceSampled : PgWaitInstrument.ExtensionSampled;
