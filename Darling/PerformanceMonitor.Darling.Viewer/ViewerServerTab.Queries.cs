@@ -216,6 +216,8 @@ public partial class ViewerServerTab
         /* #13019: the grid reads of a strip pick on three grids outside the Queries sub-tabs above. */
         public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLoad { get; init; }
         public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesPick { get; init; }
+        public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessLoad { get; init; }
+        public Func<DateTime, DateTime, Task<List<ViewerDeadlockRow>>>? DeadlockLoad { get; init; }
         public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessPick { get; init; }
         public Func<DateTime, DateTime, Task<List<ViewerDeadlockRow>>>? DeadlockPick { get; init; }
     }
@@ -268,7 +270,9 @@ public partial class ViewerServerTab
                 /* A sort redraws the strip from this data, so it goes too. */
                 if (strip == QueryStatsSlicer) _queryStatsSlicerData = null;
                 else if (strip == ProcStatsSlicer) _procStatsSlicerData = null;
-                else _queryStoreSlicerData = null;
+                else if (strip == QueryStoreSlicer) _queryStoreSlicerData = null;
+                else if (strip == ActiveQueriesSlicer) _activeQueriesSlicerData = null;
+                else if (strip == BlockingSlicer) _blockingSlicerData = null;
                 strip.ShowEmpty(StripNotLoadedText);
                 break;
         }

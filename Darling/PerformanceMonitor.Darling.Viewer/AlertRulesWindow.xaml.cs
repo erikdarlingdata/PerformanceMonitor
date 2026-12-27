@@ -87,8 +87,11 @@ public partial class AlertRulesWindow : Window
         ActionButtonsPanel.Visibility = canWrite ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private int _rulesLoad;
+
     private async Task LoadRulesAsync()
     {
+        var load = ++_rulesLoad;
         try
         {
             _servers = (await _dataService.GetMonitoredServersAsync()).Select(ViewerDataService.RegisteredServerOf).ToList();
@@ -101,6 +104,12 @@ public partial class AlertRulesWindow : Window
             {
                 var (scope, metric, condition) = await DefinitionTextAsync(summary.Id);
                 rows.Add(AlertRuleRow.From(summary, scope, firing.TryGetValue(summary.Id, out var count) ? count : 0, now, metric, condition));
+            }
+
+            /* #13502: a reload that began later owns the list. */
+            if (load != _rulesLoad)
+            {
+                return;
             }
 
             _rows.Clear();

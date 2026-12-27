@@ -711,6 +711,86 @@ public sealed class ViewerOlderAnswerTests
         Assert.Same(dragged, Row());
     });
 
+    /// <summary>#13502: a drag on the Blocked Process Reports or Deadlocks strip during a slower refresh keeps its rows.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOlderBlockingRefresh_LeavesTheRowsOfTheDrag(bool deadlocks) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        TaskCompletionSource<ViewerBlockedProcessReportsRead> blockedRefresh = new(), blockedDrag = new();
+        TaskCompletionSource<List<ViewerDeadlockRow>> deadlockRefresh = new(), deadlockDrag = new();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            BlockedProcessLoad = (_, _) => blockedRefresh.Task,
+            BlockedProcessPick = (_, _) => blockedDrag.Task,
+            DeadlockLoad = (_, _) => deadlockRefresh.Task,
+            DeadlockPick = (_, _) => deadlockDrag.Task,
+        };
+        var grid = (DataGrid)tab.FindName(deadlocks ? "DeadlockGrid" : "BlockedProcessReportGrid");
+        DateTime? Shown() => (grid.ItemsSource as IEnumerable)?.Cast<object>().SingleOrDefault() switch
+        {
+            ViewerBlockedProcessRow row => row.EventTime,
+            DeadlockProcessDetail row => row.DeadlockTime,
+            _ => null,
+        };
+        void Answer(TaskCompletionSource<ViewerBlockedProcessReportsRead> blocked, TaskCompletionSource<List<ViewerDeadlockRow>> deadlock, int hour)
+        {
+            blocked.SetResult(new ViewerBlockedProcessReportsRead([new ViewerBlockedProcessRow { EventTime = Day.AddHours(hour) }], null));
+            deadlock.SetResult([new ViewerDeadlockRow
+            {
+                DeadlockTime = Day.AddHours(hour),
+                DeadlockGraphXml = "<deadlock><victim-list><victimProcess id=\"p1\"/></victim-list><process-list><process id=\"p1\" spid=\"51\"/></process-list></deadlock>",
+            }]);
+        }
+
+        var loading = (Task)typeof(ViewerServerTab).GetMethod(deadlocks ? "LoadDeadlocksAsync" : "LoadBlockedProcessReportsAsync", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!;
+        typeof(ViewerServerTab).GetMethod(deadlocks ? "OnDeadlockSlicerChanged" : "OnBlockingSlicerChanged", Private)!
+            .Invoke(tab, [null, new SlicerRangeEventArgs(Day.AddHours(3), Day.AddHours(4))]);
+        Answer(blockedDrag, deadlockDrag, 3);
+        await UntilAsync(() => Shown() == Day.AddHours(3));
+
+        Answer(blockedRefresh, deadlockRefresh, 20);
+        /* The strip's own read has no store, so the load ends in a failure after its rows were judged. */
+        await Task.WhenAny(loading);
+        _ = loading.Exception;
+        Assert.Equal(Day.AddHours(3), Shown());
+    });
+
+    /// <summary>#13502: a second link to PostgreSQL Activity is followed while the first one still reads, and the first read ends last if it can.</summary>
+    [Fact]
+    public void AnOlderPostgresActivityLink_DoesNotStayOverTheNewerOne() => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineKind: MonitoredEngineKind.Postgres)) { SlowLoadSink = _ => { } };
+        var reads = new List<TaskCompletionSource<List<DarlingPgLockStatsReader.PgLockStatRow>>>();
+        tab.PgLockStatsReadOverride = () =>
+        {
+            reads.Add(new());
+            return reads[^1].Task;
+        };
+        var grid = (DataGrid)tab.FindName("PgLockStatsGrid");
+        string? Shown() => (grid.ItemsSource as IEnumerable)?.Cast<PgDisplay.LockStatRow>().SingleOrDefault()?.RelationName;
+        bool Queued() => (bool)typeof(ViewerServerTab).GetField("_refreshRequested", Private)!.GetValue(tab)!;
+        static List<DarlingPgLockStatsReader.PgLockStatRow> Rows(string relation) => [new("db", "relation", "RowExclusiveLock", true, 1, relation, 1, 1, 1, null, Day)];
+
+        var older = tab.DeepLinkToPgActivityAsync(RecommendationLinkTarget.PgBlocking, Day, Day.AddHours(1));
+        await UntilAsync(() => reads.Count == 1);
+        var newer = tab.DeepLinkToPgActivityAsync(RecommendationLinkTarget.PgBlocking, Day.AddHours(2), Day.AddHours(3));
+        await UntilAsync(() => reads.Count == 2 || Queued());
+        if (reads.Count == 2)
+        {
+            reads[1].SetResult(Rows("newer"));
+            await UntilAsync(() => Shown() == "newer");
+        }
+
+        reads[0].SetResult(Rows("older"));
+        await UntilAsync(() => reads.Count == 2);
+        reads[1].TrySetResult(Rows("newer"));
+        await Task.WhenAll(older, newer);
+        await SettleAsync();
+        Assert.Equal("newer", Shown());
+    });
+
     /// <summary>#13502: the late report of the request picked before does not appear, and Close Request closes the one that is shown.</summary>
     [Fact]
     public void CloseRequest_ClosesTheRequestThatIsShown() => RunThemed(async () =>
