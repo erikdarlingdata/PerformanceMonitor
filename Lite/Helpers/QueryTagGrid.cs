@@ -80,18 +80,20 @@ public static class QueryTagGrid
     }
 
     /// <summary>
-    /// Runs a grid read with the chosen tag filter and labels its rows. A filter naming a tag nobody carries any more (deleted since
-    /// the list was built) reads as no filter, so the grid never goes blank on a stale choice.
+    /// The scope of the chosen tag filter. A filter naming a tag nobody carries any more (deleted since the list was built) is no filter,
+    /// so a grid never goes blank on a stale choice.
     /// </summary>
+    public static async Task<QueryTagReadScope> ScopeAsync(LocalDataService dataService, int serverId, string? choice)
+    {
+        var scope = await dataService.GetQueryTagReadScopeAsync(serverId, FilterValue(choice));
+        return scope.Unknown ? await dataService.GetQueryTagReadScopeAsync(serverId, null) : scope;
+    }
+
+    /// <summary>Runs a grid read with the chosen tag filter (<see cref="ScopeAsync"/>) and labels its rows.</summary>
     public static async Task<List<T>> ReadAsync<T>(LocalDataService dataService, int serverId, string? choice, Func<QueryTagReadScope, Task<List<T>>> read)
         where T : class
     {
-        var scope = await dataService.GetQueryTagReadScopeAsync(serverId, FilterValue(choice));
-        if (scope.Unknown)
-        {
-            scope = await dataService.GetQueryTagReadScopeAsync(serverId, null);
-        }
-
+        var scope = await ScopeAsync(dataService, serverId, choice);
         var rows = await read(scope);
         Label(scope, rows);
         return rows;

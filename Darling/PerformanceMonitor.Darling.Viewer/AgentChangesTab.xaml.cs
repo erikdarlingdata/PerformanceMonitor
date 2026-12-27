@@ -27,6 +27,7 @@ public partial class AgentChangesTab : UserControl
     private string _login = Environment.UserName;
     private bool _enabled = true;
     private bool _readOnly;
+    private int _proposalsLoad;
 
     public AgentChangesTab()
     {
@@ -81,10 +82,14 @@ public partial class AgentChangesTab : UserControl
     {
         if (_dataService is null || _readOnly)
             return;
+        var load = ++_proposalsLoad;
         var timer = new ViewerLoadTimer();
         try
         {
             var rows = await ViewerServerTab.Timed(timer, "proposals read", _dataService.ReadProposalsAsync(_login));
+            /* #13502: a reload that began later owns the list. */
+            if (load != _proposalsLoad)
+                return;
             if (rows is null)
                 Status?.Invoke("The service has not listed the proposals yet. Reload the tab to read them again.");
             else

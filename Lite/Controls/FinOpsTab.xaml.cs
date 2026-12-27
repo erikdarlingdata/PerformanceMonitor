@@ -479,18 +479,23 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null || _credentialResolver == null) return;
 
-        var gen = 0;
+        /* #13502: claimed before the credentials are resolved. A refused server is still the newest choice, so the rows of the
+           server before it must not arrive under it. */
+        var gen = _loads.Claim(nameof(LoadRecommendationsAsync));
         try
         {
             var selectedServer = ServerSelector.SelectedItem as Models.ServerConnection;
             var connectionString = selectedServer == null ? null : _credentialResolver.GetConnectionString(selectedServer);
-            if (string.IsNullOrEmpty(connectionString)) return;
+            if (string.IsNullOrEmpty(connectionString))
+            {
+                /* The load this one replaced no longer writes the caption. */
+                if (RecommendationsCountIndicator.Text == RecommendationsLoadingText)
+                {
+                    RecommendationsCountIndicator.Text = RecommendationsFailedText;
+                }
 
-            /* Claimed here and not at the top of the method: the return above paints nothing, so a claim
-               above it would supersede an in-flight load and then leave without replacing its paint —
-               switching from a credentialed server to one with no resolvable credentials would strand the
-               grid on the first server's answer. Caught in review on this change. */
-            gen = _loads.Claim(nameof(LoadRecommendationsAsync));
+                return;
+            }
 
             /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
             RecommendationsCountIndicator.Text = RecommendationsLoadingText;
@@ -532,8 +537,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load recommendations: {ex.Message}", ex);
-            /* A load that never claimed painted nothing, and a superseded load's failure must not overwrite the newest load's caption. */
-            if (gen == 0) return;
+            /* A superseded load's failure must not overwrite the newest load's caption. */
             if (_loads.Superseded(nameof(LoadRecommendationsAsync), gen)) return;
             /* Whatever ended the load, the caption must not keep saying it is loading: the grid under it already shows the last rows it was given. */
             if (RecommendationsCountIndicator.Text == RecommendationsLoadingText)
@@ -698,9 +702,9 @@ public partial class FinOpsTab : UserControl
         var stolen = new StolenMemory(data.TotalMemoryMb, data.TargetMemoryMb, data.BufferPoolMb);
         var stolenPct = (double)stolen.Percent;
         MemoryUtilText.Text = $"{stolenPct:N1}%"; /* one decimal, as the tooltip and the web tile say it (#7562) */
-        SetBar(MemoryUtilBar, MemUtilFilled, MemUtilEmpty, stolenPct, flagHigh: ProvisioningVerdict.StolenMemoryIsHigh(stolen, data.EngineEdition));
+        SetBar(MemoryUtilBar, MemUtilFilled, MemUtilEmpty, stolenPct, flagHigh: !data.MemoryIsStale && ProvisioningVerdict.StolenMemoryIsHigh(stolen, data.EngineEdition));
         /* A figure that reads amber or red says why (#6139); otherwise there is nothing to say. */
-        var stolenNote = ProvisioningVerdict.StolenMemoryNote(stolen, data.EngineEdition, System.Globalization.CultureInfo.CurrentCulture);
+        var stolenNote = data.MemoryIsStale ? "" : ProvisioningVerdict.StolenMemoryNote(stolen, data.EngineEdition, System.Globalization.CultureInfo.CurrentCulture);
         MemoryUtilText.ToolTip = MemoryUtilBar.ToolTip = stolenNote.Length == 0 ? null : stolenNote;
 
         /* Buffer Pool % = Buffer Pool / Physical Memory */
@@ -723,7 +727,7 @@ public partial class FinOpsTab : UserControl
 
         /* Contextual explanation — one sentence describing WHY this classification. #7906: a window with no grant sample reads null for
            the four grant figures; the verdict was judged with them as 0 (no grant pressure), and its sentence reads the same 0. */
-        ClassificationExplanation.Text = data.ProvisioningStatus switch
+        var reason = data.ProvisioningStatus switch
         {
             "RIGHT_SIZED" => ServerHardwareScope.RightSizedExplanation(data.AvgCpuPct, data.P95CpuPct, data.MaxCpuPct, data.GrantUtilizationPct ?? 0m, bpPct, azureSqlDb),
             "OVER_PROVISIONED" => ServerHardwareScope.OverProvisionedExplanation(data.AvgCpuPct, data.MaxCpuPct, bpPct, azureSqlDb),
@@ -733,13 +737,15 @@ public partial class FinOpsTab : UserControl
                decides anything, citing a threshold the code does not check (#2246). */
             "UNDER_PROVISIONED" => ProvisioningVerdict.UnderProvisionedReason(
                 data.P95CpuPct, data.MaxGrantWaiters ?? 0L, data.GrantTimeouts ?? 0L, data.ForcedGrants ?? 0L,
-                data.MaxWorkersCount, data.CurrentWorkersCount,
-                stolen, data.EngineEdition),
+                data.MemoryIsStale ? 0 : data.MaxWorkersCount, data.MemoryIsStale ? null : data.CurrentWorkersCount,
+                data.MemoryIsStale ? null : stolen, data.EngineEdition),
             ProvisioningVerdict.NotEnoughData => ProvisioningVerdict.NotEnoughDataExplanation(data.CpuSamples),
             ProvisioningVerdict.NotApplicable => ProvisioningVerdict.NotApplicableExplanation,
             ProvisioningVerdict.NotJudgedSecondary => ProvisioningVerdict.NotJudgedSecondaryExplanation,
+            ProvisioningVerdict.NotJudgedRoleChanged => ProvisioningVerdict.NotJudgedRoleChanged24HoursExplanation,
             _ => ""
         };
+        ClassificationExplanation.Text = ProvisioningVerdict.WithStaleMemoryNote(reason, data.MemoryIsStale ? data.MemoryCollectedUtc : null);
 
         /* Cost summary cards — show if monthly cost is configured */
         if (data.MonthlyCost > 0)
@@ -759,9 +765,9 @@ public partial class FinOpsTab : UserControl
         /* Health score: CPU, memory and storage on every edition. The memory term reads memory_stats, which on an Azure SQL
            Database is the database's own. */
         data.HealthScore = data.ComputeHealthScore();
-        /* A window with no CPU sample has no score: the memory and storage terms alone would read a full 100 next to "No Data".
+        /* A window with no CPU or no memory sample has no score: the other terms alone could read a full 100.
            It shows a dash on a gray badge, and the tooltip says why. */
-        HealthScoreBorder.ToolTip = data.HasCpuSample ? null : FinOpsHealthCalculator.NoScoreNote;
+        HealthScoreBorder.ToolTip = data.HealthScoreNote;
         HealthScoreText.Text = data.HealthScoreText;
         HealthScoreBorder.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(data.HealthScoreColor));
         HealthScoreBorder.Visibility = Visibility.Visible;
@@ -781,6 +787,8 @@ public partial class FinOpsTab : UserControl
         bar.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
 
         /* Use star-width proportions — the layout engine handles sizing natively */
+        /* #13510: a load with no data sets the bar's own width to 0, so the bar takes its column's width again here. */
+        bar.Width = double.NaN;
         filled.Width = new GridLength(Math.Max(clamped, 0.1), GridUnitType.Star);
         empty.Width = new GridLength(Math.Max(100 - clamped, 0.1), GridUnitType.Star);
     }
@@ -1415,16 +1423,7 @@ public partial class FinOpsTab : UserControl
             PerformanceMonitor.Ui.EmptyState.SetMessage(ExpensiveQueriesNoDataMessage, emptyText);
 
             // Compute proportional cost shares — scaled to time window
-            if (_currentServerMonthlyCost > 0 && data.Count > 0)
-            {
-                var windowBudget = _currentServerMonthlyCost * (hoursBack / 730.0m);
-                var totalCpu = data.Sum(q => q.TotalCpuMs);
-                if (totalCpu > 0)
-                {
-                    foreach (var q in data)
-                        q.MonthlyCostShare = (q.TotalCpuMs / (decimal)totalCpu) * windowBudget;
-                }
-            }
+            ExpensiveQueryRow.SetCostShares(data, _currentServerMonthlyCost, hoursBack, DateTime.UtcNow);
 
             _expensiveQueriesFilterMgr!.UpdateData(data);
             ExpensiveQueriesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
