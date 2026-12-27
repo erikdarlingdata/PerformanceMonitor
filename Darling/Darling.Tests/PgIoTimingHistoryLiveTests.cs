@@ -30,7 +30,7 @@ public sealed class PgIoTimingHistoryLiveTests
     /// (2 ms a read or write), <paramref name="walTimed"/> adds a WAL row of 30 writes each and says which took time (4 ms a write), <paramref name="settings"/> is the settings history, in minutes from 10:00.</summary>
     private static async Task<JsonElement> TrendAsync(
         Func<DateTime, bool> timed, (int Minute, string Value)[] settings, int bucketMinutes = 10, bool checkpointer = false, bool stats = false,
-        Func<DateTime, bool>? walTimed = null, int[]? collectorsOwnAt = null)
+        Func<DateTime, bool>? walTimed = null, int[]? collectorsOwnAt = null, int? failoverMinute = null)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O timing history tests.");
@@ -93,6 +93,14 @@ public sealed class PgIoTimingHistoryLiveTests
                 100L + i, at, ServerId, ServerName, 30L * i, walTime, 245_760m * i);
         }
 
+        if (failoverMinute is { } failover)
+        {
+            /* Both nodes had their counters before the window, the new one for longer. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE pg_io_stats SET stats_reset = CASE WHEN collection_time < $2 THEN $3 ELSE $4 END WHERE server_id = $1",
+                ServerId, T0.AddMinutes(failover), T0.AddDays(-1), T0.AddDays(-5));
+        }
+
         var json = stats
             ? await DarlingMcpPgIoTools.GetPgIoStats(postgres, ServerName, 3, as_of: "2026-03-05T13:00:00Z", cancellationToken: ct)
             : await DarlingMcpPgTrendTools.GetPgIoTrend(postgres, ServerName, null, null, 3, "2026-03-05T13:00:00Z", bucketMinutes, cancellationToken: ct);
@@ -124,6 +132,19 @@ public sealed class PgIoTimingHistoryLiveTests
         var stats = await TrendAsync(at => at > T0.AddMinutes(90), settings, stats: true);
         Assert.Equal(JsonValueKind.Null, stats.GetProperty("combinations")[0].GetProperty("avg_read_ms").ValueKind);
         Assert.Contains("switched on between", Note(stats), StringComparison.Ordinal);
+    }
+
+    /// <summary>#13645: a change with a failover in it can be the difference between two nodes. One without is a switch.</summary>
+    [Theory]
+    [InlineData(90, false, true)]
+    [InlineData(90, true, true)]
+    [InlineData(150, false, false)]
+    public async Task AChangeWithAStepToAnotherNodeInIt_SaysSo(int failoverMinute, bool stats, bool otherNode)
+    {
+        var root = await TrendAsync(at => at > T0.AddMinutes(90), [(0, "off"), (60, "off"), (120, "on"), (180, "on")], stats: stats, failoverMinute: failoverMinute);
+
+        Assert.Equal(otherNode, Assert.Single(root.GetProperty("io_timing_changes").EnumerateArray()).GetProperty("other_node").GetBoolean());
+        Assert.Equal(otherNode, Note(root).Contains("another node", StringComparison.Ordinal));
     }
 
     [Fact]
