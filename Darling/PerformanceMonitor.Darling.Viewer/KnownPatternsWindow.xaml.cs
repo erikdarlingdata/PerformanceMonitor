@@ -49,8 +49,11 @@ public partial class KnownPatternsWindow : Window
         StatusBanner.Visibility = Visibility.Visible;
     }
 
+    private int _patternsLoad;
+
     private async Task LoadAsync()
     {
+        var load = ++_patternsLoad;
         try
         {
             if (!await _dataService.KnownPatternsSupportedAsync())
@@ -61,10 +64,16 @@ public partial class KnownPatternsWindow : Window
             }
 
             var servers = await _dataService.GetMonitoredServersAsync();
-            _servers = servers.Select(s => (s.ServerId, s.Name)).ToList();
-            var names = _servers.ToDictionary(s => s.ServerId, s => s.Name);
+            var names = servers.ToDictionary(s => s.ServerId, s => s.Name);
 
             var entries = await _dataService.GetKnownPatternsAsync();
+            /* #13606: a reload that began later owns the list. */
+            if (load != _patternsLoad)
+            {
+                return;
+            }
+
+            _servers = servers.Select(s => (s.ServerId, s.Name)).ToList();
             _rows.Clear();
             foreach (var entry in entries)
             {
@@ -75,7 +84,10 @@ public partial class KnownPatternsWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Could not read known patterns", ex);
+            if (load == _patternsLoad)
+            {
+                ShowError("Could not read known patterns", ex);
+            }
         }
     }
 
