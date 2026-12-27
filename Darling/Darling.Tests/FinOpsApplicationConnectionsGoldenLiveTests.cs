@@ -138,7 +138,7 @@ public sealed class FinOpsApplicationConnectionsGoldenLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerIdB, ServerNameB, ct);
 
         /* Orders: connections, running, sleeping, dormant, cpu ms, reads, writes, logical reads (NULL = not collected). */
-        /* Nine captures in the window (#13431). Alpha: connections 12, 5, 6 over nine average 2.56 -> 3; the cpu column's 1000 and
+        /* Nine captures in the window (#13431). Alpha: connections 12, 5, 6 over nine average 2.6 -> 3; the cpu column's 1000 and
            1001 average over eight, because the NULL row leaves its capture out: 250.125 -> 250. */
         await Row(connection, ct, now.AddHours(-1), "Alpha", 12, 1, 4, 2, 1000, 500, 50, 9000);
         await Row(connection, ct, now.AddHours(-5), "Alpha", 5, 2, 3, 0, 1001, 501, 51, 9001);
