@@ -129,17 +129,17 @@ public sealed partial class ViewerDataService
     public static readonly string FleetTotalsSql = @"
 WITH " + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
-        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms
+        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_blocked_process_reports
     WHERE event_time > $1
     AND   event_time <= $2
-    AND   collection_time >= $3", new[] { "server_id" }) + "," + BlockingWaits.WaitsCteSql(
+    AND   collection_time >= $3", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms
+        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_dmv_blocking_snapshots
     WHERE event_time > $1
     AND   event_time <= $2
-    AND   collection_time >= $3", new[] { "server_id" }) + @"
+    AND   collection_time >= $3", new[] { "server_id", "session_scope" }) + @"
 SELECT
     (
         SELECT COALESCE(SUM(CASE WHEN per_server.xe_count > 0 THEN per_server.xe_count ELSE per_server.dmv_count END), 0)

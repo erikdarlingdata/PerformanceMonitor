@@ -32,14 +32,14 @@ public sealed partial class ViewerDataService
     /// <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/>, so the bars agree with <see cref="BlockingTrendSql"/>.
     /// The DMV arm draws when the FILTERED XE arm is empty, so a window of only self-waits falls back to DMV snapshots.</para>
     /// </summary>
-    public const string BlockingSlicerSql = $"""
+    public static readonly string BlockingSlicerSql = $"""
         WITH bpr AS (
             SELECT
                 date_bin(CAST($6 AS integer) * INTERVAL '1 minute', event_time, {TrendBucketSql.OriginSql}) AS bucket,
                 COUNT(*) AS event_count,
                 COALESCE(SUM(wait_time_ms), 0) / 1000.0 AS total_wait_sec,
-                COUNT(DISTINCT blocking_spid) AS distinct_blockers,
-                COUNT(DISTINCT blocked_spid) AS distinct_blocked,
+                COUNT(DISTINCT ({SnapshotSessionScope.OfRow("")}, blocking_spid)) FILTER (WHERE blocking_spid IS NOT NULL) AS distinct_blockers,
+                COUNT(DISTINCT ({SnapshotSessionScope.OfRow("")}, blocked_spid)) FILTER (WHERE blocked_spid IS NOT NULL) AS distinct_blocked,
                 COUNT(DISTINCT database_name) AS distinct_databases
             FROM v_blocked_process_reports
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
@@ -53,8 +53,8 @@ public sealed partial class ViewerDataService
                 date_bin(CAST($6 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}) AS bucket,
                 COUNT(*) AS event_count,
                 COALESCE(SUM(wait_time_ms), 0) / 1000.0 AS total_wait_sec,
-                COUNT(DISTINCT blocking_spid) AS distinct_blockers,
-                COUNT(DISTINCT blocked_spid) AS distinct_blocked,
+                COUNT(DISTINCT ({SnapshotSessionScope.OfRow("")}, blocking_spid)) FILTER (WHERE blocking_spid IS NOT NULL) AS distinct_blockers,
+                COUNT(DISTINCT ({SnapshotSessionScope.OfRow("")}, blocked_spid)) FILTER (WHERE blocked_spid IS NOT NULL) AS distinct_blocked,
                 COUNT(DISTINCT database_name) AS distinct_databases
             FROM v_dmv_blocking_snapshots
             WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3

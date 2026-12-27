@@ -305,7 +305,7 @@ AND   {SqlServerCollectedTargetSql}";
        start, so a streak that began before the window counts, and keeps the ones inside it. */
     private static string BuildFleetBlockingSql(bool singleBucket, string serverWhere, string xeWhere, string? serverIdSql) => @"
 WITH xe_reports AS (
-    SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms
+    SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_blocked_process_reports
     WHERE event_time > $1
     AND   event_time <= $2
@@ -315,21 +315,21 @@ WITH xe_reports AS (
 dmv_src AS (
     /* #7028: ONE scan of the snapshots, shared by the wait count and the snapshot gate. Reading them once for each took
        the statement to 1.7 times the buffers of the statement before the gate. */
-    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms
+    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_dmv_blocking_snapshots
     WHERE collection_time >= $3" + serverWhere + @"
 ),
 dmv_reports AS (
-    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms
+    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, session_scope
     FROM dmv_src
     WHERE event_time > $1
     AND   event_time <= $2
     AND   " + BlockingWaits.NotSelfWaitSql + @"
 )," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
-        "SELECT * FROM xe_reports", new[] { "server_id" }) + "," + BlockingWaits.WaitsCteSql(
+        "SELECT * FROM xe_reports", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-        "SELECT * FROM dmv_reports", new[] { "server_id" }) + "," + BlockingWaits.HourlyChosenWaitsSql(
+        "SELECT * FROM dmv_reports", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.HourlyChosenWaitsSql(
         "chosen", "xe_waits", "dmv_waits", "$2", singleBucket, new[] { "server_id" }) + ","
         + DailySummarySql.BlockingSnapshotGateSql("snapshot_gated", "$1", "$2", true, serverIdSql, "$3", "dmv_src") + @",
 band AS (
