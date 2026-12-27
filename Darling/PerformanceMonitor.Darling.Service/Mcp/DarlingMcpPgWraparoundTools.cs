@@ -187,7 +187,7 @@ public sealed class DarlingMcpPgWraparoundTools
                 .ToList();
 
             var worst = databases[0];
-            var postgresMajorVersion = (await DarlingEngineCapability.ReadServerEngineGateAsync(postgres, resolved.ServerId, cancellationToken)).PostgresMajorVersion;
+            var postgresMajorVersion = (await DarlingEngineCapability.ReadServerEngineGateFactsAsync(postgres, resolved.ServerId, cancellationToken)).PostgresMajorVersion;
 
             /* #7010: window_peak_frozen_xid_age and freezing_is_keeping_up are read over the window, so the answer names where the
                store's coverage of it starts. The table gets a row per database every collection, so the table's own start is the probe. */
