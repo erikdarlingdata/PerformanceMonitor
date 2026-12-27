@@ -42,7 +42,21 @@
                     <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" IsReadOnly="True" Width="2*"/>
                     <DataGridTextColumn Header="Last Known State" Binding="{Binding CurrentState}" IsReadOnly="True" Width="1.4*"/>
                     <DataGridComboBoxColumn x:Name="ExpectedColumn" Header="Expected State"
-                                            SelectedItemBinding="{Binding ExpectedState}" Width="1.6*"/>
+                                            SelectedItemBinding="{Binding ExpectedState}" Width="1.6*">
+                        <!-- Each row has its own list: only a database with no expected state offers "not set". -->
+                        <DataGridComboBoxColumn.ElementStyle>
+                            <Style TargetType="ComboBox">
+                                <Setter Property="IsSynchronizedWithCurrentItem" Value="False"/>
+                                <Setter Property="ItemsSource" Value="{Binding Choices}"/>
+                            </Style>
+                        </DataGridComboBoxColumn.ElementStyle>
+                        <DataGridComboBoxColumn.EditingElementStyle>
+                            <Style TargetType="ComboBox">
+                                <Setter Property="IsSynchronizedWithCurrentItem" Value="False"/>
+                                <Setter Property="ItemsSource" Value="{Binding Choices}"/>
+                            </Style>
+                        </DataGridComboBoxColumn.EditingElementStyle>
+                    </DataGridComboBoxColumn>
                     <DataGridTextColumn Header="Source" Binding="{Binding SourceLabel}" IsReadOnly="True" Width="1*"/>
                 </DataGrid.Columns>
             </DataGrid>

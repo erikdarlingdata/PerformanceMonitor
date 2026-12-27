@@ -113,7 +113,7 @@ public sealed class RdsInstanceEventsIngestor
             /* With nothing stored, the read takes all that AWS keeps: runs before it can have been refused for days (#13242, #13314). */
             var firstLookback = CollectorWatchRules.MaxCatchup(into.Name);
 
-            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members, firstLookback, note => cutNote = note);
+            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members, firstLookback, note => cutNote = CollectorWatchRules.PartReadNote(note));
 
             if (events.Count > 0)
             {

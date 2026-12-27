@@ -40,6 +40,17 @@ public class FactCollectorTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
+    public async Task CollectFacts_ConfigFacts_ComeInTheOrderOfTheSettingsNames()
+    {
+        using var seeder = new TestDataSeeder(_duckDb);
+        await seeder.SeedServerConfigAsync();
+
+        var facts = await new DuckDbFactCollector(_duckDb).CollectFactsAsync(TestDataSeeder.CreateTestContext());
+        var settings = new[] { "CONFIG_CTFP", "CONFIG_MAXDOP", "CONFIG_MAX_MEMORY_MB", "CONFIG_MAX_WORKER_THREADS" };
+        Assert.Equal(settings, facts.Select(f => f.Key).Where(settings.Contains));
+    }
+
+    [Fact]
     public async Task CollectFacts_MemoryStarvedServer_ReturnsWaitFacts()
     {
         using var seeder = new TestDataSeeder(_duckDb);

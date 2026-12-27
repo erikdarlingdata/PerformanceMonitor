@@ -336,7 +336,7 @@ try {
   });
   const alpha = server(1, "Alpha");
   const bravo = server(2, "Bravo", {
-    engine: "postgres", version: "PostgreSQL 18", freshness: "AwaitingFirstCollection", status: "Disabled", auth: "SQL Server",
+    engine: "alloydb-postgres", engine_name: "Google AlloyDB for PostgreSQL", version: "PostgreSQL 18", freshness: "AwaitingFirstCollection", status: "Disabled", auth: "SQL Server",
     monthly_cost: "$0", monthly_cost_usd: 0, added: "2026-01-02T00:00:00.0000000", last_collected: null,
   });
 
@@ -866,7 +866,8 @@ try {
        disabled Save and a click forced past it send no second PATCH; "429": the same, and the service then answers 429. "edit": Edit on
        another row (clicked, and forced past the disabled state) opens nothing; after the answer the notice shows the outcome and the
        next row's form saves. "tab" and "hash": the form is discarded mid-save (the Routes tab; another page) and the late answer
-       still sets the notice, which shows when the Servers tab is back, and the list is read again. */
+       still sets the notice, which shows when the Servers tab is back, and the list is read again. "hash" opens one more page after
+       the answer, before the way back. */
     midsave: async (how) => {
       seed();
       await mountPage("servers");
@@ -899,7 +900,8 @@ try {
       await settle(30);
       state.gate = null;
       const result = { during, mid, late: view() };
-      if (how === "tab") {
+      if (how === "hash") await leaveHash("#/alerts");
+      if (how === "tab" || how === "hash") {
         await mountPage("servers");
         result.back = view();
       }

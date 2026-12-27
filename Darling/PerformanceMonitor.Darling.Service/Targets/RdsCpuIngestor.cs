@@ -37,7 +37,10 @@ public sealed class RdsCpuIngestor
     private static readonly TimeSpan LookbackWindow = TimeSpan.FromMinutes(15);
 
     /// <summary>The furthest back a run reads from an old watermark, whatever the schedule or however long the service was stopped.</summary>
-    internal static readonly TimeSpan MaxReadWindow = TimeSpan.FromHours(24);
+    internal static readonly TimeSpan MaxReadWindow = PerformanceMonitor.Darling.Storage.DarlingPgCpuUtilizationReader.LongestCatchup;
+
+    /// <summary>How far before the newest stored sample a read starts, so a minute that is published after a newer one is still stored (#13409).</summary>
+    internal static readonly TimeSpan LateWindow = TimeSpan.FromMinutes(10);
 
     /// <summary>The run's note when the watermark is older than <see cref="MaxReadWindow"/>.</summary>
     internal const string ReadGapNote =
@@ -355,7 +358,7 @@ public sealed class RdsCpuIngestor
     /// <c>serverless_capacity_acu</c>, so the two agree, and is NULL for a provisioned class.</para>
     /// </summary>
     internal static List<PgCpuUtilizationCollector.Row> BuildSamples(
-        IEnumerable<MetricKeyDataPoints>? metricList, DateTime? watermark)
+        IEnumerable<MetricKeyDataPoints>? metricList, DateTime? watermark, IReadOnlySet<DateTime>? stored = null)
     {
         /* PI returns a data point with a null Value for a period it has no sample for. IndexByMetric records
            nothing for it, so the column stays NULL — never a 0, which for a capacity ratio would read as
@@ -368,7 +371,7 @@ public sealed class RdsCpuIngestor
         }
 
         return cpu
-            .Where(p => !watermark.HasValue || p.Key > watermark.Value)
+            .Where(p => !watermark.HasValue || p.Key > watermark.Value || (stored is not null && !stored.Contains(p.Key)))
             .OrderBy(p => p.Key)
             .Select(p => new PgCpuUtilizationCollector.Row(
                 DateTime.SpecifyKind(p.Key, DateTimeKind.Utc),
@@ -438,8 +441,8 @@ public sealed class RdsCpuIngestor
     }
 
     /// <summary>
-    /// The Performance Insights read of one instance: its resource id, the watermark, then the samples newer than
-    /// it. The caller drops what is held for the instance when this throws (#9522).
+    /// The Performance Insights read of one instance: its resource id, the watermark, then the samples since
+    /// <see cref="LateWindow"/> before it that are not stored. The caller drops what is held for the instance when this throws (#9522).
     /// </summary>
     private async Task<(List<PgCpuUtilizationCollector.Row> Samples, string? GapNote)> ReadInstanceSamplesAsync(
         IAmazonRDS rds, AwsRoleKey? role, string region, string instanceId, int serverId, RdsStorePhase store,
@@ -455,7 +458,8 @@ public sealed class RdsCpuIngestor
         var now = DateTime.UtcNow;
         var startTime = watermark is not { } last
             ? now - LookbackWindow
-            : last > now - MaxReadWindow ? last : now - MaxReadWindow;
+            : last - LateWindow > now - MaxReadWindow ? last - LateWindow : now - MaxReadWindow;
+        var stored = watermark is null ? null : await store.TimeAsync(() => GetStoredMinutesAsync(serverId, startTime, cancellationToken));
         var gapNote = watermark.HasValue && watermark.Value <= now - MaxReadWindow ? ReadGapNote : null;
 
         using var pi = _piClientFactory(region, role);
@@ -502,7 +506,7 @@ public sealed class RdsCpuIngestor
            RdsLogSource.NewestLogFileAsync for why that branch raises instead. Both collections are null
            rather than empty when the service omits them, and LINQ over either raises
            ArgumentNullException whose whole message is "Value cannot be null. (Parameter 'source')". */
-        return (BuildSamples(metricList, watermark), gapNote);
+        return (BuildSamples(metricList, watermark, stored), gapNote);
     }
 
     /// <summary>Identical resolution to <see cref="RdsLogSource"/>'s own, kept as a separate copy because each RDS-API ingestor owns its AWS
@@ -565,6 +569,27 @@ public sealed class RdsCpuIngestor
     internal sealed class DescribedPerformanceInsights
     {
         public bool? Enabled { get; set; }
+    }
+
+    /// <summary>The sample times stored since the start of a read.</summary>
+    private async Task<HashSet<DateTime>> GetStoredMinutesAsync(int serverId, DateTime since, CancellationToken cancellationToken)
+    {
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "SELECT sample_time FROM collect.pg_cpu_utilization WHERE server_id = $1 AND sample_time >= $2 AND collection_time >= $2", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        /* A whole minute earlier: the service can answer with the minute that the read starts in. */
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(since.AddMinutes(-1), DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var minutes = new HashSet<DateTime>();
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            minutes.Add(reader.GetDateTime(0));
+        }
+
+        return minutes;
     }
 
     private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)

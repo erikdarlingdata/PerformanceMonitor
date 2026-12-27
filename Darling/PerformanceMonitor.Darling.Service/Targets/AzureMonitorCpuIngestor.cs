@@ -27,7 +27,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// Before any token or HTTP call the resource id must still pass <see cref="AzureResourceSettings.Validate"/> against the target's host
 /// and its subscription must be on <see cref="AzureSubscriptionAllowlist.Current"/>. A read starts at the newest stored
 /// <c>sample_time</c>, never more than <see cref="MaxReadWindow"/> back (#12337). Only minutes not after now with a finite average
-/// from 0 to 100 are stored.
+/// from 0 to 100 are stored, and a minute waits for its other figure (<see cref="CloudCpuMinutes"/>).
 /// </summary>
 internal sealed class AzureMonitorCpuIngestor
 {
@@ -35,7 +35,7 @@ internal sealed class AzureMonitorCpuIngestor
     internal static readonly TimeSpan FirstReadWindow = TimeSpan.FromMinutes(15);
 
     /// <summary>The longest span one read asks for. An older stored watermark is ignored and the read starts at now minus this.</summary>
-    internal static readonly TimeSpan MaxReadWindow = TimeSpan.FromHours(24);
+    internal static readonly TimeSpan MaxReadWindow = PerformanceMonitor.Darling.Storage.DarlingPgCpuUtilizationReader.LongestCatchup;
 
     private readonly NpgsqlDataSource _postgres;
     private readonly HttpClient _http;
@@ -80,7 +80,7 @@ internal sealed class AzureMonitorCpuIngestor
             ? await client.GetMetricsAsync(token, id, "CpuUtilization,MemoryUtilization", from, now, cancellationToken, AzureMonitorClient.HorizonDbPrimaryFilter)
             : await client.GetMetricsAsync(token, id, "cpu_percent,memory_percent", from, now, cancellationToken);
 
-        var rows = Parse(body, from, now);
+        var rows = CloudCpuMinutes.Ready(Parse(body, from, now), watermark == from ? watermark : null, now, hasMemory: true);
         if (rows.Count == 0)
         {
             return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };

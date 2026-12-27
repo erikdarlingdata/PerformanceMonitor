@@ -214,20 +214,29 @@ public static class DarlingPgCpuUtilizationReader
         return samples;
     }
 
+    /// <summary>The oldest sample a late ingestor run stores, so a sample's <c>collection_time</c> is at most this far after its
+    /// <c>sample_time</c>. The windowed reads bound <c>collection_time</c> by it to skip chunks (#13389).</summary>
+    public static readonly TimeSpan LongestCatchup = TimeSpan.FromHours(24);
+
+    private static readonly string LongestCatchupSql =
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"INTERVAL '{LongestCatchup.TotalHours} hours'");
+
     /// <summary>
     /// The served read carries the V136 host-memory columns beside the CPU row (#3809), so an operator sent to
     /// <c>get_pg_cpu_utilization</c> by the memory facts finds memory on it. The gate batch read (<see cref="SamplesSinceSql"/>)
     /// carries them too (#9501), for the "Capacity at ceiling" alert's detail. The single-latest read (<see cref="LatestCpuSql"/>)
     /// leaves them out: it only answers "is the condition still standing".
     /// </summary>
-    internal const string HistorySql = """
+    internal static readonly string HistorySql = $"""
         SELECT sample_time, cpu_percent, acu_utilization_percent, serverless_capacity_acu, max_configured_acu,
                memory_total_bytes, memory_free_bytes, memory_cached_bytes, memory_buffers_bytes, memory_active_bytes,
                configured_memory_bytes, memory_percent
         FROM pg_cpu_utilization
         WHERE server_id = $1
+        AND   sample_time > $2
+        AND   sample_time <= $3
         AND   collection_time > $2
-        AND   collection_time <= $3
+        AND   collection_time <= $3 + {LongestCatchupSql}
         AND   cpu_percent IS NOT NULL
         ORDER BY sample_time
         """;
@@ -269,9 +278,8 @@ public static class DarlingPgCpuUtilizationReader
         ActiveBytes: reader.IsDBNull(9) ? null : reader.GetInt64(9),
         ConfiguredBytes: reader.IsDBNull(10) ? null : reader.GetInt64(10));
 
-    /// <summary>The served read (#2629, #2719): every reading in a window, for <c>get_pg_cpu_utilization</c>. Windowed on
-    /// <c>collection_time</c> (the ingestor's cycle time) rather than <c>sample_time</c> (PI's data-point time), matching
-    /// <see cref="DarlingDataReader.GetCpuUtilizationAsync"/>, because PI's points arrive time-ordered with no ring-buffer clock skew.</summary>
+    /// <summary>The served read (#2629, #2719): every reading taken in a window, by <c>sample_time</c>, for
+    /// <c>get_pg_cpu_utilization</c>. A run after an outage stores hours of samples under one <c>collection_time</c> (#13389).</summary>
     public static async Task<System.Collections.Generic.List<CpuSample>> GetHistoryAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -319,7 +327,7 @@ public static class DarlingPgCpuUtilizationReader
         long MemorySamples,
         double? MemoryPercent);
 
-    /// <summary>date_bin buckets on <c>sample_time</c>, windowed on <c>collection_time</c> like <see cref="HistorySql"/>. The first
+    /// <summary>date_bin buckets on <c>sample_time</c>, windowed on it like <see cref="HistorySql"/>. The first
     /// bucket is clamped to the window's start (#11218), as in every bucketed trend read including
     /// <c>DarlingDataReader.CpuUtilizationBucketedSql</c>. $1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes.</summary>
     internal static readonly string HistoryBucketedSql = $"""
@@ -343,8 +351,10 @@ public static class DarlingPgCpuUtilizationReader
             MAX(memory_percent) AS memory_percent
         FROM pg_cpu_utilization
         WHERE server_id = $1
+        AND   sample_time > $2
+        AND   sample_time <= $3
         AND   collection_time > $2
-        AND   collection_time <= $3
+        AND   collection_time <= $3 + {LongestCatchupSql}
         AND   cpu_percent IS NOT NULL
         GROUP BY 1
         ORDER BY 1

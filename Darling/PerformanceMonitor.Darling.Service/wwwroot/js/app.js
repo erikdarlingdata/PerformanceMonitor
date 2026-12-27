@@ -16,7 +16,7 @@
  *   #/server/{name}     — one server's detail (Overview)
  *   #/server/{name}/{tab} — one server's detail, opened on a named sub-tab (pages/server-tabs.js)
  *   #/pg-query?server=<name>&queryid=<id>&database=<db> — one PostgreSQL statement: its series, waits, plans and findings (#12273)
- *   #/pg-logs?server=<name>&hours=<n>&...    — one PostgreSQL server's log: events over time, top lists, event lines (#12817)
+ *   #/pg-logs?server=<name>&range=<id>&...   — one PostgreSQL server's log: events over time, top lists, event lines (#12817)
  *   #/pg-compare?server=<name>&end=<time>&hours=<1-24>&with=<previous|yesterday|lastweek> — two periods of one server (#12810)
  *   #/alerts            — fleet-wide Alert History
  *   #/investigations    — agent investigation requests, their reports and journal (#5904)
@@ -83,7 +83,7 @@ import { renderJobHistory } from "./pages/job-history.js";
 import { renderMcpTokens } from "./pages/mcp-tokens.js";
 import { refreshAttention, clearViewGroups, onChange as onLocalChange } from "./viewer-local.js";
 import { initSidebarCollapse, initNavCollapse, initSeverityColorSettings } from "./viewer-local-ui.js";
-import { initSidebarSearch, paintServerList, paintStoreServerLists } from "./sidebar.js";
+import { initSidebarSearch, paintServerList, paintStoreServerLists, revealActiveServer } from "./sidebar.js";
 import { initNarrowNav } from "./narrow-nav.js";
 
 /* The shell (sidebar, view list, AG nav) refreshes every POLL_MS; the page re-renders on its own interval. */
@@ -424,6 +424,7 @@ function updateServerActive(r) {
     const active = !!name && (item.dataset.server === name || item.dataset.display === name);
     item.classList.toggle("active", active);
   });
+  revealActiveServer(serverList, name || null, frontDoor() ? currentStore() : undefined);
 }
 
 function updateViewActive(r) {

@@ -107,7 +107,7 @@ internal sealed class GoogleOperationsIngestor
             ? 0
             : await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
                 into, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "the Google Cloud operations list", cancellationToken));
-        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = note };
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = CollectorWatchRules.PartReadNote(note) };
     }
 
     private static string CloudSqlUrl(GoogleResourceName name)

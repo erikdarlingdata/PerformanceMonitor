@@ -14,6 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -70,8 +71,12 @@ public partial class ViewerServerTab
         }
 
         var stopped = page.Rows.Count > 0 ? await CloudNoteOrNullAsync(_dataService.GetCloudEventsStoppedReasonAsync(_server, endUtc), "instance_cloud_events") : null;
-        ShowNote(CloudEventsNote, stopped is not null
-            ? new PanelNoteText($"Events after the last read are not here yet: {stopped}", $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
+        var partRead = page.Rows.Count > 0
+            ? await _dataService.GetEventsPartReadNoteAsync(_server.ServerId, "instance_cloud_events", startUtc, endUtc, BannerTime) : null;
+        ShowNote(CloudEventsNote, stopped is null && partRead is not null
+            ? new PanelNoteText(partRead, $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
+            : stopped is not null
+            ? new PanelNoteText($"Events after the last read are not here yet: {stopped}", (partRead is null ? "" : partRead + " ") + $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
             : page.Rows.Count > 0
             ? new PanelNoteText($"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.",
                 IsSqlServerOnRds
@@ -94,7 +99,15 @@ public partial class ViewerServerTab
         var rows = PgDisplay.InstanceSignalRows(signals, endUtc);
         ClientStep(timer, "Cloud instance signals grid build", () => CloudSignalsGrid.ItemsSource = rows);
 
-        ShowNote(CloudSignalsNote, rows.Count > 0
+        var state = _server.IsAzureSql && rows.Count > 0
+            ? await Timed(timer, "Cloud instance signals database list read",
+                _dataService.GetPgInstanceClusterAsync(_server.ServerId, startUtc, endUtc, isSqlServer: true))
+            : null;
+
+        ShowNote(CloudSignalsNote, DarlingPgInstanceEventsReader.DatabasesWithoutSignals(signals, state) is { } without
+            ? new PanelNoteText($"{CountText.Plural(rows.Count, "signal")}. {without} of {state!.Members.Count} databases have no figures in this window.",
+                DarlingPgInstanceEventsReader.DatabaseTurnsNote)
+            : rows.Count > 0
             ? new PanelNoteText($"{CountText.Plural(rows.Count, "signal")}, the newest reading of each metric in the window.",
                 "Every row carries its own time and age. A metric that stopped publishing keeps its last reading.")
             : AzureResourceIdNote(_server, 0) ?? GoogleResourceNameNote(_server, 0, events: false) ?? await CloudEmptyNoteAsync("instance_cloud_metrics",

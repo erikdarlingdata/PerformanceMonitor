@@ -48,7 +48,7 @@ export const SERVER_COLUMNS = [
   { key: "display_name", label: "Display Name" },
   { key: "server_name", label: "Server" },
   { key: "auth", label: "Auth" },
-  { key: "engine", label: "Engine", display: (r) => engineWord(r.engine) },
+  { key: "engine", label: "Engine", display: (r) => r.engine_name || engineWord(r.engine) },
   { key: "version", label: "Version" },
   { key: "status", label: "Status" },
   { key: "freshness", label: "Freshness", statusSev: true },
@@ -2407,6 +2407,15 @@ function clearSettingsDrafts() {
   clearSectionDrafts();
 }
 
+/* The last answers of the tabs that keep one without the text it was about. They belong to the visit that saved. */
+function clearAnswers() {
+  notesStatus = null;
+  resetAgentChangesStatus();
+  resetServerActionsStatus();
+  resetPeopleStatus();
+  resetSchedulesStatus();
+}
+
 /* The tabs whose editors keep typed work in module drafts, which the page asks about before it is lost (#12805). */
 const DRAFT_TABS = ["settings", "schedules", "states"];
 /* True when the open edit form differs from what was read or has text in a password box (#12805). A number typed wrong counts:
@@ -2425,16 +2434,28 @@ function discardDrafts() {
   resetSchedulesStatus();
 }
 
+/* True from a draw of an Admin tab until the hash leaves Admin. */
+let onAdmin = false;
+
 /* The one hashchange listener (D6, review finding 6). Another Admin tab is seen by renderAdmin, but leaving the page for
    another one is seen by nothing else, because no render of this page follows it. A hash that no longer shows the Servers
    tab discards the open form, password first, and drops a by-id read still in flight. Discarding twice is harmless.
-   A hash that leaves Admin also drops the Alert Settings editors' unsaved text (#7951). The router's listener runs first, and puts
+   A hash that leaves Admin also drops the Alert Settings editors' unsaved text (#7951) and the last answers. The router's listener runs first, and puts
    the address back when it asks about unsaved edits (#12805), so this one then sees the tab
    that asked and drops nothing. */
 function onHashChange() {
   const hash = routeHash();
   if (!showsServers(hash)) closeEdit();
-  if (!showsAdmin(hash)) clearSettingsDrafts();
+  if (showsAdmin(hash)) return;
+  clearSettingsDrafts();
+  /* Only the hash that leaves Admin clears the answers: a save can be answered after that, and its answer waits for the way back. */
+  if (onAdmin) {
+    onAdmin = false;
+    clearAnswers();
+    setNotice(null);
+    /* The body is shown again at once on the way back, before its read answers, and it holds the last answer's strip. */
+    if (shownBody && shownTab !== "servers") mount(shownBody, [loadingStrip("Loading " + findTab(shownTab).label.toLowerCase())]);
+  }
 }
 
 /* #7951: input types a person clicks rather than types in. A click leaves the focus on one, and a poll while it has the focus still draws. */
@@ -2456,6 +2477,7 @@ export function renderAdmin(main, tabId, opts) {
     hashWatched = true;
     window.addEventListener("hashchange", onHashChange);
   }
+  onAdmin = true;
   const tab = findTab(tabId);
   activeTab = tab.id;
   /* A repaint of the tab already on screen keeps the body it drew, so the page does not collapse and lose its scroll
@@ -2475,11 +2497,7 @@ export function renderAdmin(main, tabId, opts) {
     clearSettingsDrafts();
     layout = null;
     summary = null;
-    notesStatus = null;
-    resetAgentChangesStatus();
-    resetServerActionsStatus();
-    resetPeopleStatus();
-    resetSchedulesStatus();
+    clearAnswers();
     notice = tab.id === "servers" ? held : null;
     if (tab.id === "servers") held = null;
   }

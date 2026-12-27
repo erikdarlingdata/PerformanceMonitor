@@ -52,9 +52,9 @@ public sealed class PgExtensionNotLoadedLiveTests
             CREATE TABLE public.pm13287_extension_owned (id integer);
             ALTER EXTENSION plpgsql ADD TABLE public.pm13287_extension_owned;
             CREATE FUNCTION public.pg_qualstats() RETURNS TABLE (dbid oid, lrelid oid, lattnum smallint, opno oid, queryid bigint,
-                occurences bigint, execution_count bigint, nbfiltered bigint, mean_err_estimate_ratio double precision)
+                occurences bigint, execution_count bigint, nbfiltered bigint, mean_err_estimate_ratio double precision, max_err_estimate_ratio double precision)
             LANGUAGE sql AS $$
-                SELECT d.oid, t.rel::oid, 1::smallint, 96::oid, 42::bigint, 5::bigint, 10::bigint, 9::bigint, 1::double precision
+                SELECT d.oid, t.rel::oid, 1::smallint, 96::oid, 42::bigint, 5::bigint, 10::bigint, 9::bigint, 1::double precision, 50::double precision
                 FROM pg_catalog.pg_database AS d
                 CROSS JOIN (VALUES ('public.pm13230_filtered'::regclass), ('public.pm13287_extension_owned'::regclass)) AS t (rel)
                 WHERE d.datname = current_database() AND {(loaded ? "true" : "false")} $$;
@@ -70,6 +70,9 @@ public sealed class PgExtensionNotLoadedLiveTests
         {
             /* pg_qualstats answers for two tables. The one that an extension owns gets no row (#13287). */
             Assert.Equal(1, (await runner.RunAsync(PgPredicateStatsCollector.Instance, runtime, ct)).Rows);
+            /* #13416: the worst miss, not the mean of 1. */
+            await using var stored = store.CreateCommand("SELECT worst_estimate_error_ratio FROM pg_predicate_stats");
+            Assert.Equal(50.0, await stored.ExecuteScalarAsync(ct));
             return;
         }
 

@@ -31,7 +31,8 @@ internal sealed class AzureSqlMetrics
 
     private const double BytesPerMegabyte = 1024.0 * 1024.0;
 
-    internal const int MaxDatabases = 50;
+    /// <summary>How many databases one run reads. The next run continues after the last one.</summary>
+    internal const int MaxDatabases = DarlingPgInstanceEventsReader.AzureSqlDatabasesPerRun;
 
     /// <summary>Azure's limit on the metric names of one request.</summary>
     private const int MaxNamesPerRequest = 20;
@@ -76,9 +77,12 @@ internal sealed class AzureSqlMetrics
 
     private readonly ConcurrentDictionary<string, (DateTime ReadAt, IReadOnlySet<string> Names)> _offered = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The last database that a run of each monitored server read, when the run could not read them all. After a start the first name is next.</summary>
+    private readonly ConcurrentDictionary<int, string> _lastRead = new();
+
     /// <summary>The rows of the span, and a note when a database was left out or could not be read. Throws when nothing could be read.</summary>
     internal async Task<(List<Row> Rows, string? Note)> ReadAsync(
-        AzureMonitorClient client, string token, string id, string sourceId, string? onlyDatabase, DateTime from, DateTime now, CancellationToken cancellationToken)
+        int serverId, AzureMonitorClient client, string token, string id, string sourceId, string? onlyDatabase, DateTime from, DateTime now, CancellationToken cancellationToken)
     {
         if (AzureResourceSettings.IsManagedInstanceId(id))
         {
@@ -88,7 +92,15 @@ internal sealed class AzureSqlMetrics
         List<string> databases = onlyDatabase is not null
             ? [onlyDatabase]
             : AzureSqlInstancesIngestor.DatabaseRows(await client.GetSqlDatabasesAsync(token, id, cancellationToken), now).Select(r => r.ItemId).ToList();
-        var asked = databases.Take(MaxDatabases).ToList();
+        var asked = databases;
+        if (databases.Count > MaxDatabases)
+        {
+            /* By name and not by position, because a database can be added or dropped between two runs. The list is in this order. */
+            var next = _lastRead.TryGetValue(serverId, out var last)
+                ? databases.FindIndex(d => StringComparer.OrdinalIgnoreCase.Compare(d, last) > 0) : 0;
+            asked = Enumerable.Range(Math.Max(next, 0), MaxDatabases).Select(i => databases[i % databases.Count]).ToList();
+            _lastRead[serverId] = asked[^1];
+        }
 
         using var slots = new SemaphoreSlim(ParallelReads);
         var answers = await Task.WhenAll(asked.Select(async database =>
@@ -123,7 +135,7 @@ internal sealed class AzureSqlMetrics
 
         if (databases.Count > asked.Count)
         {
-            notes.Add($"the server has {databases.Count} databases, and only the first {MaxDatabases} by name were read");
+            notes.Add($"the server has {databases.Count} databases, and this run read {asked.Count} of them. The next run continues with the next names");
         }
 
         return (answers.SelectMany(a => a.Rows).ToList(), notes.Count == 0 ? null : string.Join("; ", notes));

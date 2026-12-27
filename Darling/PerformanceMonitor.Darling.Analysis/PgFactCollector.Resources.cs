@@ -391,7 +391,8 @@ UNION ALL
     AND   sample_interval_seconds > 0
     ORDER BY collection_time DESC
     LIMIT 1
-)";
+)
+ORDER BY counter_name";
 
     /// <summary>
     /// Collects key perfmon throughput counters: Batch Requests/sec, compilations, recompilations. Unscored context that distinguishes a
