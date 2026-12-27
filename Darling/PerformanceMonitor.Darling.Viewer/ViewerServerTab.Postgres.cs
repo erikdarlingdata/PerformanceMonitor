@@ -562,7 +562,7 @@ public partial class ViewerServerTab
         }
 
         using var readFanOut = ViewerReadFanOut.Of(2);
-        var coverageTask = Timed(timer, "PostgreSQL schema changes coverage read", _dataService.GetPgSchemaChangesCoverageAsync(_server.ServerId, startUtc));
+        var coverageTask = Timed(timer, "PostgreSQL schema changes coverage read", _dataService.GetPgSchemaChangesCoverageAsync(_server.ServerId, startUtc, endUtc));
         var fetchedTask = Timed(timer, "PostgreSQL schema changes read", _dataService.GetPgSchemaChangesAsync(
             _server.ServerId, startUtc, endUtc, ViewerDataService.PgSchemaChangesRowCap + 1));
         await Task.WhenAll(coverageTask, fetchedTask);
