@@ -430,7 +430,7 @@ public partial class WaitDrillDownWindow : Window
 
     /// <summary>"Get Actual Plan": asks the service to re-execute the right-clicked snapshot's captured query (SET STATISTICS XML)
     /// and floats the actual plan. Identifier-only: the service resolves the text from query_snapshots by (collection_time,
-    /// session_id). Consent, flag and read-only guard are <see cref="ViewerActualPlanFlow"/>, which owns the side-effect risk of
+    /// session_id, request_id) and refuses it when its digest is not the confirmed text's. Consent, flag and read-only guard are <see cref="ViewerActualPlanFlow"/>, which owns the side-effect risk of
     /// re-executing a mid-flight statement.</summary>
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)
     {
@@ -459,7 +459,7 @@ public partial class WaitDrillDownWindow : Window
             MessageBox.Show(this, $"Could not read the plan for this query from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
-        var argsJson = ViewerDataService.BuildActualPlanArgsForSnapshot(row.CollectionTime, row.SessionId, row.DatabaseName);
+        var argsJson = ViewerDataService.BuildActualPlanArgsForSnapshot(row.CollectionTime, row.SessionId, row.RequestId, row.DatabaseName, row.QueryText);
         var label = $"Actual Plan - SPID {row.SessionId}";
 
         _actualPlanCts?.Dispose();

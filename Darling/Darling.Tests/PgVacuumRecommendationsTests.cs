@@ -371,7 +371,7 @@ public sealed class PgVacuumRecommendationsTests
     [Fact]
     public void SaturatedWorkers_AdviseTwoMoreWorkersAndAHigherCostLimit_WithTheStatementsOfASelfManagedServer()
     {
-        var items = Build(server: new PgVacuumRecommendations.ServerBasis(100, 40, 3, -1)).Items;
+        var items = Build(server: new PgVacuumRecommendations.ServerBasis(100, 40, 40, 3, -1, 200)).Items;
         var workers = Assert.Single(items, i => i.Kind == "workers");
         Assert.Equal("ALTER SYSTEM SET autovacuum_max_workers = 5;", workers.Sql);
         Assert.Contains("restart", workers.Summary, StringComparison.OrdinalIgnoreCase);
@@ -382,18 +382,18 @@ public sealed class PgVacuumRecommendationsTests
     [Fact]
     public void ACostLimitAtOrOverOneThousand_GetsNoCostAdvice_AndAnIdleServerGetsNoServerAdvice()
     {
-        var high = Build(server: new PgVacuumRecommendations.ServerBasis(100, 40, 3, 1_000)).Items;
+        var high = Build(server: new PgVacuumRecommendations.ServerBasis(100, 40, 40, 3, 1_000, 200)).Items;
         Assert.DoesNotContain(high, i => i.Kind == "cost_limit");
         Assert.Contains(high, i => i.Kind == "workers");
 
-        Assert.Empty(Build(server: new PgVacuumRecommendations.ServerBasis(100, 9, 3, -1)).Items);
-        Assert.Empty(Build(server: new PgVacuumRecommendations.ServerBasis(100, 0, 3, -1)).Items);
+        Assert.Empty(Build(server: new PgVacuumRecommendations.ServerBasis(100, 40, 9, 3, -1, 200)).Items);
+        Assert.Empty(Build(server: new PgVacuumRecommendations.ServerBasis(100, 0, 0, 3, -1, 200)).Items);
     }
 
     [Fact]
     public void ARecommendationOnAManagedEngine_SaysParameterGroup_AndCarriesNoAlterSystem()
     {
-        var items = Build(server: new PgVacuumRecommendations.ServerBasis(100, 40, 3, 200), managed: true).Items;
+        var items = Build(server: new PgVacuumRecommendations.ServerBasis(100, 40, 40, 3, 200, 200), managed: true).Items;
         Assert.All(items, i =>
         {
             Assert.Null(i.Sql);
