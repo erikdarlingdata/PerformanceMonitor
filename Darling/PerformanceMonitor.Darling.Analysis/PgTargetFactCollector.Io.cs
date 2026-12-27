@@ -103,7 +103,7 @@ FROM sampled";
     /// (1) A registry major below <see cref="PgTargetScorer.IoStatIoMinimumMajor"/> emits the read fact <c>unavailable</c>
     /// (<see cref="PgTargetScorer.IoReasonPgStatIoAbsentKey"/>) and reads nothing. A NULL major is not old: the rows decide.
     /// (2) Too few differenced collections, or a counter never reported, emits no fact.
-    /// (3) The latency divides the timed operations only (#13574). When no settings snapshot covers the window, it divides all of them.
+    /// (3) The latency divides the timed operations only (#13574). Where the setting is not known, a recorded time counts, as in the I/O trend.
     /// (4) Operations with time summing to exactly 0 is <c>track_io_timing = off</c>: <c>unavailable</c>
     /// (<see cref="PgTargetScorer.IoReasonTrackIoTimingOffKey"/>), with <see cref="Fact.Value"/> = 0 as a placeholder, never rendered
     /// (#3541).
@@ -149,7 +149,7 @@ FROM sampled";
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             var settings = await DarlingPgIoTiming.ReadAsync(
-                connection, FactCommandTimeoutSeconds, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
+                connection, FactCommandTimeoutSeconds, DarlingPgIoTiming.TrackIoTiming, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
             var timing = settings.Over(AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd));
 
             using var cmd = new NpgsqlCommand(PgTargetIoLatencySql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
@@ -206,7 +206,7 @@ FROM sampled";
     {
         var observedSeconds = context.ObservedDurationMs / 1000.0;
         var ops = sums.Ops;
-        var (timedOps, opMs) = timing.Known ? (sums.TimedOps, sums.TimedMs) : (sums.Ops, sums.Ms);
+        var (timedOps, opMs) = (sums.TimedOps, sums.TimedMs);
         var timingOff = ops > 0 && opMs <= 0;
         var measured = !timingOff;
 
@@ -247,7 +247,7 @@ FROM sampled";
         return fact;
     }
 
-    /// <summary>The parts of the window that <c>track_io_timing</c> was switched in or is not known for, for the advice to name (#13574).</summary>
+    /// <summary>The parts of the window that the timing setting was switched in or is not known for, for the advice to name (#13574).</summary>
     private static void StampTimingHistory(Fact fact, DarlingPgIoTiming.Summary timing)
     {
         static double Unix(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();
@@ -264,6 +264,7 @@ FROM sampled";
             }
         }
 
+        if (!timing.Known) fact.Metadata[PgTargetScorer.IoTimingUnknownKey] = 1;
         if (timing.UnknownBeforeUtc is { } before) fact.Metadata[PgTargetScorer.IoTimingUnknownBeforeKey] = Unix(before);
         if (timing.UnknownAfterUtc is { } after) fact.Metadata[PgTargetScorer.IoTimingUnknownAfterKey] = Unix(after);
     }

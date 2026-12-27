@@ -86,8 +86,13 @@ public static partial class PgTargetAdvice
         else if ((KnobMeta(full, "wal_io_timing_off") ?? 0) > 0)
             sb.Append("track_wal_io_timing is off, so the server did not time its WAL syncs and no sync time per WAL sync can be stated. ");
         else if (KnobMeta(full, "avg_wal_sync_ms") is { } avgSync)
-            sb.Append("WAL syncs averaged ").Append(KnobNum(avgSync)).Append(" ms each over ").Append(KnobNum(KnobMeta(full, "wal_sync_count") ?? 0))
-              .Append(" syncs. A slow sync holds the WAL buffers full while it runs, so a large figure here points at the WAL disk and not at wal_buffers. ");
+        {
+            var syncs = KnobMeta(full, "wal_sync_count") ?? 0;
+            var timedSyncs = KnobMeta(full, "timed_wal_sync_count") ?? syncs;
+            sb.Append("WAL syncs averaged ").Append(KnobNum(avgSync)).Append(" ms each over ").Append(KnobNum(timedSyncs)).Append(" syncs.")
+              .Append(IoTimingPartSentence(full, timedSyncs, syncs, "WAL syncs", "track_wal_io_timing"))
+              .Append(" A slow sync holds the WAL buffers full while it runs, so a large figure here points at the WAL disk and not at wal_buffers. ");
+        }
 
         return new AdviceBlock(
             Headline: $"Backends are writing WAL themselves: wal_buffers filled {KnobNum(perHour)} times an hour",

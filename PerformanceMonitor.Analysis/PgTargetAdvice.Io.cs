@@ -83,7 +83,7 @@ public static partial class PgTargetAdvice
         var windowClause = IoWindowClause(fact);
         var timedOps = PgTargetScorer.IoTimedOps(fact);
         var timedClause = IoTimedWindowClause(fact);
-        var timingPart = IoTimingPartSentence(fact, "reads");
+        var timingPart = IoTimingPartSentence(fact, timedOps, ops, "reads", "track_io_timing");
 
         if (fact.Metadata.GetValueOrDefault(PgTargetScorer.IoReasonPgStatIoAbsentKey) >= 1)
         {
@@ -120,7 +120,7 @@ public static partial class PgTargetAdvice
                     $"pg_stat_io counted {IoCount(ops)} data-file reads{windowClause} ({IoRate(opsPerSec)}/sec of observed time) and " +
                     (uncounted
                         ? "recorded a read time for some of them, but no settings snapshots show track_io_timing on over a whole interval, so " +
-                          "it is not known which reads the time belongs to, and this pass makes no latency claim." + IoTimingChange(fact)
+                          "it is not known which reads the time belongs to, and this pass makes no latency claim." + IoTimingChange(fact, "track_io_timing")
                         : "reported 0 " +
                           "read time for all of them: the engine only records I/O time under track_io_timing = on, so the quotient is " +
                           "undefined, not zero, and this pass makes no latency claim.") + knobClause,
@@ -207,7 +207,7 @@ public static partial class PgTargetAdvice
         var windowClause = IoWindowClause(fact);
         var timedOps = PgTargetScorer.IoTimedOps(fact);
         var timedClause = IoTimedWindowClause(fact);
-        var timingPart = IoTimingPartSentence(fact, "writes");
+        var timingPart = IoTimingPartSentence(fact, timedOps, ops, "writes", "track_io_timing");
 
         if (fact.Metadata.GetValueOrDefault(PgTargetScorer.IoReasonTrackIoTimingOffKey) >= 1)
         {
@@ -221,7 +221,7 @@ public static partial class PgTargetAdvice
                     $"pg_stat_io counted {IoCount(ops)} data-file writes{windowClause} ({IoRate(opsPerSec)}/sec of observed time) and " +
                     (uncounted
                         ? "recorded a write time for some of them, but no settings snapshots show track_io_timing on over a whole interval, so " +
-                          "it is not known which writes the time belongs to." + IoTimingChange(fact)
+                          "it is not known which writes the time belongs to." + IoTimingChange(fact, "track_io_timing")
                         : "reported 0 write " +
                           "time for all of them: the engine records I/O time only under track_io_timing = on, so the quotient is undefined, " +
                           "not zero.") + " The CONFIG_PG_TRACK_IO_TIMING advisory is the card for the knob.",
@@ -294,8 +294,8 @@ public static partial class PgTargetAdvice
 
     private static string IoTime(DateTime utc) => utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC";
 
-    /// <summary>When <c>track_io_timing</c> changed in the window, with a leading space, or empty.</summary>
-    private static string IoTimingChange(Fact fact)
+    /// <summary>When <paramref name="setting"/> changed in the window, with a leading space, or empty.</summary>
+    private static string IoTimingChange(Fact fact, string setting)
     {
         var total = (int)fact.Metadata.GetValueOrDefault(PgTargetScorer.IoTimingChangesKey);
         var changes = new List<PgIoTimingText.Change>();
@@ -306,23 +306,19 @@ public static partial class PgTargetAdvice
             changes.Add(new(At("after_unix"), At("seen_unix"), fact.Metadata.GetValueOrDefault(PgTargetScorer.IoTimingChangeKey(i, "on")) >= 1));
         }
 
-        return PgIoTimingText.ChangeSentence(changes, total, IoTime) is { } sentence ? " " + sentence : string.Empty;
+        return PgIoTimingText.ChangeSentence(setting, changes, total, IoTime) is { } sentence ? " " + sentence : string.Empty;
     }
 
-    /// <summary>Only a part of the operations is in the latency (#13574).</summary>
-    private static bool IoPartlyTimed(Fact fact) =>
-        PgTargetScorer.IoTimedOps(fact) < fact.Metadata.GetValueOrDefault(PgTargetScorer.IoOpsKey);
-
     /// <summary>Which part of the window the latency comes from, with a leading space. Empty when every operation was timed.</summary>
-    private static string IoTimingPartSentence(Fact fact, string operations)
+    private static string IoTimingPartSentence(Fact fact, double timed, double all, string operations, string setting)
     {
-        if (!IoPartlyTimed(fact)) return string.Empty;
+        if (timed >= all) return string.Empty;
         DateTime? Edge(string key) =>
             fact.Metadata.TryGetValue(key, out var unix) ? DateTimeOffset.FromUnixTimeSeconds((long)unix).UtcDateTime : null;
-        var change = IoTimingChange(fact);
-        var unknown = PgIoTimingText.UnknownPartSentence(
-            Edge(PgTargetScorer.IoTimingUnknownBeforeKey), Edge(PgTargetScorer.IoTimingUnknownAfterKey), IoTime);
-        var count = $"{IoCount(PgTargetScorer.IoTimedOps(fact))} of the {IoCount(fact.Metadata.GetValueOrDefault(PgTargetScorer.IoOpsKey))} {operations}";
+        var change = IoTimingChange(fact, setting);
+        var unknown = fact.Metadata.ContainsKey(PgTargetScorer.IoTimingUnknownKey) ? PgIoTimingText.UnknownSentence(setting) : PgIoTimingText.UnknownPartSentence(
+            setting, Edge(PgTargetScorer.IoTimingUnknownBeforeKey), Edge(PgTargetScorer.IoTimingUnknownAfterKey), IoTime);
+        var count = $"{IoCount(timed)} of the {IoCount(all)} {operations}";
         return change
             + (change.Length > 0
                 ? $" The latency comes only from the intervals with the setting on: {count}."
@@ -332,11 +328,15 @@ public static partial class PgTargetAdvice
                 : $" {unknown}");
     }
 
-    /// <summary><see cref="IoWindowClause"/> for a latency: it names the timed part when only a part was timed.</summary>
+    /// <summary><see cref="IoWindowClause"/> for a latency: it names the timed part when operations were left out and the settings history shows a
+    /// switch or an unknown part.</summary>
     private static string IoTimedWindowClause(Fact fact)
     {
         var window = IoWindowClause(fact);
-        return !IoPartlyTimed(fact) ? window
+        var part = PgTargetScorer.IoTimedOps(fact) < fact.Metadata.GetValueOrDefault(PgTargetScorer.IoOpsKey)
+            && (fact.Metadata.ContainsKey(PgTargetScorer.IoTimingChangesKey) || fact.Metadata.ContainsKey(PgTargetScorer.IoTimingUnknownKey)
+                || fact.Metadata.ContainsKey(PgTargetScorer.IoTimingUnknownBeforeKey) || fact.Metadata.ContainsKey(PgTargetScorer.IoTimingUnknownAfterKey));
+        return !part ? window
             : window.Length == 0 ? " in the timed part of the window"
             : " in the timed part of" + window[" over".Length..];
     }

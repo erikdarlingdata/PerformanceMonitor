@@ -50,7 +50,7 @@ public static partial class PgTargetScorer
     /// <summary>Δ operations (reads for the read fact, writes for the write fact) summed over identities.</summary>
     public const string IoOpsKey = "ops";
     /// <summary>The part of <see cref="IoOpsKey"/> that <see cref="Fact.Value"/> divides by: the operations counted while
-    /// <c>track_io_timing</c> was on (#13574), or all of them when no settings snapshot covers the window.</summary>
+    /// <c>track_io_timing</c> was on (#13574), and those with a recorded time where the setting is not known.</summary>
     public const string IoTimedOpsKey = "timed_ops";
     /// <summary>Δ operation time of <see cref="IoTimedOpsKey"/> in milliseconds, summed over identities.</summary>
     public const string IoOpTimeMsKey = "op_time_ms";
@@ -76,8 +76,10 @@ public static partial class PgTargetScorer
     public const string IoTrackIoTimingConfigKey = "track_io_timing_config";
     /// <summary>Operation time recorded where the settings history does not show timing on, when it is all the time there is. Not in the value.</summary>
     public const string IoUncountedTimeMsKey = "uncounted_op_time_ms";
-    /// <summary>How often <c>track_io_timing</c> changed inside the window. Absent when it did not.</summary>
+    /// <summary>How often the timing setting (<c>track_wal_io_timing</c> on the WAL buffers fact) changed inside the window. Absent when it did not.</summary>
     public const string IoTimingChangesKey = "io_timing_changes";
+    /// <summary>1 when no settings snapshot speaks for any part of the window.</summary>
+    public const string IoTimingUnknownKey = "io_timing_unknown";
     /// <summary>The settings history starts here (unix seconds), after the window's start.</summary>
     public const string IoTimingUnknownBeforeKey = "io_timing_unknown_before_unix";
     /// <summary>The newest settings snapshot stops speaking here (unix seconds), before the window's end.</summary>

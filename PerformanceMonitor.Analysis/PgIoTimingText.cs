@@ -12,8 +12,8 @@ using System.Linq;
 
 namespace PerformanceMonitor.Analysis;
 
-/// <summary>The sentences that say when <c>track_io_timing</c> changed and where it is not known, for the I/O tools, the web page, the Viewer
-/// and the I/O latency findings (#13450, #13574).</summary>
+/// <summary>The sentences that say when <c>track_io_timing</c> or <c>track_wal_io_timing</c> changed and where it is not known, for the I/O
+/// tools, the web page, the Viewer and the findings (#13450, #13574, #13615).</summary>
 public static class PgIoTimingText
 {
     /// <summary>How many of the newest changes a sentence names.</summary>
@@ -24,7 +24,7 @@ public static class PgIoTimingText
 
     /// <summary>When the setting changed, or null when it did not. <paramref name="newest"/> is oldest first and may leave out changes
     /// before the last <see cref="NamedChanges"/>, <paramref name="total"/> counts all of them.</summary>
-    public static string? ChangeSentence(IReadOnlyList<Change> newest, int total, Func<DateTime, string> formatTime)
+    public static string? ChangeSentence(string setting, IReadOnlyList<Change> newest, int total, Func<DateTime, string> formatTime)
     {
         ArgumentNullException.ThrowIfNull(newest);
         ArgumentNullException.ThrowIfNull(formatTime);
@@ -36,19 +36,23 @@ public static class PgIoTimingText
         var parts = newest.TakeLast(NamedChanges)
             .Select(c => $"switched {(c.On ? "on" : "off")} between {formatTime(c.AfterUtc)} and {formatTime(c.SeenUtc)}");
         var earlier = total - NamedChanges;
-        return $"track_io_timing was {string.Join(", then ", parts)}."
+        return $"{setting} was {string.Join(", then ", parts)}."
             + (earlier > 0 ? $" It also changed {(earlier == 1 ? "once" : earlier + " times")} before that." : "");
     }
 
+    /// <summary>No settings snapshot speaks for any part of the time.</summary>
+    public static string UnknownSentence(string setting) =>
+        $"No settings snapshot covers this time, so it is not known whether {setting} was on.";
+
     /// <summary>Which part of the time has no known setting, or null when neither end is given.</summary>
-    public static string? UnknownPartSentence(DateTime? beforeUtc, DateTime? afterUtc, Func<DateTime, string> formatTime)
+    public static string? UnknownPartSentence(string setting, DateTime? beforeUtc, DateTime? afterUtc, Func<DateTime, string> formatTime)
     {
         ArgumentNullException.ThrowIfNull(formatTime);
         return (beforeUtc, afterUtc) switch
         {
-            ({ } before, { } after) => $"The track_io_timing setting is not known before {formatTime(before)} or after {formatTime(after)}.",
-            ({ } before, null) => $"The track_io_timing setting is not known before {formatTime(before)}.",
-            (null, { } after) => $"The track_io_timing setting is not known after {formatTime(after)}.",
+            ({ } before, { } after) => $"The {setting} setting is not known before {formatTime(before)} or after {formatTime(after)}.",
+            ({ } before, null) => $"The {setting} setting is not known before {formatTime(before)}.",
+            (null, { } after) => $"The {setting} setting is not known after {formatTime(after)}.",
             _ => null,
         };
     }

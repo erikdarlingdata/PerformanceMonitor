@@ -17,13 +17,16 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The target's <c>track_io_timing</c> over a window, from the settings snapshots <c>get_pg_server_config_changes</c> reads (#13450).
+/// The target's <c>track_io_timing</c>, or <c>track_wal_io_timing</c>, over a window, from the settings snapshots <c>get_pg_server_config_changes</c> reads (#13450).
 /// <para>A snapshot proves the value at its own time only. Two equal neighbours are taken to hold between them, and two that differ leave
 /// that time undecided. The newest snapshot speaks for the time after it, up to <see cref="DarlingPgServerConfigReader.BaselineReach"/>.</para>
-/// <para>It governs every object of <c>pg_stat_io</c> but <c>wal</c>, which follows <c>track_wal_io_timing</c>.</para>
+/// <para><c>track_io_timing</c> governs every object of <c>pg_stat_io</c> but <c>wal</c>. That one and the sync time of <c>pg_stat_wal</c> follow <c>track_wal_io_timing</c>.</para>
 /// </summary>
 public sealed class DarlingPgIoTiming
 {
+    public const string TrackIoTiming = "track_io_timing";
+    public const string TrackWalIoTiming = "track_wal_io_timing";
+
     /// <summary>A snapshot at the edge of a run of equal values.</summary>
     public readonly record struct Snapshot(DateTime TimeUtc, bool On);
 
@@ -31,7 +34,7 @@ public sealed class DarlingPgIoTiming
     public readonly record struct TimedSpan(DateTime FromUtc, DateTime ToUtc);
 
     /// <summary>The first and last snapshot of each run of equal values, oldest first. $1 server_id, $2/$3 window, $4/$5 how far before and
-    /// after it a neighbouring snapshot is looked for (naive UTC). The row filters are <see cref="DarlingPgServerConfigReader.ConfigChangesSql"/>'s.</summary>
+    /// after it a neighbouring snapshot is looked for (naive UTC), $6 the setting. The row filters are <see cref="DarlingPgServerConfigReader.ConfigChangesSql"/>'s.</summary>
     public const string SettingRunsSql = """
         WITH seen AS (
             SELECT
@@ -39,7 +42,7 @@ public sealed class DarlingPgIoTiming
                 lower(c.setting) = 'on' AS is_on
             FROM pg_server_config AS c
             WHERE c.server_id = $1
-            AND   c.name = 'track_io_timing'
+            AND   c.name = $6
             AND   c.setting IS NOT NULL
             AND   c.collection_time >= $4
             AND   c.collection_time <= $5
@@ -66,7 +69,7 @@ public sealed class DarlingPgIoTiming
                            FROM pg_server_config AS second
                            WHERE second.server_id = $1
                            AND   second.collection_time = c.collection_time
-                           AND   second.name = 'track_io_timing'
+                           AND   second.name = $6
                            AND   second.database_name IS NULL
                            AND   second.role_name IS NULL
                            AND   second.source = 'database'
@@ -92,11 +95,13 @@ public sealed class DarlingPgIoTiming
     public const string StepInSpanSql = "previous_time   >= span.from_time AND collection_time <= span.to_time";
 
     private readonly IReadOnlyList<Snapshot> _snapshots;
+    private readonly string _setting;
 
-    public DarlingPgIoTiming(IReadOnlyList<Snapshot> snapshots)
+    public DarlingPgIoTiming(IReadOnlyList<Snapshot> snapshots, string setting = TrackIoTiming)
     {
         ArgumentNullException.ThrowIfNull(snapshots);
         _snapshots = snapshots;
+        _setting = setting;
     }
 
     public static async Task<DarlingPgIoTiming> ReadAsync(
@@ -104,19 +109,19 @@ public sealed class DarlingPgIoTiming
     {
         await using var command = postgres.CreateCommand(SettingRunsSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-        return await ReadAsync(command, serverId, startUtc, endUtc, cancellationToken);
+        return await ReadAsync(command, TrackIoTiming, serverId, startUtc, endUtc, cancellationToken);
     }
 
-    /// <summary>The same read on a caller's open connection, with its deadline.</summary>
+    /// <summary>The same read of <paramref name="setting"/> on a caller's open connection, with its deadline.</summary>
     public static async Task<DarlingPgIoTiming> ReadAsync(
-        NpgsqlConnection connection, int commandTimeoutSeconds, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+        NpgsqlConnection connection, int commandTimeoutSeconds, string setting, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand(SettingRunsSql, connection) { CommandTimeout = commandTimeoutSeconds };
-        return await ReadAsync(command, serverId, startUtc, endUtc, cancellationToken);
+        return await ReadAsync(command, setting, serverId, startUtc, endUtc, cancellationToken);
     }
 
     private static async Task<DarlingPgIoTiming> ReadAsync(
-        NpgsqlCommand command, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+        NpgsqlCommand command, string setting, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         var start = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified);
         var end = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified);
@@ -125,6 +130,7 @@ public sealed class DarlingPgIoTiming
         command.Parameters.AddWithValue(end);
         command.Parameters.AddWithValue(start - DarlingPgServerConfigReader.BaselineReach);
         command.Parameters.AddWithValue(end + DarlingPgServerConfigReader.BaselineReach);
+        command.Parameters.AddWithValue(setting);
         var snapshots = new List<Snapshot>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -132,7 +138,7 @@ public sealed class DarlingPgIoTiming
             snapshots.Add(new Snapshot(reader.GetDateTime(0), reader.GetBoolean(1)));
         }
 
-        return new DarlingPgIoTiming(snapshots);
+        return new DarlingPgIoTiming(snapshots, setting);
     }
 
     private DateTime KnownToUtc => _snapshots[^1].TimeUtc + DarlingPgServerConfigReader.BaselineReach;
@@ -197,7 +203,7 @@ public sealed class DarlingPgIoTiming
     {
         if (_snapshots.Count == 0 || _snapshots[0].TimeUtc >= toUtc || KnownToUtc <= fromUtc)
         {
-            return Summary.Unknown;
+            return Summary.Unknown with { Setting = _setting };
         }
 
         var changes = new List<PgIoTimingText.Change>();
@@ -217,7 +223,8 @@ public sealed class DarlingPgIoTiming
                 && (r.Last == _snapshots.Count - 1 ? KnownToUtc : _snapshots[r.Last].TimeUtc) > fromUtc),
             Changes: changes,
             UnknownBeforeUtc: _snapshots[0].TimeUtc > fromUtc ? _snapshots[0].TimeUtc : null,
-            UnknownAfterUtc: KnownToUtc < toUtc ? KnownToUtc : null);
+            UnknownAfterUtc: KnownToUtc < toUtc ? KnownToUtc : null,
+            Setting: _setting);
     }
 
     /// <param name="Known">False when no snapshot speaks for any part of the time asked about.</param>
@@ -226,8 +233,10 @@ public sealed class DarlingPgIoTiming
     /// <param name="Changes">Oldest first.</param>
     /// <param name="UnknownBeforeUtc">The first snapshot, when the time asked about starts before it.</param>
     /// <param name="UnknownAfterUtc">Where the newest snapshot stops speaking, when the time asked about ends after it.</param>
+    /// <param name="Setting">The name its sentences give the setting.</param>
     public sealed record Summary(
-        bool Known, bool On, bool EverOn, IReadOnlyList<PgIoTimingText.Change> Changes, DateTime? UnknownBeforeUtc, DateTime? UnknownAfterUtc)
+        bool Known, bool On, bool EverOn, IReadOnlyList<PgIoTimingText.Change> Changes, DateTime? UnknownBeforeUtc, DateTime? UnknownAfterUtc,
+        string Setting = TrackIoTiming)
     {
         public static Summary Unknown { get; } = new(false, false, false, Array.Empty<PgIoTimingText.Change>(), null, null);
 
@@ -239,12 +248,12 @@ public sealed class DarlingPgIoTiming
 
         /// <summary>When the setting changed, or null when it did not.</summary>
         public string? ChangeSentence(Func<DateTime, string> formatTime) =>
-            PgIoTimingText.ChangeSentence(Changes, Changes.Count, formatTime);
+            PgIoTimingText.ChangeSentence(Setting, Changes, Changes.Count, formatTime);
 
         /// <summary>Which part of the time has no known setting, or null when all of it has one.</summary>
         public string? UnknownSentence(Func<DateTime, string> formatTime) =>
             Known
-                ? PgIoTimingText.UnknownPartSentence(UnknownBeforeUtc, UnknownAfterUtc, formatTime)
-                : "No settings snapshot covers this time, so it is not known whether track_io_timing was on.";
+                ? PgIoTimingText.UnknownPartSentence(Setting, UnknownBeforeUtc, UnknownAfterUtc, formatTime)
+                : PgIoTimingText.UnknownSentence(Setting);
     }
 }

@@ -101,6 +101,32 @@ public sealed class PgTargetWalPressureTests
         Assert.DoesNotContain(facts, f => f.Key == PgTargetFactKeys.BackendFsync);   // a flat counter emits nothing
     }
 
+    /// <summary>#13615: 12,000 syncs, half of them at 4 ms while track_wal_io_timing was on and half untimed. Minutes from the window's start.</summary>
+    [Theory]
+    [InlineData(120, 240, "-60 off,110 off,120 on,240 on", 6_000)]
+    [InlineData(0, 120, "-60 on,120 on,130 off,240 off", 6_000)]
+    [InlineData(60, 120, "-60 off,50 off,60 on,120 on,130 off,240 off", 3_000)]
+    [InlineData(120, 240, "", 6_000)]
+    public async Task WalBuffersFull_WhenTimingWasSwitched_AveragesTheTimedSyncs(int timedFrom, int timedTo, string history, int timedSyncs)
+    {
+        var facts = await CollectAsync(TimedId, TimedName, major: 16, fullPerMinute: 2, fsyncPerMinute: 0, syncPerMinute: 50, syncMsPerMinute: 200, eventAtMinute: int.MaxValue,
+            syncTimedFrom: timedFrom, syncTimedTo: timedTo, walTimingHistory: history);
+
+        var full = Assert.Single(facts, f => f.Key == PgTargetFactKeys.WalBuffersFull);
+        Assert.Equal(4.0, full.Metadata["avg_wal_sync_ms"], precision: 6);
+        Assert.Equal(timedSyncs, full.Metadata["timed_wal_sync_count"]);
+        Assert.Equal(50 * 240, full.Metadata["wal_sync_count"]);
+        Assert.False(full.Metadata.ContainsKey("wal_io_timing_off"));
+        var text = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = full })!.Investigation;
+        Assert.Contains(timedSyncs.ToString("N0", System.Globalization.CultureInfo.InvariantCulture), text, StringComparison.Ordinal);
+        Assert.Equal(history.Length > 0, full.Metadata.ContainsKey("io_timing_change_1_seen_unix"));
+        if (history.Length > 0)
+        {
+            var seen = DateTimeOffset.FromUnixTimeSeconds((long)full.Metadata["io_timing_change_1_seen_unix"]);
+            Assert.Contains(seen.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), text, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task Counters_AreLeftOutAcrossAReset_SoARewoundOrJumpedCounterIsNeverPressure()
     {
@@ -295,7 +321,8 @@ public sealed class PgTargetWalPressureTests
     private static async Task<List<Fact>> CollectAsync(
         int serverId, string serverName, int major, long? fullPerMinute, long? fsyncPerMinute, long? syncPerMinute, double? syncMsPerMinute, int eventAtMinute,
         int restartAtMinute = int.MaxValue, int gapFromMinute = int.MaxValue, int gapToMinute = int.MaxValue,
-        (string Name, string Setting, string? Unit)[]? config = null, TimeSpan configAge = default)
+        (string Name, string Setting, string? Unit)[]? config = null, TimeSpan configAge = default,
+        int syncTimedFrom = -1, int syncTimedTo = 240, string walTimingHistory = "")
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the WAL pressure e2e.");
@@ -322,9 +349,11 @@ public sealed class PgTargetWalPressureTests
 
             for (var minute = 0; minute <= 4 * 60 + 1; minute++)
                 await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, serverId, serverName, windowStart.AddMinutes(minute - 1), ct);
-            await PlantSeriesAsync(connection, serverId, serverName, windowStart.AddMinutes(-1), 4 * 60 + 1, fullPerMinute, fsyncPerMinute, syncPerMinute, syncMsPerMinute, eventAtMinute, restartAtMinute, gapFromMinute, gapToMinute, ct);
+            await PlantSeriesAsync(connection, serverId, serverName, windowStart.AddMinutes(-1), 4 * 60 + 1, fullPerMinute, fsyncPerMinute, syncPerMinute, syncMsPerMinute, eventAtMinute, restartAtMinute, gapFromMinute, gapToMinute, syncTimedFrom + 1, syncTimedTo + 1, ct);
             foreach (var (name, setting, unit) in config ?? [])
                 await PlantConfigAsync(connection, serverId, serverName, windowEnd - configAge, name, setting, unit, ct);
+            foreach (var snapshot in walTimingHistory.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(s => s.Split(' ')))
+                await PlantConfigAsync(connection, serverId, serverName, windowStart.AddMinutes(int.Parse(snapshot[0], System.Globalization.CultureInfo.InvariantCulture)), "track_wal_io_timing", snapshot[1], null, ct);
 
             var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(new AnalysisContext
             {
@@ -347,7 +376,7 @@ public sealed class PgTargetWalPressureTests
     private static async Task PlantSeriesAsync(
         NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes,
         long? fullPerMinute, long? fsyncPerMinute, long? syncPerMinute, double? syncMsPerMinute, int eventAtMinute,
-        int restartAtMinute, int gapFromMinute, int gapToMinute, CancellationToken ct)
+        int restartAtMinute, int gapFromMinute, int gapToMinute, int syncTimedFromRow, int syncTimedToRow, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_write_stats
@@ -366,7 +395,7 @@ SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4,
        CASE WHEN $8::bigint IS NULL THEN NULL ELSE n * $8::bigint END,
        CASE WHEN $8::bigint IS NULL THEN NULL ELSE n * $8::bigint END,
        CASE WHEN $9::double precision IS NULL THEN NULL ELSE 0 END,
-       CASE WHEN $9::double precision IS NULL THEN NULL ELSE n * $9::double precision END,
+       CASE WHEN $9::double precision IS NULL THEN NULL ELSE GREATEST(LEAST(n, $15) - $14, 0) * $9::double precision END,
        CASE WHEN n >= $10 THEN timestamp '2020-01-02' ELSE timestamp '2020-01-01' END,
        CASE WHEN n >= $11 THEN timestamp '2020-01-02' ELSE timestamp '2020-01-01' END
 FROM generate_series(0, $5) AS n
@@ -384,6 +413,8 @@ WHERE n NOT BETWEEN $12 AND $13", connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue(restartAtMinute);
         command.Parameters.AddWithValue(gapFromMinute);
         command.Parameters.AddWithValue(gapToMinute);
+        command.Parameters.AddWithValue(syncTimedFromRow);
+        command.Parameters.AddWithValue(syncTimedToRow);
         await command.ExecuteNonQueryAsync(ct);
     }
 
