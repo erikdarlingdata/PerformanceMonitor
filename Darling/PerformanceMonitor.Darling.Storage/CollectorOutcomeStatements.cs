@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
@@ -66,12 +67,22 @@ LIMIT 1";
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(bounds.EndUtc, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlDbType.Timestamp });
         }
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            ? (reader.IsDBNull(0) ? null : reader.GetString(0),
-               reader.IsDBNull(1) ? null : reader.GetString(1),
-               reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc))
-            : (null, null, null);
+        (string? Status, string? ErrorMessage, DateTime? ObservedUtc) outcome = (null, null, null);
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                outcome = (reader.IsDBNull(0) ? null : reader.GetString(0),
+                    reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
+            }
+        }
+
+        /* A cloud events collector asks its provider for a time before the run, so a good run after a refused range can cover it. The newest
+           run decides there, and after a good one the watch verdict tells how far it reached. */
+        return past is not null && CollectorRuntimePrecondition.IsNamedSkip(outcome.Status) && CloudEventsFirstLook.Serves(collectorName)
+            ? await ReadOutcomeAsync(postgres, serverId, collectorName, null, commandTimeoutSeconds, cancellationToken)
+            : outcome;
     }
 
     /// <summary>The same read up to the end of a window (#13242). $3 is the window's end.</summary>
