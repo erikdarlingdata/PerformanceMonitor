@@ -138,6 +138,20 @@ public sealed class BlockingCountsPerDatabaseTests : IClassFixture<SharedDuckDbF
         Assert.Equal(expected, rows.Select(r => r.DatabaseName).Order().ToArray());
     }
 
+    /// <summary>The badge, the daily summary and the overview card take each database's reports, else its snapshot waits, as the alert does.</summary>
+    [Theory]
+    [InlineData(AzureSqlDatabase, 2)]
+    [InlineData(Enterprise, 1)]
+    public async Task AReportInOneDatabase_LeavesTheSnapshotWaitOfAnotherInTheCounts(int edition, int expected)
+    {
+        await EditionAsync(edition);
+        await ReportAsync("DbA");
+        await SnapshotAsync("DbA");
+        await SnapshotAsync("DbB");
+
+        Assert.Equal(Enumerable.Repeat(expected, 3), (await CountsAsync()).Take(3));
+    }
+
     [Fact]
     public async Task TheTagRollUpOverTwoServers_ScopesOnlyTheAzureSqlDatabase()
     {
