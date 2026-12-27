@@ -345,7 +345,13 @@ public sealed partial class ViewerDataService
     /// <summary>What the settings history says of <c>track_io_timing</c> over the I/O grid's window (#13527).</summary>
     public async Task<DarlingPgIoTiming.Summary> GetPgIoTimingAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        (await DarlingPgIoTiming.ReadAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken)).Over(startUtc, endUtc);
+        (await ReadPgIoTimingAsync(serverId, startUtc, endUtc, cancellationToken)).Over(startUtc, endUtc);
+
+    /// <summary>The settings history of the I/O grid and of its trend. A failed read shows as not known and never costs the rows (#13660).</summary>
+    private Task<DarlingPgIoTiming> ReadPgIoTimingAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        DarlingPgIoTiming.ReadOrUnreadAsync(_dataSource, serverId, startUtc, endUtc,
+            e => ViewerLogger.Warn("ViewerDataService", $"PostgreSQL I/O: the track_io_timing history could not be read, so it is shown as not known | {e.GetType().Name}: {e.Message}"),
+            cancellationToken.CanBeCanceled ? cancellationToken : ViewerReadScope.Current);
 
     /// <summary>I/O tab — <c>pg_stat_io</c> per backend type / object / context, differenced over the window.</summary>
     public Task<List<DarlingPgIoReader.PgIoRow>> GetPgIoAsync(
