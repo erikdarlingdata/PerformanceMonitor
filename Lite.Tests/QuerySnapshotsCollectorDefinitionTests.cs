@@ -180,6 +180,26 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         Assert.Contains("live_query_plan = deqs.query_plan,", plan.Text, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #13661: on Azure SQL Database the database list leaves the excluded ones out. The join to sys.databases can find no name there, and
+    /// a filter on a NULL name would drop every row of every database.
+    /// </summary>
+    [Fact]
+    public void BuildQuery_Azure_BindsNoExcludedDatabase()
+    {
+        var plan = QuerySnapshotsCollector.Instance.BuildQuery(new CollectorContext
+        {
+            ServerId = 42,
+            ServerName = "test-server",
+            CollectionTime = DateTime.UtcNow,
+            Deltas = s_deltas,
+            Target = CollectorTestContext.Make(s_deltas, isAzureSqlDb: true).Target,
+            ExcludedDatabases = new[] { "SO" },
+        });
+
+        Assert.Empty(plan.Parameters);
+    }
+
     [Fact]
     public void BuildQuery_Azure_UsesReqStaging_DisablesLivePlan_RunsPerDatabase()
     {

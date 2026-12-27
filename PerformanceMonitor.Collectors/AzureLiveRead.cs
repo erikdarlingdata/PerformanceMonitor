@@ -30,24 +30,25 @@ public static class AzureLiveRead
 
     /// <summary>
     /// Lists the databases and reads each. The limit covers both. When no database answered, the first failure is thrown, or a
-    /// <see cref="TimeoutException"/> when time ran out first.
+    /// <see cref="TimeoutException"/> when time ran out first. <paramref name="timeProvider"/> measures the limit, null for the system clock.
     /// </summary>
     public static async Task<Answer<TRow>> ReadAsync<TRow>(
         Func<CancellationToken, Task<List<string>>> listDatabases,
         Func<string, CancellationToken, Task<List<TRow>>> readDatabase,
         TimeSpan limit,
+        TimeProvider? timeProvider,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(listDatabases);
         ArgumentNullException.ThrowIfNull(readDatabase);
 
-        using var timed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timed.CancelAfter(limit);
+        using var timer = new CancellationTokenSource(limit, timeProvider ?? TimeProvider.System);
+        using var timed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
 
         List<string> databases;
         try
         {
-            databases = await listDatabases(timed.Token).WaitAsync(timed.Token);
+            databases = await WithinLimitAsync(listDatabases(timed.Token), timed.Token);
         }
         catch (Exception ex) when (timed.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -66,8 +67,7 @@ public static class AzureLiveRead
                 await places.WaitAsync(timed.Token);
                 try
                 {
-                    /* WaitAsync, because a driver can take longer than the limit to notice its cancellation. */
-                    answers[index] = await readDatabase(databases[index], timed.Token).WaitAsync(timed.Token);
+                    answers[index] = await WithinLimitAsync(readDatabase(databases[index], timed.Token), timed.Token);
                 }
                 finally
                 {
@@ -118,6 +118,43 @@ public static class AzureLiveRead
         }
 
         return new Answer<TRow>(rows, NotReadNote(notRead, databases.Count));
+    }
+
+    /// <summary>
+    /// Waits no longer than the limit, because a driver can take longer to notice its cancellation. An abandoned read's later failure
+    /// is observed, so it does not reach the host's unobserved exception log.
+    /// </summary>
+    private static Task<T> WithinLimitAsync<T>(Task<T> read, CancellationToken limit)
+    {
+        _ = read.ContinueWith(
+            static failed => _ = failed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return read.WaitAsync(limit);
+    }
+
+    /// <summary>
+    /// Drops the plans past <paramref name="maxChars"/>, counted over the rows of all databases in the order given. The row that crosses
+    /// the limit keeps its plan, as in a scheduled pass.
+    /// </summary>
+    public static void LimitPlans<TRow>(IEnumerable<TRow> rows, Func<TRow, long> planChars, Action<TRow> dropPlan, long maxChars)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        ArgumentNullException.ThrowIfNull(planChars);
+        ArgumentNullException.ThrowIfNull(dropPlan);
+        long held = 0;
+        foreach (var row in rows)
+        {
+            if (held > maxChars)
+            {
+                dropPlan(row);
+            }
+            else
+            {
+                held += planChars(row);
+            }
+        }
     }
 
     /// <summary>Names the databases a live read has no rows of. Null when there is none.</summary>

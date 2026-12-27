@@ -683,7 +683,17 @@ public partial class ServerTab : UserControl
                 _server, LiveSnapshotLimit,
                 (perDatabase, name) => ReadLiveSnapshotRowsAsync(perDatabase, takenAt, includeMonitor, databases, name),
                 System.Threading.CancellationToken.None));
-            return (answer.Rows.OrderByDescending(r => r.CpuTimeMs).ToList(), answer.Note);
+            var rows = answer.Rows.OrderByDescending(r => r.CpuTimeMs).ToList();
+            AzureLiveRead.LimitPlans(
+                rows,
+                r => r.QueryPlan?.Length ?? 0,
+                r =>
+                {
+                    r.QueryPlan = null;
+                    r.HasQueryPlan = false;
+                },
+                QuerySnapshotsCollector.MaxPlanCharsPerPass);
+            return (rows, answer.Note);
         }
 
         var builder = new SqlConnectionStringBuilder(_credentialResolver.GetConnectionString(_server))

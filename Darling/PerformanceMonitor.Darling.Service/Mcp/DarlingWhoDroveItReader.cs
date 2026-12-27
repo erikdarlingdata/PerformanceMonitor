@@ -470,12 +470,12 @@ internal static class DarlingWhoDroveItReader
     /// text as the long-running-query alert does, because it also does Extended Events work. Totals are window
     /// functions over every group before the cap.
     /// </summary>
-    internal const string LoadByCallerSql = $"""
+    internal static readonly string LoadByCallerSql = $"""
         WITH snap AS MATERIALIZED (
             SELECT COALESCE(host_name, '') AS host_name,
                    COALESCE(program_name, '') AS program_name,
                    COALESCE(login_name, '') AS login_name,
-                   COALESCE(session_id, -1) AS session_id,
+                   COALESCE(session_id, -1) AS session_id, {SnapshotSessionScope.Of("")} AS session_scope,
                    date_trunc('second', collection_time - COALESCE(total_elapsed_time_ms, 0) * INTERVAL '1 millisecond') AS request_start,
                    query_hash,
                    collection_time,
@@ -492,10 +492,10 @@ internal static class DarlingWhoDroveItReader
             AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
         ),
         req AS (
-            SELECT host_name, program_name, login_name, session_id, request_start,
+            SELECT host_name, program_name, login_name, session_id, session_scope, request_start,
                    MAX(cpu_ms) AS cpu_ms, MAX(elapsed_ms) AS elapsed_ms
             FROM snap
-            GROUP BY host_name, program_name, login_name, session_id, request_start
+            GROUP BY host_name, program_name, login_name, session_id, session_scope, request_start
         ),
         grp_req AS (
             SELECT host_name, program_name, login_name,
@@ -529,12 +529,12 @@ internal static class DarlingWhoDroveItReader
         ),
         page AS (SELECT * FROM ranked WHERE rk <= $4),
         hash_req AS (
-            SELECT s.host_name, s.program_name, s.login_name, s.session_id, s.request_start, s.query_hash,
+            SELECT s.host_name, s.program_name, s.login_name, s.session_id, s.session_scope, s.request_start, s.query_hash,
                    COUNT(*) AS samples, MAX(s.cpu_ms) AS cpu_ms
             FROM snap AS s
             JOIN page AS p USING (host_name, program_name, login_name)
             WHERE s.query_hash IS NOT NULL
-            GROUP BY s.host_name, s.program_name, s.login_name, s.session_id, s.request_start, s.query_hash
+            GROUP BY s.host_name, s.program_name, s.login_name, s.session_id, s.session_scope, s.request_start, s.query_hash
         ),
         per_hash AS (
             SELECT host_name, program_name, login_name, query_hash,

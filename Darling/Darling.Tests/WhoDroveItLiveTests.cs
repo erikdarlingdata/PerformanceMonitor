@@ -560,6 +560,14 @@ public sealed class WhoDroveItLiveTests
         Assert.Equal(!azure, Assert.Single(page.Rows, r => r.SessionId == 62).BlockerInCapture);
         Assert.True(Assert.Single(page.Rows, r => r.SessionId == 61).BlockerInCapture);
 
+        using var callers = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetLoadByCallerCore(postgres, ServerName, 4, 10, 2, AsOf, ct));
+        Assert.Equal(azure ? 7 : 3, Assert.Single(callers.RootElement.GetProperty("callers").EnumerateArray()).GetProperty("requests").GetInt64());
+
+        using var locks = JsonDocument.Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, 4, wait_type: "LCK_M_X", related: true, as_of: AsOf, cancellationToken: ct));
+        var blockers = locks.RootElement.GetProperty("queries").EnumerateArray()
+            .Select(q => (q.GetProperty("session_id").GetInt32(), q.GetProperty("blocked_session_count").GetInt32(), q.GetProperty("status").GetString() == "no running request")).Order();
+        Assert.Equal(azure ? new[] { (60, 1, false), (60, 1, true) } : new[] { (60, 2, false) }, blockers);
+
         await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(postgres.ConnectionString);
         var (_, grid) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, End.AddHours(-1), End, cancellationToken: ct);
         Assert.Equal(heads, grid.Where(r => r.SessionId == 60).Select(r => r.DatabaseName + "|" + r.SessionId).Order(StringComparer.Ordinal));

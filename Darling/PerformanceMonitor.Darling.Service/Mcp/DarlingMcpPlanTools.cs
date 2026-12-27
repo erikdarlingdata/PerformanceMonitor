@@ -353,7 +353,7 @@ public sealed class DarlingMcpPlanTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_active_query_plan_xml"), Description(
-        "Returns the raw showplan XML captured for one get_active_queries row (collection_time + session_id); live=true gives the live plan. Truncated at 500KB.")]
+        "Returns the raw showplan XML captured for one get_active_queries row (collection_time + session_id, on Azure SQL Database also database_name); live=true gives the live plan. Truncated at 500KB.")]
     public static async Task<string> GetActiveQueryPlanXml(
         NpgsqlDataSource postgres,
         [Description("The row's collection_time, exactly as get_active_queries returned it.")] string collection_time,
@@ -361,7 +361,7 @@ public sealed class DarlingMcpPlanTools
         [Description("Server name or display name.")] string? server_name = null,
         [Description("The row's request_id; omit for 0.")] int request_id = 0,
         [Description("True for the live (actual) plan; false for the estimated plan.")] bool live = false,
-        [Description("The row's database_name; omit to match any database.")] string? database_name = null,
+        [Description("The row's database_name. Part of the key on Azure SQL Database, where two databases can share a session_id.")] string? database_name = null,
         CancellationToken cancellationToken = default)
     {
         /* Parsed as an instant in UTC with every fractional digit kept: the store compares collection_time
@@ -374,13 +374,16 @@ public sealed class DarlingMcpPlanTools
 
         try
         {
+            if (await RefuseSharedSessionAsync(postgres, resolved.ServerId, collectionTimeUtc, session_id, request_id, database_name, cancellationToken) is { } refusal)
+                return refusal;
+
             var xml = await DarlingStoredPlanReader.GetQuerySnapshotPlanXmlAsync(
                 postgres, resolved.ServerId, collectionTimeUtc, session_id, request_id, live, OutputChars, database_name, cancellationToken);
             if (string.IsNullOrEmpty(xml))
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
-                        $"No stored {(live ? "live " : "")}plan found for session_id {session_id} (request_id {request_id}) at collection_time '{collection_time}'.");
+                        $"No stored {(live ? "live " : "")}plan found for session_id {session_id} (request_id {request_id}) at collection_time '{collection_time}'{DbSuffix(database_name)}.");
 
             return McpHelpers.Truncate(xml, OutputChars) ?? "No plan XML available.";
         }
@@ -388,6 +391,17 @@ public sealed class DarlingMcpPlanTools
         {
             return McpHelpers.FormatError("get_active_query_plan_xml", ex);
         }
+    }
+
+    /// <summary>The refusal for an active-query key without a database that names rows of several databases (#13661), else null.</summary>
+    private static async Task<string?> RefuseSharedSessionAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, string? databaseName, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrEmpty(databaseName)) return null;
+        var databases = await DarlingStoredPlanReader.GetQuerySnapshotDatabasesAsync(postgres, serverId, collectionTimeUtc, sessionId, requestId, cancellationToken);
+        return databases.Count < 2
+            ? null
+            : McpHelpers.Refusal("database_name", $"session_id {sessionId} ran in {databases.Count} databases at that collection_time. Pass the row's database_name, one of: {string.Join(", ", databases)}.");
     }
 
     /// <summary>
@@ -450,7 +464,7 @@ public sealed class DarlingMcpPlanTools
         NpgsqlDataSource postgres,
         [Description("query_hash, query_store or active_snapshot.")] string kind,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("The row's database_name (required for query_store).")] string? database_name = null,
+        [Description("The row's database_name. Required for query_store, and for active_snapshot when two databases of an Azure SQL Database server share the session_id.")] string? database_name = null,
         [Description("The row's query_hash (kind query_hash).")] string? query_hash = null,
         [Description("The row's query_id (kind query_store).")] long? query_id = null,
         [Description("The row's plan_id (kind query_store); omit for the newest plan.")] long? plan_id = null,
@@ -487,6 +501,8 @@ public sealed class DarlingMcpPlanTools
 
         try
         {
+            var isAzureSqlDb = await DarlingEngineCapability.EngineEditionAsync(postgres, resolved.ServerId, cancellationToken)
+                == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
             string? text, db, planXml, isolation = null;
             switch (kind)
             {
@@ -503,15 +519,18 @@ public sealed class DarlingMcpPlanTools
                         postgres, resolved.ServerId, database_name!, query_id.Value, plan_id, cancellationToken: cancellationToken);
                     break;
                 default:
+                    /* #13661: the name is part of the key on Azure SQL Database only. */
+                    var keyDatabase = isAzureSqlDb ? database_name : null;
+                    if (await RefuseSharedSessionAsync(postgres, resolved.ServerId, snapshotTime, session_id!.Value, request_id, keyDatabase, cancellationToken) is { } refusal)
+                        return refusal;
+
                     (text, isolation, db) = await DarlingReproScript.ReadSnapshotTextAsync(
-                        postgres, resolved.ServerId, snapshotTime, session_id!.Value, request_id, database_name, cancellationToken);
+                        postgres, resolved.ServerId, snapshotTime, session_id.Value, request_id, keyDatabase, cancellationToken);
                     planXml = text == null ? null : await DarlingStoredPlanReader.GetQuerySnapshotPlanXmlAsync(
                         postgres, resolved.ServerId, snapshotTime, session_id.Value, request_id, live: false, databaseName: db, cancellationToken: cancellationToken);
                     break;
             }
 
-            var isAzureSqlDb = await DarlingEngineCapability.EngineEditionAsync(postgres, resolved.ServerId, cancellationToken)
-                == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
             var script = DarlingReproScript.Build(kind, text, db, planXml, isolation, isAzureSqlDb);
             if (script == null)
             {

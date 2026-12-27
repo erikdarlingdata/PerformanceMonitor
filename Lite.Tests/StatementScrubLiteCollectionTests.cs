@@ -178,6 +178,28 @@ public sealed class StatementScrubLiteCollectionTests : IClassFixture<SharedDuck
         Assert.Equal(new[] { "alpha", "beta", "gamma", "alpha", "beta" }, asked);
     }
 
+    /// <summary>#13661: a first database that uses up the pass and fails is not a server that failed whole: the others were not asked.</summary>
+    [Fact]
+    public async Task QuerySnapshots_AnAzurePassAFailedDatabaseUsedUp_IsNotAFailedRun()
+    {
+        var clock = new HandClock();
+        var asked = new List<string>();
+        _collector.PassBudgetClockForTests = clock;
+        _collector.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
+        _collector.AzureDatabaseReaderOverrideForTests = (database, _) =>
+        {
+            asked.Add(database);
+            if (database != "alpha") return SnapshotsReader();
+            clock.Advance(TimeSpan.FromHours(1));
+            throw new InvalidOperationException("no answer");
+        };
+
+        Assert.Equal(0, await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None));
+        Assert.Contains("alpha", _collector.TelemetryFor(_serverId).Note, StringComparison.Ordinal);
+        Assert.Equal(2, await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None));
+        Assert.Equal(new[] { "alpha", "beta", "alpha" }, asked);
+    }
+
     private sealed class HandClock : TimeProvider
     {
         private long _ticks;

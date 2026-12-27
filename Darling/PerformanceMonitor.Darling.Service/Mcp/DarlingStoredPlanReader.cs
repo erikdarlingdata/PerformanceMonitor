@@ -101,6 +101,18 @@ internal static class DarlingStoredPlanReader
         LIMIT 1
         """;
 
+    /// <summary>The databases one (capture, session, request) key has rows in: more than one only on Azure SQL Database (#13661).</summary>
+    internal const string QuerySnapshotDatabasesSql = """
+        SELECT DISTINCT database_name
+        FROM query_snapshots
+        WHERE server_id = $1
+        AND   collection_time = $2
+        AND   session_id = $3
+        AND   COALESCE(request_id, 0) = $4
+        AND   database_name IS NOT NULL
+        ORDER BY database_name
+        """;
+
     /// <summary>The stored plan of each (capture, session, request) key given, in one statement (#9055): <see cref="QuerySnapshotPlanSql"/> for
     /// many rows at once. The key is the active-query row's own natural key; a NULL request_id matches 0, as the single read does.
     /// $1 server_id, $2 collection times, $3 session ids, $4 request ids (three parallel arrays).</summary>
@@ -1024,6 +1036,26 @@ internal static class DarlingStoredPlanReader
         SensitiveStatements.Xml(
             await GetQuerySnapshotPlanXmlRawAsync(postgres, serverId, collectionTimeUtc, sessionId, requestId, live, databaseName, cancellationToken),
             maxOutputChars);
+
+    /// <summary>The names <see cref="QuerySnapshotDatabasesSql"/> returns, sorted.</summary>
+    internal static async Task<List<string>> GetQuerySnapshotDatabasesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(QuerySnapshotDatabasesSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = sessionId });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = requestId });
+        var databases = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            databases.Add(reader.GetString(0));
+        }
+
+        return databases;
+    }
 
     private static async Task<string?> GetQuerySnapshotPlanXmlRawAsync(
         NpgsqlDataSource postgres, int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, bool live,

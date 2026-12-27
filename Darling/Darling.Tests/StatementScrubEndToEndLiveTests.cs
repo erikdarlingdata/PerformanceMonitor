@@ -196,6 +196,45 @@ public sealed class StatementScrubEndToEndLiveTests
         }
     }
 
+    /// <summary>#13661: a first database that uses up the pass and fails is not a server that failed whole: the others were not asked.</summary>
+    [Fact]
+    public async Task QuerySnapshots_AnAzurePassAFailedDatabaseUsedUp_IsNotAFailedRun()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await OpenAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            var clock = new HandClock();
+            var asked = new List<string>();
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), null, capturePlans: () => true);
+            runner.PassBudgetClockForTests = clock;
+            runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
+            runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(database =>
+            {
+                asked.Add(database);
+                if (database != "alpha") return SnapshotsReader();
+                clock.Advance(TimeSpan.FromHours(1));
+                throw new InvalidOperationException("no answer");
+            });
+
+            var first = await runner.RunAsync(QuerySnapshotsCollector.Instance, Server(CollectSnapshotsId, azure: true), ct);
+            Assert.Equal(0, first.Rows);
+            Assert.Contains("alpha", first.Note, StringComparison.Ordinal);
+            var second = await runner.RunAsync(QuerySnapshotsCollector.Instance, Server(CollectSnapshotsId, azure: true), ct);
+            Assert.Equal(2, second.Rows);
+            Assert.Equal(new[] { "alpha", "beta", "alpha" }, asked);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /// <summary>#13661: the live read asks each database too, and the Viewer is told which one has no rows in the answer.</summary>
     [Fact]
     public async Task FetchActiveQueries_AnAzureServerOfSeveralDatabases_ReadsEach_AndNamesTheOneItCouldNot()

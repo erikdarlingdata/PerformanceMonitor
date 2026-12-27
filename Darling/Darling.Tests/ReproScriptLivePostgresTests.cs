@@ -127,6 +127,29 @@ public sealed class ReproScriptLivePostgresTests
                 Assert.Contains("SET TRANSACTION ISOLATION LEVEL", script, StringComparison.Ordinal);
             }
 
+            /* #13661: the name is no part of the key here, but on Azure SQL Database two databases can share the session id. */
+            root = Parse(await DarlingMcpPlanTools.GetQueryReproScript(postgres, "active_snapshot", ServerName, "another", collection_time: key, session_id: 51, request_id: 3, cancellationToken: ct), out var d5);
+            using (d5)
+            {
+                Assert.Contains("SELECT 'snapshot-text';", root.GetProperty("script").GetString(), StringComparison.Ordinal);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1", ServerId);
+            foreach (var database in new[] { "alpha", "beta" })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, request_id, database_name, query_text) VALUES ($1, $2, $3, $4, 54, 0, $5, $6)",
+                    CollectionIdGenerator.Next(), DateTime.SpecifyKind(Anchor, DateTimeKind.Unspecified), ServerId, ServerName, database, $"SELECT 'in {database}';");
+            }
+
+            var refused = await DarlingMcpPlanTools.GetQueryReproScript(postgres, "active_snapshot", ServerName, collection_time: key, session_id: 54, cancellationToken: ct);
+            Assert.Contains("alpha, beta", refused, StringComparison.Ordinal);
+            root = Parse(await DarlingMcpPlanTools.GetQueryReproScript(postgres, "active_snapshot", ServerName, "beta", collection_time: key, session_id: 54, cancellationToken: ct), out var d6);
+            using (d6)
+            {
+                Assert.Contains("SELECT 'in beta';", root.GetProperty("script").GetString(), StringComparison.Ordinal);
+            }
+
             /* ---- wrong keys are unavailable, never an empty script. */
             await AssertUnavailableAsync(await DarlingMcpPlanTools.GetQueryReproScript(postgres, "query_hash", ServerName, query_hash: "0xDEADBEEF", cancellationToken: ct));
             await AssertUnavailableAsync(await DarlingMcpPlanTools.GetQueryReproScript(postgres, "query_store", ServerName, Db, query_id: 9999, cancellationToken: ct));

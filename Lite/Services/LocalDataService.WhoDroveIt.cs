@@ -185,7 +185,7 @@ WITH snap AS (
     SELECT COALESCE(host_name, '') AS host_name,
            COALESCE(program_name, '') AS program_name,
            COALESCE(login_name, '') AS login_name,
-           COALESCE(session_id, -1) AS session_id,
+           COALESCE(session_id, -1) AS session_id, /*SCOPE:*/ AS session_scope,
            date_trunc('second', collection_time - COALESCE(total_elapsed_time_ms, 0) * INTERVAL '1' MILLISECOND) AS request_start,
            query_hash,
            collection_time,
@@ -202,10 +202,10 @@ WITH snap AS (
     AND   (wait_type IS NULL OR wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%')
 ),
 req AS (
-    SELECT host_name, program_name, login_name, session_id, request_start,
+    SELECT host_name, program_name, login_name, session_id, session_scope, request_start,
            MAX(cpu_ms) AS cpu_ms, MAX(elapsed_ms) AS elapsed_ms
     FROM snap
-    GROUP BY host_name, program_name, login_name, session_id, request_start
+    GROUP BY host_name, program_name, login_name, session_id, session_scope, request_start
 ),
 grp_req AS (
     SELECT host_name, program_name, login_name,
@@ -239,12 +239,12 @@ ranked AS (
 ),
 page AS (SELECT * FROM ranked WHERE rk <= $4),
 hash_req AS (
-    SELECT s.host_name, s.program_name, s.login_name, s.session_id, s.request_start, s.query_hash,
+    SELECT s.host_name, s.program_name, s.login_name, s.session_id, s.session_scope, s.request_start, s.query_hash,
            COUNT(*) AS samples, MAX(s.cpu_ms) AS cpu_ms
     FROM snap AS s
     JOIN page AS p ON p.host_name = s.host_name AND p.program_name = s.program_name AND p.login_name = s.login_name
     WHERE s.query_hash IS NOT NULL
-    GROUP BY s.host_name, s.program_name, s.login_name, s.session_id, s.request_start, s.query_hash
+    GROUP BY s.host_name, s.program_name, s.login_name, s.session_id, s.session_scope, s.request_start, s.query_hash
 ),
 per_hash AS (
     SELECT host_name, program_name, login_name, query_hash,
@@ -283,6 +283,7 @@ ORDER BY p.rk, t.hr";
     public async Task<List<CallerGroup>> GetLoadByCallerAsync(int serverId, DateTime startUtc, DateTime endUtc, int groups, int statements)
     {
         using var _q = TimeQuery("GetLoadByCallerAsync", "v_query_snapshots grouped by caller (MCP)");
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
 
         /* #7256: a window that starts after the newest archived row of query_snapshots reads the hot table alone. The view opens every Parquet file of it (one per day) however short the window is. */
         return await ReadWindowSkippingEmptyArchiveAsync("query_snapshots", "collection_time", startUtc, ReadAsync, CancellationToken.None);
@@ -291,7 +292,7 @@ ORDER BY p.rk, t.hr";
         {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        command.CommandText = LoadByCallerSql;
+        command.CommandText = ApplySessionScope(LoadByCallerSql, perDatabase);
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });

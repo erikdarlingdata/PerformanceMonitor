@@ -65,6 +65,13 @@ LIMIT 1";
         System.Text.RegularExpressions.Regex.Replace(
             sql, @"/\*SCOPE:(\w*\.?)\*/", perDatabase ? "COALESCE($1database_name, '')" : "''");
 
+    /// <summary><see cref="ApplySessionScope"/> for one server, for the readers outside this class. Call it before taking the read lock.</summary>
+    internal async Task<Func<string, string>> SessionScopeAsync(int serverId)
+    {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
+        return sql => ApplySessionScope(sql, perDatabase);
+    }
+
     /// <summary>
     /// Every server's engine edition in one read, keyed by server id, from the row <see cref="GetSqlEngineEditionAsync"/> reads.
     /// A server whose newest row has no edition is left out. Lite seeds the Azure master scope from it at startup

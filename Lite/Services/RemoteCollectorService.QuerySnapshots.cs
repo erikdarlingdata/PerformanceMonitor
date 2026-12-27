@@ -41,6 +41,7 @@ public partial class RemoteCollectorService
                 return await readRows(read.Reader, database);
             },
             limit,
+            PassBudgetClockForTests,
             cancellationToken);
     }
 

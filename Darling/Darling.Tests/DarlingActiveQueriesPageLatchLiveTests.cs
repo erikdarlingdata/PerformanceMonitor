@@ -71,10 +71,19 @@ public sealed class DarlingActiveQueriesPageLatchLiveTests
             await SeedRowAsync(connection, ct, captured, 57, "PAGELATCH_SH", "5:1:4096", "<not a plan", requestId: 0);
             await SeedRowAsync(connection, ct, captured, 58, "PAGELATCH_SH", "5:1:4096", PageLatchResourceTests.OtherDatabasePlan, requestId: 0);
 
+            /* #13661: another database's session 60 has a plan of its own. */
+            await SeedIndexAsync(connection, ct, newer, "PK_OtherTable", "OtherTable", 30, 3, 0, 0, database: "Other");
+            await SeedRowAsync(connection, ct, captured, 60, "PAGELATCH_SH", "5:1:4096", PageLatchResourceTests.SeekPlan, requestId: 0);
+            await SeedRowAsync(connection, ct, captured, 60, "PAGELATCH_SH", "5:1:4096", PageLatchResourceTests.OtherDatabasePlan, requestId: 0, database: "Other");
+
             var json = await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, limit: 50);
             DarlingMcpTestData.AssertEnvelope(json, ServerName, "queries");
             using var parsed = JsonDocument.Parse(json);
-            var rows = parsed.RootElement.GetProperty("queries").EnumerateArray().ToDictionary(r => r.GetProperty("session_id").GetInt32());
+            var all = parsed.RootElement.GetProperty("queries").EnumerateArray().ToList();
+            Assert.Equal(["Other PK_OtherTable", "Shop IX_Orders_Date"], all.Where(r => r.GetProperty("session_id").GetInt32() == 60)
+                .Select(r => r.GetProperty("database_name").GetString() + " " + Assert.Single(r.GetProperty("page_latch").GetProperty("indexes").EnumerateArray()).GetProperty("index_name").GetString())
+                .Order(StringComparer.Ordinal).ToArray());
+            var rows = all.Where(r => r.GetProperty("session_id").GetInt32() != 60).ToDictionary(r => r.GetProperty("session_id").GetInt32());
 
             Assert.Equal("5:1:4096", rows[51].GetProperty("wait_resource").GetString());
 
@@ -162,18 +171,18 @@ public sealed class DarlingActiveQueriesPageLatchLiveTests
     }
 
     private static Task SeedRowAsync(
-        NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime at, int session, string? waitType, string? waitResource, string? plan, int? requestId) =>
+        NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime at, int session, string? waitType, string? waitResource, string? plan, int? requestId, string database = "Shop") =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, wait_type, wait_time_ms, wait_resource, query_plan, request_id)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, session, "Shop", "SELECT 1", "suspended", waitType, waitType == null ? 0L : 250L, waitResource, plan, requestId);
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, session, database, "SELECT 1", "suspended", waitType, waitType == null ? 0L : 250L, waitResource, plan, requestId);
 
     private static Task SeedIndexAsync(
-        NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount) =>
+        NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount, string database = "Shop") =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_id, database_name, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, page_latch_wait_count, page_latch_wait_in_ms, page_io_latch_wait_count, page_io_latch_wait_in_ms)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, 5, "Shop", "dbo", 100 + table.Length, table, index.Length, index, "CLUSTERED", 10m, 9m, 1000L,
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, 5, database, "dbo", 100 + table.Length, table, index.Length, index, "CLUSTERED", 10m, 9m, 1000L,
             pageLatchCount, pageLatchMs, ioCount, ioMs);
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)

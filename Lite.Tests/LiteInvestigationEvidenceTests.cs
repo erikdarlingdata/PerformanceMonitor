@@ -425,6 +425,45 @@ VALUES (2, '{Ts(at)}', {Server}, 'srv', 61, 'AppDb', 'SELECT 1', 'running', 0, 1
         Assert.Equal(100L, active["total_cpu_ms"]!.GetValue<long>());
     }
 
+    private void AzureServer() => Exec($@"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES (1, '{Ts(T0.AddMinutes(-30))}', {Server}, 'srv', 'SQL Azure', '12.0.2000.8', 'RTM', 5, 0)");
+
+    /// <summary>#13661: one session id in two databases of an Azure SQL Database server is two sessions with a request each.</summary>
+    [Fact]
+    public async Task ActiveRequests_OneSessionIdInTwoAzureDatabases_IsTwoRequests()
+    {
+        var at = T0.AddMinutes(-5);
+        var sections = await HighCpuSections(() =>
+        {
+            AzureServer();
+            Exec($@"INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, blocking_session_id, cpu_time_ms, total_elapsed_time_ms, login_name, host_name, program_name)
+VALUES (2, '{Ts(at)}', {Server}, 'srv', 61, 'DbOne', 'SELECT 1', 'running', 0, 4000, 5000, 'app_login', 'web01', 'AppSvc'),
+       (3, '{Ts(at)}', {Server}, 'srv', 61, 'DbTwo', 'SELECT 1', 'running', 0, 4000, 5000, 'app_login', 'web01', 'AppSvc')");
+        });
+
+        var active = OnlyRow(sections["active_requests"]);
+        Assert.Equal((2L, 2L, 8000L), (active["requests"]!.GetValue<long>(), active["sessions"]!.GetValue<long>(), active["total_cpu_ms"]!.GetValue<long>()));
+    }
+
+    /// <summary>#13661: one session id in two databases of an Azure SQL Database server is two of the tempdb users listed.</summary>
+    [Fact]
+    public async Task ATempDbRequest_OneSessionIdInTwoAzureDatabases_ListsBoth()
+    {
+        var (requestId, _) = await Open("tempdb Space", InvestigationFamily.Resources);
+        var at = Ts(T0.AddMinutes(-2));
+        AzureServer();
+        Exec($@"INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, request_id, database_name, login_name, program_name, status, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb, query_text)
+VALUES (4, '{at}', {Server}, 'srv', 72, 0, 'DbOne', 'etl', 'BulkLoader', 'running', 12000, 1800, 1800, 'SELECT 1'),
+       (5, '{at}', {Server}, 'srv', 72, 0, 'DbTwo', 'etl', 'BulkLoader', 'running', 12000, 900, 900, 'SELECT 1')");
+        CollectorRan("tempdb_stats", T0.AddMinutes(2));
+        CollectorRan("query_snapshots", T0.AddMinutes(2));
+        _now = T0.AddMinutes(3);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var section = Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb");
+        var row = OnlyRow(JsonNode.Parse(section.ContentJson!)!);
+        Assert.Equal(new[] { "DbOne", "DbTwo" }, row["active_queries"]!.AsArray().Select(q => q!["database_name"]!.GetValue<string>()));
+    }
+
     [Fact]
     public async Task HighCpuSections_EachFreezeTheRowCollectedInTheWindow()
     {

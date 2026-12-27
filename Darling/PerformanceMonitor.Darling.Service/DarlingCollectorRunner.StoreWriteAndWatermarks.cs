@@ -1022,8 +1022,11 @@ public sealed partial class DarlingCollectorRunner
                 : GetAzureDatabaseListAsync(server, DatabaseScopeFor(definition.Name, server.ServerId), token),
             (database, token) => FetchRowsAsync(definition, server, seconds, database, token),
             timeLimit,
+            PassBudgetClockForTests,
             cancellationToken);
         answer.Rows.Sort((a, b) => b.CpuTimeMs.CompareTo(a.CpuTimeMs));
+        AzureLiveRead.LimitPlans(
+            answer.Rows, row => row.QueryPlan?.Length ?? 0, row => row.QueryPlan = null, QuerySnapshotsCollector.MaxPlanCharsPerPass);
         return answer;
     }
 

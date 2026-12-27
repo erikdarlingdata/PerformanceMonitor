@@ -67,14 +67,17 @@ public partial class RemoteCollectorService
     }
 
     private async Task<AzureDatabaseRead> OpenAzureDatabaseReadAsync(
-        ServerConnection server, string databaseName, CollectorQuery plan, int commandTimeout, CancellationToken cancellationToken)
+        ServerConnection server, string databaseName, CollectorQuery plan, int commandTimeout, CancellationToken cancellationToken, bool retriesOwnDatabase = false)
     {
         if (AzureDatabaseReaderOverrideForTests is { } readerOverride)
         {
             return new AzureDatabaseRead(readerOverride(databaseName, plan), null, null);
         }
 
-        var connection = await OpenAzureDatabaseConnectionAsync(server, databaseName, cancellationToken);
+        /* The registration's own database is the whole server here (#13661), so its open keeps the server's retry and connect place. */
+        var connection = retriesOwnDatabase && string.Equals(server.DatabaseName, databaseName, StringComparison.OrdinalIgnoreCase)
+            ? await CreateConnectionAsync(server, cancellationToken)
+            : await OpenAzureDatabaseConnectionAsync(server, databaseName, cancellationToken);
         try
         {
             var command = CreateCollectorCommand(plan, connection, commandTimeout);
@@ -585,7 +588,7 @@ public partial class RemoteCollectorService
                     AzureDatabaseRead? openedRead = null;
                     try
                     {
-                        openedRead = await OpenAzureDatabaseReadAsync(server, databaseName, dbPlan, commandTimeout, readToken);
+                        openedRead = await OpenAzureDatabaseReadAsync(server, databaseName, dbPlan, commandTimeout, readToken, retriesOwnDatabase: definition.StoresPassAsOneBatch);
                         batch = await definition.ReadAsync(openedRead.Reader, context, readToken);
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException && QueryStoreReadBudget.Expired(readBudget, dbToken))
@@ -822,7 +825,8 @@ public partial class RemoteCollectorService
                for (#1506's empty-list finding, #1535's invisible sessions). Rethrow the first failure so
                RunCollectorAsync classifies it (PERMISSIONS / transient / ERROR) instead. */
             /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
-            var allFailed = attempted > 0 && failed == attempted ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
+            /* #13661: a pass its budget stopped did not ask every database, so its notes tell it and the next pass goes on. */
+            var allFailed = attempted > 0 && failed == attempted && passNote is null ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
             if (allFailed is not null)
             {
                 _logger?.LogWarning("{Collector} failed in all {Count} database(s) on '{Server}'; surfacing the first failure",

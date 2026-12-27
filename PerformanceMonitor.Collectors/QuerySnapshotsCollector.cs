@@ -958,11 +958,11 @@ OUTER APPLY
 
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
-        /* The per-database exclusion filter. Both variants join sys.databases AS d, so it filters on d.name, and
-           an empty ExcludedDatabases gives an empty clause. On a boxed target it sits inside the ranked request
-           set, so an excluded database's request neither takes a plan from a stored one nor has a plan rendered.
-           On Azure SQL Database the staged set is one database, and the clause sits in the final WHERE. */
-        var (exclusionClause, parameters) = DatabaseExclusionFilter.Build(context.ExcludedDatabases, "d.name");
+        /* The clause sits inside the ranked request set, so an excluded database's request takes no plan from a stored one.
+           On Azure SQL Database the host leaves excluded databases out of its list (#13661): the clause would drop every row
+           there when d.name is NULL. */
+        var (exclusionClause, parameters) = DatabaseExclusionFilter.Build(
+            context.Target.IsAzureSqlDb ? Array.Empty<string>() : context.ExcludedDatabases, "d.name");
 
         var heldPlansPredicate = NoHeldPlansPredicate;
         if (context.SnapshotPlanCache is { } cache)

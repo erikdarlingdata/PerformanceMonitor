@@ -230,7 +230,8 @@ SELECT
     c.tran_log_used_mb,
     c.open_transaction_count,
     c.query_hash,
-    c.query_text
+    c.query_text,
+    /*SCOPE:c.*/ AS session_scope
 FROM collapsed AS c
 JOIN snapshot_load AS l
   ON l.collection_time = c.collection_time
@@ -451,7 +452,8 @@ LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}";
                 TranLogUsedMb: reader.IsDBNull(13) ? null : ToDouble(reader.GetValue(13)),
                 OpenTransactionCount: reader.IsDBNull(14) ? null : reader.GetInt32(14),
                 QueryHash: reader.IsDBNull(15) ? null : reader.GetString(15),
-                QueryText: reader.IsDBNull(16) ? null : reader.GetString(16)));
+                QueryText: reader.IsDBNull(16) ? null : reader.GetString(16),
+                SessionScope: reader.GetString(17)));
         }
 
         return items;

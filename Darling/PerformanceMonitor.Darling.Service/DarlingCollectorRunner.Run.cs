@@ -1387,7 +1387,8 @@ public sealed partial class DarlingCollectorRunner
                SESSION_MISSING classification (RunXeTolerantAsync, the Capture Down self-alert) unreachable on Azure. Rethrow the
                first failure so RunOneAsync classifies it. Mirrors Lite's definition runner. */
             /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
-            var allFailed = attempted > 0 && failed == attempted ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
+            /* #13661: a pass its budget stopped did not ask every database, so its notes tell it and the next pass goes on. */
+            var allFailed = attempted > 0 && failed == attempted && azureStoppedAfter is null ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
             if (allFailed is not null)
             {
                 LogFailedInAllDatabases(server, definition.Name, attempted, allFailed);

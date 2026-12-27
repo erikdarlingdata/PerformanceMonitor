@@ -97,9 +97,9 @@ public sealed class LiteActiveQueriesPageLatchTests : IDisposable
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
-    private Task RowAsync(DateTime at, int session, string? waitType, string? waitResource, string? plan, int? requestId) => ExecAsync(
-        "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, wait_type, wait_time_ms, wait_resource, query_plan, request_id) VALUES ($1, $2, $3, 'x', $4, 'Shop', 'SELECT 1', 'suspended', $5, $6, $7, $8, $9)",
-        _nextId++, at, _serverId, session, waitType, waitType == null ? 0L : 250L, waitResource, plan, requestId);
+    private Task RowAsync(DateTime at, int session, string? waitType, string? waitResource, string? plan, int? requestId, string database = "Shop") => ExecAsync(
+        "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, wait_type, wait_time_ms, wait_resource, query_plan, request_id) VALUES ($1, $2, $3, 'x', $4, $10, 'SELECT 1', 'suspended', $5, $6, $7, $8, $9)",
+        _nextId++, at, _serverId, session, waitType, waitType == null ? 0L : 250L, waitResource, plan, requestId, database);
 
     private Task IndexAsync(DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount, string database = "Shop") => ExecAsync(
         "INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, sqlserver_start_time, database_name, database_id, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, page_latch_wait_count, page_latch_wait_in_ms, page_io_latch_wait_count, page_io_latch_wait_in_ms) VALUES ($1, $2, $3, 'x', $4, $13, 5, 'dbo', $5, $6, $7, $8, 'CLUSTERED', 10, 9, 1000, $9, $10, $11, $12)",
@@ -132,8 +132,17 @@ public sealed class LiteActiveQueriesPageLatchTests : IDisposable
         await RowAsync(captured, 57, "PAGELATCH_SH", "5:1:4096", "<not a plan", 0);
         await RowAsync(captured, 58, "PAGELATCH_SH", "5:1:4096", OtherDatabasePlan, 0);
 
+        /* #13661: another database's session 60 has a plan of its own. */
+        await IndexAsync(newer, "PK_OtherTable", "OtherTable", 30, 3, 0, 0, database: "Other");
+        await RowAsync(captured, 60, "PAGELATCH_SH", "5:1:4096", SeekPlan, 0);
+        await RowAsync(captured, 60, "PAGELATCH_SH", "5:1:4096", OtherDatabasePlan, 0, database: "Other");
+
         var root = Parse(await McpSessionTools.GetActiveQueries(_service, _serverManager, ServerName, 1, limit: 50));
-        var rows = root.GetProperty("queries").EnumerateArray().ToDictionary(r => r.GetProperty("session_id").GetInt32());
+        var all = root.GetProperty("queries").EnumerateArray().ToList();
+        Assert.Equal(["Other PK_OtherTable", "Shop IX_Orders_Date"], all.Where(r => r.GetProperty("session_id").GetInt32() == 60)
+            .Select(r => r.GetProperty("database_name").GetString() + " " + Assert.Single(r.GetProperty("page_latch").GetProperty("indexes").EnumerateArray()).GetProperty("index_name").GetString())
+            .Order(StringComparer.Ordinal).ToArray());
+        var rows = all.Where(r => r.GetProperty("session_id").GetInt32() != 60).ToDictionary(r => r.GetProperty("session_id").GetInt32());
 
         Assert.Equal("5:1:4096", rows[51].GetProperty("wait_resource").GetString());
         Assert.Equal("KEY: 5:72057594043432960 (a1b2c3d4e5f6)", rows[56].GetProperty("wait_resource").GetString());

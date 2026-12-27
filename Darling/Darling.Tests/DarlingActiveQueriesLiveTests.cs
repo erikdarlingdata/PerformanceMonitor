@@ -232,7 +232,10 @@ public sealed class DarlingActiveQueriesLiveTests
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var databases = new List<string> { "held" };
         for (var i = 0; i < 20; i++) databases.Add("db" + i);
-        int open = 0, most = 0;
+        /* With "held", these fill every place, and the last one can start only when all twenty answers are kept. Then the limit ends. */
+        for (var i = 1; i < AzureLiveRead.MaxConcurrentDatabases; i++) databases.Add("tail" + i);
+        var limit = new HandLimit();
+        int open = 0, most = 0, waiting = 0;
 
         async Task<List<string>> ReadAsync(string database, CancellationToken token)
         {
@@ -241,18 +244,54 @@ public sealed class DarlingActiveQueriesLiveTests
             /* The first full set of reads waits for each other, so the reads are proven to run beside each other. */
             if (now == AzureLiveRead.MaxConcurrentDatabases) gate.TrySetResult();
             await gate.Task;
-            if (database == "held") return await never.Task;
+            if (!database.StartsWith("db", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref waiting) == AzureLiveRead.MaxConcurrentDatabases) limit.End();
+                return await never.Task;
+            }
+
             Interlocked.Decrement(ref open);
             return new List<string> { database };
         }
 
-        var answer = await AzureLiveRead.ReadAsync(_ => Task.FromResult(databases), ReadAsync, TimeSpan.FromSeconds(1), ct);
+        var answer = await AzureLiveRead.ReadAsync(_ => Task.FromResult(databases), ReadAsync, TimeSpan.FromSeconds(30), limit, ct);
 
         Assert.Equal(databases.GetRange(1, 20), answer.Rows);
         Assert.Equal(AzureLiveRead.MaxConcurrentDatabases, most);
         Assert.Contains("held", answer.Note, StringComparison.Ordinal);
         await Assert.ThrowsAsync<TimeoutException>(() => AzureLiveRead.ReadAsync(
-            _ => Task.FromResult(new List<string> { "held" }), (_, _) => never.Task, TimeSpan.FromMilliseconds(50), ct));
+            _ => Task.FromResult(new List<string> { "held" }),
+            (_, _) =>
+            {
+                limit.End();
+                return never.Task;
+            },
+            TimeSpan.FromSeconds(30), limit, ct));
+    }
+
+    /// <summary>A clock whose newest timer goes off when the test says so.</summary>
+    private sealed class HandLimit : TimeProvider
+    {
+        private Action? _end;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            _end = () => callback(state);
+            return new Timer(static _ => { }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        public void End() => _end!();
+    }
+
+    /// <summary>#13661: the plans of a live read are counted over all its databases, and the row that crosses the limit is the last with a plan.</summary>
+    [Fact]
+    public void AzureLiveRead_PlansPastTheLimit_AreDropped_AcrossDatabases()
+    {
+        var rows = new[] { "aaa", "bbb", "ccc", "d" }.Select(plan => new QuerySnapshotsCollector.Row { QueryPlan = plan }).ToList();
+
+        AzureLiveRead.LimitPlans(rows, r => r.QueryPlan?.Length ?? 0, r => r.QueryPlan = null, maxChars: 4);
+
+        Assert.Equal(new[] { "aaa", "bbb", null, null }, rows.Select(r => r.QueryPlan));
     }
 
     /// <summary>
