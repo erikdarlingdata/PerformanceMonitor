@@ -64,6 +64,12 @@ public partial class App : Application
            failure. */
         ViewerLogger.Initialize();
 
+        /* A custom view's composed read says here why it fell back or left a part out. */
+        Storage.ComposeReadNotes.NoteFallbackSink = static (kind, site, ex) =>
+            ViewerLogger.Warn("CustomViews", $"{site} fell back to raw ({kind}){(ex is null ? "" : ": " + ex.GetType().Name)}");
+        Storage.ComposeReadNotes.WarnSink = static (message, ex) =>
+            ViewerLogger.Warn("CustomViews", ex is null ? message : $"{message}: {ex.GetType().Name}");
+
         /* #5565: the grids' column filters survive a restart. The file holds logins, hosts and application names the
            reader ticked, so it lives under LOCAL application data (as Lite's does), not the roaming profile that
            viewer-preferences.json uses; a file an earlier build left in the roaming folder is moved over once. */

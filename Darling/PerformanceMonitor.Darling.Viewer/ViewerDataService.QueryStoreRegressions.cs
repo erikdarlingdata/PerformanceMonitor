@@ -277,7 +277,7 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#6750 regressions data-start probe failed, so the rates divide by the plan's start: {ex.GetType().Name}: {ex.Message}");
+            ViewerLogger.Warn("QueryStoreRegressions", $"#6750 regressions data-start probe failed, so the rates divide by the plan's start: {ex.GetType().Name}: {ex.Message}");
         }
 
         /* #6654: with no database chosen the grid leaves out the databases the server DROPPED (named by an earlier database_states
@@ -421,7 +421,7 @@ public sealed partial class ViewerDataService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
-            System.Diagnostics.Trace.TraceWarning($"#5809 regressions table read fell back to raw: {ex.GetType().Name}: {ex.Message}");
+            ViewerLogger.Warn("QueryStoreRegressions", $"#5809 regressions table read fell back to raw: {ex.GetType().Name}: {ex.Message}");
             return null;
         }
     }

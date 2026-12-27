@@ -575,7 +575,7 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#12805 the collector cost read failed for server {serverId}; those columns are left empty: {ex.GetType().Name}: {ex.Message}");
+            ViewerLogger.Warn("CollectionHealth", $"#12805 the collector cost read failed for server {serverId}; those columns are left empty: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -594,14 +594,14 @@ public sealed partial class ViewerDataService
                 _dataSource, serverId, rows.Select(r => new CollectorLastRunRow(r.CollectorName, r.LastRunTime, r.FrequencyMinutes)).ToList(),
                 DateTime.UtcNow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
                 async token => (await GetRunTimeClockAsync(serverId, token) ?? PerformanceMonitor.Analysis.Baselines.ServerClock.Utc).ToUtc,
-                () => System.Diagnostics.Trace.TraceWarning("#12805 the viewer role cannot read config.config_collector_run_times (42501), so collector run times are not shown."),
+                () => ViewerLogger.Warn("CollectionHealth", "#12805 the viewer role cannot read config.config_collector_run_times (42501), so collector run times are not shown."),
                 ViewerReadScope.Effective(cancellationToken));
             rows.AddRange(noRun.Select(NoRunRow));
             ApplyRunTimes(rows, readings);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#12805 the collector run time read failed for server {serverId}; those columns are left empty: {ex.GetType().Name}: {ex.Message}");
+            ViewerLogger.Warn("CollectionHealth", $"#12805 the collector run time read failed for server {serverId}; those columns are left empty: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -744,7 +744,7 @@ LIMIT 1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#6254 collection health could not read the Query Store read source for server {serverId}; it is shown without one: {ex.GetType().Name}");
+            ViewerLogger.Warn("CollectionHealth", $"#6254 collection health could not read the Query Store read source for server {serverId}; it is shown without one: {ex.GetType().Name}");
         }
     }
 
@@ -779,7 +779,7 @@ LIMIT 1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#11009 the collector run times could not be read; intervals are resolved without them: {ex.GetType().Name}: {ex.Message}");
+            ViewerLogger.Warn("CollectionHealth", $"#11009 the collector run times could not be read; intervals are resolved without them: {ex.GetType().Name}: {ex.Message}");
             return schedules;
         }
     }
@@ -796,7 +796,7 @@ LIMIT 1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#4999 collection health could not read the collector schedule overrides; its collectors are judged by their shipped cadences: {ex.GetType().Name}: {ex.Message}");
+            ViewerLogger.Warn("CollectionHealth", $"#4999 collection health could not read the collector schedule overrides; its collectors are judged by their shipped cadences: {ex.GetType().Name}: {ex.Message}");
             return Array.Empty<CollectorScheduleRow>();
         }
     }
