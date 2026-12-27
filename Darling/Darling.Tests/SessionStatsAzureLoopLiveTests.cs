@@ -97,6 +97,113 @@ public sealed class SessionStatsAzureLoopLiveTests
         }
     }
 
+    /// <summary>The budget ends after one database in every run: the first run knows one database only, the later ones know both.</summary>
+    [Fact]
+    public async Task ARunItsBudgetStopped_StoresTheWholeTotal_OrNothingWhileADatabaseWasNeverRead()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 100, ["beta"] = 5 };
+        await RunAsync(counts, TimeSpan.FromMinutes(1), async (run, stored) =>
+        {
+            Assert.NotNull(PassBudget.ReadStopNote(await run()));
+            Assert.Empty(await stored());
+
+            Assert.NotNull(PassBudget.ReadStopNote(await run()));
+            Assert.Equal(new[] { "105" }, await stored());
+
+            counts["alpha"] = 40;
+            Assert.NotNull(PassBudget.ReadStopNote(await run()));
+            Assert.Equal(new[] { "105", "45" }, await stored());
+        });
+    }
+
+    [Fact]
+    public async Task ADatabaseThatFails_KeepsItsLastCount_AndOneThatWasNeverReadDoesNotStopTheWrite()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 100, ["beta"] = 5 };
+        await RunAsync(counts, TimeSpan.Zero, async (run, stored) =>
+        {
+            Assert.Contains("closed", await run(), StringComparison.Ordinal);
+            Assert.Equal(new[] { "105" }, await stored());
+
+            counts["alpha"] = 40;
+            counts.Remove("beta");
+            Assert.Contains("beta", await run(), StringComparison.Ordinal);
+            Assert.Equal(new[] { "105", "45" }, await stored());
+        }, "closed");
+    }
+
+    /* Runs session_stats over alpha, beta and the extra databases. A database without a count does not open, and each open takes
+       perDatabase of the pass budget. */
+    private static async Task RunAsync(
+        Dictionary<string, int> counts, TimeSpan perDatabase, Func<Func<Task<string?>>, Func<Task<List<string>>>, Task> body, params string[] extra)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string to run this live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var bodySucceeded = false;
+        try
+        {
+            var clock = new HandClock();
+            var provider = new FakeAzureTargetProvider(
+                database =>
+                {
+                    clock.Advance(perDatabase);
+                    return counts.ContainsKey(database);
+                },
+                database => OneProgram(counts[database]));
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator())
+            {
+                TargetProviderOverrideForTests = _ => provider,
+                AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string>(["alpha", "beta", .. extra])),
+                PassBudgetClockForTests = clock,
+            };
+            var server = new ServerRuntime
+            {
+                Config = new MonitoredServer { Name = "t", Host = "h" },
+                ConnectionString = "Server=azure;Database=alpha",
+                Target = new CollectorTargetInfo { IsAzureSqlDb = true, Engine = CollectorTargetEngine.SqlServer },
+                StorageName = "h",
+                ServerId = LiveServerId,
+            };
+
+            await body(
+                async () => (await runner.RunAsync(SessionStatsCollector.Instance, server, ct)).Note,
+                () => ReadAsync(
+                    connection,
+                    "SELECT connection_count::text FROM collect.session_stats WHERE server_id = $1 ORDER BY collection_time",
+                    ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteAsync(cleanup, cleanupCt));
+        }
+    }
+
+    private static DataTable OneProgram(int connections)
+    {
+        var table = Programs("any").Clone();
+        table.Rows.Add("App", (long)connections, 0, connections, 0, 1L, 1L, 1L, 1L);
+        return table;
+    }
+
+    private sealed class HandClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan by) => _ticks += by.Ticks;
+    }
+
     /* alpha and beta each have another top program, and Shared is second in both and first over the server. The last five columns are
        those of the statement of one whole server. */
     private static DataTable Summary(string database)

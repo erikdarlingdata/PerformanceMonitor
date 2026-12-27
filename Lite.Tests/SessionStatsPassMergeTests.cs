@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Collectors;
@@ -59,6 +60,50 @@ public sealed class SessionStatsPassMergeTests
         Assert.Equal(connections, merged.TopHostConnections);
         Assert.Equal(databasesWithConnections, merged.DatabasesWithConnections);
         Assert.Equal(rows.Sum(r => r.TotalSessions), merged.TotalSessions);
+    }
+
+    [Theory]
+    [InlineData(30, 5)]
+    [InlineData(31, null)]
+    public void ADatabaseTheBudgetDidNotReach_CountsWithRowsOfAtMost30Minutes(int minutesLater, int? remembered)
+    {
+        var memory = new PassRowMemory();
+        Pass(memory, 0, ["a", "b"], ("a", 100), ("b", 5));
+
+        Assert.Equal(remembered, Pass(memory, minutesLater, ["A", "B"], ("A", 40)));
+    }
+
+    [Fact]
+    public void ADatabaseThatLeftTheList_IsForgotten()
+    {
+        var memory = new PassRowMemory();
+        Pass(memory, 0, ["a", "b"], ("a", 100), ("b", 5));
+
+        Assert.Equal(0, Pass(memory, 1, ["a"], ("a", 100)));
+        Assert.Null(Pass(memory, 2, ["a", "b"], ("a", 100)));
+    }
+
+    [Fact]
+    public void ADatabaseWithoutSessions_CountsAsRead()
+    {
+        var memory = new PassRowMemory();
+        Assert.Null(Pass(memory, 0, ["a", "b"], ("a", 0)));
+
+        Assert.Equal(0, Pass(memory, 1, ["a", "b"], ("b", 5)));
+    }
+
+    /* The sum of the remembered rows, or null when the pass may not be stored. A database that is listed and not read is one the
+       budget did not reach. */
+    private static int? Pass(PassRowMemory memory, int minute, string[] listed, params (string Database, int Sessions)[] read)
+    {
+        var (rows, mayStore) = memory.Complete(
+            "session_stats",
+            1,
+            listed,
+            read.ToDictionary(r => r.Database, r => r.Sessions == 0 ? new List<int>() : [r.Sessions]),
+            [],
+            new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMinutes(minute));
+        return mayStore ? rows.Sum() : null;
     }
 
     /* Each row claims 3 databases: a session can name another database than the one it was read in. */

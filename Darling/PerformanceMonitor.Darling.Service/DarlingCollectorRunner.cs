@@ -620,6 +620,9 @@ public sealed partial class DarlingCollectorRunner
        begins at the first database, which only repeats the databases the pass before it already read. */
     private readonly ConcurrentDictionary<(int ServerId, string Collector), string> _passResumeAfter = new();
 
+    /* #13667: each database's last session rows, for a pass that did not read every database. */
+    private readonly PassRowMemory _passRowMemory = new();
+
     /// <summary>The clock a pass budget is measured on. Null in production: the system clock.</summary>
     internal TimeProvider? PassBudgetClockForTests { get; set; }
 

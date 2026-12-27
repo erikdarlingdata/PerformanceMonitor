@@ -170,6 +170,13 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     List<TRow> MergePassRows(List<TRow> rows);
 
     /// <summary>
+    /// True when the stored rows are a total of the whole server, so a pass that did not read every database adds the last rows of
+    /// the others from <see cref="PassRowMemory"/> (#13667). False for a collector whose old rows are not true now, such as
+    /// blocking. Used only with <see cref="ICollectorSchemaInfo.StoresPassAsOneBatch"/>.
+    /// </summary>
+    bool CompletesPartialPass { get; }
+
+    /// <summary>
     /// Emits one row's payload through the writer in <see cref="PayloadColumns"/> order,
     /// computing any deltas via <see cref="CollectorContext.Deltas"/>.
     /// </summary>

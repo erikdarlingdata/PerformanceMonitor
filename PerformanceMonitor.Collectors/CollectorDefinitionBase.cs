@@ -106,6 +106,8 @@ public abstract class CollectorDefinitionBase<TRow> : ICollectorDefinition<TRow>
 
     public virtual List<TRow> MergePassRows(List<TRow> rows) => rows;
 
+    public virtual bool CompletesPartialPass => false;
+
     public virtual CollectorTargetEngine TargetEngine => CollectorTargetEngine.SqlServer;
 
     /// <summary>

@@ -96,6 +96,93 @@ public sealed class SessionStatsAzureLoopLiteTests : IDisposable
         Assert.Single(await ReadAsync(SummarySql));
     }
 
+    /// <summary>The budget ends after one database in every run: the first run knows one database only, the later ones know both.</summary>
+    [Fact]
+    public async Task ARunItsBudgetStopped_StoresTheWholeTotal_OrNothingWhileADatabaseWasNeverRead()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 100, ["beta"] = 5 };
+        await RunAsync(counts, TimeSpan.FromMinutes(1), async (run, stored) =>
+        {
+            Assert.NotNull(PassBudget.ReadStopNote(await run()));
+            Assert.Empty(await stored());
+
+            Assert.NotNull(PassBudget.ReadStopNote(await run()));
+            Assert.Equal(new[] { "105" }, await stored());
+
+            counts["alpha"] = 40;
+            Assert.NotNull(PassBudget.ReadStopNote(await run()));
+            Assert.Equal(new[] { "105", "45" }, await stored());
+        });
+    }
+
+    [Fact]
+    public async Task ADatabaseThatFails_KeepsItsLastCount_AndOneThatWasNeverReadDoesNotStopTheWrite()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 100, ["beta"] = 5 };
+        await RunAsync(counts, TimeSpan.Zero, async (run, stored) =>
+        {
+            Assert.Contains("closed", await run(), StringComparison.Ordinal);
+            Assert.Equal(new[] { "105" }, await stored());
+
+            counts["alpha"] = 40;
+            counts.Remove("beta");
+            Assert.Contains("beta", await run(), StringComparison.Ordinal);
+            Assert.Equal(new[] { "105", "45" }, await stored());
+        }, "closed");
+    }
+
+    /* Runs session_stats over alpha, beta and the extra databases. A database without a count does not open, and each open takes
+       perDatabase of the pass budget. */
+    private async Task RunAsync(
+        Dictionary<string, int> counts, TimeSpan perDatabase, Func<Func<Task<string?>>, Func<Task<List<string>>>, Task> body, params string[] extra)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+
+        var configDir = Path.Combine(_tempDir, "config");
+        var serverManager = new ServerManager(configDir);
+        var server = new ServerConnection { ServerName = "azure-sessions-test", DisplayName = "azure-sessions-test" };
+        serverManager.AddServer(server);
+        serverManager.GetConnectionStatus(server.Id).SqlEngineEdition = 5;
+        var serverId = RemoteCollectorService.GetServerId(server);
+
+        var clock = new HandClock();
+        var service = new RemoteCollectorService(_duckDb, serverManager, new ScheduleManager(configDir))
+        {
+            AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string>(["alpha", "beta", .. extra])),
+            AzureDatabaseReaderOverrideForTests = (database, _) =>
+            {
+                clock.Advance(perDatabase);
+                return counts.TryGetValue(database, out var connections)
+                    ? new DataTableReader(OneProgram(connections))
+                    : throw new InvalidOperationException("the login may not open " + database);
+            },
+            PassBudgetClockForTests = clock,
+        };
+
+        await body(
+            async () =>
+            {
+                await service.RunCollectorDefinitionAsync(SessionStatsCollector.Instance, server, CancellationToken.None);
+                return service.TelemetryFor(serverId).Note;
+            },
+            () => ReadAsync("SELECT CAST(connection_count AS VARCHAR) FROM session_stats ORDER BY collection_time"));
+    }
+
+    private static DataTable OneProgram(int connections)
+    {
+        var table = Programs("any").Clone();
+        table.Rows.Add("App", (long)connections, 0, connections, 0, 1L, 1L, 1L, 1L);
+        return table;
+    }
+
+    private sealed class HandClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan by) => _ticks += by.Ticks;
+    }
+
     /* alpha and beta each have another top program, and Shared is second in both and first over the server. The last five columns are
        those of the statement of one whole server. */
     private static DataTable Summary(string database)
