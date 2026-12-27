@@ -40,8 +40,8 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
 
     /// <summary>
     /// True when the per-database read on an Azure SQL Database logical server skips the databases monitored as
-    /// their own servers (<c>AzureMasterScope.SeparatelyMonitoredDatabases</c>) and <c>master</c>. The long-query
-    /// trace does, because those registrations own its session (<see cref="LongQueryTraceDatabases.CanHoldSession"/>).
+    /// their own servers (<c>AzureMasterScope.SeparatelyMonitoredDatabases</c>). Those registrations read them.
+    /// <c>master</c> stays in the list unless <see cref="SkipsMasterDatabase"/> is true.
     /// </summary>
     bool SkipsSeparatelyMonitoredDatabases { get; }
 
