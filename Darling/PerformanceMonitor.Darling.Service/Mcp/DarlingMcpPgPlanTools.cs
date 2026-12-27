@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -58,7 +59,7 @@ public sealed class DarlingMcpPgPlanTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_plans"), Description("Gets PostgreSQL execution plans captured by auto_explain, grouped by plan shape and ranked by total time. Returns the plan JSON ITSELF, not a reference. Plan redacted at collection (no statement text or literals). query_text is the statement behind queryid. queryid is a STRING: a 64-bit id a JSON number silently rounds. Window ends at as_of. Empty separates three causes: capture not configured, no statement crossed the duration threshold, or plans aged out of retention - read get_pg_plan_capture_readiness first. PostgreSQL-only; get_plan_xml covers SQL Server. <<GUIDE>> Gets execution plans captured from PostgreSQL by auto_explain, grouped by plan shape and ranked by total time. Returns the plan JSON ITSELF, not a reference to it. The plan is REDACTED at collection and that is not a limitation to work around: auto_explain emits the statement text and its filter literals verbatim, so the query text is dropped entirely and every literal inside the plan tree is replaced with a placeholder before the plan is ever stored, node types, relation names, costs, row estimates and the tree shape all survive intact, which is what a plan is read for. Each row carries query_text, the statement's normalized text from the hourly statement capture (a 400-character preview, query_text_truncated says it was cut, full_text: true returns it whole), null until that capture reaches the queryid and always null for queryid 0; join query_id to get_pg_top_queries for its call count and its timing. queryid is returned as a STRING because it is a signed 64-bit value spread over the whole int8 range: most ids exceed what a JSON number survives and a numeric wire form is silently rounded by any parser decoding numbers as IEEE-754 doubles, after which it matches nothing. When there are no plans this tool distinguishes three genuinely different causes rather than reporting one vague absence: capture is not configured on the server (with the specific missing precondition), capture is configured but this window's statements never crossed the duration threshold, or plans existed and aged out of retention. For a range that ended (as_of), the readiness readings stored up to its end decide and the text speaks of that time, and with none stored the answer is unavailable, not known. This is PostgreSQL-only and separate from get_plan_xml, which covers SQL Server. This is what bounds the page - read truncated to know whether the window held more shapes than were returned; it is observed by fetching one row past this cap, never inferred from a full page. The filter is applied in the store over EVERY capture in the window, not over the top-duration page, so a statement ranked far below the busiest shapes is still found - and an empty answer with this set genuinely means no plan for it was captured in the window.")]
+    [McpServerTool(Name = "get_pg_plans"), Description("Gets PostgreSQL execution plans captured by auto_explain, grouped by plan shape and ranked by total time. Returns the plan JSON ITSELF, not a reference. Plan redacted at collection (no statement text or literals). query_text is the statement behind queryid. queryid is a STRING: a 64-bit id a JSON number silently rounds. Window ends at as_of. Empty separates three causes: capture not configured, no statement crossed the duration threshold, or plans aged out of retention - read get_pg_plan_capture_readiness first. PostgreSQL-only; get_plan_xml covers SQL Server. <<GUIDE>> Gets execution plans captured from PostgreSQL by auto_explain, grouped by plan shape and ranked by total time. Returns the plan JSON ITSELF, not a reference to it. The plan is REDACTED at collection and that is not a limitation to work around: auto_explain emits the statement text and its filter literals verbatim, so the query text is dropped entirely and every literal inside the plan tree is replaced with a placeholder before the plan is ever stored, node types, relation names, costs, row estimates and the tree shape all survive intact, which is what a plan is read for. Each row carries query_text, the statement's normalized text from the hourly statement capture (a 400-character preview, query_text_truncated says it was cut, full_text: true returns it whole), null until that capture reaches the queryid and always null for queryid 0; join query_id to get_pg_top_queries for its call count and its timing. queryid is returned as a STRING because it is a signed 64-bit value spread over the whole int8 range: most ids exceed what a JSON number survives and a numeric wire form is silently rounded by any parser decoding numbers as IEEE-754 doubles, after which it matches nothing. When there are no plans this tool distinguishes three genuinely different causes rather than reporting one vague absence: capture is not configured on the server (with the specific missing precondition), capture is configured but this window's statements never crossed the duration threshold, or plans existed and aged out of retention. For a range that ended (as_of), the readiness readings of the two days up to its end decide and the text speaks of that time, and with none there the answer is unavailable, not known. This is PostgreSQL-only and separate from get_plan_xml, which covers SQL Server. This is what bounds the page - read truncated to know whether the window held more shapes than were returned; it is observed by fetching one row past this cap, never inferred from a full page. The filter is applied in the store over EVERY capture in the window, not over the top-duration page, so a statement ranked far below the busiest shapes is still found - and an empty answer with this set genuinely means no plan for it was captured in the window.")]
     public static async Task<string> GetPgPlans(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -390,7 +391,7 @@ public sealed class DarlingMcpPgPlanTools
             {
                 /* #12340: the engine and capture readiness answers analyze_pg_plan gives come first. plan_expired says a plan was held and aged out,
                    which is false for a SQL Server target and for a server whose capture was never set up. */
-                var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, null, cancellationToken);
+                var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, null, null, cancellationToken);
                 if (notReady != null) return notReady;
 
                 return PlanExpiredStatus(wantedQueryId, expired.Select(s => (s.Side, s.Prefix)).ToList());
@@ -732,7 +733,8 @@ public sealed class DarlingMcpPgPlanTools
     /// Internal and called by qualified name so the payload contract source check reads it as a status producer.
     /// </summary>
     internal static async Task<string?> CaptureNotSetUpStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string displayName, (DateTime StartUtc, DateTime EndUtc)? range, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string displayName, (DateTime StartUtc, DateTime EndUtc)? range,
+        StrongBox<DateTime?>? pastReadingUtc, CancellationToken cancellationToken)
     {
         var gated = await DarlingEngineCapability.NotCollectedStatusAsync(
             postgres, serverId, displayName, "pg_plan_capture", cancellationToken)
@@ -765,16 +767,26 @@ public sealed class DarlingMcpPgPlanTools
            it, so this names the specific missing step instead of listing everything that could be wrong. */
         /* #13641: a range that ended is judged by the readings stored up to its end, not by those of today. */
         var past = WatchedRange.IsPast(range);
-        var (unmet, engineLimited, known) = await UnsatisfiedFacetsAsync(postgres, serverId, past ? range!.Value.EndUtc : null, cancellationToken);
+        var (unmet, engineLimited, readAt, failed) = await UnsatisfiedFacetsAsync(postgres, serverId, past ? range!.Value.EndUtc : null, cancellationToken);
 
-        if (!known)
+        if (past && failed)
+        {
+            return PlanCaptureNotReadableStatus;
+        }
+
+        if (past && readAt is null)
         {
             return PlanCaptureNotKnownStatus;
         }
 
+        if (pastReadingUtc is not null)
+        {
+            pastReadingUtc.Value = readAt;
+        }
+
         if (unmet.Count > 0)
         {
-            return PlanCaptureNotReadyStatus(unmet, engineLimited, past);
+            return PlanCaptureNotReadyStatus(unmet, engineLimited, readAt);
         }
 
         /* #8912: nothing left to set, but the engine will not store a plan that carries a query id, so the empty answer below
@@ -797,8 +809,9 @@ public sealed class DarlingMcpPgPlanTools
         NpgsqlDataSource postgres, int serverId, string serverName, string displayName, long? wantedQueryId, int hoursBack,
         DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken = default)
     {
-        var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, serverId, displayName, (start, end), cancellationToken);
-        if (notReady != null && notReady != PlanCaptureNotKnownStatus)
+        var pastReading = new StrongBox<DateTime?>();
+        var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, serverId, displayName, (start, end), pastReading, cancellationToken);
+        if (notReady != null && notReady != PlanCaptureNotKnownStatus && notReady != PlanCaptureNotReadableStatus)
         {
             return notReady;
         }
@@ -808,36 +821,47 @@ public sealed class DarlingMcpPgPlanTools
                 postgres, "get_pg_plans", serverName, start, end, emptyAnswer: true, logger, cancellationToken);
         if (notReady != null)
         {
-            /* #13641: "not known" keeps the window floor too, so a range older than the stored data says that. */
+            /* #13641: a range nobody watched, or whose rows are gone, keeps the notice's own sentence and takes no reason, so the web
+               page's own line for it wins. An offline server says that instead. */
             var hints = JsonSerializer.SerializeToNode(notice.AsHints(), McpHelpers.JsonOptions) as System.Text.Json.Nodes.JsonObject ?? [];
-            hints["reason"] = "plan_capture_not_known";
-            hints["past_range"] = true;
-            return McpHelpers.Status("unavailable", PlanCaptureNotKnownMessage, hints);
+            var message = notReady == PlanCaptureNotReadableStatus ? PlanCaptureNotReadableMessage : PlanCaptureNotKnownMessage;
+            if (notice.WindowState is "not_watched" or "not_held")
+            {
+                message = (notice.WatchSentence ?? notice.TruncationNote) + " " + message;
+            }
+            else
+            {
+                hints["reason"] = "plan_capture_not_known";
+                hints["past_range"] = true;
+            }
+
+            return await DarlingServerOfflineNote.UnavailableOrEmptyAsync(
+                postgres, serverId, serverName, end, McpHelpers.Status("unavailable", message, hints), cancellationToken);
         }
 
-        return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, serverName, end, McpHelpers.Status("empty", NoPlanCapturedMessage(wantedQueryId, hoursBack, WatchedRange.IsPast((start, end))), notice.AsHints()), cancellationToken, start);
+        return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, serverName, end, McpHelpers.Status("empty", NoPlanCapturedMessage(wantedQueryId, hoursBack, pastReading.Value), notice.AsHints()), cancellationToken, start);
     }
 
     /// <summary>
     /// The <c>precondition</c> answer for a server whose plan capture is not ready: the message names every unmet facet, and <c>hints</c> carries
     /// <c>reason</c> and <c>unsatisfied_count</c>, which the web page builds its one plain sentence from (#7410).
     /// </summary>
-    internal static string PlanCaptureNotReadyStatus(IReadOnlyList<string> unmet, bool engineLimited = false, bool pastRange = false)
+    internal static string PlanCaptureNotReadyStatus(IReadOnlyList<string> unmet, bool engineLimited = false, DateTime? pastReadingUtc = null)
     {
         /* #8572: counted, and listed in the causal order get_pg_plan_capture_readiness uses (a facet cannot be fixed before the
            ones ahead of it), not the alphabetical order the store read returns them in. Each entry is "facet = observed". */
         var ordered = unmet
             .OrderBy(entry => DarlingPgPlanCaptureReadinessReader.CausalRank(entry.Split(" = ", 2)[0]))
             .ToList();
-        if (pastRange)
+        if (pastReadingUtc is { } readAt)
         {
             return McpHelpers.Status(
                 "precondition",
-                "At the end of the asked range this server could not capture execution plans, going by the newest readiness readings stored up to then, "
+                "At the end of the asked range this server could not capture execution plans, going by the newest readiness readings stored up to then, read at " + McpHelpers.FormatUtcInstant(readAt) + ", "
                 + "so the empty result is no proof that no statement was slow. " + CountText.Plural(unmet.Count, "unsatisfied precondition")
                 + " then, from pg_plan_capture_readiness, in the order they have to be fixed in: " + string.Join(" | ", ordered)
                 + ". The settings may have been different earlier in the range and may be different now. "
-                + "get_pg_plan_capture_readiness with the same as_of returns the readings of that time."
+                + "get_pg_plan_capture_readiness with the same as_of and hours_back 48 returns the readings of that time."
                 + (engineLimited ? " " + PlanAttributionPastRangeLead + PlanAttributionEngineLimitMessage : string.Empty),
                 new { reason = "plan_capture_not_ready", unsatisfied_count = unmet.Count, engine_limited = engineLimited, past_range = true });
         }
@@ -871,11 +895,21 @@ public sealed class DarlingMcpPgPlanTools
 
     /// <summary>#13641: the answer for a past range with no readiness reading stored up to its end.</summary>
     internal const string PlanCaptureNotKnownMessage =
-        "It is not known whether plan capture worked on this server in the asked range: no readiness reading is stored up to the end of it. "
-        + "The empty result is therefore no proof about any statement. get_pg_plan_capture_readiness without as_of shows the settings of today.";
+        "It is not known whether plan capture worked on this server in the asked range: no readiness reading is stored from the two days before its end. "
+        + NotKnownTail;
+
+    /// <summary>#13641: the same answer when the store refused or failed the read, which says nothing about what is stored.</summary>
+    internal const string PlanCaptureNotReadableMessage =
+        "It is not known whether plan capture worked on this server in the asked range: no readiness reading could be read. " + NotKnownTail;
+
+    private const string NotKnownTail =
+        "The empty result is therefore no proof about any statement. get_pg_plan_capture_readiness without as_of shows the settings of today.";
 
     private static readonly string PlanCaptureNotKnownStatus =
         McpHelpers.Status("unavailable", PlanCaptureNotKnownMessage, new { reason = "plan_capture_not_known", past_range = true });
+
+    private static readonly string PlanCaptureNotReadableStatus =
+        McpHelpers.Status("unavailable", PlanCaptureNotReadableMessage, new { reason = "plan_capture_not_known", past_range = true });
 
     /// <summary>#13641: says that the engine limit after it was read at the end of a past range.</summary>
     private const string PlanAttributionPastRangeLead = "The readiness readings stored up to the end of the asked range showed this limit then. ";
@@ -884,8 +918,8 @@ public sealed class DarlingMcpPgPlanTools
     /// The empty answer once capture is configured, split by whether a queryid was asked for. The queryid filter runs in
     /// SQL over every capture in the window (#3533), so "no plan was captured" is a fact, not a page verdict.
     /// </summary>
-    internal static string NoPlanCapturedMessage(long? wantedQueryId, int hoursBack, bool pastRange = false) =>
-        pastRange ? NoPlanCapturedInPastRangeMessage(wantedQueryId, hoursBack) : wantedQueryId is null
+    internal static string NoPlanCapturedMessage(long? wantedQueryId, int hoursBack, DateTime? pastReadingUtc = null) =>
+        pastReadingUtc is { } readAt ? NoPlanCapturedInPastRangeMessage(wantedQueryId, hoursBack, readAt) : wantedQueryId is null
         ? $"Capture is configured on this server and nothing was captured {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}: "
           + "this read has no filter, so that is a fact about every statement, not about a page of them. "
           + "Two things produce it and they are different: no statement ran longer than "
@@ -906,27 +940,29 @@ public sealed class DarlingMcpPgPlanTools
           + "plan_content_retention_days; widen hours_back to reach further back.";
 
     /// <summary>#13641: the empty answer for a past range. The readings at its end do not show that capture worked for the whole of it.</summary>
-    private static string NoPlanCapturedInPastRangeMessage(long? wantedQueryId, int hoursBack) =>
+    private static string NoPlanCapturedInPastRangeMessage(long? wantedQueryId, int hoursBack, DateTime readAtUtc) =>
         (wantedQueryId is null
             ? $"Nothing was captured in the asked range of {CountText.Plural(hoursBack, "hour")}, and this read has no filter, so that is a fact about every statement. "
             : $"Every capture in the asked range of {CountText.Plural(hoursBack, "hour")} was searched for this query_id and none matches. ")
-        + "The newest readiness readings stored up to the end of the range showed nothing left to set up then. That does not show that capture worked "
-        + "for the whole range: a setting may have changed inside it, and get_pg_plan_capture_readiness with the same as_of returns those readings. "
+        + $"The newest readiness readings stored up to the end of the range, read at {McpHelpers.FormatUtcInstant(readAtUtc)}, showed nothing left to set up then. That does not show that capture worked "
+        + "for the whole range: a setting may have changed inside it, and get_pg_plan_capture_readiness with the same as_of and hours_back 48 returns those readings. "
         + (wantedQueryId is null
             ? "Where capture worked, either no statement ran longer than auto_explain.log_min_duration, or plans were captured and have aged out under "
               + "plan_content_retention_days; widen hours_back to tell those apart."
             : "The statement may not have run in the range, which get_pg_top_queries can confirm, or it ran and never crossed auto_explain.log_min_duration, "
-              + "or capture was not working when it ran. A plan captured before this range has aged out under plan_content_retention_days; widen hours_back to reach further back.");
+              + "or capture was not working when it ran. A plan captured before this range is not in this answer; widen hours_back to reach it, as far as plan_content_retention_days keeps it.");
 
     /// <summary>
     /// The unsatisfied readiness facets, newest reading per facet. Read directly rather than through the
     /// readiness tool so this stays a fact lookup rather than one MCP tool narrating another's prose.
     /// </summary>
-    private static async Task<(List<string> Unmet, bool EngineLimited, bool Known)> UnsatisfiedFacetsAsync(NpgsqlDataSource postgres, int serverId,
+    private static async Task<(List<string> Unmet, bool EngineLimited, DateTime? NewestReadingUtc, bool Failed)> UnsatisfiedFacetsAsync(NpgsqlDataSource postgres, int serverId,
         DateTime? pastEndUtc, CancellationToken cancellationToken = default)
     {
-        /* #13641: for a past range every facet comes back, met ones too, so that "no reading" differs from "all met". */
-        var known = pastEndUtc is null;
+        /* #13641: for a past range every facet comes back, met ones too, so that "no reading" differs from "all met". A reading older
+           than the collector's own lookback before the end decides nothing. */
+        DateTime? newestReading = null;
+        var failed = false;
         var unmet = new List<string>();
         var engineLimited = false;
 
@@ -943,10 +979,11 @@ public sealed class DarlingMcpPgPlanTools
             """;
 
         const string pastSql = """
-            SELECT DISTINCT ON (facet) facet, observed, detail, is_satisfied
+            SELECT DISTINCT ON (facet) facet, observed, detail, is_satisfied, collection_time
             FROM pg_plan_capture_readiness
             WHERE server_id = $1
             AND   collection_time <= $2
+            AND   collection_time >= $3
             ORDER BY facet, collection_time DESC
             """;
 
@@ -958,16 +995,21 @@ public sealed class DarlingMcpPgPlanTools
             if (pastEndUtc is { } end)
             {
                 DarlingMcpReadParameters.AddTimestamp(command, end);
+                DarlingMcpReadParameters.AddTimestamp(command, end - DarlingCollectorRunner.AutoExplainReadinessLookback);
             }
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
             while (await reader.ReadAsync(cancellationToken))
             {
-                known = true;
-                if (pastEndUtc is not null && !reader.IsDBNull(3) && reader.GetBoolean(3))
+                if (pastEndUtc is not null)
                 {
-                    continue;
+                    var readAt = DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc);
+                    newestReading = newestReading is { } newest && newest > readAt ? newest : readAt;
+                    if (!reader.IsDBNull(3) && reader.GetBoolean(3))
+                    {
+                        continue;
+                    }
                 }
 
                 var facet = reader.IsDBNull(0) ? "(unnamed)" : reader.GetString(0);
@@ -987,10 +1029,11 @@ public sealed class DarlingMcpPgPlanTools
         catch (PostgresException)
         {
             /* An older store without the readiness table. Silence is correct: the caller falls through to
-               the generic answer, which is less specific but not wrong. */
+               the generic answer, which is less specific but not wrong. A past range says that the read failed. */
+            failed = true;
         }
 
-        return (unmet, engineLimited, known);
+        return (unmet, engineLimited, newestReading, failed);
     }
 
     /// <summary>

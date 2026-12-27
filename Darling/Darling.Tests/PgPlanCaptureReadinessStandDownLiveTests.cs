@@ -184,15 +184,15 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
 
     /// <summary>
     /// #13641: the range is (7 h ago, 6 h ago]. The newest reading up to its end decides, and a later one does not.
-    /// Each seed is minutes ago and whether <c>library_loaded</c> was met. No reason means the empty answer for a set up target,
-    /// which is unavailable here because no plan was ever stored.
+    /// Each seed is minutes ago and whether <c>library_loaded</c> was met. No reason means the empty answer for a set up target.
     /// </summary>
     [Theory]
     [InlineData("off then, on today", new[] { 480 }, new[] { false }, new[] { 30 }, "precondition", "plan_capture_not_ready")]
-    [InlineData("on then, off today", new[] { 480 }, new[] { true }, new[] { 30 }, "unavailable", null)]
-    [InlineData("switched on inside the range", new[] { 480, 390 }, new[] { false, true }, new[] { 30 }, "unavailable", null)]
+    [InlineData("on then, off today", new[] { 480 }, new[] { true }, new[] { 30 }, "empty", null)]
+    [InlineData("switched on inside the range", new[] { 480, 390 }, new[] { false, true }, new[] { 30 }, "empty", null)]
     [InlineData("switched off inside the range", new[] { 480, 390 }, new[] { true, false }, new[] { 30 }, "precondition", "plan_capture_not_ready")]
     [InlineData("no reading up to the end", new int[0], new bool[0], new[] { 30 }, "unavailable", "plan_capture_not_known")]
+    [InlineData("only a reading 10 days before the end", new[] { 14760 }, new[] { false }, new[] { 30 }, "unavailable", "plan_capture_not_known")]
     public async Task APastRange_IsJudgedByTheReadingsStoredUpToItsEnd(
         string name, int[] minutesAgo, bool[] met, int[] laterMinutesAgo, string status, string? reason)
     {
@@ -214,6 +214,8 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
         await WithStoreAsync(cs!, seeds, async (postgres, connection, ct) =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            /* The range was watched and the store holds plans from before it, so the window notice leaves the answer as it is. */
+            await SeedWatchedRangeAsync(connection, now, ct);
             var answer = await DarlingMcpPgPlanTools.GetPgPlans(
                 postgres, ServerName, 1, 10, as_of: now.AddHours(-6).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct);
             var root = JsonDocument.Parse(answer).RootElement;
@@ -225,6 +227,46 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
                 Assert.True(root.GetProperty("hints").GetProperty("past_range").GetBoolean());
             }
         });
+    }
+
+    /// <summary>
+    /// #13641: the server was added after the range, so the web page's sentence about that wins over "not known".
+    /// </summary>
+    [Fact]
+    public async Task ARangeBeforeTheServerWasAdded_KeepsThatSentence_OnTheWebPage()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live plan-capture stand-down test.");
+
+        await WithStoreAsync(cs!, [new(30, true)], async (postgres, connection, ct) =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var asOf = now.AddHours(-6).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            var reply = await DarlingMcpPgPlanTools.GetPgPlans(postgres, ServerName, 1, 10, as_of: asOf, cancellationToken: ct);
+
+            var shown = await WebDataStartNote.AddAsync(postgres, "get_pg_plans", ServerName, 1, asOf, reply, null, ct, now.AddHours(-5));
+            var hints = JsonDocument.Parse(shown).RootElement.GetProperty("hints");
+
+            Assert.True(hints.TryGetProperty("range_line", out _), shown);
+            Assert.False(hints.TryGetProperty("reason", out _), shown);
+        });
+    }
+
+    /// <summary>A collector run every five minutes over (7 h ago, 6 h ago], and one plan stored before it.</summary>
+    private static async Task SeedWatchedRangeAsync(NpgsqlConnection connection, DateTime now, CancellationToken ct)
+    {
+        for (var minutes = 425; minutes >= 355; minutes -= 5)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+VALUES ($1, $2, $3, $4, $5, 'SUCCESS')",
+                CollectionIdGenerator.Next(), ServerId, ServerName, Collector, DarlingMcpTestData.Naive(now.AddMinutes(-minutes)));
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_plan_capture (collection_id, collection_time, server_id, server_name, query_id, plan_hash, duration_ms, node_count, top_node_type, plan_json)
+VALUES ($1, $2, $3, $4, 1, 'SEEDED', 10, 1, 'Seeded', '{}')",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-900)), ServerId, ServerName);
     }
 
     /// <summary>
@@ -364,6 +406,7 @@ VALUES ($1, $2, $3, $4, $5, $6::boolean, $7, $8)",
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_plan_capture_readiness WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_plan_capture WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collector_state WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
