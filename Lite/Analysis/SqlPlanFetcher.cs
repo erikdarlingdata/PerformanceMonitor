@@ -22,8 +22,8 @@ public class SqlPlanFetcher : IPlanFetcher, IQueryStorePlanSource
     private readonly DuckDbInitializer? _store;
 
     /// <param name="serverManager">The registered servers and their last connection check.</param>
-    /// <param name="store">Holds the engine edition to use when the last connection check did not read one (#13652).</param>
-    public SqlPlanFetcher(ServerManager serverManager, DuckDbInitializer? store = null)
+    /// <param name="store">Holds the engine edition to use when the last connection check did not read one (#13652). Null leaves it unknown.</param>
+    public SqlPlanFetcher(ServerManager serverManager, DuckDbInitializer? store)
     {
         _serverManager = serverManager;
         _store = store;
@@ -47,7 +47,8 @@ public class SqlPlanFetcher : IPlanFetcher, IQueryStorePlanSource
         var edition = _serverManager.GetConnectionStatus(server.Id).SqlEngineEdition;
         /* On a pool thread: the store read can wait for a lock, and the caller's time limit must still end the fetch. */
         if (edition == CollectorEngineCapability.UnknownEngineEdition && _store is { } store && !string.IsNullOrWhiteSpace(databaseName))
-            edition = await Task.Run(() => McpEngineCapability.EngineEditionAsync(new LocalDataService(store), serverId), cancellationToken);
+            edition = await Task.Run(() => McpEngineCapability.EngineEditionAsync(new LocalDataService(store), serverId), cancellationToken)
+                .WaitAsync(cancellationToken);
 
         return _serverManager.CredentialResolver.GetLivePlanConnectionString(server, edition, databaseName);
     }

@@ -223,23 +223,46 @@ public sealed class QueryStoreRegressionLivePlanHoldOffTests : IClassFixture<Sha
         Assert.DoesNotContain(SlowDb, result.Slow ?? new HashSet<string>());
     }
 
-    /// <summary>#13652: a connection per database opens inside the read. A login the budget cut says nothing about the database (#12925).</summary>
-    [Fact]
-    public async Task ADatabaseWhoseConnectionTookTheBudget_IsNotCalledSlow()
+    /// <summary>
+    /// #13652: with a connection per database, only the read after the login decides about the hold. The clock is set by the test: the login
+    /// and the read each take their share of the 1 s budget. A login of the whole budget never opens. A plan that arrived is kept.
+    /// </summary>
+    [Theory]
+    [InlineData(1000, 0, false)]
+    [InlineData(700, 300, false)]
+    [InlineData(200, 800, true)]
+    public async Task OnlyTheReadAfterTheLogin_HoldsADatabaseWithItsOwnConnection(int loginMs, int readMs, bool held)
     {
-        var planIds = new Dictionary<string, IReadOnlyList<long>> { [SlowDb] = new long[] { 2 } };
-        var budget = TimeSpan.FromMilliseconds(200);
-        using var deadline = new CancellationTokenSource();
+        await SeedRegressedAsync(SlowDb, 1, 51);
+        await SeedRegressedAsync(SlowDb, 2, 52);
+        _arrivesBeforeTheCut = 51;
+        LiveQueryStorePlanFetch perDatabase = (planIds, budget, ct) => LocalDataService.ReadQueryStorePlansPerDatabaseAsync(
+            planIds, budget,
+            async (_, token) =>
+            {
+                if (!_slowAnswers)
+                    _clock.Advance(TimeSpan.FromMilliseconds(loginMs));
+                if (!_slowAnswers && readMs == 0)
+                    await Task.Delay(Timeout.Infinite, token);
+                return (null, (name, ids, seconds, readToken) =>
+                {
+                    if (!_slowAnswers)
+                        _clock.Advance(TimeSpan.FromMilliseconds(readMs));
+                    return ReadPlansAsync(name, ids, seconds, readToken);
+                });
+            },
+            ct, _clock);
 
-        var result = await LocalDataService.ReadQueryStorePlansAsync(planIds, budget, async (database, ids, seconds, token) =>
-        {
-            await Task.Delay(budget, CancellationToken.None);
-            deadline.Cancel();
-            throw new LocalDataService.CutPlanOpenException(token);
-        }, deadline.Token);
+        var first = await ReadAsync(fetch: perDatabase);
+        Assert.Contains(SlowDb, Note(first), StringComparison.Ordinal);
+        if (readMs > 0)
+            Assert.Equal("(51)", Value(first, 1));
 
-        Assert.True(result.Problems.ContainsKey(SlowDb));
-        Assert.DoesNotContain(SlowDb, result.Slow ?? new HashSet<string>());
+        _asked.Clear();
+        _slowAnswers = true;
+        await ReadAsync(fetch: perDatabase);
+
+        Assert.Equal(held ? 0 : 1, _asked.Count);
     }
 
     private async Task<IReadOnlyDictionary<long, string>?> ReadPlansAsync(
@@ -322,5 +345,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $9, 100, $1, 'SELECT 1', 
         internal void Advance(TimeSpan by) => _now += by;
 
         public override DateTimeOffset GetUtcNow() => _now;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _now.UtcTicks;
     }
 }

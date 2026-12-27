@@ -126,6 +126,10 @@ public sealed class PgPlanFetcherSqlTests
         Assert.Contains("qs.statement_start_offset = @stmt_start", sql, StringComparison.Ordinal);
         Assert.Contains("qs.statement_end_offset = @stmt_end", sql, StringComparison.Ordinal);
         AssertReadOnly(sql);
+
+        /* #13652: an Azure SQL Database refuses a call into another database, so a read without a known one names none. */
+        Assert.DoesNotContain("master", PgPlanFetcher.PlanBySqlHandleStatement(null), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("[AppDb].sys.sp_executesql", PgPlanFetcher.PlanBySqlHandleStatement("[AppDb]"), StringComparison.Ordinal);
     }
 
     /// <summary>#13652: an Azure SQL Database shows a plan only to a connection in its own database and refuses a call into another one.</summary>
@@ -144,8 +148,6 @@ public sealed class PgPlanFetcherSqlTests
         var connection = await fetcher.LivePlanConnectionStringAsync(1, database, TestContext.Current.CancellationToken);
 
         Assert.Equal(expected, new SqlConnectionStringBuilder(connection).InitialCatalog);
-        Assert.DoesNotContain("master", PgPlanFetcher.PlanBySqlHandleStatement(null), StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("[AppDb].sys.sp_executesql", PgPlanFetcher.PlanBySqlHandleStatement("[AppDb]"), StringComparison.Ordinal);
     }
 
     [Fact]

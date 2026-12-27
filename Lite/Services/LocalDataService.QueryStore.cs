@@ -1341,27 +1341,38 @@ OPTION(RECOMPILE);',
     internal static Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> FetchQueryStorePlansPerDatabaseAsync(
         Func<string, string> connectionStringFor, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
         CancellationToken cancellationToken) =>
-        ReadQueryStorePlansAsync(
+        ReadQueryStorePlansPerDatabaseAsync(
             planIdsByDatabase, budget,
-            async (databaseName, planIds, seconds, token) =>
+            async (databaseName, token) =>
             {
-                using var connection = new SqlConnection(connectionStringFor(databaseName));
+                var connection = new SqlConnection(connectionStringFor(databaseName));
                 try
                 {
                     await connection.OpenAsync(token);
                 }
-                catch (Exception ex) when (ex is OperationCanceledException or SqlException && token.IsCancellationRequested)
+                catch
                 {
-                    throw new CutPlanOpenException(token);
+                    connection.Dispose();
+                    throw;
                 }
 
-                return await ReadDatabasePlansAsync(connection, databaseName, planIds, seconds, token);
+                return (connection, (name, planIds, seconds, readToken) => ReadDatabasePlansAsync(connection, name, planIds, seconds, readToken));
             },
-            cancellationToken, LivePlanFetchConnections);
+            cancellationToken);
 
-    /// <summary>The budget ran out while a database's connection was still opening (#13652). A slow login says nothing about the
-    /// database's Query Store (#12925), so it does not count as slow.</summary>
-    internal sealed class CutPlanOpenException(CancellationToken cancellationToken) : OperationCanceledException(cancellationToken);
+    /// <summary>
+    /// #13652: opens one database's own connection and gives the read bound to it. The loop disposes the connection after the read. Null when
+    /// the worker's connection is used, which its worker owns.
+    /// </summary>
+    internal delegate Task<(IDisposable? Connection, QueryStoreDatabasePlanRead Read)> QueryStoreDatabaseOpen(
+        string databaseName, CancellationToken cancellationToken);
+
+    /// <summary>The loop of <see cref="FetchQueryStorePlansPerDatabaseAsync"/> over <paramref name="open"/> (a test seam).</summary>
+    internal static Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansPerDatabaseAsync(
+        IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, QueryStoreDatabaseOpen open,
+        CancellationToken cancellationToken, TimeProvider? clock = null) =>
+        ReadOpenedQueryStorePlansAsync(
+            planIdsByDatabase, budget, (_, _) => Task.FromResult(open), LivePlanFetchConnections, clock ?? TimeProvider.System, cancellationToken);
 
     /// <summary>#11245: the most connections one live plan fetch opens, one database in flight on each.</summary>
     internal const int LivePlanFetchConnections = 4;
@@ -1393,17 +1404,31 @@ OPTION(RECOMPILE);',
     /// #11245: the loop with a connection per worker. Worker 0 starts taking databases at once and each other worker joins when its own start
     /// returns, so a slow extra open never delays the reads the first connection can already make.
     /// </summary>
-    internal static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
+    internal static Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
         IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, QueryStorePlanWorkerStart start,
-        CancellationToken cancellationToken, int concurrency = 1)
+        CancellationToken cancellationToken, int concurrency = 1) =>
+        ReadOpenedQueryStorePlansAsync(
+            planIdsByDatabase, budget,
+            async (worker, token) =>
+            {
+                var read = await start(worker, token);
+                return (_, _) => Task.FromResult<(IDisposable?, QueryStoreDatabasePlanRead)>((null, read));
+            },
+            concurrency, TimeProvider.System, cancellationToken);
+
+    /// <summary>The one loop under both forms: a worker starts, then for each database it takes it opens, reads and disposes.</summary>
+    private static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadOpenedQueryStorePlansAsync(
+        IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
+        Func<int, CancellationToken, Task<QueryStoreDatabaseOpen>> start, int concurrency, TimeProvider clock, CancellationToken cancellationToken)
     {
-        var started = System.Diagnostics.Stopwatch.StartNew();
+        var startedAt = clock.GetTimestamp();
+        TimeSpan Elapsed() => clock.GetElapsedTime(startedAt);
         var plans = new Dictionary<(string DatabaseName, long PlanId), string>();
         var problems = new Dictionary<string, string>(StringComparer.Ordinal);
         var slow = new HashSet<string>(StringComparer.Ordinal);
         var gate = new object();
 
-        int SecondsLeft() => Math.Max(1, (int)Math.Ceiling((budget - started.Elapsed).TotalSeconds));
+        int SecondsLeft() => Math.Max(1, (int)Math.Ceiling((budget - Elapsed()).TotalSeconds));
 
         /* #11245: up to <concurrency> databases are read at once, each worker taking the next one not yet taken. */
         var databases = planIdsByDatabase.ToList();
@@ -1414,10 +1439,10 @@ OPTION(RECOMPILE);',
 
         async Task WorkAsync(int worker)
         {
-            QueryStoreDatabasePlanRead read;
+            QueryStoreDatabaseOpen open;
             try
             {
-                read = await start(worker, allTaken.Token);
+                open = await start(worker, allTaken.Token);
             }
             catch (Exception)
             {
@@ -1435,15 +1460,19 @@ OPTION(RECOMPILE);',
                 }
 
                 var (databaseName, planIds) = (databases[i].Key, databases[i].Value);
-                if (started.Elapsed >= budget || cancellationToken.IsCancellationRequested)
+                if (Elapsed() >= budget || cancellationToken.IsCancellationRequested)
                 {
                     lock (gate) problems[databaseName] = "the budget ran out before this database was read";
                     continue;
                 }
 
-                var readStarted = started.Elapsed;
+                /* Null until the database's connection is open: a slow login says nothing about its Query Store (#12925). */
+                TimeSpan? readStarted = null;
+                IDisposable? connection = null;
                 try
                 {
+                    (connection, var read) = await open(databaseName, cancellationToken);
+                    readStarted = Elapsed();
                     var found = await read(databaseName, planIds, SecondsLeft(), cancellationToken);
                     lock (gate)
                     {
@@ -1463,12 +1492,14 @@ OPTION(RECOMPILE);',
                        not yet taken are named by the caller below. */
                     lock (gate)
                     {
-                        problems[databaseName] = "the budget ran out while this database was being read";
+                        problems[databaseName] = readStarted is null
+                            ? "the budget ran out while the connection to this database was opening"
+                            : "the budget ran out while this database was being read";
 
                         /* #12908: a database is slow only when its own read had half the budget or more. One that started late was cut
                            by the time the others took. */
-                        var readUntil = started.Elapsed < budget ? started.Elapsed : budget;
-                        if (ex is not CutPlanOpenException && readUntil - readStarted >= budget / 2)
+                        var readUntil = Elapsed() is var now && now < budget ? now : budget;
+                        if (readUntil - readStarted >= budget / 2)
                             slow.Add(databaseName);
 
                         if (ex is CutPlanReadException cut)
@@ -1482,6 +1513,10 @@ OPTION(RECOMPILE);',
                 catch (SqlException ex)
                 {
                     lock (gate) problems[databaseName] = "the database could not be read (" + PerformanceMonitorLite.Mcp.McpQueryStoreLivePlans.Short(ex.Message) + ")";
+                }
+                finally
+                {
+                    connection?.Dispose();
                 }
             }
         }

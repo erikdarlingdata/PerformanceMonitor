@@ -1161,8 +1161,8 @@ public sealed partial class DarlingWorker
 
         var planFetcher = new PgPlanFetcher(
             serverId => ConnectedRuntime(serverId)?.ConnectionString,
-            _logger,
-            (serverId, _) => Task.FromResult(ConnectedRuntime(serverId)?.Target.IsAzureSqlDb == true));
+            (serverId, _) => Task.FromResult(ConnectedRuntime(serverId)?.Target.IsAzureSqlDb == true),
+            _logger);
         /* #3916 PR B: pages wait out a hold-back window, so the flush re-reads the mute registry — a mute
            written inside the window drops the queued page. The read fails OPEN (logged, "not muted"): the
            finding already passed the queue-time mute filter in PgFindingStore. */

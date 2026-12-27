@@ -406,12 +406,6 @@ public partial class ServerTab : UserControl
                 if (string.IsNullOrEmpty(planXml))
                     planXml = await FetchPlanByHash(stats.QueryHash, stats.DatabaseName);
                 break;
-            case QueryStatsHistoryRow hist:
-                label = "Est Plan - History";
-                // History rows no longer carry per-row plan XML — fetch on demand by hash
-                if (!string.IsNullOrEmpty(hist.QueryHash))
-                    planXml = await FetchPlanByHash(hist.QueryHash, databaseName: null);
-                break;
             case ProcedureStatsRow proc:
                 label = $"Est Plan - {proc.FullName}";
                 queryText = proc.FullName;

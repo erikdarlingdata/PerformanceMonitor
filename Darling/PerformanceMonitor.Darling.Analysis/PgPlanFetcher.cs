@@ -71,12 +71,12 @@ FROM sys.dm_exec_text_query_plan(CONVERT(varbinary(64), @plan_handle, 1), @state
     private readonly Func<int, CancellationToken, Task<bool>>? _isAzureSqlDatabase;
 
     /// <param name="connectionStringResolver">The registration's connection string of a server id, or null.</param>
-    /// <param name="logger">Where a failed fetch is logged.</param>
-    /// <param name="isAzureSqlDatabase">Whether a server id is an Azure SQL Database (#13652). Without it, every plan is read on the
+    /// <param name="isAzureSqlDatabase">Whether a server id is an Azure SQL Database (#13652). With null, every plan is read on the
     /// registration's connection.</param>
+    /// <param name="logger">Where a failed fetch is logged.</param>
     public PgPlanFetcher(
-        Func<int, string?> connectionStringResolver, ILogger? logger = null,
-        Func<int, CancellationToken, Task<bool>>? isAzureSqlDatabase = null)
+        Func<int, string?> connectionStringResolver, Func<int, CancellationToken, Task<bool>>? isAzureSqlDatabase,
+        ILogger? logger = null)
     {
         _connectionStringResolver = connectionStringResolver ?? throw new ArgumentNullException(nameof(connectionStringResolver));
         _logger = logger;
