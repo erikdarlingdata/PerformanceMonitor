@@ -77,6 +77,10 @@ public sealed record AlertServerSnapshot(
     /// dedup keys do not change.</summary>
     public bool ServerNameIsShared { get; init; }
 
+    /// <summary>True for a PostgreSQL server (#13784). Its blocking and deadlock checks run outside the engine and keep their
+    /// watermarks in the rows the engine uses for a SQL Server, so the engine leaves both alerts to them.</summary>
+    public bool IsPostgreSql { get; init; }
+
     /// <summary>The server string the dedup fingerprint hashes: the display name, plus the store id when the
     /// name is shared with another registration (see <see cref="AlertFingerprint.ServerIdentity"/>). Mute contexts and
     /// everything shown keep <see cref="ServerName"/>; only fingerprint inputs use this.</summary>

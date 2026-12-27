@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -150,6 +151,56 @@ public sealed class StatementScrubEndToEndLiveTests
                 "SELECT count(DISTINCT collection_time)::text FROM query_snapshots WHERE server_id = " + CollectSnapshotsId, ct)));
             Assert.Equal("0", storedBeforeTheLast);
             Assert.Contains("broken", result.Note, StringComparison.Ordinal);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #13784: each deadlock run leaves which databases it read, for the alert's clear: one that failed keeps its last read, and a run that
+    /// failed in all of them is no read. A run of a boxed server reads the server in one statement.
+    /// </summary>
+    [Fact]
+    public async Task Deadlocks_EachRunRecordsTheDatabasesItRead()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await OpenAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            var failing = new HashSet<string> { "beta" };
+            CollectorReads Reads() => CollectorReads.Of(CollectDeadlocksId, ["deadlocks"], (_, _) => 1)[0];
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), null);
+            runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
+            runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(database =>
+                failing.Contains(database) ? throw new InvalidOperationException("no answer") : DeadlocksReader(withPlan: false));
+
+            var before = DateTime.UtcNow.AddMilliseconds(-1);
+            await runner.RunAsync(DeadlocksCollector.Instance, Server(CollectDeadlocksId, azure: true), ct);
+            Assert.True(EventAlertStanding.ReadAfter([Reads()], "alpha", before));
+            Assert.False(EventAlertStanding.ReadAfter([Reads()], "beta", before));
+            Assert.True(EventAlertStanding.ReadAfter([Reads()], "dropped", before));
+
+            var alphaRead = Reads().DatabaseReads!["alpha"];
+            failing.Add("alpha");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(DeadlocksCollector.Instance, Server(CollectDeadlocksId, azure: true), ct));
+            Assert.Equal((alphaRead, alphaRead), (Reads().NewestRun, Reads().DatabaseReads!["alpha"]));
+
+            failing.Clear();
+            await runner.RunAsync(DeadlocksCollector.Instance, Server(CollectDeadlocksId, azure: true), ct);
+            Assert.True(Reads().DatabaseReads!["alpha"] > alphaRead);
+            Assert.True(EventAlertStanding.ReadAfter([Reads()], "beta", before));
+
+            var both = Reads().NewestRun;
+            await runner.RunAsync(DeadlocksCollector.Instance, Server(CollectDeadlocksId, azure: false), ct);
+            Assert.Null(Reads().DatabaseReads);
+            Assert.True(Reads().NewestRun > both);
             bodySucceeded = true;
         }
         finally

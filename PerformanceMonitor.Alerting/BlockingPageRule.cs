@@ -76,6 +76,13 @@ public static class BlockingPageRule
         return new Decision(gate.Fire, gate.Active, gate.Watermark, keptMark, keptCountMark);
     }
 
+    /// <summary>True when a wait of 15 seconds or more, or one at the wait bar, is newer than the marks of the last page.</summary>
+    internal static bool HasNewWait(int newestLongWaitStamp, int longWaitMark, int newestCountWaitStamp, int countWaitMark)
+    {
+        int tolerance = (int)NewEventAdvance.TotalSeconds;
+        return newestLongWaitStamp > longWaitMark + tolerance || newestCountWaitStamp > countWaitMark + tolerance;
+    }
+
     /* Seconds since 2020 fit the watermark's integer column past 2080. */
     private static readonly DateTime LongWaitStampEpoch = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
 

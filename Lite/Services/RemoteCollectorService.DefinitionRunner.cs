@@ -632,7 +632,6 @@ public partial class RemoteCollectorService
                     if (passRows is not null)
                     {
                         passRows.AddRange(batch);
-                        passReached.Add(databaseName);
                     }
                     else if (batch.Count > 0)
                     {
@@ -642,6 +641,8 @@ public partial class RemoteCollectorService
                         dbStorageMs = storageSlice.ElapsedMilliseconds;
                         storageMs += dbStorageMs;
                     }
+
+                    passReached.Add(databaseName);
 
                     /* #2472: this database's slice, counted even when its batch was empty — an empty batch
                        still paid for its read, and that read is in the blended total the rollup is a ratio
@@ -789,11 +790,11 @@ public partial class RemoteCollectorService
 
             context.CurrentDatabaseName = null;
 
-            /* The record is of the query snapshots alone: another collector's pass must not stand for the last capture of a database. */
-            var recordsReach = passRows is not null && definition.Name == QuerySnapshotsCollector.Instance.Name;
-            if (recordsReach && passReached.Count < databases.Count)
+            /* Each collector has its own record: another collector's pass must not stand for the last read of a database. */
+            var reach = SnapshotPassReach.For(definition.Name);
+            if (passRows is not null && passReached.Count < databases.Count)
             {
-                SnapshotPassReach.Shared.PartialPassWrites(serverId);
+                reach?.PartialPassWrites(serverId);
             }
 
             if (passRows is { Count: > 0 })
@@ -803,10 +804,10 @@ public partial class RemoteCollectorService
                 storageMs += passStorage.ElapsedMilliseconds;
             }
 
-            if (recordsReach)
+            /* An empty list is no read at all for an event collector. */
+            if (passRows is not null || databases.Count > 0)
             {
-                SnapshotPassReach.Shared.PassEnded(
-                    serverId, databases, passReached, collectionTime, storedRows: passRows!.Count > 0);
+                reach?.PassEnded(serverId, databases, passReached, collectionTime, storedRows: passRows is { Count: > 0 });
             }
 
             if (passNote is null)
@@ -1685,6 +1686,12 @@ public partial class RemoteCollectorService
            REQUIRED so the compiler names every sibling site, and this assignment is the reason Note is a
            computed property here rather than a settable one. */
         telemetry.Measurements.AddRange(context.Measurements);
+
+        /* #13784: the whole server was read in one statement and stored. An abandoned or failed run does not get here. */
+        if (!definition.RunsPerDatabase(context.Target))
+        {
+            SnapshotPassReach.For(definition.Name)?.PassEnded(serverId, [], [], collectionTime, storedRows: rowsWritten > 0);
+        }
 
         _logger?.LogDebug("Collected {RowCount} {Collector} rows for server '{Server}'", rowsWritten, definition.Name, server.DisplayName);
         return rowsWritten;

@@ -47,6 +47,7 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
     private readonly NpgsqlDataSource _postgres;
     private readonly Func<int, int>? _runningJobsCadenceMinutes;
     private readonly Func<int, int>? _blockingSnapshotCadenceMinutes;
+    private readonly Func<int, string, int>? _collectorCadenceMinutes;
     private readonly AlertReadFailureCounter? _readFailures;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly ILogger? _logger;
@@ -65,8 +66,10 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
         AlertReadFailureCounter? readFailures = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
         ILogger? logger = null,
-        QueryStoreWriteFence? queryStoreWriteFence = null)
+        QueryStoreWriteFence? queryStoreWriteFence = null,
+        Func<int, string, int>? collectorCadenceMinutes = null)
     {
+        _collectorCadenceMinutes = collectorCadenceMinutes;
         _queryStoreWriteFence = queryStoreWriteFence;
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _runningJobsCadenceMinutes = runningJobsCadenceMinutes;
@@ -294,6 +297,11 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
 
         return items;
     }
+
+    /// <summary>#13784: from the record the collectors' runs keep in this process.</summary>
+    public IReadOnlyList<CollectorReads> GetCollectorReads(string serverKey, IReadOnlyList<string> collectors) =>
+        CollectorReads.Of(ParseServerKey(serverKey), collectors,
+            (serverId, name) => ResolveCadence(_collectorCadenceMinutes is null ? null : id => _collectorCadenceMinutes(id, name), serverId, name));
 
     /* ---------------- current blocking wait (#1839) ---------------- */
 

@@ -667,7 +667,8 @@ public partial class MainWindow : Window
                 LocalDataService.ForAlerts(_databaseInitializer),
                 serverId => ResolveCollectorCadenceForAlerts(serverId, "running_jobs"),
                 /* #1839: the same resolution for the blocking snapshot the total-wait gate reads. */
-                serverId => ResolveCollectorCadenceForAlerts(serverId, "dmv_blocking_snapshot"));
+                serverId => ResolveCollectorCadenceForAlerts(serverId, "dmv_blocking_snapshot"),
+                ResolveCollectorCadenceForAlerts);
 
             /* Phase-5 forwarding: construct the shared alert engine once, over Lite's five seam
                implementations — live App.* thresholds, the DuckDB read adapter, the DuckDB

@@ -118,6 +118,8 @@ public partial class LiteAlertForwardingTests : IDisposable
         /* #1839: null = no blocking snapshot in the store; tests that exercise the gate assign one. */
         public CurrentBlockingWaitResult? BlockingWait { get; set; }
 
+        public IReadOnlyList<CollectorReads> GetCollectorReads(string serverKey, IReadOnlyList<string> collectors) =>
+            [new CollectorReads(collectors[0], DateTime.MaxValue, 1)];
         public Task<CurrentBlockingWaitResult?> GetCurrentBlockingWaitAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(BlockingWait);
 

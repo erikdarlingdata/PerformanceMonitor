@@ -503,10 +503,15 @@ public sealed partial class AlertEngine
             var reading = AttentionEvaluator.Read(window, now);
             if (reading is null)
             {
+                /* #13784: a clear that already waits for an unread database keeps its own limit when the runs stop too. */
+                var overdue = _eventClearDueSince.ContainsKey((key, AttentionEvaluator.MetricName))
+                    ? JudgeEventClear(key, AttentionEvaluator.MetricName, [AttentionWindowSql.CollectorName], now, "client timeouts", _ => true, _ => true).Reason
+                    : null;
                 if (_activeAttentionAlert.TryGetValue(key, out var standing) && standing
                     && _lastAttentionEvaluation.TryGetValue(key, out var lastEvaluated)
-                    && now - lastEvaluated >= TimeSpan.FromMinutes(AttentionEvaluator.StaleIncidentMinutes))
+                    && (now - lastEvaluated >= TimeSpan.FromMinutes(AttentionEvaluator.StaleIncidentMinutes) || overdue is not null))
                 {
+                    ForgetEventAlert(key, AttentionEvaluator.MetricName);
                     /* The collector was disabled, slowed past the window, or keeps failing while the alert stood, so no
                        reading can ever clear it. It resolves through the normal resolve path with the reason in the text. */
                     _activeAttentionAlert[key] = false;
@@ -517,7 +522,7 @@ public sealed partial class AlertEngine
                         await NotifyResolutionAsync(new AlertResolution(
                             key, serverName, AttentionEvaluator.MetricName,
                             EscalationSeed.ClientTimeoutsClearedTitle,
-                            string.Create(CultureInfo.InvariantCulture,
+                            overdue is not null ? $"{serverName}: Client Timeouts alert resolved - {overdue}" : string.Create(CultureInfo.InvariantCulture,
                                 $"{serverName}: Client Timeouts alert resolved - no fresh attention collector runs for {AttentionEvaluator.StaleIncidentMinutes} minutes, so the rate could not be re-checked (the attention collector may be disabled, slow or failing)")), ct);
                         readClock.Restart();
                     }
@@ -555,18 +560,19 @@ public sealed partial class AlertEngine
                else the fire is a digest row. */
             var attentionMuteSeen = false;
             AlertHold? attentionWindowHold = null;
+            MuteJudgment JudgeGroup(string? database, string? app) => JudgeMute(new AlertMuteContext
+            {
+                ServerName = serverName,
+                ServerId = serverId,
+                MetricName = AttentionEvaluator.MetricName,
+                DatabaseName = database,
+                ClientAppName = app,
+            });
             var finding = AttentionEvaluator.Evaluate(
                 reading, warningFloor, criticalFloor,
                 (database, app) =>
                 {
-                    var groupJudgment = JudgeMute(new AlertMuteContext
-                    {
-                        ServerName = serverName,
-                        ServerId = serverId,
-                        MetricName = AttentionEvaluator.MetricName,
-                        DatabaseName = database,
-                        ClientAppName = app,
-                    });
+                    var groupJudgment = JudgeGroup(database, app);
                     attentionMuteSeen |= groupJudgment.Muted;
                     attentionWindowHold ??= groupJudgment.Hold;
                     return groupJudgment.Silenced;
@@ -583,6 +589,14 @@ public sealed partial class AlertEngine
             if (finding is not null)
             {
                 _activeAttentionAlert[key] = true;
+                _attentionStandingRate[key] = finding.RatePerMinute;
+
+                /* #13784: the judged samples of the covered span, each group at its own newest run. */
+                EventAlertStands(key, AttentionEvaluator.MetricName, AttentionEvaluator.JudgedSamples(window, reading)
+                    .GroupBy(g => (g.DatabaseName, g.ClientAppName))
+                    .Select(g => new AlertEventSource(
+                        string.IsNullOrEmpty(g.Key.DatabaseName) ? [] : [g.Key.DatabaseName],
+                        g.Sum(x => x.Samples), g.Max(x => x.CollectionTime), g.Max(x => x.CollectionTime), ClientApp: g.Key.ClientAppName)), now);
 
                 /* The rate is a rolling reading, so a cooldown-elapsed re-ask against an unrefreshed store hands back the same
                    newest run: a fire waits for a run newer than the one last fired on (Runnable Queue's guard).
@@ -657,6 +671,16 @@ public sealed partial class AlertEngine
             }
             else if (_activeAttentionAlert.TryGetValue(key, out var wasActive) && wasActive)
             {
+                var clear = JudgeEventClear(key, AttentionEvaluator.MetricName, [AttentionWindowSql.CollectorName], now, "client timeouts",
+                    s => !JudgeGroup(s.Databases.Count == 0 ? null : s.Databases[0], s.ClientApp).Silenced,
+                    _ => _attentionStandingRate.GetValueOrDefault(key) >= warningFloor);
+                if (clear.StaysOpen)
+                {
+                    _checkFailures.Succeeded((key, "client timeouts"));
+                    return;
+                }
+
+                ForgetEventAlert(key, AttentionEvaluator.MetricName);
                 _activeAttentionAlert[key] = false;
                 _attentionEscalation.Close(key);
                 if (!suppressed)
@@ -664,8 +688,10 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, AttentionEvaluator.MetricName,
                         EscalationSeed.ClientTimeoutsClearedTitle,
-                        string.Create(CultureInfo.InvariantCulture,
-                            $"{serverName}: Client timeouts over the last {reading.CoveredMinutes:N0} minutes are back below threshold")), ct);
+                        clear.Reason is { } unread
+                            ? $"{serverName}: Client Timeouts alert resolved - {unread}"
+                            : string.Create(CultureInfo.InvariantCulture,
+                                $"{serverName}: Client timeouts over the last {reading.CoveredMinutes:N0} minutes are back below threshold")), ct);
                     readClock.Restart();
                 }
             }

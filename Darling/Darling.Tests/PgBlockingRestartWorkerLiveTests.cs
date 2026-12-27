@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
@@ -72,9 +73,10 @@ public sealed class PgBlockingRestartWorkerLiveTests
         }
     }
 
-    /// <summary>One life of the service: a fresh worker, so nothing is in memory, sending to <paramref name="webhookUrl"/>.</summary>
+    /// <summary>One life of the service: a fresh worker, so nothing is in memory, sending to <paramref name="webhookUrl"/>. A pass is the
+    /// blocking check, or with <paramref name="wholeSweep"/> the server's alert sweep, where the shared engine runs first.</summary>
     private static (Func<Task> Pass, DarlingWorker Worker) StartLife(
-        NpgsqlDataSource dataSource, string webhookUrl, CancellationToken ct, Action<WebhookAlertService>? onWebhooks = null)
+        NpgsqlDataSource dataSource, string webhookUrl, CancellationToken ct, Action<WebhookAlertService>? onWebhooks = null, bool wholeSweep = false)
     {
         var config = new DarlingConfig();
         config.Webhooks.GenericUrl = webhookUrl;
@@ -105,10 +107,20 @@ public sealed class PgBlockingRestartWorkerLiveTests
         {
             Config = new MonitoredServer { Name = ServerName, Host = ServerName },
             ConnectionString = "Host=unused",
-            Target = new CollectorTargetInfo(),
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
             StorageName = ServerName,
             ServerId = ServerId,
         };
+        if (wholeSweep)
+        {
+            var server = new DarlingWorker.ServerLoopState { Config = runtime.Config, Runtime = runtime };
+            var mutes = new MuteRuleService(new PgMuteRuleStore(dataSource), NullLogger<MuteRuleService>.Instance);
+            var engine = typeof(DarlingWorker).GetMethod("BuildAlertEngine", flags)!.Invoke(
+                worker, new object?[] { config, new List<DarlingWorker.ServerLoopState> { server }, settings, history, mutes, deliverer, null })!;
+            var sweep = typeof(DarlingWorker).GetMethod("EvaluateAlertsAsync", flags)!;
+            return (() => (Task)sweep.Invoke(worker, new object[] { engine, server, config, ct })!, worker);
+        }
+
         var snapshot = new AlertServerSnapshot(Key, ServerName, true, null, null, false, false, null) { ServerId = ServerId };
 
         return (() => (Task)evaluate.Invoke(worker, new object[] { runtime, snapshot, config, ct })!, worker);
@@ -286,6 +298,59 @@ public sealed class PgBlockingRestartWorkerLiveTests
 
             await PlantRootsAsync(plant, 3, 1, 3, ct, waitMs: 20_000);
             Assert.Equal(1, await PagesOfANewLifeAsync());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// #13784: the shared engine sweeps a PostgreSQL server first and uses the same rows for a SQL Server's blocking. A restart while the
+    /// alert is open leaves the rows as the page saved them, and the same root blockers do not page again.
+    /// </summary>
+    [Fact]
+    public async Task ARestartWithTheAlertOpen_TheWholeSweepKeepsTheSavedRows_AndPagesNothing()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the PostgreSQL blocking restart worker test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        await using var owner = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+        {
+            SearchPath = "collect,config,public",
+        }.ConnectionString);
+        try
+        {
+            await using var plant = new NpgsqlConnection(scratch.ConnectionString);
+            await plant.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(plant, ct);
+            await PlantRootsAsync(plant, 1, 3, 0, ct);
+
+            async Task<(int Pages, string Rows)> ANewLifeAsync()
+            {
+                using var endpoint = new CapturingWebhookEndpoint();
+                WebhookAlertService? webhooks = null;
+                var (pass, _) = StartLife(owner, endpoint.Url, ct, w => webhooks = w, wholeSweep: true);
+                var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                typeof(WebhookAlertService).GetField("_cooldown", flags)!.SetValue(webhooks, new IncidentCooldown("webhook:", null));
+                typeof(WebhookAlertService).GetField("_repeatBudget", flags)!.SetValue(webhooks, new RepeatDeliveryBudget());
+                await pass();
+                await using var rows = owner.CreateCommand(
+                    "SELECT string_agg(metric_name || '=' || watermark, ', ' ORDER BY metric_name) FROM config.config_edge_trigger_watermarks WHERE server_id = $1");
+                rows.Parameters.AddWithValue(ServerId);
+                return (endpoint.Bodies.Count, (string)(await rows.ExecuteScalarAsync(ct))!);
+            }
+
+            var first = await ANewLifeAsync();
+            Assert.Equal(1, first.Pages);
+            Assert.Contains("Blocking Detected=3", first.Rows, StringComparison.Ordinal);
+            Assert.Equal((0, first.Rows), await ANewLifeAsync());
 
             bodySucceeded = true;
         }

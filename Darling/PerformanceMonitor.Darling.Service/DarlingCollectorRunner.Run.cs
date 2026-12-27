@@ -1112,7 +1112,6 @@ public sealed partial class DarlingCollectorRunner
                     if (passRows is not null)
                     {
                         passRows.AddRange(batch);
-                        passReached.Add(databaseName);
                     }
                     else if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
@@ -1140,6 +1139,8 @@ public sealed partial class DarlingCollectorRunner
                         dbStorageMs = storageSlice.ElapsedMilliseconds;
                         storageMs += dbStorageMs;
                     }
+
+                    passReached.Add(databaseName);
 
                     /* The read and the flush both succeeded: only now may the state the definition staged for this database (a
                        telemetry cursor, the shred gate's execution count) be saved. A failed write throws past this line into the
@@ -1355,11 +1356,11 @@ public sealed partial class DarlingCollectorRunner
 
             context.CurrentDatabaseName = null;
 
-            /* The record is of the query snapshots alone: another collector's pass must not stand for the last capture of a database. */
-            var recordsReach = passRows is not null && definition.Name == QuerySnapshotsCollector.Instance.Name;
-            if (recordsReach && passReached.Count < databases.Count)
+            /* Each collector has its own record: another collector's pass must not stand for the last read of a database. */
+            var reach = SnapshotPassReach.For(definition.Name);
+            if (passRows is not null && passReached.Count < databases.Count)
             {
-                SnapshotPassReach.Shared.PartialPassWrites(server.ServerId);
+                reach?.PartialPassWrites(server.ServerId);
             }
 
             if (passRows is { Count: > 0 })
@@ -1369,10 +1370,10 @@ public sealed partial class DarlingCollectorRunner
                 storageMs += passStorage.ElapsedMilliseconds;
             }
 
-            if (recordsReach)
+            /* An empty list is no read at all for an event collector. */
+            if (passRows is not null || databases.Count > 0)
             {
-                SnapshotPassReach.Shared.PassEnded(
-                    server.ServerId, databases, passReached, collectionTime, storedRows: passRows!.Count > 0);
+                reach?.PassEnded(server.ServerId, databases, passReached, collectionTime, storedRows: passRows is { Count: > 0 });
             }
 
             await PersistQueryStoreLandedAsync(server.ServerId, azureLandedChanges, cancellationToken, pgConnection);
@@ -2526,6 +2527,12 @@ public sealed partial class DarlingCollectorRunner
         if (context.SessionRecreates.Count > 0)
         {
             await DarlingXeSessions.RecreateLongQuerySessionsBelowSettingAsync(server, this, context.SessionRecreates, _logger, cancellationToken);
+        }
+
+        /* #13784: the whole server was read in one statement and stored. An abandoned or failed run does not get here. */
+        if (!definition.RunsPerDatabase(context.Target))
+        {
+            SnapshotPassReach.For(definition.Name)?.PassEnded(server.ServerId, [], [], collectionTime, storedRows: rowsWritten > 0);
         }
 
         _logger?.LogDebug("Collected {RowCount} {Collector} rows for server '{Server}'",

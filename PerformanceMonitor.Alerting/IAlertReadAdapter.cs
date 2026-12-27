@@ -66,6 +66,12 @@ public interface IAlertReadAdapter
         string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// What each of <paramref name="collectors"/> last read on the server (#13784), from the record its runs keep in this process, so it costs
+    /// no store read. A collector that has not run since the start has no newest run.
+    /// </summary>
+    IReadOnlyList<CollectorReads> GetCollectorReads(string serverKey, IReadOnlyList<string> collectors);
+
+    /// <summary>
     /// Client Timeouts read (#5640) over <c>attention_events</c> and the collection log. Returns successful
     /// <c>attention</c> run times (a quiet run writes no event row), <c>count</c> rows (exact totals), <c>sample</c>
     /// rows (detail only) and top 5 statements, databases and apps. Returns <see cref="AttentionWindow.Empty"/>, never

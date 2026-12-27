@@ -78,7 +78,8 @@ public sealed partial class DarlingWorker
                 /* #4606: the database-state maintenance sequence's own deadlock-retry log. */
                 logger: _logger,
                 /* #4659: the same fence the collector runner brackets every Query Store write with. */
-                queryStoreWriteFence: _queryStoreWriteFence);
+                queryStoreWriteFence: _queryStoreWriteFence,
+                collectorCadenceMinutes: (serverId, collector) => StoreConfigProvider.ResolveSchedule(collector, serverId, _scheduleOverrides).FrequencyMinutes);
 
         return new AlertEngine(
             alertSettings,
@@ -222,7 +223,8 @@ public sealed partial class DarlingWorker
                 /* F14: the display name is not unique (a blank name falls back to the host, and two registrations
                    can be typed alike), so the dedup keys collided; the fingerprint adds the store id for
                    exactly the names another registration also carries. */
-                ServerNameIsShared = ServerNameIsShared(_registryState.Read(), runtime.Config)
+                ServerNameIsShared = ServerNameIsShared(_registryState.Read(), runtime.Config),
+                IsPostgreSql = runtime.Target.Engine == CollectorTargetEngine.PostgreSql
             };
 
             await engine.EvaluateServerAsync(snapshot, cancellationToken);
@@ -233,7 +235,7 @@ public sealed partial class DarlingWorker
                so a SQL Server target does not pay for a read it can never satisfy, and Lite never sees any
                of it. Awaited AFTER the shared sweep so an existing SQL Server alert is never delayed by a
                PostgreSQL read. */
-            if (runtime.Target.Engine == CollectorTargetEngine.PostgreSql)
+            if (snapshot.IsPostgreSql)
             {
                 await EvaluatePostgresAlertsAsync(runtime, snapshot, config, cancellationToken);
             }

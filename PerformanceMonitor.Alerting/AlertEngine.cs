@@ -43,6 +43,13 @@ public sealed partial class AlertEngine
     /// <summary>#12630: the same mark for the newest 15 second wait a page covered, which the count arm reads.</summary>
     public const string BlockingCountWaitMetric = "Blocking Count Wait Paged";
 
+    /// <summary>#13784: the watermark rows that are 1 while the clear of an open alert waits for a collector run, and after it until a new
+    /// event comes. A restart then counts new events from 0 too.</summary>
+    public const string BlockingClearWaitingMetric = "Blocking Clear Waiting";
+
+    /// <inheritdoc cref="BlockingClearWaitingMetric"/>
+    public const string DeadlockClearWaitingMetric = "Deadlocks Clear Waiting";
+
     /* #2362: the remaining fingerprinted alerts. Same names their FireAsync/mute contexts use, so the
        accumulator's per-fingerprint state lives under the metric an operator already knows. Forced Plan
        Failing is deliberately absent: it builds a bare context and never calls AlertIncidentRenderer.Apply,
@@ -238,6 +245,9 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, bool> _activeAttentionAlert = new();
 
+    /* The rate at the last finding of the open alert, so a raised floor ends it at once (#13784). */
+    private readonly ConcurrentDictionary<string, double> _attentionStandingRate = new();
+
     private readonly ConcurrentDictionary<string, DateTime> _lastAttentionEvaluation = new();
 
     private readonly TierEscalation _attentionEscalation = new();
@@ -340,6 +350,17 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<string, bool> _activeBlockingAlert = new();
 
     private readonly ConcurrentDictionary<string, bool> _activeDeadlockAlert = new();
+
+    /* #13784: the events of each open blocking, deadlock or client timeout alert by (server, metric), and since when its clear waits for a read. */
+    private readonly ConcurrentDictionary<(string Key, string Metric), IReadOnlyList<AlertEventSource>> _openEventSources = new();
+
+    private readonly ConcurrentDictionary<(string Key, string Metric), DateTime> _eventClearDueSince = new();
+
+    /* A blocking alert whose clear waited, and that has seen only short or paged waits since. The next new wait is a new page. */
+    private readonly ConcurrentDictionary<string, bool> _unpagedBlockingEpisode = new();
+
+    /* The stored value of the two "clear waiting" rows, by (server, row name). */
+    private readonly ConcurrentDictionary<(string Key, string Metric), bool> _savedClearWaiting = new();
 
     private readonly ConcurrentDictionary<string, bool> _activePoisonWaitAlert = new();
 
@@ -642,6 +663,12 @@ public sealed partial class AlertEngine
         _readFailures?.RecordPass(key);
 
         await EnsureEscalationSeededAsync(key, now, alertCooldown, ct);
+        /* #13784: a PostgreSQL server's own blocking and deadlock checks load and save these rows. */
+        if (!snapshot.IsPostgreSql)
+        {
+            await EnsureCountWatermarksSeededAsync(key, ct);
+        }
+
         await EnsureWatermarksSeededAsync(key, ct);
 
         await CheckCpuAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
@@ -650,8 +677,12 @@ public sealed partial class AlertEngine
         IReadOnlyList<string> blockingDeadlockExcluded = snapshot.SeparatelyMonitoredDatabases is { Count: > 0 } separate
             ? _settings.ExcludedDatabases.Concat(separate).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
             : _settings.ExcludedDatabases;
-        await CheckBlockingAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
-        await CheckDeadlocksAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
+        if (!snapshot.IsPostgreSql)
+        {
+            await CheckBlockingAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, snapshot.IsAzureSqlDb, ct);
+            await CheckDeadlocksAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
+        }
+
         await CheckPoisonWaitsAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckRunnableQueueAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckWaitPileupAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
