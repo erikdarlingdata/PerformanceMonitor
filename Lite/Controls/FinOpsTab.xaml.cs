@@ -671,19 +671,15 @@ public partial class FinOpsTab : UserControl
         {
             case "RIGHT_SIZED":
                 ProvisioningStatusBorder.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#27AE60"));
-                ProvisioningStatusText.Foreground = Brushes.White;
                 break;
             case "OVER_PROVISIONED":
                 ProvisioningStatusBorder.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#F39C12"));
-                ProvisioningStatusText.Foreground = Brushes.Black;
                 break;
             case "UNDER_PROVISIONED":
                 ProvisioningStatusBorder.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#E74C3C"));
-                ProvisioningStatusText.Foreground = Brushes.White;
                 break;
             default:
                 ProvisioningStatusBorder.Background = new SolidColorBrush(Colors.Gray);
-                ProvisioningStatusText.Foreground = Brushes.White;
                 break;
         }
 
