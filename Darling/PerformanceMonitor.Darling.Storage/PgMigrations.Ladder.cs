@@ -1457,5 +1457,7 @@ END $$;";
         new Migration(InstanceCloudTables.Version, "instance-cloud", InstanceCloudTables.MigrationSql),
         /* V416 (#13243): the azure_resource_id CHECK also accepts an Azure SQL logical server's or managed instance's id. Every id that V412's CHECK accepts still passes. */
         new Migration(AzureSqlResourceIdCheck.Version, "azure-sql-resource-id", AzureSqlResourceIdCheck.MigrationSql),
+        /* V417 (#13309): collect.fixed_drive_stats, a new table, so a rollback reads nothing differently. */
+        new Migration(FixedDriveStatsTable.Version, "fixed-drive-stats", FixedDriveStatsTable.MigrationSql),
     };
 }

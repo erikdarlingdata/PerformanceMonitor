@@ -118,7 +118,7 @@ Collectors that hit a permission error (SQL errors 229/297/300, plus 8189 from `
 
 ### Which collectors run on which platform
 
-Every collector declares its own applicability in code (`AppliesTo(CollectorTargetInfo)`), so this is not a hand-maintained per-collector list — the SQL Server collectors fall into nine groups, and a collector outside its supported platform is **skipped before it runs**, not failed and logged every cycle.
+Every collector declares its own applicability in code (`AppliesTo(CollectorTargetInfo)`), so this is not a hand-maintained per-collector list — the SQL Server collectors fall into the groups below, and a collector outside its supported platform is **skipped before it runs**, not failed and logged every cycle.
 
 | Runs on | Collectors | Gate |
 |---|---|---|
@@ -127,6 +127,7 @@ Every collector declares its own applicability in code (`AppliesTo(CollectorTarg
 | On-prem, Managed Instance, RDS — **not** Azure SQL DB | CPU scheduler stats, default trace events, memory pressure events, server config, system health events, trace flags, database states, Availability Group replica states, Availability Group database replica states, job history, Resource Governor stats, report server executions (`ssrs_execution_log`, off by default) | `!IsAzureSqlDb` |
 | On-prem and Managed Instance, **not** RDS | agent status, running jobs | `!IsAzureSqlDb && !IsAwsRds` |
 | On-prem only, **not** Managed Instance, RDS or Azure SQL DB | Agent alerts | `!IsAzureSqlDb && !IsAwsRds && !IsAzureManagedInstance` |
+| On-prem SQL Server 2017+ on Windows | free space of the fixed drives, including a drive that holds no database files (`fixed_drive_stats`, Darling only, every 60 minutes) | `SqlMajorVersion >= 14`, and not Azure SQL, Amazon RDS or Google Cloud SQL. On Linux it runs and stores nothing |
 | Google Cloud SQL, with its [Google resource name](configuration.md#googlecloud-object-optional) set | instance metrics, events and maintenance from Google Cloud (`instance_cloud_metrics`, `instance_cloud_events`, `instance_cloud_state`, Darling only). Read them with `get_instance_events` | `IsCloudSql` and a resource name |
 | Amazon RDS, when the service has AWS credentials or the server has an [AWS role](configuration.md) | instance metrics, events and maintenance from AWS, in the same three collectors. The server name must be the RDS endpoint. They need `rds:DescribeDBInstances`, `rds:DescribeEvents`, `rds:DescribePendingMaintenanceActions` and `cloudwatch:GetMetricData`. Without credentials the runs stay healthy and say what is missing. Cost: 17 CloudWatch metrics every 15 minutes for each server, 1,632 billed metrics a day | `IsAwsRds` |
 | Azure SQL Database and Azure SQL Managed Instance, with the [Azure resource id](configuration.md#azuremonitor-object-optional) set | metrics and state of each database or of the managed instance, and events, from Azure (`instance_cloud_metrics`, `instance_cloud_events`, `instance_cloud_state`, Darling only). Read them with `get_instance_events`. One run reads the metrics of at most 50 databases of a server, and the next run continues with the next names, so on a larger server each database gets its metrics less often. The state list always has every database | `IsAzureSqlDb` or `IsAzureManagedInstance`, and a resource id |
