@@ -184,14 +184,14 @@ public static partial class PgTargetAdvice
     /* ── PG_SLOT_RETENTION ── */
 
     private static readonly AdviceBlock s_slotStatic = new(
-        Headline: "A replication slot is retaining WAL past the slot alert's bar, or its wal_status says the WAL is gone",
+        Headline: "A replication slot is retaining WAL past the slot alert's bar, or its wal_status says the WAL is gone or due for removal",
         Investigation:
             "A replication slot makes the primary keep every WAL segment its consumer has not confirmed. With " +
             "max_slot_wal_keep_size at its default of -1 that retention is unbounded, so an abandoned slot fills the " +
             "volume and stops the server: one of the few PostgreSQL conditions that takes a server down by itself. " +
             "The collector computes retained bytes from the slot's restart_lsn every five minutes; this finding grades " +
             "the worst slot on the same bars the slot alert pages on: wal_status unreserved or lost is critical at " +
-            "any size (the engine's own verdict that required WAL is gone or about to be), retained WAL at or past " +
+            "any size (required WAL is gone for a lost slot, and due for removal at the next checkpoint for an unreserved one), retained WAL at or past " +
             "the alert's byte bar is a warning, and inactive AND still growing past it is the disk-fill emergency. " +
             "Time to disk full is NOT computed: there is no disk collector for PostgreSQL targets.",
         Remediation:
@@ -241,7 +241,7 @@ public static partial class PgTargetAdvice
             ? $"{slot} ({kind}) retained {FmtBytes(retained)} of WAL when last seen {sinceLastSeen} before the window ended: no longer reported (dropped?); not graded"
             : arm switch
         {
-            3 => $"{slot} ({kind}) is {walStatus.ToUpperInvariant()}: the WAL its consumer needs is gone or about to be; it retained {FmtBytes(retained)}",
+            3 => $"{slot} ({kind}) is {walStatus.ToUpperInvariant()}: the WAL its consumer needs {(walStatus == "lost" ? "is gone" : "is due for removal at the next checkpoint")}; it retained {FmtBytes(retained)}",
             2 => $"{slot} ({kind}) is inactive and still accumulating: {FmtBytes(retained)} retained, up {FmtBytes(growth)} this window",
             1 => $"{slot} ({kind}) is retaining {FmtBytes(retained)} of WAL, {(growth > 0 ? $"growing {FmtBytes(growth)} this window" : "not growing")}",
             _ => $"{slot} ({kind}) retains {FmtBytes(retained)} of WAL, {walStatus}, {(active ? "consumer active" : "consumer inactive")}, under the bar; context, not a finding",
@@ -273,7 +273,7 @@ public static partial class PgTargetAdvice
         rem.Append(arm switch
         {
             3 when walStatus == "lost" => "The slot is LOST: the WAL its consumer needs has been removed and the slot cannot resume. Drop it (SELECT pg_drop_replication_slot('…'); the finding names it) and re-create the consumer from a fresh base copy or snapshot, that resync is the cost, and it is already incurred. ",
-            3 => "The slot is UNRESERVED: required WAL has already been removed and its consumer will fail on next connect. Treat it as lost (drop and resync), unless the consumer reconnects before the next checkpoint. ",
+            3 => "The slot is UNRESERVED: it no longer reserves the WAL its consumer needs, and the next checkpoint removes it. Before then, reconnect or speed up the consumer, or raise max_slot_wal_keep_size (reloadable) so the slot keeps its WAL. A consumer that catches up in time goes on without a resync. Only if wal_status becomes lost does the slot have to be dropped and its consumer resynchronised. ",
             2 => $"An inactive slot still accumulating is the disk-fill emergency. If its consumer is gone for good{(inactiveKnown ? $" (inactive {FmtHours(inactiveHours)})" : string.Empty)}, drop it now: SELECT pg_drop_replication_slot('…'). Counter-objective: the {(logical ? "logical subscriber (CDC pipeline, subscription)" : "standby")} loses its position and must re-initialise. If the consumer is expected back, its return must come before the volume fills: there is no time-to-full estimate here, so read the volume yourself. ",
             1 => $"Over the bar with {(active ? "an active" : "an inactive")} consumer{(growth > 0 ? " and growing" : ", not growing")}: find out whether the {(logical ? "subscriber" : "standby")} is merely behind (PG_REPLICATION_LAG names a connected standby's stage) or silently gone. Drop only a slot whose consumer will not return: the counter-objective is that consumer's resync. ",
             _ => "No action on this evidence alone; the slot is under the bar. If it recurs or grows, read the volume it lives on. ",

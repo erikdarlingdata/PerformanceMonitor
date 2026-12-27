@@ -128,6 +128,27 @@ public sealed class PgAnalysisFalseCardsLiveTests
             Assert.Equal(walKeepMb == "4096" ? 4 * Gib : 0, fact.Metadata.GetValueOrDefault("wal_keep_bytes"));
     }
 
+    /// <summary>#13477: no lock_wait line is a measured zero only when the log was read after the last sampled blocking.</summary>
+    [Theory]
+    [InlineData(120, false)]
+    [InlineData(5, true)]
+    public async Task NoLockWaitLine_IsAMeasuredZero_OnlyAfterALogReadPastTheBlocking(int logReadMinutesAgo, bool measuredZero)
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        await store.SettingAsync("log_lock_waits", "on", null);
+        await store.BlockingAsync(minutesAgo: 60);
+        await store.BlockingAsync(minutesAgo: 30);
+        await store.LogReadAsync(logReadMinutesAgo);
+
+        var fact = Assert.Single(await store.FactsAsync(), f => f.Key == PgTargetFactKeys.LockWaitEvents);
+
+        Assert.Equal(measuredZero ? 1 : 0, fact.Metadata.GetValueOrDefault("no_events"));
+        Assert.Equal(measuredZero ? 0 : 1, fact.Metadata.GetValueOrDefault("unavailable"));
+        var readAt = s_end.AddMinutes(-logReadMinutesAgo).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var headline = PgTargetAdvice.Compose(fact.Key, new Dictionary<string, Fact> { [fact.Key] = fact })!.Headline;
+        Assert.Equal(!measuredZero, headline.Contains(readAt, StringComparison.Ordinal));
+    }
+
     private static async Task<Store> StoreAsync(string engineKind, int major)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -175,6 +196,22 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $8, 10000, $5, $9, 0, 500, $6, 1000, 
 INSERT INTO pg_disk_usage (collection_id, collection_time, server_id, server_name, archive_mode, wal_dir_bytes, wal_dir_files, wal_readable)
 VALUES ($1, $2, $3, $4, 'off', $5, 100, true)",
             CollectionIdGenerator.Next(), s_end.AddHours(-hoursAgo), ServerId, ServerName, bytes);
+
+        public Task BlockingAsync(int minutesAgo) => DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_blocking_edges
+    (collection_id, collection_time, server_id, server_name, blocked_pid, blocking_pid, database_name,
+     blocked_username, blocked_application_name, blocked_state, blocked_wait_event_type, blocked_wait_event, blocked_query,
+     blocked_xact_duration_ms, blocked_query_duration_ms,
+     blocking_username, blocking_application_name, blocking_state, blocking_query, blocking_xact_duration_ms, blocking_query_duration_ms,
+     blocked_pid_count, blocking_is_idle_in_transaction, query_text_may_be_truncated, blocked_wait_ms)
+VALUES ($1, $2, $3, $4, 101, 100, 'appdb', 'app', 'web', 'active', 'Lock', 'transactionid', 'SELECT 1', 45000, 45000,
+        'app', 'worker', 'active', 'SELECT 2', 60000, 60000, 1, false, false, 45000)",
+            CollectionIdGenerator.Next(), s_end.AddMinutes(-minutesAgo), ServerId, ServerName);
+
+        public Task LogReadAsync(int minutesAgo) => DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+VALUES ($1, $2, $3, 'pg_log_events', $4, 120, 'SUCCESS', NULL, 0, 90, 30)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, s_end.AddMinutes(-minutesAgo));
 
         public async ValueTask DisposeAsync()
         {

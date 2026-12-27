@@ -1127,7 +1127,7 @@ public static class PostgresAlertEvaluator
             return null;
         }
 
-        /* Grading. A terminal state has already failed. An inactive slot over the byte line and still
+        /* Grading. A lost slot has failed, and an unreserved one fails at the next checkpoint. An inactive slot over the byte line and still
            growing is the disk-fill emergency — unbounded by default, so nothing will stop it. Anything
            else over the line is a warning. */
         var severity = terminal || (!slot.IsActive && growing && overBytes)
@@ -1141,8 +1141,8 @@ public static class PostgresAlertEvaluator
         {
             "lost" => $"Slot [{slot.SlotName}] is LOST. The WAL its consumer needs is gone and the slot "
                     + "cannot resume. It has to be recreated, and its consumer resynchronised.",
-            "unreserved" => $"Slot [{slot.SlotName}] is UNRESERVED. Required WAL has already been removed. "
-                          + "Its consumer will fail on next connect.",
+            "unreserved" => $"Slot [{slot.SlotName}] is UNRESERVED. The WAL its consumer needs is due for removal "
+                          + "at the next checkpoint. A consumer that catches up before then can go on.",
             _ when severity == AlertSeverityLevel.Critical =>
                 $"Slot [{slot.SlotName}] is inactive and still accumulating: {gb:N1} GB retained, "
                 + $"up {growthGb:N1} GB. WAL retention is unbounded by default "
@@ -1162,7 +1162,7 @@ public static class PostgresAlertEvaluator
                 ? $"wal_status = {slot.WalStatus} on [{slot.SlotName}]"
                 : string.Create(CultureInfo.InvariantCulture, $"{gb:N1} GB retained by [{slot.SlotName}]"),
             terminal
-                ? "any (wal_status lost/unreserved is a failure that has already happened)"
+                ? "any (wal_status lost: the WAL is gone, unreserved: due for removal at the next checkpoint)"
                 : string.Create(CultureInfo.InvariantCulture,
                     $"{SlotRetainedWalWarningBytes / 1024.0 / 1024.0 / 1024.0:N0} GB retained"),
             body,

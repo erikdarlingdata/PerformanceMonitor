@@ -451,6 +451,11 @@ public sealed class PgTargetKnobsTests
         Assert.Contains("pg_stat_wal is not implemented on Aurora", advice.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("0 B of WAL", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("not reported on Aurora", advice.Remediation, StringComparison.Ordinal);
+
+        /* #13477: without a WAL figure the other causes come before the size. */
+        Assert.Contains("CHECKPOINT statement", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("base backup", advice.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("raise max_wal_size", advice.Remediation, StringComparison.Ordinal);
     }
 
     /// <summary>#7457: a quiet stock server's tracked zero is "no WAL was written", never "not reported on Aurora".</summary>

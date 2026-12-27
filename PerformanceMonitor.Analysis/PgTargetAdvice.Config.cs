@@ -481,7 +481,9 @@ public static partial class PgTargetAdvice
             ? "Whether the archiver is the cause is not stored with this finding: get_pg_disk_usage shows its backlog and last failure."
             : !archiving
             ? "Archiving is off, so the archiver is not the cause."
-            : backlog is { } files && files > 0
+            : backlog is not { } files
+                ? "The archiver's backlog could not be checked, because the archive_status folder was not readable: a failing archiver is not ruled out."
+            : files > 0
                 ? $"The archiver has {files.ToString("0", CultureInfo.InvariantCulture)} segments waiting (.ready files), so it is not keeping up: check get_pg_disk_usage for the last failure."
                 : "The archiver has no .ready backlog, so it is keeping up.";
 

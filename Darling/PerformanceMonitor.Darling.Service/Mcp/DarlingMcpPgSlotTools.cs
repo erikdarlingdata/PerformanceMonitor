@@ -37,8 +37,8 @@ public sealed class DarlingMcpPgSlotTools
         {
             /* The slot is already unusable — its consumer cannot resume and needs recreating. */
             "lost" => "critical_slot_lost",
-            /* Required WAL has been removed; the consumer is about to find that out. */
-            "unreserved" => "critical_wal_already_removed",
+            /* Required WAL goes at the next checkpoint; a consumer that catches up before then can go on. */
+            "unreserved" => "critical_wal_removal_due",
             /* WAL is being retained BECAUSE of this slot. Inactive and still growing is the disk bomb. */
             "extended" when !isActive && retainedWalGrowing == true => "critical_orphan_filling_disk",
             "extended" when !isActive && retainedWalGrowing is null => "warning_retaining_wal_growth_unknown",
@@ -56,7 +56,7 @@ public sealed class DarlingMcpPgSlotTools
     internal static int Rank(string severity) => severity switch
     {
         "critical_slot_lost" => 8,
-        "critical_wal_already_removed" => 7,
+        "critical_wal_removal_due" => 7,
         "critical_orphan_filling_disk" => 6,
         "warning_inactive_and_growing" => 5,
         /* Above the measured-flat warning: this is the orphan shape with its discriminator unmeasured,

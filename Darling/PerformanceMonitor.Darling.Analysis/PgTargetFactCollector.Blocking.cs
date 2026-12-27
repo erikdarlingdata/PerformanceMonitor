@@ -187,7 +187,7 @@ top_fingerprint AS (
     LIMIT 1
 ),
 looked AS (
-    SELECT COUNT(*) AS log_captures
+    SELECT COUNT(*) AS log_captures, MAX(collection_time) AS last_log_read_at
     FROM collection_log
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -207,7 +207,8 @@ SELECT
     (SELECT waits FROM top_relation)                AS top_relation_waits,
     (SELECT statement_fingerprint FROM top_fingerprint) AS top_fingerprint,
     (SELECT waits FROM top_fingerprint)             AS top_fingerprint_waits,
-    l.log_captures
+    l.log_captures,
+    l.last_log_read_at
 FROM shape AS s
 CROSS JOIN looked AS l";
 
@@ -295,8 +296,8 @@ LIMIT 25";
             var windowEnd = AsNaive(context.TimeRangeEnd);
 
             var settings = await ReadBlockingSettingsAsync(connection, context);
-            var chainEmitted = await ReadBlockingChainAsync(connection, context, facts, settings, windowEnd);
-            await ReadLockWaitEventsAsync(connection, context, facts, settings, windowEnd, chainEmitted);
+            var lastBlockingAt = await ReadBlockingChainAsync(connection, context, facts, settings, windowEnd);
+            await ReadLockWaitEventsAsync(connection, context, facts, settings, windowEnd, lastBlockingAt);
             await ReadLongRunningQueryAsync(connection, context, facts, windowEnd);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -493,7 +494,7 @@ LIMIT 25";
     /// <see cref="PgTargetScorer.BlockingMaxBlockedQueryMsKey"/> grades. <c>captures_total</c> keeps sampled captures from reading
     /// as events. No edge gives no fact.
     /// </summary>
-    private async Task<bool> ReadBlockingChainAsync(
+    private async Task<DateTime?> ReadBlockingChainAsync(
         NpgsqlConnection connection, AnalysisContext context, List<Fact> facts, PgBlockingSettings settings, DateTime windowEnd)
     {
         var captures = new List<PgBlockingCapture>();
@@ -534,7 +535,7 @@ LIMIT 25";
         }
 
         if (captures.Count == 0)
-            return false;
+            return null;
 
         /* The denominator, by alias to the reader get_pg_blocking uses. */
         long capturesTotal = 0, capturesWithBlockingLogged = 0;
@@ -591,7 +592,7 @@ LIMIT 25";
             _logger?.LogDebug(
                 "[PgTargetFactCollector] CollectBlockingFactsAsync on server {ServerId} ({ServerName}) saw {Captures} capture(s) of blocking edges, all of them cycles with no head; no chain fact this pass.",
                 context.ServerId, context.ServerName, captures.Count);
-            return false;
+            return null;
         }
 
         var named = tallies
@@ -640,20 +641,20 @@ LIMIT 25";
             fact.Metadata["peak_age_s"] = Math.Max(0, (windowEnd - AsNaive(at)).TotalSeconds);
 
         facts.Add(fact);
-        return true;
+        return captures[^1].CapturedAt;
     }
 
     /* ── the events: the engine's own record ── */
 
     /// <summary>
     /// <c>PG_LOCK_WAIT_EVENTS</c>. Events give a graded fact. No events is a measured zero (<c>no_events = 1</c>) only with
-    /// <c>log_lock_waits</c> on and the log collector running, else <c>unavailable</c>. An event that arrived settles it
+    /// <c>log_lock_waits</c> on and a log read at or after the last sampled blocking, else <c>unavailable</c>. An event that arrived settles it
     /// whatever the snapshot says.
-    /// <para>The silent shapes are emitted only beside a chain fact (<paramref name="chainEmitted"/>), so a quiet server has no
+    /// <para>The silent shapes are emitted only beside a chain fact (<paramref name="lastBlockingAt"/> is its newest capture), so a quiet server has no
     /// facts.</para>
     /// </summary>
     private async Task ReadLockWaitEventsAsync(
-        NpgsqlConnection connection, AnalysisContext context, List<Fact> facts, PgBlockingSettings settings, DateTime windowEnd, bool chainEmitted)
+        NpgsqlConnection connection, AnalysisContext context, List<Fact> facts, PgBlockingSettings settings, DateTime windowEnd, DateTime? lastBlockingAt)
     {
         using var cmd = new NpgsqlCommand(PgTargetLockWaitEventsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
         cmd.Parameters.AddWithValue(context.ServerId);
@@ -675,8 +676,9 @@ LIMIT 25";
         var topRelationWaits = reader.IsDBNull(8) ? 0L : ToInt64(reader.GetValue(8));
         var topFingerprintWaits = reader.IsDBNull(10) ? 0L : ToInt64(reader.GetValue(10));
         var logCaptures = reader.IsDBNull(11) ? 0L : ToInt64(reader.GetValue(11));
+        var lastLogReadAt = reader.IsDBNull(12) ? (DateTime?)null : reader.GetDateTime(12);
 
-        if (lines == 0 && !chainEmitted)
+        if (lines == 0 && lastBlockingAt is null)
             return;
 
         var fact = new Fact
@@ -708,10 +710,13 @@ LIMIT 25";
         if (lastEventAt is { } last)
             fact.Metadata["last_event_age_s"] = Math.Max(0, (windowEnd - AsNaive(last)).TotalSeconds);
 
+        if (lastLogReadAt is { } logRead)
+            fact.Metadata[PgTargetScorer.LockWaitLogReadAtKey] = new DateTimeOffset(DateTime.SpecifyKind(logRead, DateTimeKind.Utc)).ToUnixTimeSeconds();
+
         if (lines == 0)
         {
-            /* The three silences, told apart. Precedence: the setting first (off means the engine wrote nothing, whether
-               or not anyone read the log), then the reader (on, but nobody collected), then the measured zero. */
+            /* The silences, told apart. Precedence: the setting first (off means the engine wrote nothing, whether or not
+               anyone read the log), then the reader (nobody collected, or not since the blocking), then the measured zero. */
             if (settings.LogLockWaitsOn == false)
             {
                 fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
@@ -726,6 +731,11 @@ LIMIT 25";
             {
                 fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
                 fact.Metadata[PgTargetScorer.LockWaitReasonLogCollectorSilentKey] = 1;
+            }
+            else if (lastLogReadAt < lastBlockingAt)
+            {
+                fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
+                fact.Metadata[PgTargetScorer.LockWaitReasonLogReadTooEarlyKey] = 1;
             }
             else
             {
