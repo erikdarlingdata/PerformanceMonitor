@@ -123,6 +123,11 @@ console.log(JSON.stringify({
   noRows: note([]),
   cloudStopped: activity.cloudEventsNoteShort({ provider: "AWS", events: [{}], events_note: "Events after the last read are not here yet: AWS refused. Grant it." }),
   cloudStoppedOnAzure: activity.cloudEventsNoteShort({ provider: "Azure", events: [{}], events_note: "Events after the last read are not here yet: Azure refused. Grant it." }),
+  /* #13399 */
+  distinct: [1200, -0.25].map((n_distinct) => activity.PG_COLUMN_STATS_COLUMNS.find((c) => c.key === "n_distinct").display({ n_distinct })),
+  signals: [12, 0.4].map((value) => activity.PG_INSTANCE_SIGNAL_COLUMNS.find((c) => c.key === "value").display({ metric: "m", unit: "Count", value })),
+  repeatedNote: activity.pgClusterNote({ cluster_members: [{ member_id: "a" }], cluster_note: "raw" }, activity.pgClusterMembersNoteShort),
+  emptyNote: activity.pgClusterNote({ cluster_members: [], cluster_note: "raw" }, activity.pgClusterMembersNoteShort),
   cloudReading: activity.cloudEventsNoteShort({ provider: "AWS", events: [{}], events_note: null }),
   cloudMaintenance: activity.cloudMaintenanceNoteShort({ provider: "AWS", pending_maintenance: [], pending_note: "pending_maintenance is NOT read. AWS refused. Grant it." }),
   cloudMaintenanceRefused: activity.cloudMaintenanceNoteShort({ provider: "AWS", pending_maintenance: [], pending_note: "pending_maintenance is NOT read: the run that stored this snapshot ended as PERMISSIONS at 2026-12-25T10:00:00Z. The role lacks it. AWS said: no." }),

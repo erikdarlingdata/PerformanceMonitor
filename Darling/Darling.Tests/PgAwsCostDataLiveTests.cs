@@ -114,6 +114,25 @@ public sealed class PgAwsCostDataLiveTests
         }
     }
 
+    /// <summary>One volume point every five minutes, counted from the start asked for, as CloudWatch counts its periods.</summary>
+    private sealed class PeriodCloudWatch() : AmazonCloudWatchClient(new BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1)
+    {
+        /// <summary>A moment whose period is not published yet.</summary>
+        public DateTime? Late { get; set; }
+
+        public override Task<GetMetricDataResponse> GetMetricDataAsync(GetMetricDataRequest request, CancellationToken cancellationToken = default)
+        {
+            var times = Enumerable.Range(0, 400).Select(i => request.StartTime!.Value.AddMinutes(5 * i))
+                .Where(t => t.AddMinutes(5) <= request.EndTime && !(Late >= t && Late < t.AddMinutes(5))).ToList();
+
+            return Task.FromResult(new GetMetricDataResponse
+            {
+                MetricDataResults = request.MetricDataQueries.Where(q => q.MetricStat.Metric.MetricName.StartsWith("Volume", StringComparison.Ordinal))
+                    .Select(q => new MetricDataResult { Id = q.Id, Label = q.Label, Timestamps = times, Values = times.Select(_ => 7.0).ToList() }).ToList(),
+            });
+        }
+    }
+
     private static async Task WithStoreAsync(Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -208,6 +227,30 @@ public sealed class PgAwsCostDataLiveTests
             Assert.Equal(["FreeLocalStorage|1", "VolumeReadIOPs|24", "VolumeWriteIOPs|1"], await RowsAsync(connection, Counts, ct));
         });
     }
+
+    /// <summary>#13409: a billed volume point that arrives late is stored, and no period is billed twice when the runs start at other minutes.</summary>
+    [Fact]
+    public Task AVolumePointThatArrivesAfterANewerOne_IsStoredOnce() => WithStoreAsync(async (postgres, connection, ct) =>
+    {
+        var now = new DateTime(2026, 12, 20, 12, 2, 30, DateTimeKind.Utc);
+        var cloudWatch = new PeriodCloudWatch { Late = now.AddMinutes(-16) };
+        var ingestor = new RdsInstanceMetricsIngestor(
+            postgres, cloudWatchClientFactory: _ => cloudWatch, rdsClientFactory: _ => new CostRds(), verifier: Verifier())
+        {
+            UtcNow = () => now,
+        };
+        const string Periods = "SELECT count(*), count(DISTINCT floor(extract(epoch FROM metric_time) / 300)), count(*) FILTER (WHERE metric_time > timestamp '2026-12-20 11:40' AND metric_time <= timestamp '2026-12-20 11:50') "
+            + "FROM collect.pg_instance_metrics WHERE metric_name = 'VolumeReadIOPs' AND metric_time >= timestamp '2026-12-20 11:00'";
+
+        await ingestor.IngestAsync(ServerId, ServerName, WriterHost, cancellationToken: ct);
+        /* 11:00 to 11:55 is twelve periods, and the one at 11:45 is late. */
+        Assert.Equal(["11|11|1"], await RowsAsync(connection, Periods, ct));
+
+        cloudWatch.Late = null;
+        now = now.AddMinutes(4);
+        await ingestor.IngestAsync(ServerId, ServerName, WriterHost, cancellationToken: ct);
+        Assert.Equal(["13|13|2"], await RowsAsync(connection, Periods, ct));
+    });
 
     [Fact]
     public async Task ReaderSignals_AreAskedOfTheReadersOnly()

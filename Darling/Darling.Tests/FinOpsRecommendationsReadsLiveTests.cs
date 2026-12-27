@@ -99,6 +99,37 @@ public sealed class FinOpsRecommendationsReadsLiveTests
         Assert.False(await DarlingFinOpsRecommendationsReader.HasQueryStatsCoverageAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdC, TimeoutSeconds, ct));
     }
 
+    /// <summary>#13487: the writes of a log file that nobody reads count, and the limit of 1,000 reads is still one for the whole database.</summary>
+    [Fact]
+    public async Task SlowWritesOfAFileThatIsNeverRead_CountInTheStorageTierRead()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var hour = 1; hour <= 6; hour++)
+            {
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "SlowLog", 400, 1, 0, 0);
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "SlowLog", 0, 0, 300, 20);
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "FewReads", 100, 1, 0, 0);
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "FewReads", 0, 0, 5000, 1);
+            }
+        }
+
+        var rows = await DarlingFinOpsRecommendationsReader.GetStorageTierIoAsync(
+            dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdA, now.AddDays(-7), TimeoutSeconds, ct);
+        var row = Assert.Single(rows);
+        Assert.Equal(("SlowLog", 2400L, 2400L, 1800L, 36000L),
+            (row.DatabaseName, row.TotalReads, row.TotalStallReadMs, row.TotalWrites, row.TotalStallWriteMs));
+        Assert.Null(StorageTierFigures.Evaluate(rows));
+    }
+
     [Fact]
     public async Task MaintenanceCpuStorageTierAndReservedReads_MatchTheSeed_ForServersAbAndC()
     {

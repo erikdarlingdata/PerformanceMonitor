@@ -92,6 +92,7 @@ public sealed class WebPgPageTruthsBehaviourTests
         var info = Page.Value.GetProperty("wait").GetProperty("noteInfo").GetString()!;
 
         Assert.DoesNotContain("Wait Trend fill on any other", note, StringComparison.Ordinal);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, Page.Value.GetProperty("wait").GetProperty("auroraNote").ValueKind);
         Assert.Matches("Wait Trend fills[^.]*Aurora", info);
         Assert.DoesNotContain("two sampled panels do not apply", info, StringComparison.Ordinal);
         Assert.Contains("Wait Trend", info, StringComparison.Ordinal);

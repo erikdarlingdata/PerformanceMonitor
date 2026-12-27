@@ -1,0 +1,183 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.ComponentModel;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using Npgsql;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Notifications;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* #1776 own-store: each live fact mints its own scratch database through ScratchPostgres and never touches another one. */
+
+/// <summary>#13493: an edit of a mute rule moves it to the server that was typed and leaves its paused state alone, and a paused rule stays selected.</summary>
+[Collection("application-theme")]
+public sealed class MuteRuleEditServerAndStateLiveTests
+{
+    private static MuteRule Rule(string id, int? serverId, string serverName) => new()
+    {
+        Id = id,
+        Enabled = true,
+        CreatedAtUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+        ServerId = serverId,
+        ServerName = serverName,
+        MetricName = "High CPU",
+        Reason = "noisy",
+    };
+
+    private static async Task<MuteRule> ReadAsync(ViewerDataService viewer, string id, CancellationToken ct) =>
+        (await viewer.GetMuteRulesAsync(ct)).Single(r => r.Id == id);
+
+    [Fact]
+    public async Task AViewerEditOfTheServerName_MovesAnIdKeyedRule_AndOnlyThat()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var viewer = new ViewerDataService(ViewerConnection(scratch));
+        await viewer.InsertMuteRuleAsync(Rule("keyed", 7, "Old label"), ct);
+        await viewer.InsertMuteRuleAsync(Rule("by-name", null, "Seven"), ct);
+
+        async Task<int?> SaveNameAsync(string id, string? name)
+        {
+            var edited = await ReadAsync(viewer, id, ct);
+            edited.ServerName = name;
+            await viewer.UpdateMuteRuleAsync(edited, ct);
+            var saved = await ReadAsync(viewer, id, ct);
+            Assert.Equal(name, saved.ServerName);
+            return saved.ServerId;
+        }
+
+        Assert.Equal(7, await SaveNameAsync("keyed", "Old label"));
+        Assert.Equal(8, await SaveNameAsync("keyed", "eight"));
+        Assert.Equal(7, await SaveNameAsync("keyed", "srv-7"));
+        Assert.Null(await SaveNameAsync("keyed", "Shared"));
+        Assert.Null(await SaveNameAsync("by-name", "Eight"));
+
+        await viewer.InsertMuteRuleAsync(Rule("unknown", 7, "Seven"), ct);
+        Assert.Null(await SaveNameAsync("unknown", "nobody"));
+        await viewer.InsertMuteRuleAsync(Rule("blanked", 7, "Seven"), ct);
+        Assert.Null(await SaveNameAsync("blanked", null));
+    }
+
+    [Fact]
+    public async Task AnEditOpenedBeforeAPause_KeepsTheRulePaused_AndPauseAndResumeStillWrite()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var viewer = new ViewerDataService(ViewerConnection(scratch));
+        await using var source = NpgsqlDataSource.Create(ViewerConnection(scratch));
+        await viewer.InsertMuteRuleAsync(Rule("r", 7, "Seven"), ct);
+        var opened = await ReadAsync(viewer, "r", ct);
+
+        await viewer.SetMuteRuleEnabledAsync("r", false, ct);
+        opened.Reason = "from the viewer";
+        await viewer.UpdateMuteRuleAsync(opened, ct);
+        var saved = await ReadAsync(viewer, "r", ct);
+        Assert.Equal(("from the viewer", false), (saved.Reason, saved.Enabled));
+
+        opened.Reason = "from the service";
+        await new PgMuteRuleStore(source).UpdateAsync(opened);
+        saved = await ReadAsync(viewer, "r", ct);
+        Assert.Equal(("from the service", false), (saved.Reason, saved.Enabled));
+
+        await viewer.SetMuteRuleEnabledAsync("r", true, ct);
+        Assert.True((await ReadAsync(viewer, "r", ct)).Enabled);
+    }
+
+    [Fact]
+    public async Task UpdateMuteRule_WithANewServerName_MovesAnIdKeyedRule_AndItsUndoMovesItBack()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var viewer = new ViewerDataService(ViewerConnection(scratch));
+        await using var source = NpgsqlDataSource.Create(ViewerConnection(scratch));
+        await viewer.InsertMuteRuleAsync(Rule("r", 7, "Seven"), ct);
+
+        var answer = JsonNode.Parse(await DarlingMcpAlertTools.UpdateMuteRule(source, "r", "{\"server_name\":\"Eight\"}"))!;
+        Assert.Equal("updated", (string?)answer["status"]);
+        Assert.Equal(8, (await ReadAsync(viewer, "r", ct)).ServerId);
+
+        await DarlingMcpAlertTools.UpdateMuteRule(source, "r", (string)answer["undo"]!["arguments"]!["changes_json"]!);
+        var undone = await ReadAsync(viewer, "r", ct);
+        Assert.Equal(((int?)7, "Seven"), (undone.ServerId, undone.ServerName));
+
+        await DarlingMcpAlertTools.UpdateMuteRule(source, "r", "{\"server_name\":\"nobody\"}");
+        Assert.Null((await ReadAsync(viewer, "r", ct)).ServerId);
+    }
+
+    [Fact]
+    public async Task PausingARule_InAListSortedByStatus_KeepsThatRuleSelected()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var viewer = new ViewerDataService(ViewerConnection(scratch));
+        await viewer.InsertMuteRuleAsync(Rule("a", 7, "Seven"), ct);
+        await viewer.InsertMuteRuleAsync(Rule("b", 8, "Eight"), ct);
+
+        StaTestThread.Run(async () =>
+        {
+            var theme = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") };
+            Application.Current!.Resources.MergedDictionaries.Add(theme);
+            var window = new MuteRulesWindow(viewer);
+            try
+            {
+                StaTestThread.ShowOffScreen(window);
+                var grid = (DataGrid)window.FindName("RulesGrid");
+                await TestWait.UntilAsync(() => grid.Items.Count == 2, "the rules to load", TimeSpan.FromSeconds(30), ct);
+                grid.Items.SortDescriptions.Add(new SortDescription(nameof(MuteRule.StatusDisplay), ListSortDirection.Ascending));
+                grid.SelectedIndex = 0;
+                var paused = ((MuteRule)grid.SelectedItem).Id;
+
+                ((Button)window.FindName("ToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                await TestWait.UntilAsync(() => grid.SelectedItem is MuteRule && grid.Items.Cast<MuteRule>().Any(r => !r.Enabled),
+                    "the paused rule to load and a rule to be selected", TimeSpan.FromSeconds(30), ct);
+
+                Assert.Equal(1, grid.SelectedIndex);
+                Assert.Equal((paused, false), (((MuteRule)grid.SelectedItem).Id, ((MuteRule)grid.SelectedItem).Enabled));
+            }
+            finally
+            {
+                window.Close();
+                Application.Current!.Resources.MergedDictionaries.Remove(theme);
+            }
+        });
+    }
+
+    private static string ViewerConnection(ScratchPostgres scratch) =>
+        new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+
+    /// <summary>Servers 7 and 8 have a display name of their own. 9 and 10 share one.</summary>
+    private static async Task<ScratchPostgres> MigratedStoreAsync(CancellationToken ct)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live mute rule edit tests.");
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(ViewerConnection(scratch));
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, null, ct);
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO config.config_service (id) VALUES (1) ON CONFLICT (id) DO NOTHING; "
+            + "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) "
+            + "VALUES (7, 'srv-7', 'Seven', TRUE, 15, now(), now()), (8, 'srv-8', 'Eight', TRUE, 15, now(), now()), "
+            + "(9, 'srv-9', 'Shared', TRUE, 15, now(), now()), (10, 'srv-10', 'Shared', TRUE, 15, now(), now())", connection);
+        await command.ExecuteNonQueryAsync(ct);
+        return scratch;
+    }
+}

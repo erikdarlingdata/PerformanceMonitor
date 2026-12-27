@@ -499,19 +499,32 @@ LIMIT " + SamplerTallyCap;
             tally[key] = tally.TryGetValue(key, out var prior) ? prior + seen.Samples : seen.Samples;
         }
 
-        /* Cap by dropping the least-sampled: the extension arm ships its top 500 by count, and a tally that
-           grew with every distinct query_id ever seen waiting would make the state row unbounded. */
+        var moved = ParseLastMoved(carried);
+        var now = new DateTimeOffset(DateTime.SpecifyKind(context.CollectionTime, DateTimeKind.Utc)).ToUnixTimeSeconds();
+        foreach (var key in window.Keys)
+        {
+            moved[key] = now;
+        }
+
+        /* The tally holds the 500 series that moved last (#13411): a lifetime count never ages, so ranking on it alone keeps every new series out.
+           A series this window moved is written in this capture even when the cap then drops it. */
+        var dropped = new List<KeyValuePair<(string Type, string Event, long? QueryId), long>>();
         if (tally.Count > SamplerTallyCap)
         {
-            foreach (var victim in tally.OrderBy(kv => kv.Value).ThenBy(kv => kv.Key.Type, StringComparer.Ordinal)
+            foreach (var victim in tally.OrderBy(kv => moved.GetValueOrDefault(kv.Key)).ThenBy(kv => kv.Value).ThenBy(kv => kv.Key.Type, StringComparer.Ordinal)
                          .ThenBy(kv => kv.Key.Event, StringComparer.Ordinal).ThenBy(kv => kv.Key.QueryId)
                          .Take(tally.Count - SamplerTallyCap).Select(kv => kv.Key).ToList())
             {
+                if (window.ContainsKey(victim))
+                {
+                    dropped.Add(new(victim, tally[victim]));
+                }
+
                 tally.Remove(victim);
             }
         }
 
-        context.PendingState[TallyStateKey] = SerializeTally(tally);
+        context.PendingState[TallyStateKey] = SerializeTally(tally, moved);
         context.PendingState[InstrumentStateKey] = PgWaitInstrument.ServiceSampled;
 
         /* #12233: a series is written when this window moved it. The tally keeps every key; a capture whose full-capture
@@ -523,7 +536,7 @@ LIMIT " + SamplerTallyCap;
             context.PendingState[SamplerFullAtStateKey] = FormatFullAt(context.CollectionTime);
         }
 
-        var emitted = SamplerRowOrder(full ? tally : tally.Where(kv => window.ContainsKey(kv.Key))).ToList();
+        var emitted = SamplerRowOrder((full ? tally : tally.Where(kv => window.ContainsKey(kv.Key))).Concat(dropped)).ToList();
         if (emitted.Count == 0 && tally.Count > 0)
         {
             emitted.Add(SamplerRowOrder(tally).First());
@@ -575,7 +588,26 @@ LIMIT " + SamplerTallyCap;
     private static string FormatFullAt(DateTime captureTime) =>
         DateTime.SpecifyKind(captureTime, DateTimeKind.Utc).ToString("O", System.Globalization.CultureInfo.InvariantCulture);
 
-    /// <summary>The tally's text form: one <c>type\tevent\tquery_id\tcount</c> line per key. Tabs because
+    /// <summary>When each carried series last moved, in Unix seconds (#13411), from the optional fifth field of <see cref="ParseTally"/>'s lines.
+    /// A series without one ranks as the longest quiet.</summary>
+    private static Dictionary<(string Type, string Event, long? QueryId), long> ParseLastMoved(string? text)
+    {
+        var moved = new Dictionary<(string Type, string Event, long? QueryId), long>();
+        foreach (var line in (text ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = line.Split('\t');
+            if (parts.Length == 5
+                && long.TryParse(parts[4], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var at))
+            {
+                moved[(parts[0], parts[1],
+                    long.TryParse(parts[2], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var id) ? id : null)] = at;
+            }
+        }
+
+        return moved;
+    }
+
+    /// <summary>The tally's text form: one <c>type\tevent\tquery_id\tcount\tlast_moved</c> line per key, the last field optional. Tabs because
     /// no wait event name carries one; a line that does not parse is skipped rather than failing the cycle.</summary>
     public static Dictionary<(string Type, string Event, long? QueryId), long> ParseTally(string? text)
     {
@@ -588,7 +620,7 @@ LIMIT " + SamplerTallyCap;
         foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var parts = line.Split('\t');
-            if (parts.Length != 4
+            if (parts.Length is not (4 or 5)
                 || !long.TryParse(parts[3], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var count))
             {
                 continue;
@@ -612,14 +644,22 @@ LIMIT " + SamplerTallyCap;
         return tally;
     }
 
-    public static string SerializeTally(Dictionary<(string Type, string Event, long? QueryId), long> tally)
+    public static string SerializeTally(
+        Dictionary<(string Type, string Event, long? QueryId), long> tally,
+        IReadOnlyDictionary<(string Type, string Event, long? QueryId), long>? lastMoved = null)
     {
         var sb = new System.Text.StringBuilder();
         foreach (var (key, count) in tally.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key.Type, StringComparer.Ordinal).ThenBy(kv => kv.Key.Event, StringComparer.Ordinal))
         {
             sb.Append(key.Type).Append('\t').Append(key.Event).Append('\t')
               .Append(key.QueryId?.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('\t')
-              .Append(count.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
+              .Append(count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (lastMoved is not null && lastMoved.TryGetValue(key, out var at))
+            {
+                sb.Append('\t').Append(at.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            sb.Append('\n');
         }
 
         return sb.ToString();

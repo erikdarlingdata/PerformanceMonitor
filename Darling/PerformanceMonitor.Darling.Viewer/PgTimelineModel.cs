@@ -103,16 +103,17 @@ internal static class PgTimelineModel
             ]),
         };
 
-        /* A restart is read from either trend, so a status speaks only when neither read brought a row. */
+        /* Only the checkpoint read can say "None". A clean restart resets no statistics, and a cloud's event list leaves out crashes. */
         var restarts = checkpoints.Where(p => p.Restart).Select(p => new Mark(p.CollectionTimeUtc, "Postmaster restart"))
             .Concat(server.Where(p => p.CounterReset).Select(p => new Mark(p.CollectionTimeUtc, "Stats reset or crash restart")))
+            .Concat(reads.Events.Rows.Where(e => e.EventKind is "restart" or "failover").Select(e => new Mark(e.EventTimeUtc, PgDisplay.EventWords(e.EventKind) + " (instance event)")))
             .ToList();
-        var restartStatus = checkpoints.Count == 0 && server.Count == 0 && reads.Server.Status is not null ? reads.Checkpoints.Status : null;
+        var restartStatus = checkpoints.Count == 0 ? reads.Checkpoints.Status ?? "Restarts were not measured in this window." : null;
 
         var rows = new List<Row>
         {
             MakeRow("blocking", "Blocking roots", "#ef5350", reads.Blocking.Status, NoneReported,
-                reads.Blocking.Rows.Select(r => new Mark(r.CapturedAt, $"Root PID {r.RootPid}, {r.TotalVictims} blocked"))),
+                reads.Blocking.Rows.Select(r => new Mark(r.CapturedAt, (r.RootPid == 0 ? "Prepared transaction" : $"Root PID {r.RootPid}") + $", {r.TotalVictims} blocked"))),
             MakeRow("deadlocks", "Deadlocks", "#ab47bc", reads.Deadlocks.Status, NoneReported,
                 reads.Deadlocks.Rows.Select(r => new Mark(r.OccurredAtUtc, "Deadlock"))),
             MakeRow("config", "Config changes", "#ffb74d", reads.Config.Status, NoneReported,
@@ -128,7 +129,7 @@ internal static class PgTimelineModel
                 reads.Vacuum.Rows.Select(r => new Mark(r.OccurredAtUtc, AutovacuumText(r))),
                 reads.Vacuum.Truncated ? VacuumLimit : 0),
             MakeRow("events", "Instance events", "#ce93d8", reads.Events.Status, NoneReported,
-                reads.Events.Rows.Select(r => new Mark(r.EventTimeUtc, r.EventKind)),
+                reads.Events.Rows.Select(r => new Mark(r.EventTimeUtc, PgDisplay.EventWords(r.EventKind))),
                 reads.Events.Truncated ? EventsLimit : 0),
             MakeRow("alerts", "Alerts", "#ff7043", reads.Alerts.Status, NoneReported,
                 reads.Alerts.Rows.Where(a => a.AlertTime > startUtc && a.AlertTime <= endUtc)

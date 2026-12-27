@@ -500,12 +500,15 @@ public sealed class WebPlainTextTests
             "latest run: events_read=4",
             "latest noted run: shred_gated_1 events_read_0 (3 of 5 runs)",
             "pg_wraparound_stats failed; last_error has the text",
+            "The 'x' run: the pg_wraparound_stats collector did not run",
         ], out _);
         Assert.Equal("use Collection Health to find where it stopped", o[0]);
         Assert.Equal("latest run: shred gated: 1 (no new events since the last run, so the XML was not read), events read: 0, report xml empty: 0", o[1]);
         Assert.Equal("latest run: events read: 4", o[2]);
         Assert.Equal("latest noted run: shred gated: 1 (no new events since the last run, so the XML was not read), events read: 0 (3 of 5 runs)", o[3]);
         Assert.Equal("the freeze-headroom collector failed; Last Error has the text", o[4]);
+        Assert.DoesNotContain("collector collector", o[5], StringComparison.Ordinal);
+        Assert.DoesNotContain("the the", o[5], StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

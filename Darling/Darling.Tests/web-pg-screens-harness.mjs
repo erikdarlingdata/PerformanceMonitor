@@ -71,6 +71,9 @@ globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => n
 }) });
 const failedPanels = fanout("get_pg_bouncer", { server: "a", hours: 24 }, specs, pgBouncerIntro);
 await new Promise((resolve) => setTimeout(resolve, 50));
+const introText = (data) => (pgBouncerIntro.when(data) ? pgBouncerIntro.strip(data).textContent : null);
+const failure = { note: "failure line", message: "failure detail" };
+const oneProcess = { addresses: ["x:6432"], note: "one process line", message: "one process detail" };
 const [, , pools, traffic, clients] = specs;
 const col = (spec, key) => spec.columns.find((c) => c.key === key);
 const waitClass = (clients_waiting, max_wait_ms) => col(pools, "max_wait_ms").cellClass({ clients_waiting, max_wait_ms });
@@ -79,6 +82,7 @@ const headings = (spec, addresses) => (spec.columnsFrom({ consoles: addresses.ma
 console.log(JSON.stringify({
   bouncerShown: hiddenPanels.map((p) => p.style.display),
   bouncerFailed: failedPanels.map((p) => p.textContent),
+  bouncerIntros: [introText({}), introText({ one_process_only: oneProcess }), introText({ newest_failure: failure, one_process_only: oneProcess })],
   bouncerModes: [col(pools, "pool_mode").display({ pool_mode: "session", paused: true }), col(pools, "pool_mode").display({ pool_mode: "transaction", paused: false })],
   bouncerWaits: [waitClass(1, 10000), waitClass(1, 9999), waitClass(0, 20000)],
   bouncerStates: [col(clients, "state").display({ is_other: true, state: null }), col(clients, "state").display({ is_other: false, state: "active" })],

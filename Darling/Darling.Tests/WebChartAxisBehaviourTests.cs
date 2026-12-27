@@ -253,6 +253,7 @@ public sealed class WebChartAxisBehaviourTests
         Assert.All(Strings(a.GetProperty("small")), l => Assert.EndsWith(" B", l, StringComparison.Ordinal));
         Assert.Equal(new[] { "0 B", "900 B", "1.5 KB", "2.0 MB", "3.0 GB" }, Strings(a.GetProperty("cell")));
         Assert.Equal(new[] { "900 B", "2.0 KB" }, Strings(a.GetProperty("mapIndex")));
+        Assert.EndsWith(" TB", a.GetProperty("terabytes").GetString(), StringComparison.Ordinal);
     }
 
     /// <summary>#7555: every tick of a size axis prints in the unit of its largest tick. A Memory Trend near 2 GB read 0 MB, 512 MB, 1.0 GB, 1.5 GB;
