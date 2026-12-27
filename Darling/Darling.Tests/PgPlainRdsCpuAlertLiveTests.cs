@@ -183,6 +183,33 @@ public sealed class PgPlainRdsCpuAlertLiveTests
         });
     }
 
+    /// <summary>#13481: the alert, the fleet card and the analysis agree on an Aurora target with no capacity figure. An hour of history
+    /// without one is a provisioned instance, less history is not known yet, and any capacity figure in the week is Serverless.</summary>
+    [Theory]
+    [InlineData(90, false, true)]
+    [InlineData(30, false, false)]
+    [InlineData(90, true, false)]
+    public async Task TheAlertTheCardAndTheAnalysis_AgreeOnAnAuroraTargetWithNoCapacityFigure(int historyMinutes, bool acuHistory, bool provisioned)
+    {
+        await RunAsync(async h =>
+        {
+            await h.SeedAsync(97, historyMinutes);
+            if (acuHistory)
+            {
+                await h.SeedAcuHistoryAsync();
+            }
+
+            var now = DateTime.UtcNow;
+            var known = await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(h.Source, ServerId, now, cancellationToken: h.Ct);
+            var fleet = await DarlingFleetReader.GetFleetOverviewAsync(h.Source, now.AddHours(-1), now, now, cancellationToken: h.Ct);
+            var cpu = Assert.Single(await h.CollectFactsAsync(), f => f.Key == PgTargetFactKeys.CpuPercent);
+
+            Assert.Equal(provisioned, known);
+            Assert.Equal(provisioned ? HealthSeverity.Critical : HealthSeverity.Unknown, fleet.Cards.Single(c => c.ServerId == ServerId).CpuSeverity);
+            Assert.Equal(provisioned ? 1 : 0, cpu.Metadata[PgTargetScorer.CpuCapacityMeasuredKey]);
+        }, MonitoredEngineKind.AuroraPostgres);
+    }
+
     [Fact]
     public void ACardWithAcuHistoryButNoAcuOnItsNewestRow_IsNotBandedOnInstanceCpu()
     {
@@ -429,7 +456,7 @@ public sealed class PgPlainRdsCpuAlertLiveTests
         }
     }
 
-    private static async Task RunAsync(Func<Harness, Task> body)
+    private static async Task RunAsync(Func<Harness, Task> body, string engineKind = MonitoredEngineKind.Postgres)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the #12274 plain RDS High CPU tests.");
@@ -449,7 +476,7 @@ public sealed class PgPlainRdsCpuAlertLiveTests
             await using (var connection = new NpgsqlConnection(storeString))
             {
                 await connection.OpenAsync(ct);
-                await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, "postgres", 16, ct);
+                await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, engineKind, 16, ct);
             }
 
             using var endpoint = new CapturingWebhookEndpoint();
