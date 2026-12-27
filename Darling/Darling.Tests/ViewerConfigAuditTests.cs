@@ -70,6 +70,11 @@ public sealed class ViewerConfigAuditGridTests
         Assert.Equal(ConfigAuditGuidance.SuggestedMaxMemoryMb(65536), rows[2].SuggestedValue);
         Assert.Equal(Visibility.Collapsed, empty.Visibility);
 
+        tab.ShowConfigAudit(null);
+        Assert.Empty(grid.Items);
+        Assert.Equal(Visibility.Visible, empty.Visibility);
+        Assert.Equal("The configuration audit could not be read. The Viewer log has the cause.", empty.Text);
+
         tab.ShowConfigAudit([]);
         Assert.Equal(Visibility.Visible, empty.Visibility);
         Assert.Equal("No configuration settings to audit.", empty.Text);
