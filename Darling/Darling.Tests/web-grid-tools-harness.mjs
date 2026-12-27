@@ -3,6 +3,9 @@
        node web-grid-tools-harness.mjs <path to the js folder> <scenario>
    Only the DOM is a stand-in; panels.js and util.js are the shipped modules. */
 import { pathToFileURL } from "node:url";
+import { letLongTimersGo } from "./harness-wait.mjs";
+
+letLongTimersGo();
 
 class FakeNode {
   constructor(tag) { this.style = {}; this.classList = { add: (c) => { this.className = (this.className + " " + c).trim(); }, remove: (c) => { this.className = this.className.split(" ").filter((x) => x !== c).join(" "); } }; this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.parent = null; this._text = ""; this.className = ""; }
