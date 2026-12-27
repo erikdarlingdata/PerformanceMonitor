@@ -640,7 +640,7 @@ public sealed class ScopedLoadOrderingTests
 
         return Regex.Matches(
                 body,
-                PaintTarget + @"\s*=(?!=)|\.\s*UpdateData\s*\(|\bApplyViewModel\s*\("
+                PaintTarget + @"\s*=(?!=)|\.\s*UpdateData\s*\(|\b(?:ApplyViewModel|BindLockingDbSelector)\s*\("
                 + @"|\bSet\w*ComparisonMode\s*\(|\bShowAlerts\s*\(")
             .Where(m => !chrome.Any(c => m.Value.Replace(" ", "", StringComparison.Ordinal)
                 .StartsWith(c, StringComparison.Ordinal)))
