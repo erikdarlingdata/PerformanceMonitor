@@ -461,6 +461,29 @@ export const DASHBOARD_TEMPLATES = [
             viz: "table",
             span: 2,
             ...READ_FIELDS.get_pg_wait_stats.table,
+            /* Only Aurora has these counters. The sampled waits below answer for every PostgreSQL server. */
+            hideWhenNotCollected: true,
+          },
+          {
+            title: "Sampled Waits",
+            read: "get_pg_wait_sampling",
+            params: { server, hours: 24, limit: 20 },
+            viz: "table",
+            span: 2,
+            rowsKey: "waits",
+            emptyText: "No sampled waits in this window.",
+            /* Aurora answers in session seconds and the samplers in sample counts, so each figure is a column only where it has a value. */
+            columns: [
+              { key: "event_type", label: "Type" },
+              { key: "wait_event", label: "Event" },
+              { key: "samples", label: "Samples", format: "int", hideWhenEmpty: true },
+              { key: "estimated_wait_ms", label: "Est. Wait", format: "ms", hideWhenEmpty: true },
+              { key: "pct_of_samples", label: "% of Samples", format: "num1", hideWhenEmpty: true },
+              { key: "session_seconds", label: "Session Seconds", format: "num1", hideWhenEmpty: true },
+              { key: "pct_of_load", label: "% of Load", format: "num1", hideWhenEmpty: true },
+              { key: "query_text", label: "Query", wrap: true, hideWhenEmpty: true },
+              { key: "statement", label: "Query", wrap: true, hideWhenEmpty: true },
+            ],
           },
           {
             title: "Collection Health",
@@ -624,6 +647,8 @@ export const DASHBOARD_TEMPLATES = [
             viz: "table",
             span: 2,
             ...READ_FIELDS.get_pg_disk_usage.table,
+            /* Aurora has no local disk to read. */
+            hideWhenNotCollected: true,
           },
           {
             title: "Capacity Forecast",
