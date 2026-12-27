@@ -124,6 +124,35 @@ public static class CollectorWatchReader
         ) AS later
         """;
 
+    /// <summary>Whether a run that started after $3 succeeded by $4: $1 server_id, $2 collector. A run's rows carry its start time and its log
+    /// row its end time, so the first good run after a stored reading can be the one that stored it. The second one looked again (#13785).</summary>
+    public const string LookedAgainSql = $$"""
+        SELECT EXISTS (
+            SELECT 1
+            FROM collect.collection_log
+            WHERE server_id = $1
+            AND   collector_name = $2
+            AND   collection_time > $3
+            AND   collection_time <= $4
+            AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+            ORDER BY collection_time DESC
+            OFFSET 1
+            LIMIT 1
+        )
+        """;
+
+    /// <summary>Whether the collector looked again after the reading of <paramref name="readingUtc"/> (<see cref="LookedAgainSql"/>). A failed read throws.</summary>
+    public static async Task<bool> LookedAgainAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime readingUtc, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = Command(postgres, LookedAgainSql);
+        AddServerAndCollector(command, serverId, collectorName);
+        AddTimestamp(command, readingUtc);
+        AddTimestamp(command, nowUtc);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     private const string ServerSql = """
         SELECT server_id, server_name, created_date
         FROM collect.servers
