@@ -82,6 +82,13 @@ function heldOf(res, period) {
   const d = res.data;
   if (d.window_truncated !== true) {
     if (res.keptHours) return { partial: true, from: null, hours: null };
+    /* #13455: a gap at the period's start that is too short for the window note. The web read names the first sample after it. */
+    const late = parseUtc(d.first_sample_utc);
+    if (late && period) {
+      const ends = parseUtc(d.window_end || d.window_end_utc);
+      const held = ((ends ? ends.getTime() : period.endMs) - late.getTime()) / HOUR;
+      return { partial: true, from: late.toISOString(), hours: held > 0 ? held : null };
+    }
     const first = parseUtc(d.window_start);
     const last = parseUtc(d.window_end);
     const sampled = first && last ? (last.getTime() - first.getTime()) / HOUR : 0;

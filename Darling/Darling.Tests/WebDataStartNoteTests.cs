@@ -195,6 +195,29 @@ public sealed class WebDataStartNoteTests
         }
     }
 
+    /// <summary>#13455: with no answer from the store, a tool that says its range was cut keeps that, in the fields the page writes its note from.
+    /// A tool that says the range is covered sends no keys to the page.</summary>
+    [Fact]
+    public async Task AToolsOwnCut_StaysOnTheAnswer_WhenTheStoreGivesNone()
+    {
+        await using var broken = NpgsqlDataSource.Create("Host=127.0.0.1;Port=9;Username=x;Database=x;Timeout=15;Pooling=false");
+        async Task<JsonObject> Run(string cut) => JsonNode.Parse(await WebDataStartNote.AddAsync(
+            broken, "get_pg_write_stats", "pg1", 24, "2026-01-02T00:00:00Z",
+            "{\"server\":\"pg1\",\"effective_start\":\"2026-01-01T06:00:00Z\",\"window_truncated\":" + cut + ",\"truncation_note\":\"UTC sentence\",\"wal_bytes\":1}",
+            null, CancellationToken.None))!.AsObject();
+
+        var kept = await Run("true");
+        Assert.True(kept["window_truncated"]?.GetValue<bool>());
+        Assert.Equal("2026-01-01T06:00:00.0000000Z", kept["data_start_utc"]?.GetValue<string>());
+        Assert.Equal("2026-01-01T00:00:00.0000000Z", kept["window_start_utc"]?.GetValue<string>());
+        Assert.NotEqual("UTC sentence", kept["truncation_note"]?.GetValue<string>());
+
+        var covered = await Run("false");
+        Assert.False(covered.ContainsKey("window_truncated"));
+        Assert.False(covered.ContainsKey("effective_start"));
+        Assert.True(covered.ContainsKey("wal_bytes"));
+    }
+
     [Fact]
     public async Task AToolNamedInNeitherMap_CostsOnlyTheNotice()
     {
