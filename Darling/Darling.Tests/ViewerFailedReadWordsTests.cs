@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
@@ -25,7 +27,7 @@ public sealed class ViewerFailedReadWordsTests
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private const string NoStore = "Host=/no-such-socket-dir;Port=5432;Database=darling;Username=darling;Timeout=5";
 
-    private static void OnTab(Func<ViewerServerTab, Task> body) => StaTestThread.Run(async () =>
+    private static void OnTab(Func<ViewerServerTab, Task> body, string store = NoStore) => StaTestThread.Run(async () =>
     {
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         ResourceDictionary? added = null;
@@ -37,7 +39,7 @@ public sealed class ViewerFailedReadWordsTests
 
         try
         {
-            await body(new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "failed-read.invalid", "failed-read", true, null)) { SlowLoadSink = _ => { } });
+            await body(new ViewerServerTab(new ViewerDataService(store), new DarlingServer(31, "failed-read.invalid", "failed-read", true, null)) { SlowLoadSink = _ => { } });
         }
         finally
         {
@@ -63,6 +65,26 @@ public sealed class ViewerFailedReadWordsTests
         Assert.Equal(earlierRows ? Visibility.Visible : Visibility.Collapsed, banner.Visibility);
         Assert.Contains("failed", earlierRows ? banner.Text : EmptyState.GetText(tab.LongQueryCompletionsGrid), StringComparison.Ordinal);
     });
+
+    /// <summary>The store takes the connection and never answers, so the load is held until a newer one has begun. Then it is hung up on.</summary>
+    [Fact]
+    public void ALongQueriesLoadThatFailsAfterANewerOneBegan_SaysNothing()
+    {
+        using var store = new TcpListener(IPAddress.Loopback, 0);
+        store.Start();
+        OnTab(async tab =>
+        {
+            var rows = (DataGridFilterManager<ViewerLongQueryRow>)typeof(ViewerServerTab).GetField("_longQueryFilterMgr", Private)!.GetValue(tab)!;
+            rows.UpdateData([new ViewerLongQueryRow()]);
+            var older = (Task)typeof(ViewerServerTab).GetMethod("LoadLongQueriesAsync", Private)!.Invoke(tab, [null])!;
+            Assert.False(older.IsCompleted);
+            (typeof(ViewerServerTab).GetField("_loads", Private)?.GetValue(tab) as ScopedLoadGenerations)?.Claim("LoadLongQueriesAsync");
+
+            store.Stop();
+            Assert.Null(await Record.ExceptionAsync(() => older));
+            Assert.Equal(Visibility.Collapsed, tab.LongQueriesTruncationBanner.Visibility);
+        }, $"Host=127.0.0.1;Port={((IPEndPoint)store.LocalEndpoint).Port};Database=darling;Username=darling;Timeout=30");
+    }
 
     [Fact]
     public void AFailedCollectorDurationRead_IsSaidOnTheChart_UntilARangeIsRead() => OnTab(tab =>
