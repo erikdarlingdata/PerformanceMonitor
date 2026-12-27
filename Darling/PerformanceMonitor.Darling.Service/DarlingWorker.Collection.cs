@@ -739,7 +739,8 @@ public sealed partial class DarlingWorker
            Set before the first view so that view's line already knows; the pins it takes bump config_version, which every
            host's reload beacon picks up. */
         configProvider.LegacyPinsWaiting = () => _passwordKeyRuntime?.PinsWaiting == true;
-        var initialView = await configProvider.LoadStartupViewAsync(config, StoreConfigProvider.StartupViewRetryDelay, stoppingToken);
+        var initialView = await configProvider.LoadStartupViewAsync(
+            config, StoreConfigProvider.StartupViewRetryDelay, _collectorState.PublishWaitingForSettings, stoppingToken);
         IReadOnlyList<MonitoredServer> initialServers = config.Servers;
         if (initialView is not null)
         {

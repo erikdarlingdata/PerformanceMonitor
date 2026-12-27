@@ -58,7 +58,7 @@ public sealed class StartSettingsUnreadableLiveTests
         await ExecAsync(owner, breakSql, ct);
 
         var log = new CapturingTestLogger();
-        var start = new StoreConfigProvider(owner, log).LoadStartupViewAsync(config, TimeSpan.FromMilliseconds(20), ct);
+        var start = new StoreConfigProvider(owner, log).LoadStartupViewAsync(config, TimeSpan.FromMilliseconds(20), null, ct);
         await TestWait.UntilAsync(
             () => start.IsCompleted || log.CountAtLevel(LogLevel.Debug) >= 4, "several failed reads of the settings", TimeSpan.FromSeconds(60), ct);
         Assert.False(start.IsCompleted, "the start went on without the store's settings");
@@ -87,7 +87,7 @@ public sealed class StartSettingsUnreadableLiveTests
         await ExecAsync(owner, unfinishedSql, ct);
 
         var view = await new StoreConfigProvider(owner)
-            .LoadStartupViewAsync(DarlingConfig.Parse(FileJson), TimeSpan.FromHours(1), ct).WaitAsync(TimeSpan.FromSeconds(60), ct);
+            .LoadStartupViewAsync(DarlingConfig.Parse(FileJson), TimeSpan.FromHours(1), null, ct).WaitAsync(TimeSpan.FromSeconds(60), ct);
 
         /* No view: the worker keeps darling.json's list. */
         Assert.Null(view);

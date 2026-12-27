@@ -2308,11 +2308,12 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
     /// <summary>
     /// The view a start runs on (#13427). While the settings cannot be read, darling.json may name servers the operator removed, so
     /// this waits and tries again. Null only when the first-run import is known not to be finished: the file is the source then.
+    /// <paramref name="onFailedRead"/> gets the number of failed reads so far, so the caller can report that nothing is monitored.
     /// </summary>
     public async Task<StoreConfigView?> LoadStartupViewAsync(
-        DarlingConfig bootstrap, TimeSpan retryDelay, CancellationToken cancellationToken)
+        DarlingConfig bootstrap, TimeSpan retryDelay, Action<int>? onFailedRead, CancellationToken cancellationToken)
     {
-        var warned = false;
+        var failedReads = 0;
         while (true)
         {
             var view = await LoadViewAsync(bootstrap, cancellationToken);
@@ -2321,9 +2322,10 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
                 return view;
             }
 
-            if (!warned)
+            failedReads++;
+            onFailedRead?.Invoke(failedReads);
+            if (failedReads == 1)
             {
-                warned = true;
                 _logger?.LogWarning(
                     "The settings in the store cannot be read, so no server is monitored yet. The server list in darling.json is not used, because the store's list replaces it after the first start. Trying again every {Seconds} seconds.",
                     retryDelay.TotalSeconds);
