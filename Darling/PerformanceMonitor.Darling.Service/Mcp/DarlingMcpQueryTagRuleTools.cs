@@ -387,8 +387,25 @@ public sealed class DarlingMcpQueryTagRuleTools
         };
     }
 
-    private const string PostgresTimeoutText =
-        "The read of the PostgreSQL session samples took too long, so these servers were not tested. Pass a smaller window_hours, or a server_id.";
+    /// <summary>What to do after a rule test ran out of time (#13742): try again, and only the narrowing the call has not used yet.</summary>
+    internal static string AfterTimeout(int? serverId, int windowHours, int leastHours)
+    {
+        var steps = new List<string> { "Try the same call again (a second try is often faster)" };
+        if (windowHours > leastHours)
+        {
+            steps.Add(string.Create(CultureInfo.InvariantCulture, $"pass a smaller window_hours ({leastHours} is the least it reads)"));
+        }
+
+        if (serverId is null)
+        {
+            steps.Add("pass a server_id to read one server");
+        }
+
+        return string.Join(", or ", steps) + ".";
+    }
+
+    private static string PostgresTimeoutText(int? serverId, int windowHours) =>
+        "The read of the PostgreSQL session samples took too long, so these servers were not tested. " + AfterTimeout(serverId, windowHours, 1);
 
     /// <summary>The whole reply when only PostgreSQL servers are tested. A client timeout names the arguments that narrow the read.</summary>
     private static async Task<string> TestOnlyPostgresAsync(
@@ -402,7 +419,7 @@ public sealed class DarlingMcpQueryTagRuleTools
         }
         catch (Exception ex) when (McpHelpers.IsClientTimeout(ex))
         {
-            return McpHelpers.FormatError("test_query_tag_rule", new TimeoutException(PostgresTimeoutText, ex));
+            return McpHelpers.FormatError("test_query_tag_rule", new TimeoutException(PostgresTimeoutText(serverId, windowHours), ex));
         }
     }
 
@@ -505,7 +522,7 @@ public sealed class DarlingMcpQueryTagRuleTools
             {
                 // #12832: the driver's own message reads as a dropped connection and names no way to narrow the read.
                 return McpHelpers.FormatError("test_query_tag_rule", new TimeoutException(
-                    "the sightings read took too long. Pass a smaller window_hours (7 is the least it reads), or a server_id to read one server.", ex));
+                    "the sightings read took too long. " + AfterTimeout(serverId, windowHours, QueryTagSightingWriter.MinTestWindowHours), ex));
             }
 
             var truncated = fetched.Count > TestSightingRows;
@@ -595,7 +612,7 @@ public sealed class DarlingMcpQueryTagRuleTools
                     postgres = new JsonObject
                     {
                         ["status"] = "not_tested",
-                        ["message"] = PostgresTimeoutText,
+                        ["message"] = PostgresTimeoutText(null, requestedHours),
                         ["server_ids"] = new JsonArray(every.Postgres.Select(id => (JsonNode?)id).ToArray()),
                     };
                 }

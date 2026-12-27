@@ -87,6 +87,7 @@ public sealed class WebMemoryPressureChartBehaviourTests
         var r = Run("quiet");
         Assert.Empty(r.GetProperty("charts").EnumerateArray());
         Assert.Equal(2, r.GetProperty("tableRows").GetInt32());
+        Assert.Contains(r.GetProperty("captions").EnumerateArray(), c => c.GetString()!.Contains("NOTE-ON-LOW-ROWS", StringComparison.Ordinal));
         Assert.Contains(r.GetProperty("empties").EnumerateArray(), e => e.GetString()!.Contains("reached medium pressure", StringComparison.Ordinal)
             && e.GetString()!.Contains("before collection began", StringComparison.Ordinal));
     }

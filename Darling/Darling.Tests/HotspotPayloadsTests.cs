@@ -282,6 +282,31 @@ public sealed class HotspotPayloadsTests
         Assert.Equal(sessions, Assert.Single(obj["concurrent_statements"]!.AsArray())!["distinct_sessions"]!.GetValue<int>());
     }
 
+    /// <summary>#13742: a list cut at <c>top</c> says so and gives the count it was cut from.</summary>
+    [Theory]
+    [InlineData(2, 2, true)]
+    [InlineData(3, 3, false)]
+    public void AttributionLists_GiveTheirTotal_AndSayWhenTopCutThem(int top, int shown, bool truncated)
+    {
+        var start = AnchorEnd.AddMinutes(-30);
+        var snapshots = Enumerable.Range(51, 3)
+            .Select(spid => new HotspotPayloads.TempDbQuerySnapshotRow(
+                start.AddMinutes(2), spid, "AppDb", "u", "h", "a", "running", null, null, 5000, 1000, 200 + spid, 250 + spid, 10, 1, $"0xH{spid}", $"SELECT {spid}"))
+            .ToList();
+
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+            "TestServer", start, AnchorEnd, sessionId: null, focus: "BOTH", bucketMinutes: 1, top: top,
+            [Sample(start.AddMinutes(2), reservedMb: 900, unallocatedMb: 100)], [], [], [], snapshots, [],
+            earliestTempDbUtc: start.AddHours(-24), earliestQuerySnapshotUtc: start.AddHours(-24));
+
+        foreach (var list in new[] { "active_requests", "concurrent_statements" })
+        {
+            Assert.Equal(shown, obj[list]!.AsArray().Count);
+            Assert.Equal(3, obj[list + "_total"]?.GetValue<int>());
+            Assert.Equal(truncated, obj[list + "_truncated"]?.GetValue<bool>());
+        }
+    }
+
     [Fact]
     public void AutoAnalyzeSingle_Enforces32KbResponseBudget_AndContainsNoKillCandidates()
     {
