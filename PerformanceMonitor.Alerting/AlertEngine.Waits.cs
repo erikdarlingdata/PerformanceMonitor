@@ -396,8 +396,8 @@ public sealed partial class AlertEngine
             return null;
         }
 
-        var requestClock = Stopwatch.StartNew();
         IReadOnlyList<WaitPileupRequest>? requests = null;
+        var requestClock = Stopwatch.StartNew();
         try
         {
             var waitTypes = findings.Select(f => f.WaitType).ToList();
