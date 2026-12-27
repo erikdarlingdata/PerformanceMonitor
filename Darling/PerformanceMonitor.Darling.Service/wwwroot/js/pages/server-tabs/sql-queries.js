@@ -543,14 +543,14 @@ export const QS_OVERHEAD_WAIT_COLUMNS = [
   { key: "last_observed", label: "Last Seen", format: "time" },
 ];
 
-/* The Query Store memory clerk, the second half of the per-server overhead proxy. All three keys are null
-   together — the clerk never appeared in a capture — which is exactly when vizStat prefers the panel's
+/* The Query Store memory clerks, the second half of the per-server overhead proxy. All three keys are null
+   together — no clerk appeared in a capture — which is exactly when vizStat prefers the panel's
    sentence to a row of em-dashes, and the payload's own `note` (shown as the panel's notice) says whether
    that is "no captures at all" or "below the collector's top 25", which are different facts. */
 export const QS_CLERK_STATS = [
   { key: "qs_overhead.memory_clerk.latest_memory_mb", label: "Latest MB", format: "num1" },
   { key: "qs_overhead.memory_clerk.max_memory_mb_in_window", label: "Window Max MB", format: "num1" },
-  { key: "qs_overhead.memory_clerk.latest_clerk_captured_at", label: "Clerk Last Seen", format: "time" },
+  { key: "qs_overhead.memory_clerk.latest_clerk_captured_at", label: "Clerks Last Seen", format: "time" },
 ];
 
 export const LONG_QUERY_GROUPS = { groups: ["I/O and rows", "Session"], defaultGroups: [] };

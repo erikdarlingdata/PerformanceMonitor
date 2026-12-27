@@ -45,7 +45,7 @@ export const PG_BLOCKING_STATS = [
   { key: "captures_with_blocking", label: "With blocking", format: "int" },
   { key: "pct_of_captures_with_blocking", label: "Of captures (%)", format: "num1" },
   { key: "worst_chain_victims", label: "Worst chain victims", format: "int" },
-  { key: "worst_chain_root_state", label: "Root state", format: "text", small: true },
+  { key: "worst_chain_root_state", label: "Root state", format: "text", small: true, wrap: true },
   { key: "cycles_sampled", label: "Cycles", format: "int" },
 ];
 
@@ -59,7 +59,7 @@ export const PG_DATABASE_STATS = [
   { key: "database_count", label: "Databases active", format: "int" },
   { key: "total_temp_files", label: "Temp files", format: "int" },
   { key: "total_temp_bytes", label: "Temp bytes", format: "bytes" },
-  { key: "top_spiller", label: "Biggest spiller", format: "text", small: true },
+  { key: "top_spiller", label: "Biggest spiller", format: "text", small: true, wrap: true },
   { key: "total_deadlocks", label: "Deadlocks", format: "int" },
   { key: "cache_hit_pct", label: "Cache hit %", format: "num2" },
   { key: "truncated", pageCut: "The window held more databases than the grid below lists.", label: "Truncated", format: "bool" },

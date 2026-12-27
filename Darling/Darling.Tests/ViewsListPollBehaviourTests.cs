@@ -10,6 +10,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -201,6 +202,33 @@ public sealed class ViewsListPollBehaviourTests
                 Assert.All(engineReads, r => Assert.Equal(postgres, r.StartsWith("get_pg_", System.StringComparison.Ordinal)));
             }
         }
+    }
+
+    [Theory]
+    [InlineData("sqlserver")]
+    [InlineData("postgres")]
+    public void AReadyMadeDashboard_IsNamedByTheDisplayName_AndReadsByTheAddress(string engine)
+    {
+        var made = Run().GetProperty("named").GetProperty(engine);
+        var texts = Strings(made.GetProperty("texts"));
+        Assert.NotEmpty(texts);
+        Assert.All(texts, t => Assert.Contains("Orders", t, System.StringComparison.Ordinal));
+        Assert.All(texts, t => Assert.DoesNotContain("10.0.0.4", t, System.StringComparison.Ordinal));
+        var servers = Strings(made.GetProperty("servers"));
+        Assert.NotEmpty(servers);
+        Assert.All(servers, s => Assert.Equal("10.0.0.4", s));
+        Assert.Contains("Orders", made.GetProperty("taken").GetString()!, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TwoServersWithOneDisplayName_GetDashboardsWithDifferentNames()
+    {
+        var names = Run().GetProperty("sharedName").EnumerateArray().Select(Strings).ToArray();
+        Assert.Equal(2, names.Length);
+        Assert.All(names, Assert.NotEmpty);
+        Assert.All(names[0], n => Assert.Contains("Orders", n, System.StringComparison.Ordinal));
+        Assert.All(names[1], n => Assert.Contains("Stock", n, System.StringComparison.Ordinal));
+        Assert.All(names.SelectMany(n => n), n => Assert.True(n.Length <= CustomViewStore.MaxNameLength, n));
     }
 
     [Fact]

@@ -909,8 +909,8 @@ LIMIT $4";
                     LockMode = reader.IsDBNull(9) ? "" : reader.GetString(9),
                     BlockedStatus = reader.IsDBNull(10) ? "" : reader.GetString(10),
                     BlockedIsolationLevel = reader.IsDBNull(11) ? "" : reader.GetString(11),
-                    BlockedLogUsed = reader.IsDBNull(12) ? 0 : reader.GetInt64(12),
-                    BlockedTransactionCount = reader.IsDBNull(13) ? 0 : reader.GetInt32(13),
+                    BlockedLogUsed = reader.IsDBNull(12) ? null : reader.GetInt64(12),
+                    BlockedTransactionCount = reader.IsDBNull(13) ? null : reader.GetInt32(13),
                     BlockedClientApp = reader.IsDBNull(14) ? "" : reader.GetString(14),
                     BlockedHostName = reader.IsDBNull(15) ? "" : reader.GetString(15),
                     BlockedLoginName = reader.IsDBNull(16) ? "" : reader.GetString(16),
@@ -931,8 +931,8 @@ LIMIT $4";
                     BlockingLastBatchStarted = BlockedProcessReportSentinel.OrNull(reader.IsDBNull(30) ? null : reader.GetDateTime(30)),
                     BlockedLastBatchCompleted = BlockedProcessReportSentinel.OrNull(reader.IsDBNull(31) ? null : reader.GetDateTime(31)),
                     BlockingLastBatchCompleted = BlockedProcessReportSentinel.OrNull(reader.IsDBNull(32) ? null : reader.GetDateTime(32)),
-                    BlockedPriority = reader.IsDBNull(33) ? 0 : reader.GetInt32(33),
-                    BlockingPriority = reader.IsDBNull(34) ? 0 : reader.GetInt32(34),
+                    BlockedPriority = reader.IsDBNull(33) ? null : reader.GetInt32(33),
+                    BlockingPriority = reader.IsDBNull(34) ? null : reader.GetInt32(34),
                     ContentiousObject = reader.IsDBNull(35) ? "" : reader.GetString(35),
                     MonitorLoop = reader.IsDBNull(36) ? (int?)null : reader.GetInt32(36),
                     /* #7497: the report's own trancount for the blocking process; NULL on a row stored before v79 and on a report without the attribute. */
@@ -1730,8 +1730,9 @@ public class BlockedProcessReportRow : BlockedProcessAlertRow
     public string WaitResource { get; set; } = "";
     public string BlockedStatus { get; set; } = "";
     public string BlockedIsolationLevel { get; set; } = "";
-    public long BlockedLogUsed { get; set; }
-    public int BlockedTransactionCount { get; set; }
+    /* #13737: a report's figures. Null on a snapshot row, which does not collect them. */
+    public long? BlockedLogUsed { get; set; }
+    public int? BlockedTransactionCount { get; set; }
     public string BlockedClientApp { get; set; } = "";
     public string BlockedHostName { get; set; } = "";
     public string BlockedLoginName { get; set; } = "";
@@ -1748,8 +1749,9 @@ public class BlockedProcessReportRow : BlockedProcessAlertRow
     public DateTime? BlockingLastBatchStarted { get; set; }
     public DateTime? BlockedLastBatchCompleted { get; set; }
     public DateTime? BlockingLastBatchCompleted { get; set; }
-    public int BlockedPriority { get; set; }
-    public int BlockingPriority { get; set; }
+    /* #13737: 0 is the default priority, so a row that did not measure it is null. */
+    public int? BlockedPriority { get; set; }
+    public int? BlockingPriority { get; set; }
 
     /* #5632: the head blocker's evidence. The login time, last request end time and log bytes are DMV-snapshot rows only (null on an XE report row unless a
        same-minute DMV row for the pair was folded into it by BlockedProcessReportMerge). The open transaction count (#7497) is also on a report row, from

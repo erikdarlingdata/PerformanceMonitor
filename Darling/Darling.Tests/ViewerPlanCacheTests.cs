@@ -57,7 +57,7 @@ public sealed class ViewerPlanCacheSqlTests
 public sealed class ViewerPlanCacheBloatTests
 {
     private static PlanCacheSummary Summary(long compiled, long singleUse, long singleUseMb) =>
-        new(compiled, singleUse, null, null, TotalSizeMb: 900, CompiledPlans: compiled, CompiledSingleUsePlans: singleUse, CompiledSingleUseSizeMb: singleUseMb);
+        new(compiled, singleUse, null, null, TotalSizeMb: 900, CompiledPlans: compiled, CompiledSingleUsePlans: singleUse, CompiledSingleUseSizeMb: singleUseMb, AdHocSingleUseSizeMb: singleUseMb);
 
     [Theory]
     [InlineData(100, 60, "CRITICAL")]   // 60% > 50
@@ -217,6 +217,45 @@ public sealed class ViewerPlanCacheLivePostgresTests
             Assert.Equal(8L, summary.CompiledSingleUsePlans);
             Assert.Equal(6L, summary.CompiledSingleUseSizeMb);
             Assert.Equal("NORMAL", ViewerDataService.ClassifyPlanCacheBloat(summary).Level);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteAsync(cleanup, SummaryServerId, cleanupCt));
+        }
+    }
+
+    /// <summary>#13736: the badge's advice is for the plan type that holds most of the single-use memory, here prepared plans.</summary>
+    [Fact]
+    public async Task Badge_OfMostlyPreparedPlans_AdvisesOnParameters_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live plan-cache test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, SummaryServerId, ct);
+        await using var viewer = new ViewerDataService(connectionString!);
+
+        var bodySucceeded = false;
+        try
+        {
+            var t1 = TruncateToSeconds(DateTime.UtcNow.AddMinutes(-10));
+            await InsertAsync(connection, t1, "Compiled Plan", "Prepared",
+                totalPlans: 100, totalSizeMb: 500, singlePlans: 80, singleMb: 400, multiPlans: 20, multiMb: 100, oldest: t1, serverId: SummaryServerId);
+            await InsertAsync(connection, t1, "Compiled Plan", "Adhoc",
+                totalPlans: 100, totalSizeMb: 120, singlePlans: 90, singleMb: 100, multiPlans: 10, multiMb: 20, oldest: t1, serverId: SummaryServerId);
+
+            var bloat = ViewerDataService.ClassifyPlanCacheBloat(
+                await viewer.GetPlanCacheSummaryAsync(SummaryServerId, t1.AddMinutes(-1), t1.AddMinutes(1), ct));
+            Assert.Equal("CRITICAL", bloat.Level);
+            Assert.Contains("parameter types or lengths", bloat.Recommendation, StringComparison.Ordinal);
+            Assert.DoesNotContain("first step", bloat.Recommendation, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

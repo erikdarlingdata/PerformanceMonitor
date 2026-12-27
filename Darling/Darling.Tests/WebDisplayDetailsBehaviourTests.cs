@@ -8,6 +8,7 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Text.Json;
 using Xunit;
 using static Darling.Tests.RepoFile;
@@ -120,6 +121,20 @@ public sealed class WebDisplayDetailsBehaviourTests
     [Fact]
     public void ALinePanelWithNoFormat_PrintsItsWholeNumberAxisWithTheThousandsSeparator() =>
         Assert.Equal("0 | 20,000 | 40,000 | 60,000", Str("axisTicks"));
+
+    [Fact]
+    public void ASessionsDurations_HaveOneSpelling_AndAnUnmeasuredOneIsADash()
+    {
+        var cells = Run().GetProperty("durations");
+        var query = cells.GetProperty("Peak Query").GetString();
+        Assert.Equal("2.5 h", query);
+        Assert.Equal(query, cells.GetProperty("Peak Xact").GetString());
+        Assert.Equal(query, cells.GetProperty("Peak State").GetString());
+        Assert.Equal("\u2014", cells.GetProperty("Backend Age").GetString());
+    }
+
+    [Fact]
+    public void ATileWithALongValue_DoesNotCutIt() => Assert.Empty(Run().GetProperty("cutTiles").EnumerateArray().Select(t => t.GetString()));
 
     [Fact]
     public void ATopWaitName_MayBreakAfterEachUnderscore_AndStillReadsAsTheOneName()

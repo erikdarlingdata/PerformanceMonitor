@@ -58,6 +58,45 @@ public sealed class ViewerClutterAndMemoryPressureDataStartLiveTests
 
     // ── Query Store Clutter ──
 
+    /* #13737: Query Store's memory is the sum of its clerks, one reading's clerks only, in the tool and in the Viewer. */
+    [Fact]
+    public async Task Clutter_QueryStoreMemory_IsTheSumOfItsClerks_EachListed_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        await using (var insert = postgres.CreateCommand("""
+            INSERT INTO collect.memory_clerks (collection_id, collection_time, server_id, server_name, clerk_type, memory_mb)
+            SELECT v.id, $1::timestamp - v.age, $2, 'clutter-new', v.clerk, v.mb
+            FROM (VALUES
+                (1, interval '2 hours', 'MEMORYCLERK_QUERYDISKSTORE', 40),
+                (2, interval '1 hour', 'MEMORYCLERK_QUERYDISKSTORE', 46),
+                (3, interval '1 hour', 'MEMORYCLERK_QUERYDISKSTORE_HASHMAP', 1846),
+                (4, interval '1 hour', 'USERSTORE_QDSSTMT', 30),
+                (5, interval '1 hour', 'MEMORYCLERK_SQLBUFFERPOOL', 9000)) AS v(id, age, clerk, mb)
+            """))
+        {
+            insert.Parameters.AddWithValue(QueryGridSeed.Naive(store.End));
+            insert.Parameters.AddWithValue(ClutterNewServerId);
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        var json = await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, "clutter-new", hours_back: 24, cancellationToken: ct);
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        var clerk = document.RootElement.GetProperty("qs_overhead").GetProperty("memory_clerk");
+
+        Assert.Equal(1922m, clerk.GetProperty("latest_memory_mb").GetDecimal());
+        Assert.Equal(1922m, clerk.GetProperty("max_memory_mb_in_window").GetDecimal());
+        Assert.Equal(2, clerk.GetProperty("clerk_samples").GetInt32());
+        var listed = clerk.GetProperty("clerks").EnumerateArray().ToDictionary(c => c.GetProperty("clerk_type").GetString()!, c => c.GetProperty("memory_mb"));
+        Assert.Equal(1846m, listed["MEMORYCLERK_QUERYDISKSTORE_HASHMAP"].GetDecimal());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, listed["CACHESTORE_QDSRUNTIMESTATS"].ValueKind);
+
+        var seen = (await store.Viewer.GetQueryStoreClutterAsync(ClutterNewServerId, store.Start, store.End, cancellationToken: ct)).Overhead;
+        Assert.Contains("MEMORYCLERK_QUERYDISKSTORE_HASHMAP", seen.MemoryClerk, StringComparison.Ordinal);
+        Assert.Contains("at least", seen.MemoryClerkShort, StringComparison.Ordinal);
+    }
+
     /* Added 2 days ago, its first Query Store row came a day later: the range reaches before the oldest row the store holds for it, and
        that start is later than the log's (its first run, 2 days back), so the note names the table's. The panel still loads its rows. */
     [Fact]
@@ -282,6 +321,8 @@ public sealed class ViewerClutterAndMemoryPressureDataStartLiveTests
         public ViewerDataService Viewer { get; }
 
         public DateTime End { get; }
+
+        public string ConnectionString => _scratch.ConnectionString;
 
         /// <summary>The range the viewer's default window draws: the 7 days before <see cref="End"/>.</summary>
         public DateTime Start => End.AddDays(-7);

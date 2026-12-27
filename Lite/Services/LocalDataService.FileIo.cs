@@ -642,11 +642,9 @@ public class FileIoRow
     /// <summary>True when the row's deltas are the unknowable marker — a stored interval of exactly 0.</summary>
     public bool IsUnknowable => SampleIntervalSeconds == 0;
 
-    /// <summary>Stall per operation, or null when the row is <see cref="IsUnknowable"/> — a restart's fabricated
-    /// (0 stall, 0 reads) used to read here as a confident 0 ms (#3540). A real interval with no reads still
-    /// reads 0, the pre-existing convention for an idle file.</summary>
-    public double? AvgReadLatencyMs => IsUnknowable ? null : DeltaReads > 0 ? (double)DeltaStallReadMs / DeltaReads : 0;
-    public double? AvgWriteLatencyMs => IsUnknowable ? null : DeltaWrites > 0 ? (double)DeltaStallWriteMs / DeltaWrites : 0;
+    /// <summary>Stall per operation, or null when the row is <see cref="IsUnknowable"/> (#3540) or had no operations (#13737).</summary>
+    public double? AvgReadLatencyMs => IsUnknowable || DeltaReads <= 0 ? null : (double)DeltaStallReadMs / DeltaReads;
+    public double? AvgWriteLatencyMs => IsUnknowable || DeltaWrites <= 0 ? null : (double)DeltaStallWriteMs / DeltaWrites;
     public string SizeFormatted => SizeMb is not double size ? FileIoStatsCollector.NoSizeLabel : size >= 1024 ? $"{size / 1024:F1} GB" : $"{size:F0} MB";
     public string ReadBytesFormatted => FormatBytes(DeltaReadBytes);
     public string WriteBytesFormatted => FormatBytes(DeltaWriteBytes);

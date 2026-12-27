@@ -95,11 +95,11 @@ public sealed class WebDatabaseFilterChipsBehaviourTests
         AssertChip(Heading(r, "queries", "Query Store Regressions"), "filtered", "2 databases", "SalesDb\nOrders");
         AssertChip(Heading(r, "queries", "Top Procedures by CPU"), "filtered", "2 databases", "SalesDb\nOrders");
 
-        /* The Query Store fanout: Clutter is database-scoped (#5244 PR4: its route takes the chosen databases); the overhead table and the memory clerk are instance-wide
+        /* The Query Store fanout: Clutter is database-scoped (#5244 PR4: its route takes the chosen databases); the overhead table and the memory clerks are instance-wide
            and override the shared read's class. */
         AssertChip(Heading(r, "queries", "Query Store Clutter"), "filtered", "2 databases", "SalesDb\nOrders");
         AssertChip(Heading(r, "queries", "Query Store Overhead (per server)"), "server", "Server-wide", ServerTitle);
-        AssertChip(Heading(r, "queries", "Query Store Memory Clerk"), "server", "Server-wide", ServerTitle);
+        AssertChip(Heading(r, "queries", "Query Store Memory Clerks"), "server", "Server-wide", ServerTitle);
 
         /* Blocking: the Waiting Tasks SERIES (get_current_waits_trend) is server-wide, the table of the same name is a
            database-scoped read; Deadlock Severity is unfiltered, and Deadlock Graphs keeps every graph whole while its process rows follow the filter (#5244). */

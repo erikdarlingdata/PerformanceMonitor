@@ -669,7 +669,7 @@ public sealed class WebDataStartNoteTests
         Assert.Equal(2, notices.Length);
         Assert.Contains(notices, n => n.StartsWith("Query Store Clutter", StringComparison.Ordinal) && n.EndsWith("Plan churn covers only the last 4 days of the time range.", StringComparison.Ordinal));
         Assert.Contains(notices, n => n.StartsWith("Query Store Overhead", StringComparison.Ordinal) && n.EndsWith("The QDS wait table covers only the last 3 days of the time range.", StringComparison.Ordinal));
-        Assert.DoesNotContain(notices, n => n.StartsWith("Query Store Memory Clerk", StringComparison.Ordinal));
+        Assert.DoesNotContain(notices, n => n.StartsWith("Query Store Memory Clerks", StringComparison.Ordinal));
     }
 
     /// <summary>The page wiring no Node test runs, in the source text: the strip's place in the descriptor panel's mount

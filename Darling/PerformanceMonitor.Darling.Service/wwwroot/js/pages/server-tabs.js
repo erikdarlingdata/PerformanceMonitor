@@ -748,7 +748,7 @@ export const SERVER_TABS = [
         { orderRows: orderRegressionRows, loadingViz: GRID_LOADING_VIZ }
       )),
       /* #3797: the clutter view. ONE fetch, three panels — the per-database rows, the per-server QDS wait
-         block and the per-server memory clerk — because the read composes four arms over two raw hypertables
+         block and the per-server memory clerks — because the read composes four arms over two raw hypertables
          and three separate fetches of it would pay for that three times on one tab (the fanout() reason).
 
          include_fleet_median is deliberately NOT sent. It walks query_store_stats and wait_stats fleet-wide
@@ -757,11 +757,11 @@ export const SERVER_TABS = [
          not computed, which an agent calling the tool can ask for and this page does not.
 
          The last two panels are SERVER blocks beside DATABASE rows, and their titles say so: the QDS_* waits
-         and the Query Store memory clerk are instance-wide, and nothing on this page attributes them to a
+         and the Query Store memory clerks are instance-wide, and nothing on this page attributes them to a
          database. Each shows the payload's own note as its notice — the wait block because the proxy is the
          NON-sleep QDS types only and a reader who takes it for the whole of Query Store's cost is reading it
-         wrong, the clerk because its absence is a RANK (outside the collector's top 25) and not a zero. */
-      ...lazyPanels([{ title: "Query Store Clutter", viz: GRID_LOADING_VIZ }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerk", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
+         wrong, the clerks because their absence is a RANK (outside the collector's top 25) and not a zero. */
+      ...lazyPanels([{ title: "Query Store Clutter", viz: GRID_LOADING_VIZ }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerks", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Query Store Clutter",
           subtitle: "per database, worst first",
@@ -799,7 +799,7 @@ export const SERVER_TABS = [
             "collection on purpose, so their absence here is the filter working, not a quiet server.",
         },
         {
-          title: "Query Store Memory Clerk",
+          title: "Query Store Memory Clerks",
           subtitle: SNAPSHOT,
           span: 1,
           dbScope: "server",
