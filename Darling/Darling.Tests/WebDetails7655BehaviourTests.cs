@@ -86,6 +86,8 @@ public sealed class WebDetails7655BehaviourTests
         Assert.Equal(JsonValueKind.Null, r.GetProperty("wholeNote").ValueKind);
         Assert.NotEqual(r.GetProperty("noPromotion").GetString(), r.GetProperty("unreadPromotion").GetString());
         Assert.False(string.IsNullOrEmpty(r.GetProperty("unreadNote").GetString()));
+        Assert.False(string.IsNullOrEmpty(r.GetProperty("noHistoryNote").GetString()));
+        Assert.NotEqual(r.GetProperty("noPromotion").GetString(), r.GetProperty("noHistoryPromotion").GetString());
         Assert.False(string.IsNullOrEmpty(r.GetProperty("unreadError").GetString()));
     }
 

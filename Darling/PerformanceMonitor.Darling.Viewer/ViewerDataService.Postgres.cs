@@ -948,7 +948,7 @@ LIMIT 1";
     public sealed record PgPatroniPanelRead(
         DarlingPgPatroniReader.PgPatroniSnapshot? Snapshot, DarlingPgPatroniReader.PgPatroniRun? Run,
         IReadOnlyList<DarlingPgPatroniReader.PgPatroniHistoryRow> History, DarlingPgPatroniReader.PgPatroniRun? HistoryRun,
-        bool HistoryTruncated, bool RunRead = true, bool HistoryRunRead = true);
+        bool HistoryTruncated, bool RunRead = true, bool HistoryRunRead = true, bool HistoryRead = true);
 
     private const int PatroniPromotionsShown = 20;
 
@@ -967,12 +967,14 @@ LIMIT 1";
             _dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, endUtc, e => LogUnreadRun("Patroni", e), token);
         var historyRun = DarlingPgPatroniReader.NewestRunOrUnreadAsync(
             _dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, endUtc, e => LogUnreadRun("Patroni history", e), token);
-        var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, PatroniPromotionsShown + 1, endUtc, cancellationToken);
+        var history = DarlingPgPatroniReader.HistoryOrUnreadAsync(_dataSource, serverId, PatroniPromotionsShown + 1, endUtc,
+            e => ViewerLogger.Warn("ViewerDataService", $"Patroni: the promotion history could not be read | {e.GetType().Name}: {e.Message}"), token);
         await Task.WhenAll(snapshot, run, history, historyRun);
-        var (promotions, truncated) = McpHelpers.BoundPage(await history, PatroniPromotionsShown);
+        var (historyRead, rows) = await history;
+        var (promotions, truncated) = McpHelpers.BoundPage(rows, PatroniPromotionsShown);
         var (runRead, newestRun) = await run;
         var (historyRunRead, newestHistoryRun) = await historyRun;
-        return new PgPatroniPanelRead(await snapshot, newestRun, promotions, newestHistoryRun, truncated, runRead, historyRunRead);
+        return new PgPatroniPanelRead(await snapshot, newestRun, promotions, newestHistoryRun, truncated, runRead, historyRunRead, historyRead);
     }
 
     private static void LogUnreadRun(string collector, Exception e) =>

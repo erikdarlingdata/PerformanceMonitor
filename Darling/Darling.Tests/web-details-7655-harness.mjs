@@ -180,6 +180,8 @@ if (scenario === "blocking" || scenario === "blockingNarrow") {
   out.bothNote = strip({ ...failed, promotions_truncated: true });
   out.unreadNote = strip({ history_error: null, history_error_read_failed: true });
   out.unreadPromotion = panels.VIZ.table({ promotions: [], history_error: null, history_error_read_failed: true }, { ...promotions, tools: false }).textContent;
+  out.noHistoryNote = strip({ history_error: null, promotions_read_failed: true });
+  out.noHistoryPromotion = panels.VIZ.table({ promotions: [], history_error: null, promotions_read_failed: true }, { ...promotions, tools: false }).textContent;
   out.unreadError = replication.pgPatroniNote({ stale: false, last_error: null, last_error_read_failed: true });
   out.wholeNote = strip({ history_error: null, promotions_truncated: false });
   out.note = replication.pgPatroniNote({ paused: true, stale: false, last_error: "address 1: HTTP 503." });

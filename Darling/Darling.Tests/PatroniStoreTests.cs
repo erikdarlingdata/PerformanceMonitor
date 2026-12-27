@@ -363,6 +363,12 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         Assert.NotEqual(0, answer.GetProperty("members").GetArrayLength());
         Assert.True(answer.GetProperty("last_error_read_failed").GetBoolean());
         Assert.True(answer.GetProperty("history_error_read_failed").GetBoolean());
+        Assert.False(answer.GetProperty("promotions_read_failed").GetBoolean());
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE pg_patroni_history RENAME COLUMN reason TO reason_gone");
+        var noHistory = await ReadAsync(postgres);
+        Assert.NotEqual(0, noHistory.GetProperty("members").GetArrayLength());
+        Assert.True(noHistory.GetProperty("promotions_read_failed").GetBoolean());
     });
 
     [Fact]

@@ -2409,7 +2409,7 @@ public partial class ViewerServerTab
             var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, endUtc, read.RunRead);
             ShowNote(PgPatroniNote, new PanelNoteText(note, null));
             PgPatroniNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated, read.HistoryRunRead);
+            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated, read.HistoryRunRead, read.HistoryRead);
             ShowNote(PgPatroniPromotionsNote, historyNote);
             PgPatroniPromotionsNote.Visibility = historyNote.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             PgPatroniPanel.Visibility = Visibility.Visible;

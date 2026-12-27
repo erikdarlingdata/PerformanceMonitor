@@ -3707,9 +3707,14 @@ internal static class PgDisplay
         return string.Join(" ", lines);
     }
 
-    /// <summary>The line above the promotions grid: the newest history run failed (its error is the tooltip), older promotions are not listed, or both. Empty for neither.</summary>
-    internal static ViewerServerTab.PanelNoteText PatroniHistoryNote(DarlingPgPatroniReader.PgPatroniRun? run, bool truncated, bool runRead = true)
+    /// <summary>The line above the promotions grid: the history could not be read, its newest run failed (the error is the tooltip), or older promotions are not listed. Empty for none of them.</summary>
+    internal static ViewerServerTab.PanelNoteText PatroniHistoryNote(DarlingPgPatroniReader.PgPatroniRun? run, bool truncated, bool runRead = true, bool historyRead = true)
     {
+        if (!historyRead)
+        {
+            return new("The promotion history could not be read.", run?.Failure);
+        }
+
         var older = truncated ? "Older promotions are not shown." : "";
         return run?.Failure is { } failure
             ? new($"The newest read of the promotion history failed. {older}".TrimEnd(), failure)

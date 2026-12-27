@@ -189,6 +189,12 @@ public static class DarlingPgPatroniReader
         ExplainingRead.OrElseAsync<(bool, PgPatroniRun?)>(
             async ct => (true, await GetNewestRunAsync(dataSource, serverId, collector, endUtc, ct)), (false, null), onFailure, cancellationToken);
 
+    /// <summary><see cref="GetHistoryAsync"/>, with Read false when it failed: the cluster's members do not depend on it (#13660).</summary>
+    public static Task<(bool Read, IReadOnlyList<PgPatroniHistoryRow> Rows)> HistoryOrUnreadAsync(
+        NpgsqlDataSource dataSource, int serverId, int limit, DateTime? endUtc, Action<Exception> onFailure, CancellationToken cancellationToken) =>
+        ExplainingRead.OrElseAsync<(bool, IReadOnlyList<PgPatroniHistoryRow>)>(
+            async ct => (true, await GetHistoryAsync(dataSource, serverId, limit, endUtc, ct)), (false, []), onFailure, cancellationToken);
+
     /// <summary>Npgsql sends <see cref="DateTime.MaxValue"/> as <c>infinity</c>, so a null end keeps every row.</summary>
     private static DateTime End(DateTime? endUtc) => DateTime.SpecifyKind(endUtc ?? DateTime.MaxValue, DateTimeKind.Unspecified);
 

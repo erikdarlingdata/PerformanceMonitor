@@ -43,6 +43,7 @@ export function pgPatroniNote(data) {
 const patroniOlderHidden = "Older promotions are not shown.";
 const patroniHistoryFailed = "The newest read of the promotion history failed.";
 const patroniHistoryUnread = "The newest history run could not be read, so promotions can be missing.";
+const patroniPromotionsUnread = "The promotion history could not be read.";
 
 export const PG_PATRONI_PANELS = [
   {
@@ -68,7 +69,8 @@ export const PG_PATRONI_PANELS = [
       if (!data) return null;
       if (data.history_error) return data.history_error;
       const lines = [];
-      if (data.history_error_read_failed === true) lines.push(patroniHistoryUnread);
+      if (data.promotions_read_failed === true) lines.push(patroniPromotionsUnread);
+      else if (data.history_error_read_failed === true) lines.push(patroniHistoryUnread);
       if (data.promotions_truncated === true) lines.push(patroniOlderHidden);
       return lines.join(" ") || null;
     },
@@ -77,7 +79,7 @@ export const PG_PATRONI_PANELS = [
     noteQuiet: true,
     hideWhenNotCollected: true,
     emptyText: "No promotion is stored.",
-    noRowsFrom: (data) => (data && (data.history_error || data.history_error_read_failed === true) ? "The promotion history is unknown." : null),
+    noRowsFrom: (data) => (data && (data.history_error || data.history_error_read_failed === true || data.promotions_read_failed === true) ? "The promotion history is unknown." : null),
     span: 2,
   },
 ];
