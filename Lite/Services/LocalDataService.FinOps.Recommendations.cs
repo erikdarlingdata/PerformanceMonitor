@@ -318,7 +318,7 @@ END;", sqlConn);
                                 Confidence = "Low",
                                 Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({licensed.Count} {licensed.Noun})",
                                 Detail = "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. " +
-                                 "Check the Enterprise feature audit for downgrade blockers first.",
+                                 "Check the Enterprise feature audit for downgrade blockers first." + licensed.Note,
                                 EstMonthlySavings = monthlySavings
                             });
                         }

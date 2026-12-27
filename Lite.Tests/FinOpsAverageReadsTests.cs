@@ -81,8 +81,37 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
 
         var applications = await new LocalDataService(_fixture.DuckDb).GetApplicationConnectionsAsync(ServerId, ct);
 
-        Assert.Equal([("Burst", 25, 100, 25, 1L), ("Steady", 2, 2, 2, 4L)],
+        Assert.Equal([("Burst", 25m, 100, 25m, 1L), ("Steady", 2m, 2, 2m, 4L)],
             applications.Select(a => (a.ApplicationName, a.AvgConnections, a.MaxConnections, a.AvgRunning, a.SampleCount)));
+    }
+
+    /// <summary>#13431: a capture with no user session stores no row and logs a run with zero rows. It counts, a failed run and another collector do not.</summary>
+    [Fact]
+    public async Task ApplicationConnections_CountACaptureWithNoSessionAtAll()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        using (var connection = _fixture.DuckDb.CreateConnection())
+        {
+            await connection.OpenAsync(ct);
+            var statements = Enumerable.Range(1, 24).Select(i => (Minutes: i * 5, Collector: "session_stats", Status: "SUCCESS"))
+                .Append((3, "session_stats", "ERROR")).Append((4, "wait_stats", "SUCCESS"))
+                .Select((run, i) => $@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                   VALUES ({i + 1}, {ServerId}, 'S', '{run.Collector}', TIMESTAMP '{now.AddMinutes(-run.Minutes):yyyy-MM-dd HH:mm:ss}', 5, '{run.Status}', 0)")
+                .Append($@"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count)
+                   VALUES (1, TIMESTAMP '{now.AddMinutes(-60):yyyy-MM-dd HH:mm:ss}', {ServerId}, 'S', 'Burst', 100, 6, 84, 10)");
+            foreach (var sql in statements.ToList())
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                await command.ExecuteNonQueryAsync(ct);
+            }
+        }
+
+        var row = Assert.Single(await new LocalDataService(_fixture.DuckDb).GetApplicationConnectionsAsync(ServerId, ct));
+
+        /* 100, 6, 84 and 10 over 24 captures. */
+        Assert.Equal((4.2m, 0.3m, 3.5m, 0.4m, 1L), (row.AvgConnections, row.AvgRunning, row.AvgSleeping, row.AvgDormant, row.SampleCount));
     }
 
     /// <summary>#13509: the cost is a share of the CPU of the whole window, and a sample with no CPU keeps its executions and reads.</summary>
@@ -107,8 +136,12 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
 
         var data = new LocalDataService(_fixture.DuckDb);
         var top = await data.GetExpensiveQueriesAsync(ServerId, topN: 1, cancellationToken: ct);
-        ExpensiveQueryRow.SetCostShares(top, 730m, 24);
         var row = Assert.Single(top);
+        /* $1 an hour: the first stored sample is 2 hours before the first end, and before the whole window of the second. */
+        var firstSample = new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerSecond, at.Kind);
+        ExpensiveQueryRow.SetCostShares(top, 730m, 24, firstSample.AddHours(2));
+        Assert.Equal(1.20m, Math.Round(row.MonthlyCostShare, 2));
+        ExpensiveQueryRow.SetCostShares(top, 730m, 24, firstSample.AddHours(48));
 
         Assert.Equal((600L, 10L, 20L), (row.TotalCpuMs, row.Executions, row.TotalReads));
         Assert.Equal(14.40m, Math.Round(row.MonthlyCostShare, 2));

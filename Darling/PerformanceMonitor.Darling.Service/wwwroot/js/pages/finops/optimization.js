@@ -116,10 +116,11 @@ export function capitalize(text) {
 }
 
 export function costLine(data) {
-  const hours = data.hours_back ?? HOURS;
-  return data.monthly_cost_usd != null
-    ? "Est. cost shares split the server's $" + applyFormat("num2", data.monthly_cost_usd) + " monthly cost pro-rated to this window (" + hours + " hours); they are an attribution, not a measured cost."
-    : capitalize(data.cost_reason ?? "monthly cost not set") + ", so Est. cost share is blank.";
+  if (data.monthly_cost_usd == null) return capitalize(data.cost_reason ?? "monthly cost not set") + ", so Est. cost share is blank.";
+  const start = (data.expensive_queries || {}).cost_start;
+  return "Est. cost is an attribution of the server's $" + applyFormat("num2", data.monthly_cost_usd) + " monthly cost, not a measured cost. "
+    + "The wait categories split the cost of this window (" + (data.hours_back ?? HOURS) + " hours)."
+    + (start ? " An expensive query's cost is its share of the CPU of all queries, listed or not, since " + applyFormat("time", start) + " (local time); a gap in the samples after that still counts." : "");
 }
 
 // One section: a heading, then the table, the empty strip or the notice, by the section's own status.

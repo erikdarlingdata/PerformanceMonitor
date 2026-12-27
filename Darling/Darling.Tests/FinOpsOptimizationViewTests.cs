@@ -58,7 +58,7 @@ public sealed class FinOpsOptimizationViewTests
         Assert.Contains("which of several statements tied at the top-N cut is returned is the engine's choice", tail, StringComparison.Ordinal);
         Assert.Contains("or by CPU among all queries of the window, listed or not", tail, StringComparison.Ordinal);
         Assert.Contains("an attribution of the window's budget, not a measured cost", tail, StringComparison.Ordinal);
-        Assert.Contains("where the budget covers only the hours from effective_start on", tail, StringComparison.Ordinal);
+        Assert.Contains("where the budget covers only the hours from cost_start on (effective_start, or the first stored query sample when that is later; a gap in the samples after it stays in the budget)", tail, StringComparison.Ordinal);
         Assert.Contains("a mix of gated and empty sections returns the payload", tail, StringComparison.Ordinal);
         Assert.Contains("rounded to 2 places", tail, StringComparison.Ordinal);
         Assert.Contains("'monthly cost not set'", tail, StringComparison.Ordinal);
@@ -184,6 +184,8 @@ public sealed class FinOpsOptimizationViewLiveTests
         await Size(c, ct, now.AddHours(-3), "master", 5000m);
 
         /* Activity: BusyDb ran in the window. IdleBig has rows that ran nothing, and a server-local last execution well before the 7 days. */
+        /* 22 seconds past the two hours, so no cost share is near a rounding edge in the minute after the seed. */
+        var firstSample = now.AddHours(-2).AddSeconds(-22);
         await Query(c, ct, now.AddDays(-2), "BusyDb", "0xB0", "SELECT busy", 1_000_000, 5, 100, new DateTime(2026, 10, 1, 9, 0, 0), null);
         await Query(c, ct, now.AddDays(-2), "IdleBig", "0xB1", "SELECT idle", 0, 0, 0, new DateTime(2026, 9, 20, 3, 4, 5), null);
 
@@ -193,10 +195,10 @@ public sealed class FinOpsOptimizationViewLiveTests
         await FinOpsIdleCoverageSeed.SeedAsync(c, ct, ServerId, ServerName, now);
 
         /* Expensive statements. Beta and Gamma tie on CPU; Alpha has a plan; Delta's text is 260 characters. */
-        await Query(c, ct, now.AddHours(-2), "AlphaDb", "0xE1", "SELECT alpha", 9_000_000, 30, 1000, null, "<ShowPlanXML />");
-        await Query(c, ct, now.AddHours(-2), "DeltaDb", "0xE4", "SELECT " + new string('d', 260), 6_000_000, 3, 50, null, null);
-        await Query(c, ct, now.AddHours(-2), "BetaDb", "0xE2", "SELECT beta", 4_000_000, 8, 300, null, null);
-        await Query(c, ct, now.AddHours(-2), "GammaDb", "0xE3", "SELECT gamma", 4_000_000, 8, 200, null, null);
+        await Query(c, ct, firstSample, "AlphaDb", "0xE1", "SELECT alpha", 9_000_000, 30, 1000, null, "<ShowPlanXML />");
+        await Query(c, ct, firstSample, "DeltaDb", "0xE4", "SELECT " + new string('d', 260), 6_000_000, 3, 50, null, null);
+        await Query(c, ct, firstSample, "BetaDb", "0xE2", "SELECT beta", 4_000_000, 8, 300, null, null);
+        await Query(c, ct, firstSample, "GammaDb", "0xE3", "SELECT gamma", 4_000_000, 8, 200, null, null);
 
         /* tempdb: the 30-hour-old sample is outside the 24-hour peak. */
         await Tempdb(c, ct, ServerId, ServerName, now.AddHours(-30), 9000m, 9000m, 9000m, 27000m);
@@ -346,13 +348,14 @@ public sealed class FinOpsOptimizationViewLiveTests
         Assert.Equal(30L, alpha.GetProperty("executions").GetInt64());
         Assert.Equal("SELECT alpha", alpha.GetProperty("query_preview").GetString());
         Assert.True(alpha.GetProperty("has_plan").GetBoolean());
-        Assert.Equal(12.86m, alpha.GetProperty("est_cost_usd").GetDecimal());
+        /* The first stored sample is 2 hours old: the queries share the budget of 2 hours, not of 24. */
+        Assert.InRange(alpha.GetProperty("est_cost_usd").GetDecimal(), 1.08m, 1.12m);
         Assert.False(alpha.TryGetProperty("full_query_text", out _));
         Assert.False(alpha.TryGetProperty("query_plan_xml", out _));
         var delta = queries.GetProperty("rows")[1];
         Assert.Equal(200, delta.GetProperty("query_preview").GetString()!.Length);
         Assert.False(delta.GetProperty("has_plan").GetBoolean());
-        Assert.Equal(8.58m, delta.GetProperty("est_cost_usd").GetDecimal());
+        Assert.InRange(delta.GetProperty("est_cost_usd").GetDecimal(), 0.72m, 0.75m);
         Assert.Equal(new[] { "BetaDb", "GammaDb" },
             new[] { queries.GetProperty("rows")[2], queries.GetProperty("rows")[3] }.Select(r => r.GetProperty("database_name").GetString()).ToArray());
 
@@ -381,7 +384,9 @@ public sealed class FinOpsOptimizationViewLiveTests
         await using var scratch = await SeedAsync(Cs()!, ct);
         await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
         using var tool = await ToolAsync(ds, ServerName, 24, 10, ct);
-        var now = DateTime.UtcNow;
+        /* The tool's own clock, so both shares cover the same hours. */
+        var now = DateTime.Parse(Section(tool, "expensive_queries").GetProperty("effective_start").GetString()!, CultureInfo.InvariantCulture,
+            DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal).AddHours(24);
         var (textStart, _) = RetentionTierRouter.ClampToTextHorizon(now, now.AddHours(-24));
 
         var idle = await DarlingFinOpsOptimizationReader.GetIdleDatabasesAsync(ds, ServerId, now.AddDays(-7), 60, ct);
@@ -394,7 +399,7 @@ public sealed class FinOpsOptimizationViewLiveTests
         Assert.Equal(Json(DarlingMcpFinOpsTools.OrderIdleDatabases(idle).Select(DarlingMcpFinOpsTools.IdleDatabaseRow).ToList()), Section(tool, "idle_databases").GetProperty("rows").GetRawText());
         Assert.Equal(Json(tempdb.Select(DarlingMcpFinOpsTools.TempdbRow).ToList()), Section(tool, "tempdb_pressure").GetProperty("rows").GetRawText());
         Assert.Equal(Json(DarlingMcpFinOpsTools.WaitCategoryRows(waits, 1000m, 24)), Section(tool, "wait_categories").GetProperty("rows").GetRawText());
-        Assert.Equal(Json(DarlingMcpFinOpsTools.ExpensiveQueryRows(queries, 1000m, 24)), Section(tool, "expensive_queries").GetProperty("rows").GetRawText());
+        Assert.Equal(Json(DarlingMcpFinOpsTools.ExpensiveQueryRows(queries, 1000m, 24, now)), Section(tool, "expensive_queries").GetProperty("rows").GetRawText());
         Assert.Equal(Json(DarlingMcpFinOpsTools.MemoryGrantRows(grants)), Section(tool, "memory_grant_efficiency").GetProperty("rows").GetRawText());
     }
 
@@ -418,20 +423,22 @@ public sealed class FinOpsOptimizationViewLiveTests
         Assert.Equal(6, Section(tool, "wait_categories").GetProperty("rows").GetArrayLength());
     }
 
-    /// <summary>#13509: a window longer than the query text is kept shares out only the budget of the hours that were read.</summary>
+    /// <summary>#13509: a window that starts before the first stored sample shares out only the budget from that sample on, the gap after it included.</summary>
     [Fact]
-    public async Task ExpensiveQueries_OverSevenDays_ShareTheBudgetOfTheHoursRead()
+    public async Task ExpensiveQueries_OverSevenDays_ShareTheBudgetFromTheFirstSampleOn()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await SeedAsync(Cs()!, ct);
         await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
         using var tool = await ToolAsync(ds, ServerName, 168, 10, ct);
 
-        /* The text horizon also holds BusyDb's 1000 ms, two days back: 9000 of 24000 ms. */
-        var hoursRead = (decimal)RetentionTierRouter.RawTextHorizon.TotalHours;
-        var alpha = Section(tool, "expensive_queries").GetProperty("rows")[0];
+        /* The first sample is BusyDb's 1000 ms, two days back: 9000 of 24000 ms, and the budget of 48 hours. */
+        var section = Section(tool, "expensive_queries");
+        var alpha = section.GetProperty("rows")[0];
         Assert.Equal(9000L, alpha.GetProperty("total_cpu_ms").GetInt64());
-        Assert.Equal(Math.Round(1000m * hoursRead / 730m * 9000m / 24000m, 2, MidpointRounding.AwayFromZero), alpha.GetProperty("est_cost_usd").GetDecimal());
+        Assert.InRange(alpha.GetProperty("est_cost_usd").GetDecimal(), 24.65m, 24.80m);
+        var costStart = DateTime.Parse(section.GetProperty("cost_start").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
+        Assert.InRange(DateTime.UtcNow - costStart, TimeSpan.FromHours(48), TimeSpan.FromHours(48.25));
     }
 
     [Fact]

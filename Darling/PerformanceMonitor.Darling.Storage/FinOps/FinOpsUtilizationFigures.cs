@@ -103,9 +103,7 @@ public static class FinOpsUtilizationFigures
                 ProvisioningVerdict.NotJudgedSecondary => ProvisioningVerdict.NotJudgedSecondaryExplanation,
                 _ => ""
             };
-            return d.MemoryIsStale && d.MemoryCollectedUtc is DateTime collected && reason.Length > 0
-                ? ProvisioningVerdict.StaleMemoryNote(collected) + " " + reason
-                : reason;
+            return ProvisioningVerdict.WithStaleMemoryNote(reason, d.MemoryIsStale ? d.MemoryCollectedUtc : null);
         }
         finally
         {

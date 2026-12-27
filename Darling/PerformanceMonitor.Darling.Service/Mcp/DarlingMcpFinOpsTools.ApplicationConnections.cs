@@ -26,7 +26,7 @@ public sealed partial class DarlingMcpFinOpsTools
         "application_connections: connections and work per application.";
 
     internal const string ApplicationConnectionsViewGuide =
-        "application_connections gives one row per client program over the window: average and peak connections, running, sleeping and dormant counts (each average and peak), CPU ms, reads, writes and logical reads (each average and peak), sample_count, and first_seen_utc and last_seen_utc. A program with no name is listed with an empty application_name; a NULL and an empty name can show as two rows. The CPU, reads, writes and logical-reads columns read 0 until the session collector has filled them. Averages are whole numbers, except avg_reads and avg_logical_reads (2 decimals, and below 1 two significant digits). They are over every capture of the server in the window, and a capture without the program counts as 0 (sample_count is the captures it was in). They are whole numbers, except avg_reads and avg_logical_reads (2 decimals, and below 1 two significant digits). rows lists every application up to 500, ordered by peak connections, then average connections, then name, then first and last seen and sample_count; application_count is the number of applications and truncated says when there were more. hours_back is honoured and defaults to 24, which is the window the desktop's Application Connections tab reads. limit does not apply: a limit other than 10 is refused. Times are UTC and end in Z. No cost fields.";
+        "application_connections gives one row per client program over the window: average and peak connections, running, sleeping and dormant counts (each average and peak), CPU ms, reads, writes and logical reads (each average and peak), sample_count, and first_seen_utc and last_seen_utc. A program with no name is listed with an empty application_name; a NULL and an empty name can show as two rows. The CPU, reads, writes and logical-reads columns read 0 until the session collector has filled them. Averages are over every capture of the server in the window, and a capture without the program counts as 0 (sample_count is the captures it was in). The connection, running, sleeping and dormant averages have 1 decimal, avg_reads and avg_logical_reads 2 (below 1 two significant digits), and the other averages are whole numbers. rows lists every application up to 500, ordered by peak connections, then average connections, then name, then first and last seen and sample_count; application_count is the number of applications and truncated says when there were more. hours_back is honoured and defaults to 24, which is the window the desktop's Application Connections tab reads. limit does not apply: a limit other than 10 is refused. Times are UTC and end in Z. No cost fields.";
 
     /// <summary>The fixed ceiling on <c>rows</c>.</summary>
     internal const int MaxApplicationRows = 500;
@@ -82,13 +82,13 @@ public sealed partial class DarlingMcpFinOpsTools
     internal static object ApplicationConnectionsRow(ApplicationConnectionUsage r) => new
     {
         application_name = r.ApplicationName,
-        avg_connections = r.AvgConnections,
+        avg_connections = FinOpsWireFigures.Clean(r.AvgConnections),
         max_connections = r.MaxConnections,
-        avg_running = r.AvgRunning,
+        avg_running = FinOpsWireFigures.Clean(r.AvgRunning),
         max_running = r.MaxRunning,
-        avg_sleeping = r.AvgSleeping,
+        avg_sleeping = FinOpsWireFigures.Clean(r.AvgSleeping),
         max_sleeping = r.MaxSleeping,
-        avg_dormant = r.AvgDormant,
+        avg_dormant = FinOpsWireFigures.Clean(r.AvgDormant),
         max_dormant = r.MaxDormant,
         avg_cpu_time_ms = r.AvgCpuTimeMs,
         max_cpu_time_ms = r.MaxCpuTimeMs,

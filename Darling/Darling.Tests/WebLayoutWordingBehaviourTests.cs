@@ -94,6 +94,17 @@ public sealed class WebLayoutWordingBehaviourTests
         Assert.All(lines, l => Assert.True(char.IsUpper(l[0]), l));
     }
 
+    /// <summary>#13509: the wait categories split the cost of the chosen hours, the queries the cost since the first sample, and the line says both.</summary>
+    [Fact]
+    public void TheOptimizationCostLine_WithACost_SaysWhatEachPartCovers()
+    {
+        var lines = Strings(Run().GetProperty("costLinesWithACost"));
+        Assert.All(lines, l => Assert.Contains("split the cost of this window (168 hours)", l, StringComparison.Ordinal));
+        Assert.Contains("share of the CPU of all queries, listed or not, since ", lines[0], StringComparison.Ordinal);
+        Assert.Contains("a gap in the samples after that still counts", lines[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("since", lines[1], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AFinOpsCount_IsAQuietCaption_AndACaveatStaysYellow()
     {

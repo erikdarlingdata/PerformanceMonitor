@@ -416,11 +416,14 @@ VALUES ($1, $2, $3, $4, $5,
         Assert.DoesNotContain(withoutCpu, r => r.Finding.StartsWith("CPU", StringComparison.Ordinal));
     }
 
-    /// <summary>#13509: 16 logical processors on 8 physical cores are licensed as 8 on a physical machine and as 16 on a virtual one.</summary>
+    /// <summary>#13509: 16 logical processors on 8 physical cores are licensed as 8 on a physical machine and as 16 on a virtual one. A virtual
+    /// machine, and each socket of a physical one, needs at least 4 core licenses.</summary>
     [Theory]
-    [InlineData("NONE", 8, "$3,333")]
-    [InlineData("HYPERVISOR", 16, "$6,667")]
-    public async Task DowngradeSaving_CountsTheLicensedCores_OfTheHostType(string hostType, int cores, string saving)
+    [InlineData("NONE", 16, 4, 8, "$3,333")]
+    [InlineData("HYPERVISOR", 16, 4, 16, "$6,667")]
+    [InlineData("NONE", 8, 2, 8, "$3,333")]
+    [InlineData("HYPERVISOR", 2, 1, 4, "$1,667")]
+    public async Task DowngradeSaving_CountsTheLicensedCores_OfTheHostType(string hostType, int processors, int coresPerSocket, int cores, string saving)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live licensed cores test.");
@@ -433,7 +436,7 @@ VALUES ($1, $2, $3, $4, $5,
             await PgMigrations.MigrateAsync(connection, ct);
             await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct, DateTime.UtcNow);
             await using var host = new NpgsqlCommand(
-                $"UPDATE server_properties SET virtual_machine_type = '{hostType}', socket_count = 2, cores_per_socket = 4 WHERE server_id = {idA}", connection);
+                $"UPDATE server_properties SET virtual_machine_type = '{hostType}', cpu_count = {processors}, socket_count = 2, cores_per_socket = {coresPerSocket} WHERE server_id = {idA}", connection);
             await host.ExecuteNonQueryAsync(ct);
         }
 
@@ -442,5 +445,6 @@ VALUES ($1, $2, $3, $4, $5,
         var row = Assert.Single(rows, r => r.Finding.StartsWith("Enterprise to Standard", StringComparison.Ordinal));
         Assert.Contains(saving, row.Finding, StringComparison.Ordinal);
         Assert.Contains($"({cores} ", row.Finding, StringComparison.Ordinal);
+        Assert.Equal(hostType != "NONE", row.Detail.Contains("Hyper-V", StringComparison.Ordinal));
     }
 }

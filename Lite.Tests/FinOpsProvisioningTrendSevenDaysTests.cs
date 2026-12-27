@@ -92,6 +92,44 @@ VALUES ($1, $2, $3, 'trend-seven-days', 'Enterprise Edition', '16.0.4150.1', 'RT
         Assert.Equal("Not judged (replica role changed)", rows[3].StatusDisplay);
     }
 
+    /// <summary>#13432: server_properties is read once a day, so the day of a failover holds one role there. The minute rows of the availability
+    /// group hold both, and only the row of the connected replica counts.</summary>
+    [Fact]
+    public async Task AFailoverDay_IsSeenInTheAvailabilityGroupRows_WhenThePropertiesHoldOneRoleADay()
+    {
+        using var duckDb = new DuckDbInitializer(Path.Combine(_dir, "failover-ag.duckdb"));
+        await duckDb.InitializeFromTemplateAsync();
+        var nowUtc = DateTime.UtcNow;
+        for (var daysBack = 0; daysBack <= 6; daysBack++)
+            await SeedCpuAsync(duckDb, nowUtc.AddDays(-daysBack).AddHours(-1));
+        for (var daysBack = 6; daysBack >= 1; daysBack--)
+        {
+            await ExecAsync(duckDb, $@"
+INSERT INTO server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role)
+VALUES ($1, $2, $3, 'trend-seven-days', 'Enterprise Edition', '16.0.4150.1', 'RTM', 3, 8, 1, 16384, '{(daysBack >= 3 ? "Primary" : "Secondary")}')", nowUtc.AddDays(-daysBack).AddHours(-1));
+        }
+        foreach (var (daysBack, hours, role, other) in new[]
+                 {
+                     (6, -2, "PRIMARY", "SECONDARY"), (4, -2, "PRIMARY", "SECONDARY"), (3, -2, "PRIMARY", "SECONDARY"),
+                     (3, 2, "SECONDARY", "PRIMARY"), (2, -2, "SECONDARY", "PRIMARY"), (1, -2, "SECONDARY", "PRIMARY"),
+                 })
+        {
+            foreach (var (replica, replicaRole, isLocal) in new[] { ("one", role, "true"), ("two", other, "false") })
+            {
+                await ExecAsync(duckDb, $@"
+INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local)
+VALUES ($1, $2, $3, 'trend-seven-days', 'ag', '{replica}', '{replicaRole}', {isLocal})", nowUtc.AddDays(-daysBack).AddHours(hours));
+            }
+        }
+
+        var rows = await new LocalDataService(duckDb).GetProvisioningTrendAsync(ServerId, NoonZone(nowUtc));
+
+        Assert.Equal(
+            ["NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_JUDGED_ROLE_CHANGED", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY"],
+            rows.Select(r => r.Status));
+    }
+
     /// <summary>#13443: a memory reading from before the 24 hours, with 80% of the memory stolen, decides neither the verdict nor the score.</summary>
     [Fact]
     public async Task AMemoryReadingFromBeforeTheWindow_DecidesNeitherTheVerdictNorTheScore()

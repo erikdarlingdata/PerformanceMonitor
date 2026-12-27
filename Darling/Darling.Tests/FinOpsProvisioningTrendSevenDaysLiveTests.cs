@@ -131,6 +131,38 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         Assert.NotNull(trend[3].StatusReason);
     });
 
+    /// <summary>#13432: server_properties is read once a day, so the day of a failover holds one role there. The minute rows of the availability
+    /// group hold both, and only the row of the connected replica counts.</summary>
+    [Fact]
+    public Task AFailoverDay_IsSeenInTheAvailabilityGroupRows_WhenThePropertiesHoldOneRoleADay() => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var daysBack = 6; daysBack >= 1; daysBack--)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, ag_replica_role) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, $5)",
+                    CollectionIdGenerator.Next(), today.AddDays(-daysBack).AddHours(2), ServerId, ServerName, daysBack >= 3 ? "Primary" : "Secondary");
+            }
+            foreach (var (daysBack, hour, role) in new[] { (6, 1, "PRIMARY"), (4, 1, "PRIMARY"), (3, 1, "PRIMARY"), (3, 20, "SECONDARY"), (2, 1, "SECONDARY"), (1, 1, "SECONDARY") })
+            {
+                foreach (var isLocal in new[] { true, false })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1, $2, $3, $4, 'ag', $5, $6, $7)",
+                        CollectionIdGenerator.Next(), today.AddDays(-daysBack).AddHours(hour), ServerId, ServerName, isLocal ? "one" : "two",
+                        isLocal ? role : role == "PRIMARY" ? "SECONDARY" : "PRIMARY", isLocal);
+                }
+            }
+        }
+
+        var trend = await DarlingFinOpsUtilizationReader.GetProvisioningTrendAsync(dataSource, ServerId, 30, ct);
+
+        Assert.Equal(
+            ["NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_JUDGED_ROLE_CHANGED", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY"],
+            trend.Select(r => r.Status));
+    });
+
     /// <summary>#13443: memory collection stopped 30 hours ago with 80% of the memory stolen, and CPU goes on. The old reading decides neither
     /// today's verdict nor the score, and the answer gives its time.</summary>
     [Fact]
@@ -155,6 +187,15 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
         var inventory = (await DarlingFinOpsInventoryReader.GetServerMetricsAsync(dataSource, rollups, coverage, 30, cancellationToken: ct))[ServerId];
         Assert.Equal((ProvisioningVerdict.RightSized, (int?)null), (inventory.ProvisioningStatus, inventory.HealthScore));
+
+        /* With no CPU sample either there is no verdict, and the old reading still shows its time. */
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM cpu_utilization_stats WHERE server_id = $1", ServerId);
+        var time = old.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        using var noCpu = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(dataSource, "utilization", ServerName, 24, 10, cancellationToken: ct));
+        Assert.Contains(time, noCpu.RootElement.GetProperty("verdict_reason").GetString(), StringComparison.Ordinal);
+        var dto = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, ServerId, 30, ct);
+        Assert.Contains(time, FinOpsUtilizationFigures.Explanation(dto!, CultureInfo.InvariantCulture), StringComparison.Ordinal);
     });
 
     private static DateTime[] SevenDays(DateTime today) => Enumerable.Range(0, 7).Select(i => today.AddDays(i - 6)).ToArray();

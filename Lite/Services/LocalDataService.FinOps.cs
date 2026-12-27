@@ -219,13 +219,13 @@ public class DatabaseResourceUsageRow
 public class ApplicationConnectionRow
 {
     public string ApplicationName { get; set; } = "";
-    public int AvgConnections { get; set; }
+    public decimal AvgConnections { get; set; }
     public int MaxConnections { get; set; }
-    public int AvgRunning { get; set; }
+    public decimal AvgRunning { get; set; }
     public int MaxRunning { get; set; }
-    public int AvgSleeping { get; set; }
+    public decimal AvgSleeping { get; set; }
     public int MaxSleeping { get; set; }
-    public int AvgDormant { get; set; }
+    public decimal AvgDormant { get; set; }
     public int MaxDormant { get; set; }
     public long AvgCpuTimeMs { get; set; }
     public long MaxCpuTimeMs { get; set; }
@@ -668,16 +668,23 @@ public class ExpensiveQueryRow
     /// <summary>The CPU of every query in the window, listed or not.</summary>
     internal decimal WindowCpuMs { get; set; }
 
+    /// <summary>The first stored sample of the window (naive UTC), of any query: the budget does not start before it.</summary>
+    internal DateTime? FirstSampleUtc { get; set; }
+
     // FinOps cost — proportional share of server monthly budget based on CPU fraction
     public decimal MonthlyCostShare { get; set; }
 
-    /// <summary>Sets each row's share of the window's budget, out of the CPU of the whole window (#13509).</summary>
-    internal static void SetCostShares(IEnumerable<ExpensiveQueryRow> rows, decimal monthlyCost, int hoursBack)
+    /// <summary>Sets each row's share of the window's budget, out of the CPU of the whole window (#13509). The budget starts at the first stored
+    /// sample when that is later than the window's start. A gap after it stays inside the budget.</summary>
+    internal static void SetCostShares(IEnumerable<ExpensiveQueryRow> rows, decimal monthlyCost, int hoursBack, DateTime nowUtc)
     {
         if (monthlyCost <= 0) return;
-        var budget = monthlyCost * (hoursBack / 730.0m);
         foreach (var row in rows)
-            if (row.WindowCpuMs > 0) row.MonthlyCostShare = row.TotalCpuMs / row.WindowCpuMs * budget;
+        {
+            if (row.WindowCpuMs <= 0) continue;
+            var hours = row.FirstSampleUtc is DateTime first ? Math.Clamp((decimal)(nowUtc - first).TotalHours, 0m, hoursBack) : hoursBack;
+            row.MonthlyCostShare = row.TotalCpuMs / row.WindowCpuMs * (monthlyCost * (hours / 730.0m));
+        }
     }
 }
 

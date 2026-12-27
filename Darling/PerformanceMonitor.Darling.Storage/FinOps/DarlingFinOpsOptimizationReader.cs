@@ -37,6 +37,9 @@ public sealed record ExpensiveQuery(
 {
     /// <summary>The CPU of every query in the window, not only of the listed ones: what a cost share is a share of (#13509).</summary>
     public decimal WindowCpuMs { get; init; }
+
+    /// <summary>The first stored sample of the window (naive UTC), of any query: the budget does not start before it (#13509).</summary>
+    public DateTime? FirstSampleUtc { get; init; }
 }
 
 /// <summary>
@@ -491,6 +494,7 @@ WITH grp AS (
         SUM(f.delta_worker_time) AS cpu,
         SUM(f.delta_logical_reads) AS reads,
         SUM(f.delta_execution_count) AS execs,
+        MIN(f.collection_time) AS first_at,
         MAX(f.query_hash) AS query_hash,
         MAX(f.query_plan_xml) AS inline_plan,
         BOOL_OR(f.query_plan_xml IS NULL) AS has_row_without_inline_plan
@@ -519,7 +523,8 @@ resolved AS (
         g.query_hash,
         g.plan_digest,
         g.inline_plan,
-        g.has_row_without_inline_plan
+        g.has_row_without_inline_plan,
+        g.first_at
     FROM grp AS g
 ),
 top AS (
@@ -553,7 +558,8 @@ SELECT
     /* #9802: the largest stored plan, in the form PostgreSQL 16 and 17 run too, which have no max(bytea). */
     {ByteaMaxSql.Before}p.query_plan_gz{ByteaMaxSql.After} AS query_plan_gz,
     t.query_hash,
-    (SELECT SUM(a.cpu) FROM resolved AS a) / 1000.0 AS window_cpu_ms
+    (SELECT SUM(a.cpu) FROM resolved AS a) / 1000.0 AS window_cpu_ms,
+    (SELECT MIN(a.first_at) FROM resolved AS a) AS first_sample
 FROM top AS t
 JOIN resolved AS r
     ON  r.database_name IS NOT DISTINCT FROM t.database_name
@@ -620,7 +626,7 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_text";
 
         return $@"
 WITH parts AS (
-    SELECT f.database_name, f.sql_handle, f.query_hash,
+    SELECT f.database_name, f.sql_handle, f.query_hash, f.bucket AS first_at,
            f.worker_time_sum AS cpu, f.logical_reads_sum AS reads, f.execution_count_sum AS execs
     FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f
     WHERE f.server_id = $1
@@ -629,7 +635,7 @@ WITH parts AS (
 
     UNION ALL
 
-    SELECT database_name, sql_handle, query_hash, delta_worker_time, delta_logical_reads, delta_execution_count
+    SELECT database_name, sql_handle, query_hash, collection_time, delta_worker_time, delta_logical_reads, delta_execution_count
     FROM query_stats
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -638,7 +644,7 @@ WITH parts AS (
 
     UNION ALL
 
-    SELECT database_name, sql_handle, query_hash, delta_worker_time, delta_logical_reads, delta_execution_count
+    SELECT database_name, sql_handle, query_hash, collection_time, delta_worker_time, delta_logical_reads, delta_execution_count
     FROM query_stats
     WHERE server_id = $1
     AND   collection_time >= {trailing}
@@ -647,7 +653,7 @@ WITH parts AS (
 top AS (
     SELECT database_name, sql_handle, query_hash,
            SUM(cpu) AS cpu, SUM(reads) AS reads, SUM(execs) AS executions,
-           SUM(SUM(cpu)) OVER () AS window_cpu
+           SUM(SUM(cpu)) OVER () AS window_cpu, MIN(MIN(first_at)) OVER () AS first_sample
     FROM parts
     GROUP BY database_name, sql_handle, query_hash
     HAVING SUM(cpu) > 0
@@ -666,7 +672,8 @@ SELECT
     pl.query_plan_xml,
     pl.query_plan_gz,
     t.query_hash,
-    t.window_cpu / 1000.0 AS window_cpu_ms
+    t.window_cpu / 1000.0 AS window_cpu_ms,
+    t.first_sample
 FROM top AS t
 LEFT JOIN LATERAL (
     SELECT COALESCE(q.query_text, d.query_text) AS query_text
@@ -729,7 +736,8 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_hash";
                     reader.IsDBNull(9) ? null : reader.GetFieldValue<byte[]>(9)),
                 reader.IsDBNull(10) ? null : reader.GetString(10))
             {
-                WindowCpuMs = reader.IsDBNull(11) ? 0m : Convert.ToDecimal(reader.GetValue(11), CultureInfo.InvariantCulture)
+                WindowCpuMs = reader.IsDBNull(11) ? 0m : Convert.ToDecimal(reader.GetValue(11), CultureInfo.InvariantCulture),
+                FirstSampleUtc = reader.IsDBNull(12) ? null : reader.GetDateTime(12)
             });
         }
         return items;

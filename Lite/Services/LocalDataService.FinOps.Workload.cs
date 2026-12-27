@@ -163,20 +163,28 @@ WITH samples AS MATERIALIZED (
     WHERE server_id = $1
     AND   collection_time >= $2
 ),
-/* #13431: a capture stores no row for a program without a session, so every average divides by the server's captures and a missing row
-   counts as 0. A row whose figure was not collected (NULL) leaves its capture out of that figure's average. */
+/* #13431: a capture stores no row for a program without a session, and none at all when no program has one, so every average divides by the
+   collector's successful runs (never fewer than the stored captures) and a missing row counts as 0. A row whose figure was not collected
+   (NULL) leaves its capture out of that figure's average. */
 captures AS (
-    SELECT COUNT(*) AS n FROM (SELECT 1 FROM samples GROUP BY collection_time) AS times
+    SELECT GREATEST(
+        (SELECT COUNT(DISTINCT collection_time) FROM samples),
+        (SELECT COUNT(*)
+         FROM v_collection_log
+         WHERE server_id = $1
+         AND   collector_name = 'session_stats'
+         AND   status = 'SUCCESS'
+         AND   collection_time >= $2)) AS n
 )
 SELECT
     s.program_name,
-    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS INTEGER) AS avg_connections,
+    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS DECIMAL(18,1)) AS avg_connections,
     MAX(s.connection_count) AS max_connections,
-    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS INTEGER) AS avg_running,
+    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS DECIMAL(18,1)) AS avg_running,
     MAX(s.running_count) AS max_running,
-    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS INTEGER) AS avg_sleeping,
+    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS DECIMAL(18,1)) AS avg_sleeping,
     MAX(s.sleeping_count) AS max_sleeping,
-    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS INTEGER) AS avg_dormant,
+    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS DECIMAL(18,1)) AS avg_dormant,
     MAX(s.dormant_count) AS max_dormant,
     CAST(SUM(s.total_cpu_time_ms) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_cpu_time_ms), 0) AS BIGINT) AS avg_cpu_time_ms,
     MAX(s.total_cpu_time_ms) AS max_cpu_time_ms,
@@ -204,13 +212,13 @@ ORDER BY max_connections DESC";
             items.Add(new ApplicationConnectionRow
             {
                 ApplicationName = reader.GetString(0),
-                AvgConnections = reader.IsDBNull(1) ? 0 : Convert.ToInt32(reader.GetValue(1)),
+                AvgConnections = reader.IsDBNull(1) ? 0m : Convert.ToDecimal(reader.GetValue(1)),
                 MaxConnections = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2)),
-                AvgRunning = reader.IsDBNull(3) ? 0 : Convert.ToInt32(reader.GetValue(3)),
+                AvgRunning = reader.IsDBNull(3) ? 0m : Convert.ToDecimal(reader.GetValue(3)),
                 MaxRunning = reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
-                AvgSleeping = reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
+                AvgSleeping = reader.IsDBNull(5) ? 0m : Convert.ToDecimal(reader.GetValue(5)),
                 MaxSleeping = reader.IsDBNull(6) ? 0 : Convert.ToInt32(reader.GetValue(6)),
-                AvgDormant = reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7)),
+                AvgDormant = reader.IsDBNull(7) ? 0m : Convert.ToDecimal(reader.GetValue(7)),
                 MaxDormant = reader.IsDBNull(8) ? 0 : Convert.ToInt32(reader.GetValue(8)),
                 AvgCpuTimeMs = reader.IsDBNull(9) ? 0L : ToInt64(reader.GetValue(9)),
                 MaxCpuTimeMs = reader.IsDBNull(10) ? 0L : ToInt64(reader.GetValue(10)),
@@ -480,7 +488,8 @@ SELECT
     SUM(delta_execution_count) AS executions,
     LEFT(query_text, 200) AS query_preview,
     query_text AS full_query_text,
-    SUM(SUM(delta_worker_time)) OVER () / 1000.0 AS window_cpu_ms
+    SUM(SUM(delta_worker_time)) OVER () / 1000.0 AS window_cpu_ms,
+    MIN(MIN(collection_time)) OVER () AS first_sample
 FROM v_query_stats
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -512,7 +521,8 @@ LIMIT $3";
                 Executions = reader.IsDBNull(5) ? 0 : ToInt64(reader.GetValue(5)),
                 QueryPreview = reader.IsDBNull(6) ? "" : reader.GetString(6),
                 FullQueryText = reader.IsDBNull(7) ? "" : reader.GetString(7),
-                WindowCpuMs = reader.IsDBNull(8) ? 0m : Convert.ToDecimal(reader.GetValue(8))
+                WindowCpuMs = reader.IsDBNull(8) ? 0m : Convert.ToDecimal(reader.GetValue(8)),
+                FirstSampleUtc = reader.IsDBNull(9) ? null : reader.GetDateTime(9)
             });
         }
         return items;

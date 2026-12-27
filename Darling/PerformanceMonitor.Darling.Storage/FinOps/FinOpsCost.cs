@@ -22,11 +22,17 @@ public static class FinOpsCost
     /// <summary>The monthly budget scaled to a window of <paramref name="hoursBack"/> hours.</summary>
     public static decimal WindowBudget(decimal monthly, decimal hoursBack) => monthly * (hoursBack / HoursPerMonth);
 
-    /// <summary>The hours the expensive-queries read covers: the picked hours, cut to what still has query text (#13509).</summary>
-    public static decimal TextHoursRead(int hoursBack, DateTime nowUtc) =>
-        RetentionTierRouter.ClampToTextHorizon(nowUtc, nowUtc.AddHours(-hoursBack)) is { Clamped: true } cut
-            ? (decimal)(nowUtc - cut.EffectiveStartUtc).TotalHours
-            : hoursBack;
+    /// <summary>Where the expensive queries' budget starts (#13509): the picked start, cut to what still has query text, or the first stored
+    /// sample when that is later. A gap after the first sample stays inside the budget.</summary>
+    public static DateTime QueryBudgetStart(int hoursBack, DateTime nowUtc, DateTime? firstSampleUtc)
+    {
+        var (start, _) = RetentionTierRouter.ClampToTextHorizon(nowUtc, nowUtc.AddHours(-hoursBack));
+        return firstSampleUtc is DateTime first && first > start ? first : start;
+    }
+
+    /// <summary>The hours from <see cref="QueryBudgetStart"/> to now, never below 0.</summary>
+    public static decimal QueryBudgetHours(int hoursBack, DateTime nowUtc, DateTime? firstSampleUtc) =>
+        Math.Max(0m, (decimal)(nowUtc - QueryBudgetStart(hoursBack, nowUtc, firstSampleUtc)).TotalHours);
 
     /// <summary><paramref name="part"/> as a fraction of <paramref name="total"/>, times the window budget. <paramref name="total"/> must be greater than 0; callers check it first, so the division never throws.</summary>
     public static decimal Share(decimal part, decimal total, decimal budget) => (part / total) * budget;

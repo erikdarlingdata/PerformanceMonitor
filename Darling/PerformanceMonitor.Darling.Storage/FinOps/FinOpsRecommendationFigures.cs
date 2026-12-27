@@ -261,7 +261,7 @@ public static class FinOpsRecommendationFigures
                     Confidence = "Low",
                     Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({cores.Count} {cores.Noun})",
                     Detail = "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. " +
-                         "Check the Enterprise feature audit for downgrade blockers first.",
+                         "Check the Enterprise feature audit for downgrade blockers first." + cores.Note,
                     EstMonthlySavings = monthlySavings
                 });
             }

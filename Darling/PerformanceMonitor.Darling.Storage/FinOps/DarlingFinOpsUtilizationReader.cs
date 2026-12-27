@@ -231,6 +231,25 @@ daily_grants AS (
     AND   COALESCE(resource_semaphore_id, 0) = 0 /* #7676: regular semaphore only, as before id 1 was collected */
     GROUP BY d.day
 ),
+/* #13432: a day takes the local replica's roles from the minute-by-minute Availability Group snapshots. As server_properties does, a server that is
+   the primary of any group reads PRIMARY. RESOLVING and an unknown role are neither. */
+ag_role_rows AS (
+    SELECT collection_time, MIN(role_desc) AS role
+    FROM ag_replica_states
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+    GROUP BY collection_time
+),
+daily_ag_role AS (
+    SELECT d.day, STRING_AGG(DISTINCT r.role, '|') AS roles
+    FROM days d
+    JOIN ag_role_rows r
+      ON r.collection_time >= d.start_utc
+     AND r.collection_time < d.end_utc
+    GROUP BY d.day
+),
 role_rows AS MATERIALIZED (
     SELECT collection_time, ag_replica_role
     FROM server_properties
@@ -244,8 +263,8 @@ role_rows AS MATERIALIZED (
      ORDER BY collection_time DESC
      LIMIT 1)
 ),
-/* #13432: a day takes the roles of its own server_properties rows, or of the newest row before it when it has none. A day before the first
-   row has no role. */
+/* A day without such a snapshot takes the roles of its own server_properties rows, or of the newest row before it when it has none. A day
+   before the first row has no role. */
 role_from AS (
     SELECT d.day, d.end_utc, COALESCE(MIN(r.collection_time) FILTER (WHERE r.collection_time >= d.start_utc), MAX(r.collection_time)) AS from_utc
     FROM days d
@@ -277,12 +296,13 @@ SELECT
     c.cpu_samples,
     m.avg_total_mb,
     m.avg_buffer_pool_mb,
-    r.roles,
+    COALESCE(a.roles, r.roles),
     m.avg_target_mb
 FROM daily_cpu c
 LEFT JOIN daily_mem m ON m.day = c.day
 LEFT JOIN daily_grants g ON g.day = c.day
 LEFT JOIN daily_role r ON r.day = c.day
+LEFT JOIN daily_ag_role a ON a.day = c.day
 LEFT JOIN (
     SELECT engine_edition, edition
     FROM server_properties

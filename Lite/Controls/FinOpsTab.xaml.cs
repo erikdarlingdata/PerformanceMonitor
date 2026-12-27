@@ -724,9 +724,7 @@ public partial class FinOpsTab : UserControl
             ProvisioningVerdict.NotJudgedSecondary => ProvisioningVerdict.NotJudgedSecondaryExplanation,
             _ => ""
         };
-        ClassificationExplanation.Text = data.MemoryIsStale && data.MemoryCollectedUtc is DateTime memoryCollected && reason.Length > 0
-            ? ProvisioningVerdict.StaleMemoryNote(memoryCollected) + " " + reason
-            : reason;
+        ClassificationExplanation.Text = ProvisioningVerdict.WithStaleMemoryNote(reason, data.MemoryIsStale ? data.MemoryCollectedUtc : null);
 
         /* Cost summary cards — show if monthly cost is configured */
         if (data.MonthlyCost > 0)
@@ -1385,7 +1383,7 @@ public partial class FinOpsTab : UserControl
             PerformanceMonitor.Ui.EmptyState.SetMessage(ExpensiveQueriesNoDataMessage, emptyText);
 
             // Compute proportional cost shares — scaled to time window
-            ExpensiveQueryRow.SetCostShares(data, _currentServerMonthlyCost, hoursBack);
+            ExpensiveQueryRow.SetCostShares(data, _currentServerMonthlyCost, hoursBack, DateTime.UtcNow);
 
             _expensiveQueriesFilterMgr!.UpdateData(data);
             ExpensiveQueriesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;

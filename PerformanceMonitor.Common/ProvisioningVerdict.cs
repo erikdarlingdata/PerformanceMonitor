@@ -134,10 +134,15 @@ public static class ProvisioningVerdict
             : string.Create(culture,
                 $"{stolen.Percent:0.#}% of the memory SQL Server holds is outside the buffer pool (plans, grants, other caches). Amber from {HighStolenMemoryPercent:N0}%, red above 85%.");
 
-    /// <summary>#13443: said beside a verdict when the newest memory reading is older than the window: how old it is, and that it decided nothing.</summary>
-    public static string StaleMemoryNote(DateTime collectedUtc) =>
-        string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"No memory was collected in the last 24 hours: the memory figures are from {collectedUtc:yyyy-MM-dd HH:mm} UTC and did not decide this verdict.");
+    /// <summary>#13443: puts the age of an old memory reading before <paramref name="reason"/>, the verdict's sentence. An empty reason is a window
+    /// with no verdict: the age still shows. <paramref name="oldReadingUtc"/> is null when the window holds a memory reading.</summary>
+    public static string WithStaleMemoryNote(string reason, DateTime? oldReadingUtc)
+    {
+        if (oldReadingUtc is not DateTime at) return reason;
+        var note = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"No memory was collected in the last 24 hours: the memory figures are from {at:yyyy-MM-dd HH:mm} UTC");
+        return reason.Length == 0 ? note + "." : note + " and did not decide this verdict. " + reason;
+    }
 
     /// <summary>Over-provisioned: a downsizing candidate.</summary>
     public const string OverProvisioned = "OVER_PROVISIONED";

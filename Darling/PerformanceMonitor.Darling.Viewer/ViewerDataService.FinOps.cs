@@ -318,13 +318,13 @@ public sealed class DatabaseResourceUsageRow
 public sealed class ApplicationConnectionRow
 {
     public string ApplicationName { get; set; } = "";
-    public int AvgConnections { get; set; }
+    public decimal AvgConnections { get; set; }
     public int MaxConnections { get; set; }
-    public int AvgRunning { get; set; }
+    public decimal AvgRunning { get; set; }
     public int MaxRunning { get; set; }
-    public int AvgSleeping { get; set; }
+    public decimal AvgSleeping { get; set; }
     public int MaxSleeping { get; set; }
-    public int AvgDormant { get; set; }
+    public decimal AvgDormant { get; set; }
     public int MaxDormant { get; set; }
     public long AvgCpuTimeMs { get; set; }
     public long MaxCpuTimeMs { get; set; }
@@ -818,6 +818,9 @@ public sealed class ExpensiveQueryRow
     /// <summary>The CPU of every query in the window, listed or not.</summary>
     internal decimal WindowCpuMs { get; set; }
 
+    /// <summary>The first stored sample of the window (naive UTC), of any query: the budget does not start before it.</summary>
+    internal DateTime? FirstSampleUtc { get; set; }
+
     /// <summary>FinOps cost — proportional share of the window's budget by CPU fraction (set by the loader).</summary>
     public decimal MonthlyCostShare { get; set; }
 
@@ -825,9 +828,10 @@ public sealed class ExpensiveQueryRow
     internal static void SetCostShares(IEnumerable<ExpensiveQueryRow> rows, decimal monthlyCost, int hoursBack, DateTime nowUtc)
     {
         if (monthlyCost <= 0) return;
-        var budget = FinOpsCost.WindowBudget(monthlyCost, FinOpsCost.TextHoursRead(hoursBack, nowUtc));
         foreach (var row in rows)
-            if (row.WindowCpuMs > 0) row.MonthlyCostShare = FinOpsCost.Share(row.TotalCpuMs, row.WindowCpuMs, budget);
+            if (row.WindowCpuMs > 0)
+                row.MonthlyCostShare = FinOpsCost.Share(row.TotalCpuMs, row.WindowCpuMs,
+                    FinOpsCost.WindowBudget(monthlyCost, FinOpsCost.QueryBudgetHours(hoursBack, nowUtc, row.FirstSampleUtc)));
     }
 
     /// <summary>The stored statement-level plan (query_stats.query_plan_xml, captured by Darling); opens in the Plan Viewer.</summary>
@@ -846,6 +850,7 @@ public sealed class ExpensiveQueryRow
         QueryPreview = d.QueryPreview,
         FullQueryText = d.FullQueryText,
         WindowCpuMs = d.WindowCpuMs,
+        FirstSampleUtc = d.FirstSampleUtc,
         QueryPlanXml = d.QueryPlanXml
     };
 }
