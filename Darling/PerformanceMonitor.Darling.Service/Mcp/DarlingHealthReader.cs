@@ -137,6 +137,14 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND collection
     /// Published by the tool so "recent" has a number.</summary>
     public const int ServerSummaryCountsWindowHours = 1;
 
+    /// <summary>The summary as of now.</summary>
+    public static Task<ServerSummaryReadResult> GetServerSummaryAsync(
+        NpgsqlDataSource postgres, int serverId,
+        Func<int, CancellationToken, Task<IReadOnlyList<string>?>>? separatelyMonitored = null,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default) =>
+        GetServerSummaryAsync(postgres, serverId, null, separatelyMonitored, logger, cancellationToken);
+
     /// <summary>
     /// One server's one-shot health summary, the subset of the viewer's <c>GetServerSummaryAsync</c> that the Lite twin serves.
     /// Blocking and deadlock counts use a one-hour window. CPU and memory each carry their own <c>collection_time</c> (#3541).
@@ -146,11 +154,10 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND collection
     /// looked for in the <see cref="AsOfSnapshot.ServerSummaryLookback"/> before it.</para>
     /// </summary>
     public static async Task<ServerSummaryReadResult> GetServerSummaryAsync(
-        NpgsqlDataSource postgres, int serverId,
-        Func<int, CancellationToken, Task<IReadOnlyList<string>?>>? separatelyMonitored = null,
-        ILogger? logger = null,
-        CancellationToken cancellationToken = default,
-        DateTime? asOfUtc = null)
+        NpgsqlDataSource postgres, int serverId, DateTime? asOfUtc,
+        Func<int, CancellationToken, Task<IReadOnlyList<string>?>>? separatelyMonitored,
+        ILogger? logger,
+        CancellationToken cancellationToken)
     {
         var now = AsOfSnapshot.EndOrNow(asOfUtc);
         var windowStart = now.AddHours(-ServerSummaryCountsWindowHours);

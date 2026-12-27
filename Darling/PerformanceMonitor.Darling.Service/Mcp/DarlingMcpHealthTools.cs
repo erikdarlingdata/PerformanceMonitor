@@ -61,15 +61,14 @@ public sealed class DarlingMcpHealthTools
 
         try
         {
-            var summary = await DarlingHealthReader.GetServerSummaryAsync(postgres, resolved.ServerId,
+            var summary = await DarlingHealthReader.GetServerSummaryAsync(postgres, resolved.ServerId, asOfUtc,
                 /* The live registry, injected like get_fleet_overview's: an Azure master's counts skip the events of
                    databases monitored as their own targets. Null (tests) keeps the unscoped counts. */
                 separatelyMonitored: registryState is null
                     ? null
                     : (serverId, ct) => DarlingWorker.AnalysisSeparatelyMonitoredDatabasesAsync(serverId, registryState.Read(), postgres, ct),
                 logger: logger,
-                cancellationToken: cancellationToken,
-                asOfUtc: asOfUtc);
+                cancellationToken: cancellationToken);
             if (summary.HasNoData)
                 return McpHelpers.Status(
                     "unavailable",

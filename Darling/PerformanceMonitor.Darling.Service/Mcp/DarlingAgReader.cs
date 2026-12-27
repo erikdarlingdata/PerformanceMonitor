@@ -64,8 +64,8 @@ internal static class DarlingAgReader
         DateTime? nowUtc = null,
         int? limit = null,
         int? responseByteBudget = McpResponseBudget.DefaultBytes,
-        CancellationToken cancellationToken = default,
-        DateTime? asOfUtc = null)
+        DateTime? asOfUtc = null,
+        CancellationToken cancellationToken = default)
     {
         var effectiveNow = asOfUtc ?? nowUtc ?? DateTime.UtcNow;
         var replicas = await ReadReplicasAsync(postgres, serverIdFilter, effectiveNow, asOfUtc, cancellationToken);
