@@ -153,24 +153,31 @@ public partial class FinOpsTab : UserControl
             StorageGrowthCountIndicator.Text = orderedObjects.Count > 0 ? CountText.Plural(orderedObjects.Count, "object") : "";
             ObjectGrowthNoDataMessage.Visibility = orderedObjects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-            // Heatmap rows are bottom-to-top: the renderer flips vertically (row 0 = bottom), so reverse
-            // the top-first ranking to put the biggest grower at the TOP of the chart.
-            var rowKeysBottomToTop = Enumerable.Reverse(orderedKeys).ToList();
-            _objHeatmapMatrix = FinOpsHeatmapBuilder.BuildMatrix(rowKeysBottomToTop, samples);
-            _objHeatmapHandle = FinOpsHeatmapRenderer.Render(
-                ObjectGrowthHeatmapChart,
-                _objHeatmapMatrix,
-                "Reserved (MB)",
-                $"{databaseName}: Object Reserved Footprint",
-                _objHeatmapHandle);
-            _objHeatmapPlottable = _objHeatmapHandle.Plottable;
-            /* The hover reads the matrix the chart drew, whose columns include the days with no sample. */
-            _objHeatmapMatrix = _objHeatmapHandle.Matrix ?? _objHeatmapMatrix;
+            RenderObjectHeatmap(databaseName, orderedKeys, samples);
+            MarkShown(ObjectGrowthDetailGrid, serverId, gen);
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load object growth heatmap: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadObjectGrowthAsync), gen, serverId, ObjectGrowthDetailGrid);
         }
+    }
+
+    private void RenderObjectHeatmap(string databaseName, IReadOnlyList<string> orderedKeys, IReadOnlyList<FinOpsObjectDaySample> samples)
+    {
+        // Heatmap rows are bottom-to-top: the renderer flips vertically (row 0 = bottom), so reverse
+        // the top-first ranking to put the biggest grower at the TOP of the chart.
+        var rowKeysBottomToTop = Enumerable.Reverse(orderedKeys).ToList();
+        _objHeatmapMatrix = FinOpsHeatmapBuilder.BuildMatrix(rowKeysBottomToTop, samples);
+        _objHeatmapHandle = FinOpsHeatmapRenderer.Render(
+            ObjectGrowthHeatmapChart,
+            _objHeatmapMatrix,
+            "Reserved (MB)",
+            $"{databaseName}: Object Reserved Footprint",
+            _objHeatmapHandle);
+        _objHeatmapPlottable = _objHeatmapHandle.Plottable;
+        /* The hover reads the matrix the chart drew, whose columns include the days with no sample. */
+        _objHeatmapMatrix = _objHeatmapHandle.Matrix ?? _objHeatmapMatrix;
     }
 
     private async Task LoadObjectIndexDetailAsync(int serverId, string databaseName, string schemaName, string tableName)
@@ -186,10 +193,12 @@ public partial class FinOpsTab : UserControl
             ObjectIndexDetailGrid.ItemsSource = data;
             StorageGrowthCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") : "";
             ObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            MarkShown(ObjectIndexDetailGrid, serverId, gen);
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load object index detail: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadObjectIndexDetailAsync), gen, serverId, ObjectIndexDetailGrid);
         }
     }
 

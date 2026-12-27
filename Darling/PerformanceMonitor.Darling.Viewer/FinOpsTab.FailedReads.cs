@@ -18,56 +18,6 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>What a failed read does to the figures already on a FinOps sub-tab (#13501).</summary>
 public partial class FinOpsTab
 {
-    /// <summary>One panel that is bound from a read of its own, and how it is emptied. A null message or count means it has none.</summary>
-    private sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, Action empty)
-    {
-        private string? _ownMessage;
-        private int _boundAt;
-
-        internal int SubTab { get; } = subTab;
-
-        internal ShownServer Shown { get; } = new();
-
-        internal void Bound(int serverId, int at)
-        {
-            Shown.Read(serverId);
-            _boundAt = at;
-            if (_ownMessage is not null && message!.Text == ShownServer.EmptiedText)
-            {
-                message.Text = _ownMessage;
-            }
-
-            _ownMessage = null;
-        }
-
-        internal void Failed(int serverId, int boundBefore)
-        {
-            if (!Shown.MustEmpty(serverId))
-            {
-                /* A panel this load did bind is current: another panel's read is the one that failed. */
-                if (count is not null && _boundAt <= boundBefore)
-                {
-                    count.Text = ShownServer.WithKeptNote(count.Text);
-                }
-
-                return;
-            }
-
-            empty();
-            if (count is not null)
-            {
-                count.Text = "";
-            }
-
-            if (message is not null)
-            {
-                _ownMessage ??= message.Text;
-                message.Text = ShownServer.EmptiedText;
-                message.Visibility = Visibility.Visible;
-            }
-        }
-    }
-
     private Dictionary<FrameworkElement, ReadPart>? _readPartsField;
     private Dictionary<FrameworkElement, ReadPart> ReadParts => _readPartsField ??= BuildReadParts();
     private int _bindCount;

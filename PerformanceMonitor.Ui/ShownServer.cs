@@ -43,9 +43,15 @@ public sealed class ShownServer
             return false;
         }
 
+        Forget();
+        return true;
+    }
+
+    /// <summary>The caller emptied the figures itself: no server's are on screen.</summary>
+    public void Forget()
+    {
         _any = false;
         _serverId = null;
-        return true;
     }
 
     /// <summary>The refresh time with <see cref="KeptNote"/> added once.</summary>
