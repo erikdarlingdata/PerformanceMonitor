@@ -568,6 +568,7 @@ JOIN pg_server_config AS c
   AND c.collection_time = snap.collection_time
   AND c.collection_time >= $3
   AND coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+  AND coalesce(c.source, '') NOT IN ('user', 'database', 'database user')
   AND c.database_name IS NULL
   AND c.role_name IS NULL
   AND c.name = 'logical_decoding_work_mem'

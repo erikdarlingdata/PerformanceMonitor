@@ -136,15 +136,23 @@ const writes = [];
 let putStatus = 200;
 let signedOut = false;
 let heldPut = null; /* set to an array to hold each save until the scenario releases it */
+let heldRead = null; /* the same for each read of the Database States and Collector Schedules tabs */
+let serverList = ["SRV1", "SRV2"]; /* null fails the read of the list */
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(String(url), "http://viewer.test");
   const method = (init.method || "GET").toUpperCase();
   if (signedOut) return reply(401, { error: "Signed out.", login: "/" });
   if (ADMIN && method === "PUT") {
+    writes.push(JSON.parse(init.body));
     if (heldPut) await new Promise((r) => heldPut.push(r));
     return reply(200, { status: "changed" });
   }
-  if (ADMIN && u.pathname.includes("list_servers")) return reply(200, { servers: ["SRV1", "SRV2"].map((s) => ({ server_name: s, display_name: s })) });
+  if (ADMIN && u.pathname.includes("list_servers")) {
+    if (!serverList) return reply(500, { error: "The list could not be read." });
+    if (!serverList.length) return reply(200, { status: "empty", message: "None are configured." });
+    return reply(200, { servers: serverList.map((s) => ({ server_name: s, display_name: s })) });
+  }
+  if (ADMIN && ADMIN.picker && heldRead && method === "GET" && /database-states|collector-schedules/.test(u.pathname)) await new Promise((r) => heldRead.push(r));
   if (ADMIN && u.pathname.includes("get_alert_settings")) {
     return reply(200, { cooldown_minutes: 15, backup_overdue: { threshold_hours: 168 }, daily_report: { enabled: false, send_at: "07:00", time_zone: "", title: "Saved" } });
   }
@@ -227,6 +235,20 @@ await openEditor();
 if (!box()) throw new Error("the editor did not open: " + main.textContent.slice(0, 400));
 
 const [FIRST, SECOND] = { settings: ["20", "25"], daily: ["First", "Second"], protection: ["200", "300"], states: ["OFFLINE", "RESTORING"], schedules: ["5", "10"] }[kind] || [];
+
+/* Edits SRV2, redraws with `list` as the answer of the server list, and saves. */
+const scopeKept = async (list) => {
+  await pick("SRV2");
+  type(FIRST);
+  serverList = list;
+  await redraw();
+  const out = { server: picker() ? picker().value : null, typed: box() ? box().value : null };
+  await save();
+  out.sent = writes.map((w) => w.server_name ?? null);
+  await redraw();
+  out.afterSave = picker() ? picker().value : null;
+  return out;
+};
 
 const field = (key) => all(main).find((n) => n.attrs["data-field"] === key);
 const put = (key, text) => { const b = field(key); b.value = text; b.fire("input"); return b; };
@@ -373,6 +395,58 @@ const scenarios = {
     type(FIRST);
     await go("#/fleet");
     return { ...out, before, watched: seen() };
+  },
+  adminScopeFailed: () => scopeKept(null),
+  adminScopeGone: () => scopeKept(["SRV1"]),
+  adminScopeEmpty: () => scopeKept([]),
+  async adminScopeLate() {
+    const before = box().value;
+    const scope = () => ({ server: picker().value, typed: box().value });
+    const release = async () => { const reads = heldRead; heldRead = null; if (!reads.length) throw new Error("no read was held"); reads.forEach((r) => r()); await flush(); };
+    await pick("SRV2");
+    /* The person leaves while a redraw that would move the page is reading. */
+    serverList = ["SRV1"];
+    heldRead = [];
+    await redraw();
+    await go("#/fleet");
+    await release();
+    await go("#/views");
+    serverList = ["SRV1", "SRV2"];
+    await go(EDIT);
+    const out = { before, back: scope() };
+    /* An edit is made while such a redraw is reading. */
+    serverList = ["SRV1"];
+    heldRead = [];
+    await redraw();
+    type(FIRST);
+    await release();
+    out.typedDuringRead = scope();
+    await save();
+    out.sentAfterRead = writes.splice(0).map((w) => w.server_name ?? null);
+    /* An edit is made in the old rows while the picked server is read. */
+    serverList = ["SRV1", "SRV2"];
+    await redraw();
+    await pick("SRV2");
+    heldRead = [];
+    await pick("SRV1");
+    type(FIRST);
+    await release();
+    out.picked = scope();
+    await save();
+    out.sentAfterPick = writes.splice(0).length;
+    /* A save of one server is answered while the same edit is open on another. */
+    type(FIRST);
+    heldPut = [];
+    await save();
+    await pick("SRV2");
+    await press("Leave without saving");
+    type(FIRST);
+    heldPut.forEach((r) => r());
+    heldPut = null;
+    await flush();
+    out.answered = scope();
+    out.stillUnsaved = tabAsks();
+    return out;
   },
   async adminExpired() {
     type(FIRST);

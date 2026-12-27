@@ -85,6 +85,7 @@ AND   c.collection_time = (
           AND   collection_time >= $3
           AND   collection_time <= $2)
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   coalesce(c.source, '') NOT IN ('user', 'database', 'database user')
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
 AND   c.name IN ('max_parallel_workers', 'max_worker_processes', 'max_parallel_workers_per_gather')";
