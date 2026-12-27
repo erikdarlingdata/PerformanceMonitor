@@ -804,6 +804,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
                     ServerId = context.ServerId,
                     DatabaseName = databaseName,
                     ObjectName = rowName,
+                    Relation = PgRelationName.From(schema, table),
                     Metadata =
                     {
                         [PgTargetScorer.BacklogRatioKey] = ratio,
@@ -914,6 +915,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
                     ServerId = context.ServerId,
                     DatabaseName = databaseName,
                     ObjectName = rowName,
+                    Relation = PgRelationName.From(schema, table),
                     Metadata =
                     {
                         [PgTargetScorer.StaleStatsRatioKey] = ratio,
@@ -1008,6 +1010,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
                     ServerId = context.ServerId,
                     DatabaseName = databaseName,
                     ObjectName = rowName,
+                    Relation = PgRelationName.From(schema, table),
                     Metadata =
                     {
                         [PgTargetScorer.StaleStatsRatioKey] = ratio,
@@ -1107,6 +1110,7 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
                 ServerId = context.ServerId,
                 DatabaseName = databaseName,
                 ObjectName = string.IsNullOrEmpty(table) ? null : string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}",
+                Relation = PgRelationName.From(schema, table),
                 Metadata =
                 {
                     [PgTargetScorer.BacklogRatioKey] = ratio,

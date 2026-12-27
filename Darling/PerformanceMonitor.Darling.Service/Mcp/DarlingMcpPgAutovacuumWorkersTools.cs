@@ -51,7 +51,7 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
     [McpServerTool(Name = "get_pg_autovacuum_workers"), Description(
         "Autovacuum workers running on a PostgreSQL server now and how far each has got, with how often every worker slot was busy. <<GUIDE>> " +
         "The pg_autovacuum_workers collector (every minute, primary servers on PostgreSQL 10 and later) stores one sample: the count of pg_stat_activity autovacuum workers against autovacuum_max_workers, and per worker its database, relation, phase, heap blocks scanned of total, index_vacuum_count and age. " +
-        "workers has running, max and saturated (running reached max, so the next table waits for a free slot). active[] is each worker in the newest sample: operation is vacuum or analyze (an analyze has no progress), to_prevent_wraparound marks an anti-wraparound run, running_seconds is the time in its current table, percent_scanned is heap blocks scanned of total, and multi_pass is true when index_vacuum_count is above 1, which means autovacuum_work_mem is too small for the table's dead tuples and every extra pass rescans every index. " +
+        "workers has running, max and saturated (running reached max, so the next table waits for a free slot). active[] is each worker in the newest sample: operation is vacuum, analyze or brin summarize (only a vacuum has progress; the relation of a brin summarize is an index), to_prevent_wraparound marks an anti-wraparound run, running_seconds is the time in its current table, percent_scanned is heap blocks scanned of total, and multi_pass is true when index_vacuum_count is above 1, which means autovacuum_work_mem is too small for the table's dead tuples and every extra pass rescans every index. " +
         "dead_tuples gives max_dead_tuples and num_dead_tuples on PostgreSQL 16 and earlier and max_dead_tuple_bytes and dead_tuple_bytes on 17 and later, the other pair null (dead_tuples_note says so). window has samples, unreadable_samples (taken by a login that could not see other backends, left out of saturated_share), saturated_samples and saturated_share (over the readable samples), peak_workers and longest_runs[]: one worker inside one table's transaction, with still_running. " +
         "Relation is cut from the worker's activity text, so it is the schema-qualified name in whichever database the worker is in. " +
         "include_trend true adds trend.hours[]: per UTC hour, readable_samples, peak_busy_share and mean_busy_share (running workers over autovacuum_max_workers, 0 to 1, per sample). Unreadable samples and samples with no positive max_workers are left out, as the maintenance shape-shift finding leaves them. An hour with samples and none readable has measured false and null shares, which is not an idle hour; an hour with no sample is absent. The first and last hour of the window can be partial. " +
@@ -200,7 +200,7 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
                 pid = r.Pid,
                 database = r.Datname,
                 relation = r.Relation,
-                operation = r.IsAnalyze == true ? "analyze" : "vacuum",
+                operation = r.Phase == PgAutovacuumPhase.BrinSummarize ? "brin summarize" : r.IsAnalyze == true ? "analyze" : "vacuum",
                 phase = r.Phase,
                 to_prevent_wraparound = r.ToPreventWraparound == true,
                 running_seconds = Seconds(captured, r.XactStart),

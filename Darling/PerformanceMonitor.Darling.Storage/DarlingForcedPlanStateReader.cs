@@ -345,6 +345,25 @@ GROUP BY plan_id
 ORDER BY SUM(execution_count) DESC, plan_id
 LIMIT 50";
 
+    /// <summary>
+    /// What every plan of one query did after a force (#13434), with <see cref="WindowStatsSql"/>'s interval dedupe and columns, in up to two
+    /// rows per plan: its intervals whose first execution is after the force, and (<c>mixed</c>) the one that began before it and ran after it.
+    /// An interval that ended before the force is left out. $1 server, $2 database, $3 query_id, $4 force time, $5 window end (naive UTC).
+    /// </summary>
+    public static readonly string SinceForceSql = @"
+WITH d AS (
+    SELECT s.plan_id, s.execution_count, s.last_execution_time, s.avg_cpu_time_us, s.avg_duration_us, s.max_duration_us, s.first_execution_time,
+           ROW_NUMBER() OVER (PARTITION BY s.plan_id, " + IntervalIdentity + @"
+                              ORDER BY s.collection_time DESC, s.execution_count DESC) AS rn
+    FROM query_store_stats AS s
+    WHERE s.server_id = $1 AND s.database_name = $2 AND s.query_id = $3 AND s.collection_time > $4 AND s.collection_time <= $5)
+SELECT plan_id, SUM(execution_count), MAX(last_execution_time),
+       " + WeightedAverage("avg_cpu_time_us") + @", " + WeightedAverage("avg_duration_us") + @", MAX(max_duration_us), MIN(first_execution_time),
+       COALESCE(first_execution_time < $4, TRUE) AS mixed
+FROM d
+WHERE rn = 1 AND last_execution_time > $4
+GROUP BY plan_id, COALESCE(first_execution_time < $4, TRUE)";
+
     private sealed record Inspected(PlanKind Kind, string? Guide);
 
     private sealed record Force(
@@ -368,6 +387,9 @@ LIMIT 50";
 
     /// <summary>One plan of a query in <see cref="WindowStatsSql"/>'s window.</summary>
     public sealed record PlanWindow(long PlanId, Ran Run);
+
+    /// <summary>One plan's runs since a force (<see cref="SinceForceSql"/>): the intervals after it, and the one it falls in. Null when none is stored.</summary>
+    public sealed record PlanSince(Ran? After, Ran? Mixed);
 
     private static Ran ReadRan(NpgsqlDataReader reader, int executions) => new(
         reader.IsDBNull(executions) ? 0 : (long)reader.GetDecimal(executions),
@@ -400,6 +422,31 @@ LIMIT 50";
             /* Columns: plan_id, executions, last execution, CPU, duration, max duration, first execution: ReadRan wants them in the stats
                read's order (executions, last, cpu, duration, max, first), which this select keeps. */
             plans.Add(new PlanWindow(reader.GetInt64(0), ReadRan(reader, 1)));
+        }
+
+        return plans;
+    }
+
+    /// <summary>What each plan of one query did from <paramref name="forcedAt"/> to <paramref name="end"/> (naive UTC), by plan id (<see cref="SinceForceSql"/>).</summary>
+    public static async Task<IReadOnlyDictionary<long, PlanSince>> ReadSinceForceAsync(
+        NpgsqlDataSource postgres, int serverId, string database, long queryId, DateTime forcedAt, DateTime end,
+        int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var plans = new Dictionary<long, PlanSince>();
+        await using var command = postgres.CreateCommand(SinceForceSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Text, database);
+        command.Parameters.AddWithValue(NpgsqlDbType.Bigint, queryId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(forcedAt, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var planId = reader.GetInt64(0);
+            var plan = plans.GetValueOrDefault(planId) ?? new PlanSince(null, null);
+            plans[planId] = reader.GetBoolean(7) ? plan with { Mixed = ReadRan(reader, 1) } : plan with { After = ReadRan(reader, 1) };
         }
 
         return plans;

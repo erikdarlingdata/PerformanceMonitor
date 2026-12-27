@@ -524,6 +524,25 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
         Assert.DoesNotContain(recs, r => r.Category == "Storage");
     }
 
+    /// <summary>#13588: the days in the text run from the first to the last sample with reads, as the sample count does.</summary>
+    [Fact]
+    public async Task ASampleWithWritesOnly_DoesNotStretchTheStorageTierSpan()
+    {
+        var recs = await RunRecommendationsAsync(async s =>
+        {
+            await s.SeedLowIoLatencyAsync();
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE file_io_stats SET collection_time = collection_time - INTERVAL 3 DAY WHERE delta_reads = 0";
+            Assert.True(await command.ExecuteNonQueryAsync() > 0);
+        });
+
+        var storage = Assert.Single(recs, r => r.Category == "Storage");
+        Assert.Contains("16 samples over 3 hours", storage.Detail, StringComparison.Ordinal);
+    }
+
     /* ── Right-sizing advice: no "X to X", and the window the data covers ── */
 
     /// <summary>Seeds a 32-core host with the given RAM, <paramref name="cpuSamples"/> CPU samples

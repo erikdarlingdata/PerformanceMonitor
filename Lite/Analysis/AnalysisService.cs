@@ -810,10 +810,9 @@ public class AnalysisService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            /* #4203: cancellation (an abandoned MCP read) must reach the caller as OperationCanceledException,
-               not be swallowed into an empty result and logged as a fault. */
+            /* #13508: the caller words the failure. No facts would read as nothing to audit. */
             AppLogger.Error("AnalysisService", $"Config-audit fact collection failed for {serverName}: {ex.Message}");
-            return [];
+            throw;
         }
     }
 
