@@ -95,7 +95,7 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
         {
             await connection.OpenAsync(ct);
             var statements = Enumerable.Range(1, 24).Select(i => (Minutes: i * 5, Collector: "session_stats", Status: "SUCCESS"))
-                .Append((3, "session_stats", "ERROR")).Append((4, "wait_stats", "SUCCESS"))
+                .Append((Minutes: 3, Collector: "session_stats", Status: "ERROR")).Append((Minutes: 4, Collector: "wait_stats", Status: "SUCCESS"))
                 .Select((run, i) => $@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
                    VALUES ({i + 1}, {ServerId}, 'S', '{run.Collector}', TIMESTAMP '{now.AddMinutes(-run.Minutes):yyyy-MM-dd HH:mm:ss}', 5, '{run.Status}', 0)")
                 .Append($@"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count)
