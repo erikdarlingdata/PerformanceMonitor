@@ -83,7 +83,7 @@ public sealed partial class AlertEngine
 
     /// <summary>
     /// A saved watermark above 0 is a page that no Cleared followed, so a restart opens that alert again. Its events and their databases are
-    /// not saved: they count as one source, seen now.
+    /// not saved: they count as one unknown source, seen now.
     /// </summary>
     private void ReopenEventAlert(
         ConcurrentDictionary<string, bool> active, string key, string metric, int watermark, string waitingMetric, bool clearWaiting)
@@ -97,14 +97,15 @@ public sealed partial class AlertEngine
         if (watermark > 0)
         {
             active[key] = true;
-            _openEventSources[(key, metric)] = [new AlertEventSource([], watermark, DateTime.MinValue, _utcNow(), WorstWaitMs: long.MaxValue)];
+            _openEventSources[(key, metric)] = [new AlertEventSource([], watermark, DateTime.MinValue, _utcNow(), WorstWaitMs: long.MaxValue, Unknown: true)];
         }
     }
 
     /// <summary>Stores whether the clear of <paramref name="metric"/> waits, when that changed.</summary>
     private async Task SaveClearWaitingAsync(string key, string metric, string waitingMetric)
     {
-        var waiting = _eventClearDueSince.ContainsKey((key, metric));
+        var waiting = _eventClearDueSince.ContainsKey((key, metric))
+            || (metric == BlockingWatermarkMetric && _unpagedBlockingEpisode.ContainsKey(key));
         if (_savedClearWaiting.GetValueOrDefault((key, waitingMetric)) != waiting)
         {
             _savedClearWaiting[(key, waitingMetric)] = waiting;
@@ -124,7 +125,8 @@ public sealed partial class AlertEngine
     /// </summary>
     private EventAlertStanding.Verdict JudgeEventClear(
         string key, string metric, IReadOnlyList<string> collectors, DateTime now, string subject,
-        Func<AlertEventSource, bool> stillCounts, Func<IReadOnlyList<AlertEventSource>, bool> holdsBar)
+        Func<AlertEventSource, bool> stillCounts, Func<IReadOnlyList<AlertEventSource>, bool> holdsBar,
+        bool readsEachDatabase = false, IReadOnlyList<string>? excludedDatabases = null)
     {
         var sources = _openEventSources.GetValueOrDefault((key, metric), []).Where(stillCounts).ToList();
         if (sources.Count == 0 || !holdsBar(sources))
@@ -133,14 +135,15 @@ public sealed partial class AlertEngine
         }
 
         return EventAlertStanding.Judge(
-            sources, _readAdapter.GetCollectorReads(key, collectors), _eventClearDueSince.GetOrAdd((key, metric), now), now, subject);
+            sources, _readAdapter.GetCollectorReads(key, collectors), _eventClearDueSince.GetOrAdd((key, metric), now), now, subject,
+            readsEachDatabase, d => DatabaseNamePattern.MatchesAny(excludedDatabases ?? [], d));
     }
 
     /* ---------------- blocking (Lite AlertEngine.cs:116-194) ---------------- */
 
     private async Task CheckBlockingAsync(
         string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed,
-        IReadOnlyList<string> excludedDatabases, CancellationToken ct)
+        IReadOnlyList<string> excludedDatabases, bool isAzureSqlDb, CancellationToken ct)
     {
         /* #7295: without the saved count watermark the gate would run from 0 and page counts a page already carried. Read again next sweep. */
         if (!_countWatermarksSeeded.ContainsKey(key))
@@ -200,7 +203,8 @@ public sealed partial class AlertEngine
         /* Edge-trigger the rolling 1-hour count (#1091) — :135-150. */
         int savedBlockingWatermark = _lastAlertedBlockingCount.TryGetValue(key, out var labc) ? labc : 0; /* :138 */
         /* #13784: events that arrive while a clear waits are a new episode. The run that brought them has read past the old ones. */
-        bool blockingNewEpisode = _settings.BlockingEnabled && _eventClearDueSince.ContainsKey((key, BlockingWatermarkMetric));
+        bool blockingNewEpisode = _settings.BlockingEnabled
+            && (_eventClearDueSince.ContainsKey((key, BlockingWatermarkMetric)) || _unpagedBlockingEpisode.ContainsKey(key));
         int blockingWatermark = blockingNewEpisode ? 0 : savedBlockingWatermark;
         bool blockingCooldownElapsed = CooldownElapsed(_lastBlockingAlert, key, now, alertCooldown); /* :139 */
         int blockingThreshold = Threshold(AlertThresholdKey.BlockingCountThreshold, key);
@@ -208,16 +212,30 @@ public sealed partial class AlertEngine
         bool wasBlockingActiveBefore = _activeBlockingAlert.TryGetValue(key, out var wasBlockingBefore) && wasBlockingBefore;
         int blockingLongWaitMark = _pagedBlockingLongWait.TryGetValue(key, out var pagedMark) ? pagedMark : 0;
         int blockingCountWaitMark = _pagedBlockingCountWait.TryGetValue(key, out var pagedCountMark) ? pagedCountMark : 0;
+        int newestLongWaitStamp = BlockingPageRule.NewestLongWaitStamp(blockingEvents, blockingWaitBarSeconds);
+        int newestCountWaitStamp = BlockingPageRule.NewestCountWaitStamp(blockingEvents);
         /* #7083: pages on the count arm (threshold events AND a 15 s worst wait) or on an unpaged event at the wait bar. */
         var blockingDecision = _settings.BlockingEnabled
             ? BlockingPageRule.Evaluate(effectiveBlockingCount, blockingThreshold, worstBlockingWaitMs, blockingWaitBarSeconds,
                 blockingWatermark, blockingCooldownElapsed, suppressed, wasBlockingActiveBefore,
-                BlockingPageRule.NewestLongWaitStamp(blockingEvents, blockingWaitBarSeconds), blockingLongWaitMark,
-                BlockingPageRule.NewestCountWaitStamp(blockingEvents), blockingCountWaitMark)
+                newestLongWaitStamp, blockingLongWaitMark, newestCountWaitStamp, blockingCountWaitMark)
             : new BlockingPageRule.Decision(false, false, 0, 0, 0);                    /* :140-142 */
         string? blockingUnread = null;
         if (blockingDecision.Active)
         {
+            /* Only short or paged waits since the clear waited: the watermark stays above 0, so a restart opens the alert again, and the
+               episode goes on counting from 0, so the next new wait pages. */
+            if (blockingNewEpisode && !blockingDecision.Fire
+                && !BlockingPageRule.HasNewWait(newestLongWaitStamp, blockingLongWaitMark, newestCountWaitStamp, blockingCountWaitMark))
+            {
+                blockingDecision = blockingDecision with { Watermark = Math.Min(savedBlockingWatermark, effectiveBlockingCount) };
+                _unpagedBlockingEpisode[key] = true;
+            }
+            else
+            {
+                _unpagedBlockingEpisode.TryRemove(key, out _);
+            }
+
             var blockingCountedAt = _utcNow();
             EventAlertStands(key, BlockingWatermarkMetric, blockingEvents
                 .GroupBy(e => (Database: e.DatabaseName, FromSnapshot: e.Source == BlockedProcessAlertRow.DmvSnapshotSource))
@@ -232,7 +250,8 @@ public sealed partial class AlertEngine
                 var clear = JudgeEventClear(key, BlockingWatermarkMetric, BlockingCollectors, now, "blocking",
                     s => !s.IsIn(excludedDatabases),
                     sources => EventAlertStanding.ReachesBar(sources, blockingThreshold)
-                        || (blockingWaitBarSeconds > 0 && sources.Max(s => s.WorstWaitMs) >= blockingWaitBarSeconds * 1000L));
+                        || (blockingWaitBarSeconds > 0 && sources.Max(s => s.WorstWaitMs) >= blockingWaitBarSeconds * 1000L),
+                    isAzureSqlDb, excludedDatabases);
                 if (clear.StaysOpen)
                 {
                     /* The alert keeps its watermark, wait marks and occurrence counts. The wait gate below judges its own snapshot. */
@@ -245,6 +264,7 @@ public sealed partial class AlertEngine
             }
 
             ForgetEventAlert(key, BlockingWatermarkMetric);
+            _unpagedBlockingEpisode.TryRemove(key, out _);
         }
 
         _lastAlertedBlockingCount[key] = blockingDecision.Watermark;                /* :143 */
@@ -720,7 +740,7 @@ public sealed partial class AlertEngine
             if (_settings.DeadlockEnabled && _activeDeadlockAlert.GetValueOrDefault(key))
             {
                 var clear = JudgeEventClear(key, DeadlockWatermarkMetric, DeadlockCollectors, now, "deadlocks",
-                    s => !s.IsIn(excludedDatabases), sources => EventAlertStanding.ReachesBar(sources, deadlockThreshold));
+                    s => !s.IsIn(excludedDatabases), sources => EventAlertStanding.ReachesBar(sources, deadlockThreshold), excludedDatabases: excludedDatabases);
                 if (clear.StaysOpen)
                 {
                     /* The alert keeps its watermark, tier and occurrence counts. */

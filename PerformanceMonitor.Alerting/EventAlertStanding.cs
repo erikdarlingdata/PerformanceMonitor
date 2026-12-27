@@ -42,11 +42,12 @@ public sealed record CollectorReads(
 /// <param name="ClientApp">The client application, for client timeouts.</param>
 /// <param name="FromSnapshot">True for blocking that only the blocking snapshot saw.</param>
 /// <param name="QuietSince">Since when it has no event while others keep the alert open, so its limit does not start again with theirs.</param>
+/// <param name="Unknown">True for the events of an alert that was open at a restart: where they came from is not saved.</param>
 public sealed record AlertEventSource(
     IReadOnlyList<string> Databases, long Count, DateTime Newest, DateTime SeenAt, long WorstWaitMs = 0, string? ClientApp = null, bool FromSnapshot = false,
-    DateTime? QuietSince = null)
+    DateTime? QuietSince = null, bool Unknown = false)
 {
-    internal string Identity => string.Join('\u001f', Databases.Append(ClientApp ?? "").Append(FromSnapshot ? "snapshot" : "")).ToUpperInvariant();
+    internal string Identity => string.Join('\u001f', Databases.Append(ClientApp ?? "").Append(FromSnapshot ? "snapshot" : Unknown ? "unknown" : "")).ToUpperInvariant();
 
     /// <summary>The excluded-databases rule of the blocking and deadlock counts: every named database is excluded.</summary>
     internal bool IsIn(IReadOnlyList<string> excludedDatabases) =>
@@ -54,6 +55,26 @@ public sealed record AlertEventSource(
 
     /// <summary>An event that only the blocking snapshot saw needs a later run of the snapshot. Any of the alert's collectors answers for the others.</summary>
     internal bool IsAnsweredBy(CollectorReads reads) => !FromSnapshot || reads.Collector == EventAlertStanding.BlockingSnapshotCollector;
+
+    /// <summary>
+    /// Each read that this source needs: a database, and the collectors of which one must have read it. Unknown events can be in any database
+    /// and from any collector, so they need every listed database, and the snapshot where it is one of the collectors.
+    /// </summary>
+    internal IEnumerable<(string Database, IReadOnlyList<CollectorReads> Readers)> Needs(
+        IReadOnlyList<CollectorReads> reads, bool readsEachDatabase, Func<string, bool>? isExcluded)
+    {
+        if (!Unknown)
+        {
+            var readers = reads.Where(IsAnsweredBy).ToList();
+            return (Databases.Count == 0 ? [""] : Databases).Select(d => (d, (IReadOnlyList<CollectorReads>)readers));
+        }
+
+        return reads
+            .Where(r => readsEachDatabase || reads.Count == 1 || r.Collector == EventAlertStanding.BlockingSnapshotCollector)
+            .Select(r => ("", (IReadOnlyList<CollectorReads>)[r]))
+            .Concat(reads.SelectMany(r => (r.DatabaseReads?.Keys ?? []).Where(d => isExcluded?.Invoke(d) != true)
+                .Select(d => (d, (IReadOnlyList<CollectorReads>)[r]))));
+    }
 }
 
 /// <summary>
@@ -115,22 +136,26 @@ public static class EventAlertStanding
             || (listing.Count == 0 && reads.Any(r => r.NewestRun > time));
     }
 
-    /// <summary>Judges a clear that is due since <paramref name="dueSince"/>. <paramref name="subject"/> names the events in the reason.</summary>
+    /// <summary>
+    /// Judges a clear that is due since <paramref name="dueSince"/>. <paramref name="subject"/> names the events in the reason. The last two
+    /// are for unknown events: an Azure SQL Database server, which is read database by database, and the databases that do not count.
+    /// </summary>
     public static Verdict Judge(
-        IReadOnlyList<AlertEventSource> sources, IReadOnlyList<CollectorReads> reads, DateTime dueSince, DateTime now, string subject)
+        IReadOnlyList<AlertEventSource> sources, IReadOnlyList<CollectorReads> reads, DateTime dueSince, DateTime now, string subject,
+        bool readsEachDatabase = false, Func<string, bool>? isExcluded = null)
     {
         ArgumentNullException.ThrowIfNull(sources);
         ArgumentNullException.ThrowIfNull(reads);
         var unread = sources
-            .SelectMany(s => (s.Databases.Count == 0 ? [""] : s.Databases).Select(d => (Source: s, Database: d)))
-            .Where(u => !ReadAfter(reads.Where(u.Source.IsAnsweredBy).ToList(), u.Database, u.Source.SeenAt))
+            .SelectMany(s => s.Needs(reads, readsEachDatabase, isExcluded).Select(n => (Source: s, n.Database, n.Readers)))
+            .Where(u => !ReadAfter(u.Readers, u.Database, u.Source.SeenAt))
             .ToList();
         if (unread.Count == 0)
         {
             return new Verdict(false, null);
         }
 
-        reads = reads.Where(r => unread.Any(u => u.Source.IsAnsweredBy(r))).ToList();
+        reads = reads.Where(r => unread.Any(u => u.Readers.Contains(r))).ToList();
         var limit = Math.Max(StaleIncidentMinutes, 2 * reads.Select(r => r.CadenceMinutes).DefaultIfEmpty(0).Max());
         if (unread.Any(u => now - (u.Source.QuietSince < dueSince ? u.Source.QuietSince.Value : dueSince) < TimeSpan.FromMinutes(limit)))
         {
@@ -138,8 +163,8 @@ public static class EventAlertStanding
         }
 
         /* Databases are to blame only when a run went past one of them. Otherwise the collector itself stands still. */
-        var listed = unread.Where(u => reads.Any(r => u.Source.IsAnsweredBy(r) && r.DatabaseReads?.ContainsKey(u.Database) == true)).ToList();
-        var passedBy = listed.Any(u => reads.Any(r => u.Source.IsAnsweredBy(r) && r.DatabaseReads?.ContainsKey(u.Database) == true && r.NewestRun > u.Source.SeenAt));
+        var listed = unread.Where(u => u.Readers.Any(r => r.DatabaseReads?.ContainsKey(u.Database) == true)).ToList();
+        var passedBy = listed.Any(u => u.Readers.Any(r => r.DatabaseReads?.ContainsKey(u.Database) == true && r.NewestRun > u.Source.SeenAt));
         var missed = (passedBy ? listed : [])
             .Select(u => u.Database)
             .Distinct(StringComparer.OrdinalIgnoreCase)

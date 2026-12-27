@@ -43,7 +43,8 @@ public sealed partial class AlertEngine
     /// <summary>#12630: the same mark for the newest 15 second wait a page covered, which the count arm reads.</summary>
     public const string BlockingCountWaitMetric = "Blocking Count Wait Paged";
 
-    /// <summary>#13784: the watermark rows that are 1 while the clear of an open alert waits for a collector run, so a restart knows it too.</summary>
+    /// <summary>#13784: the watermark rows that are 1 while the clear of an open alert waits for a collector run, and after it until a new
+    /// event comes. A restart then counts new events from 0 too.</summary>
     public const string BlockingClearWaitingMetric = "Blocking Clear Waiting";
 
     /// <inheritdoc cref="BlockingClearWaitingMetric"/>
@@ -355,6 +356,9 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<(string Key, string Metric), DateTime> _eventClearDueSince = new();
 
+    /* A blocking alert whose clear waited, and that has seen only short or paged waits since. The next new wait is a new page. */
+    private readonly ConcurrentDictionary<string, bool> _unpagedBlockingEpisode = new();
+
     /* The stored value of the two "clear waiting" rows, by (server, row name). */
     private readonly ConcurrentDictionary<(string Key, string Metric), bool> _savedClearWaiting = new();
 
@@ -663,7 +667,7 @@ public sealed partial class AlertEngine
         IReadOnlyList<string> blockingDeadlockExcluded = snapshot.SeparatelyMonitoredDatabases is { Count: > 0 } separate
             ? _settings.ExcludedDatabases.Concat(separate).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
             : _settings.ExcludedDatabases;
-        await CheckBlockingAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
+        await CheckBlockingAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, snapshot.IsAzureSqlDb, ct);
         await CheckDeadlocksAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
         await CheckPoisonWaitsAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckRunnableQueueAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
