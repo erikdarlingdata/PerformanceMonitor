@@ -26,7 +26,7 @@ public static class DarlingQueryStoreReadableSecondary
 {
     /// <summary>
     /// The facts <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> judges, in one round trip ($1 server_id).
-    /// The newest capture time is read once and every part uses that value (#8570). The role is the one FinOps shows
+    /// The newest capture time is read once and every part uses that value (#8570). The role is the local group's
     /// (<see cref="DarlingFinOpsInventoryReader.NewestAgRoleJoin"/>, #13684). With no properties row there is no role.
     /// </summary>
     public const string FactsSql = @"
