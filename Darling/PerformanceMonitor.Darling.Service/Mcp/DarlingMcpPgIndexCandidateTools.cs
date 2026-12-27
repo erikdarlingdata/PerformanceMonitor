@@ -107,11 +107,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
 
                 unwatched = unwatched is null ? verdict : WatchVerdict.Both(unwatched, verdict);
                 unwatchedSentences.Add($"{quiet.Name}: {verdict.Sentence}");
-                return quiet with
-                {
-                    State = verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable",
-                    Reason = $"{quiet.Reason} {verdict.Sentence}",
-                };
+                return PgIndexCandidateComposition.Watched(quiet, verdict);
             }
 
             var composed = await PgIndexCandidateComposition.ComposeAsync(
