@@ -353,7 +353,7 @@ public partial class FinOpsTab : UserControl
             await timer.SettleLayoutAsync(Dispatcher);
             ReportRefreshed(server, applied && !left.IsCancellationRequested);
         }
-        catch (Exception) when (left.IsCancellationRequested)
+        catch (Exception) when (left.IsCancellationRequested || !IsPicked(server))
         {
             /* The driver can report the cancel as a failure of its own. The new server's load owns the panels. */
         }

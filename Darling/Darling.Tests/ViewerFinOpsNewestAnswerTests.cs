@@ -111,15 +111,17 @@ public sealed class ViewerFinOpsNewestAnswerTests
         });
     }
 
-    /// <summary>A failure marks the panels its load began for, not the sub-tab picked since, and marks nothing once another server is picked.</summary>
+    /// <summary>A failure marks the panels its load began for, not the sub-tab picked since, and marks nothing once another server is picked. A read
+    /// that failed before the switch, while the read beside it was still out, says nothing afterwards either (#13676).</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ALateFailure_MarksThePanelsOfItsOwnLoad(bool serverChanged)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ALateFailure_MarksThePanelsOfItsOwnLoad(bool serverChanged, bool failedBefore)
     {
         StaTestThread.Run(async () =>
         {
-            using var store = new HeldStore { Failing = "SELECT" };
+            using var store = new HeldStore { Failing = failedBefore ? "v_database_size_stats" : "SELECT", FailsAtOnce = failedBefore };
             var tab = NewTab(store, 4);
             var sizes = (DataGrid)tab.FindName("FinOpsDatabaseSizesDataGrid");
             var versionStore = (DataGrid)tab.FindName("FinOpsPvsStatsDataGrid");
@@ -132,6 +134,11 @@ public sealed class ViewerFinOpsNewestAnswerTests
             var held = store.Hold();
             var load = Load(tab);
             await held.Reached;
+            while (failedBefore && ReferenceEquals(rows, sizes.ItemsSource))
+            {
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            }
+
             ((TabControl)tab.FindName("FinOpsSubTabControl")).SelectedIndex = 5;
             if (serverChanged)
             {
@@ -274,8 +281,10 @@ public sealed class ViewerFinOpsNewestAnswerTests
         {
             using var store = new HeldStore();
             var tab = NewTab(store, 4);
-            var grids = Panels().SelectMany(row => row.Data.Item3.Split(',')).Distinct().Select(n => (ItemsControl)tab.FindName(n)).ToList();
+            var grids = Panels().SelectMany(row => row.Data.Item3.Split(',')).Distinct().Append("FinOpsDbSizeChart").Select(n => (ItemsControl)tab.FindName(n)).ToList();
             var rows = Plant(grids);
+            var summary = (FrameworkElement)tab.FindName("FinOpsSummaryContent");
+            summary.Visibility = Visibility.Visible;
             var message = (TextBlock)tab.FindName("FinOpsNoDbSizesMessage");
             var own = message.Text;
             message.Visibility = Visibility.Collapsed;
@@ -288,6 +297,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
             tab.SelectServer(Second.ServerId);
 
             Assert.All(grids, g => Assert.NotSame(rows, g.ItemsSource));
+            Assert.Equal(Visibility.Collapsed, summary.Visibility);
             Assert.All(counts, c => Assert.Equal("", ((TextBlock)tab.FindName(c)).Text));
             Assert.Equal(Visibility.Visible, message.Visibility);
             Assert.NotEqual(own, message.Text);

@@ -824,6 +824,9 @@ public partial class FinOpsTab
     /* Newest Server Inventory load wins: a read that finishes after a later one began is dropped (#5492 round 2). */
     private readonly FinOpsLoadSequence _finopsInventoryLoads = new();
 
+    /// <summary>The "Show removed servers" choice the list on screen was read for, null when no list is shown.</summary>
+    private bool? _finopsInventoryShown;
+
     private async Task<bool> LoadFinOpsServerInventoryAsync() { return await LoadFinOpsServerInventoryAsync(null); }
 
     /// <summary>#8549: the inventory read and the fleet metrics read are each booked on the load's clock by name.</summary>
@@ -839,8 +842,21 @@ public partial class FinOpsTab
                 FinOpsNoServerInventoryMessage.Text = FinOpsServerChoice.InventoryEmptyText((ServerSelector.ItemsSource as IEnumerable<DarlingServer>)?.ToList());
                 FinOpsNoServerInventoryMessage.Visibility = servers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 FinOpsServerInventoryCountIndicator.Text = FinOpsServerChoice.InventoryCountText(servers.Count, includeRemoved);
+                _finopsInventoryShown = includeRemoved;
             },
-            () => FinOpsServerChoice.IncludeRemoved(FinOpsShowRemovedCheck.IsChecked) == includeRemoved);
+            () => FinOpsServerChoice.IncludeRemoved(FinOpsShowRemovedCheck.IsChecked) == includeRemoved,
+            () =>
+            {
+                /* The list of the other choice would contradict the box, so it goes. The same choice's list stays. */
+                if (_finopsInventoryShown != includeRemoved)
+                {
+                    _finopsInventoryShown = null;
+                    EmptyRows(_finopsServerInventoryFilterMgr);
+                    FinOpsServerInventoryCountIndicator.Text = "";
+                    FinOpsNoServerInventoryMessage.Text = "The read of the server list failed, so nothing is shown.";
+                    FinOpsNoServerInventoryMessage.Visibility = Visibility.Visible;
+                }
+            });
     }
 
     private async Task<List<ServerPropertyRow>> ReadServerInventoryAsync(bool includeRemoved, ViewerLoadTimer? timer)
@@ -996,7 +1012,7 @@ public partial class FinOpsTab
             var applied = await loader();
             ReportRefreshed(server, applied && !left.IsCancellationRequested);
         }
-        catch (Exception) when (left.IsCancellationRequested)
+        catch (Exception) when (left.IsCancellationRequested || !IsPicked(server))
         {
             /* The new server's load owns the panels. */
         }

@@ -41,6 +41,9 @@ internal sealed class HeldStore : IDisposable
 
     public string? Failing { get => _failing; set => _failing = value; }
 
+    /// <summary>A statement that fails does not wait at the gate.</summary>
+    public bool FailsAtOnce { get; set; }
+
     /// <summary>A cancelled statement ends with a lost connection, not with the error a server answers a cancel with.</summary>
     public bool HangsUpOnCancel { get; set; }
 
@@ -84,9 +87,9 @@ internal sealed class HeldStore : IDisposable
             {
                 if (code == 80877102)
                 {
-                    if (_cancels.TryGetValue(target, out var statement))
+                    if (_cancels.TryGetValue(target, out var waiting))
                     {
-                        statement.TrySetResult();
+                        waiting.TrySetResult();
                     }
 
                     return;
@@ -121,8 +124,10 @@ internal sealed class HeldStore : IDisposable
                 if (type == 'P')
                 {
                     Interlocked.Increment(ref _statements);
+                    var statement = Encoding.UTF8.GetString(body);
+                    var fails = Failing is { } failing && statement.Contains(failing, StringComparison.Ordinal);
                     var cancelled = false;
-                    if (_gate is { } gate)
+                    if (_gate is { } gate && !(fails && FailsAtOnce))
                     {
                         var cancel = _cancels[process] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                         cancelled = await Task.WhenAny(gate.PassAsync(), cancel.Task) == cancel.Task;
@@ -133,7 +138,6 @@ internal sealed class HeldStore : IDisposable
                         return;
                     }
 
-                    var statement = Encoding.UTF8.GetString(body);
                     nullRow = ReturnsANullRow(statement);
                     if (cancelled)
                     {
@@ -141,7 +145,7 @@ internal sealed class HeldStore : IDisposable
                         await stream.WriteAsync(Message('E', Encoding.UTF8.GetBytes("SERROR\0VERROR\0C57014\0Mcanceling statement due to user request\0\0")));
                     }
 
-                    if (!failed && Failing is { } failing && statement.Contains(failing, StringComparison.Ordinal))
+                    if (!failed && fails)
                     {
                         failed = true;
                         await stream.WriteAsync(Message('E', Encoding.UTF8.GetBytes("SERROR\0VERROR\0C42501\0Mheld read refused\0\0")));
