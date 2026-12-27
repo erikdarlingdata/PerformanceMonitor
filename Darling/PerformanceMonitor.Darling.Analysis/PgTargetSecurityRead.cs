@@ -94,7 +94,7 @@ public sealed partial class PgTargetFactCollector
     {
         try
         {
-            var rows = await DarlingPgSecurityChecksReader.GetLatestAsync(_postgres, context.ServerId, context.CancellationToken, context.TimeRangeEnd);
+            var rows = await DarlingPgSecurityChecksReader.GetLatestAsync(_postgres, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
             facts.AddRange(PgSecurityCheckFinding.ToFacts(rows, context.ServerId, context.TimeRangeEnd));
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))

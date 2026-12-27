@@ -111,9 +111,14 @@ public static class DarlingPgSecurityChecksReader
             : (null, null, null);
     }
 
-    /// <summary>The current checks, or with <paramref name="asOfUtc"/> the checks as they stood at that time.</summary>
+    /// <summary>The current checks.</summary>
+    public static Task<IReadOnlyList<PgSecurityCheckRow>> GetLatestAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default) =>
+        GetLatestAsync(postgres, serverId, null, cancellationToken);
+
+    /// <summary>The checks as they stood at <paramref name="asOfUtc"/>, or the current ones when it is null.</summary>
     public static async Task<IReadOnlyList<PgSecurityCheckRow>> GetLatestAsync(
-        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default, DateTime? asOfUtc = null)
+        NpgsqlDataSource postgres, int serverId, DateTime? asOfUtc, CancellationToken cancellationToken = default)
     {
         await using var command = postgres.CreateCommand(LatestSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
