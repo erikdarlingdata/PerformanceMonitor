@@ -159,14 +159,18 @@ RETURNING route_id, server_id, server_name";
         DateTime ForcedAt, string? BeforeForcedPlan, int HighestOpened, bool HasOpen, DateTime[] PassStarts);
 
     /// <summary>The longest the reads of one check may take together (#13433).</summary>
-    private static readonly TimeSpan s_forceCheckReadLimit = TimeSpan.FromSeconds(15);
+    internal TimeSpan ForceCheckReadLimit { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>The most passes a check that keeps failing is left out between two attempts (#13433).</summary>
+    private const int MaxForceCheckPassesSkipped = 9;
 
     /// <summary>How long into its checks a sweep still starts another one (#13433). With the limit of one check, a sweep spends at most half
     /// of its 60-second interval on them.</summary>
     internal TimeSpan ForceChecksStartWithin { get; init; } = TimeSpan.FromSeconds(15);
 
-    /// <summary>The failed attempts of each force's due check since the last one that opened, by called id (#13433).</summary>
-    private readonly ConcurrentDictionary<long, int> _forceCheckFailures = new();
+    /// <summary>The failed attempts of each force's due check since the last one that opened, and the passes it still sits out, by called id
+    /// (#13433). A check is tried again on the next pass after its first failure, then sits out one pass more after each one.</summary>
+    private readonly ConcurrentDictionary<long, (int Count, int Skip)> _forceCheckFailures = new();
 
     /// <summary>The forces that may get a check (<see cref="DueForceChecksSql"/>).</summary>
     private async Task<List<ForceCheckCandidate>> ForceCheckCandidatesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
@@ -217,10 +221,17 @@ RETURNING route_id, server_id, server_name";
         var opened = 0;
         var started = Stopwatch.GetTimestamp();
         var first = true;
-        foreach (var candidate in candidates.OrderBy(c => _forceCheckFailures.GetValueOrDefault(c.CalledId)))
+        foreach (var candidate in candidates.OrderBy(c => _forceCheckFailures.GetValueOrDefault(c.CalledId).Count))
         {
             if (candidate.HasOpen || DueForceCheck(candidate.ForcedAt, now, candidate.PassStarts, candidate.HighestOpened) is not { } due)
             {
+                continue;
+            }
+
+            var failedBefore = _forceCheckFailures.GetValueOrDefault(candidate.CalledId);
+            if (failedBefore.Skip > 0)
+            {
+                _forceCheckFailures[candidate.CalledId] = (failedBefore.Count, failedBefore.Skip - 1);
                 continue;
             }
 
@@ -241,7 +252,7 @@ RETURNING route_id, server_id, server_name";
 
             if (failures.Count > failed)
             {
-                _forceCheckFailures.AddOrUpdate(candidate.CalledId, 1, (_, count) => count + 1);
+                _forceCheckFailures[candidate.CalledId] = (failedBefore.Count + 1, Math.Min(failedBefore.Count, MaxForceCheckPassesSkipped));
             }
             else
             {
@@ -252,12 +263,12 @@ RETURNING route_id, server_id, server_name";
         return opened;
     }
 
-    /// <summary>One check's numbers inside <see cref="s_forceCheckReadLimit"/>, or null when the read failed.</summary>
+    /// <summary>One check's numbers inside <see cref="ForceCheckReadLimit"/>, or null when the read failed.</summary>
     private async Task<JsonObject?> ReadForceCheckAsync(ForceCheckCandidate candidate, int no, string trigger, string step,
         List<InvestigationSweepFailure> failures, DateTime now, CancellationToken cancellationToken)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(s_forceCheckReadLimit);
+        limit.CancelAfter(ForceCheckReadLimit);
         try
         {
             return await ForceCheckContentAsync(candidate, no, trigger, now, limit.Token);
@@ -265,7 +276,7 @@ RETURNING route_id, server_id, server_name";
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             failures.Add(new InvestigationSweepFailure(step, ex is OperationCanceledException
-                ? new TimeoutException($"The reads of the check took longer than {s_forceCheckReadLimit.TotalSeconds:0} seconds.", ex)
+                ? new TimeoutException($"The reads of the check took longer than {ForceCheckReadLimit.TotalSeconds:0.#} seconds.", ex)
                 : ex));
             return null;
         }
@@ -371,7 +382,7 @@ RETURNING route_id, server_id, server_name";
 
     /// <summary>What a check says when no interval after the force is stored yet (#13434).</summary>
     internal const string NoIntervalSinceForceNote =
-        "No stored Query Store interval began after the force yet, so there are no numbers since the force. A later check can have them.";
+        "No stored Query Store interval began after the force yet, so there are no numbers since the force.";
 
     /// <summary>
     /// The numbers of one check (#5632), frozen at open, with the gap between average and maximum duration of the forced plan
@@ -475,7 +486,7 @@ RETURNING route_id, server_id, server_name";
                 ["to"] = Iso(now),
                 ["forced_plan"] = forcedSince?.DeepClone(),
                 ["plans"] = sincePlans,
-                ["note"] = anyAfter ? null : NoIntervalSinceForceNote,
+                ["note"] = anyAfter ? null : NoIntervalSinceForceNote + (checkNo < MaxForceChecks ? " A later check can have them." : ""),
                 /* From the fact, not the shown list: with many variants listed first, another plan can fall off the list (#6160). */
                 ["other_plans_ran"] = fact is not null ? fact.OtherPlans.Count > 0 : sincePlans.Any(p => p is JsonObject o && o["plan_id"] is JsonValue v && v.TryGetValue(out long id) && id != force.PlanId && o["variant_of_forced"] is null),
                 ["variant_plans_ran"] = sincePlans.Any(p => p is JsonObject o && o["variant_of_forced"] is not null),

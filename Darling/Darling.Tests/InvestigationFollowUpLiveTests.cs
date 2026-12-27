@@ -215,6 +215,43 @@ VALUES (ARRAY[7], $1, $2, 'script', 'test')", connection))
             Assert.Equal(0, (await one.SweepAsync(ct)).FollowUps);
             Assert.Equal(1, (await one.SweepAsync(ct)).FollowUps);
             Assert.Equal("6", await CheckedQueriesAsync(connection, ct));
+
+            /* Only query 5 is left. Its second failure is on the next pass, and then it sits out one pass. */
+            Assert.Single((await one.SweepAsync(ct)).Failures);
+            Assert.Empty((await one.SweepAsync(ct)).Failures);
+            Assert.Single((await one.SweepAsync(ct)).Failures);
+        });
+    }
+
+    /// <summary>#13433: a held lock keeps the reads of a check from answering. Its limit ends them and the sweep, and the check opens once the lock is
+    /// gone. A service stop during the reads ends the sweep instead.</summary>
+    [Fact]
+    public async Task AForceCheckWhoseReadsHang_IsLeftForTheNextSweep_AndAServiceStopEndsTheSweep()
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var placed = await ClaimedAsync(store, "blocking", ct);
+            await PlaceForceAsync(connection, placed.Id, 5, 9, _now.AddMinutes(-90), ct);
+
+            await using (var holder = await dataSource.OpenConnectionAsync(ct))
+            await using (var held = await holder.BeginTransactionAsync(ct))
+            {
+                await ScalarAsync(holder, "LOCK TABLE collect.query_store_stats IN ACCESS EXCLUSIVE MODE", ct);
+                var limited = new InvestigationRequestStore(dataSource, 5, () => _now) { ForceCheckReadLimit = TimeSpan.FromMilliseconds(200) };
+                var swept = await limited.SweepAsync(ct);
+                Assert.Equal(0, swept.FollowUps);
+                Assert.IsType<TimeoutException>(Assert.Single(swept.Failures).Error);
+
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var patient = new InvestigationRequestStore(dataSource, 0, () => _now) { ForceCheckReadLimit = Timeout.InfiniteTimeSpan };
+                var stopped = patient.SweepAsync(stop.Token);
+                while (!stopped.IsCompleted && await ScalarAsync(connection, "SELECT count(*)::text FROM pg_locks WHERE relation = 'collect.query_store_stats'::regclass AND NOT granted", ct) == "0")
+                    await Task.Delay(20, ct);
+                await stop.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped);
+            }
+
+            Assert.Equal(1, (await store.SweepAsync(ct)).FollowUps);
         });
     }
 

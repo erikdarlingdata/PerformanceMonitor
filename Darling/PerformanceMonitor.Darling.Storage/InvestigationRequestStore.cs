@@ -1663,12 +1663,23 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
 
     /// <summary>
     /// One step of the sweep in a transaction of its own (#13433). A failure is added to <paramref name="failures"/> and answers the
-    /// default. A connection that cannot be opened and a cancelled <paramref name="cancellationToken"/> are thrown.
+    /// default. A connection that cannot be opened is thrown, with the failures before it, and so is a cancelled <paramref name="cancellationToken"/>.
     /// </summary>
     private async Task<T?> SweepStepAsync<T>(string step, List<InvestigationSweepFailure> failures,
         Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> work, CancellationToken cancellationToken)
     {
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        NpgsqlConnection opened;
+        try
+        {
+            opened = await _dataSource.OpenConnectionAsync(cancellationToken);
+        }
+        catch (Exception ex) when (failures.Count > 0 && !cancellationToken.IsCancellationRequested)
+        {
+            throw new AggregateException(string.Join(", ", failures.Select(f => f.Step)) + " failed, then the store could not be reached",
+                failures.Select(f => f.Error).Append(ex));
+        }
+
+        await using var connection = opened;
         try
         {
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
