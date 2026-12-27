@@ -138,7 +138,7 @@ public sealed class StatementScrubEndToEndLiveTests
                     storedBeforeTheLast = (string)count.ExecuteScalar()!;
                 }
 
-                return SnapshotsReader();
+                return SnapshotsReader(database);
             });
 
             var result = await runner.RunAsync(QuerySnapshotsCollector.Instance, Server(CollectSnapshotsId, azure: true), ct);
@@ -196,6 +196,89 @@ public sealed class StatementScrubEndToEndLiveTests
         }
     }
 
+    /// <summary>#13661: a server registered with a database spelled in another case stores the server's spelling, which the filters compare exactly.</summary>
+    [Fact]
+    public async Task QuerySnapshots_ADatabaseTypedInAnotherCase_IsStoredAsTheServerSpellsIt()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await OpenAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), null, capturePlans: () => true);
+            runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alphadb" });
+            runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(_ => SnapshotsReader("AlphaDB"));
+
+            await runner.RunAsync(QuerySnapshotsCollector.Instance, Server(CollectSnapshotsId, azure: true), ct);
+
+            Assert.Equal(new[] { "AlphaDB" }, await ScalarListAsync(connection,
+                "SELECT DISTINCT database_name FROM query_snapshots WHERE server_id = " + CollectSnapshotsId, ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #13661: a pass its budget stopped does not end a long query of a database it did not reach. A database it reached and found quiet is
+    /// quiet, and a complete pass counts alone.
+    /// </summary>
+    [Fact]
+    public async Task LongRunningQueries_AfterAStoppedAzurePass_KeepWhatTheUnreachedDatabaseLastShowed()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await OpenAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            var clock = new HandClock();
+            var busy = new HashSet<string> { "alpha", "beta" };
+            var stops = true;
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), null, capturePlans: () => true);
+            runner.PassBudgetClockForTests = clock;
+            runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
+            runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(database =>
+            {
+                if (stops) clock.Advance(TimeSpan.FromHours(1));
+                return SnapshotsReader(database, elapsedMs: 3_600_000, quiet: !busy.Contains(database));
+            });
+            var alerts = new DarlingAlertReadAdapter(postgres);
+
+            async Task<string> LongAfterAPassAsync()
+            {
+                await runner.RunAsync(QuerySnapshotsCollector.Instance, Server(CollectSnapshotsId, azure: true), ct);
+                var read = await alerts.GetLongRunningQueriesAsync(
+                    CollectSnapshotsId.ToString(System.Globalization.CultureInfo.InvariantCulture), thresholdMinutes: 5, maxResults: 50,
+                    excludeSpServerDiagnostics: true, excludeWaitFor: true, excludeBackups: true, excludeMiscWaits: true, excludeCdc: true,
+                    excludedDatabases: new List<string> { "other" }, PerformanceMonitor.Alerting.LongRunningQueryExclusions.None, cancellationToken: ct);
+                return string.Join(",", read.Sessions.Select(s => s.DatabaseName).Order(StringComparer.Ordinal));
+            }
+
+            /* The stopped passes read alpha, beta, alpha. The complete one reads both. */
+            Assert.Equal("alpha", await LongAfterAPassAsync());
+            Assert.Equal("alpha,beta", await LongAfterAPassAsync());
+            busy.Remove("alpha");
+            Assert.Equal("beta", await LongAfterAPassAsync());
+            stops = false;
+            busy.Remove("beta");
+            busy.Add("alpha");
+            Assert.Equal("alpha", await LongAfterAPassAsync());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /// <summary>#13661: a first database that uses up the pass and fails is not a server that failed whole: the others were not asked.</summary>
     [Fact]
     public async Task QuerySnapshots_AnAzurePassAFailedDatabaseUsedUp_IsNotAFailedRun()
@@ -243,7 +326,7 @@ public sealed class StatementScrubEndToEndLiveTests
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), null, capturePlans: () => true);
         runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "broken", "zeta" });
         runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(database =>
-            database == "broken" ? throw new InvalidOperationException("cannot open") : SnapshotsReader());
+            database == "broken" ? throw new InvalidOperationException("cannot open") : SnapshotsReader(database));
 
         var answer = await runner.FetchActiveQueriesAsync(
             Server(CollectSnapshotsId, azure: true), TimeSpan.FromMinutes(5), TestContext.Current.CancellationToken);
@@ -673,7 +756,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         return table.CreateDataReader();
     }
 
-    private static DbDataReader SnapshotsReader()
+    /// <summary>Two requests, or none when <paramref name="quiet"/>. <paramref name="elapsedMs"/> is how long the plain one runs.</summary>
+    private static DbDataReader SnapshotsReader(string database = Db, long? elapsedMs = null, bool quiet = false)
     {
         var table = new DataTable();
         var types = new Type[36];
@@ -686,6 +770,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         types[33] = typeof(DateTime);
         for (var i = 0; i < types.Length; i++) table.Columns.Add("c" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), types[i]);
 
+        if (quiet) return table.CreateDataReader();
+
         foreach (var (session, text, plan) in new[]
         {
             (81, StatementScrubCanary.CanaryStatement, StatementScrubCanary.CanaryPlan()),
@@ -695,11 +781,12 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             var values = new object[types.Length];
             for (var i = 0; i < values.Length; i++) values[i] = DBNull.Value;
             values[0] = session;
-            values[1] = Db;
+            values[1] = database;
             values[3] = text;
             values[4] = (object?)plan ?? DBNull.Value;
             values[5] = (object?)plan ?? DBNull.Value;
             values[6] = "running";
+            if (session == 82 && elapsedMs is { } elapsed) values[12] = elapsed;
             values[26] = "0x" + session.ToString(System.Globalization.CultureInfo.InvariantCulture);
             table.Rows.Add(values);
         }

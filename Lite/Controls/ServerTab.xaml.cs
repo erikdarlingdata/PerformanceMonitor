@@ -746,8 +746,8 @@ public partial class ServerTab : UserControl
             while (await reader.ReadAsync().ConfigureAwait(false))
             {
                 var row = ReadLiveSnapshotRow(reader, snapshotTime, scrub);
-                /* #13661: the connected database is the name on Azure SQL Database, as in the collector's read. */
-                row.DatabaseName = connectedDatabase ?? row.DatabaseName;
+                /* #13661: the server's own spelling of the name comes first, as in the collector's read. */
+                row.DatabaseName = string.IsNullOrEmpty(row.DatabaseName) ? connectedDatabase : row.DatabaseName;
                 results.Add(row);
             }
 
