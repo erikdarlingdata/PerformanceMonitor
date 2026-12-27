@@ -30,6 +30,20 @@
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
             <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </Style>
+        <!-- A severity cell. An info or unknown row keeps the row's own colour, as on the web page. -->
+        <Style x:Key="PgSeverityCell" TargetType="TextBlock" BasedOn="{StaticResource TrimmedCell}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding SeverityBand}" Value="Healthy">
+                    <Setter Property="Foreground" Value="{Binding SeverityBand, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Healthy}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SeverityBand}" Value="Warning">
+                    <Setter Property="Foreground" Value="{Binding SeverityBand, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SeverityBand}" Value="Critical">
+                    <Setter Property="Foreground" Value="{Binding SeverityBand, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Critical}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <local:PgBytesConverter x:Key="PgBytes"/>
         <local:PgUtcTimeConverter x:Key="PgUtcTime"/>
         <local:PgLogFamilyConverter x:Key="PgLogFamily"/>
@@ -6137,6 +6151,7 @@
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding DatabaseName}" Width="140"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Schema" Binding="{Binding SchemaName}" Width="120"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Table" Binding="{Binding TableName}" Width="200"/>
+                        <DataGridTextColumn Header="Severity" Binding="{Binding Severity}" ElementStyle="{StaticResource PgSeverityCell}" Width="180"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Autovacuum" Binding="{Binding AutovacuumState}" Width="110"/>
                         <DataGridTextColumn Header="Dead Tuples" Binding="{Binding DeadTuples}" SortMemberPath="DeadTuplesSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                         <DataGridTextColumn Header="Live Tuples" Binding="{Binding LiveTuples}" SortMemberPath="LiveTuplesSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
@@ -6166,6 +6181,7 @@
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding DatabaseName}" Width="180"/>
+                        <DataGridTextColumn Header="Severity" Binding="{Binding Severity}" ElementStyle="{StaticResource PgSeverityCell}" Width="180"/>
                         <DataGridTextColumn Header="Frozen XID Age" Binding="{Binding FrozenXidAge}" SortMemberPath="FrozenXidAgeSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <DataGridTextColumn Header="% To Emergency" Binding="{Binding PctTowardEmergencyVacuum, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <DataGridTextColumn Header="% To Wraparound" Binding="{Binding PctTowardWraparound, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
@@ -6643,6 +6659,7 @@
                                 </Style>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
+                        <DataGridTextColumn Header="Severity" Binding="{Binding Severity}" ElementStyle="{StaticResource PgSeverityCell}" Width="180"/>
                         <DataGridTextColumn Header="Type" Binding="{Binding SlotType}" Width="110"/>
                         <DataGridTextColumn Header="Active" Binding="{Binding ActiveText}" Width="90"/>
                         <DataGridTextColumn Header="WAL Status" Binding="{Binding WalStatus}" Width="120"/>
@@ -7150,9 +7167,22 @@
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="20" x:Name="PgSequenceCapacityGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.RowStyle>
+                        <Style TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Band}" Value="warning">
+                                    <Setter Property="Background" Value="#33FFB86B"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Band}" Value="critical">
+                                    <Setter Property="Background" Value="#33FF6B6B"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGrid.RowStyle>
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
                         <DataGridTextColumn Header="Sequence" Binding="{Binding Sequence}" Width="220"/>
+                        <DataGridTextColumn Header="Band" Binding="{Binding Band}" Width="110"/>
                         <DataGridTextColumn Header="Feeds" Binding="{Binding Owner}" Width="240"/>
                         <DataGridTextColumn Header="Column Type" Binding="{Binding ColumnType}" Width="110"/>
                         <DataGridTextColumn Header="Sequence Type" Binding="{Binding SequenceType}" Width="120"/>
@@ -7160,7 +7190,6 @@
                         <DataGridTextColumn Header="Values Left" Binding="{Binding ValuesRemaining, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="170"/>
                         <DataGridTextColumn Header="Days Left" Binding="{Binding DaysToExhaustion, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                         <DataGridTextColumn Header="Limited By" Binding="{Binding LimitedBy}" Width="90"/>
-                        <DataGridTextColumn Header="Band" Binding="{Binding Band}" Width="110"/>
                         <DataGridTemplateColumn Header="Note" Width="*" MinWidth="200">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
