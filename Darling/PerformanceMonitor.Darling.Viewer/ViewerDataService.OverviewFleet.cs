@@ -115,16 +115,16 @@ CROSS JOIN LATERAL
     /* $1 server ids, $2 window start, $3 its EventWindowFloor. The per-server statement's reports, snapshots, waits and gate, over every id at once. */
     private static readonly string FleetSummaryBlockingSql = @"
 WITH dmv_src AS (
-    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM v_dmv_blocking_snapshots
+    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
     WHERE server_id = ANY($1) AND collection_time >= $3
 ),"
         + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "xe_waits",
-            @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms FROM v_blocked_process_reports
-    WHERE server_id = ANY($1) AND event_time >= $2 AND collection_time >= $3", new[] { "server_id" }) + "," + BlockingWaits.WaitsCteSql(
+            @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_blocked_process_reports
+    WHERE server_id = ANY($1) AND event_time >= $2 AND collection_time >= $3", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-            @"SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM dmv_src
-    WHERE event_time >= $2", new[] { "server_id" }) + ","
+            @"SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, session_scope FROM dmv_src
+    WHERE event_time >= $2", new[] { "server_id", "session_scope" }) + ","
         + DailySummarySql.BlockingSnapshotGateSql("dmv_gated", "$2", null, false, null, "$3", "dmv_src") + @",
 xe AS (SELECT server_id, COUNT(*) AS c, MAX(wait_time_ms) AS m FROM xe_waits GROUP BY server_id),
 dmv AS (SELECT server_id, COUNT(*) AS c, MAX(wait_time_ms) AS m FROM dmv_waits GROUP BY server_id),

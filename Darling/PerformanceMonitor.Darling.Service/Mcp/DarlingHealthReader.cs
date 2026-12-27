@@ -103,11 +103,11 @@ LIMIT 1";
     private static string SummaryBlockingSql(string upperBound) => @"
 WITH " + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms FROM v_blocked_process_reports
-    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3" + upperBound) + "," + BlockingWaits.WaitsCteSql(
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_blocked_process_reports
+    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3" + upperBound, new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3" + upperBound) + @"
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
+    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3" + upperBound, new[] { "session_scope" }) + @"
 SELECT
     (SELECT COUNT(*) FROM xe_waits),
     (SELECT COUNT(*) FROM dmv_waits)";

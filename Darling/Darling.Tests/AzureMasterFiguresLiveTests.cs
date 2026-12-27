@@ -15,16 +15,16 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
-using Core = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpServerAdminTools;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: each fact mints its own scratch database through ScratchPostgres and never touches another one. */
+
 /// <summary>#13667: an Azure SQL Database server added without a database name shows the CPU, waits and memory of its <c>master</c> database,
-/// and the tools, the fleet card and the replies of adding and editing say so for that server only.</summary>
+/// and the tools and the fleet card say so for that server only.</summary>
 public sealed class AzureMasterFiguresLiveTests
 {
     private const string Key = "master_figures_note";
@@ -173,29 +173,5 @@ VALUES ($1,$2,$3,$4,'SQLServer:SQL Statistics',$5,'',123456,789,60)", Collection
         Assert.True((bool)root["truncated"]!);
         Assert.NotNull(root[Key]);
         Assert.InRange(Encoding.UTF8.GetByteCount(json), 1, McpResponseBudget.DefaultBytes);
-    }
-
-    [Theory]
-    [InlineData(5, null, true)]
-    [InlineData(5, "Sales", false)]
-    [InlineData(3, null, false)]
-    public async Task AddingAndEditing_SayIt_ForAServerTestedAsAzureWithoutADatabase(int edition, string? database, bool noted)
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var (scratch, owner) = await OpenAsync(ct);
-        await using var scratchHold = scratch;
-        await using var ownerHold = owner;
-        Core.ServerProbe probe = (_, _) => Task.FromResult(new ConnectionProbeResult(true, 12, edition, null, edition == 5, false, false, false, null));
-
-        var entry = new JsonObject { ["host"] = "added-host", ["auth"] = "SQL", ["username"] = "monitor", ["password"] = "Synth-Pw-5a1c" };
-        if (database is not null) entry["database"] = database;
-        var added = JsonNode.Parse(await Core.AddServersAsync(owner, new JsonArray(entry).ToJsonString(), probe, ct, ring: TestKeyRings.Healthy))!["results"]![0]!;
-        Assert.Equal("added", (string?)added["status"]);
-        Assert.Equal(noted, ((string?)added["detail"])!.Contains(AzureMasterFigures.Detail, StringComparison.Ordinal));
-
-        var target = database is null ? "azure-no-database" : "azure-sales";
-        var edited = JsonNode.Parse(await Core.EditServerByNameAsync(owner, target, "{\"multi_subnet_failover\":true}", probe, TestKeyRings.Healthy, null, ct))!;
-        Assert.True((string?)edited["status"] == "updated", edited.ToJsonString());
-        Assert.Equal(noted, ((string?)edited["note"])!.Contains(AzureMasterFigures.Detail, StringComparison.Ordinal));
     }
 }

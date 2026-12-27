@@ -335,16 +335,16 @@ public static class DailySummarySql
         /* The DMV rows are read once, from the lookback floor (a streak that began before $2 is seen), and the waits
            and the gate both take them from here. */
         @"dmv_src AS (
-    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM v_dmv_blocking_snapshots
+    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
     WHERE server_id = $1 AND collection_time >= " + BlockingSnapshotFloorSql("$2", "$1") + @" AND collection_time < $3
 ),"
         + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "bpr_waits",
-            @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, database_name FROM v_blocked_process_reports
-    " + BprSourceWhere) + "," + BlockingWaits.WaitsCteSql(
+            @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, database_name, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_blocked_process_reports
+    " + BprSourceWhere, new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-            @"SELECT blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM dmv_src
-    WHERE collection_time >= $2") + ","
+            @"SELECT blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, session_scope FROM dmv_src
+    WHERE collection_time >= $2", new[] { "session_scope" }) + ","
         /* Hourly buckets from a fixed midnight, so every bucket lies inside one day (date_bin on a day-aligned origin
            is date_trunc('hour')); the DMV side buckets on collection_time, as this statement always has. */
         + BlockingWaits.HourlyChosenWaitsSql(
