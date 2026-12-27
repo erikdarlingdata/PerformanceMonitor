@@ -121,6 +121,7 @@ public sealed class FileLatencyBreakdownLiveTests
             Assert.Equal(1.01, rows[0].AvgReadMs, precision: 2);
             Assert.Equal(100_001, rows[0].TotalReads);
             Assert.Equal(900.0, rows[1].AvgReadMs, precision: 2);
+            Assert.All(rows, r => Assert.True(double.IsNaN(r.AvgWriteMs)));
 
             Assert.Equal(101_800, headline.Metadata["total_stall_read_ms"]);
             Assert.Equal(100_002, headline.Metadata["total_reads"]);
@@ -131,6 +132,9 @@ public sealed class FileLatencyBreakdownLiveTests
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteSentinelsAsync);
         }
     }
+
+    /* #13737: a file with no operations on a side has a null latency, read here as NaN. */
+    private static double Latency(JsonElement value) => value.ValueKind == JsonValueKind.Null ? double.NaN : value.GetDouble();
 
     private sealed record Row(string Database, double AvgReadMs, double AvgWriteMs, long TotalReads, long TotalWrites);
 
@@ -161,8 +165,8 @@ public sealed class FileLatencyBreakdownLiveTests
         return JsonSerializer.SerializeToElement(raw).EnumerateArray()
             .Select(e => new Row(
                 e.GetProperty("database").GetString()!,
-                e.GetProperty("avg_read_latency_ms").GetDouble(),
-                e.GetProperty("avg_write_latency_ms").GetDouble(),
+                Latency(e.GetProperty("avg_read_latency_ms")),
+                Latency(e.GetProperty("avg_write_latency_ms")),
                 e.GetProperty("total_reads").GetInt64(),
                 e.GetProperty("total_writes").GetInt64()))
             .ToList();
