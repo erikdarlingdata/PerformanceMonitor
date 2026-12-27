@@ -220,10 +220,12 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
                 postgres, ServerName, 1, 10, as_of: now.AddHours(-6).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct);
             var root = JsonDocument.Parse(answer).RootElement;
 
-            Assert.True(root.GetProperty("status").GetString() == status, name + ": " + answer);
+            /* The hints come first: a long answer is cut in a test log. */
+            var told = name + ": " + root.GetProperty("status").GetString() + " " + (root.TryGetProperty("hints", out var shownHints) ? shownHints.GetRawText() : "no hints");
+            Assert.True(root.GetProperty("status").GetString() == status, told);
             if (reason is not null)
             {
-                Assert.Equal(reason, root.GetProperty("hints").GetProperty("reason").GetString());
+                Assert.True(root.GetProperty("hints").TryGetProperty("reason", out var given) && given.GetString() == reason, told);
                 Assert.True(root.GetProperty("hints").GetProperty("past_range").GetBoolean());
             }
         });
@@ -255,11 +257,15 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
     /// <summary>A collector run every five minutes over (7 h ago, 6 h ago], and one plan stored before it.</summary>
     private static async Task SeedWatchedRangeAsync(NpgsqlConnection connection, DateTime now, CancellationToken ct)
     {
+        /* The server is older than the range: a server added after it has a sentence of its own. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1",
+            ServerId, DarlingMcpTestData.Naive(now.AddDays(-30)));
+
         for (var minutes = 425; minutes >= 355; minutes -= 5)
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, @"
-INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
-VALUES ($1, $2, $3, $4, $5, 'SUCCESS')",
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 0)",
                 CollectionIdGenerator.Next(), ServerId, ServerName, Collector, DarlingMcpTestData.Naive(now.AddMinutes(-minutes)));
         }
 
