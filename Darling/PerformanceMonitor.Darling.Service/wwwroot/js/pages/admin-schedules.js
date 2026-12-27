@@ -174,7 +174,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
       if (states.server !== server) return;
       const edit = states.draft.get(d.database_name);
       const out = await write({ database_name: d.database_name, reset: true }, "Reset " + d.database_name + " to its last known state.");
-      if (!out.isError && states.draft.get(d.database_name) === edit) states.draft.delete(d.database_name);
+      if (!out.isError && states.server === server && states.draft.get(d.database_name) === edit) states.draft.delete(d.database_name);
       await redraw(states, repaint);
     });
     reset.setAttribute("title", "Reset to Last Known State");
@@ -353,8 +353,9 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     return schedules.message;
   };
   const scopeBody = server ? { server_name: server } : {};
-  /* Drops the fields a write covered. A field edited during the write stays. */
+  /* Drops the fields a write covered. A field edited during the write stays, and so do another server's edits. */
   const dropSent = (sent) => {
+    if (schedules.server !== server) return;
     for (const [collector, draft] of sent) {
       const left = Object.entries(schedules.draft.get(collector) || {}).filter(([field, value]) => value !== draft[field]);
       if (left.length) schedules.draft.set(collector, Object.fromEntries(left));
