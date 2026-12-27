@@ -92,8 +92,8 @@ graded AS (
     JOIN earliest AS e ON e.database_name = l.database_name
     WHERE l.samples >= $4
 ),
-/* The grade of a database over the line, on GrowthGrade's ramps: the weaker of the bytes and the fraction position. 0 under the line. */
 placed AS (
+    /* The grade of a database over the line, on GrowthGrade's ramps: the weaker of the bytes and the fraction position. 0 under the line. */
     SELECT
         g.*,
         CASE WHEN g.growth_bytes >= $5 AND g.growth_bytes::double precision >= g.first_bytes * $6
