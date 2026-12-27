@@ -31,6 +31,8 @@ public partial class MainWindow
     /// <summary>Guards the one-time restore of persisted collapse state on first tag load.</summary>
     private bool _collapseRestored;
 
+    private int _tagsLoad;
+
     /// <summary>
     /// Loads the tag forest and assignments, feeds the sidebar projection and rebinds, keeping the server selection. Failures
     /// are logged and non-fatal: the sidebar stays flat (tags are opt-in).
@@ -42,10 +44,17 @@ public partial class MainWindow
             return;
         }
 
+        var load = ++_tagsLoad;
+
         try
         {
             var tags = await _dataService.GetServerTagsAsync();
             var assignments = await _dataService.GetServerTagAssignmentsAsync();
+            /* #13502: a reload that began later owns the tags. */
+            if (load != _tagsLoad)
+            {
+                return;
+            }
 
             _tags = tags;
             _serverTagIds = new Dictionary<int, HashSet<int>>();
