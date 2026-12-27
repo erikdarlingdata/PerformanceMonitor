@@ -1324,11 +1324,13 @@ public partial class MainWindow : Window
                        (by another client) is picked up here, keeping the current selection, or taking the
                        sidebar's server when the selected one is gone. */
                     FinOpsContent.FirstOpenRefreshStarted();
+                    var begunBefore = FinOpsContent.RefreshesBegun;
+                    var moved = false;
                     if (_dataService is not null)
                     {
                         try
                         {
-                            FinOpsContent.SetServers(
+                            moved = FinOpsContent.SetServers(
                                 ApplyFavoritesAndSort(await FinOpsContent.TrackFirstOpenRead("managed servers read", _dataService.GetManagedServersAsync())),
                                 (ServerList.SelectedItem as FleetServerRow)?.Server.ServerId);
                         }
@@ -1338,7 +1340,13 @@ public partial class MainWindow : Window
                             ViewerLogger.Warn("App", $"FinOps picker re-read failed: {ex.Message}");
                         }
                     }
-                    await FinOpsContent.RefreshActiveSubTabAsync();
+                    /* #13676: a pick made during the list read has its own load: a sidebar click asked for another pass of this lane, and the
+                       tab's picker has begun one. A load here would read that server twice. */
+                    if (!_refreshLanes.FleetPassRequested && (moved || FinOpsContent.RefreshesBegun == begunBefore))
+                    {
+                        await FinOpsContent.RefreshActiveSubTabAsync();
+                    }
+
                     break;
             }
         }

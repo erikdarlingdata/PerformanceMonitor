@@ -74,7 +74,8 @@ public sealed partial class ViewerDataService
             rollups = await TimescaleSupport.DetectRollupsAsync(_dataSource, cancellationToken);
             coverage = await TimescaleSupport.DetectRollupCoverageAsync(_dataSource, rollups, inlineViews, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        /* The driver can report a cancel as a failure of its own, which says nothing about the store and must not be kept as the answer. */
+        catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             /* A store hiccup mid-probe must not take the tab down — raw is the safe answer, and the
                re-probe interval retries soon. */

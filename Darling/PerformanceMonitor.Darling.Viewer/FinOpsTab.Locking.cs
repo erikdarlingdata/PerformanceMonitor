@@ -50,7 +50,7 @@ public partial class FinOpsTab
         /* The selector says "All databases" from here on, so the grid's answer is for the database it shows. */
         SelectFinOpsLockingDb(null);
         using var readFanOut = ViewerReadFanOut.Of(4);
-        var databasesRead = ViewerServerTab.Timed(timer, "locking databases read", _dataService.GetIndexLockingDatabasesAsync(server.ServerId, SelectedDatabaseFilter));
+        var databasesRead = ViewerServerTab.Timed(timer, "locking databases read", _dataService.GetIndexLockingDatabasesAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
         var gridLoad = LoadFinOpsIndexLockingGridAsync(timer, db: null);
         var applied = await Task.WhenAll(PopulateFinOpsLockingDbSelectorAsync(databasesRead, server, timer), gridLoad);
         return applied.Contains(true);
@@ -73,7 +73,7 @@ public partial class FinOpsTab
         finally
         {
             /* A database picked from the list before is not always in this one. The grid follows the selector. */
-            if (IsPicked(server) && _finopsLockingGridDb != SelectedFinOpsLockingDb())
+            if (!ViewerReadScope.Current.IsCancellationRequested && IsPicked(server) && _finopsLockingGridDb != SelectedFinOpsLockingDb())
             {
                 applied |= await LoadFinOpsIndexLockingGridAsync(timer, SelectedFinOpsLockingDb());
             }
@@ -121,11 +121,11 @@ public partial class FinOpsTab
         var token = _finopsLockingGridLoads.Begin();
         _finopsLockingGridDb = db;
         ReadParts[FinOpsIndexLockingDataGrid].Reading(db ?? "");
-        var gridRead = ViewerServerTab.Timed(timer, "index locking read", _dataService.GetIndexLockingAsync(server.ServerId, 200, db, SelectedDatabaseFilter));
+        var gridRead = ViewerServerTab.Timed(timer, "index locking read", _dataService.GetIndexLockingAsync(server.ServerId, 200, db, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
         /* Writers on an optimized-locking database wait on transaction-ID locks the grid's counters do not count. */
-        var noteRead = ViewerServerTab.Timed(timer, "optimized locking note read", _dataService.GetOptimizedLockingNoteAsync(server.ServerId, SelectedDatabaseFilter));
+        var noteRead = ViewerServerTab.Timed(timer, "optimized locking note read", _dataService.GetOptimizedLockingNoteAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
         /* #4925: a master target keeps its separately monitored databases' rows here; one line says why. */
-        var separatelyMonitoredRead = ViewerServerTab.Timed(timer, "separately monitored read", _dataService.GetSeparatelyMonitoredAsync(server.ServerId));
+        var separatelyMonitoredRead = ViewerServerTab.Timed(timer, "separately monitored read", _dataService.GetSeparatelyMonitoredAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
 
         var applied = await Task.WhenAll(
             _finopsLockingGridLoads.ApplyAsync(token, () => gridRead, data => ViewerServerTab.ClientStep(timer, "index locking bind", () =>

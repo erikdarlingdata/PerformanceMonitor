@@ -49,7 +49,7 @@ public partial class FinOpsTab
     {
         var server = _server;
         return await _finopsIndexAnalysisLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(server.ServerId)),
+            () => ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(server.ServerId, cancellationToken: ViewerReadScope.Current)),
             read => ViewerServerTab.ClientStep(timer, "index analysis bind", () =>
             {
                 BindIndexAnalysis(read);

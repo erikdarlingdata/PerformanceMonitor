@@ -18,6 +18,9 @@ namespace PerformanceMonitor.Ui;
 /// </summary>
 public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, Action empty, Func<bool>? ownsCount = null)
 {
+    /// <summary>What a panel says from a switch of the server until its read ends.</summary>
+    public const string LoadingText = "Loading…";
+
     private readonly ShownServer _shown = new();
     private string? _ownMessage;
     private int _boundAt;
@@ -41,7 +44,7 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
         _shown.Read(serverId);
         _boundAt = at;
         _shownPick = _readingPick;
-        if (_ownMessage is not null && message!.Text == ShownServer.EmptiedText)
+        if (_ownMessage is not null && message!.Text is (ShownServer.EmptiedText or LoadingText))
         {
             message.Text = _ownMessage;
         }
@@ -51,6 +54,13 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
 
     /// <summary>The caller emptied the panel itself, so no server's figures are on it.</summary>
     public void Forget() => _shown.Forget();
+
+    /// <summary>Another server was picked: the panel holds nothing and says that it is loading, until its read binds or fails (#13676).</summary>
+    public void Loading()
+    {
+        _shown.Forget();
+        Empty(LoadingText, ownsCount?.Invoke() == false ? null : count);
+    }
 
     /// <summary>
     /// A read of <paramref name="serverId"/> failed. Figures of another server or pick are emptied, the same one's stay with a note.
@@ -75,6 +85,11 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
             return;
         }
 
+        Empty(ShownServer.EmptiedText, ownCount);
+    }
+
+    private void Empty(string text, TextBlock? ownCount)
+    {
         empty();
         if (ownCount is not null)
         {
@@ -84,7 +99,7 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
         if (message is not null)
         {
             _ownMessage ??= message.Text;
-            message.Text = ShownServer.EmptiedText;
+            EmptyState.SetMessage(message, text);
             message.Visibility = Visibility.Visible;
         }
     }

@@ -8,6 +8,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -19,12 +20,14 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace Darling.Tests;
 
 /// <summary>A PostgreSQL server of a few messages: every statement answers with no rows, or with an error when its text holds
-/// <see cref="Failing"/>. A statement waits at the gate that was current when it arrived.</summary>
+/// <see cref="Failing"/>. A statement waits at the gate that was current when it arrived. A cancel request ends that wait.</summary>
 internal sealed class HeldStore : IDisposable
 {
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private volatile HeldStoreGate? _gate;
     private int _statements;
+    private int _connections;
+    private readonly ConcurrentDictionary<int, TaskCompletionSource> _cancels = new();
     private volatile string? _failing;
 
     public HeldStore()
@@ -37,6 +40,9 @@ internal sealed class HeldStore : IDisposable
     public string ConnectionString { get; }
 
     public string? Failing { get => _failing; set => _failing = value; }
+
+    /// <summary>A cancelled statement ends with a lost connection, not with the error a server answers a cancel with.</summary>
+    public bool HangsUpOnCancel { get; set; }
 
     /// <summary>How many statements arrived.</summary>
     public int Statements => Volatile.Read(ref _statements);
@@ -73,15 +79,30 @@ internal sealed class HeldStore : IDisposable
         try
         {
             var stream = client.GetStream();
-            while (await StartupAsync(stream) != 196608)
+            var (code, target) = await StartupAsync(stream);
+            while (code != 196608)
             {
+                if (code == 80877102)
+                {
+                    if (_cancels.TryGetValue(target, out var statement))
+                    {
+                        statement.TrySetResult();
+                    }
+
+                    return;
+                }
+
                 await stream.WriteAsync("N"u8.ToArray());
+                (code, target) = await StartupAsync(stream);
             }
 
+            var process = Interlocked.Increment(ref _connections);
+            var key = new byte[8];
+            BinaryPrimitives.WriteInt32BigEndian(key, process);
             await stream.WriteAsync((byte[])[
                 .. Message('R', new byte[4]), .. Setting("server_version", "17.0"), .. Setting("server_encoding", "UTF8"), .. Setting("client_encoding", "UTF8"),
                 .. Setting("standard_conforming_strings", "on"), .. Setting("integer_datetimes", "on"), .. Setting("TimeZone", "UTC"),
-                .. Message('K', new byte[8]), .. Ready()]);
+                .. Message('K', key), .. Ready()]);
 
             var failed = false;
             var nullRow = false;
@@ -100,13 +121,26 @@ internal sealed class HeldStore : IDisposable
                 if (type == 'P')
                 {
                     Interlocked.Increment(ref _statements);
+                    var cancelled = false;
                     if (_gate is { } gate)
                     {
-                        await gate.PassAsync();
+                        var cancel = _cancels[process] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        cancelled = await Task.WhenAny(gate.PassAsync(), cancel.Task) == cancel.Task;
+                    }
+
+                    if (cancelled && HangsUpOnCancel)
+                    {
+                        return;
                     }
 
                     var statement = Encoding.UTF8.GetString(body);
                     nullRow = ReturnsANullRow(statement);
+                    if (cancelled)
+                    {
+                        failed = true;
+                        await stream.WriteAsync(Message('E', Encoding.UTF8.GetBytes("SERROR\0VERROR\0C57014\0Mcanceling statement due to user request\0\0")));
+                    }
+
                     if (!failed && Failing is { } failing && statement.Contains(failing, StringComparison.Ordinal))
                     {
                         failed = true;
@@ -139,13 +173,14 @@ internal sealed class HeldStore : IDisposable
         }
     }
 
-    private static async Task<int> StartupAsync(NetworkStream stream)
+    /// <summary>The code of a startup message, and the process a cancel request names.</summary>
+    private static async Task<(int Code, int Process)> StartupAsync(NetworkStream stream)
     {
         var length = new byte[4];
         await stream.ReadExactlyAsync(length);
         var body = new byte[BinaryPrimitives.ReadInt32BigEndian(length) - 4];
         await stream.ReadExactlyAsync(body);
-        return BinaryPrimitives.ReadInt32BigEndian(body);
+        return (BinaryPrimitives.ReadInt32BigEndian(body), body.Length < 8 ? 0 : BinaryPrimitives.ReadInt32BigEndian(body.AsSpan(4)));
     }
 
     private static byte[] Setting(string name, string value) => Message('S', Encoding.UTF8.GetBytes(name + "\0" + value + "\0"));
