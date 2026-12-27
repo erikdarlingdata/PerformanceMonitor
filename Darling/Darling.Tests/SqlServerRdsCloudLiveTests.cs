@@ -447,6 +447,93 @@ public sealed class SqlServerRdsCloudLiveTests
         Assert.DoesNotContain("Throttling", (await ToolAsync(store, ct)).ToString(), StringComparison.Ordinal);
     });
 
+    /// <summary>#13524: reads stopped 40 days ago and worked again 10 days ago, so AWS no longer had the events of the first 16 days of the stop.</summary>
+    [Fact]
+    public Task AStopLongerThanAwsKeepsEvents_IsNamedForARangeThatTouchesTheLostTime_AndForNoOther() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await SeedStopAsync(connection, ct);
+        var (from, to) = (await LoggedAsync(connection, 40, TimeSpan.Zero, ct), await LoggedAsync(connection, 10, CollectorWatchRules.MaxCatchup(CloudEvents)!.Value, ct));
+
+        var (overStart, overEnd, inside) = (await RangeAsync(store, 42, 37, ct), await RangeAsync(store, 27, 21, ct), await RangeAsync(store, 29, 28, ct));
+        Assert.Single(overStart.GetProperty("events").EnumerateArray());
+        Assert.Single(overEnd.GetProperty("events").EnumerateArray());
+        Assert.All([overStart, overEnd, inside], answer =>
+        {
+            var note = answer.GetProperty(answer.TryGetProperty("events_note", out _) ? "events_note" : "message").GetString();
+            Assert.Contains(from, note, StringComparison.Ordinal);
+            Assert.Contains(to, note, StringComparison.Ordinal);
+        });
+
+        foreach (var outside in new[] { await RangeAsync(store, 42, 40.5, ct), await RangeAsync(store, 23, 21, ct) })
+        {
+            Assert.Single(outside.GetProperty("events").EnumerateArray());
+            Assert.Null(outside.GetProperty("events_note").GetString());
+        }
+
+        /* The Viewer writes the times in its own zone. */
+        var now = DateTime.UtcNow;
+        var viewer = await CollectorWatchReader.PartReadNoteAsync(store, ServerId, CloudEvents, now.AddDays(-42), now.AddDays(-20), at => $"<{at:yyyy-MM-dd}>", cancellationToken: ct);
+        Assert.Contains($"<{from[..10]}>", viewer, StringComparison.Ordinal);
+        Assert.DoesNotContain("UTC", viewer, StringComparison.Ordinal);
+
+        /* Each stop is now shorter than what AWS keeps, so the next run read all of it. */
+        await InsertRunAsync(connection, CloudEvents, 30 * 24, rows: 0, null, ct);
+        await InsertRunAsync(connection, CloudEvents, 20 * 24, rows: 0, null, ct);
+        Assert.Null((await RangeAsync(store, 42, 37, ct)).GetProperty("events_note").GetString());
+        Assert.Null((await RangeAsync(store, 27, 21, ct)).GetProperty("events_note").GetString());
+    });
+
+    /// <summary>#13524: the run log no longer holds the last clean run, so only the end of the lost time is known.</summary>
+    [Fact]
+    public Task AStopThatIsOlderThanTheRunLog_SaysThatEventsMayBeMissing_AndNamesNoStart() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await SeedStopAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1 AND collection_time < $2",
+            ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-39.5)));
+        var to = await LoggedAsync(connection, 10, CollectorWatchRules.MaxCatchup(CloudEvents)!.Value, ct);
+
+        var note = (await RangeAsync(store, 27, 21, ct)).GetProperty("events_note").GetString()!;
+        Assert.Contains(to, note, StringComparison.Ordinal);
+        Assert.Equal(2, note.Split(" UTC").Length);
+
+        /* A log that starts with a clean run shows no stop. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1 AND status <> 'SUCCESS'", ServerId);
+        Assert.Null((await RangeAsync(store, 27, 21, ct)).GetProperty("events_note").GetString());
+    });
+
+    private const string CloudEvents = "instance_cloud_events";
+
+    private static Task<JsonElement> RangeAsync(NpgsqlDataSource store, double fromDaysAgo, double toDaysAgo, CancellationToken ct) =>
+        ToolAsync(store, ct, (int)((fromDaysAgo - toDaysAgo) * 24), DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddDays(-toDaysAgo)));
+
+    /// <summary>The logged time of the run <paramref name="daysAgo"/>, less <paramref name="back"/>, as the tool writes it.</summary>
+    private static async Task<string> LoggedAsync(NpgsqlConnection connection, int daysAgo, TimeSpan back, CancellationToken ct) =>
+        Assert.Single(await RowsAsync(connection, $"""
+            SELECT to_char(collection_time - make_interval(hours => {(int)back.TotalHours}), 'YYYY-MM-DD HH24:MI:SS') || ' UTC'
+            FROM collect.collection_log
+            WHERE server_id = {ServerId} AND collector_name = '{CloudEvents}' AND status = 'SUCCESS'
+            AND   abs(extract(epoch FROM (now() AT TIME ZONE 'UTC') - collection_time) - {daysAgo * 86400}) < 3600
+            """, ct));
+
+    /// <summary>Clean runs 42 to 40 days ago, refused runs until the clean one 10 days ago, and an event 41 and one 22 days ago.</summary>
+    private static async Task SeedStopAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-90)));
+        for (var day = 42; day >= 10; day--)
+        {
+            var clean = day is >= 40 or 10;
+            await InsertRunAsync(connection, CloudEvents, day * 24, rows: day is 41 or 10 ? 1 : 0, clean ? null : "Grant rds:DescribeEvents to the role.", ct, clean ? "SUCCESS" : "PERMISSIONS");
+        }
+
+        foreach (var (stored, happened) in new[] { (41, 41), (10, 22) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.instance_cloud_events (collection_id, collection_time, server_id, server_name, event_time, source_type, source_id, event_kind, categories, message)
+                VALUES ($1, $2, $3, $4, $5, 'db-instance', 'solo', 'restart', 'test', 'restarted')
+                """, CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-stored)), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-happened)));
+        }
+    }
+
     /// <summary>#13326: a window of refused runs gives the Viewer's verdict, and says what AWS answered for the part that no read reached.</summary>
     [Theory]
     [InlineData("PERMISSIONS", 2, 24, true, WatchKind.AllClear)]

@@ -323,6 +323,30 @@ public sealed class PgInstanceEventsReadLiveTests
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow), ServerId, ServerName,
             DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-minutesAgo)), kind, message);
 
+    /// <summary>#13524: runs 40 and 10 days ago leave a time that AWS no longer had, and the rows of the range do not show it.</summary>
+    [Fact]
+    public async Task RowsOverAStopLongerThanAwsKeepsEvents_NameTheTimeThatWasNeverRead()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await InsertRunAtAsync(connection, ct, now.AddDays(-40));
+            await InsertRunAtAsync(connection, ct, now.AddDays(-10));
+            await InsertEventAsync(connection, ct, minutesAgo: 41 * 1440, "restart", "restarted");
+
+            var asOf = now.AddDays(-37).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            var answer = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 5 * 24, as_of: asOf, cancellationToken: ct));
+
+            Assert.Single(answer.GetProperty("events").EnumerateArray());
+            var note = answer.GetProperty("events_note").GetString();
+            Assert.Contains(WatchedRange.DefaultTime(now.AddDays(-40)), note, StringComparison.Ordinal);
+            Assert.Contains(WatchedRange.DefaultTime(now.AddDays(-10) - CollectorWatchRules.MaxCatchup(Collector)!.Value), note, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task AStockTargetCheck_ReadsOnlyTheLastTwoDaysOfTheLog_ARunFiveDaysOldDoesNotMakeItAnRdsTarget()
     {

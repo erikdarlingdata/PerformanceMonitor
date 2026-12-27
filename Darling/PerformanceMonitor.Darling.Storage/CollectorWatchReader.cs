@@ -150,6 +150,58 @@ public static class CollectorWatchReader
         AND   {{CollectorWatchRules.PartReadRunPredicateSql}}
         """;
 
+    /// <summary>The gaps between good runs that are longer than $5, how far back a run reads, and whose unread part touches the range $3 to $4 (#13524):
+    /// $1 server_id, $2 collector. No start means that the log holds only runs that did not read before the end, while an event is stored from before the log.</summary>
+    private static string LostSql(string eventsTable) => $$"""
+        WITH good AS (
+            (SELECT collection_time AS t
+             FROM collect.collection_log
+             WHERE server_id = $1
+             AND   collector_name = $2
+             AND   collection_time <= $3
+             AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+             ORDER BY collection_time DESC
+             LIMIT 1)
+            UNION ALL
+            SELECT collection_time
+            FROM collect.collection_log
+            WHERE server_id = $1
+            AND   collector_name = $2
+            AND   collection_time > $3
+            AND   collection_time <= $4
+            AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+            UNION ALL
+            (SELECT collection_time
+             FROM collect.collection_log
+             WHERE server_id = $1
+             AND   collector_name = $2
+             AND   collection_time > $4
+             AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+             ORDER BY collection_time
+             LIMIT 1)
+        ), gaps AS (
+            SELECT LAG(t) OVER (ORDER BY t) AS p, t
+            FROM good
+        )
+        SELECT p, t - $5
+        FROM gaps
+        WHERE t - $5 > $3
+        AND   ((p < $4 AND t - p > $5)
+            OR (p IS NULL AND EXISTS (
+                SELECT 1
+                FROM (
+                    SELECT collection_time AS t
+                    FROM collect.collection_log
+                    WHERE server_id = $1
+                    AND   collector_name = $2
+                    ORDER BY collection_time
+                    LIMIT 1
+                ) AS oldest
+                WHERE oldest.t < gaps.t
+                AND   EXISTS (SELECT 1 FROM collect.{{eventsTable}} AS e WHERE e.server_id = $1 AND e.collection_time < oldest.t))))
+        ORDER BY t
+        """;
+
     private sealed record Layer(int? ServerId, string CollectorName, int? FrequencyMinutes, int? RunAtMinute) : IScheduleFrequencyOverride;
 
     /// <summary>
@@ -189,7 +241,8 @@ public static class CollectorWatchReader
         }
     }
 
-    /// <summary>The sentence for rows of a cloud events collector when a run that covers the range left a part unread (#13386), else null.
+    /// <summary>What rows of a cloud events collector do not show: the times of the range that no run can read any more (#13524), then a run that covers the range
+    /// and left a part unread (#13386). Null when neither is so.
     /// A failed read is null too: the rows stand. An empty answer has it in its <see cref="JudgeAsync"/> verdict.</summary>
     public static async Task<string?> PartReadNoteAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc,
@@ -197,9 +250,12 @@ public static class CollectorWatchReader
     {
         try
         {
-            return await PartReadAtAsync(postgres, serverId, collectorName, startUtc, endUtc, cancellationToken) is { } at
-                ? WatchedRange.PartReadSentence((formatTime ?? WatchedRange.DefaultTime)(at))
+            var time = formatTime ?? WatchedRange.DefaultTime;
+            var lost = WatchedRange.LostSentence(await LostAsync(postgres, serverId, collectorName, startUtc, endUtc, cancellationToken), time);
+            var part = await PartReadAtAsync(postgres, serverId, collectorName, startUtc, endUtc, cancellationToken) is { } at
+                ? WatchedRange.PartReadSentence(time(at))
                 : null;
+            return lost is null ? part : part is null ? lost : $"{lost} {part}";
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
@@ -223,6 +279,31 @@ public static class CollectorWatchReader
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = reach });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? Utc(reader, 0) : null;
+    }
+
+    private static async Task<IReadOnlyList<LostSpan>?> LostAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        /* A run up to now reaches back over a range that starts within its look back, so nothing in it can be lost. */
+        if (!CloudEventsFirstLook.Serves(collectorName) || CollectorWatchRules.MaxCatchup(collectorName) is not { } reach
+            || startUtc + reach >= DateTime.UtcNow || CollectorCatalog.Find(collectorName) is not { } schema)
+        {
+            return null;
+        }
+
+        await using var command = Command(postgres, LostSql(schema.TargetTable));
+        AddServerAndCollector(command, serverId, collectorName);
+        AddTimestamp(command, startUtc);
+        AddTimestamp(command, endUtc);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = reach });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var lost = new List<LostSpan>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            lost.Add(new(Utc(reader, 0), Utc(reader, 1)!.Value));
+        }
+
+        return lost;
     }
 
     /// <summary>The facts behind <see cref="JudgeAsync"/>. Null for a server or a collector nobody knows.</summary>
@@ -337,7 +418,11 @@ public static class CollectorWatchReader
             }
         }
 
-        return range with { PartReadUtc = await PartReadAtAsync(postgres, id, collectorName, start, end, cancellationToken) };
+        return range with
+        {
+            PartReadUtc = await PartReadAtAsync(postgres, id, collectorName, start, end, cancellationToken),
+            Lost = await LostAsync(postgres, id, collectorName, start, end, cancellationToken),
+        };
     }
 
     /// <summary>Where the collector's rows start, asked from <paramref name="from"/>, before the range, so a daily collector's last rows count. A table
