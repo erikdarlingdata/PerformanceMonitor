@@ -67,18 +67,19 @@ public sealed record WaitPileupLastCapture(DateTime CollectionTime, string Datab
 public sealed record WaitPileupPair(string WaitType, string DatabaseName);
 
 /// <summary>
-/// A database a judged run did not read and no other capture can stand for (#13775): the reading says nothing about its waits.
+/// A database a judged run did not read and no other capture can stand for (#13775): the reading alone cannot judge its waits.
 /// </summary>
 /// <param name="DatabaseName">The database.</param>
-/// <param name="FewestRequests">Per wait type, its fewest requests when enough runs read it but too long ago. Null when too few did.</param>
+/// <param name="FewestRequests">Per wait type, its fewest requests in the runs in reach that did read it. Null when none did.</param>
 public sealed record WaitPileupUnreadDatabase(string DatabaseName, IReadOnlyDictionary<string, int>? FewestRequests);
 
 /// <summary>One database's share of an open Wait Pile-up alert (#13775).</summary>
 /// <param name="WaitType">The wait type that held the bar.</param>
 /// <param name="DatabaseName">The database, empty when the snapshot had none.</param>
 /// <param name="Requests">Its requests in the newest capture.</param>
-/// <param name="JudgedAt">The last evaluation that saw them hold the bar.</param>
-public sealed record WaitPileupShare(string WaitType, string DatabaseName, int Requests, DateTime JudgedAt);
+/// <param name="JudgedAt">The last evaluation in which the wait type held the bar, where the stale limit starts.</param>
+/// <param name="ReadAt">The last evaluation that could judge the database.</param>
+public sealed record WaitPileupShare(string WaitType, string DatabaseName, int Requests, DateTime JudgedAt, DateTime ReadAt);
 
 /// <summary>
 /// The runs <see cref="WaitPileupEvaluator.Read"/> judged and the requests per wait type in each.
@@ -332,10 +333,9 @@ public static class WaitPileupEvaluator
         excludedDatabases is { Count: > 0 } && DatabaseNamePattern.MatchesAnyTrimmed(excludedDatabases, database);
 
     /// <summary>
-    /// Adds to each judged run the databases it did not read (#13698), each with the fewest requests of the runs that did read it. That needs
-    /// <see cref="MinimumRuns"/> of those, older runs included, so a copy of one busy snapshot never pages, and one of them at most
-    /// <see cref="SnapshotPassReach.LastCaptureMinutes"/> from the run. Otherwise the database counts nothing there and goes to
-    /// <paramref name="unread"/> (#13775), so its absence is not taken for the end of its waits.
+    /// Adds to each judged run the databases it did not read (#13698), each with its fewest requests in <see cref="MinimumRuns"/> or more runs that
+    /// did, older ones included, one at most <see cref="SnapshotPassReach.LastCaptureMinutes"/> away: a copy of one busy snapshot never pages.
+    /// Any other counts nothing and goes to <paramref name="unread"/> (#13775), so its absence is not taken for the end of its waits.
     /// </summary>
     private static List<WaitPileupLastCapture> AddMissedDatabases(
         WaitPileupWindow window, IReadOnlyList<string>? excludedDatabases, List<DateTime> runs, List<DateTime> used,
@@ -371,7 +371,7 @@ public static class WaitPileupEvaluator
             /* Newest first. */
             var readBy = used.Where(r => !Missed(r, database)).ToList();
             readBy.AddRange(older.Where(r => !Missed(r, database)).Take(Math.Max(0, MinimumRuns - readBy.Count)));
-            if (readBy.Count < MinimumRuns)
+            if (readBy.Count == 0)
             {
                 unread.Add(new WaitPileupUnreadDatabase(database, null));
                 continue;
@@ -390,6 +390,12 @@ public static class WaitPileupEvaluator
                 {
                     fewest[wait] = Math.Min(fewest[wait], waits.GetValueOrDefault(wait));
                 }
+            }
+
+            if (readBy.Count < MinimumRuns)
+            {
+                unread.Add(new WaitPileupUnreadDatabase(database, fewest));
+                continue;
             }
 
             var piled = fewest.Where(f => f.Value > 0).ToList();
@@ -587,19 +593,19 @@ public static class WaitPileupEvaluator
     }
 
     /// <summary>
-    /// The shares of an open alert after <paramref name="reading"/> (#13775): those of <paramref name="findings"/>, and those of
-    /// <paramref name="open"/> in a database the reading cannot judge, as long as they and the requests it did see could hold
-    /// <paramref name="warningRequests"/>. Empty when the reading shows that no wait type holds the bar.
+    /// The shares of an open alert after <paramref name="reading"/> (#13775): those of <paramref name="findings"/>, and those of a wait type in
+    /// <paramref name="open"/> that could hold <paramref name="warningRequests"/> with its share in the databases the reading cannot judge.
+    /// Empty when no wait type holds the bar.
     /// </summary>
     public static IReadOnlyList<WaitPileupShare> OpenShares(
         IReadOnlyList<WaitPileupShare> open, WaitPileupReading reading, IReadOnlyList<Finding> findings, int warningRequests, DateTime now)
     {
         var firing = findings.Select(f => f.WaitType).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var shares = reading.NewestByDatabase
-            .Where(n => firing.Contains(n.WaitType))
+        var seen = reading.NewestByDatabase
             .GroupBy(n => (Wait: n.WaitType.ToUpperInvariant(), Database: n.DatabaseName.ToUpperInvariant()))
-            .Select(g => new WaitPileupShare(g.First().WaitType, g.First().DatabaseName, g.Sum(n => n.Requests), now))
+            .Select(g => new WaitPileupShare(g.First().WaitType, g.First().DatabaseName, g.Sum(n => n.Requests), now, now))
             .ToList();
+        var shares = seen.Where(s => firing.Contains(s.WaitType)).ToList();
         if (open.Count == 0 || reading.UnreadDatabases.Count == 0)
         {
             return shares;
@@ -611,8 +617,21 @@ public static class WaitPileupEvaluator
             .Select(o => unread[o.DatabaseName].FewestRequests is { } fewest ? o with { Requests = fewest.GetValueOrDefault(o.WaitType) } : o)
             .Where(o => o.Requests > 0)
             .GroupBy(o => o.WaitType, StringComparer.OrdinalIgnoreCase)
-            .Where(g => firing.Contains(g.Key) || HoldsBar(g, reading, warningRequests));
-        shares.AddRange(kept.SelectMany(g => g));
+            .Where(g => firing.Contains(g.Key) || HoldsBar(g, reading, warningRequests))
+            .ToList();
+        foreach (var wait in kept)
+        {
+            shares.AddRange(wait);
+            if (!firing.Contains(wait.Key))
+            {
+                /* The databases it did read may be the next ones to go unread. Their limit runs from the last time the wait type held the bar. */
+                var judgedAt = wait.Max(o => o.JudgedAt);
+                shares.AddRange(seen
+                    .Where(s => string.Equals(s.WaitType, wait.Key, StringComparison.OrdinalIgnoreCase) && !unread.ContainsKey(s.DatabaseName))
+                    .Select(s => s with { JudgedAt = open.FirstOrDefault(o => SameShare(o, s))?.JudgedAt ?? judgedAt }));
+            }
+        }
+
         return shares;
     }
 
@@ -620,12 +639,16 @@ public static class WaitPileupEvaluator
     /// True when a wait type of <paramref name="shares"/> could still hold the bar without the shares unjudged for
     /// <see cref="StaleIncidentMinutes"/>. A null <paramref name="reading"/> asks only whether a share is younger than that.
     /// </summary>
-    public static bool StaysOpen(IReadOnlyList<WaitPileupShare> shares, WaitPileupReading? reading, int warningRequests, DateTime now) =>
-        shares
-            .Where(s => now - s.JudgedAt < TimeSpan.FromMinutes(StaleIncidentMinutes))
+    public static bool StaysOpen(IReadOnlyList<WaitPileupShare> shares, WaitPileupReading? reading, int warningRequests, DateTime now)
+    {
+        var unread = reading?.UnreadDatabases.Select(u => u.DatabaseName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return shares
+            .Where(s => now - s.JudgedAt < TimeSpan.FromMinutes(StaleIncidentMinutes) && unread?.Contains(s.DatabaseName) != false)
             .GroupBy(s => s.WaitType, StringComparer.OrdinalIgnoreCase)
             .Any(g => reading is null || HoldsBar(g, reading, warningRequests));
+    }
 
+    /* The shares are those of unread databases alone: the reading's own figure holds the others. */
     private static bool HoldsBar(IGrouping<string, WaitPileupShare> shares, WaitPileupReading reading, int warningRequests) =>
         shares.Sum(s => s.Requests) + reading.FewestRequests.GetValueOrDefault(shares.Key) >= ClampBars(warningRequests, warningRequests).Warning;
 

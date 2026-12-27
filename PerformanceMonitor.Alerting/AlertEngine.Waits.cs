@@ -293,7 +293,7 @@ public sealed partial class AlertEngine
                         await NotifyResolutionAsync(new AlertResolution(
                             key, serverName, WaitPileupEvaluator.MetricName,
                             WaitPileupEvaluator.ClearedTitle,
-                            !noSnapshots ? UnreadWaitPileupMessage(serverName, standing) : string.Create(CultureInfo.InvariantCulture,
+                            !noSnapshots ? UnreadWaitPileupMessage(serverName, standing, now) : string.Create(CultureInfo.InvariantCulture,
                                 $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)")), ct);
                         readClock.Restart();
                     }
@@ -375,7 +375,7 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, WaitPileupEvaluator.MetricName,
                         WaitPileupEvaluator.ClearedTitle,
-                        open.Count > 0 ? UnreadWaitPileupMessage(serverName, open) : string.Create(CultureInfo.InvariantCulture,
+                        open.Count > 0 ? UnreadWaitPileupMessage(serverName, open, now) : string.Create(CultureInfo.InvariantCulture,
                             $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections")), ct);
                     readClock.Restart();
                 }
@@ -394,8 +394,11 @@ public sealed partial class AlertEngine
         }
     }
 
-    /// <summary>The resolution text of an alert whose databases stayed unread for the stale limit (#13775).</summary>
-    private static string UnreadWaitPileupMessage(string serverName, IReadOnlyList<WaitPileupShare> shares)
+    /// <summary>
+    /// The resolution text of an alert that unread databases held open up to the stale limit (#13775). It names those unread for all of it,
+    /// and none when they took turns.
+    /// </summary>
+    private static string UnreadWaitPileupMessage(string serverName, IReadOnlyList<WaitPileupShare> shares, DateTime now)
     {
         static string Names(IEnumerable<string> names)
         {
@@ -406,8 +409,15 @@ public sealed partial class AlertEngine
         }
 
         var largest = shares.OrderByDescending(s => s.Requests).ToList();
+        var unread = largest.Where(s => now - s.ReadAt >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes)).ToList();
+        if (unread.Count == 0)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"{serverName}: Wait Pile-up alert resolved - too few active query snapshots read every database for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits on {Names(largest.Select(s => s.WaitType))} could not be re-checked");
+        }
+
         return string.Create(CultureInfo.InvariantCulture,
-            $"{serverName}: Wait Pile-up alert resolved - too few active query snapshots read {Names(largest.Select(s => s.DatabaseName))} for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits on {Names(largest.Select(s => s.WaitType))} could not be re-checked");
+            $"{serverName}: Wait Pile-up alert resolved - too few active query snapshots read {Names(unread.Select(s => s.DatabaseName))} for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits on {Names(unread.Select(s => s.WaitType))} could not be re-checked");
     }
 
     /// <summary>
