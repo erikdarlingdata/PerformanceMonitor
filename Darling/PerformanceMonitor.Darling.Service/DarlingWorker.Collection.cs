@@ -706,7 +706,7 @@ public sealed partial class DarlingWorker
         /* Control-plane Stage 1: SEED the config store from darling.json once (idempotent; only empty
            sections), then read the store view and make it authoritative — the held DarlingConfig is
            mutated in place so the alert-settings/capture-plans/analysis seams below all reflect the
-           store. Store-unreachable degrades to the darling.json-loaded config (never worse than before).
+           store. While the settings cannot be read the start waits for them (LoadStartupViewAsync, #13427).
            The initial server set comes from config_monitored_servers WHERE is_enabled = TRUE (post-seed
            equivalent to darling.json, but store-authoritative); the config_version read here is the
            reload baseline, so the seed's own version bumps do not trigger a spurious first-sweep reload. */
@@ -739,7 +739,8 @@ public sealed partial class DarlingWorker
            Set before the first view so that view's line already knows; the pins it takes bump config_version, which every
            host's reload beacon picks up. */
         configProvider.LegacyPinsWaiting = () => _passwordKeyRuntime?.PinsWaiting == true;
-        var initialView = await configProvider.LoadViewAsync(config, stoppingToken);
+        var initialView = await configProvider.LoadStartupViewAsync(
+            config, StoreConfigProvider.StartupViewRetryDelay, _collectorState.PublishWaitingForSettings, stoppingToken);
         IReadOnlyList<MonitoredServer> initialServers = config.Servers;
         if (initialView is not null)
         {
@@ -765,7 +766,7 @@ public sealed partial class DarlingWorker
 
         /* #1560/#1562: publish the effective MCP + web enable/port (store-authoritative when the view loaded,
            else the darling.json values) so the two hosts' supervisors start from the same truth the worker
-           holds — including on a store-unreachable boot. Re-published on every reload below. */
+           holds. Re-published on every reload below. */
         _mcpState.Publish(config.Mcp.Enabled, config.Mcp.Port);
         _webState.Publish(config.Web.Enabled, config.Web.Port);
         /* #10531: the saved projection checks' CPU tolerance, file-only and read at start. */
