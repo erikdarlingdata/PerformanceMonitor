@@ -594,6 +594,56 @@ export function emptyCaveat(res, noteShown) {
 const withCollectorsPointer = (line, hints) =>
   hints.range_ends_now === true && / collector did not run in this range, /.test(line) ? line + " Check the Collectors panel." : line;
 
+/** The service's own sentence on a range, short enough for a panel: its first sentence, or that up to ", so" and without the last run in brackets.
+    "" when neither fits. */
+function shortNote(note) {
+  const first = typeof note === "string" ? plainText(firstSentence(note)) : "";
+  if (first.length <= LONG_EMPTY) return first;
+  const cut = first.indexOf(", so ");
+  const short = (cut > 0 ? first.slice(0, cut) + "." : first).replace(/ \(last: [^)]*\)/, "");
+  return short.length <= LONG_EMPTY ? short : "";
+}
+
+/** #13750: the words of a reply that says itself that nothing was collected. */
+const NOTHING_COLLECTED = /\bever been (recorded|captured)\b|\bnothing (was|has been) (collected|captured|stored)\b|\b(has|have|did) not (yet )?run\b|\bcollector may not have run\b/i;
+const NOTHING_COLLECTED_LINE = "No data was collected for this range. Check the Collectors panel.";
+
+/**
+ * #13750: the line of a long `unavailable` answer, one for each `window_state` (WatchVerdict.State). A trend carries the state beside
+ * `status` instead of under `hints`. A state this does not know, or none, shows the reply's own sentence.
+ */
+function unavailableLine(res, message, first) {
+  const hints = res.hints || {};
+  const range = typeof hints.window_state === "string" ? hints : res.data && typeof res.data.window_state === "string" ? res.data : hints;
+  const note = shortNote(range.truncation_note);
+  switch (range.window_state) {
+    case "not_held":
+      /* #13185: rows that are gone were collected. An answer without a note is a ranking or filter the hourly rollup cannot give. */
+      if (typeof range.truncation_note === "string" && range.truncation_note) {
+        const whole = plainText(firstSentence(range.truncation_note));
+        return whole.length > LONG_EMPTY ? "The store holds no data for this window." : whole;
+      }
+      return first.length > LONG_EMPTY ? "The detailed rows this panel needs are not stored for this range." : first;
+    case "not_watched":
+      return note ? withCollectorsPointer(note, hints) : NOTHING_COLLECTED_LINE;
+    case "every_run_failed":
+      /* A blocked process threshold of 0 is this state too, and the collectors have no part in it. */
+      return !note ? "Every collector run in this range failed. Check the Collectors panel."
+        : / collector ran /.test(note) ? note + " Check the Collectors panel." : note;
+    case "partly_read":
+      return note || "A part of the events in this range was not read, so some can be missing.";
+    case "partly_watched":
+      return first.length > LONG_EMPTY && note ? note : first.replace(/\.$/, "") + ", and the collected data does not cover the whole range.";
+    case "unknown":
+      return note || "It is not known whether this range was watched.";
+    case undefined:
+    case null:
+      return NOTHING_COLLECTED.test(message) ? NOTHING_COLLECTED_LINE : shortNote(first) || first;
+    default:
+      return first;
+  }
+}
+
 /**
  * #12805: the one short sentence for an empty reply whose message is too long for a panel, or null when the message is shown as it is
  * (a short one, a setup step, the sentence an offline server collected through, or a reply with no status). `emptyText` is the panel's
@@ -606,22 +656,7 @@ export function longEmptyLine(res, emptyText, noteShown) {
   if (typeof line === "string" && line) return withCollectorsPointer(plainText(line), res.hints);
   if (message.length <= LONG_EMPTY || (res.data && typeof res.data.collected_through === "string")) return null;
   const first = firstSentence(message);
-  if (res.status === "unavailable") {
-    /* #13185: rows that are gone were collected, so the Collectors sentence would be false. The note says why, and a text too long for a panel is an MCP client's.
-       An answer without a note is a ranking or filter the hourly rollup cannot give, so the store does hold data for the range. */
-    if (res.hints && res.hints.window_state === "not_held") {
-      const note = typeof res.hints.truncation_note === "string" ? plainText(firstSentence(res.hints.truncation_note)) : "";
-      if (note) return note.length > LONG_EMPTY ? "The store holds no data for this window." : note;
-      return first.length > LONG_EMPTY ? "The detailed rows this panel needs are not stored for this range." : first;
-    }
-    /* #13245: no run fell in the range, which the note says. A run that failed there has another state and points at the collectors. */
-    if (res.hints && res.hints.window_state === "not_watched" && typeof res.hints.truncation_note === "string") {
-      const note = plainText(firstSentence(res.hints.truncation_note));
-      if (note && note.length <= LONG_EMPTY) return withCollectorsPointer(note, res.hints);
-    }
-    /* Some `unavailable` answers did read something (one snapshot of a counter, or a purged day), so their own sentence stands. */
-    return /ran successfully|have been purged/.test(message) ? first : "No data was collected for this range. Check the Collectors panel.";
-  }
+  if (res.status === "unavailable") return unavailableLine(res, message, first);
   if (res.status === "empty") {
     /* #12933: nothing was read for this window, so the panel's own sentence would be a false all-clear. */
     if (res.notHeld) return first.length > LONG_EMPTY ? "The store holds no data for this window." : first;

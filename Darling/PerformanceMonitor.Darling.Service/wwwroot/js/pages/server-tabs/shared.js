@@ -905,6 +905,7 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
     format: opts.format,
     unit: opts.unit,
     emptyText: opts.emptyText,
+    emptyTextFrom: opts.emptyTextFrom,
     /* #7682: a series with no measured value is left out (CPU's Other and Total on a Linux server), and the reply's footNoteKey field says why under the chart. */
     hideEmptySeries: opts.hideEmptySeries === true,
     footNoteKey: opts.footNoteKey,

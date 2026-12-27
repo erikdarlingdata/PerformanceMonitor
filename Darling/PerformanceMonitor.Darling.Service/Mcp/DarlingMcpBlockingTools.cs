@@ -875,7 +875,10 @@ public sealed class DarlingMcpBlockingTools
                             () => DarlingMcpWindowNotice.Probe(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, "blocked_process_reports", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
                             watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, logger, cancellationToken)),
-                            await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll), cancellationToken, windowStart), cancellationToken);
+                            await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll,
+                            /* #13750: at a threshold of 0 no report exists, so the answer names the setting and how to turn the reports on. */
+                            await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, windowStart, now, cancellationToken),
+                            await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken)), cancellationToken, windowStart), cancellationToken);
 
             /* #4966: the XE collector's coverage, earlier-of the oldest report shown (see get_deadlocks).
                #6180: "shown" is the reports the page SERVES, and the size target decides how many that is after this point, so the
@@ -1031,7 +1034,12 @@ public sealed class DarlingMcpBlockingTools
                         "blocking", resolved.DisplayName, hours_back, captures,
                         () => DarlingBlockingTrendReader.HasAnyBlockingCollectorRunAsync(postgres, resolved.ServerId, cancellationToken),
                         databases, emptyNotice,
-                        await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, start, now, cancellationToken)), cancellationToken, start));
+                        await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, start, now, cancellationToken),
+                        /* #13750: the snapshots answered alone, so an empty trend says nothing about reports. */
+                        await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, start, now, cancellationToken)
+                            ? await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken)
+                                ? BlockedProcessThresholdOffNote.CloudSqlHint : BlockedProcessThresholdOffNote.Hint
+                            : null), cancellationToken, start));
             }
 
             /* #7010: where the store's data starts for the window, as get_blocking writes it. The probe is skipped for a window of 90
@@ -1319,7 +1327,8 @@ public sealed class DarlingMcpBlockingTools
         Func<Task<bool>> hasEverCapturedAsync,
         DatabaseFilter databases = default,
         McpWindowNotice? window = null,
-        RingBufferLossNote.LossWindow? loss = null)
+        RingBufferLossNote.LossWindow? loss = null,
+        string? reportsOffNote = null)
     {
         var captureCount = captures.Sum(c => c.Runs);
         var hints = new Dictionary<string, object?>
@@ -1347,6 +1356,11 @@ public sealed class DarlingMcpBlockingTools
                 hints["effective_end"] = notice.EffectiveEnd;
                 hints["window_state"] = state;
             }
+        }
+
+        if (reportsOffNote is not null)
+        {
+            hints[BlockedProcessThresholdOffNote.HintKey] = reportsOffNote;
         }
 
         /* #8146: events the ring buffer lost over the window, so an empty trend is not read as an all-clear. */

@@ -115,6 +115,10 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0, $7)",
         Assert.Contains("Google Cloud SQL", hint, StringComparison.Ordinal);
         Assert.DoesNotContain("sp_configure", hint, StringComparison.Ordinal);
 
+        /* #13750: the report XML and the trend of the same range carry the note too. */
+        Assert.True(HasThresholdNote(Root(await McpBlockingTools.GetBlockedProcessXml(Service(), _serverManager, ServerName, 24, as_of: AsOf))));
+        Assert.True(HasThresholdNote(Root(await McpBlockingTools.GetBlockingTrend(Service(), _serverManager, ServerName, 24, as_of: AsOf))));
+
         var jobs = Root(await McpJobTools.GetRunningJobs(Service(), _serverManager, ServerName)).GetProperty("message").GetString();
         Assert.Contains(refusal, jobs, StringComparison.Ordinal);
         Assert.Contains("Google Cloud SQL", jobs, StringComparison.Ordinal);

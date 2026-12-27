@@ -102,6 +102,27 @@ public sealed class WebBlockingSourceBehaviourTests
         Assert.All(r.GetProperty("panels").EnumerateArray(), p => Assert.DoesNotContain(p.GetProperty("subtitles").EnumerateArray(), s => s.GetString()!.Contains("Source:", System.StringComparison.Ordinal)));
     }
 
+    /// <summary>#13750: with the blocked process threshold at 0 the Blocking tab says once why there are no reports and how to turn them on, and the
+    /// trend claims nothing about reports. A quiet server with the threshold on keeps the trend's own text.</summary>
+    [Fact]
+    public void WithTheThresholdAtZero_TheBlockingTabSaysOnceHowToTurnTheReportsOn()
+    {
+        static (string Panel, string Line)[] Empties(string scenario) => Run(scenario).GetProperty("panels").EnumerateArray()
+            .Where(p => p.GetProperty("tab").GetString() == "blocking")
+            .SelectMany(p => p.GetProperty("empties").EnumerateArray().Select(e => (p.GetProperty("title").GetString()!, e.GetString()!.Split("More detail")[0])))
+            .ToArray();
+
+        var off = Empties("thresholdOff");
+        var (panel, line) = Assert.Single(off, e => e.Line.Contains("threshold", System.StringComparison.Ordinal));
+        Assert.Equal("Blocked Process Reports", panel);
+        Assert.Contains("sp_configure", line, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("reports", Assert.Single(off, e => e.Panel == "Blocked Process Report Trend").Line, System.StringComparison.Ordinal);
+
+        Assert.Equal(
+            "No blocked process reports in this window: an empty trend here means none were captured, not that nothing was collected.",
+            Assert.Single(Empties("thresholdOn"), e => e.Panel == "Blocked Process Report Trend").Line);
+    }
+
     /// <summary>
     /// #7682: the CPU tab's CPU Utilization chart on a server that cannot report host CPU (SQL Server on Linux before 2025 CU1) draws the SQL line
     /// alone and says why under it. Other and Total are null on every sample there, and a line of nulls drawn as zeros or a legend entry with no line

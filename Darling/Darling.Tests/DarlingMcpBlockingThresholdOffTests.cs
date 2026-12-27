@@ -104,6 +104,17 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0, $6 FROM collecti
             }
 
             Assert.Equal(12, hints.GetProperty("ring_buffer_loss").GetProperty("evicted_events").GetInt64());
+
+            /* #13750: the report XML and the trend of the same range carry the note too. */
+            var asOf = WebDataStartNote.FormatWindowEnd(end);
+            foreach (var reply in new[]
+            {
+                await DarlingMcpBlockingTools.GetBlockedProcessXml(ds, name, 24, as_of: asOf),
+                await DarlingMcpBlockingTools.GetBlockingTrend(ds, name, 24, as_of: asOf),
+            })
+            {
+                Assert.True(HasThresholdNote(JsonDocument.Parse(reply).RootElement), reply);
+            }
         });
 
     /// <summary>#13192: Google Cloud SQL lets nobody set the threshold or grant msdb rights, so neither answer asks for it.</summary>

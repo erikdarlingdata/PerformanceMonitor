@@ -53,7 +53,8 @@ public sealed record CollectorRunFacts(
     /// <summary>
     /// The status and sentence for an empty <c>get_top_procedures_by_cpu</c> page.
     /// <list type="bullet">
-    /// <item>Fewer than two successful runs: <c>unavailable</c>, the two-cycles explanation.</item>
+    /// <item>Fewer than two successful runs: <c>unavailable</c>, the two-cycles explanation, unless <paramref name="watched"/> says that the
+    /// run history or the rows of the range are gone, or that the server was added after it (#13750).</item>
     /// <item>Two or more, at least one inside the window: <c>empty</c>.</item>
     /// <item>Two or more, none inside: <c>unavailable</c>, because the collector did not look at this window.</item>
     /// </list>
@@ -67,6 +68,12 @@ public sealed record CollectorRunFacts(
 
         if (!HasDeltaBaseline)
         {
+            /* #13750: the runs are counted up to the range's end, so a count over a pruned log does not show a new collector. */
+            if (watched is { Kind: WatchKind.NotHeld } or { EndsBeforeServerAdded: true })
+            {
+                return ("unavailable", $"No procedure stats are stored for this range. {watched.Sentence}");
+            }
+
             return ("unavailable",
                 "No procedure stats available. Delta-based collection requires at least two collection cycles (~30 minutes) to produce non-zero values, and the procedure_stats collector has not yet completed two successful runs for this server.");
         }

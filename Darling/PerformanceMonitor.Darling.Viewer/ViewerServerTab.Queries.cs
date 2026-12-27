@@ -517,10 +517,14 @@ public partial class ViewerServerTab
     private async Task UpdateProcStatsLeftOutBannerAsync(ViewerRoutedRead<ViewerProcedureStatsRow> read, DateTime startUtc, DateTime endUtc, StripGridReads.Ticket mine, ViewerLoadTimer? timer = null)
     {
         CollectorRunFacts? facts = null;
+        WatchVerdict? watched = null;
         if (read.Rows.Count == 0 && read.LeftOutDatabases is { Count: > 0 })
         {
             /* #9887: the run-history read of an empty page is a store read, so the slow-load line books it and does not call it client work. */
             facts = await Timed(timer, "run facts read", _dataService.GetProcedureStatsRunFactsAsync(_server.ServerId, startUtc, endUtc));
+            /* #13750: too few runs can be a new collector or a pruned run history. */
+            watched = facts.HasDeltaBaseline ? null
+                : await Timed(timer, "watched range read", _dataService.JudgeWatchedRangeAsync(_server.ServerId, "procedure_stats", null, startUtc, endUtc, BannerTime));
         }
 
         if (!mine.IsNewest)
@@ -528,7 +532,7 @@ public partial class ViewerServerTab
             return;
         }
 
-        var text = DatabasesLeftOut.ProcedureBanner(read.LeftOutDatabases, read.Rows.Count, facts, (int)Math.Max(1, Math.Round((endUtc - startUtc).TotalHours)));
+        var text = DatabasesLeftOut.ProcedureBanner(read.LeftOutDatabases, read.Rows.Count, facts, (int)Math.Max(1, Math.Round((endUtc - startUtc).TotalHours)), watched);
         ProcStatsLeftOutBanner.Text = text ?? "";
         ProcStatsLeftOutBanner.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }

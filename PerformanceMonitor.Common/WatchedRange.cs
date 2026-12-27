@@ -42,6 +42,9 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     /// <summary>True for <see cref="NotRunByEngine"/>'s verdict.</summary>
     public bool EngineDoesNotRun { get; init; }
 
+    /// <summary>The range ends before the server was added (#13750), so its run count says nothing about how new the collector is now.</summary>
+    public bool EndsBeforeServerAdded { get; init; }
+
     /// <summary>A run that covers this range left a part of its source unread, so the range is not proven quiet (#13386).</summary>
     public bool ReadInPart { get; init; }
 
@@ -367,7 +370,7 @@ public sealed record WatchedRange(
         /* A good run in the range proves it was watched, whatever the registration says (a server removed and added again). */
         if (OkRuns == 0 && !readLater && ServerAddedUtc is { } added && EndUtc <= added)
         {
-            return new(WatchKind.NotWatched, AddedAfterRange(time(added)));
+            return new(WatchKind.NotWatched, AddedAfterRange(time(added))) { EndsBeforeServerAdded = true };
         }
 
         if (OkRuns == 0 && LogFromUtc is { } logFrom && EndUtc <= logFrom)

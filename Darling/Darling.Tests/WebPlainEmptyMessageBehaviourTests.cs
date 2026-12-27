@@ -82,6 +82,27 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal(full, strip.GetProperty("detailBody").GetString());
     }
 
+    /// <summary>#13750: a panel gives the reason the reply knows. That nothing was collected is said only for a range without a run.</summary>
+    [Fact]
+    public void EachWindowState_HasItsOwnLine_AndOnlyARangeWithoutARunSaysNothingWasCollected()
+    {
+        var states = Run().GetProperty("states");
+        string Line(string name) => states.GetProperty(name).GetProperty("text").GetString()!.Split("More detail")[0];
+
+        var lines = states.EnumerateObject().ToDictionary(s => s.Name, s => Line(s.Name));
+        Assert.Equal(["notWatched"], lines.Where(l => l.Value.StartsWith("No data was collected", StringComparison.Ordinal)).Select(l => l.Key));
+        Assert.Equal(lines.Count, lines.Values.Distinct(StringComparer.Ordinal).Count());
+        Assert.Contains("blocked process threshold is 0", lines["thresholdOff"], StringComparison.Ordinal);
+        Assert.DoesNotContain("Collectors", lines["thresholdOff"], StringComparison.Ordinal);
+        Assert.Contains("no run succeeded", lines["failed"], StringComparison.Ordinal);
+        Assert.Contains("Collectors", lines["failed"], StringComparison.Ordinal);
+        Assert.Contains("some can be missing", lines["partlyRead"], StringComparison.Ordinal);
+        Assert.Contains("does not cover the whole range", lines["partlyWatched"], StringComparison.Ordinal);
+        Assert.Contains("could not be read", lines["unknown"], StringComparison.Ordinal);
+        Assert.Contains("No deadlock was recorded", lines["unheardOf"], StringComparison.Ordinal);
+        Assert.Contains("no longer stored", lines["trendNotHeld"], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ALongMessage_IsOneSentenceForItsStatus_AndTheWholeTextIsBehindAClick()
     {
@@ -477,9 +498,9 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal(1, yes.GetProperty("hasDetails").GetInt32());
         Assert.Equal(r.GetProperty("message").GetString(), yes.GetProperty("detailBody").GetString());
 
-        // A reply that is not a true negative is not an "empty" answer, so the panel's sentence is not used: the line says nothing was collected (#12805).
+        // A reply that is not a true negative is not an "empty" answer, so the panel's sentence is not used: the line is the reply's own (#13750).
         var no = r.GetProperty("emptyLineUnavailable");
-        Assert.StartsWith("No data was collected for this range. Check the Collectors panel.", no.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith("The pg_buffer_usage collector is running", no.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.Equal(r.GetProperty("message").GetString(), no.GetProperty("detailBody").GetString());
     }
 
@@ -534,11 +555,11 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.StartsWith("No statement execution time to chart in this window.", duration[0], StringComparison.Ordinal);
         Assert.Contains(message, duration[0], StringComparison.Ordinal);
 
-        // An answer that is not a true negative never gets the panel's sentence: it says nothing was collected, with the tool's text behind a click (#12805).
+        // An answer that is not a true negative never gets the panel's sentence: it says what the tool said, with the whole text behind a click (#13750).
         foreach (var name in new[] { "waitTrendUnavailable", "durationTrendUnavailable" })
         {
             var body = Bodies(r, name)[0];
-            Assert.StartsWith("No data was collected for this range. Check the Collectors panel.", body, StringComparison.Ordinal);
+            Assert.StartsWith("Nothing gained samples on this server in the window", body, StringComparison.Ordinal);
             Assert.Contains(message, body, StringComparison.Ordinal);
         }
     }

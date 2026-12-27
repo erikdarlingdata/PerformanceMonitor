@@ -69,9 +69,12 @@ public partial class ServerTab
     private async Task UpdateProcStatsLeftOutBannerAsync(int rowCount, IReadOnlyList<string>? leftOut, DateTime startUtc, DateTime endUtc, StripGridReads.Ticket mine)
     {
         CollectorRunFacts? facts = null;
+        WatchVerdict? watched = null;
         if (rowCount == 0 && leftOut is { Count: > 0 })
         {
             facts = await Task.Run(() => _dataService.GetCollectorRunFactsAsync(_serverId, "procedure_stats", window: (startUtc, endUtc)));
+            /* #13750: too few runs can be a new collector or a pruned run history. */
+            watched = facts.HasDeltaBaseline ? null : await JudgeCollectorAsync("procedure_stats", startUtc, endUtc);
         }
 
         if (!mine.IsNewest)
@@ -79,7 +82,7 @@ public partial class ServerTab
             return;
         }
 
-        var text = DatabasesLeftOut.ProcedureBanner(leftOut, rowCount, facts, (int)Math.Max(1, Math.Round((endUtc - startUtc).TotalHours)));
+        var text = DatabasesLeftOut.ProcedureBanner(leftOut, rowCount, facts, (int)Math.Max(1, Math.Round((endUtc - startUtc).TotalHours)), watched);
         ProcStatsLeftOutBanner.Text = text ?? "";
         ProcStatsLeftOutBanner.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }

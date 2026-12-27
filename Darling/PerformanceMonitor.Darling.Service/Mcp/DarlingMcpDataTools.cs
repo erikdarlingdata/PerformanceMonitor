@@ -155,8 +155,9 @@ public sealed partial class DarlingMcpDataTools
                 notice = notice.Judged(watched, windowEnd);
             }
         }
-        else if (watched is not null && node["status"]?.GetValue<string>() == "empty")
+        else if (watched is not null && (node["status"]?.GetValue<string>() == "empty" || !watched.IsAllClear))
         {
+            /* #13750: an unavailable answer says why its range is empty too. An all-clear would contradict it, so it keeps the row floor. */
             /* #12948: an answer without a run count is judged too. An all-clear holds the range from its start. */
             notice = (watched.IsAllClear ? DarlingMcpWindowNotice.Build(requestedStart, requestedStart, table, emptyAnswer: true) : notice).Judged(watched, windowEnd);
         }
