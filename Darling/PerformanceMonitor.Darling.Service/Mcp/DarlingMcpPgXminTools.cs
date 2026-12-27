@@ -106,7 +106,7 @@ public sealed class DarlingMcpPgXminTools
         var remedy = RemedyFor(row.Source, row.HolderPeakXminAge ?? row.PeakXminAge, row.Detail);
         return row.PeakIsAnotherHolders
             ? remedy + $" The window's peak xmin age of {CountText.Plural(row.PeakXminAge, "transaction")} was set by another holder "
-                + $"(peak_holder), at {McpHelpers.FormatUtcInstant(row.PeakMeasuredAt)}, not by the current one."
+                + $"at {McpHelpers.FormatUtcInstant(row.PeakMeasuredAt)}, not by the current one."
             : remedy;
     }
 
