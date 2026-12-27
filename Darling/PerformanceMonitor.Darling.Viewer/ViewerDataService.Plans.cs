@@ -47,19 +47,23 @@ public sealed partial class ViewerDataService
     /// </summary>
     public async Task<string?> GetQueryStatsPlanXmlAsync(
         int serverId, string databaseName, string queryHash, string? queryPlanHash = null, CancellationToken cancellationToken = default)
-        => (await GetQueryStatsPlanAsync(serverId, databaseName, queryHash, queryPlanHash, cancellationToken))?.PlanXml;
+        => (await GetQueryStatsPlanAsync(serverId, databaseName, queryHash, queryPlanHash, cancellationToken: cancellationToken))?.PlanXml;
 
     /// <summary>
     /// <see cref="GetQueryStatsPlanXmlAsync"/> plus the plan hash and snapshot the read picked (#7175), and whether it is
     /// NOT the plan the caller asked for, so a history window does not save the newest plan under the row's hash.
+    /// The asked-for plan is looked for among the collected plans, then among the over-cap plans fetched later (#13520).
+    /// <paramref name="planHandle"/> is the row's handle: the fetched plan under it is tried first, and it stands for a plan that carries no hash.
     /// </summary>
     public async Task<StoredPlanRead?> GetQueryStatsPlanAsync(
-        int serverId, string databaseName, string queryHash, string? queryPlanHash = null, CancellationToken cancellationToken = default)
+        int serverId, string databaseName, string queryHash, string? queryPlanHash = null, string? planHandle = null, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(queryHash))
         {
             return null;
         }
+
+        StoredPlanRead? other = null;
 
         await using (var command = _dataSource.CreateCommand(QueryStatsPlanXmlSql))
         {
@@ -72,8 +76,29 @@ public sealed partial class ViewerDataService
             var captured = await ReadPlanTextOrGzipAsync(command, cancellationToken);
             if (captured is not null)
             {
-                return StoredPlanRead.Of(captured.Value, queryPlanHash);
+                other = StoredPlanRead.Of(captured.Value, queryPlanHash);
+                if (!other.IsFallback)
+                {
+                    return other;
+                }
             }
+        }
+
+        if (!string.IsNullOrEmpty(queryPlanHash))
+        {
+            var ownPlan = string.IsNullOrEmpty(planHandle)
+                ? null
+                : await ReadFetchedQueryPlanAsync(OversizedPlanBacklog.QueryStatsPlanByHandleSql, serverId, planHandle, queryHash, databaseName, queryPlanHash, cancellationToken);
+            ownPlan ??= await ReadFetchedQueryPlanAsync(OversizedPlanBacklog.QueryStatsPlanByPlanHashSql, serverId, planHandle, queryHash, databaseName, queryPlanHash, cancellationToken);
+            if (ownPlan is not null)
+            {
+                return new StoredPlanRead(ownPlan, queryPlanHash, null, IsFallback: false);
+            }
+        }
+
+        if (other is not null)
+        {
+            return other;
         }
 
         /* #3392: a plan over QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes ships NULL for content and
@@ -86,7 +111,7 @@ public sealed partial class ViewerDataService
         backlog.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         backlog.Parameters.Add(new NpgsqlParameter<string> { TypedValue = queryHash });
         backlog.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
-        /* The backlog row names no plan hash or snapshot, so its identity is unknown. */
+        /* No plan with the asked-for hash is stored: this one is another plan of the query. */
         return StoredPlanRead.Of(await ReadBacklogPlanXmlAsync(backlog, cancellationToken), queryPlanHash);
     }
 
@@ -192,7 +217,8 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// <see cref="GetProcedureStatsPlanXmlAsync"/> plus which plan the read picked (#7175): its plan handle and
-    /// snapshot time, and whether that is NOT the plan the caller asked for.
+    /// snapshot time, and whether that is NOT the plan the caller asked for. The asked-for handle is looked for among the
+    /// collected plans, then among the over-cap plans fetched later, before another plan is given (#13520).
     /// </summary>
     public async Task<StoredPlanRead?> GetProcedureStatsPlanAsync(
         int serverId, string databaseName, string schemaName, string objectName, string? planHandle = null, CancellationToken cancellationToken = default)
@@ -201,6 +227,8 @@ public sealed partial class ViewerDataService
         {
             return null;
         }
+
+        StoredPlanRead? other = null;
 
         await using (var command = _dataSource.CreateCommand(ProcedureStatsPlanXmlSql))
         {
@@ -214,8 +242,29 @@ public sealed partial class ViewerDataService
             var captured = await ReadPlanTextOrGzipAsync(command, cancellationToken);
             if (captured is not null)
             {
-                return StoredPlanRead.Of(captured.Value, planHandle);
+                other = StoredPlanRead.Of(captured.Value, planHandle);
+                if (!other.IsFallback)
+                {
+                    return other;
+                }
             }
+        }
+
+        if (!string.IsNullOrEmpty(planHandle))
+        {
+            await using var own = _dataSource.CreateCommand(OversizedPlanBacklog.ProcedureStatsPlanByHandleSql);
+            own.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            own.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            own.Parameters.Add(new NpgsqlParameter<string> { TypedValue = planHandle });
+            if (await ReadBacklogPlanXmlAsync(own, cancellationToken) is { } ownPlan)
+            {
+                return new StoredPlanRead(ownPlan, planHandle, null, IsFallback: false);
+            }
+        }
+
+        if (other is not null)
+        {
+            return other;
         }
 
         /* #3392: the same second look, on the object identity this grid actually has. That read joins
@@ -229,6 +278,22 @@ public sealed partial class ViewerDataService
         backlog.Parameters.Add(new NpgsqlParameter<string> { TypedValue = schemaName ?? "" });
         backlog.Parameters.Add(new NpgsqlParameter<string> { TypedValue = objectName });
         return StoredPlanRead.Of(await ReadBacklogPlanXmlAsync(backlog, cancellationToken), planHandle);
+    }
+
+    /// <summary>
+    /// Runs one of the two fetched-plan reads of a query row (#13520). They take the same five parameters.
+    /// </summary>
+    private async Task<string?> ReadFetchedQueryPlanAsync(
+        string sql, int serverId, string? planHandle, string queryHash, string? databaseName, string queryPlanHash, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand(sql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter { Value = string.IsNullOrEmpty(planHandle) ? DBNull.Value : planHandle, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = queryHash });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName ?? "" });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = queryPlanHash });
+        return await ReadBacklogPlanXmlAsync(command, cancellationToken);
     }
 
     /// <summary>
@@ -267,8 +332,8 @@ public sealed partial class ViewerDataService
 
 /// <summary>
 /// A stored plan and which one it is (#7175). <paramref name="PlanId"/> is the plan hash (query stats) or plan handle (procedures),
-/// null for the oversized-plan backlog. <paramref name="CollectionTime"/> is the snapshot time (naive UTC), null for the backlog.
-/// <paramref name="IsFallback"/> is true when the caller asked for a specific plan and got the newest instead.
+/// null for a backlog plan the caller did not name. <paramref name="CollectionTime"/> is the snapshot time (naive UTC), null for the backlog.
+/// <paramref name="IsFallback"/> is true when the caller asked for a specific plan and got another one instead.
 /// </summary>
 public sealed record StoredPlanRead(string PlanXml, string? PlanId, DateTime? CollectionTime, bool IsFallback)
 {

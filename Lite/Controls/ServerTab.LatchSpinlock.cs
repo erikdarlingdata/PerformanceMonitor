@@ -61,22 +61,33 @@ public partial class ServerTab : UserControl
 
             await System.Threading.Tasks.Task.WhenAll(latchTrendTask, latchSnapshotTask, spinlockTrendTask, spinlockSnapshotTask);
 
-            UpdateLatchStatsChart(latchTrendTask.Result, hoursBack, fromDate, toDate);
-            _latchStatsFilterMgr!.UpdateData(latchSnapshotTask.Result);
-            UpdateSpinlockStatsChart(spinlockTrendTask.Result, hoursBack, fromDate, toDate);
-            _spinlockStatsFilterMgr!.UpdateData(spinlockSnapshotTask.Result);
+            UpdateLatchStatsChart(latchTrendTask.Result ?? [], hoursBack, fromDate, toDate);
+            _latchStatsFilterMgr!.UpdateData(latchSnapshotTask.Result ?? []);
+            UpdateSpinlockStatsChart(spinlockTrendTask.Result ?? [], hoursBack, fromDate, toDate);
+            _spinlockStatsFilterMgr!.UpdateData(spinlockSnapshotTask.Result ?? []);
+            /* Said before the coverage notes, whose reads can fail too, and again after them. */
+            void Failed()
+            {
+                ShowChartReadFailed(LatchStatsChart, latchTrendTask.Result is null, "the latch wait trend");
+                ShowChartReadFailed(SpinlockStatsChart, spinlockTrendTask.Result is null, "the spinlock trend");
+                ShowGridReadState(LatchStatsGrid, latchSnapshotTask.Result?.Count, "latch statistics");
+                ShowGridReadState(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count, "spinlock statistics");
+            }
+
+            Failed();
 
             /* #4966: both trends draw a flat zero over an empty stretch, so each says where its collector's coverage starts.
                The probes run after the charts and grids are bound; one that throws costs only its note. */
-            var latchTrendRows = latchTrendTask.Result.Count;
+            var latchTrendRows = latchTrendTask.Result?.Count ?? 0;
             var latchWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.LatchStats, LatchStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, latchTrendRows);
             ShowEmptyChartWatched(LatchStatsChart, LatchStatsWindowTruncatedBanner, latchTrendRows == 0, latchWatched);
-            ShowEmptySnapshotWatched(LatchStatsGrid, latchSnapshotTask.Result.Count, latchWatched);
+            ShowEmptySnapshotWatched(LatchStatsGrid, latchSnapshotTask.Result?.Count ?? 0, latchWatched);
 
-            var spinlockTrendRows = spinlockTrendTask.Result.Count;
+            var spinlockTrendRows = spinlockTrendTask.Result?.Count ?? 0;
             var spinlockWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.SpinlockStats, SpinlockStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, spinlockTrendRows);
             ShowEmptyChartWatched(SpinlockStatsChart, SpinlockStatsWindowTruncatedBanner, spinlockTrendRows == 0, spinlockWatched);
-            ShowEmptySnapshotWatched(SpinlockStatsGrid, spinlockSnapshotTask.Result.Count, spinlockWatched);
+            ShowEmptySnapshotWatched(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count ?? 0, spinlockWatched);
+            Failed();
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

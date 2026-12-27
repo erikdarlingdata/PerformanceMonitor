@@ -653,7 +653,7 @@ public partial class ServerTab : UserControl
             command.CommandTimeout = 30;
 
             using var reader = await command.ExecuteReaderAsync();
-            var results = await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow, ActiveQueriesIncludeMonitor);
+            var results = await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow, ActiveQueriesIncludeMonitor, SelectedDatabaseFilter);
 
             /* #13019: the live rows own the grid, so an older read that ends later draws nothing over them. */
             _activeQueriesReads.DrawWithoutStrip();
@@ -683,9 +683,10 @@ public partial class ServerTab : UserControl
     /// <summary>
     /// The whole live snapshot read, on a thread-pool thread (#5554). The statement text and both plans are judged here (#4348)
     /// in one session with one shared budget, and the judge can spend that whole budget, so the loop never runs on the dispatcher.
-    /// <paramref name="includeMonitor"/> false (#7573) leaves out the monitor's own sessions.
+    /// <paramref name="includeMonitor"/> false (#7573) leaves out the monitor's own sessions, and <paramref name="databaseNames"/>
+    /// keeps the picked databases only, as the stored read does (#13507).
     /// </summary>
-    internal static Task<List<QuerySnapshotRow>> ReadLiveSnapshotRowsAsync(DbDataReader reader, DateTime snapshotTime, bool includeMonitor = false)
+    internal static Task<List<QuerySnapshotRow>> ReadLiveSnapshotRowsAsync(DbDataReader reader, DateTime snapshotTime, bool includeMonitor = false, IReadOnlyList<string>? databaseNames = null)
         => Task.Run(async () =>
         {
             var results = new List<QuerySnapshotRow>();
@@ -696,6 +697,11 @@ public partial class ServerTab : UserControl
                 /* #7573: the collector's query no longer drops the monitor's other sessions, so the live bar follows the Active Queries
                    page's Monitor statements switch (left out by default, by the same program-name prefix rule). */
                 if (!includeMonitor && PerformanceMonitor.Common.MonitorApplicationNames.MatchesSqlProgramNamePattern(row.ProgramName))
+                {
+                    continue;
+                }
+
+                if (databaseNames is { Count: > 0 } && !databaseNames.Contains(row.DatabaseName))
                 {
                     continue;
                 }

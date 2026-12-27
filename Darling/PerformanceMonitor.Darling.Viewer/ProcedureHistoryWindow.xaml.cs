@@ -209,7 +209,7 @@ public partial class ProcedureHistoryWindow : Window
 
             if (read!.IsFallback)
             {
-                MessageBox.Show(this, StoredPlanNotice.Text, "Showing The Newest Plan", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, StoredPlanNotice.Text, "Showing Another Plan", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             /* The history window pre-fills the clicked snapshot's own time (UTC), so a plan saved from a fallback or an old row names its source. */
@@ -260,7 +260,7 @@ public partial class ProcedureHistoryWindow : Window
             return;
         }
 
-        /* #7175: name the plan that was read. On a fallback, say the clicked row's plan was not stored. */
+        /* #7175: name the plan that was read. On a fallback, say the clicked row's plan is not stored. */
         var label = read!.CollectionTime is { } snapshot ? $"Est Plan - {fullName} ({snapshot:yyyy-MM-dd HH:mm}Z)" : $"Est Plan - {fullName}";
         if (read.IsFallback) label += " - " + StoredPlanNotice.Text;
         var viewer = new PlanViewerControl();
