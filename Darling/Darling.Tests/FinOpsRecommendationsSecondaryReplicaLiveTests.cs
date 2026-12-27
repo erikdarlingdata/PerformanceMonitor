@@ -185,8 +185,8 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         var plainRead = await FinOpsAsync(dataSource, ct);
         Assert.Equal(System.Text.Json.JsonValueKind.Null, plainRead.GetProperty("secondary_replica_note").ValueKind);
 
-        /* A stale secondary snapshot (a collector that stopped hours ago) vouches for nothing. */
-        await SeedAgAsync(scratch.ConnectionString, "SECONDARY", TimeSpan.FromHours(6), ct, "ArchiveA");
+        /* A stale secondary snapshot vouches for nothing. It is older than the 24 hours whose roles decide the sizing advice. */
+        await SeedAgAsync(scratch.ConnectionString, "SECONDARY", TimeSpan.FromHours(30), ct, "ArchiveA");
         var (staleRows, staleNote, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
         Assert.Null(staleNote);
         Assert.Equal(plainRows.Select(r => r.Finding).ToArray(), staleRows.Select(r => r.Finding).ToArray());
