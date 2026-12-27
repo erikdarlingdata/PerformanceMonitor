@@ -93,7 +93,7 @@ public static class PgVacuumRecommendations
     public const string ConfigNote = "The server settings named here are the current ones, not the ones in force at the time of the window";
 
     public const string LargeTableCaveat =
-        "These thresholds have not been checked on very large tables. Treat the sizing as a starting point, change one table at a time and watch dead_tuples in get_pg_autovacuum_health afterwards.";
+        "These thresholds have not been checked on very large tables. Treat the sizing as a starting point, change one table at a time and watch Dead Tuples in get_pg_autovacuum_health afterwards.";
 
     /// <summary>One automatic vacuum or analyze run from the server log (<c>pg_log_events</c>, family autovacuum). A null figure was not in the line.</summary>
     public sealed record LogRun(bool IsAnalyze, long? DurationMs, long? TuplesRemoved, long? WalBytes);

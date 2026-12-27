@@ -6653,6 +6653,9 @@
                     <DataGrid.RowStyle>
                         <Style TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
                             <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsLagging}" Value="True">
+                                    <Setter Property="Background" Value="#33FFB86B"/>
+                                </DataTrigger>
                                 <DataTrigger Binding="{Binding IsStalled}" Value="True">
                                     <Setter Property="Background" Value="#33FF6B6B"/>
                                 </DataTrigger>
