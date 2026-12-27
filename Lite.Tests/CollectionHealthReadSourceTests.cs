@@ -189,6 +189,11 @@ public sealed class CollectionHealthReadSourceTests : IDisposable
 
         Assert.Equal([log[4].CollectionTime, log[0].CollectionTime], runs.Looked.Order());
         Assert.Equal(5, runs.All.Count);
+
+        /* #13798: one run does not say that the range was watched, so an event chart draws no line at 0. */
+        var one = await service.GetStripRunsAsync(serverId, "deadlocks", DateTime.UtcNow.AddHours(-1), DateTime.UtcNow);
+        Assert.Single(one.All);
+        Assert.Equal(new[] { (double.NegativeInfinity, double.PositiveInfinity) }, PerformanceMonitor.Ui.EventSeries.UnwatchedSpans([one], DateTime.UtcNow.AddHours(-1), DateTime.UtcNow));
     }
 
     /// <summary>The log carries the key on the run that has one, per server and fleet-wide, and on no other run.</summary>
