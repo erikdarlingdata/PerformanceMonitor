@@ -66,6 +66,9 @@ public sealed record AnalysisStateMarker(bool InsufficientData, string? Message,
     /// </summary>
     public bool WindowEmpty => !InsufficientData && !string.IsNullOrEmpty(Message);
 
+    /// <summary>The time of the pass that read the server's present state and found nothing (#13771, <see cref="QuietPass"/>), or null.</summary>
+    public DateTime? QuietPassUtc => !ReadFailed && QuietPass.IsQuiet(InsufficientData, Message) ? AnalysisTimeUtc : null;
+
     /// <summary>True when the marker could not be read, so nothing is known about the last pass (#12948).</summary>
     public bool ReadFailed { get; private init; }
 
@@ -82,10 +85,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// The per-server analysis-state marker (V19). Bare <c>analysis_state</c> resolves through the search path to <c>collect.analysis_state</c>.
     /// </summary>
-    public const string GetAnalysisStateSql = @"
-SELECT insufficient_data, message, analysis_time
-FROM analysis_state
-WHERE server_id = $1";
+    public const string GetAnalysisStateSql = QuietPass.StateSql;
 
     /// <summary>
     /// Reads the per-server analysis-state marker written after each analysis pass (<c>DarlingObservability.WriteAnalysisStateAsync</c>).

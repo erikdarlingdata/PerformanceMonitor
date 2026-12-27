@@ -197,7 +197,10 @@ public partial class RecommendationsTab : UserControl
                 var serverClock = await ReadCardClockAsync(_dataService, serverId, _openTabClock);
 
                 var replicaNote = await ReadReplicaNoteAsync(serverId);
-                var unwatched = items.Count == 0 ? await UnwatchedNoteAsync(_dataService, serverId, serverClock) : null;
+                /* #13771: the last pass that found nothing may have left facts unread, which the run history cannot say. */
+                var unwatched = items.Count == 0
+                    ? await UnwatchedNoteAsync(_dataService, serverId, serverClock) ?? _findingStore?.LastQuietPass(serverId)?.Note
+                    : null;
                 ApplyViewModel(LiteRecommendationsViewModel.FromGenerated(items, serverClock, unwatched, replicaNote));
             }
             while (_reloadRequested);
@@ -221,12 +224,12 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>The hours one analysis pass looks back, on this tab and in the background.</summary>
-    private const int AnalysisHours = 4;
+    private const int AnalysisHours = QuietPasses.WindowHours;
 
     /// <summary>
     /// Why an empty list is not "All clear" (#12948): what the waits collector, which measures a pass's coverage, watched of the last
-    /// <see cref="AnalysisHours"/> hours. Null when it watched all of them. Lite stores no result of a pass that found nothing, so a
-    /// reload asks the run history.
+    /// <see cref="AnalysisHours"/> hours. Null when it watched all of them. Lite keeps a pass that found nothing in memory only
+    /// (<see cref="QuietPasses"/>), so a reload asks the run history.
     /// </summary>
     internal static async Task<string?> UnwatchedNoteAsync(LocalDataService dataService, int serverId, ServerClock clock)
     {

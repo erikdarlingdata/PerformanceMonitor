@@ -336,6 +336,9 @@ AND   root_fact_key = $2";
         return paths;
     }
 
+    /// <summary>The server's last pass that found nothing since the app started (#13771), or null.</summary>
+    public QuietPassEntry? LastQuietPass(int serverId) => QuietPasses.For(_duckDb).Last(serverId);
+
     /// <summary>
     /// The latest analysis run's findings for a server.
     /// <para>#2443 exempt: viewer, MCP and retention sweep have no per-pass budget.</para>

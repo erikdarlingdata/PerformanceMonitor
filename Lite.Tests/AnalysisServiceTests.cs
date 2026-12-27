@@ -109,6 +109,41 @@ public class AnalysisServiceTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(findings.Count, retrieved.Count);
     }
 
+    /// <summary>
+    /// #13771: the tab drops a stored finding after a pass that found nothing on a window collected to its end. Samples every 15 minutes allow a tail of
+    /// 30 and not of 45. A window shorter than the tab's own ends nothing, and neither does any pass a finding stored after its window.
+    /// </summary>
+    [Theory]
+    [InlineData(240, 4, -30, 0)]
+    [InlineData(210, 4, -30, 0)]
+    [InlineData(195, 4, -30, 1)]
+    [InlineData(60, 4, -30, 1)]
+    [InlineData(240, 1, -30, 1)]
+    [InlineData(240, 4, 1, 1)]
+    public async Task APassThatFoundNothing_EndsTheStoredBatch_UnlessCollectionHadStopped(int coveredMinutes, int hours, int storedMinutesAfterWindow, int cards)
+    {
+        using var seeder = new TestDataSeeder(_duckDb);
+        await seeder.ClearTestDataAsync();
+        await seeder.SeedTestServerAsync();
+        await seeder.SeedWaitStatsAsync(new() { ["SOS_SCHEDULER_YIELD"] = (1_600, 1_600, 0) }, coveredMinutes);
+        var context = TestDataSeeder.CreateTestContext();
+        context.TimeRangeStart = context.TimeRangeEnd.AddHours(-hours);
+        /* The class shares one store, and its other passes end at the same instant. */
+        QuietPasses.For(_duckDb).Record(context.ServerId, DateTime.MinValue, null);
+        var store = new FindingStore(_duckDb);
+        var stored = await store.FilterMutedFindingsAsync(
+            [new AnalysisStory { Severity = 1.0, Confidence = 1.0, Category = "config", StoryPath = "FILE_GROWTH", StoryPathHash = "l13771", StoryText = "", RootFactKey = "FILE_GROWTH", FactCount = 1 }],
+            context);
+        stored[0].AnalysisTime = context.TimeRangeEnd.AddMinutes(storedMinutesAfterWindow);
+        await store.InsertFindingsAsync(stored, context);
+        var reader = new PerformanceMonitorLite.Analysis.Recommendations.LiteRecommendationsReader(store);
+        Assert.Single(await reader.GetRecommendationsAsync(context.ServerId, "server", hoursBack: 48));
+
+        Assert.Empty(await CreateTestService().AnalyzeAsync(context));
+
+        Assert.Equal(cards, (await reader.GetRecommendationsAsync(context.ServerId, "server", hoursBack: 48)).Count);
+    }
+
     [Fact]
     public async Task MuteFinding_ExcludesFromNextRun()
     {

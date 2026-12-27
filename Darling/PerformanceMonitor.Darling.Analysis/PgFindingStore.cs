@@ -346,6 +346,7 @@ ORDER BY local_bucket, story_path_hash";
         var survivors = new List<AnalysisFinding>();
         if (mutedHashes is null)
         {
+            context.MuteRulesUnread = true;
             return survivors;
         }
 
