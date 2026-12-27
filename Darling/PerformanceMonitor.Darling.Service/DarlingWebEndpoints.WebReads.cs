@@ -258,7 +258,7 @@ public static partial class DarlingWebEndpoints
                 : !OptionalLong(c, "compare_plan_id", out var pfCompareId) ? UnparseableParam("compare_plan_id")
                 : DarlingMcpPlanForcePrecheckTools.GetPlanForcePrecheck(pg, pfDatabase, pfQueryId.Value, pfPlanId.Value, Server(c), pfCompareId, Hours(c, 24), AsOf(c), logger, c.RequestAborted),
             ["get_query_store_aborts"] = (c, pg, an) => DarlingMcpQueryStoreAbortsTools.GetQueryStoreAborts(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), DatabaseFilter.One(Str(c, "database_name")), AsOf(c), QueryBool(c, "full_text", false), 2000, c.RequestAborted),
-            ["get_cpu_by_database"] = (c, pg, an) => DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), AsOf(c), c.RequestAborted),
+            ["get_cpu_by_database"] = (c, pg, an) => DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), AsOf(c), c.RequestAborted, logger),
             ["get_load_by_caller"] = (c, pg, an) => DarlingMcpWhoDroveItTools.GetLoadByCallerCore(pg, Server(c), Hours(c, 1), Rows(c, "top", 20), Rows(c, "statements", 3), AsOf(c), c.RequestAborted),
             ["get_query_pileups"] = (c, pg, an) => DarlingMcpWhoDroveItTools.GetQueryPileupsCore(pg, Server(c), Hours(c, 24), Rows(c, "min_sessions", 5), Rows(c, "top", 10), AsOf(c), c.RequestAborted),
             /* #13200: by_query is the Compare grid's: one row per database and query hash, ranked and cut as whole queries.
@@ -295,7 +295,7 @@ public static partial class DarlingWebEndpoints
             ["get_pg_xmin_horizon"] = (c, pg, an) => DarlingMcpPgXminTools.GetPgXminHorizon(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_replication_slots"] = (c, pg, an) => DarlingMcpPgSlotTools.GetPgReplicationSlots(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_autovacuum_health"] = (c, pg, an) => DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_io_stats"] = (c, pg, an) => DarlingMcpPgIoTools.GetPgIoStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_pg_io_stats"] = (c, pg, an) => DarlingMcpPgIoTools.GetPgIoStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), as_of: AsOf(c), logger: logger, cancellationToken: c.RequestAborted),
             ["get_pg_wait_stats"] = (c, pg, an) => DarlingMcpPgWaitTools.GetPgWaitStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_cpu_utilization"] = (c, pg, an) => OptionalInt(c, "bucket_minutes", out var bucketMinutes)
                 ? DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(pg, Server(c), Hours(c, 4), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
@@ -308,7 +308,7 @@ public static partial class DarlingWebEndpoints
             ["get_pg_index_gaps"] = (c, pg, an) => DarlingMcpPgIndexGapsTools.GetPgIndexGaps(pg, Server(c), Hours(c, 48), Str(c, "database_name"), Str(c, "kind"), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_top_functions"] = (c, pg, an) => DarlingMcpPgFunctionTools.GetPgTopFunctions(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), Str(c, "order"), Str(c, "database_name"), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_patroni"] = (c, pg, an) => DarlingMcpPgPatroniTools.GetPgPatroni(pg, Server(c), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_bouncer"] = (c, pg, an) => DarlingMcpPgBouncerTools.GetPgBouncer(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_pg_bouncer"] = (c, pg, an) => DarlingMcpPgBouncerTools.GetPgBouncer(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), logger: logger, cancellationToken: c.RequestAborted),
             ["get_pg_security_checks"] = (c, pg, an) => DarlingMcpPgSecurityTools.GetPgSecurityChecks(pg, Server(c), c.RequestAborted),
             ["get_pg_index_candidates"] = (c, pg, an) => DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(pg, Server(c), Hours(c, DarlingMcpPgIndexCandidateTools.DefaultHoursBack), Str(c, "database_name"), Rows(c, "limit", DarlingMcpPgIndexCandidateTools.DefaultListed), AsOf(c), DarlingPgIndexCandidateReader.MaxPredicates, c.RequestAborted),
             ["get_pg_subscriptions"] = (c, pg, an) => DarlingMcpPgSubscriptionTools.GetPgSubscriptions(pg, Server(c), Hours(c, 24), Str(c, "subscription_name"), Rows(c, "limit", 200), as_of: AsOf(c), cancellationToken: c.RequestAborted),
@@ -347,7 +347,7 @@ public static partial class DarlingWebEndpoints
                 ? DarlingMcpPgTrendTools.GetPgQueryDurationTrend(pg, Server(c), Str(c, "queryid"), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
                 : UnparseableParam("bucket_minutes"),
             ["get_pg_io_trend"] = (c, pg, an) => OptionalInt(c, "bucket_minutes", out var bucketMinutes)
-                ? DarlingMcpPgTrendTools.GetPgIoTrend(pg, Server(c), Str(c, "backend_type"), Str(c, "context"), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
+                ? DarlingMcpPgTrendTools.GetPgIoTrend(pg, Server(c), Str(c, "backend_type"), Str(c, "context"), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), logger: logger, cancellationToken: c.RequestAborted)
                 : UnparseableParam("bucket_minutes"),
             ["get_pg_database_trend"] = (c, pg, an) => OptionalInt(c, "bucket_minutes", out var bucketMinutes)
                 ? DarlingMcpPgTrendTools.GetPgDatabaseTrend(pg, Server(c), Str(c, "database"), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)

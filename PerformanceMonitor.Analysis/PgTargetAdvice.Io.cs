@@ -103,6 +103,18 @@ public static partial class PgTargetAdvice
             };
         }
 
+        if (fact.Metadata.GetValueOrDefault(PgTargetScorer.IoReasonTimingUnreadKey) >= 1)
+        {
+            return s_ioReadStatic with
+            {
+                Headline = $"Data-file read latency is not known for this pass: {IoCount(ops)} reads counted{windowClause}",
+                Investigation =
+                    $"pg_stat_io counted {IoCount(ops)} data-file reads{windowClause} ({IoRate(opsPerSec)}/sec of observed time). " +
+                    PgIoTimingText.UnreadSentence("track_io_timing") + " This pass makes no latency claim.",
+                Remediation = "Nothing to change on the server: the next pass reads the history again.",
+            };
+        }
+
         if (fact.Metadata.GetValueOrDefault(PgTargetScorer.IoReasonTrackIoTimingOffKey) >= 1)
         {
             var knobClause = fact.Metadata.TryGetValue(PgTargetScorer.IoTrackIoTimingConfigKey, out var knob)
@@ -208,6 +220,18 @@ public static partial class PgTargetAdvice
         var timedOps = PgTargetScorer.IoTimedOps(fact);
         var timedClause = IoTimedWindowClause(fact);
         var timingPart = IoTimingPartSentence(fact, timedOps, ops, "writes", "track_io_timing");
+
+        if (fact.Metadata.GetValueOrDefault(PgTargetScorer.IoReasonTimingUnreadKey) >= 1)
+        {
+            return s_ioWriteStatic with
+            {
+                Headline = $"Data-file write latency is not known for this pass: {IoCount(ops)} writes counted{windowClause}",
+                Investigation =
+                    $"pg_stat_io counted {IoCount(ops)} data-file writes{windowClause} ({IoRate(opsPerSec)}/sec of observed time). " +
+                    PgIoTimingText.UnreadSentence("track_io_timing") + " This pass makes no latency claim.",
+                Remediation = "Nothing to change on the server: the next pass reads the history again.",
+            };
+        }
 
         if (fact.Metadata.GetValueOrDefault(PgTargetScorer.IoReasonTrackIoTimingOffKey) >= 1)
         {

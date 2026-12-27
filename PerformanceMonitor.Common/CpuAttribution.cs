@@ -40,6 +40,13 @@ namespace PerformanceMonitor.Common
         public const string CoreCountUnavailableNote =
             "core count unavailable (no server_properties snapshot), so measured CPU-seconds cannot be computed; ratio omitted rather than invented";
 
+        /// <summary>The note when the read behind the denominator failed.</summary>
+        public const string NotReadNote =
+            "the server's measured CPU could not be read, so the ratio is not known; the rows are complete";
+
+        /// <summary>The answer when the read behind the denominator failed: the rows' own CPU, and nothing else (#13660).</summary>
+        public static Result NotRead(double rankedCpuSeconds) => new(Math.Round(rankedCpuSeconds, 1), null, null, NotReadNote);
+
         /// <summary>The note on an Azure SQL Database whose service objective names no vCores: the stored CPU count is the
         /// schedulers the database can see, not the CPU it is given, so there is no core count to multiply by. The ratio is
         /// omitted, not estimated.</summary>
