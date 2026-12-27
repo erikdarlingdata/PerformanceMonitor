@@ -69,8 +69,8 @@ public partial class InvestigationsWindow : Window
             "Save changes?", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         ReadDetail = id => _dataService.GetInvestigationRequestDetailAsync(id);
-        CloseRequest = (id, reason) => _dataService.CloseInvestigationRequestAsync(id, _login, reason);
         _login = login;
+        CloseRequest = (id, reason) => _dataService.CloseInvestigationRequestAsync(id, _login, reason);
         IsEditable = !readOnly;
         RequestsGrid.ItemsSource = _requests;
         NotesGrid.ItemsSource = _notes;
