@@ -81,6 +81,9 @@ public partial class AddMultipleServersDialog : Window
     /// <summary>The Add's write of one server, the store's unless a test sets it.</summary>
     internal Func<MonitoredServerRow, Task<MonitoredServerAddResult>> AddServer { get; set; }
 
+    /// <summary>The Add's read of the password key, the store's unless a test sets it.</summary>
+    internal Func<BulkSharedSettings, Task<(ViewerPasswordSealer? Sealer, string? Error, string? Notice)>> ResolveSealer { get; set; }
+
     private bool _adding;
     private bool _closeAfterAdd;
 
@@ -96,6 +99,7 @@ public partial class AddMultipleServersDialog : Window
         LocationChanged += (_, _) => WindowWorkArea.Clamp(this);
         _dataService = dataService;
         ReadServers = () => _dataService!.GetMonitoredServersAsync();
+        ResolveSealer = ResolveSealerAsync;
         AddServer = row => _dataService!.AddMonitoredServerAsync(row);
         /* A close during an Add waits for the server being written, so the caller's count includes it (#12969). */
         Closing += (_, e) =>
@@ -359,20 +363,9 @@ public partial class AddMultipleServersDialog : Window
             return;
         }
 
-        var (sealer, sealError, sealNotice) = await ResolveSealerAsync(shared);
-        if (sealError is not null)
-        {
-            StatusText.Text = sealError;
-            return;
-        }
-
-        if (sealNotice is not null)
-        {
-            StatusText.Text = sealNotice;
-        }
-
         try
         {
+            /* Noted before the key is read, so a Cancel during that read stops the Add before its first write (#13516). */
             _adding = true;
             AddButton.IsEnabled = false;
             TestAllButton.IsEnabled = false;
@@ -380,6 +373,23 @@ public partial class AddMultipleServersDialog : Window
             // TextChanged re-parse would rebuild the row VMs while MarkRow is writing failure statuses,
             // orphaning them. The adds themselves work from the parse snapshot either way.
             PasteBox.IsEnabled = false;
+
+            var (sealer, sealError, sealNotice) = await ResolveSealer(shared);
+            if (_closeAfterAdd)
+            {
+                return;
+            }
+
+            if (sealError is not null)
+            {
+                StatusText.Text = sealError;
+                return;
+            }
+
+            if (sealNotice is not null)
+            {
+                StatusText.Text = sealNotice;
+            }
 
             // Seed the gate from the authoritative store (secret-free), REAL (host, db, ro). Each candidate's
             // key derives FROM THE BUILT row (one composition feeds the gate AND the stored server_id);
@@ -499,9 +509,8 @@ public partial class AddMultipleServersDialog : Window
             PasteBox.IsEnabled = true;
             AddButton.IsEnabled = writable;
             TestAllButton.IsEnabled = writable;
+            if (_closeAfterAdd) Close();
         }
-
-        if (_closeAfterAdd) Close();
     }
 
     /// <summary>Leaves in the box only the lines that were not added (#12969), each marked with its reason. A line that could not be

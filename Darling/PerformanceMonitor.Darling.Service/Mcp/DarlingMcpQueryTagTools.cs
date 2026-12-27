@@ -109,7 +109,7 @@ public sealed class DarlingMcpQueryTagTools
         [Description("kind 'object': the object name.")] string? object_name = null,
         [Description("The server id the assignment was limited to; omit for the every-server assignment.")] int? server_id = null,
         CancellationToken cancellationToken = default) =>
-        UnassignQueryTagCore(new QueryTagStore(postgres, WriteCommandSeconds), kind, query_hash, database_name, schema_name, object_name, server_id, cancellationToken);
+        UnassignQueryTagCore(new QueryTagStore(postgres, WriteCommandSeconds), kind, query_hash, database_name, schema_name, object_name, server_id, ct: cancellationToken);
 
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
@@ -425,7 +425,8 @@ public sealed class DarlingMcpQueryTagTools
     }
 
     /// <summary>unassign_query_tag's body over the store. The registered-server check is not applied: a removed server's rows are cleared
-    /// with it, but an id that is no longer registered must not make a leftover row unremovable.</summary>
+    /// with it, but an id that is no longer registered must not make a leftover row unremovable. With <paramref name="shown"/> (the row a
+    /// page drew), a key that now holds another assignment or tag is a conflict and nothing is removed.</summary>
     internal static async Task<string> UnassignQueryTagCore(
         QueryTagStore store,
         string? kind,
@@ -434,6 +435,7 @@ public sealed class DarlingMcpQueryTagTools
         string? schemaName,
         string? objectName,
         int? serverId,
+        (int AssignmentId, int TagId)? shown = null,
         CancellationToken ct = default)
     {
         try
@@ -444,7 +446,22 @@ public sealed class DarlingMcpQueryTagTools
                 return keyRefusal;
             }
 
-            var removed = await store.UnassignAsync(key!, ct);
+            QueryTagAssignmentRow? removed;
+            if (shown is { } row)
+            {
+                (removed, var changed) = await store.UnassignShownAsync(new QueryTagAssignmentRow(
+                    row.AssignmentId, row.TagId, key!.Kind, key.ServerId, key.QueryHash, key.DatabaseName, key.SchemaName, key.ObjectName,
+                    null, default, string.Empty), ct);
+                if (changed)
+                {
+                    return Refusal("conflict", "assignment_changed", "This query's tag changed after the list was read. Nothing was removed.");
+                }
+            }
+            else
+            {
+                removed = await store.UnassignAsync(key!, ct);
+            }
+
             if (removed is null)
             {
                 return Serialize(new JsonObject

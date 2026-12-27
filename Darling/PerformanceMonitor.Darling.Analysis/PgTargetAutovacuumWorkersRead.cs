@@ -68,6 +68,63 @@ ORDER BY run_seconds DESC, r.pid
 LIMIT 1";
 
     /// <summary>
+    /// #13475: the tables whose joined name is <c>$5</c> in database <c>$4</c>, from the newest day of <c>pg_autovacuum_stats</c>. A worker's activity
+    /// text has no quotes, so a name with more than one dot does not say where the schema ends. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> range.
+    /// </summary>
+    public const string PgTargetWorkerRelationNameSql = @"
+SELECT DISTINCT s.schema_name, s.table_name
+FROM pg_autovacuum_stats AS s
+WHERE s.server_id = $1
+AND   s.collection_time > $2
+AND   s.collection_time <= $3
+AND   s.database_name = $4
+AND   s.schema_name || '.' || s.table_name = $5
+LIMIT 2";
+
+    /// <summary>
+    /// #13475: the table that owns the TOAST table named <c>$5</c>, from the newest capture of the last day in <c>pg_wraparound_tables</c>. That table
+    /// keeps only each database's oldest relations, so an owner can be missing. The parameters are those of <see cref="PgTargetWorkerRelationNameSql"/>.
+    /// </summary>
+    public const string PgTargetWorkerToastOwnerSql = @"
+SELECT w.owner_schema, w.owner_table
+FROM pg_wraparound_tables AS w
+WHERE w.server_id = $1
+AND   w.collection_time > $2
+AND   w.collection_time <= $3
+AND   w.database_name = $4
+AND   w.schema_name || '.' || w.relation_name = $5
+AND   w.owner_table IS NOT NULL
+ORDER BY w.collection_time DESC
+LIMIT 1";
+
+    /// <summary>
+    /// The parts of the one relation <paramref name="sql"/> finds, null for none, for more than one, or when the read fails. A failure costs the
+    /// command its name and nothing else: the facts it belongs to are already read.
+    /// </summary>
+    private async Task<PgRelationName?> ReadWorkerNameAsync(string sql, NpgsqlConnection connection, AnalysisContext context, string database, string joined)
+    {
+        try
+        {
+            using var cmd = new NpgsqlCommand(sql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd).AddDays(-1));
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            cmd.Parameters.AddWithValue(database);
+            cmd.Parameters.AddWithValue(joined);
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            if (!await reader.ReadAsync(context.CancellationToken))
+                return null;
+            var found = PgRelationName.From(reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetString(1));
+            return await reader.ReadAsync(context.CancellationToken) ? null : found;
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            ReportCollectionFailure(ex, context);
+            return null;
+        }
+    }
+
+    /// <summary>
     /// #12132: the three autovacuum settings the advice names, from the newest server-wide <c>pg_server_config</c> snapshot at or before <c>$2</c>,
     /// bounded below by <c>$3</c> as <see cref="PgTargetConfigSnapshotSql"/> is (#3928). <c>vacuum_cost_limit</c> and <c>vacuum_cost_delay</c> ride along
     /// because the autovacuum variants mean "use it" at -1.
@@ -87,6 +144,7 @@ JOIN pg_server_config AS c
   AND c.collection_time = snap.collection_time
   AND c.collection_time >= $3
   AND coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+  AND coalesce(c.source, '') NOT IN ('user', 'database', 'database user')
   AND c.database_name IS NULL
   AND c.role_name IS NULL
   AND c.name IN ('autovacuum_max_workers', 'autovacuum_vacuum_cost_limit', 'autovacuum_vacuum_cost_delay', 'vacuum_cost_limit', 'vacuum_cost_delay')";
@@ -98,6 +156,7 @@ JOIN pg_server_config AS c
     private async Task ReadAutovacuumWorkersFactsAsync(AnalysisContext context, List<Fact> facts)
     {
         var added = new List<Fact>(2);
+        Fact? longRun = null;
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
@@ -174,11 +233,20 @@ JOIN pg_server_config AS c
                             [PgTargetScorer.LongRunRunsOnRelationKey] = reader.GetInt32(10),
                         },
                     };
+                    longRun = fact;
                     /* Heap blocks scanned of total is only meaningful with a total: without one the key is dropped so the advice does not state 0 %. */
                     if (total <= 0)
                         fact.Metadata.Remove(PgTargetScorer.LongRunProgressKey);
                     added.Add(fact);
                 }
+            }
+
+            if (longRun is { DatabaseName: { } database, ObjectName: { } joined })
+            {
+                if (PgTargetAdvice.IsToastTable(joined))
+                    longRun.ToastOwner = await ReadWorkerNameAsync(PgTargetWorkerToastOwnerSql, connection, context, database, joined);
+                else if (joined.Split('.').Length > 2)
+                    longRun.Relation = await ReadWorkerNameAsync(PgTargetWorkerRelationNameSql, connection, context, database, joined);
             }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))

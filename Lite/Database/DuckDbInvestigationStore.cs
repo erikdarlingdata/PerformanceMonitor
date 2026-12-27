@@ -1024,17 +1024,27 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         var expired = await ExecAsync(connection, SweepExpireUpdateSql, cancellationToken, now);
         transaction.Commit();
 
-        /* #6010, D7: its own transaction, so a failure there cannot hold back the expiry above (Darling's order). */
-        using var resolvedTransaction = connection.BeginTransaction();
-        var resolved = await SweepResolvedAsync(connection, now, cancellationToken);
-        resolvedTransaction.Commit();
+        /* #6010, #6012 (Darling's order): each in its own transaction, and a failure in one holds back neither the expiry nor the other (#13433). */
+        var failures = new List<InvestigationSweepFailure>();
+        async Task<int> StepAsync(string step, Func<Task<int>> work)
+        {
+            try
+            {
+                using var stepTransaction = connection.BeginTransaction();
+                var count = await work();
+                stepTransaction.Commit();
+                return count;
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                failures.Add(new InvestigationSweepFailure(step, ex));
+                return 0;
+            }
+        }
 
-        /* #6012 (Darling's #6008): its own transaction too, so a follow-up that cannot open holds back neither the expiry nor the
-           resolved journal. */
-        using var followUpTransaction = connection.BeginTransaction();
-        var followUps = await SweepFollowUpsAsync(connection, now, cancellationToken);
-        followUpTransaction.Commit();
-        return new InvestigationSweepResult(lapsed, expired) { Resolved = resolved, FollowUps = followUps };
+        var resolved = await StepAsync("the resolved journal", () => SweepResolvedAsync(connection, now, cancellationToken));
+        var followUps = await StepAsync("the follow-ups", () => SweepFollowUpsAsync(connection, now, cancellationToken));
+        return new InvestigationSweepResult(lapsed, expired) { Resolved = resolved, FollowUps = followUps, Failures = failures };
     }
 
     /// <summary>

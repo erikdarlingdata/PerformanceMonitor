@@ -93,10 +93,31 @@ public static class QueryTagUsageLabels
 
     /// <summary>
     /// #12805: the one line of a section where nothing is tagged, in place of an untagged row and a total that repeats it (the web
-    /// page's <c>untaggedLine</c>). <paramref name="columns"/> starts with the tag column; <paramref name="cells"/> are the figures after it.
+    /// page's <c>untaggedLine</c>). <paramref name="columns"/> starts with the tag column; the cells are the figures after it. The
+    /// figures are the total's, which holds the deadlocks without a readable graph that no untagged figure counts (#13505).
     /// </summary>
-    public static string UntaggedLine(IReadOnlyList<string> columns, IReadOnlyList<string> cells) =>
-        "Nothing here is tagged. The total is all untagged: " + string.Join(", ", cells.Select((cell, i) => columns[i + 1] + " " + cell)) + ".";
+    public static string UntaggedLine(IReadOnlyList<string> columns, IReadOnlyList<string> untagged, IReadOnlyList<string> total) =>
+        "Nothing here is tagged. " + (untagged.SequenceEqual(total) ? "The total is all untagged: " : "Total: ")
+        + string.Join(", ", total.Select((cell, i) => columns[i + 1] + " " + cell)) + ".";
+
+    /// <summary>#13505: the deadlocks a section counts in its total only, or null when there are none.</summary>
+    public static string? UnreadableDeadlocks(int count) => count <= 0
+        ? null
+        : string.Create(CultureInfo.InvariantCulture, $"{count:N0} {(count == 1 ? "deadlock has" : "deadlocks have")} no readable graph and {(count == 1 ? "counts" : "count")} in the total only.");
+
+    /// <summary>#13505: what a deadlock read that stopped at its ceiling says.</summary>
+    public static string DeadlockScanCut(int ceiling) =>
+        string.Create(CultureInfo.InvariantCulture, $"Only the newest {ceiling:N0} deadlocks in the range were read.");
+
+    /// <summary>The sentences that are there, in one note, or null when there are none.</summary>
+    public static string? JoinNotes(params string?[] notes)
+    {
+        var said = string.Join(" ", notes.Where(n => !string.IsNullOrWhiteSpace(n)));
+        return said.Length == 0 ? null : said;
+    }
+
+    /// <summary>#13505: the sentence for a picked tag that a later read no longer finds.</summary>
+    public static string PickedTagGone(string? path) => $"The tag '{path}' is no longer there, so every tag is shown.";
 
     /// <summary>#12805: the tooltip of a tag row, which opens that tag's subtree on a click or Enter.</summary>
     public const string ShowTagTooltip = "Show this tag and its children";

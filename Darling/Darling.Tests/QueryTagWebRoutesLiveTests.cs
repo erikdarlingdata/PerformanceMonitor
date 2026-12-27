@@ -151,6 +151,34 @@ public sealed class QueryTagWebRoutesLiveTests
         Assert.Equal(0, list.GetProperty("tags")[0].GetProperty("assignments").GetArrayLength());
     }
 
+    /// <summary>#13504: a row that moved to another tag after the page was drawn is not removed from that tag.</summary>
+    [Fact]
+    public async Task RemovingAShownRowThatMovedToAnotherTag_RemovesNothing()
+    {
+        var (scratch, source) = await OpenAsync();
+        await using var scratchHold = scratch;
+        await using var sourceHold = source;
+        var ct = TestContext.Current.CancellationToken;
+        await using var app = await StartAsync(source);
+        using var client = app.GetTestClient();
+        var alpha = await CreateTagAsync(client, "Alpha");
+        var beta = await CreateTagAsync(client, "Beta");
+        const string key = "{\"kind\":\"hash\",\"query_hash\":\"0xAB12\"}";
+        var store = new QueryTagStore(source, 30);
+        await SendAsync(client, HttpMethod.Post, $"/api/query-tags/{alpha}/assignments", key);
+        var shown = Assert.Single((await store.ReadSnapshotAsync(ct)).Assignments);
+        await SendAsync(client, HttpMethod.Post, $"/api/query-tags/{beta}/assignments", key);
+        string Shown(int id) => key.Replace("}", ",\"assignment_id\":" + id + "}", StringComparison.Ordinal);
+
+        var stale = await SendAsync(client, HttpMethod.Delete, $"/api/query-tags/{alpha}/assignments", Shown(shown.Id));
+
+        Assert.Equal(HttpStatusCode.Conflict, stale.Status);
+        var moved = Assert.Single((await store.ReadSnapshotAsync(ct)).Assignments);
+        Assert.Equal(beta, moved.TagId);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Delete, $"/api/query-tags/{beta}/assignments", Shown(moved.Id))).Status);
+        Assert.Empty((await store.ReadSnapshotAsync(ct)).Assignments);
+    }
+
     [Fact]
     public async Task ARuleCreatedThroughTheRoute_AppearsInTheRuleList_CanBeTestedEditedAndDeleted()
     {

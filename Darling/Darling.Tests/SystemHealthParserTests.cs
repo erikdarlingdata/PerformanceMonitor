@@ -354,11 +354,11 @@ public class SystemHealthParserTests
     // ── IoIssues (sp_server_diagnostics_component_result / IO_SUBSYSTEM) ──
 
     [Fact]
-    public void IoIssues_ShredsEventAttributes_AndGroupsPendingRequestsByFileSummingDuration()
+    public void IoIssues_ShredsEventAttributes_AndKeepsTheLongestPendingRequestPerFile()
     {
         var rows = SystemHealthParser.ParseIoIssues(LoadFixture("sp_server_diagnostics_io_subsystem.xml"));
 
-        // Three pendingRequests over two files -> two rows (the same-file pair is summed, per #io -> #i).
+        // Three pendingRequests over two files -> two rows (the same-file pair collapses to its longest).
         Assert.Equal(2, rows.Count);
         Assert.All(rows, r =>
         {
@@ -370,7 +370,7 @@ public class SystemHealthParserTests
         });
 
         var mdf = rows.Single(r => r.LongestPendingRequestsFilePath == @"D:\data\prod.mdf");
-        Assert.Equal(1500L, mdf.LongestPendingRequestsDurationMs);   // 1000 + 500 summed
+        Assert.Equal(1000L, mdf.LongestPendingRequestsDurationMs);   // the longer of 1000 and 500
         var ldf = rows.Single(r => r.LongestPendingRequestsFilePath == @"E:\log\prod.ldf");
         Assert.Equal(750L, ldf.LongestPendingRequestsDurationMs);
     }

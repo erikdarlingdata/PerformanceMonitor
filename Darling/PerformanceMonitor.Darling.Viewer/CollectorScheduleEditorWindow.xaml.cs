@@ -57,7 +57,7 @@ public partial class CollectorScheduleEditorWindow : Window
     private bool _allowClose;
 
     /* What the Run at line needs to know about the scope's server (#4938): its clock from the newest
-       server_properties row (null until it has one, which reads the time as UTC) and whether it is an Azure SQL
+       clock row (null until it has one, which reads the time as UTC) and whether it is an Azure SQL
        Database, which always reports UTC. Both are read once per scope and stay null/false on the fleet scope. */
     private ServerClock? _scopeClock;
     private bool _scopeIsAzureSqlDatabase;
@@ -313,7 +313,7 @@ public partial class CollectorScheduleEditorWindow : Window
     }
 
     /// <summary>
-    /// Reads the scope server's clock (its newest <c>server_properties</c> row) and whether it is an Azure SQL Database, then
+    /// Reads the scope server's clock and whether it is an Azure SQL Database, then
     /// refreshes the Run at line. Best effort: a failed read leaves the clock unknown, which the line says (the time reads as
     /// UTC), and nothing here blocks the grid. A scope the user has moved away from meanwhile is left alone.
     /// </summary>
@@ -323,8 +323,7 @@ public partial class CollectorScheduleEditorWindow : Window
         var azureSqlDatabase = false;
         try
         {
-            var clocks = await _dataService.GetServerClocksAsync(serverId, CancellationToken.None);
-            clock = clocks.TryGetValue(serverId, out var found) ? found : null;
+            clock = await _dataService.GetRunTimeClockAsync(serverId, CancellationToken.None);
             azureSqlDatabase = await _dataService.GetRecommendationEngineEditionAsync(serverId)
                 == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
         }
