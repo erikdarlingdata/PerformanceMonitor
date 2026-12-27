@@ -546,6 +546,12 @@ public sealed class ServerActionSwitchWriteLiveTests
             Assert.Equal("postgresql", kinds["alpha-pg-01"]);
             Assert.Equal("postgresql", kinds["beta-pg-01"]);
             Assert.Equal("postgresql", kinds["beta-aurora-01"]);
+
+            await ExecAsync(owner, "INSERT INTO collect.servers (server_id, server_name, display_name, engine_kind) VALUES (4, 'beta-aurora-01', 'beta-aurora-01', 'aurora-postgres')", ct);
+            var named = (await Send("GET", "/api/server-actions", null)).Body!["servers"]!.AsArray().ToDictionary(s => (string)s!["server_name"]!, s => (string)s!["engine_name"]!);
+            Assert.Equal("SQL Server", named["alpha-sql-01"]);
+            Assert.Equal("PostgreSQL", named["beta-pg-01"]);
+            Assert.Equal("Aurora PostgreSQL", named["beta-aurora-01"]);
         });
     }
 

@@ -129,6 +129,7 @@ export function paintServerList(container, fleet, activeParam) {
   }
   mount(container, rows.nodes);
   restoreGroupFocus(container, refocus);
+  revealActiveServer(container, activeParam);
 }
 
 /**
@@ -171,6 +172,29 @@ export function paintStoreServerLists(container, groups, activeParam, current) {
   if (anyRead && !anyRow && searchTerm.trim()) nodes.push(el("div", { class: "muted sidebar-no-match", text: "No servers match" }));
   mount(container, nodes);
   restoreGroupFocus(container, refocus);
+  revealActiveServer(container, activeParam, current);
+}
+
+/* The server whose row was last brought into view, so a repaint of the same page keeps the user's own scroll position. */
+let revealedKey = null;
+
+/**
+ * Scrolls the list, and never the page, until the open server's row shows. Runs once per opened server: a row that is
+ * not drawn yet, or a list that is hidden, is tried again on the next call.
+ */
+export function revealActiveServer(container, activeParam, store) {
+  const key = activeParam == null ? null : JSON.stringify([store || "", activeParam]);
+  if (key === null) revealedKey = null;
+  if (key === revealedKey || typeof container.getBoundingClientRect !== "function") return;
+  const box = container.getBoundingClientRect();
+  const rows = Array.from(container.children).filter((n) => /\bserver-item\b.*\bactive\b/.test(n.className));
+  if (!rows.length || !(box.bottom > box.top)) return;
+  revealedKey = key;
+  /* Under tag grouping one server can have several rows: one in view is enough. */
+  const spots = rows.map((n) => n.getBoundingClientRect());
+  if (spots.some((r) => r.top >= box.top && r.bottom <= box.bottom)) return;
+  const first = spots[0];
+  container.scrollTop += first.top < box.top ? first.top - box.top : first.bottom - box.bottom;
 }
 
 /* The rows (group headers and server rows) for one /api/fleet payload, under the search term and the grouping choice. */

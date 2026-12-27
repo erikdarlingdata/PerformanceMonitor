@@ -701,14 +701,14 @@ function gridTools(desc, cols, tbody) {
     return c && typeof c.copyValue === "function" && row ? String(c.copyValue(row) ?? "") : cellText(tr.children[i]);
   };
   const textRows = (list) => list.map((tr) => [...tr.children].map((_, i) => textOf(tr, i)));
-  /* Copy row and Copy table leave out a `copy: false` column (a control column such as a checkbox); the picked-cell
-     signature and Copy cell still see every column. */
+  /* Copy row and Copy table leave out a `copy: false` column (a control column such as a checkbox). The picked-cell
+     signature does too: a History cell holds a whole panel, whose text changes while the row stays the same. Copy cell sees every column. */
   const copyIdx = (n) => Array.from({ length: n }, (_, i) => i).filter((i) => !(cols[i] && cols[i].copy === false));
   const copyRows = (list) => textRows(list).map((r) => copyIdx(r.length).map((i) => r[i]));
   /* The picked cell is remembered as the row's text plus the column, at module scope under the table's key, so the
      60 s repaint (a new tbody, new cells) and an in-place reconcile both resolve it against what is on screen now;
      a row that is gone resolves to nothing. */
-  const rowSig = (tr) => textRows([tr])[0].join("\u0001");
+  const rowSig = (tr) => copyRows([tr])[0].join("\u0001");
   const pickedCell = () => {
     const pick = gridPicked.get(key);
     const tr = pick ? allTrs().find((t) => rowSig(t) === pick.sig) : null;
@@ -717,9 +717,14 @@ function gridTools(desc, cols, tbody) {
   const initial = pickedCell();
   if (initial && initial.td.classList) initial.td.classList.add("cell-picked");
   tbody.addEventListener("click", (e) => {
-    const td = e && e.target && typeof e.target.closest === "function" ? e.target.closest("td") : null;
-    const tr = td && td.parentNode;
-    if (!tr) return;
+    /* A click inside a grid nested in a cell (a History panel's) belongs to that grid. */
+    let td = e && e.target;
+    while (td && !(td.parentNode && td.parentNode.parentNode === tbody)) {
+      if (typeof td.getAttribute === "function" && td.getAttribute("data-grid") != null) return;
+      td = td.parentNode;
+    }
+    if (!td) return;
+    const tr = td.parentNode;
     const prev = pickedCell();
     if (prev && prev.td.classList) prev.td.classList.remove("cell-picked");
     gridPicked.set(key, { sig: rowSig(tr), col: [...tr.children].indexOf(td) });

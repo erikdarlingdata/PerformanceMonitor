@@ -58,6 +58,7 @@ const pgAnswer = (over = {}) => ({
   roots: [
     pgNode(100, { query: "SELECT '" + HOSTILE + "'" }, [pgNode(101, {}, [pgNode(102)])]),
     { ...pgNode(300, { state: null, query: null }), kind: "cycle", backend_id: null, members: [pgNode(300), pgNode(301)], children: [pgNode(310)] },
+    pgNode(0, { state: "prepared transaction", backend_id: null, query: null }),
   ],
   ...over,
 });

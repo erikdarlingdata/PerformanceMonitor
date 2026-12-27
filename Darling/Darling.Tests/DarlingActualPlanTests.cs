@@ -138,11 +138,13 @@ public sealed class ActualPlanRequestTests
     public void SnapshotBuilder_RoundTrips_AndIsSnapshotSource()
     {
         var collectionTime = new DateTime(2026, 7, 10, 12, 34, 56, 123, DateTimeKind.Unspecified).AddTicks(4560);
-        var args = ViewerDataService.BuildActualPlanArgsForSnapshot(collectionTime, 77, "tempdb");
+        var args = ViewerDataService.BuildActualPlanArgsForSnapshot(collectionTime, 77, 3, "tempdb", "SELECT 1");
         Assert.True(ActualPlanRequest.TryParse(args, out var req));
         Assert.Equal(ActualPlanSource.QuerySnapshot, req.Source);
         Assert.Equal(collectionTime, req.SnapshotCollectionTime);   /* exact round-trip through JSON */
         Assert.Equal(77, req.SnapshotSessionId);
+        Assert.Equal(3, req.SnapshotRequestId);
+        Assert.Equal(QueryTextDigest.Compute("SELECT 1"), req.ConfirmedSha256);
         Assert.Equal("tempdb", req.DatabaseName);
         Assert.Null(req.QueryHash);
         Assert.Null(req.QueryId);
@@ -151,10 +153,10 @@ public sealed class ActualPlanRequestTests
     [Fact]
     public void SnapshotPayload_CarriesIdentifierOnly_NeverSqlText()
     {
-        var args = ViewerDataService.BuildActualPlanArgsForSnapshot(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified), 5, "master");
+        var args = ViewerDataService.BuildActualPlanArgsForSnapshot(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified), 5, 0, "master", "SELECT 1");
         using var document = JsonDocument.Parse(args);
         var names = document.RootElement.EnumerateObject().Select(p => p.Name).OrderBy(n => n).ToArray();
-        Assert.Equal(new[] { "databaseName", "snapshotCollectionTime", "snapshotSessionId" }, names);
+        Assert.Equal(new[] { "confirmedSha256", "databaseName", "snapshotCollectionTime", "snapshotRequestId", "snapshotSessionId" }, names);
     }
 
     [Fact]
@@ -343,10 +345,10 @@ public sealed class ActualPlanRequestTests
     }
 
     [Fact]
-    public void Service_LeavesQueryStoreAndSnapshotRequestsUnchecked()
+    public void Service_LeavesQueryStoreAndDigestlessSnapshotRequestsUnchecked()
     {
-        /* They name one stored row exactly (query_id; collection_time + session), so there is no "latest text for
-           a hash" to differ from what the prompt showed. */
+        /* A query_id names one statement. A snapshot request without a digest comes from an older viewer: the store
+           read refuses it when it matches more than one statement (#13498). */
         var queryStore = new ActualPlanRequest(null, 42L, null, null, "master");
         var snapshot = new ActualPlanRequest(null, null, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified), 5, "master");
         foreach (var request in new[] { queryStore, snapshot })
@@ -475,7 +477,7 @@ public sealed class ActualPlanDispatchTests
             DarlingCommandExecutor.ResolvePlan(Command(ViewerDataService.CommandExecuteActualPlan, target: 5, args: byQueryStore)).Kind);
 
         var bySnapshot = ViewerDataService.BuildActualPlanArgsForSnapshot(
-            new DateTime(2026, 7, 10, 9, 0, 0, DateTimeKind.Unspecified), 42, "master");
+            new DateTime(2026, 7, 10, 9, 0, 0, DateTimeKind.Unspecified), 42, 0, "master", "SELECT 1");
         Assert.Equal(CommandKind.ExecuteActualPlan,
             DarlingCommandExecutor.ResolvePlan(Command(ViewerDataService.CommandExecuteActualPlan, target: 5, args: bySnapshot)).Kind);
     }

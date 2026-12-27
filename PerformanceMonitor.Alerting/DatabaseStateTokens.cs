@@ -37,6 +37,9 @@ public static class DatabaseStateTokens
     /// </summary>
     public const string Ignore = "(ignore)";
 
+    /// <summary>What an editor shows for a database with no expected state. Never stored.</summary>
+    public const string NotSetText = "(not set)";
+
     /// <summary>The metric name every database-state alert fires under (the AlertSeverity map key).</summary>
     public const string MetricName = "Database State";
 

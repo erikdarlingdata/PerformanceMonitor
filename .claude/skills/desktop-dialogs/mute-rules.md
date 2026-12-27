@@ -34,6 +34,7 @@ The Viewer files are in `Darling/PerformanceMonitor.Darling.Viewer`.
   - "Custom" with text that is not a date and time: "Expires After needs a local date and time, for example ...".
   - A custom time in the past: "Expires After is in the past, so pick a later time."
   - A new rule that repeats an enabled, unexpired one: "A mute rule with the same scope, patterns and expiry already exists, so nothing was created." The reason is not compared.
+- Viewer, repeat fields filled: an untouched `ExpirationCombo` moves to "Never (permanent)" and moves back when they are cleared. A picked expiry before the next window is refused in `ExpirationRefusal`, under the combo.
 - Refused in a message box titled "Mute Rule": a pattern the chosen metric cannot use. The text says "does not apply to the metric". In the Viewer, a bad external source or repeat schedule also shows here.
 - No filter at all: a box titled "Mute All Alerts" asks first. Answer No.
 - Empty list: `NoRulesMessage` reads "No mute rules yet. Add one, or right-click an alert in Alert History."

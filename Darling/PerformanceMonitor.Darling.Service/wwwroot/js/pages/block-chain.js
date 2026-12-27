@@ -73,10 +73,10 @@ export function drawBlockChain(answer) {
    one stylesheet and the one dock panel serve both. get_pg_blocking_tree rebuilds the trees of one stored capture. A node is a
    session or a cycle: a cycle lists its members and is never walked into, and the sessions queued behind it hang under it. */
 
-/** The label line of one PostgreSQL node: the backend pid, or the pids of a cycle. */
+/** The label line of one PostgreSQL node: the backend pid, or the pids of a cycle. pg_blocking_pids() gives pid 0 for a prepared transaction. */
 function pgNodeTitle(n, isRoot) {
   if (n.kind === "cycle") return "Lock cycle - PIDs " + (Array.isArray(n.members) ? n.members.map((m) => m.pid).join(", ") : n.pid);
-  return "PID " + n.pid + (isRoot ? " - lead blocker" : "");
+  return (n.pid === 0 ? "Prepared transaction" : "PID " + n.pid) + (isRoot ? " - lead blocker" : "");
 }
 
 /** The fields a PostgreSQL node shows, as [label, text] pairs in a fixed order; a field the capture did not hold is left out. */

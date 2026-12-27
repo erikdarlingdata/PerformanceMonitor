@@ -383,6 +383,38 @@ public sealed class PgInstanceMetricsLiveTests
         });
     }
 
+    /// <summary>#13384: size rows stored under the identifier as it was typed are read as the same instance as the lower-case rows.</summary>
+    [Fact]
+    public async Task RowsStoredUnderAnIdentifierWithCapitals_AreReadAsTheSameInstance()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance metrics test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var newest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-4));
+            var older = DateTime.SpecifyKind(newest.AddHours(-1), DateTimeKind.Unspecified);
+            await DarlingMcpTestData.ExecAsync(
+                connection, ct,
+                "INSERT INTO collect.pg_instance_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit) "
+                + "VALUES (1, $2, $1, $3, $2, 'Solo', 'AllocatedStorage', 1, 'bytes')", ServerId, older, ServerName);
+
+            var cloudWatch = new DimensionAwareCloudWatch();
+            cloudWatch.Series[("FreeStorageSpace", "DBInstanceIdentifier=solo")] = (newest, 40_000_000_000);
+            var ingestor = new RdsInstanceMetricsIngestor(
+                postgres, cloudWatchClientFactory: _ => cloudWatch, rdsClientFactory: _ => new SizedRds(500, null),
+                verifier: RdsEndpointVerifier.ForTests(enforce: true, loginProbe: (_, _) => Task.FromResult<string?>(null)));
+
+            await ingestor.IngestAsync(ServerId, ServerName, "Solo" + InstanceHost[4..], cancellationToken: ct);
+
+            var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(
+                postgres, ServerId, newest.AddHours(-2), DateTime.UtcNow.AddMinutes(1), cancellationToken: ct);
+            Assert.Equal(
+                [("solo", "AllocatedStorage", 536_870_912_000d), ("solo", "FreeStorageSpace", 40_000_000_000d)],
+                signals.Select(s => (s.SourceId, s.MetricName, s.Value)));
+        });
+    }
+
     private static async Task WithStoreAsync(
         string cs, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
     {

@@ -193,10 +193,11 @@ public sealed class BlockChainWebTests
         {
             "PID 100 - lead blocker", "PID 101", "PID 102",
             "Lock cycle - PIDs 300, 301", "PID 300", "PID 301", "PID 310",
+            "Prepared transaction - lead blocker",
         }, shape);
         Assert.Equal("Hide blocking tree", r.GetProperty("label").GetString());
         Assert.Equal(0, r.GetProperty("injectedElements").GetInt32());
-        Assert.Equal(6, r.GetProperty("lockText").GetInt32());
+        Assert.Equal(7, r.GetProperty("lockText").GetInt32());
         Assert.Equal("—", r.GetProperty("noCaptureCellText").GetString());
     }
 

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -68,9 +69,11 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
         }
     }
 
-    private static string Metrics(params int[] minutes)
+    private static string Metrics(params int[] minutes) => Metrics(minutes, minutes);
+
+    private static string Metrics(int[] cpuMinutes, int[] memoryMinutes)
     {
-        string Series(string name, int offset)
+        string Series(string name, int offset, int[] minutes)
         {
             var points = new List<string>();
             foreach (var minute in minutes)
@@ -81,7 +84,7 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
             return $"{{\"name\":{{\"value\":\"{name}\"}},\"timeseries\":[{{\"data\":[{string.Join(",", points)}]}}]}}";
         }
 
-        return "{\"value\":[" + Series("cpu_percent", 10) + "," + Series("memory_percent", 20) + "]}";
+        return "{\"value\":[" + Series("cpu_percent", 10, cpuMinutes) + "," + Series("memory_percent", 20, memoryMinutes) + "]}";
     }
 
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
@@ -197,6 +200,38 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
             => new(new TaskCompletionSource<AccessToken>().Task);
     }
 
+    /// <summary>#13406: Azure can publish a figure, or a whole minute, after a newer one.</summary>
+    [Fact]
+    public async Task AMinuteWaitsForALateFigure_AndForAnAbsentMinuteBeforeIt_ButNotForLongerThanTenMinutes()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the Azure Monitor live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var store = await StoreAsync(scratch, ct);
+        var now = Now;
+        var body = Metrics([1, 2, 3, 5], [1, 2, 5]);
+        var ingestor = new AzureMonitorCpuIngestor(store, new HttpClient(new FakeHandler(_ => Json(body))), () => new FakeCredential()) { UtcNow = () => now };
+        async Task<string> RunAsync()
+        {
+            await ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct);
+            return string.Join(" ", (await StoredAsync(store, ct)).Select(r => $"{r.Minute.Minute}:{(r.Cpu is null ? "-" : "c")}{(r.Memory is null ? "-" : "m")}"));
+        }
+
+        Assert.Equal("1:cm 2:cm", await RunAsync());
+
+        body = Metrics([1, 2, 3, 5], [1, 2, 3, 5]);
+        Assert.Equal("1:cm 2:cm 3:cm", await RunAsync());
+
+        body = Metrics(1, 2, 3, 4, 5);
+        Assert.Equal("1:cm 2:cm 3:cm 4:cm 5:cm", await RunAsync());
+
+        /* Only CPU from here on. 10:15 is younger than ten minutes. */
+        now = Now.AddMinutes(15);
+        body = Metrics([6, 7, 8, 15], []);
+        Assert.Equal("1:cm 2:cm 3:cm 4:cm 5:cm 6:c- 7:c- 8:c-", await RunAsync());
+    }
+
     [Fact]
     public async Task AWatermarkOlderThanADay_StartsTheReadADayBack_NotAtTheWatermark()
     {
@@ -262,7 +297,8 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
         var body = "{\"value\":["
             + Series("cpu_percent", Point("10:01", "12.5"), Point("10:02", "-5"), Point("10:03", "1e999"), Point("10:04", "40"), Point("10:30", "50")) + ","
             + Series("memory_percent", Point("10:01", "22.5"), Point("10:04", "100.5"), Point("10:30", "60")) + "]}";
-        var ingestor = Ingestor(store, new FakeHandler(_ => Json(body)), new FakeCredential());
+        /* Ten minutes later, so that 10:04 does not wait for a memory figure any more. */
+        var ingestor = new AzureMonitorCpuIngestor(store, new HttpClient(new FakeHandler(_ => Json(body))), () => new FakeCredential()) { UtcNow = () => Now.AddMinutes(10) };
 
         var outcome = await ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct);
 
