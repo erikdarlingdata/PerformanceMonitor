@@ -127,7 +127,7 @@ WITH dmv_src AS (
     WHERE event_time >= $2", new[] { "server_id", "session_scope" }) + ","
         + DailySummarySql.BlockingSnapshotGateSql("dmv_gated", "$2", null, false, null, "$3", "dmv_src") + @",
 xe AS (SELECT server_id, COUNT(*) AS c, MAX(wait_time_ms) AS m FROM xe_waits GROUP BY server_id),
-dmv AS (SELECT server_id, COUNT(*) AS c, MAX(wait_time_ms) AS m FROM dmv_waits GROUP BY server_id),
+dmv AS (SELECT server_id, COUNT(*) AS c, MAX(wait_time_ms) AS m FROM " + BlockingWaits.DmvWaitsWithoutXeSql("xe_waits", "dmv_waits", new[] { "server_id", "session_scope" }) + @" AS u GROUP BY server_id),
 peak AS (SELECT server_id, CAST(ROUND(MAX(peak_snapshot_wait_ms)) AS bigint) AS p FROM dmv_gated GROUP BY server_id)
 SELECT
     s.server_id,
@@ -345,9 +345,9 @@ CROSS JOIN LATERAL
             pgDeadlocks.TryGetValue(id, out var pd);
             var pgCaptures = pgBlocking.TryGetValue(id, out var pbc) ? pbc : new DarlingPgBlockingReader.PgBlockingCaptureCounts(0, 0, null, null);
 
-            /* The same choice the per-server read makes: XE when it has any wait in the window, else the DMV snapshots, both figures from the one source. */
-            var blockingCount = b is not null && b.XeCount > 0 ? b.XeCount : b?.DmvCount ?? 0;
-            var maxBlockingWait = b is not null && b.XeCount > 0 ? b.XeMax : b?.DmvMax ?? 0L;
+            /* As the per-server read: the reports, plus the snapshots of each session scope without one. */
+            var blockingCount = b is null ? 0 : b.XeCount + b.DmvCount;
+            var maxBlockingWait = b is null ? 0L : Math.Max(b.XeMax, b.DmvMax);
             DateTime? lastBlocking = b?.XeLast;
             if (b?.DmvLast is { } dmvLast && (!lastBlocking.HasValue || dmvLast > lastBlocking.Value))
             {

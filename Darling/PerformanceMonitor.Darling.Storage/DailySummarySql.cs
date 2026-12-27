@@ -88,7 +88,7 @@ public static class DailySummarySql
         /*blocking-waits*/
         bpr AS (
             /* #7028: the day's blocking WAITS, chosen per hour as the blocking alerts choose them for their rolling
-               hour (BlockingWaits.HourlyChosenWaitsSql): each hour takes its blocked-process-report waits when it has
+               hour (BlockingWaits.HourlyChosenWaitsSql): each hour (on Azure SQL Database each database and hour) takes its blocked-process-report waits when it has
                any, else its DMV snapshot waits, so an hour that paged on DMV waits alone still counts in a day that
                holds reports in another hour. c is the count the band bands and every surface shows, max_wait_ms
                the longest of those waits. A wait lands on the day of its representative report (XE: event_time,
@@ -348,7 +348,7 @@ public static class DailySummarySql
         /* Hourly buckets from a fixed midnight, so every bucket lies inside one day (date_bin on a day-aligned origin
            is date_trunc('hour')); the DMV side buckets on collection_time, as this statement always has. */
         + BlockingWaits.HourlyChosenWaitsSql(
-            "blk", "bpr_waits", "dmv_waits", "TIMESTAMP '2000-01-01'", false, null, "event_time", "collection_time") + ","
+            "blk", "bpr_waits", "dmv_waits", "TIMESTAMP '2000-01-01'", false, new[] { "session_scope" }, "event_time", "collection_time") + ","
         + BlockingWaits.GatedSnapshotWaitSql(
             "dmv_gated", "SELECT server_id, collection_time, wait_time_ms, blocked_spid, blocking_spid FROM dmv_src",
             "$2", "$3", false,
