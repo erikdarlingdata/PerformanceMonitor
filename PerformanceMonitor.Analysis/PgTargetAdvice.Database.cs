@@ -125,7 +125,7 @@ public static partial class PgTargetAdvice
         /* The capacity that would have launched what queries asked for, if the pool was full at its cap: a cap scaled by planned over
            launched. Planned exceeds launched here and launched is above zero, so the scaled figure is always above the cap it scales. */
         long? Scaled(double? cap) => cap is { } c && c > 0 && launched > 0 ? (long)Math.Ceiling(c * planned / launched) : null;
-        var scaleNote = $"The number in the command is the current limit scaled by the {planned.ToString("N0", inv)} workers planned against the {launched.ToString("N0", inv)} launched, and each added worker is another backend that can use work_mem per sort or hash, so check memory first. ";
+        var scaleNote = $"The number for the first command is the current limit scaled by the {planned.ToString("N0", inv)} workers planned against the {launched.ToString("N0", inv)} launched, and each added worker is another backend that can use work_mem per sort or hash, so check memory first. ";
 
         if (mpw is { } parallelCap && mwp is { } processCap && parallelCap >= processCap && Scaled(processCap) is { } wantProcesses)
         {
@@ -285,7 +285,7 @@ public static partial class PgTargetAdvice
                     ? "temp_file_limit is not in the config snapshot."
                     : limit.Value >= 0
                         ? $"temp_file_limit is already {LogSettingKb(limit.Value)}, but it is a limit per session (each process's temp files, not a total), so one runaway query is stopped at that size and many sessions at the cap can still fill the volume: temp files stay a suspect (temp_bytes in get_pg_database_stats, and log_temp_files shows each one). Also look at WAL (a stuck replication slot or failing archive_command), then table and index growth."
-                        : "temp_file_limit is unlimited (-1), so one runaway query can fill the volume with temp files. ALTER SYSTEM SET temp_file_limit = '50GB'; SELECT pg_reload_conf(); caps each session (size it under the free space; a query over the cap fails with SQLSTATE 53400 instead of filling the disk).";
+                        : "temp_file_limit is unlimited (-1), so one runaway query can fill the volume with temp files. A limit caps each session: size it under the free space first, because a query over the cap fails with SQLSTATE 53400 instead of filling the disk. For example: ALTER SYSTEM SET temp_file_limit = '50GB'; SELECT pg_reload_conf();";
                 return new AdviceBlock(
                     Headline: $"{LogN(events)} disk full error{plural} in the server log over {hours} hours ({seen})",
                     Investigation:

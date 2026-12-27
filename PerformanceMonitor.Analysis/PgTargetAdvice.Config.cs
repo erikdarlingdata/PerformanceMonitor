@@ -269,8 +269,9 @@ public static partial class PgTargetAdvice
                 settingText + check,
             Remediation:
                 "Bring the named standby back: check its log, the network path and its primary_conninfo. " +
-                "To release the waiting commits now, make the standby asynchronous: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +
+                "You can release the waiting commits now by making the standby asynchronous. " +
                 "Counter-objective: until the standby is named again, a commit is no longer confirmed on it, so a failover can lose transactions that the application was told were committed. " +
+                "If that is acceptable: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +
                 "To spare only some sessions, `SET synchronous_commit = local` for them instead, which keeps the guarantee for the rest.");
     }
 
@@ -822,8 +823,8 @@ public static partial class PgTargetAdvice
         var raised = raisedFrom > 0 ? Math.Max(raisedFrom * 2, 2) : 20;
         var change = aurora
             ? $"On Aurora this is a DB cluster parameter group setting: raise {setting} in the parameter group the cluster uses (it is a static parameter, so it applies at the next reboot of the instance)."
-            : $"Raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
-              "On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available.";
+            : "On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available. " +
+              $"Otherwise raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it.";
         var pendingLine = pending ? $" A change to {setting} is already waiting for a restart (pending_restart), so check that value before changing it again." : string.Empty;
         var lockTable = key == PgTargetFactKeys.LockTableHeadroom;
 

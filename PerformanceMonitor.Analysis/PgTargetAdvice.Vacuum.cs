@@ -999,6 +999,7 @@ public static partial class PgTargetAdvice
         var lines = new StringBuilder();
         if (longRun is null)
         {
+            rem.Append("Cost: more concurrent vacuum I/O and memory (each worker may use autovacuum_work_mem). Do not raise the worker count and leave the cost limit, that only slows each worker. ");
             if (haveWorkers)
             {
                 var want = Math.Max(cfgWorkers + 2, cfgWorkers * 2);
@@ -1017,7 +1018,6 @@ public static partial class PgTargetAdvice
                 rem.Append($"The cost limit the workers share is {cost:0}, which is split across running workers, so more workers each get a smaller slice: raise it with the pool, ALTER SYSTEM SET autovacuum_vacuum_cost_limit = {want:0}; then SELECT pg_reload_conf(); (no restart). ");
                 lines.Append($"{(lines.Length > 0 ? "\n" : string.Empty)}ALTER SYSTEM SET autovacuum_vacuum_cost_limit = {want:0};");
             }
-            rem.Append("Cost: more concurrent vacuum I/O and memory (each worker may use autovacuum_work_mem). Do not raise the worker count and leave the cost limit, that only slows each worker.");
         }
         else
         {

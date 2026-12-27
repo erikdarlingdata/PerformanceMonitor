@@ -112,6 +112,7 @@ public sealed class PgLogExhaustionScoringTests
         Assert.Contains("Never delete files from pg_wal", disk.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("move old WAL", disk.Remediation, StringComparison.Ordinal);
         Assert.Contains("ALTER SYSTEM SET temp_file_limit", disk.Remediation, StringComparison.Ordinal);
+        Assert.InRange(disk.Remediation.IndexOf("size it under the free space", StringComparison.Ordinal), 0, disk.Remediation.IndexOf("ALTER SYSTEM SET temp_file_limit", StringComparison.Ordinal));
         Assert.Contains("first at 2026-09-21", disk.Headline, StringComparison.Ordinal);
 
         var diskLimited = Advise(Make(PgTargetFactKeys.PgLogDiskFull, 3, (PgTargetScorer.LogSettingTempFileLimitKbKey, 52428800)));

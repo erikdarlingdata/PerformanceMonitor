@@ -106,6 +106,7 @@ public static partial class PgTargetAdvice
         double? automatic = sharedBuffers is { } shared
             ? Math.Clamp(shared / 32, 64.0 * 1024, PgTargetScorer.WalBuffersAutoTuneCapBytes) : null;
         var automaticIsLarger = automatic > current;
+        sb.Append("On a managed service, change wal_buffers " + ManagedSettings + " instead, where ALTER SYSTEM is not available. ");
         if (current is not null)
         {
             sb.Append("wal_buffers is ").Append(KnobBytes(current.Value)).Append(" now").Append(full is null ? string.Empty : SnapshotClause(full).Replace(" taken", ", per the configuration snapshot taken"))
@@ -123,8 +124,7 @@ public static partial class PgTargetAdvice
                       "A first step is ALTER SYSTEM SET wal_buffers = '16MB'. ");
         }
 
-        sb.Append("On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available. " +
-                  "Then restart PostgreSQL. wal_buffers can only change at server start, so this costs a restart and a pending_restart flag until then. " +
+        sb.Append("Then restart PostgreSQL. wal_buffers can only change at server start, so this costs a restart and a pending_restart flag until then. " +
                   "It takes shared memory from the same pool as shared_buffers, and the cost is small. Confirm wal_buffers_full stops rising on the next pass. " +
                   "If it keeps rising well past 16 MB, look at the WAL disk's sync latency instead.");
         return sb.ToString();
