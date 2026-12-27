@@ -49,11 +49,15 @@ public partial class NotificationRoutesWindow : Window
         }
 
         RoutesGrid.ItemsSource = _routes;
+        Closed += (_, _) => _reloads.Begin();
         Loaded += async (_, _) => await LoadRoutesAsync();
     }
 
+    private readonly PerformanceMonitor.Ui.ReloadOrder _reloads = new();
+
     private async System.Threading.Tasks.Task LoadRoutesAsync()
     {
+        var load = _reloads.Begin();
         try
         {
             var routes = await _dataService.GetNotificationRoutesAsync();
@@ -62,17 +66,17 @@ public partial class NotificationRoutesWindow : Window
                connection (the viewer cannot call the service's loader). A failed read leaves them null: scoped routes then read
                "Not active", never "OK". */
             string? scopeReadError = null;
+            ViewerRouteScopeInputs? scopeInputs = null;
             try
             {
-                _scopeInputs = await _dataService.GetNotificationRouteScopeInputsAsync();
+                scopeInputs = await _dataService.GetNotificationRouteScopeInputsAsync();
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _scopeInputs = null;
                 scopeReadError = ex.Message;
             }
 
-            ViewerNotificationRouteScope.Annotate(routes, _scopeInputs);
+            ViewerNotificationRouteScope.Annotate(routes, scopeInputs);
 
             /* A failed read leaves the use null, which reads "use unknown". */
             try
@@ -87,6 +91,13 @@ public partial class NotificationRoutesWindow : Window
             {
             }
 
+            /* #13606: a reload that began later owns the list. */
+            if (!_reloads.IsNewest(load))
+            {
+                return;
+            }
+
+            _scopeInputs = scopeInputs;
             _routes.Clear();
             foreach (var route in routes.OrderByDescending(r => r.RouteId))
             {
@@ -101,7 +112,14 @@ public partial class NotificationRoutesWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Could not read notification routes", ex);
+            if (_reloads.IsNewest(load))
+            {
+                ShowError("Could not read notification routes", ex);
+            }
+        }
+        finally
+        {
+            _reloads.End(load);
         }
     }
 
@@ -226,9 +244,15 @@ public partial class NotificationRoutesWindow : Window
             return;
         }
 
+        var mark = _reloads.Mark();
         try
         {
             await _dataService.SetNotificationRouteEnabledAsync(route.RouteId, cb.IsChecked == true, Environment.UserName);
+            /* #13606: a reload beside the save can hold the state before it. */
+            if (_reloads.RanBeside(mark))
+            {
+                await LoadRoutesAsync();
+            }
         }
         catch (Exception ex)
         {
