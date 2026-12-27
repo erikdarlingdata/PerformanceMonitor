@@ -203,8 +203,8 @@ public partial class FinOpsTab
         /* Per-server FinOps budget (0 = hide the cost cards, like Lite). */
         data.MonthlyCost = server.MonthlyCostUsd;
 
-        /* #8549: the four reads below do not depend on each other, so they run side by side. They ran one after another, so the page waited for the
-           sum of four round trips to the store, plus the display-zone read the trend needs first, where it now waits for the slowest. */
+        /* #8549: the four reads below do not depend on each other, so they run side by side and the page waits for the
+           slowest one. The trend reads its display zone first. */
         using var readFanOut = ViewerReadFanOut.Of(4);
 
         /* #5312: deliberately NOT narrowed by the saved database filter. The free-space figure is the server's volume headroom, a
@@ -294,6 +294,8 @@ public partial class FinOpsTab
 
     private void UpdateUtilizationSummary(UtilizationEfficiencyRow? data)
     {
+        /* The trend is read on its own and its card lies under the page's empty text, so it shows only with the summary. */
+        FinOpsProvisioningTrendCard.Visibility = data is null ? Visibility.Collapsed : Visibility.Visible;
         if (data == null)
         {
             FinOpsProvisioningStatusText.Text = "No Data";
