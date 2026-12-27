@@ -343,7 +343,8 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, bool> _activePoisonWaitAlert = new();
 
-    private readonly ConcurrentDictionary<string, bool> _activeLongRunningQueryAlert = new();
+    /* When the open Long-Running Query alert began, absent when none is open (#13779). */
+    private readonly ConcurrentDictionary<string, DateTime> _openLongRunningQueryAlert = new();
 
     private readonly ConcurrentDictionary<string, bool> _activeLowDiskAlert = new();
 

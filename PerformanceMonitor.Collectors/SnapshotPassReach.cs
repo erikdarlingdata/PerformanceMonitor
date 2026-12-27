@@ -48,6 +48,13 @@ public sealed class SnapshotPassReach
 
             return map;
         }
+
+        /// <summary>Only the databases whose last capture is at or after <paramref name="floor"/> (naive UTC).</summary>
+        public LastCaptures Since(DateTime floor)
+        {
+            var kept = Enumerable.Range(0, Databases.Count).Where(i => Times[i] >= floor).ToList();
+            return new LastCaptures(kept.ConvertAll(i => Databases[i]), kept.ConvertAll(i => Times[i]));
+        }
     }
 
     /// <summary>A pass that did not read every database: its collection time (naive UTC) and the databases it did not read.</summary>

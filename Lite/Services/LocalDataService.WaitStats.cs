@@ -939,7 +939,7 @@ ORDER BY {order}
     /// the cap. Counts are DISTINCT <c>session_id</c> (MARS), each <c>AND NOT</c> the earlier arms (program, login, database), so they
     /// sum to the sessions removed. Database operands bind after the knob's so no ordinal moves.
     /// </summary>
-    public async Task<LongRunningQueryReadResult> GetLongRunningQueriesAsync(
+    public Task<LongRunningQueryReadResult> GetLongRunningQueriesAsync(
         int serverId,
         int thresholdMinutes,
         int maxResults = 5,
@@ -950,10 +950,85 @@ ORDER BY {order}
         bool excludeCdc = true,
         LongRunningQueryExclusions? exclusions = null,
         IReadOnlyList<string>? excludedDatabases = null,
-        bool orderByCpu = false)
+        bool orderByCpu = false) =>
+        ReadLongRunningQueriesAsync(serverId, thresholdMinutes, maxResults, excludeSpServerDiagnostics, excludeWaitFor, excludeBackups,
+            excludeMiscWaits, excludeCdc, exclusions, excludedDatabases, orderByCpu, lastSeen: null);
+
+    /// <summary>#13779: the start and the length of each successful <c>query_snapshots</c> run, newest first. Lite logs the start and the whole
+    /// elapsed time of a run. DISTINCT, as a row can be in the store and in the archive. $1 server_id, $2 the naive-UTC floor.</summary>
+    public static readonly string SnapshotRunsSql = $"""
+SELECT DISTINCT collection_time, COALESCE(duration_ms, 0) AS duration_ms
+FROM v_collection_log
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collector_name = '{WaitPileupEvaluator.CollectorName}'
+AND   status = '{AttentionWindowSql.SuccessStatus}'
+ORDER BY collection_time DESC
+""";
+
+    /// <summary>
+    /// The runs and the long queries at the last captures of an open alert (#13779), the twin of Darling's read of the same name: each database
+    /// at its known last capture while the newest one is partial, else the server's newest capture.
+    /// </summary>
+    public async Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+        int serverId,
+        DateTime openSince,
+        DateTime now,
+        int thresholdMinutes,
+        bool excludeSpServerDiagnostics,
+        bool excludeWaitFor,
+        bool excludeBackups,
+        bool excludeMiscWaits,
+        bool excludeCdc,
+        LongRunningQueryExclusions? exclusions,
+        IReadOnlyList<string>? excludedDatabases)
+    {
+        var runsFloor = now.AddMinutes(-WaitPileupEvaluator.ReadLookbackMinutes);
+
+        /* The runs first: a capture stored after this read counts as one that nothing read past. */
+        var runs = new List<DateTime>();
+        using (var connection = await OpenConnectionAsync())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = SnapshotRunsSql;
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = runsFloor });
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                runs.Add(reader.GetDateTime(0).AddMilliseconds(Convert.ToInt64(reader.GetValue(1))));
+            }
+        }
+
+        var known = SnapshotPassReach.Shared.WhenNewestIsPartial(serverId)?.Since(openSince);
+        if (known is { Databases.Count: 0 })
+        {
+            return new LongRunningQueryLastCaptures(runs, true, []);
+        }
+
+        var floor = known is not null ? known.Times.Min() : openSince > runsFloor ? openSince : runsFloor;
+        var read = await ReadLongRunningQueriesAsync(serverId, thresholdMinutes, 1000, excludeSpServerDiagnostics, excludeWaitFor, excludeBackups,
+            excludeMiscWaits, excludeCdc, exclusions, excludedDatabases, orderByCpu: false, (floor, known));
+        return new LongRunningQueryLastCaptures(runs, known is not null, read.Sessions);
+    }
+
+    /// <summary><paramref name="lastSeen"/> (#13779) replaces the freshness floor and the record of last captures. Null is the alert's own read.</summary>
+    private async Task<LongRunningQueryReadResult> ReadLongRunningQueriesAsync(
+        int serverId,
+        int thresholdMinutes,
+        int maxResults,
+        bool excludeSpServerDiagnostics,
+        bool excludeWaitFor,
+        bool excludeBackups,
+        bool excludeMiscWaits,
+        bool excludeCdc,
+        LongRunningQueryExclusions? exclusions,
+        IReadOnlyList<string>? excludedDatabases,
+        bool orderByCpu,
+        (DateTime Floor, SnapshotPassReach.LastCaptures? Captures)? lastSeen)
     {
         exclusions ??= LongRunningQueryExclusions.None;
-        var freshnessFloor = DateTime.UtcNow - LatestSnapshotFreshness;
+        var freshnessFloor = lastSeen?.Floor ?? DateTime.UtcNow - LatestSnapshotFreshness;
 
 
         /* #7256: the alert tick reads only snapshots newer than the freshness floor, so it reads the hot table alone when the Parquet archive of query_snapshots holds nothing that new, instead of opening every archive file. */
@@ -1002,10 +1077,10 @@ ORDER BY {order}
 
         /* #13661: while the newest capture lacks a database of an Azure SQL Database server, each database is read at its own last capture.
            One found quiet has no rows then, and one with no known capture is read at its newest past the floor. As in Darling. */
-        var lastCaptures = SnapshotPassReach.Shared.WhenNewestIsPartial(serverId);
+        var lastCaptures = lastSeen is { } seen ? seen.Captures : SnapshotPassReach.Shared.WhenNewestIsPartial(serverId);
         var captureRule = lastCaptures is null
             ? "r.collection_time = (SELECT MAX(vqs.collection_time) FROM v_query_snapshots AS vqs WHERE vqs.server_id = $1)"
-            : LastCaptureOfEachDatabase(lastCaptures.Databases.Count, 5 + exclusionSql.Operands.Count);
+            : LastCaptureOfEachDatabase(lastCaptures.Databases.Count, 5 + exclusionSql.Operands.Count, onlyKnown: lastSeen is not null);
 
         command.CommandText = @$"
                 WITH candidates AS (
@@ -1124,19 +1199,31 @@ ORDER BY {order}
     }
 
     /// <summary>The capture rule for <paramref name="known"/> databases, each bound as a name and a time from <paramref name="firstOrdinal"/> on (#13661).</summary>
-    private static string LastCaptureOfEachDatabase(int known, int firstOrdinal)
+    private static string LastCaptureOfEachDatabase(int known, int firstOrdinal, bool onlyKnown)
     {
         var pairs = Enumerable.Range(0, known).Select(i => FormattableString.Invariant($"(${firstOrdinal + (2 * i)}, CAST(${firstOrdinal + (2 * i) + 1} AS TIMESTAMP))"));
         var names = Enumerable.Range(0, known).Select(i => FormattableString.Invariant($"${firstOrdinal + (2 * i)}"));
         var knownRows = known == 0 ? "" : $@"
                                 SELECT k.database_name, k.collection_time
-                                FROM (VALUES {string.Join(", ", pairs)}) AS k(database_name, collection_time)
+                                FROM (VALUES {string.Join(", ", pairs)}) AS k(database_name, collection_time)";
+        /* #13779: the read of an open alert's last captures asks for the known ones alone. */
+        if (onlyKnown)
+        {
+            return $@"EXISTS (
+                            SELECT 1
+                            FROM ({knownRows}
+                            ) AS lc
+                            WHERE lc.database_name = r.database_name
+                            AND   lc.collection_time = r.collection_time)";
+        }
+
+        var union = known == 0 ? "" : @"
                                 UNION ALL";
         var others = known == 0 ? "" : $@"
                                 AND   vqs.database_name NOT IN ({string.Join(", ", names)})";
         return $@"EXISTS (
                             SELECT 1
-                            FROM ({knownRows}
+                            FROM ({knownRows}{union}
                                 SELECT vqs.database_name, MAX(vqs.collection_time) AS collection_time
                                 FROM v_query_snapshots AS vqs
                                 WHERE vqs.server_id = $1

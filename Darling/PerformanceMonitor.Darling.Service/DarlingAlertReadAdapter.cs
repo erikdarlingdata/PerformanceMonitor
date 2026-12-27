@@ -812,6 +812,17 @@ LIMIT $3";
             WHERE lc.database_name = r.database_name
             AND   lc.collection_time = r.collection_time)");
 
+    /// <summary>
+    /// #13779: the capture rule of an open alert whose query left the reach of the read: each database at its known last capture, however old.
+    /// The names bind at <paramref name="names"/> and their times at the next ordinal.
+    /// </summary>
+    private static string KnownLastCaptures(int names) => FormattableString.Invariant($@"r.collection_time = ANY(${names + 1}::timestamp[])
+        AND EXISTS (
+            SELECT 1
+            FROM unnest(${names}::text[], ${names + 1}::timestamp[]) AS k(database_name, collection_time)
+            WHERE k.database_name = r.database_name
+            AND   k.collection_time = r.collection_time)");
+
     /// <summary>The template's long-running order, the one clause <see cref="CpuRankedOrderBy"/> replaces.</summary>
     private const string LongRunningOrderBy = "ORDER BY r.total_elapsed_time_ms DESC";
 
@@ -860,12 +871,79 @@ LIMIT $3";
         /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
            the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
-            ct => GetLongRunningQueriesCoreAsync(serverKey, thresholdMinutes, maxResults, excludeSpServerDiagnostics, excludeWaitFor, excludeBackups, excludeMiscWaits, excludeCdc, excludedDatabases, exclusions, orderByCpu, ct),
+            ct => GetLongRunningQueriesCoreAsync(serverKey, thresholdMinutes, maxResults, excludeSpServerDiagnostics, excludeWaitFor, excludeBackups, excludeMiscWaits, excludeCdc, excludedDatabases, exclusions, orderByCpu, lastSeen: null, ct),
             serverKey,
             "long-running queries",
             cancellationToken);
     }
 
+    /// <summary>
+    /// #13779: the end of each successful <c>query_snapshots</c> run, newest first. The log row is stamped as the run ends. $1 server_id, $2 naive-UTC
+    /// floor. <c>duration_ms</c> leaves out the time to open connections, so no start is computed from it here.
+    /// </summary>
+    public static readonly string SnapshotRunEndsSql = $"""
+SELECT collection_time AS run_end
+FROM collection_log
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collector_name = '{WaitPileupEvaluator.CollectorName}'
+AND   status = '{PerformanceMonitor.Common.AttentionWindowSql.SuccessStatus}'
+ORDER BY collection_time DESC
+""";
+
+    public Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+        string serverKey,
+        DateTime openSince,
+        DateTime now,
+        int thresholdMinutes,
+        bool excludeSpServerDiagnostics,
+        bool excludeWaitFor,
+        bool excludeBackups,
+        bool excludeMiscWaits,
+        bool excludeCdc,
+        IReadOnlyList<string> excludedDatabases,
+        LongRunningQueryExclusions exclusions,
+        CancellationToken cancellationToken = default)
+    {
+        return ExecuteWithOneRetryAsync(
+            async ct =>
+            {
+                var serverId = ParseServerKey(serverKey);
+                var runsFloor = FloorToMicrosecond(DateTime.SpecifyKind(now, DateTimeKind.Unspecified).AddMinutes(-WaitPileupEvaluator.ReadLookbackMinutes));
+
+                /* The runs first: a capture stored after this read counts as one that nothing read past. */
+                var runs = new List<DateTime>();
+                await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, ct))
+                await using (var command = new NpgsqlCommand(SnapshotRunEndsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
+                {
+                    command.Parameters.AddWithValue(serverId);
+                    command.Parameters.AddWithValue(runsFloor);
+                    await using var reader = await command.ExecuteReaderAsync(ct);
+                    while (await reader.ReadAsync(ct))
+                    {
+                        runs.Add(reader.GetDateTime(0));
+                    }
+                }
+
+                var known = SnapshotPassReach.Shared.WhenNewestIsPartial(serverId)?.Since(openSince);
+                if (known is { Databases.Count: 0 })
+                {
+                    return new LongRunningQueryLastCaptures(runs, true, []);
+                }
+
+                var since = FloorToMicrosecond(DateTime.SpecifyKind(openSince, DateTimeKind.Unspecified));
+                var floor = known is not null ? known.Times.Min() : since > runsFloor ? since : runsFloor;
+                var read = await GetLongRunningQueriesCoreAsync(
+                    serverKey, thresholdMinutes, maxResults: 1000, excludeSpServerDiagnostics, excludeWaitFor, excludeBackups, excludeMiscWaits,
+                    excludeCdc, excludedDatabases, exclusions, orderByCpu: false, (floor, known), ct);
+                return new LongRunningQueryLastCaptures(runs, known is not null, read.Sessions);
+            },
+            serverKey,
+            "long-running queries",
+            cancellationToken);
+    }
+
+    /// <summary><paramref name="lastSeen"/> (#13779) replaces the 10 minute floor and the record of last captures. Null is the alert's own read.</summary>
     private async Task<LongRunningQueryReadResult> GetLongRunningQueriesCoreAsync(
         string serverKey,
         int thresholdMinutes,
@@ -878,6 +956,7 @@ LIMIT $3";
         IReadOnlyList<string> excludedDatabases,
         LongRunningQueryExclusions exclusions,
         bool orderByCpu,
+        (DateTime Floor, SnapshotPassReach.LastCaptures? Captures)? lastSeen,
         CancellationToken cancellationToken)
     {
         var serverId = ParseServerKey(serverKey);
@@ -910,10 +989,11 @@ LIMIT $3";
             sql = sql.Replace(LongRunningOrderBy, CpuRankedOrderBy, StringComparison.Ordinal);
         }
 
-        var lastCaptures = SnapshotPassReach.Shared.WhenNewestIsPartial(serverId);
+        var lastCaptures = lastSeen is { } seen ? seen.Captures : SnapshotPassReach.Shared.WhenNewestIsPartial(serverId);
         if (lastCaptures is not null)
         {
-            sql = sql.Replace(NewestCaptureOfServer, LastCaptureOfEachDatabase(5 + exclusionSql.Operands.Count), StringComparison.Ordinal);
+            var names = 5 + exclusionSql.Operands.Count;
+            sql = sql.Replace(NewestCaptureOfServer, lastSeen is null ? LastCaptureOfEachDatabase(names) : KnownLastCaptures(names), StringComparison.Ordinal);
         }
 
         var items = new List<LongRunningQueryInfo>();
@@ -925,7 +1005,7 @@ LIMIT $3";
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(thresholdMs);
         command.Parameters.AddWithValue(maxResults);
-        command.Parameters.AddWithValue(NaiveUtcNow().AddMinutes(-10));
+        command.Parameters.AddWithValue(lastSeen?.Floor ?? NaiveUtcNow().AddMinutes(-10));
         foreach (var operand in exclusionSql.Operands)
         {
             command.Parameters.AddWithValue(operand);

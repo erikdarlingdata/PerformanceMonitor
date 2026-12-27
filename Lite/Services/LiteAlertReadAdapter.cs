@@ -156,6 +156,26 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
             excludeBackups, excludeMiscWaits, excludeCdc, exclusions, excludedDatabases, orderByCpu), cancellationToken);
     }
 
+    public async Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+        string serverKey,
+        DateTime openSince,
+        DateTime now,
+        int thresholdMinutes,
+        bool excludeSpServerDiagnostics,
+        bool excludeWaitFor,
+        bool excludeBackups,
+        bool excludeMiscWaits,
+        bool excludeCdc,
+        IReadOnlyList<string> excludedDatabases,
+        LongRunningQueryExclusions exclusions,
+        CancellationToken cancellationToken = default)
+    {
+        var serverId = ParseServerKey(serverKey);
+        return await Task.Run(() => _dataService.GetLongRunningQueryLastCapturesAsync(
+            serverId, openSince, now, thresholdMinutes, excludeSpServerDiagnostics, excludeWaitFor,
+            excludeBackups, excludeMiscWaits, excludeCdc, exclusions, excludedDatabases), cancellationToken);
+    }
+
     public async Task<List<VolumeFreeSpaceInfo>> GetVolumeFreeSpaceAsync(
         string serverKey, CancellationToken cancellationToken = default)
     {
