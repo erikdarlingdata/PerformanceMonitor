@@ -43,8 +43,8 @@ public sealed partial class ViewerDataService
 {
     private static readonly string[][] s_noGroups = [];
 
-    /* Each Warning and Critical pair the window and update_alert_settings keep in order: the store gets both from one writer. */
-    private static readonly string[][] s_alertGroups =
+    /* Each Warning and Critical pair the window and update_alert_settings keep in order. */
+    private static readonly string[][] s_alertPairs =
     [
         [nameof(AlertSettingsRow.BlockingWarnPerHour), nameof(AlertSettingsRow.BlockingCriticalPerHour)],
         [nameof(AlertSettingsRow.BlockingWarnWaitSeconds), nameof(AlertSettingsRow.BlockingCriticalWaitSeconds)],
@@ -55,6 +55,22 @@ public sealed partial class ViewerDataService
         [nameof(AlertSettingsRow.WaitPileupWarningRequests), nameof(AlertSettingsRow.WaitPileupCriticalRequests)],
         [nameof(AlertSettingsRow.IdentityCapacityWarningPercent), nameof(AlertSettingsRow.IdentityCapacityCriticalPercent)],
     ];
+
+    /// <summary>A pair this save changed whose merged Critical is below its Warning gets both values from <paramref name="edited"/>. A merged pair
+    /// that is in order keeps the other writer's value (#13500). A 0 is off and has no order.</summary>
+    internal static void KeepPairsInOrder(AlertSettingsRow opened, AlertSettingsRow edited, AlertSettingsRow row)
+    {
+        foreach (var pair in s_alertPairs)
+        {
+            var (warning, critical) = (typeof(AlertSettingsRow).GetProperty(pair[0])!, typeof(AlertSettingsRow).GetProperty(pair[1])!);
+            double Value(PropertyInfo property) => Convert.ToDouble(property.GetValue(row), System.Globalization.CultureInfo.InvariantCulture);
+            if (Value(warning) > 0 && Value(critical) > 0 && Value(critical) < Value(warning) && SettingsRowEdits.Between(opened, edited, [pair]).Contains(warning))
+            {
+                warning.SetValue(row, warning.GetValue(edited));
+                critical.SetValue(row, critical.GetValue(edited));
+            }
+        }
+    }
 
     /* Each sealed value and what it is bound to (PasswordBinding): written together or not at all. */
     private static readonly string[][] s_notificationGroups =

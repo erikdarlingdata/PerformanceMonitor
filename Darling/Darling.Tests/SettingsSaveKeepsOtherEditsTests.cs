@@ -71,9 +71,9 @@ public sealed class SettingsSaveKeepsOtherEditsTests
         }
     }
 
-    /// <summary>Another writer raises a warning that the window's own critical would fall below: the store gets the pair the window checked.</summary>
+    /// <summary>Another writer raises a warning that the window's own critical would fall below: the store gets the pair the window checked. A pair that stays in order keeps both values.</summary>
     [Fact]
-    public async Task AWarningAndItsCritical_ComeFromOneWriter()
+    public async Task AWarningAndItsCritical_KeepBothWritersValues_UnlessTheirOrderWouldBreak()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the settings save test.");
@@ -87,23 +87,26 @@ public sealed class SettingsSaveKeepsOtherEditsTests
         var stored = AlertSettingsRow.Defaults();
         (stored.BlockingWarnPerHour, stored.BlockingCriticalPerHour) = (10, 50);
         (stored.RunnableQueueWarningPerScheduler, stored.RunnableQueueCriticalPerScheduler) = (5, 30);
+        (stored.WaitPileupWarningRequests, stored.WaitPileupCriticalRequests) = (5, 10);
         await viewer.UpsertAlertSettingsAsync(stored, ct);
 
         var opened = (await viewer.GetAlertSettingsAsync(ct))!;
         var edited = (await viewer.GetAlertSettingsAsync(ct))!;
         await using (var other = new NpgsqlCommand(
-            "UPDATE config_alert_settings SET blocking_warn_per_hour = 40, runnable_queue_warning_per_scheduler = 20, cpu_threshold_percent = 61 WHERE id = 1", connection))
+            "UPDATE config_alert_settings SET blocking_warn_per_hour = 40, runnable_queue_warning_per_scheduler = 20, wait_pileup_critical_requests = 20, cpu_threshold_percent = 61 WHERE id = 1", connection))
         {
             await other.ExecuteNonQueryAsync(ct);
         }
 
         edited.BlockingCriticalPerHour = 30;
         edited.RunnableQueueCriticalPerScheduler = 12;
+        edited.WaitPileupWarningRequests = 6;
         await viewer.SaveAlertSettingsAsync(opened, edited, ct);
 
         var saved = (await viewer.GetAlertSettingsAsync(ct))!;
         Assert.Equal((10d, 30d), (saved.BlockingWarnPerHour, saved.BlockingCriticalPerHour));
         Assert.Equal((5, 12), (saved.RunnableQueueWarningPerScheduler, saved.RunnableQueueCriticalPerScheduler));
+        Assert.Equal((6, 20), (saved.WaitPileupWarningRequests, saved.WaitPileupCriticalRequests));
         Assert.Equal(61, saved.CpuThresholdPercent);
     }
 

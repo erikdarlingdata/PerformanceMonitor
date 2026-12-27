@@ -326,10 +326,16 @@ ON CONFLICT (id) DO UPDATE SET
         var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
         var withReportFailure = await StoreHasReportFailureSettingsAsync(cancellationToken);
         await SaveEditsAsync(
-            opened, edited, s_alertGroups,
+            opened, edited, s_noGroups,
             withReportFailure ? AlertSettingsSelectSqlV363 : withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql, ReadAlertSettingsRow,
             withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql,
-            (command, row) => BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure), check: null, cancellationToken);
+            (command, row) => BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure),
+            (_, _, row) =>
+            {
+                KeepPairsInOrder(opened, edited, row);
+                return Task.CompletedTask;
+            },
+            cancellationToken);
     }
 
     private static void BindAlertSettingsUpsert(NpgsqlCommand command, AlertSettingsRow row, bool withMaxMinutes, bool withReportFailure)
