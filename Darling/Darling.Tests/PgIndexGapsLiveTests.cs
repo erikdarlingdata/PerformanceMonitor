@@ -505,6 +505,12 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config.config_collector_schedules SET databases = ARRAY[]::text[] WHERE server_id = $1", server);
         await ExpectAsync("server lifts the fleet's limit", ("excluded_then", "unavailable"));
 
+        /* The extension collector reads every database here, and the collectors behind the tools read only one. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, databases) SELECT $1, c, ARRAY['collected'] FROM unnest(ARRAY['pg_index_gaps', 'pg_predicate_stats', 'pg_function_stats']) AS c", server);
+        await ExpectAsync("limited tool collectors", ("collected", "empty"), ("created_then", "unavailable"));
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config.config_collector_schedules WHERE collector_name <> 'pg_extension_availability'");
+
         /* A stored finding of one kind proves that the database was read, so another kind is a clean answer. */
         await DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO pg_index_gaps (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, kind, index_name, covering_index_name, index_columns, covering_columns, index_bytes, covering_bytes, table_bytes, index_is_unique, index_backs_constraint, droppable)

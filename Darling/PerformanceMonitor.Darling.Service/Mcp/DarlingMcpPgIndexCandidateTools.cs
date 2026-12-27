@@ -243,7 +243,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
                 ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", (start, end), cancellationToken)
             : await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken)
                 ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", (start, end), cancellationToken);
-        envelope ??= await DarlingRuntimePrecondition.DatabaseNotCollectedAsync(postgres, resolved.ServerId, resolved.DisplayName, databaseName, start, end, cancellationToken);
+        envelope ??= await DarlingRuntimePrecondition.DatabaseNotCollectedAsync(postgres, resolved.ServerId, resolved.DisplayName, collector, databaseName, start, end, cancellationToken);
 
         if (envelope is not null)
         {
