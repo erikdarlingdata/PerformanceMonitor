@@ -103,11 +103,13 @@ internal static class PgTimelineModel
             ]),
         };
 
-        /* A restart is read from either trend, so a status speaks only when neither read brought a row. */
+        /* "None" needs a checkpoint row or a whole list of instance events: a clean restart resets no statistics, so the server trend cannot say it. */
         var restarts = checkpoints.Where(p => p.Restart).Select(p => new Mark(p.CollectionTimeUtc, "Postmaster restart"))
             .Concat(server.Where(p => p.CounterReset).Select(p => new Mark(p.CollectionTimeUtc, "Stats reset or crash restart")))
+            .Concat(reads.Events.Rows.Where(e => e.EventKind is "restart" or "failover").Select(e => new Mark(e.EventTimeUtc, PgDisplay.EventWords(e.EventKind) + " (instance event)")))
             .ToList();
-        var restartStatus = checkpoints.Count == 0 && server.Count == 0 && reads.Server.Status is not null ? reads.Checkpoints.Status : null;
+        var eventsAnswered = reads.Events.Status is null && !reads.Events.Truncated;
+        var restartStatus = checkpoints.Count == 0 && !eventsAnswered ? reads.Checkpoints.Status ?? "Restarts were not measured in this window." : null;
 
         var rows = new List<Row>
         {
@@ -128,7 +130,7 @@ internal static class PgTimelineModel
                 reads.Vacuum.Rows.Select(r => new Mark(r.OccurredAtUtc, AutovacuumText(r))),
                 reads.Vacuum.Truncated ? VacuumLimit : 0),
             MakeRow("events", "Instance events", "#ce93d8", reads.Events.Status, NoneReported,
-                reads.Events.Rows.Select(r => new Mark(r.EventTimeUtc, r.EventKind)),
+                reads.Events.Rows.Select(r => new Mark(r.EventTimeUtc, PgDisplay.EventWords(r.EventKind))),
                 reads.Events.Truncated ? EventsLimit : 0),
             MakeRow("alerts", "Alerts", "#ff7043", reads.Alerts.Status, NoneReported,
                 reads.Alerts.Rows.Where(a => a.AlertTime > startUtc && a.AlertTime <= endUtc)

@@ -7,7 +7,7 @@
  */
 
 import { fmtMs, fmtInt, fmtNum, fmtPct, fmtBytes, el, disclosure, trendSubject } from "../../util.js";
-import { detailColumn, logFamilyWord, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
+import { detailColumn, logFamilyWord, firstSentence, spillWord, eventWords, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal, drawController } from "../../panels.js";
 import { panelSlot } from "../../refresh-in-place.js";
@@ -321,7 +321,7 @@ export const PG_DEADLOCK_COLUMNS = [
 export const PG_LOG_EVENT_COLUMNS = [
   { key: "occurred_at", label: "When", format: "time" },
   { key: "family", label: "Family", small: true, display: (r) => logFamilyWord(r.family) ?? "—", sortValue: (r) => logFamilyWord(r.family) },
-  { key: "severity", label: "Severity", format: "status", small: true },
+  { key: "severity", label: "Severity", format: "status", small: true, cellClass: (r) => (/^(FATAL|PANIC)$/.test(r.severity) ? "sev-Critical" : r.severity === "ERROR" ? "sev-Warning" : null) },
   { key: "sqlstate", label: "SQLSTATE", small: true },
   { key: "database_name", label: "Database" },
   { key: "user_name", label: "User" },
@@ -337,10 +337,10 @@ export const PG_LOG_EVENT_COLUMNS = [
 /* #12056: the control plane's own events (failover, restart, parameter change, maintenance, low storage) of an Aurora or RDS instance. */
 export const PG_INSTANCE_EVENT_COLUMNS = [
   { key: "event_time", label: "When", format: "time" },
-  { key: "event_kind", label: "Kind", small: true },
+  { key: "event_kind", label: "Kind", small: true, display: (r) => eventWords(r.event_kind) ?? "—", sortValue: (r) => eventWords(r.event_kind) },
   { key: "source_type", label: "Source", small: true },
   { key: "source_id", label: "Instance or cluster" },
-  { key: "categories", label: "Categories", small: true },
+  { key: "categories", label: "Categories", small: true, display: (r) => eventWords(r.categories) ?? "—", sortValue: (r) => eventWords(r.categories) },
   { key: "message", label: "Message" },
 ];
 
@@ -353,13 +353,15 @@ const SIGNAL_VALUE_TEXT = {
 };
 /* #13303: every IOPS figure is a rate, except Aurora's volume counts, which are totals of five minutes. */
 const isPerSecond = (row) => String(row.unit).toLowerCase() === "count" && /iops$/i.test(row.metric) && !/^Volume/.test(row.metric);
+/* A count is whole, but a small average (a queue depth of 0.4) keeps its decimals. */
+const signalNumber = (v) => (v != null && (Number.isInteger(v) || Math.abs(v) >= 10) ? fmtInt(v) : fmtNum(v, 2));
 const signalValueText = (row) => SIGNAL_VALUE_TEXT[String(row.unit).toLowerCase()];
 
 /* #12056: the newest CloudWatch datapoint of each metric the same read carries beside the events. Every row has its own time, because a
    metric the exporter had not reached yet is older than its neighbours and the grid must not pass it off as current. */
 export const PG_INSTANCE_SIGNAL_COLUMNS = [
   { key: "metric", label: "Metric" },
-  { key: "value", label: "Value", align: "right", display: (row) => (signalValueText(row) ? signalValueText(row)(row.value) : fmtNum(row.value, 2)), sortValue: (row) => row.value },
+  { key: "value", label: "Value", align: "right", display: (row) => (signalValueText(row) ? signalValueText(row)(row.value) : String(row.unit).toLowerCase() === "count" ? signalNumber(row.value) : fmtNum(row.value, 2)), sortValue: (row) => row.value },
   { key: "unit", label: "Unit", small: true, display: (row) => (signalValueText(row) ? "" : isPerSecond(row) ? "per second" : row.unit) },
   { key: "metric_time", label: "Reading from", format: "time" },
   { key: "age_minutes", label: "Age (min)", format: "int", small: true },
@@ -402,15 +404,17 @@ export function pgInstanceSignalsNoteShort(data) {
 /* #13186: the cluster and maintenance notes explain their rows by the read's field names, so the page says one sentence over rows. */
 export function pgClusterMembersNoteShort(data) {
   if (!data || !Array.isArray(data.cluster_members) || data.cluster_members.length === 0) return null;
-  return "The newest snapshot of the cluster."
-    + (data.cluster_members.some((m) => m.pending_reboot != null) ? " Yes under Reboot pending means a changed setting waits for a restart." : "");
+  return data.cluster_members.some((m) => m.pending_reboot != null) ? "Yes under Reboot pending means a changed setting waits for a restart." : null;
 }
+
+/** The read's cluster note, or null over rows for which the panel has nothing to add to its subtitle. */
+export const pgClusterNote = (data, short) => (!data || (hasRows(data, "cluster_members") && !short(data)) ? null : data.cluster_note);
 
 /* #13208: an empty list is quiet only with the time of a snapshot whose run read it. Otherwise the note says why the list is empty. */
 export function pgPendingMaintenanceNoteShort(data) {
   if (!data || !Array.isArray(data.pending_maintenance)) return null;
   const at = data.pending_maintenance_read_at ? " at " + data.pending_maintenance_read_at : "";
-  if (data.pending_maintenance.length > 0) return "Work the provider has queued or offers, as of the newest snapshot" + at + ".";
+  if (data.pending_maintenance.length > 0) return !at ? null : "Work the provider has queued or offers, as of the newest snapshot" + at + ".";
   return at ? "Nothing is queued, as of the newest snapshot" + at + "." : null;
 }
 
@@ -446,7 +450,7 @@ export const eventsEmptyText = (own) => (data) => {
   return failed ? own + " " + noteReason(failed) : null;
 };
 export const cloudMetricsNoteShort = cloudNoteShort("instance_signals", "signals_note", "Each row is the newest reading of one metric, with its own time.");
-export const cloudInstancesNoteShort = cloudNoteShort("cluster_members", "cluster_note", "The newest snapshot of the instances.");
+export const cloudInstancesNoteShort = cloudNoteShort("cluster_members", "cluster_note", null);
 export function cloudMaintenanceNoteShort(data) {
   if (!data) return null;
   /* A run that did not look or was refused has its reason after the first sentence. A failed run has only the first one. */
@@ -488,7 +492,7 @@ export const PG_COLUMN_STATS_COLUMNS = [
   { key: "schema_name", label: "Schema" },
   { key: "table_name", label: "Table" },
   { key: "column_name", label: "Column" },
-  { key: "n_distinct", label: "n_distinct", format: "num2" },
+  { key: "n_distinct", label: "n_distinct", format: "num2", display: (r) => (r.n_distinct > 0 ? fmtInt(r.n_distinct) : fmtNum(r.n_distinct, 2)), sortValue: (r) => r.n_distinct },
   { key: "correlation", label: "Correlation", format: "num2" },
   { key: "null_frac", label: "Null Frac", format: "num2" },
   { key: "top_value_frequency", label: "Top Value Freq", format: "num2" },
@@ -504,10 +508,10 @@ export const PG_CRON_JOB_COLUMNS = [
   { key: "schedule", label: "Schedule" },
   { key: "active", label: "Active", format: "bool" },
   { key: "runs", label: "Runs", format: "int" },
-  { key: "failures", label: "Failures", format: "int" },
+  { key: "failures", label: "Failures", format: "int", cellClass: (r) => (r.failures > 0 ? "sev-Warning" : null) },
   { key: "avg_duration_seconds", label: "Avg Seconds", format: "num2" },
   { key: "max_duration_seconds", label: "Max Seconds", format: "num2" },
-  { key: "last_run.status", label: "Last Run" },
+  { key: "last_run.status", label: "Last Run", cellClass: (r) => (r.last_run && r.last_run.status === "failed" ? "sev-Warning" : null) },
   { key: "last_run.ended", label: "Last Run Ended", format: "time" },
   { key: "last_failure.message", label: "Last Failure" },
 ];
@@ -746,9 +750,10 @@ export const PG_PLAN_CAPTURE_READINESS_COLUMNS = [
     /* #8912: an engine limit (plan_attribution on Aurora before PostgreSQL 14, log_capture on Azure HorizonDB) is not a "no" to act on, so it says what it is. From 14 the row reads "no" and its fix names log_destination (#12048). */
     display: planFacetReadyText,
     copyValue: planFacetReadyText,
+    cellClass: (row) => (planFacetReadyText(row) === "no" ? "sev-Warning" : null),
     sortValue: (row) => (row.is_satisfied === true ? 2 : planFacetUnconfirmed(row) || row.engine_limit === true ? 1 : 0),
   },
-  { key: "observed", label: "Observed", mono: true, display: (row) => (planFacetUnconfirmed(row) ? "not listed" : row.observed ?? "—"), sortValue: (row) => row.observed },
+  { key: "observed", label: "Observed", mono: true, wrap: true, cellClass: () => "flow-cell", display: (row) => (planFacetUnconfirmed(row) ? "not listed" : row.observed ?? "—"), sortValue: (row) => row.observed },
   detailColumn("detail", "What it means and the fix", (text) => firstSentence(text, 110) || null,
     "The first sentence of what this setting does to plan capture and how to change it. Click for the full text.",
     { wrap: true, detailRepeats: true, detailMax: 120, cellClass: () => "flow-cell" }),

@@ -669,7 +669,7 @@ let tabNoteKey = null;
 
 /** Put the tab's note in `slot`, unless the note already there says the same: that node stays where it is (#11981). True when the note was drawn again. */
 function showTabNote(slot, tab, reach) {
-  const note = tabNote(tab, reach);
+  const note = tabNote(tab, reach, serverIsAurora(current.server));
   const key = note ? note.textContent + "\u0000" + (tab.noteInfo || "") : "";
   if (key === tabNoteKey) return false;
   tabNoteKey = key;

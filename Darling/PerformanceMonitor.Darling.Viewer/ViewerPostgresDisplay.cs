@@ -2059,6 +2059,13 @@ internal static class PgDisplay
         public string Message { get; init; } = "";
     }
 
+    /// <summary>A cloud event kind or category list in words: "low_storage" reads "Low storage".</summary>
+    internal static string EventWords(string? text)
+    {
+        var words = (text ?? "").Replace('_', ' ').Trim();
+        return words.Length == 0 ? "" : char.ToUpperInvariant(words[0]) + words[1..];
+    }
+
     internal static List<InstanceEventRow> InstanceEventRows(IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceEventRow> rows)
     {
         ArgumentNullException.ThrowIfNull(rows);
@@ -2067,10 +2074,10 @@ internal static class PgDisplay
         {
             EventTime = Timestamp(r.EventTimeUtc),
             EventTimeUtc = r.EventTimeUtc,
-            EventKind = r.EventKind,
+            EventKind = EventWords(r.EventKind),
             SourceType = r.SourceType,
             SourceId = r.SourceId,
-            Categories = r.Categories,
+            Categories = EventWords(r.Categories),
             Message = r.Message,
         }).ToList();
     }
@@ -2091,7 +2098,9 @@ internal static class PgDisplay
             : IsByteRate ? Bytes((long)Value) + "/s"
             : IsMicroseconds ? Microseconds(Value)
             : IsMilliseconds ? Microseconds(Value * 1000)
-            : Value.ToString("N2", CultureInfo.CurrentCulture);
+            : Value.ToString(IsWholeCount ? "N0" : "N2", CultureInfo.CurrentCulture);
+        /// <summary>A count is whole, but a small average (a queue depth of 0.4) keeps its decimals.</summary>
+        private bool IsWholeCount => string.Equals(Unit, "count", StringComparison.OrdinalIgnoreCase) && (Value == Math.Floor(Value) || Math.Abs(Value) >= 10);
         /// <summary>Blank when <see cref="ValueText"/> carries its own unit.</summary>
         public string UnitText => IsBytes || IsByteRate || IsMicroseconds || IsMilliseconds ? "" : IsPerSecond ? "per second" : Unit;
         /// <summary>#13303: every IOPS figure is a rate, except Aurora's volume counts, which are totals of five minutes.</summary>
@@ -3100,6 +3109,7 @@ internal static class PgDisplay
         public double? AvgSeconds { get; init; }
         public double? MaxSeconds { get; init; }
         public string Outcome { get; init; } = "";
+        public bool HasFailures => Failures > 0;
         public string LastRunEnded { get; init; } = "";
         public DateTime? LastRunEndedUtc { get; init; }
         /// <summary>The newest failure's message, or the reason a job shows no run.</summary>
@@ -3911,6 +3921,8 @@ internal static class PgDisplay
         /* Words, not a checkbox or a bare bool: "False" beside a remedy sentence reads as a failure rather than as a
            step not yet taken. */
         public string Satisfied { get; init; } = "";
+        /// <summary>A "no" to act on. auto_explain never appears in pg_available_extensions, so its "no" is not one.</summary>
+        public bool IsUnready => Satisfied == "no" && FacetName != "extension_available";
         public string Observed { get; init; } = "";
         public string Detail { get; init; } = "";
         public string CaptureTime { get; init; } = "";
