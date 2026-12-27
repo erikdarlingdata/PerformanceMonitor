@@ -249,15 +249,16 @@ public partial class ViewerServerTab
                 WaitStatsReads.TrendsByTypes(selected.Select(s => s.DisplayName).ToList(), startUtc, endUtc));
             if (gen != _waitStatsPickerGen) return;
 
+            /* Before the watched-range read, so a failed one does not take the note with it. */
+            ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, selected.Select(s => s.DisplayName)
+                .Where(name => !trendsByType.TryGetValue(name, out var points) || points.Count == 0).ToList());
+
             string? unwatched = null;
             if (!selected.Any(s => trendsByType.TryGetValue(s.DisplayName, out var points) && points.Count > 0))
             {
                 unwatched = await Timed(timer, "Wait Stats watched range read", UnwatchedSentenceAsync("wait_stats", startUtc, endUtc));
                 if (gen != _waitStatsPickerGen) return;
             }
-
-            ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, selected.Select(s => s.DisplayName)
-                .Where(name => !trendsByType.TryGetValue(name, out var points) || points.Count == 0).ToList());
 
             ClientStep(timer, "Wait Stats chart draw", () =>
             {
