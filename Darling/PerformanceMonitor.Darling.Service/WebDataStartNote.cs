@@ -837,7 +837,7 @@ internal static class WebDataStartNote
 
             if (verdict.Kind is WatchKind.NotWatched or WatchKind.NotHeld)
             {
-                return Explained(payload, verdict.Sentence!, verdict.State);
+                return Explained(payload, verdict.BetweenRuns ? WatchedRange.DidNotRun(collector) : verdict.Sentence!, verdict.State);
             }
 
             if (range.OkRuns == 0)

@@ -427,7 +427,7 @@ public sealed record WatchedRange(
             /* Rows in the range show that something looked, so a banner above rows keeps the all-clear. */
             if (LiesBetweenRuns && !CatchesUp && !overRows)
             {
-                return new(WatchKind.NotWatched, $"The {CollectorName} collector runs {HowOften(IntervalMinutes)}, and no run falls in this range.") { BetweenRuns = true };
+                return new(WatchKind.NotWatched, $"No run of the {CollectorName} collector falls in this range. Its schedule is {HowOften(IntervalMinutes)}.") { BetweenRuns = true };
             }
 
             return new(WatchKind.AllClear, null, from, to);
