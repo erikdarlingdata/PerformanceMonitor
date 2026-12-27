@@ -72,11 +72,11 @@ deadlocks AS (
     @"SELECT /*SCOPE:*/ AS session_scope, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms
     FROM v_dmv_blocking_snapshots
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3/*scope*/", new[] { "session_scope" }, reportCount: true) + "," + BlockingWaits.HourlyChosenWaitsSql(
-    "blk", "bpr_waits", "dmv_waits", "TIMESTAMP '2000-01-01'", dmvTimeColumn: "collection_time",
+    "blk", "bpr_waits", "dmv_waits", "TIMESTAMP '2000-01-01'", partitionColumns: new[] { "session_scope" }, dmvTimeColumn: "collection_time",
     dialect: BlockingWaits.SqlDialect.DuckDb, reportCount: true) + $@",
 bpr AS (
     /* #5644: counts WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the alert, the Overview tile
-       and the analysis fact share), bucketed on the day of the wait's longest report. Each hour takes its report waits
+       and the analysis fact share), bucketed on the day of the wait's longest report. Each hour of a session_scope takes its report waits
        when it has any, else its DMV snapshot waits (BlockingWaits.HourlyChosenWaitsSql), as Darling's summary does. */
     SELECT date_trunc('day', event_time) AS d, COUNT(*) AS c, MAX(wait_time_ms) AS max_wait_ms,
            CAST(SUM(wait_reports) AS BIGINT) AS reports, COUNT(*) FILTER (WHERE from_xe) AS xe_c

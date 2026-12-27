@@ -706,8 +706,8 @@ LIMIT $4";
 
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc: null);
 
-        /* blocking_count prefers the blocked-process-report; falls back to the always-on DMV snapshot when
-           BPR captured nothing (AWS RDS). latest_event_time includes DMV blocking recency too. */
+        /* blocking_count takes the blocked process reports of each session_scope, else its DMV snapshot waits (AWS RDS
+           writes no reports). latest_event_time includes DMV blocking recency too. */
         /* #5644: the count is WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the Overview tile, the
            alert and the analysis fact share): SQL Server writes a report for a still-blocked session every threshold
            seconds, so one one-minute wait put about eleven on this badge beside a tile that said 1. */
@@ -721,7 +721,7 @@ WITH " + BlockingWaits.WaitsCteSql(
     FROM v_dmv_blocking_snapshots
     WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3", new[] { "session_scope" }) + @"
 SELECT
-    COALESCE(NULLIF((SELECT COUNT(*) FROM xe_waits), 0), (SELECT COUNT(*) FROM dmv_waits)) AS blocking_count,
+    " + BlockingWaits.ChosenWaitCountSql("xe_waits", "dmv_waits", new[] { "session_scope" }) + @" AS blocking_count,
     (SELECT " + StoredEventCopies.DeadlockDistinctCount + @" FROM v_deadlocks AS dl WHERE server_id = $1 AND deadlock_time > $2 AND deadlock_time <= $3) AS deadlock_count,
     (SELECT MAX(t) FROM (
         SELECT MAX(event_time) AS t FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3") + @" AS ev

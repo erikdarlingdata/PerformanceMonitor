@@ -279,6 +279,22 @@ public static class BlockingWaits
 )";
     }
 
+    /// <summary>
+    /// #13667: a relation for a FROM clause, in either store: the rows of <paramref name="dmvWaits"/> whose partition holds no wait in
+    /// <paramref name="xeWaits"/>. Together with all of <paramref name="xeWaits"/> they are the waits the blocking alert counts over one
+    /// window (<c>AlertContextBuilders.BlockingWaitRows</c>). Both are <see cref="WaitsCteSql"/> CTEs that carry the
+    /// <paramref name="partitionColumns"/>, which are never NULL. Without partition columns one XE wait hides every DMV wait.
+    /// </summary>
+    public static string DmvWaitsWithoutXeSql(string xeWaits, string dmvWaits, IReadOnlyList<string>? partitionColumns = null)
+    {
+        var match = string.Join(" AND ", (partitionColumns ?? Array.Empty<string>()).Select(c => $"x.{c} = d.{c}"));
+        return $"(SELECT d.* FROM {dmvWaits} AS d WHERE NOT EXISTS (SELECT 1 FROM {xeWaits} AS x{(match.Length == 0 ? string.Empty : " WHERE " + match)}))";
+    }
+
+    /// <summary>#13667: the number of waits over one window as a scalar: every XE wait plus the <see cref="DmvWaitsWithoutXeSql"/> rows.</summary>
+    public static string ChosenWaitCountSql(string xeWaits, string dmvWaits, IReadOnlyList<string>? partitionColumns = null) =>
+        $"((SELECT COUNT(*) FROM {xeWaits}) + (SELECT COUNT(*) FROM {DmvWaitsWithoutXeSql(xeWaits, dmvWaits, partitionColumns)} AS u))";
+
     /// <summary>"a, b, " for the columns with the alias prefix, or empty: a SELECT list prefix.</summary>
     private static string PartitionList(IReadOnlyList<string>? columns, string alias) =>
         columns is { Count: > 0 } ? string.Concat(columns.Select(c => alias + c + ", ")) : string.Empty;

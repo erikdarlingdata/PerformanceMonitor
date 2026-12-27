@@ -196,7 +196,7 @@ LIMIT 1";
         /* Blocking count in last hour - uses XE blocked process reports */
         using (var cmd = connection.CreateCommand())
         {
-            /* Prefer the blocked-process-report; fall back to the always-on DMV snapshot (AWS RDS).
+            /* The blocked process reports of each session_scope, else its DMV snapshot waits (AWS RDS writes no reports).
                #5644 W1: both sides count WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the
                alert engine, the analysis fact and Darling's fleet tile share): SQL Server writes a report for a
                still-blocked session every threshold seconds, so one one-minute wait counted about eleven times. */
@@ -208,9 +208,7 @@ WITH " + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "dmv_waits",
                 @"SELECT /*SCOPE:*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms
     FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND event_time >= $2" + eventEnd + SeparatelyMonitoredScope.BprFilter(separate, separateAt), new[] { "session_scope" }) + @"
-SELECT COALESCE(NULLIF(
-    (SELECT COUNT(*) FROM xe_waits), 0),
-    (SELECT COUNT(*) FROM dmv_waits))", perDatabase));
+SELECT " + BlockingWaits.ChosenWaitCountSql("xe_waits", "dmv_waits", new[] { "session_scope" }), perDatabase));
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
             cmd.Parameters.Add(new DuckDBParameter { Value = oneHourAgo });
             if (asOfUtc is { } blockingEnd)
