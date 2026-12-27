@@ -30,6 +30,7 @@ namespace Lite.Tests;
 /// <c>LiteAlertForwardingTests</c> (same collection) rewrites <c>App.AlertCooldownMinutes</c> while this class's apply runs.
 /// </summary>
 [Collection("app-alert-statics")]
+[InMemoryCredentials]
 public sealed class SettingsWindowTabsLiteTests : IDisposable
 {
     private readonly string _configDir = Path.Combine(Path.GetTempPath(), $"lite-settings-tabs-{Guid.NewGuid():N}");
@@ -306,6 +307,7 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         ((TextBox)window.FindName("AlertLrqExcludedLoginsBox")).Text = "edited_login";
         ((TextBox)window.FindName("AlertExcludedVolumesBox")).Text = "E:\\";
         Apply(window);
+        window.ListTextsSaved();
         Assert.Equal(new[] { "edited_login" }, App.AlertLongRunningQueryExcludedLogins);
 
         SetLists("tool", "T:\\");
@@ -638,7 +640,6 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
     {
         WithLiveSmtp(window =>
         {
-            using var credentials = CredentialService.UseStoreForCurrentTest(new InMemoryCredentialStore());
             Assert.Null(App.SaveSmtpPassword("saved-value"));
             App.SmtpUsername = "ops";
             window.SmtpPasswordBox.Password = typed ?? "saved-value";
