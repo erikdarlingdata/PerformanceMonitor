@@ -164,7 +164,7 @@ internal static class DarlingServerOfflineNote
 
     /// <summary>When a server was added, for a range that ends before that and holds no run of it (#13734). A server removed and added again
     /// can have runs from before. $1 server_id, $2/$3 range.</summary>
-    internal const string AddedAfterRangeSql = """
+    internal const string AddedAfterRangeSql = $"""
         SELECT s.created_date
         FROM collect.servers AS s
         WHERE s.server_id = $1
@@ -176,6 +176,7 @@ internal static class DarlingServerOfflineNote
             WHERE c.server_id = $1
             AND   c.collection_time > $2
             AND   c.collection_time <= $3
+            AND   {CollectionCycleRow.NotCycleRowSql}
         )
         """;
 
