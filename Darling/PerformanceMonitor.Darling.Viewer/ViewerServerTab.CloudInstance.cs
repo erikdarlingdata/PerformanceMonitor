@@ -72,7 +72,9 @@ public partial class ViewerServerTab
         var stopped = page.Rows.Count > 0 ? await CloudNoteOrNullAsync(_dataService.GetCloudEventsStoppedReasonAsync(_server, endUtc), "instance_cloud_events") : null;
         var partRead = page.Rows.Count > 0
             ? await _dataService.GetEventsPartReadNoteAsync(_server.ServerId, "instance_cloud_events", startUtc, endUtc, BannerTime) : null;
-        ShowNote(CloudEventsNote, stopped is null && partRead is not null
+        var noId = page.Rows.Count > 0 ? null : AzureEventsIdNote(_server, 0) ?? GoogleResourceNameNote(_server, 0, events: true);
+        var failedRun = noId is null ? await _dataService.GetEventsFailedRunAsync(_server.ServerId, "instance_cloud_events", startUtc, endUtc) : null;
+        ShowNote(CloudEventsNote, WithFailedRun(stopped is null && partRead is not null
             ? new PanelNoteText(partRead, $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
             : stopped is not null
             ? new PanelNoteText($"Events after the last read are not here yet: {stopped}", (partRead is null ? "" : partRead + " ") + $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
@@ -81,14 +83,14 @@ public partial class ViewerServerTab
                 IsSqlServerOnRds
                     ? "When is the time AWS stamped on the event. One restart sends two events, one before it and one after."
                     : $"When is the time {(_server.IsAzureSql ? "Azure" : "Google")} stamped on the event.")
-            : AzureEventsIdNote(_server, 0) ?? GoogleResourceNameNote(_server, 0, events: true) ?? await CloudEmptyNoteAsync("instance_cloud_events",
+            : noId ?? await CloudEmptyNoteAsync("instance_cloud_events",
                 "No restart, failover or change was stored in this window.",
                 _server.IsAzureSql
                     ? "The Azure Activity Log held none, or the collector has not read the window yet. It needs the Monitoring Reader role on the server or instance."
                     : IsSqlServerOnRds
                     ? "The RDS event list held none, or the collector has not read the window yet. It needs rds:DescribeEvents and rds:DescribeDBInstances."
                     : "The Google Cloud operations list held none, or the collector has not read the window yet. It needs roles/cloudsql.viewer on the project.",
-                startUtc, endUtc));
+                startUtc, endUtc), failedRun, BannerTime));
     }
 
     private async Task LoadCloudSignalsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)

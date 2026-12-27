@@ -93,7 +93,10 @@ public static class DarlingPgInstanceEventsReader
         AND   e.event_time <= $3
         AND   e.collection_time >= $2
         AND   ($4::text IS NULL OR e.event_kind = $4)
-        AND   (NOT $6::boolean OR COALESCE(e.event_kind, 'other') <> 'other' OR e.categories ILIKE '%configuration change%')
+        AND   (NOT $6::boolean OR COALESCE(e.event_kind, 'other') <> 'other' OR e.categories ILIKE '%configuration change%'
+               OR (e.source_type IN ('cloudsql-instance', 'alloydb-instance', 'alloydb-cluster') AND lower(e.categories) = 'update')
+               OR (e.source_type IN ('flexible-server', 'horizondb-cluster')
+                   AND lower(e.categories) IN ('flexibleservers/write', 'flexibleservers/configurations/write', 'clusters/write', 'clusters/pools/write')))
         ORDER BY e.event_time DESC, e.source_id
         LIMIT $5
         """;
@@ -289,6 +292,7 @@ public static class DarlingPgInstanceEventsReader
     /// The events of the window, newest first. <paramref name="excludeOther"/> leaves out the routine events <c>RdsEventsReader.Classify</c> sorts
     /// into <c>other</c> (the daily automated backup, for one), for the Daily Health Report (#12056). A storage, class or Multi-AZ change is
     /// <c>other</c> too, but RDS files it under "configuration change", so it stays (#13242).
+    /// A settings change at Google or Azure has the operation's own name as its category, so it stays by that name (#13419).
     /// </summary>
     public static async Task<PgInstanceEventsPage> GetEventsAsync(
         NpgsqlDataSource dataSource,

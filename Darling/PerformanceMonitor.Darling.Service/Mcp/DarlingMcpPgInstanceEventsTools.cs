@@ -187,6 +187,8 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 eventsNote = await CollectorWatchReader.PartReadNoteAsync(
                     postgres, resolved.ServerId, "pg_instance_events", windowStart, windowEnd,
                     onFailure: ex => logger?.LogWarning(ex, "Whether a read of {Collector} was cut could not be read.", "pg_instance_events"), cancellationToken: cancellationToken);
+                (_, failedNote, _) = await FailedRunsAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", windowStart, windowEnd, provider, log, logger, cancellationToken, hasRows: true);
             }
 
             var truncated = page.Rows.Count > limit;
@@ -316,53 +318,16 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// What the window's failed runs say about an empty list (#12056, #13326), so that a failed run does not read as 'AWS recorded none'. <c>Verdict</c> is
     /// <see cref="CollectorWatchReader"/>'s, the one the Viewer shows, or null when no run failed. <c>Status</c> is the <c>unavailable</c> answer when no read covered
     /// any of the window. <c>Failure</c> is the newest failure, to stand beside any other verdict. It is null only when the window was covered and a good run came after
-    /// the failure. An error is named by its class, never by AWS's text.
+    /// the failure. An error is named by its class, never by AWS's text. With <paramref name="hasRows"/> the answer has events, so <c>Status</c> is null.
     /// </summary>
     internal static async Task<(string? Status, string? Failure, WatchVerdict? Verdict)> FailedRunsAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, DateTime windowStart, DateTime windowEnd, string provider, string log,
-        ILogger? logger, CancellationToken cancellationToken)
+        ILogger? logger, CancellationToken cancellationToken, bool hasRows = false)
     {
-        string status;
-        string? storedMessage;
-        DateTime observed;
-        bool anyGood, goodAfter;
-
+        CollectorWatchReader.FailedRun? run;
         try
         {
-            await using var command = postgres.CreateCommand($"""
-                SELECT status, error_message, collection_time, any_good,
-                       EXISTS (
-                           SELECT 1
-                           FROM collection_log
-                           WHERE server_id = $1 AND collector_name = $4 AND collection_time > runs.collection_time AND {CollectorWatchRules.GoodRunPredicateSql}
-                       )
-                FROM (
-                    SELECT status, error_message, collection_time, log_id, {CollectorWatchRules.GoodRunPredicateSql} AS good,
-                           bool_or({CollectorWatchRules.GoodRunPredicateSql}) OVER () AS any_good
-                    FROM collection_log
-                    WHERE server_id = $1 AND collector_name = $4 AND collection_time > $2 AND collection_time <= $3
-                ) AS runs
-                WHERE NOT good
-                ORDER BY collection_time DESC, log_id DESC
-                LIMIT 1
-                """);
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            DarlingMcpReadParameters.AddInt(command, serverId);
-            DarlingMcpReadParameters.AddTimestamp(command, windowStart);
-            DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
-            command.Parameters.Add(new NpgsqlParameter { Value = collectorName });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                return (null, null, null);
-            }
-
-            status = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
-            storedMessage = reader.IsDBNull(1) ? null : reader.GetString(1);
-            observed = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
-            anyGood = !reader.IsDBNull(3) && reader.GetBoolean(3);
-            goodAfter = reader.GetBoolean(4);
+            run = await CollectorWatchReader.NewestFailedRunAsync(postgres, serverId, collectorName, windowStart, windowEnd, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -370,9 +335,15 @@ public sealed class DarlingMcpPgInstanceEventsTools
             return (null, null, null);
         }
 
+        if (run is null)
+        {
+            return (null, null, null);
+        }
+
+        var (status, storedMessage, observed) = (run.Status, run.StoredMessage, run.AtUtc);
         /* A refusal and a run that did not look store a sentence that says what to grant or set. */
-        var notLooked = CollectorHealthClassifier.DidNotLookReason(storedMessage);
-        var reason = notLooked ?? (status == CollectorRuntimePrecondition.DegradedStatus && !string.IsNullOrWhiteSpace(storedMessage) ? storedMessage : null);
+        var notLooked = run.NotLooked;
+        var reason = run.Reason;
         var ended = notLooked is not null
             ? $"read nothing at {McpHelpers.FormatUtcInstant(observed)}"
             : $"ended as {(status.Length == 0 ? "an unknown status" : status)} at {McpHelpers.FormatUtcInstant(observed)}"
@@ -382,13 +353,13 @@ public sealed class DarlingMcpPgInstanceEventsTools
         var verdict = await JudgeAsync(postgres, serverId, collectorName, windowStart, windowEnd, logger, cancellationToken);
 
         /* The judge allows a gap at the window's end, so a covered window can end in failures that no read has made up for yet. */
-        if (verdict.IsAllClear && goodAfter)
+        if (run.MadeUpFor(verdict))
         {
             return (null, null, verdict);
         }
 
         /* These have a sentence of their own, so the failure goes beside it. */
-        if (anyGood || verdict.Kind is WatchKind.AllClear or WatchKind.PartlyWatched or WatchKind.NotHeld)
+        if (hasRows || run.AnyGood || verdict.Kind is WatchKind.AllClear or WatchKind.PartlyWatched or WatchKind.NotHeld)
         {
             return (null, $"The newest failed run of the {collectorName} collector in this window {ended}. {why}", verdict);
         }

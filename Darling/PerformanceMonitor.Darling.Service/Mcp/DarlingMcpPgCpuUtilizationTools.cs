@@ -88,6 +88,13 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                     return McpHelpers.Status("precondition", missingSetting);
                 }
 
+                /* #13452: a refused read is stored with the permission it lacks. */
+                if (await DarlingRuntimePrecondition.StatusAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "pg_cpu_utilization", cancellationToken) is { } refused)
+                {
+                    return refused;
+                }
+
                 var stock = await DarlingPgRdsOnlyStatus.StatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, windowEnd, "pg_cpu_utilization",
                     "That collector reads the cloud provider's own monitoring, which a self-hosted server does not have",

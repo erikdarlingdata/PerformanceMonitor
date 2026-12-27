@@ -194,6 +194,19 @@ public sealed class DailyHealthReportInstanceEventsTests
             Assert.Equal(["failover", "configuration_change"], Assert.Single(withChange.Servers, s => s.ServerId == PgServerId).InstanceEvents.Select(e => e.Kind));
             Assert.Contains("Configuration change", DailyHealthReportBuilder.Render(withChange).Html, StringComparison.Ordinal);
 
+            /* #13419: a settings change at Google or Azure is kept by its operation's name, and their routine operations are not. */
+            foreach (var (source, category) in new[]
+            {
+                ("cloudsql-instance", "UPDATE"), ("alloydb-cluster", "update"), ("flexible-server", "flexibleServers/write"),
+                ("cloudsql-instance", "CLONE"), ("alloydb-instance", "create"), ("flexible-server", "flexibleServers/backups/write"), ("db-instance", "update"),
+            })
+            {
+                await InsertEventAsync(connection, ct, PgServerId, PgServerName, now.AddMinutes(-20), "other", source + " " + category, category, source);
+            }
+
+            var withCloud = Assert.Single((await builder.BuildDataAsync(now, ct)).Servers, s => s.ServerId == PgServerId);
+            Assert.Equal(5, withCloud.InstanceEventTotal);
+
             bodySucceeded = true;
         }
         finally
@@ -206,14 +219,14 @@ public sealed class DailyHealthReportInstanceEventsTests
         new("Daily Health Report", End.AddHours(-24), End, new DateOnly(2026, 10, 31), "UTC", servers);
 
     private static Task InsertEventAsync(
-        NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime eventTimeUtc, string kind, string message, string categories = "test") =>
+        NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime eventTimeUtc, string kind, string message, string categories = "test", string source = "db-instance") =>
         DarlingMcpTestData.ExecAsync(
             connection, ct,
             @"INSERT INTO collect.pg_instance_events
                   (collection_id, collection_time, server_id, server_name, event_time, source_type, source_id, event_kind, categories, message)
-              VALUES ($1, $2, $3, $4, $5, 'db-instance', 'solo', $6, $8, $7)",
+              VALUES ($1, $2, $3, $4, $5, $9, 'solo', $6, $8, $7)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow), serverId, serverName,
-            DarlingMcpTestData.Naive(eventTimeUtc), kind, message, categories);
+            DarlingMcpTestData.Naive(eventTimeUtc), kind, message, categories, source);
 
     private static async Task CleanupAsync(NpgsqlConnection connection, CancellationToken ct)
     {
