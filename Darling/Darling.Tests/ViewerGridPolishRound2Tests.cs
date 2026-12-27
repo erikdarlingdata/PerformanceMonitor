@@ -441,6 +441,7 @@ public sealed class ViewerGridPolishRound2Tests
                 ThemeManager.Apply(theme);
                 tab = NewServerTab();
                 var grid = GridColumnLayoutProbe.Detach(tab, gridName);
+                grid.EnableColumnVirtualization = false;
                 var panel = new Grid { Visibility = Visibility.Collapsed };
                 panel.Children.Add(grid);
                 window = new Window { Content = panel, Width = 3000, Height = 600, Left = 0, Top = 0 };
