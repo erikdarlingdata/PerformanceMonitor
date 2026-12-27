@@ -214,7 +214,7 @@ public sealed class PgTargetIoTests
         Assert.Contains("date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01') AS sample_start", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("date_trunc('hour'", sql, StringComparison.Ordinal);
         Assert.Contains("object_type = 'relation'", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(GREATEST(raw_reads, 0))::DOUBLE PRECISION", sql, StringComparison.Ordinal);
+        Assert.Contains("SUM(GREATEST(raw_reads, 0)) FILTER (WHERE raw_read_ms > 0)", sql, StringComparison.Ordinal);
         Assert.Contains("SELECT sample_start AS collection_time, read_ms / reads AS v", sql, StringComparison.Ordinal);
         Assert.Contains("server_id = $1 AND collection_time >= $2 AND collection_time < $3", sql, StringComparison.Ordinal);
     }

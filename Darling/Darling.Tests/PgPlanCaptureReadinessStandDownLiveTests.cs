@@ -242,6 +242,10 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
             await SeedWatchedRangeAsync(connection, now, ct);
+            /* Another collector still reads the server, so the server is not offline. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, 'pg_database_stats', $4, 'SUCCESS', 1)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddMinutes(-361)));
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "UPDATE collection_log SET status = 'ERROR', error_message = 'the log could not be read' WHERE server_id = $1 AND collector_name = $2", ServerId, Collector);
 
