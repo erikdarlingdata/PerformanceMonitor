@@ -206,7 +206,7 @@ internal static partial class PgBouncerConsole
     /// </summary>
     private static bool CannotServe(string? state, string? text) =>
         state is ['5', '3' or '7' or '8', ..]
-        || (state == "08P01" && text is not null && CannotServeTexts.Any(t => text.Contains(t, StringComparison.OrdinalIgnoreCase)));
+        || (state == "08P01" && text is not null && Array.Exists(CannotServeTexts, t => text.Contains(t, StringComparison.OrdinalIgnoreCase)));
 
     private static readonly string[] CannotServeTexts =
         ["server login has been failing", "server shutting down", "pooler is shutting down", "no more connections allowed"];
