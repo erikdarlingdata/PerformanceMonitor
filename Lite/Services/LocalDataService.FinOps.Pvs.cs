@@ -189,7 +189,7 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
 
         /* #13738: a distributed availability group's forwarder reports PRIMARY, so its databases come from a read of their own. */
         var at = PvsSecondaryNote.ScopeTimeUtc(snapshot);
-        var secondary = await SecondaryReplicaScope.ReadAsync(_duckDb, serverId, at, System.Threading.CancellationToken.None);
+        var secondary = await SecondaryReplicaScope.ReadAsync(_duckDb, serverId, at, withForwarders: false, System.Threading.CancellationToken.None);
         var forwarder = await GetPvsForwarderDatabasesAsync(serverId, at);
         return new PvsLatestRead(
             rows, PvsSecondaryNote.WithoutRow(secondary, rows.Select(r => r.DatabaseName), databaseNames, forwarderDatabases: forwarder), unfiltered,

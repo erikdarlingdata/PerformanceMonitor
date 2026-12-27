@@ -190,12 +190,13 @@ public sealed partial class AlertEngine
     private readonly TierEscalation _runnableQueueEscalation = new();
 
     /* #10153: the Wait Pile-up alert, one per server like Poison Wait. The cooldown stamp, the newest collector run fired on (the
-       fresh-sample guard), whether an alert stands, and the sweep time of the last evaluated reading (the stale-incident rule). */
+       fresh-sample guard), what an open alert is about (#13775, absent when none is open), and the sweep time of the last evaluated
+       reading (the stale-incident rule). */
     private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupAlert = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupRunTime = new();
 
-    private readonly ConcurrentDictionary<string, bool> _activeWaitPileupAlert = new();
+    private readonly ConcurrentDictionary<string, IReadOnlyList<WaitPileupShare>> _openWaitPileup = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupEvaluation = new();
 

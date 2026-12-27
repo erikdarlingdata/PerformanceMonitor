@@ -292,9 +292,9 @@ public sealed partial class DarlingMcpDataTools
 
                 if (!everCollected)
                 {
-                    return McpHelpers.Status(
+                    return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, start, end, McpHelpers.Status(
                         "unavailable",
-                        $"No collector runs have EVER been recorded for {resolved.DisplayName}. This is not an empty window: collection has not run at all for this server. Check that the service is running and that the server is enabled for collection; get_collection_health will be equally empty until it does.");
+                        $"No collector runs have EVER been recorded for {resolved.DisplayName}. This is not an empty window: collection has not run at all for this server. Check that the service is running and that the server is enabled for collection; get_collection_health will be equally empty until it does."), cancellationToken);
                 }
 
                 /* #12948: a window with no logged run of any collector was not watched, whatever the filters were. */
@@ -310,12 +310,12 @@ public sealed partial class DarlingMcpDataTools
                 }
 
                 var emptyNotice = DarlingMcpWindowNotice.Build(null, start, "collection_log", emptyAnswer: true) with { WindowState = "not_held" };
-                return McpHelpers.WatchedStatus(McpHelpers.Status(
+                return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, start, end, McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
                     emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                         coveredClaim: "."),
-                    emptyNotice.AsHints()));
+                    emptyNotice.AsHints())), cancellationToken);
             }
 
             var result = rows.Select(r => new

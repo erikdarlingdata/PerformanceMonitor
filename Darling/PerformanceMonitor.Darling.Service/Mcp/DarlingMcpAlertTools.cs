@@ -134,7 +134,7 @@ public sealed partial class DarlingMcpAlertTools
             };
             var notice = DarlingServerResolver.WebAllowedServerIds is not null ? McpWindowNotice.Unavailable : await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.ProbeScoped(postgres, floorSources, coverageServers, since, windowEnd, cancellationToken),
-                since, windowEnd, "wait_stats or pg_database_stats", emptyAnswer: page.Count == 0, logger: logger, cancellationToken: cancellationToken);
+                since, windowEnd, "wait_stats or pg_database_stats", emptyAnswer: page.Count == 0, logger: logger, fleet: serverId is null, cancellationToken: cancellationToken);
 
             if (page.Count == 0)
             {

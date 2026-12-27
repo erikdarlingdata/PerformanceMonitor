@@ -30,7 +30,7 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// #13735: turns the procedure's "Unused Index" rows of a database that is a readable secondary here into review rows with no
+    /// #13735: turns the procedure's "Unused Index" rows of a database that is, or was until recently, a secondary copy here into review rows with no
     /// script, and returns the sentence that says why. Null, with every row as it came, when no row is from such a database.
     /// The procedure's summary rows are its own totals and stay, so changed rows add <see cref="ReadableSecondaryIndexUsage.ProcedureTotalsNote"/>.
     /// </summary>
@@ -39,17 +39,17 @@ public partial class LocalDataService
         var names = details.Select(d => d.DatabaseName).ToList();
         var secondary = await GetReadableSecondaryDatabasesAsync(serverId, names.Select(n => ((string?)n, (DateTime?)null)));
         var changed = false;
-        foreach (var row in details.Where(d => secondary.Contains(d.DatabaseName)
+        foreach (var row in details.Where(d => secondary.NoteOf(d.DatabaseName) is not null
             && d.ConsolidationRule.StartsWith(IndexCleanupRules.UnusedIndex, StringComparison.Ordinal)))
         {
             row.ScriptType = "REVIEW";
-            row.ConsolidationRule = IndexCleanupRules.UnusedOnSecondary;
-            row.AdditionalInfo = ReadableSecondaryIndexUsage.Note;
+            row.ConsolidationRule = secondary.Now.Contains(row.DatabaseName) ? IndexCleanupRules.UnusedOnSecondary : IndexCleanupRules.UnusedAfterSecondary;
+            row.AdditionalInfo = secondary.NoteOf(row.DatabaseName)!;
             row.Script = "";
             changed = true;
         }
 
-        var note = ReadableSecondaryIndexUsage.NoteFor(secondary, names);
+        var note = secondary.NoteFor(names);
         return changed ? note + " " + ReadableSecondaryIndexUsage.ProcedureTotalsNote : note;
     }
 

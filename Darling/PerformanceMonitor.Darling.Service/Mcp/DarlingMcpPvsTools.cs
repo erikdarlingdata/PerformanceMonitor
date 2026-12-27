@@ -120,7 +120,7 @@ public sealed class DarlingMcpPvsTools
             async Task<(string? Note, IReadOnlyCollection<string> Copies)> SecondaryAsync(DateTime? snapshotUtc)
             {
                 var at = PvsSecondaryNote.ScopeTimeUtc(snapshotUtc);
-                var secondary = await PgSecondaryReplicaScope.ReadAsync(postgres, resolved.ServerId, at, null, cancellationToken);
+                var secondary = await PgSecondaryReplicaScope.ReadAsync(postgres, resolved.ServerId, at, withForwarders: false, null, cancellationToken);
                 var forwarder = await PgPvsMissingRowReads.ForwarderDatabasesAsync(postgres, resolved.ServerId, at, McpCommandDeadlines.ReadSeconds, cancellationToken);
                 var note = PvsSecondaryNote.WithoutRow(secondary, rows.Select(r => r.DatabaseName), databaseFilter.Names, databaseFilter.ExcludedNames, forwarder);
                 return (note is not null && PerformanceMonitor.Collectors.PvsStatsCollector.Instance.AppliesTo(await TargetAsync()) ? note : null,

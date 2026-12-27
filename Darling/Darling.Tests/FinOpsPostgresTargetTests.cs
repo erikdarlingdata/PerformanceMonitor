@@ -30,6 +30,7 @@ public sealed class FinOpsPostgresTargetTests
         new { server_name = "BB-AURORA", display_name = "BB-AURORA", engine_kind = "aurora-postgres" },
         new { server_name = "CC-SQL", display_name = "CC-SQL", engine_kind = "sqlserver" },
         new { server_name = "DD-SQL", display_name = "DD-SQL", engine_kind = (string?)null },
+        new { server_name = "10.0.0.9", display_name = "DD-SQL", engine_kind = (string?)null },
     });
 
     private static readonly string OnlyPostgres = JsonSerializer.Serialize(new object[]
@@ -121,7 +122,7 @@ public sealed class FinOpsPostgresTargetTests
         var r = Run("open", Registry);
 
         Assert.Equal("CC-SQL", r.GetProperty("selected").GetString());
-        Assert.Equal(["AA-PG (PostgreSQL)", "BB-AURORA (PostgreSQL)", "CC-SQL", "DD-SQL"], Strings(r.GetProperty("options")));
+        Assert.Equal(["AA-PG (PostgreSQL)", "BB-AURORA (PostgreSQL)", "CC-SQL", "DD-SQL", "DD-SQL (10.0.0.9)"], Strings(r.GetProperty("options")));
     }
 
     /// <summary>#7988: an empty server list is a scoped session's grant and any other session's registry, and the page says which.

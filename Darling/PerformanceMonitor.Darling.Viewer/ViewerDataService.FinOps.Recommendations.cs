@@ -172,7 +172,7 @@ public sealed partial class ViewerDataService
     public async Task<(List<RecommendationRow> Rows, string? SkippedNote, FinOpsCheckFailures Failures)> GetRecommendationsWithNoteAsync(
         int serverId, decimal monthlyCost, CancellationToken cancellationToken = default)
     {
-        var secondary = await PgSecondaryReplicaScope.ReadAsync(_dataSource, serverId, DateTime.UtcNow, logger: null, cancellationToken, withForwarders: true);
+        var secondary = await PgSecondaryReplicaScope.ReadAsync(_dataSource, serverId, DateTime.UtcNow, withForwarders: true, logger: null, cancellationToken);
         var failures = new FinOpsCheckFailures();
         var rows = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(_dataSource, serverId, monthlyCost,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, failures.Add, secondary, cancellationToken: cancellationToken);

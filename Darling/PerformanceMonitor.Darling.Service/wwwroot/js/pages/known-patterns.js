@@ -23,6 +23,7 @@
 import { storeHeaders, el, mount, showRefusal, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, parseUtc, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
 import { METRIC_NAMES } from "../metric-names.js";
 import * as api from "../alerts-api.js";
+import { distinctLabels } from "../server-order.js";
 
 /** The most characters a note holds (KnownPatternMatcher.MaxNoteLength). The server refuses more; the counter only warns early. */
 export const MAX_NOTE = 500;
@@ -180,9 +181,9 @@ async function loadServers() {
   const res = await apiGet("/api/admin/servers");
   if (res.kind === "error" || res.kind === "auth" || res.kind === "aborted" || res.kind === "empty") return;
   const rows = Array.isArray(res.data) ? res.data : res.data && Array.isArray(res.data.servers) ? res.data.servers : [];
-  servers = rows
+  servers = distinctLabels(rows
     .filter((r) => Number.isInteger(r.server_id))
-    .map((r) => ({ id: r.server_id, label: r.display_name || r.server_name || "server " + r.server_id }));
+    .map((r) => ({ id: r.server_id, address: r.server_name, label: r.display_name || r.server_name || "server " + r.server_id })));
 }
 
 export async function renderKnownPatterns(main) {

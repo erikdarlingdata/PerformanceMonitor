@@ -341,6 +341,7 @@ public sealed class FileIoDatabaseFilterLiveTests
         await DeleteRowsAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, EmptyServerId, EmptyServerName, ct);
+        await DarlingMcpTestData.AddedLongAgoAsync(connection, ServerId, ct);
 
         var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
         foreach (var minutesBack in new[] { 30, 20 })
@@ -379,7 +380,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
     internal static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM file_io_stats WHERE server_id IN ({ServerId}, {EmptyServerId}); DELETE FROM servers WHERE server_id IN ({ServerId}, {EmptyServerId});",
+            $"DELETE FROM file_io_stats WHERE server_id IN ({ServerId}, {EmptyServerId}); DELETE FROM collection_log WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id IN ({ServerId}, {EmptyServerId});",
             connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }

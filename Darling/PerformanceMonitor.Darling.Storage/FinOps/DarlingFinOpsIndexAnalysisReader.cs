@@ -455,9 +455,11 @@ LIMIT 1";
     public static async Task<IndexCleanupAnalysisResult> GetIndexAnalysisAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         var rows = await ReadCurrentIndexObjectStatsAsync(dataSource, serverId, commandTimeoutSeconds, logger, cancellationToken);
+        var copies = await DarlingReadableSecondaryDatabases.ReadAsync(dataSource, serverId, rows.Select(r => ((string?)r.DatabaseName, r.CollectionTime)), commandTimeoutSeconds, cancellationToken);
         var options = await GetIndexCleanupOptionsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken: cancellationToken) with
         {
-            SecondaryDatabases = await DarlingReadableSecondaryDatabases.ReadAsync(dataSource, serverId, rows.Select(r => ((string?)r.DatabaseName, r.CollectionTime)), commandTimeoutSeconds, cancellationToken),
+            SecondaryDatabases = copies.Now,
+            RecentSecondaryDatabases = copies.Recent,
         };
         return await Task.Run(() => IndexCleanupAnalyzer.Analyze(rows.Select(MapToIndexInput).ToList(), options), cancellationToken);
     }
@@ -470,9 +472,11 @@ LIMIT 1";
     {
         var omitted = new HashSet<string>(StringComparer.Ordinal);
         var rows = await ReadIndexObjectStatsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken, omitted, logger);
+        var copies = await DarlingReadableSecondaryDatabases.ReadAsync(dataSource, serverId, rows.Select(r => ((string?)r.DatabaseName, r.CollectionTime)), commandTimeoutSeconds, cancellationToken);
         var options = await GetIndexCleanupOptionsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken: cancellationToken) with
         {
-            SecondaryDatabases = await DarlingReadableSecondaryDatabases.ReadAsync(dataSource, serverId, rows.Select(r => ((string?)r.DatabaseName, r.CollectionTime)), commandTimeoutSeconds, cancellationToken),
+            SecondaryDatabases = copies.Now,
+            RecentSecondaryDatabases = copies.Recent,
         };
         var times = new Dictionary<int, DateTime>();
         foreach (var row in rows)

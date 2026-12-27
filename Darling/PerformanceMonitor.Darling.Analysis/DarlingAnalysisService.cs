@@ -174,6 +174,10 @@ public sealed class DarlingAnalysisService
     /// Such a pass stored no findings, and the reply says so.</summary>
     public bool LastPassLeftOutForTime { get; private set; }
 
+    /// <summary>#13771: the window's end of the last pass when it completed on a window collected to its end and found nothing, so the findings
+    /// stored up to then are out of date (<see cref="QuietPass"/>). Null for every other pass.</summary>
+    public DateTime? LastQuietPassUtc { get; private set; }
+
     /// <summary>
     /// The time an on-demand pass gives its anomaly detectors (#9879), from the start of the pass. Null runs them without
     /// one. The scheduled pass never has one, whatever this holds.
@@ -235,7 +239,7 @@ public sealed class DarlingAnalysisService
     {
         try
         {
-            return await PgSecondaryReplicaScope.ReadAsync(_postgres, serverId, windowEndUtc, _logger, cancellationToken, withForwarders: true);
+            return await PgSecondaryReplicaScope.ReadAsync(_postgres, serverId, windowEndUtc, withForwarders: true, _logger, cancellationToken);
         }
         catch (Exception ex) when (AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
         {
@@ -510,6 +514,7 @@ public sealed class DarlingAnalysisService
             Timeline = context.ReadTimeline
         };
         LastPassLeftOutForTime = false;
+        LastQuietPassUtc = null;
         (Task<Fact?> Work, CancellationTokenSource Cancel, AnalysisContext Own)? attributionBeside = null;
         PassEndReads? passEndReads = null;
 
@@ -944,6 +949,11 @@ public sealed class DarlingAnalysisService
             {
                 await _findingStore.InsertFindingsAsync(findings, context);
             }
+
+            LastQuietPassUtc = storesFindings && findings.Count == 0 && !context.MuteRulesUnread
+                && context.Coverage?.ReachesEnd(context.TimeRangeEnd) == true
+                ? context.TimeRangeEnd
+                : null;
 
             phases.Mark("remediation build and store");
             phases.ReachedFindings = true;

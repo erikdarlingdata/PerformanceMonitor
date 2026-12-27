@@ -509,6 +509,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, 0, 0, 8192, $10, 0, $11)",
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.AddedLongAgoAsync(connection, ServerId, ct);
             await body(connection, postgres, ct);
             bodySucceeded = true;
         }
@@ -551,7 +552,7 @@ VALUES ($1, $2, $3, $4, 'client backend', $5, 'normal', $6, $7, $8, 0, 0, 8192, 
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var table in new[] { "file_io_stats", "query_stats", "pg_io_stats", "pg_database_stats", "servers" })
+        foreach (var table in new[] { "file_io_stats", "query_stats", "pg_io_stats", "pg_database_stats", "collection_log", "servers" })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM {table} WHERE server_id = $1", ServerId);
         }

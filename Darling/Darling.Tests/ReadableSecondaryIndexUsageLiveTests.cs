@@ -23,7 +23,8 @@ namespace Darling.Tests;
 /* #1776 own-store: the fact seeds its own scratch database. */
 /// <summary>
 /// #13735: index usage read from a readable secondary holds only that replica's reads, so an unread index there is listed for review,
-/// with the sentence. The database's own group decides, now and at the index snapshot, and a primary's rows stay.
+/// with the sentence. The database's own group decides, now and at the index snapshot, and a primary's rows stay. #13760: so is one in a
+/// database that was a secondary copy in the 14 days before the snapshot, with its own sentence.
 /// </summary>
 public sealed class ReadableSecondaryIndexUsageLiveTests
 {
@@ -52,13 +53,25 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         await SeedAsync(connection, 1373503, "ix-global-primary", now, [Group(latest, "ag1", "PRIMARY", InGroup)], ct, linkRole: "PRIMARY");
         await SeedAsync(connection, 1373504, "ix-two-groups", now, [Group(latest, "ag1", "PRIMARY", Local), Group(latest, "ag2", "SECONDARY", InGroup)], ct);
         await SeedAsync(connection, 1373505, "ix-failed-over-to", now, [Group(before, "ag1", "SECONDARY", InGroup), Group(latest, "ag1", "PRIMARY", InGroup)], ct);
-        await SeedAsync(connection, 1373506, "ix-standby", now, [], ct, standby: true);
+        await SeedAsync(connection, 1373506, "ix-standby", now, [], ct, standbyAt: latest);
+        await SeedAsync(connection, 1373508, "ix-recent", now, [Group(now.AddDays(-2), "AG1", "SECONDARY", InGroup), Group(before, "ag1", "PRIMARY", InGroup), Group(latest, "ag1", "PRIMARY", InGroup)], ct);
+        await SeedAsync(connection, 1373509, "ix-recent-group-removed", now, [Group(now.AddDays(-2), "ag1", "SECONDARY", InGroup)], ct);
+        await SeedAsync(connection, 1373510, "ix-long-primary", now, [Group(now.AddDays(-20), "ag1", "SECONDARY", InGroup), Group(before, "ag1", "PRIMARY", InGroup), Group(latest, "ag1", "PRIMARY", InGroup)], ct);
+        await SeedAsync(connection, 1373511, "ix-just-long-enough", now, [Group(now.AddDays(-14).AddHours(-2), "ag1", "SECONDARY", InGroup), Group(before, "ag1", "PRIMARY", InGroup), Group(latest, "ag1", "PRIMARY", InGroup)], ct);
+        await SeedAsync(connection, 1373512, "ix-recovered-standby", now, [], ct, standbyAt: now.AddDays(-2));
+        await SeedAsync(connection, 1373514, "ix-left-the-group", now, [Group(now.AddDays(-2), "ag1", "SECONDARY", InGroup), Group(now.AddDays(-2).AddMinutes(1), "ag1", "SECONDARY", "Stayed"), Group(latest, "ag1", "SECONDARY", "Stayed")], ct);
 
-        foreach (var (server, secondary) in new[]
+        const string secondaryNow = ReadableSecondaryIndexUsage.Note;
+        const string recently = ReadableSecondaryIndexUsage.RecentNote;
+        foreach (var (server, note) in new (string, string?)[]
         {
-            ("ix-secondary", true), ("ix-forwarder", true), ("ix-global-primary", false), ("ix-two-groups", true), ("ix-failed-over-to", true), ("ix-standby", true),
+            ("ix-secondary", secondaryNow), ("ix-forwarder", secondaryNow), ("ix-global-primary", null), ("ix-two-groups", secondaryNow),
+            ("ix-failed-over-to", secondaryNow), ("ix-standby", secondaryNow), ("ix-recent", recently), ("ix-recent-group-removed", recently),
+            ("ix-long-primary", null), ("ix-just-long-enough", null), ("ix-recovered-standby", recently),
+            ("ix-left-the-group", recently),
         })
         {
+            var secondary = note is not null;
             using var analysis = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(pg, "index_analysis", server, 24, 50, null, false, cancellationToken: ct));
             var root = analysis.RootElement;
             var rows = root.GetProperty("recommendations").EnumerateArray().ToDictionary(r => r.GetProperty("database_name").GetString()!);
@@ -68,11 +81,11 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
             var overall = root.GetProperty("overall");
             Assert.Equal(secondary ? 1 : 2, overall.GetProperty("unused_indexes").GetInt32());
             Assert.Equal(secondary ? 1m : 2m, overall.GetProperty("total_max_savings_gb").GetDecimal());
-            Assert.Equal(secondary, Note(root) == ReadableSecondaryIndexUsage.Note);
+            Assert.Equal((server, note), (server, Note(root)));
 
             using var usage = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, server, cancellationToken: ct));
             Assert.Equal(2, usage.RootElement.GetProperty("returned_index_count").GetInt32());
-            Assert.Equal(secondary, Note(usage.RootElement) == ReadableSecondaryIndexUsage.Note);
+            Assert.Equal((server, note), (server, Note(usage.RootElement)));
 
             /* The other database, outside the group or in a group that is primary here, is judged by its own counters, so its answer carries no sentence. */
             using var local = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, server, Local, cancellationToken: ct));
@@ -86,6 +99,14 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
             CollectionIdGenerator.Next(), latest, CollectorRuntimePrecondition.QueryStoreAllSecondaryRunNote);
         using var replica = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, "ix-no-group-rows", cancellationToken: ct));
         Assert.Equal(ReadableSecondaryIndexUsage.Note, Note(replica.RootElement));
+
+        /* And the properties row says it for the days before. */
+        await SeedAsync(connection, 1373513, "ix-server-was-secondary", now, [], ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, product_version, sqlserver_start_time, ag_replica_role) VALUES ($1,$2,1373513,'ix-server-was-secondary','Enterprise Edition',3,'16.0.1000.6',$3,'Secondary')",
+            CollectionIdGenerator.Next(), now.AddDays(-2), now.AddDays(-60));
+        using var former = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, "ix-server-was-secondary", cancellationToken: ct));
+        Assert.Equal(recently, Note(former.RootElement));
     }
 
     private static string? Note(JsonElement root) =>
@@ -93,7 +114,7 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
 
     private static async Task SeedAsync(
         NpgsqlConnection c, int id, string name, DateTime now, (DateTime At, string Group, string Role, string Database)[] groups, CancellationToken ct,
-        string? linkRole = null, bool standby = false)
+        string? linkRole = null, DateTime? standbyAt = null)
     {
         await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
         var start = now.AddDays(-60);
@@ -118,11 +139,12 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
                 CollectionIdGenerator.Next(), now.AddMinutes(-2), id, name, linkRole);
         }
 
-        if (standby)
+        /* The newest state row says ONLINE and not standby, unless the standby row is the newest. */
+        foreach (var (at, standby) in standbyAt is not { } standbyTime ? [] : new[] { (standbyTime, true), (now.AddMinutes(-3), false) })
         {
             await DarlingMcpTestData.ExecAsync(c, ct,
-                "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,5,'ONLINE',true), ($1,$2,$3,$4,$6,6,'ONLINE',false)",
-                CollectionIdGenerator.Next(), now.AddMinutes(-2), id, name, InGroup, Local);
+                "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,5,'ONLINE',$7), ($1,$2,$3,$4,$6,6,'ONLINE',false)",
+                CollectionIdGenerator.Next(), at, id, name, InGroup, Local, standby);
         }
 
         foreach (var (database, databaseId) in new[] { (InGroup, 5), (Local, 6) })

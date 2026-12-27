@@ -227,16 +227,16 @@ VALUES ($1, $2, $3, $4, $5, 7, 1, 'ROWS', $6, 'D:\data.mdf', 20480, 10000, TRUE,
             await SeedAgAsync(c, ct, now.AddHours(-3).AddMinutes(-1), localRole: "PRIMARY");
             await SeedAgAsync(c, ct, now.AddMinutes(-1));
 
-            var current = await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now, logger: null, ct);
+            var current = await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now, withForwarders: false, logger: null, ct);
             Assert.Equal(["SecDb"], current.ToArray());
             Assert.Equal(AgReplicaScope.SkippedNote(1), await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct));
 
-            var earlier = await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now.AddHours(-3), logger: null, ct);
+            var earlier = await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now.AddHours(-3), withForwarders: false, logger: null, ct);
             Assert.Empty(earlier);
             Assert.Null(await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct, asOfUtc: now.AddHours(-3)));
 
             /* An anchor before any snapshot knows nothing, so it skips nothing. */
-            Assert.Empty(await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now.AddDays(-30), logger: null, ct));
+            Assert.Empty(await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now.AddDays(-30), withForwarders: false, logger: null, ct));
         });
     }
 

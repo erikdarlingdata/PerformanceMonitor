@@ -35,7 +35,7 @@
 
 import { countWord } from "../plain-text.js";
 import { el, mount, showRefusal, apiGet, apiGetFleet, apiWrite, loadingStrip, errorStrip, emptyStrip } from "../util.js";
-import { orderServers } from "../server-order.js";
+import { distinctLabels, orderServers } from "../server-order.js";
 import { getSession } from "../views-api.js";
 import { PALETTE, safeColour, treeRows, subtreeIds, formToCreateBody, buildPatch } from "./manage-tags.js";
 
@@ -244,8 +244,8 @@ async function loadServers(state) {
   const res = await apiGetFleet();
   if (res.kind !== "data" || !res.data) return;
   const cards = Array.isArray(res.data.cards) ? res.data.cards : [];
-  state.servers = orderServers(cards.filter((c) => c && Number.isInteger(c.server_id)))
-    .map((c) => ({ id: c.server_id, label: c.display_name || c.server_name || "server " + c.server_id }));
+  state.servers = distinctLabels(orderServers(cards.filter((c) => c && Number.isInteger(c.server_id)))
+    .map((c) => ({ id: c.server_id, address: c.server_name, label: c.display_name || c.server_name || "server " + c.server_id })));
   state.serversLoaded = true;
 }
 

@@ -130,6 +130,8 @@ public static class DarlingPgDeadlockReader
                 AND   ($2::text IS NULL OR d.deadlock_hash = $2::text)
                 AND   ($3::timestamp IS NULL OR (COALESCE(d.occurred_at, d.collection_time) = $3::timestamp AND d.victim_pid = $4::integer))
                 AND   ($6::timestamp IS NULL OR COALESCE(d.occurred_at, d.collection_time) <= $6::timestamp)
+                AND   ($7::timestamp IS NULL OR COALESCE(d.occurred_at, d.collection_time) > $7::timestamp)
+                AND   ($8::timestamp IS NULL OR d.collection_time >= $8::timestamp)
                 AND   d.deadlock_hash IS NOT NULL
                 /* The DISTINCT ON key must lead the sort; the earliest sighting of each report is the one
                    closest to when it actually happened. */
@@ -189,11 +191,12 @@ public static class DarlingPgDeadlockReader
     public static Task<List<PgDeadlockDetailRow>> GetDeadlockDetailAsync(
         NpgsqlDataSource postgres, int serverId, string? deadlockHash, int limit,
         CancellationToken cancellationToken = default) =>
-        GetDeadlockDetailAsync(postgres, serverId, deadlockHash, limit, null, cancellationToken);
+        GetDeadlockDetailAsync(postgres, serverId, deadlockHash, limit, null, null, cancellationToken);
 
-    /// <summary>The same read of only the reports that occurred at or before <paramref name="occurredByUtc"/> (#13582). Null reads all, and a hash ignores it.</summary>
+    /// <summary>The same read of only the reports that occurred after <paramref name="occurredAfterUtc"/> (#13761) and at or before
+    /// <paramref name="occurredByUtc"/> (#13582). A null bound is open, and a hash ignores both.</summary>
     public static async Task<List<PgDeadlockDetailRow>> GetDeadlockDetailAsync(
-        NpgsqlDataSource postgres, int serverId, string? deadlockHash, int limit, DateTime? occurredByUtc,
+        NpgsqlDataSource postgres, int serverId, string? deadlockHash, int limit, DateTime? occurredAfterUtc, DateTime? occurredByUtc,
         CancellationToken cancellationToken = default)
     {
         var rows = new List<PgDeadlockDetailRow>();
@@ -210,6 +213,11 @@ public static class DarlingPgDeadlockReader
         command.Parameters.AddWithValue(limit);
         command.Parameters.AddWithValue(NpgsqlDbType.Timestamp,
             occurredByUtc is { } end && string.IsNullOrWhiteSpace(deadlockHash) ? DateTime.SpecifyKind(end, DateTimeKind.Unspecified) : (object)DBNull.Value);
+        var start = string.IsNullOrWhiteSpace(deadlockHash) ? occurredAfterUtc : null;
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp,
+            start is { } after ? DateTime.SpecifyKind(after, DateTimeKind.Unspecified) : (object)DBNull.Value);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp,
+            start is { } floor ? EventWindowFloor.For(floor) : (object)DBNull.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         while (await reader.ReadAsync(cancellationToken))

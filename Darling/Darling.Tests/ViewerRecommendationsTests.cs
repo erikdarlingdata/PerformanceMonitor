@@ -884,6 +884,36 @@ public sealed class ViewerRecommendationGroupingTests
         Assert.Null(PerformanceMonitor.Darling.Service.DarlingWorker.ZeroFindingNote(1, coverage, caveat));
     }
 
+    /// <summary>#13771: a pass whose mute rules could not be read has no finding whatever it found, so it must be told from a quiet one.</summary>
+    [Fact]
+    public void APassWhoseMuteRulesCouldNotBeRead_SaysSo()
+    {
+        using var postgres = NpgsqlDataSource.Create("Host=localhost");
+        var context = new AnalysisContext { ServerId = 1, ServerName = "server" };
+
+        Assert.Empty(new PgFindingStore(postgres).FilterMuted([new AnalysisStory { Severity = 1.0, StoryPathHash = "h" }], context, null));
+
+        Assert.True(context.MuteRulesUnread);
+    }
+
+    /// <summary>#13771: a quiet pass ends the findings up to its time. A later batch and a repeated-statement finding written after it stay.</summary>
+    [Theory]
+    [InlineData("SAME_STATEMENT_PILEUP", 5, 1, 0)]
+    [InlineData("SAME_STATEMENT_PILEUP", -5, 0, 0)]
+    [InlineData("FILE_GROWTH", 5, 1, 5)]
+    public void AQuietPass_EndsOnlyTheFindingsUpToItsTime(string rootFactKey, int minutesAfterPass, int cards, int analyzedMinutesAfterPass)
+    {
+        var pass = new DateTime(2026, 9, 1, 12, 0, 0, DateTimeKind.Utc);
+        AnalysisFinding At(string key, int minutes) => new() { RootFactKey = key, AnalysisTime = pass.AddMinutes(minutes) };
+
+        var (rows, analyzed) = RecommendationsViewModel.CurrentFindings(
+            ViewerDataService.MapFindings([At("OLD_BATCH", -30), At(rootFactKey, minutesAfterPass)]), new AnalysisStateMarker(false, "", pass));
+
+        Assert.Equal(cards, rows.Count);
+        Assert.All(rows, r => Assert.Equal(rootFactKey, r.Finding.RootFactKey));
+        Assert.Equal(pass.AddMinutes(analyzedMinutesAfterPass), analyzed);
+    }
+
     [Fact]
     public void FromFindings_BothMarkers_InsufficientWinsDefensively()
     {

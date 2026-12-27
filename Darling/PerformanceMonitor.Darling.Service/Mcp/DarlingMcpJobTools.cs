@@ -241,7 +241,7 @@ public sealed class DarlingMcpJobTools
             string[]? scopedNames = scope is { } one ? [servers.First(x => x.ServerId == one.ServerId).ServerName] : null;
             var notice = DarlingServerResolver.WebAllowedServerIds is not null ? McpWindowNotice.Unavailable : await DarlingMcpWindowNotice.ReadEventAsync(
                 () => DataWindowFloor.GetAsync(postgres, [source], scopedNames, requestedStart, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken),
-                rows.Count > 0 ? rows[^1].RunDateTimeUtc : null, requestedStart, windowEnd, "job_history", emptyAnswer: rows.Count == 0, cancellationToken: cancellationToken,
+                rows.Count > 0 ? rows[^1].RunDateTimeUtc : null, requestedStart, windowEnd, "job_history", emptyAnswer: rows.Count == 0, fleet: scopedNames is null, cancellationToken: cancellationToken,
                 /* #12948: one named server is judged here, the fleet below (#13018). */
                 watched: scopedNames is [var scopedName] ? DarlingMcpWindowNotice.WatchedByTable(postgres, "job_history", scopedName, requestedStart, windowEnd, null, cancellationToken) : null);
 

@@ -127,7 +127,7 @@ public static partial class CustomViewValidation
             ["get_pg_server_config_changes"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_schema_changes"] = new ReadPanelParam[] { new("server", false), new("database_name", false), new("object_name", false), new("hours", false), new("as_of", false), new("include_baseline", false), new("limit", false), new("offset", false) },
             ["get_pg_deadlocks"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
-            ["get_pg_deadlock_detail"] = new ReadPanelParam[] { new("server", false), new("deadlock_hash", false), new("limit", false), new("as_of", false) },
+            ["get_pg_deadlock_detail"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("deadlock_hash", false), new("limit", false), new("as_of", false) },
             ["get_pg_instance_events"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("event_kind", false), new("limit", false), new("as_of", false) },
             ["get_instance_events"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("event_kind", false), new("limit", false), new("as_of", false) },
             ["get_pg_log_events"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("family", false), new("min_severity", false), new("limit", false), new("as_of", false), new("sqlstate", false), new("application", false), new("user", false), new("database", false), new("from", false), new("client", false) },

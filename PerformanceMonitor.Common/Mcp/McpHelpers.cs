@@ -1369,12 +1369,14 @@ internal static class McpHelpers
     /// <summary>
     /// #10250: turns an <c>empty</c> answer into <c>unavailable</c> for a collector that never ran for the server: nothing
     /// found is no all-clear when nobody looked. Other answers pass through. Callers probe (<c>NeverRanAsync</c>) only
-    /// when <see cref="IsEmptyEnvelope"/> is true. <paramref name="message"/> overrides the sentence (#7699).
+    /// when <see cref="IsEmptyEnvelope"/> is true. <paramref name="message"/> overrides the sentence (#7699). An answer that says the server
+    /// was added after the range stays: that is why no run was there (#13756).
     /// </summary>
     public static string NeverRanUnavailable(string emptyAnswer, string serverName, string collectorName, string? message = null)
     {
         if (System.Text.Json.Nodes.JsonNode.Parse(emptyAnswer) is not System.Text.Json.Nodes.JsonObject node
-            || !IsEmptyOrUnwatched(node))
+            || !IsEmptyOrUnwatched(node)
+            || WatchedRange.IsAddedAfterRange(WordAt(node, "message")))
         {
             return emptyAnswer;
         }

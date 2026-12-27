@@ -219,6 +219,9 @@ public class AnalysisContext
     /// </summary>
     public bool WindowEndsAtClock { get; set; }
 
+    /// <summary>True when the mute rules could not be read, which leaves the pass without findings whatever it found (#13771).</summary>
+    public bool MuteRulesUnread { get; set; }
+
     /// <summary>
     /// Whether findings are written. False only for a window anchored in the past: a row is identified by
     /// <c>analysis_time</c>, so a backdated pass would replace the server's current state and inflate occurrence stats.
@@ -857,6 +860,19 @@ public sealed class WindowCoverage
 
     /// <summary>True when the window was observed, but less of it than <see cref="PartialThreshold"/>.</summary>
     public bool IsPartial => IsObserved && Fraction < PartialThreshold;
+
+    /// <summary>
+    /// True when collection still ran at the window's end (#13771), so a pass with no finding speaks for the server as it is now. A server that went
+    /// offline has an unobserved tail. The tail may last 15 minutes or two of the window's own collection intervals, and never half the window.
+    /// </summary>
+    public bool ReachesEnd(DateTime windowEndUtc)
+    {
+        if (!IsObserved || LastSampleTime is not { } last)
+            return false;
+
+        var allowedMs = Math.Max(TimeSpan.FromMinutes(15).TotalMilliseconds, 2 * ObservedMs / Math.Max(1, SampleCount - 1));
+        return (windowEndUtc - last).TotalMilliseconds <= Math.Min(allowedMs, NominalMs / 2);
+    }
 
     /// <summary>The stamp for a window the collector never observed (no rows, a reversed or zero-length
     /// window, or only an orphan first row): nothing to divide by, and the whole window is the gap.</summary>

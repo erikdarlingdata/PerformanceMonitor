@@ -7,14 +7,17 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -169,6 +172,87 @@ VALUES ($1,$2,$3,$4,$2,4242,2,$5,'ShareLock','relation','UPDATE t','graph text')
             Assert.Equal(["NEWER", "OLDER"], await HashesAsync(null, null));
             Assert.Equal(["OLDER"], await HashesAsync(null, at));
             Assert.Equal(["NEWER"], await HashesAsync("NEWER", at));
+        });
+    }
+
+    /// <summary>#13761: the page's Deadlock Graphs panel sends its range, and a quiet range gets the answer of the Deadlocks panel beside it.</summary>
+    [Fact]
+    public async Task PgDeadlockDetail_Hours_KeepsOnlyTheGraphsOfTheRange_AndAQuietRangeAnswersAsTheListDoes()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", ServerId);
+            var newer = TrimToSecond(DateTime.UtcNow).AddMinutes(-2);
+            var older = newer.AddHours(-5);
+            foreach (var (hash, time) in new[] { ("OLDER", older), ("NEWER", newer) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO pg_deadlocks (collection_id, collection_time, server_id, server_name, occurred_at, victim_pid, participant_count, deadlock_hash, lock_modes, resources, victim_statement, graph_text)
+VALUES ($1,$2,$3,$4,$2,4242,2,$5,'ShareLock','relation','UPDATE t','graph text')",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(time), ServerId, ServerName, hash);
+            }
+
+            async Task<JsonElement> WebAsync(string read, string? hours, DateTime? asOf, string? hash = null)
+            {
+                var query = new List<KeyValuePair<string, string?>> { new("server", ServerName) };
+                if (hours is not null) query.Add(new("hours", hours));
+                if (asOf is { } end) query.Add(new("as_of", Iso(end)));
+                if (hash is not null) query.Add(new("deadlock_hash", hash));
+                var context = new DefaultHttpContext();
+                context.Request.QueryString = QueryString.Create(query);
+                context.RequestAborted = ct;
+                return JsonDocument.Parse(await DarlingWebEndpoints.BuildReadDispatch()[read](context, postgres, null!)).RootElement;
+            }
+
+            async Task<string?[]> HashesAsync(string? hours, DateTime? asOf, string? hash = null) =>
+                (await WebAsync("get_pg_deadlock_detail", hours, asOf, hash)).GetProperty("deadlocks").EnumerateArray()
+                    .Select(d => d.GetProperty("deadlock_hash").GetString()).ToArray();
+
+            Assert.Equal(["NEWER"], await HashesAsync("1", null));
+            Assert.Equal(["OLDER"], await HashesAsync("1", older.AddMinutes(5)));
+            Assert.Equal(["NEWER", "OLDER"], await HashesAsync("24", null));
+            Assert.Equal(["NEWER", "OLDER"], await HashesAsync(null, null));
+            Assert.Equal(["OLDER"], await HashesAsync("1", null, "OLDER"));
+            Assert.Equal("deadlock_detail", StatusOf(await DarlingMcpPgDeadlockTools.GetPgDeadlockDetail(postgres, ServerName, "OLDER", hours_back: 0, cancellationToken: ct)));
+
+            var quiet = older.AddHours(2);
+            var graphs = await WebAsync("get_pg_deadlock_detail", "1", quiet);
+            var list = await WebAsync("get_pg_deadlocks", "1", quiet);
+            Assert.False(graphs.TryGetProperty("deadlocks", out _));
+            Assert.Equal(list.GetProperty("status").GetString(), graphs.GetProperty("status").GetString());
+            Assert.Equal(list.GetProperty("message").GetString(), graphs.GetProperty("message").GetString());
+
+            /* Without hours the web route asks for no range, so a server without a deadlock gets the tool's own answer. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_deadlocks WHERE server_id = $1", ServerId);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1,$2,$3,'pg_deadlocks',$4,0,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow));
+            var (_, body) = await FinOpsWebReadParityLiveTests.GetAsync(postgres, "/api/read/get_pg_deadlock_detail?server=" + ServerName, ct);
+            Assert.Equal("empty", StatusOf(body));
+        });
+    }
+
+    /// <summary>#13761: an empty buffer pool range names the extension only when a run was refused for it.</summary>
+    [Fact]
+    public async Task PgBufferUsage_EmptyRange_NamesTheExtensionOnlyWhenARunWasRefusedForIt()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", ServerId);
+            async Task RunAsync(string status, string? error, int minutesAgo) => await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES ($1,$2,$3,'pg_buffer_usage',$4,0,$5,0,$6)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-minutesAgo)), status, (object?)error ?? DBNull.Value);
+
+            await RunAsync("SUCCESS", null, 20);
+            var recorded = await DarlingMcpPgServerStateTools.GetPgBufferUsage(postgres, ServerName, 24, cancellationToken: ct);
+            Assert.Equal("empty", StatusOf(recorded));
+            Assert.DoesNotContain("pg_buffercache", recorded, StringComparison.Ordinal);
+
+            await RunAsync("EXTENSION_MISSING", "relation \"public.pg_buffercache\" does not exist", 5);
+            var refused = await DarlingMcpPgServerStateTools.GetPgBufferUsage(postgres, ServerName, 24, cancellationToken: ct);
+            Assert.Equal("precondition", StatusOf(refused));
+            Assert.Contains("pg_buffercache", refused, StringComparison.Ordinal);
         });
     }
 

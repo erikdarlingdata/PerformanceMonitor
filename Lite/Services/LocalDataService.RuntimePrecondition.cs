@@ -234,18 +234,21 @@ FROM counts";
     /// <summary>
     /// #13735: the databases among <paramref name="snapshots"/> (a name and the UTC time of its index snapshot, null for a live read) whose
     /// index usage is a readable secondary's: by their own group's role or standby state now, or that role at that time
-    /// (<see cref="LocalReplicaRoles"/>). Darling's twin is <c>DarlingReadableSecondaryDatabases</c>.
+    /// (<see cref="LocalReplicaRoles"/>). A database that is none but was one in the <see cref="ReadableSecondaryIndexUsage.RecentDays"/> days
+    /// before its counters were read is reported apart (#13760). Darling's twin is <c>DarlingReadableSecondaryDatabases</c>.
     /// </summary>
-    public async Task<IReadOnlySet<string>> GetReadableSecondaryDatabasesAsync(int serverId, IEnumerable<(string? Database, DateTime? TakenUtc)> snapshots)
+    public async Task<SecondaryCopies> GetReadableSecondaryDatabasesAsync(int serverId, IEnumerable<(string? Database, DateTime? TakenUtc)> snapshots)
     {
-        var secondary = new HashSet<string>(StringComparer.Ordinal);
         var asked = snapshots.Where(s => s.Database is not null).Select(s => (Database: s.Database!, s.TakenUtc)).Distinct().ToList();
         if (asked.Count == 0)
         {
-            return secondary;
+            return SecondaryCopies.None;
         }
 
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var times = asked.Where(a => a.TakenUtc is not null).Select(a => a.TakenUtc!.Value).Distinct().ToList();
+        var since = $"(CAST(${times.Count + 2} AS TIMESTAMP) - INTERVAL 15 DAY)";
+        string daysBack(string alias) => $"date_diff('second', {alias}.collection_time, CAST(${times.Count + 2} AS TIMESTAMP)) // 86400";
         using var connection = await OpenConnectionAsync();
         var agRelation = await HotFirstRelationAsync(connection, [serverId], "ag_replica_states", "v_ag_replica_states",
             "server_id, collection_time, is_local, role_desc, ag_name");
@@ -257,7 +260,9 @@ FROM counts";
             "server_id, collection_time, database_name, is_in_standby");
         using var command = connection.CreateCommand();
         /* One row per fact. at_index 0 is now, the others are the index snapshots. The newest group snapshot at or before each time
-           counts, from one hour before the properties row of that time on. */
+           counts, from one hour before the properties row of that time on. 'recent' is a last secondary moment in the last 15 days, by the
+           databases the group held on each day it was secondary: a database can leave a group that stays secondary. It reads
+           the archive views, because the hot tables can hold less. */
         string Newest(string relation) => @"(
     SELECT p.at_index, MAX(n.collection_time) AS taken
     FROM props_at AS p
@@ -271,46 +276,81 @@ props_at AS (
     SELECT t.at_index, t.at_time, MAX(sp.collection_time) AS taken, arg_max(struct_pack(role := sp.ag_replica_role), sp.collection_time) AS newest
     FROM times AS t
     LEFT JOIN v_server_properties AS sp ON sp.server_id = $1 AND sp.collection_time <= t.at_time
-    GROUP BY t.at_index, t.at_time)
-SELECT p.at_index, 'properties' AS kind, NULL AS group_name, p.newest.role AS fact
+    GROUP BY t.at_index, t.at_time),
+secondary_groups AS (
+    SELECT upper(r.ag_name) AS group_name, " + daysBack("r") + @" AS days_back, MAX(r.collection_time) AS at_time
+    FROM v_ag_replica_states AS r
+    WHERE r.server_id = $1 AND r.collection_time >= " + since + @" AND r.is_local AND upper(r.role_desc) = 'SECONDARY'
+    GROUP BY upper(r.ag_name), " + daysBack("r") + @"
+    UNION ALL
+    SELECT upper(l.member_ag_name), " + daysBack("l") + @", MAX(l.collection_time)
+    FROM v_dag_link_states AS l
+    WHERE l.server_id = $1 AND l.collection_time >= " + since + @" AND l.is_local AND upper(l.role_desc) = 'SECONDARY'
+    GROUP BY upper(l.member_ag_name), " + daysBack("l") + @"),
+group_members AS (
+    SELECT upper(n.ag_name) AS group_name, " + daysBack("n") + @" AS days_back, n.database_name, MAX(n.collection_time) AS at_time
+    FROM v_ag_database_replica_states AS n
+    WHERE n.server_id = $1 AND n.collection_time >= " + since + @" AND n.is_local
+    GROUP BY upper(n.ag_name), " + daysBack("n") + @", n.database_name)
+SELECT p.at_index, 'properties' AS kind, NULL AS group_name, p.newest.role AS fact, NULL::TIMESTAMP AS last_at
 FROM props_at AS p
 UNION ALL
-SELECT a.at_index, 'replica', r.ag_name, r.role_desc
+SELECT a.at_index, 'replica', r.ag_name, r.role_desc, NULL
 FROM " + Newest(agRelation) + @" AS a JOIN " + agRelation + @" AS r ON r.server_id = $1 AND r.collection_time = a.taken AND r.is_local
 UNION ALL
-SELECT a.at_index, 'member', m.ag_name, m.database_name
+SELECT a.at_index, 'member', m.ag_name, m.database_name, NULL
 FROM " + Newest(memberRelation) + @" AS a JOIN " + memberRelation + @" AS m ON m.server_id = $1 AND m.collection_time = a.taken AND m.is_local
 UNION ALL
-SELECT a.at_index, 'forwarder', l.member_ag_name, NULL
+SELECT a.at_index, 'forwarder', l.member_ag_name, NULL, NULL
 FROM " + Newest(linkRelation) + @" AS a JOIN " + linkRelation + @" AS l ON l.server_id = $1 AND l.collection_time = a.taken AND l.is_local AND upper(l.role_desc) = 'SECONDARY'
 UNION ALL
-SELECT 0, 'standby', NULL, s.database_name
+SELECT 0, 'standby', NULL, s.database_name, NULL
 FROM " + stateRelation + @" AS s
-WHERE s.server_id = $1 AND s.is_in_standby AND s.collection_time = (SELECT MAX(n.collection_time) FROM " + stateRelation + @" AS n WHERE n.server_id = $1)";
+WHERE s.server_id = $1 AND s.is_in_standby AND s.collection_time = (SELECT MAX(n.collection_time) FROM " + stateRelation + @" AS n WHERE n.server_id = $1)
+UNION ALL
+SELECT 0, 'recent', NULL, m.database_name, MAX(LEAST(m.at_time, g.at_time))
+FROM secondary_groups AS g
+JOIN group_members AS m ON m.group_name = g.group_name AND m.days_back = g.days_back
+GROUP BY m.database_name
+UNION ALL
+SELECT 0, 'recent', NULL, s.database_name, MAX(s.collection_time)
+FROM v_database_states AS s
+WHERE s.server_id = $1 AND s.is_in_standby AND s.collection_time >= " + since + @"
+GROUP BY s.database_name
+UNION ALL
+SELECT 0, 'recent', NULL, NULL, MAX(sp.collection_time)
+FROM v_server_properties AS sp
+WHERE sp.server_id = $1 AND sp.collection_time >= " + since + @" AND upper(sp.ag_replica_role) = 'SECONDARY'
+AND   NOT EXISTS (SELECT 1 FROM v_ag_replica_states AS n WHERE n.server_id = $1 AND n.collection_time >= " + since + @")
+HAVING COUNT(*) > 0";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         foreach (var taken in times)
         {
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(taken, DateTimeKind.Unspecified) });
         }
 
+        command.Parameters.Add(new DuckDBParameter { Value = now });
+
         var roles = Enumerable.Range(0, times.Count + 1).Select(_ => new LocalReplicaRoles()).ToArray();
+        var lastSecondary = new List<(string? Database, DateTime LastUtc)>();
         using (var reader = await command.ExecuteReaderAsync())
         {
             while (await reader.ReadAsync())
             {
+                if (reader.GetString(1) == LocalReplicaRoles.RecentKind)
+                {
+                    lastSecondary.Add((reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetDateTime(4)));
+                    continue;
+                }
+
                 roles[Convert.ToInt32(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture)].Add(
                     reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3));
             }
         }
 
-        foreach (var (name, takenUtc) in asked)
-        {
-            if (ReadableSecondaryIndexUsage.IsSecondaryCopy(name, roles[0], takenUtc is { } at ? roles[times.IndexOf(at) + 1] : null))
-            {
-                secondary.Add(name);
-            }
-        }
-
-        return secondary;
+        return SecondaryCopies.Of(
+            asked.Select(a => (a.Database, a.TakenUtc ?? now,
+                ReadableSecondaryIndexUsage.IsSecondaryCopy(a.Database, roles[0], a.TakenUtc is { } at ? roles[times.IndexOf(at) + 1] : null))),
+            lastSecondary);
     }
 }

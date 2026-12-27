@@ -25,6 +25,9 @@ public sealed class LocalReplicaRoles
     public const string PropertiesKind = "properties";
     public const string StandbyKind = "standby";
 
+    /// <summary>A database's last secondary moment (<see cref="SecondaryCopies.Of"/>), which is no role at an instant.</summary>
+    public const string RecentKind = "recent";
+
     private const string PrimaryRole = "PRIMARY";
 
     private readonly List<AgReplicaReading> _replicas = [];

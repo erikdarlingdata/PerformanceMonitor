@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 using PerformanceMonitor.Darling.Storage;
@@ -157,6 +158,9 @@ public sealed class PostgresEngineGateBehaviorTests
             Assert.True(state.Found);
             Assert.False(state.Insufficient, "a real pass over 25 hours of pg_database_stats must clear the gate");
             Assert.Equal(string.Empty, state.Message);
+
+            /* #13771: that pass saw the server up to its window's end and found nothing, so it ends the findings stored before it. */
+            Assert.NotNull(await QuietPass.ReadAsync(postgres, serverId, ct));
 
             bodySucceeded = true;
         }

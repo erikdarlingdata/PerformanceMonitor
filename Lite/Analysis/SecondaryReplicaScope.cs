@@ -33,14 +33,14 @@ internal static class SecondaryReplicaScope
     internal static async Task EnsureAsync(DuckDbInitializer duckDb, AnalysisContext context)
     {
         if (context.SecondaryReplicaDatabases is not null) return;
-        context.SecondaryReplicaDatabases = await ReadAsync(duckDb, context.ServerId, context.TimeRangeEnd, context.CancellationToken, withForwarders: true);
+        context.SecondaryReplicaDatabases = await ReadAsync(duckDb, context.ServerId, context.TimeRangeEnd, withForwarders: true, context.CancellationToken);
     }
 
     /// <summary>The secondary databases as of <paramref name="asOfUtc"/>; empty on every failure or unknown. With <paramref name="withForwarders"/>
     /// the databases of a group that is the forwarder of a distributed group count too. Only the version store reads leave it off: a
     /// forwarder's copies would get their sentence for an ordinary secondary, which names the wrong server.</summary>
     internal static async Task<IReadOnlySet<string>> ReadAsync(
-        DuckDbInitializer duckDb, int serverId, DateTime asOfUtc, CancellationToken cancellationToken, bool withForwarders = false)
+        DuckDbInitializer duckDb, int serverId, DateTime asOfUtc, bool withForwarders, CancellationToken cancellationToken)
     {
         try
         {
@@ -180,7 +180,7 @@ AND   collection_time = $2";
     internal static async Task<string?> NoteAsync(
         DuckDbInitializer duckDb, int serverId, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
     {
-        var set = await ReadAsync(duckDb, serverId, asOfUtc ?? DateTime.UtcNow, cancellationToken, withForwarders: true);
+        var set = await ReadAsync(duckDb, serverId, asOfUtc ?? DateTime.UtcNow, withForwarders: true, cancellationToken);
         return AgReplicaScope.SkippedNote(set);
     }
 }

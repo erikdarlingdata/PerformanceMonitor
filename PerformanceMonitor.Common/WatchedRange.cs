@@ -263,7 +263,12 @@ public sealed record WatchedRange(
         CatchesUp && LostRuns == 0 && (MaxCatchup is not { } limit || nextUtc - fromUtc <= limit);
 
     /// <summary>The sentence for a range that ends before the server was added, on every surface (#13185).</summary>
-    public static string AddedAfterRange(string added) => $"This server was added on {added}, after this range, so nothing was watched.";
+    public static string AddedAfterRange(string added) => AddedAfterRangeOpening + $"{added}, after this range, so nothing was watched.";
+
+    private const string AddedAfterRangeOpening = "This server was added on ";
+
+    /// <summary>Whether <paramref name="message"/> is <see cref="AddedAfterRange"/>'s sentence.</summary>
+    public static bool IsAddedAfterRange(string? message) => message?.StartsWith(AddedAfterRangeOpening, StringComparison.Ordinal) == true;
 
     /// <summary>The sentence for a range without a run of the collector.</summary>
     public static string DidNotRun(string collectorName) => $"The {collectorName} collector did not run in this range, so nothing was watched.";

@@ -94,6 +94,7 @@ public sealed class PgWaitTrendEngineCumulativeLiveTests
     {
         await RunAsync(MonitoredEngineKind.AuroraPostgres, async (connection, postgres, ct) =>
         {
+            await DarlingMcpTestData.AddedLongAgoAsync(connection, ServerId, ct);
             var root = Root(await DarlingMcpPgTrendTools.GetPgWaitTrend(postgres, ServerName, "DataFileRead", Hours, AsOfText, cancellationToken: ct));
 
             /* The engine supplies the signal, but no run of its collector is logged, so nothing was watched (#12948). */
@@ -239,7 +240,7 @@ public sealed class PgWaitTrendEngineCumulativeLiveTests
 
     internal static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var table in new[] { "pg_wait_stats", "pg_wait_sampling", "collector_state", "servers" })
+        foreach (var table in new[] { "pg_wait_stats", "pg_wait_sampling", "collector_state", "collection_log", "servers" })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM {table} WHERE server_id = $1", ServerId);
         }

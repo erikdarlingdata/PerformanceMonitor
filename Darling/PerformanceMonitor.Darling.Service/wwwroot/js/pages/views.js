@@ -29,7 +29,7 @@ import { el, mount, apiGetFleet, loadingStrip, errorStrip, emptyStrip, noticeStr
 import { rollingHoursPicker } from "../page-range.js";
 import { renderPanel, setPanelSignal, VIZ } from "../panels.js";
 import { holdsPage, keepScroll, refreshGridInPlace, showAround, showPage, showRefreshError } from "../refresh-in-place.js";
-import { orderServers } from "../server-order.js";
+import { distinctLabels, orderServers } from "../server-order.js";
 import { forgetStoppedCells, renderComposedPanelCard } from "../compose.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { renderMarkdown } from "../markdown.js";
@@ -437,10 +437,7 @@ async function loadServerNames() {
   const servers = orderServers(res.data.cards || [])
     .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name || c.server_name, engine: isPostgresRow(c) ? "postgres" : "sqlserver" }))
     .filter((o) => o.value);
-  /* Two databases of one Azure SQL server both show the host when no name was typed, so a shared name carries its address
-     (host:database), which already starts with that host. */
-  const addressed = (s) => (s.value.startsWith(s.label) ? s.value : s.label + " (" + s.value + ")");
-  return servers.map((s) => (servers.some((o) => o !== s && o.label === s.label) ? { ...s, label: addressed(s) } : s));
+  return distinctLabels(servers);
 }
 
 function viewCard(v) {

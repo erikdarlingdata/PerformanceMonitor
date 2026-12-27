@@ -2135,10 +2135,11 @@ public partial class MainWindow : Window
         /* Read the per-server analysis-state marker (V19) the Darling service persists after each pass, so
            a zero-finding read on a young deployment renders "still collecting" (the engine skipped for its
            24h data-span gate) instead of a false all-clear, and a window-empty pass (#3524/#3551 — the
-           marker's false-with-a-message shape) renders "collection appears broken". The marker only decides
-           the ZERO-finding case; a server with findings shows them regardless. Null (no pass
+           marker's false-with-a-message shape) renders "collection appears broken". The marker ends stored
+           findings only when it is a later quiet pass (#13771); any other server with findings shows them. Null (no pass
            has finished), a failed read (#12948) and a pass over hours nothing watched (#13021) are no all-clear. */
         var analysisState = await store.GetAnalysisStateAsync(server.ServerId, left);
+        (rows, var analyzedUtc) = RecommendationsViewModel.CurrentFindings(rows, analysisState);
 
         /* #4766: the Ask-AI prompt names each finding's window in the SELECTED server's local time, so the cards
            take that server's own clock (its time zone where SQL Server reported one, else its offset), from the
@@ -2197,9 +2198,8 @@ public partial class MainWindow : Window
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display
            mode, so it was wrong in Server and UTC modes; and its time went through the process-wide clock the
            last server tab set, which may be another server's. */
-        RecommendationsStatusText.Text = rows.Count > 0
-            ? RecommendationsViewModel.FormatLastAnalyzed(
-                rows[0].Finding.AnalysisTime, ViewerTimeHelper.CurrentDisplayMode)
+        RecommendationsStatusText.Text = analyzedUtc is { } analyzed
+            ? RecommendationsViewModel.FormatLastAnalyzed(analyzed, ViewerTimeHelper.CurrentDisplayMode)
             : string.Empty;
         /* #6135: an offline server's findings are the last it collected; say so beside the time they came from. */
         RecommendationsStatusText.Text = RecommendationsViewModel.WithOfflineNote(
