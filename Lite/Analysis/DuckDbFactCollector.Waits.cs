@@ -387,6 +387,7 @@ WHERE server_id = $1 AND deadlock_time >= $2 AND deadlock_time <= $3";
         {
             /* #7256: the snapshot fallback read below reads the hot table alone for a window newer than the archive. */
             var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.BlockingSnapshots, context.TimeRangeStart, context.CancellationToken);
+            var sessionScope = await new Services.LocalDataService(_duckDb).SessionScopeAsync(context.ServerId);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -398,7 +399,7 @@ WHERE server_id = $1 AND deadlock_time >= $2 AND deadlock_time <= $3";
             var separate = context.SeparatelyMonitoredDatabases is { Count: > 0 } scopedList ? scopedList : null;
             // SpidFilter keeps this in lockstep with the drill-down + viewer fetch on the apex
             // (Lite maps a missing blocker to spid 0 — see BlockingPairRowQuery).
-            command.CommandText = $@"
+            command.CommandText = sessionScope($@"
 SELECT
     {BlockingPairRowQuery.LeadingColumns},
     blocked_sql_text,
@@ -408,7 +409,7 @@ SELECT
     {BlockingPairRowQuery.TrailingIdentityColumns}
 FROM {StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time <= $3 " + BlockingPairRowQuery.SpidFilter + " " + BlockingPairRowQuery.NotMonitorOnlyPairFilter + SeparatelyMonitoredScope.BprFilter(separate, 4))} AS ev
 ORDER BY event_time DESC
-LIMIT 5000";
+LIMIT 5000");
 
             command.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             command.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
@@ -428,7 +429,7 @@ LIMIT 5000";
                Both reads cut it inside the query, before their 5,000-row cap, so newer monitor-only rows cannot push real pairs out. */
             await BlockingPairRowQuery.AppendDmvSnapshotRowsAsync(
                 connection.CreateCommand, rows, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd,
-                context.CancellationToken, plan: plan, excludeMonitorOnlyPairs: true, separateDatabases: separate);
+                sessionScope, context.CancellationToken, plan: plan, excludeMonitorOnlyPairs: true, separateDatabases: separate);
 
             if (rows.Count == 0) return;
 
