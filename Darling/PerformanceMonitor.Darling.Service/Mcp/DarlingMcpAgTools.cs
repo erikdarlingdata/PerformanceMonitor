@@ -39,14 +39,14 @@ public sealed class DarlingMcpAgTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_ag_health"), Description(
-        "AG health fleet-wide from each server's latest collection: replica role/state and per-database " +
-        "secondary state (queue KB, rate KB/s, lag sec, drain min, suspended+why). One row per REPLICA's view: " +
+        "AG health fleet-wide from each server's latest collection by as_of: replica role/state and per-database " +
+        "state (queue KB, rate KB/s, lag sec, drain min, suspension). One row per REPLICA's view: " +
         "a multi-replica AG appears once per replica, not merged. Severities restate DMV verdicts only, " +
         "un-banded on lag/queue depth; lag reads 0 while suspended, so check secondary_lag_seconds and " +
         "is_suspended yourself. collection_time can be stale after an AG is dropped. Empty: none collected " +
         "fleet-wide or on the server. Scoped to a server whose engine never runs AG collection: not_collected. " +
         "<<GUIDE>> Gets Always On Availability Group health across the monitored fleet from the latest collection per " +
-        "server: every AG with its replicas (role, connected/operational state, synchronization health, " +
+        "server (with as_of, the newest in the 48 hours up to it): every AG with its replicas (role, connected/operational state, synchronization health, " +
         "availability and failover mode, endpoint) and its per-database secondary state (synchronization state, " +
         "log-send and redo queue sizes in KB, send/redo rates in KB/s, estimated drain minutes, secondary lag " +
         "seconds, and whether data movement is suspended and why). Each group is one monitored server's VIEW of " +
@@ -75,10 +75,14 @@ public sealed class DarlingMcpAgTools
         NpgsqlDataSource postgres,
         [Description("Server name or display name to limit the topology to one monitored server's view. Optional: omit for the whole fleet.")] string? server_name = null,
         [Description("Upper bound on groups, most severe first. Default/range 11/1-1000; also capped to ~32 KB, whichever is smaller. groups_truncated flags either cut.")] int limit = DefaultGroupLimit,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)
     {
         var limitError = McpHelpers.ValidateTop(limit);
         if (limitError != null) return limitError;
+
+        var asOfError = AsOfSnapshot.Resolve(as_of, out var asOfUtc);
+        if (asOfError != null) return asOfError;
 
         /* Fleet-wide by default: only resolve when a name was actually supplied. The shared resolver auto-selects
            a sole registered server for an omitted name, which is right for a per-server tool and wrong here — it
@@ -95,7 +99,7 @@ public sealed class DarlingMcpAgTools
 
         try
         {
-            var result = await DarlingAgReader.GetAgHealthAsync(postgres, serverIdFilter, cancellationToken: cancellationToken, limit: limit);
+            var result = await DarlingAgReader.GetAgHealthAsync(postgres, serverIdFilter, cancellationToken: cancellationToken, limit: limit, asOfUtc: asOfUtc);
 
             if (result.AvailabilityGroupCount == 0 && result.DistributedAgsTotal == 0)
             {
@@ -110,6 +114,14 @@ public sealed class DarlingMcpAgTools
                     {
                         return gated;
                     }
+                }
+
+                if (asOfUtc is { } at)
+                {
+                    return McpHelpers.Status(
+                        "unavailable",
+                        AsOfSnapshot.NoneMessage("Availability Group", AsOfSnapshot.AvailabilityGroupLookback, at)
+                            + " The AG collectors write no rows for an instance that hosts no Availability Group.");
                 }
 
                 /* The message names the RESOLVED storage name, not the caller's spelling — one condition, and a

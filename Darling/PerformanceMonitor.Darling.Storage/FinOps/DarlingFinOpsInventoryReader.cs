@@ -96,7 +96,8 @@ cpu_24h AS (
     /// <summary>The newest memory row per server.</summary>
     private const string MemoryLatestCte = @"/* The worker counts feed the verdict (memory_ratio used to feed this read's own CASE, and that CASE was the #2246 bug), and the
    physical memory and buffer pool of the same newest row feed the health score, exactly as the Utilization read takes them
-   (DarlingFinOpsUtilizationReader). A server with no memory row has no row here (CROSS JOIN LATERAL), no Utilization card and no score. */
+   (DarlingFinOpsUtilizationReader). A server with no memory row in the 24 hours has no row here (CROSS JOIN LATERAL), so an old reading
+   decides neither the verdict nor the score (#13443). */
 mem_latest AS (
     SELECT
         s.server_id,
@@ -111,6 +112,7 @@ mem_latest AS (
         SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, target_server_memory_mb
         FROM v_memory_stats
         WHERE server_id = s.server_id
+        AND   collection_time >= $1
         ORDER BY collection_time DESC
         LIMIT 1
     ) AS latest
@@ -639,7 +641,7 @@ active_dbs AS (
     /// <summary>
     /// The Server Inventory health score for one fleet-read row: the same score the Utilization view shows, from the same inputs and window
     /// (<see cref="FinOpsUtilizationFigures.HealthScore(bool, decimal, int, int, decimal)"/>): 24-hour p95 CPU, the newest memory row's buffer pool over
-    /// physical memory, and the free share of the newest database-size snapshot. Null when the window holds no CPU sample or the server has no memory row.
+    /// physical memory, and the free share of the newest database-size snapshot. Null when the window holds no CPU sample or no memory row.
     /// Ordinals: 1 avg CPU, 5 p95 CPU, 14 physical memory, 15 buffer pool, 16 memory-row server id, 17 allocated MB, 18 free MB.
     /// </summary>
     public static int? FleetHealthScoreFor(System.Data.Common.DbDataReader reader)

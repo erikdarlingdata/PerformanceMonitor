@@ -1649,7 +1649,7 @@ public class CollectorHealthRow
     /// The shared ladder's band with #3819's regression floor over it. The floor is outside <c>Classify</c> because tests pin
     /// that its signature takes no output or currency facts.
     /// </summary>
-    public string HealthStatus => NoRunInWindow && LastRunTime.HasValue ? NoRecentRunStatus : CollectorHealthClassifier.BandWithRegression(
+    public string HealthStatus => NoRunInWindow && LastRunTime.HasValue ? CollectorDetailNote.NoRecentRunStatus : CollectorHealthClassifier.BandWithRegression(
         CollectorHealthClassifier.Classify(
             TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
             HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote, TrailingSuccessRuns),
@@ -1661,13 +1661,8 @@ public class CollectorHealthRow
     /// <summary>#13491: an enabled collector with a run time and no run in the health window. The row has no figures.</summary>
     public bool NoRunInWindow { get; set; }
 
-    /// <summary>#13491: the status of such a row when the log holds an older run. It is not a health band.</summary>
-    internal const string NoRecentRunStatus = "NO_RECENT_RUN";
-
     /// <summary>#13491: the sentence such a row carries, or null on every other row.</summary>
-    public string? NoRunInWindowMessage => !NoRunInWindow ? null
-        : LastRunTime.HasValue ? $"No run in the last {CollectionHealthWindow.Days} days."
-        : "No run recorded.";
+    public string? NoRunInWindowMessage => NoRunInWindow ? CollectorDetailNote.NoRunMessage(LastRunTime.HasValue) : null;
 
     public string AvgDurationFormatted => NoRunInWindow ? "" : AvgDurationMs < 1000
         ? $"{AvgDurationMs:F0} ms"

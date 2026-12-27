@@ -166,7 +166,7 @@ public sealed class FinOpsInventoryHealthScoreTests
         row.ProvisioningStatus = PerformanceMonitor.Common.ProvisioningVerdict.RightSized;
 
         Assert.Equal("No memory sample", row.HealthDisplay);
-        Assert.Equal("No health score: no memory sample has been collected", row.HealthScoreNote);
+        Assert.Equal("No health score: the last 24 hours hold no memory sample", row.HealthScoreNote);
         Assert.Contains(nameof(ServerPropertyRow.HealthDisplay), raised);
         Assert.Contains(nameof(ServerPropertyRow.HealthScoreNote), raised);
     }

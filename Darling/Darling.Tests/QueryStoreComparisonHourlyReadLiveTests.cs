@@ -87,7 +87,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
     });
 
     /// <summary>#11493: <see cref="BuiltHours"/> with the days Sep 13 to Sep 19 of the daily table built (every hour of them is built), as the compose tick does.</summary>
-    private static readonly PreparedStore BuiltDays = new(BuiltHours, async (connection, _, ct) =>
+    internal static readonly PreparedStore BuiltDays = new(BuiltHours, async (connection, _, ct) =>
     {
         for (var day = At(13, 0, 0); day < At(20, 0, 0); day = day.AddDays(1))
         {

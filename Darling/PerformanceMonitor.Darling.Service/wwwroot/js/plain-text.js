@@ -689,6 +689,9 @@ export function shortEmptyLine(res, extensionLine) {
       extension_missing: "The extension this panel reads was not installed on this server in this range",
       extension_not_loaded: "The library of the extension this panel reads was not loaded on this server in this range",
       pg_cron_jobs_hidden: "Jobs of other logins may have been hidden in this range",
+      plan_capture_not_ready: "Plan capture was not ready on this server at the end of this range",
+      plan_capture_not_known: "It is not known whether plan capture worked on this server in this range",
+      plan_attribution_engine_limit: "Plans could not be attributed to a statement on this server at the end of this range",
     }[h.reason];
     return cause ? cause + "." : null;
   }

@@ -18,7 +18,7 @@
                    TextWrapping="Wrap"
                    Foreground="{DynamicResource ForegroundMutedBrush}"/>
 
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="1" x:Name="TagWorkArea">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="300"/>
                 <ColumnDefinition Width="12"/>

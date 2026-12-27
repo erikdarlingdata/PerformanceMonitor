@@ -105,7 +105,7 @@ public sealed class FinOpsRecommendationsCharacterizationTests
             Assert.Equal(2, preTde.Count);
             AssertRow(preTde[0], "Licensing", "Low", "High", "TDE in use: Enterprise Edition downgrade blocker",
                 "The following databases use Transparent Data Encryption: app_tde_a, app_tde_b. TDE must be removed before downgrading to Standard Edition.", null);
-            AssertRow(preTde[1], "Licensing", "Low", "Low", "Enterprise to Standard would save ~$6,667/mo at list pricing (16 cores)",
+            AssertRow(preTde[1], "Licensing", "Low", "Low", "Enterprise to Standard would save ~$6,667/mo at list pricing (16 logical processors)",
                 CoreMathDetail, "6666.6666666666666666666666667");
         });
     }
@@ -122,7 +122,7 @@ public sealed class FinOpsRecommendationsCharacterizationTests
             AssertRow(recs[0], "Licensing", "Low", "High", "TDE in use: Enterprise Edition downgrade blocker",
                 "The following databases use Transparent Data Encryption: " + string.Join(", ", names.Take(20)) +
                 " and 1 more. TDE must be removed before downgrading to Standard Edition.", null);
-            AssertRow(recs[1], "Licensing", "Low", "Low", "Enterprise to Standard would save ~$6,667/mo at list pricing (16 cores)",
+            AssertRow(recs[1], "Licensing", "Low", "Low", "Enterprise to Standard would save ~$6,667/mo at list pricing (16 logical processors)",
                 CoreMathDetail, "6666.6666666666666666666666667");
         });
     }
@@ -147,9 +147,9 @@ public sealed class FinOpsRecommendationsCharacterizationTests
             var eight = ViewerDataService.BuildEditionAuditRecommendations(Enterprise, 13, 8, new[] { "app_tde_a" }, 0m, "Standalone", false);
             var thirtyTwo = ViewerDataService.BuildEditionAuditRecommendations(Enterprise, 13, 32, new[] { "app_tde_a" }, 0m, "Standalone", false);
 
-            Assert.Equal("Enterprise to Standard would save ~$3,333/mo at list pricing (8 cores)", eight[1].Finding);
+            Assert.Equal("Enterprise to Standard would save ~$3,333/mo at list pricing (8 logical processors)", eight[1].Finding);
             Assert.Equal("3333.3333333333333333333333333", eight[1].EstMonthlySavings?.ToString(CultureInfo.InvariantCulture));
-            Assert.Equal("Enterprise to Standard would save ~$13,333/mo at list pricing (32 cores)", thirtyTwo[1].Finding);
+            Assert.Equal("Enterprise to Standard would save ~$13,333/mo at list pricing (32 logical processors)", thirtyTwo[1].Finding);
             Assert.Equal("13333.333333333333333333333333", thirtyTwo[1].EstMonthlySavings?.ToString(CultureInfo.InvariantCulture));
         });
     }

@@ -611,7 +611,7 @@ public class ScheduleManager
     /// and get_collection_health both apply it, so they name the same next run.
     /// </summary>
     internal static TimeSpan LastRunFloor(int effectiveIntervalMinutes) =>
-        TimeSpan.FromMinutes(effectiveIntervalMinutes) + TimeSpan.FromDays(1);
+        CollectorRunTime.LastRunFloor(effectiveIntervalMinutes);
 
     /// <summary>The last run when it is inside <see cref="LastRunFloor"/>, else null: never run.</summary>
     internal static DateTime? LastRunWithinFloor(DateTime? lastRunUtc, DateTime nowUtc, int effectiveIntervalMinutes)

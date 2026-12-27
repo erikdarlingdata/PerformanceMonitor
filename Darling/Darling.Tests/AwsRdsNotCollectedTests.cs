@@ -130,14 +130,14 @@ public sealed class AwsRdsNotCollectedLivePostgresTests
             Assert.Contains("Amazon RDS", rdsAlerts, StringComparison.Ordinal);
             Assert.DoesNotContain("Possible cause", rdsAlerts, StringComparison.Ordinal);
 
-            var rdsJobs = await DarlingMcpJobTools.GetRunningJobs(postgres, RdsName, ct);
+            var rdsJobs = await DarlingMcpJobTools.GetRunningJobs(postgres, RdsName, cancellationToken: ct);
             Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(rdsJobs));
             Assert.Contains("Amazon RDS", rdsJobs, StringComparison.Ordinal);
 
             /* The same empty reads on a server with no RDS fact keep their old answer. */
             var boxAlerts = await DarlingMcpAgentAlertTools.GetAgentAlerts(postgres, BoxName, cancellationToken: ct);
             Assert.NotEqual("not_collected", DarlingMcpTestData.StatusOf(boxAlerts));
-            var boxJobs = await DarlingMcpJobTools.GetRunningJobs(postgres, BoxName, ct);
+            var boxJobs = await DarlingMcpJobTools.GetRunningJobs(postgres, BoxName, cancellationToken: ct);
             Assert.NotEqual("not_collected", DarlingMcpTestData.StatusOf(boxJobs));
 
             /* A reconnect that no longer finds RDS corrects the fact: the re-connect arm writes it too. */
