@@ -465,7 +465,7 @@ public sealed partial class AlertEngine
         }
 
         /* Taken before the snapshot is read: a run that ends in between is then in the snapshot and not in the reads, never the reverse. */
-        var snapshotReads = isAzureSqlDb ? _readAdapter.GetCollectorReads(key, BlockingWaitCollectors).FirstOrDefault() : null;
+        var snapshotReads = isAzureSqlDb ? _readAdapter.GetCollectorReads(key, BlockingWaitCollectors)[0] : null;
         CurrentBlockingWaitResult? current;
         var readClock = Stopwatch.StartNew();
         try
