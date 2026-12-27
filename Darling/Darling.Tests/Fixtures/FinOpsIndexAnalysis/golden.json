@@ -256,6 +256,7 @@
   "options": {
     "DedupeOnly": false,
     "SecondaryDatabases": [],
+    "RecentSecondaryDatabases": [],
     "MinSizeGb": 0.01,
     "MinReads": 0,
     "MinWrites": 0,
@@ -275,6 +276,7 @@
   "optionsNoProperties": {
     "DedupeOnly": false,
     "SecondaryDatabases": [],
+    "RecentSecondaryDatabases": [],
     "MinSizeGb": 0.01,
     "MinReads": 0,
     "MinWrites": 0,
@@ -322,6 +324,7 @@
       {
         "DatabaseName": "OpsDb",
         "ReadableSecondary": false,
+        "RecentSecondary": false,
         "DatabaseId": 2,
         "TablesAnalyzed": 1,
         "IndexCount": 2,
@@ -349,6 +352,7 @@
       {
         "DatabaseName": "SalesDb",
         "ReadableSecondary": false,
+        "RecentSecondary": false,
         "DatabaseId": 1,
         "TablesAnalyzed": 1,
         "IndexCount": 4,
@@ -377,6 +381,7 @@
     "OverallRollup": {
       "DatabaseName": null,
       "ReadableSecondary": false,
+      "RecentSecondary": false,
       "DatabaseId": null,
       "TablesAnalyzed": 2,
       "IndexCount": 6,
@@ -818,6 +823,7 @@
     "options": {
       "DedupeOnly": false,
       "SecondaryDatabases": [],
+      "RecentSecondaryDatabases": [],
       "MinSizeGb": 0.01,
       "MinReads": 0,
       "MinWrites": 0,
@@ -913,6 +919,7 @@
         {
           "DatabaseName": "OpsDb",
           "ReadableSecondary": false,
+          "RecentSecondary": false,
           "DatabaseId": 2,
           "TablesAnalyzed": 1,
           "IndexCount": 2,
@@ -940,6 +947,7 @@
         {
           "DatabaseName": "SalesDb",
           "ReadableSecondary": false,
+          "RecentSecondary": false,
           "DatabaseId": 1,
           "TablesAnalyzed": 1,
           "IndexCount": 4,
@@ -968,6 +976,7 @@
       "OverallRollup": {
         "DatabaseName": null,
         "ReadableSecondary": false,
+        "RecentSecondary": false,
         "DatabaseId": null,
         "TablesAnalyzed": 2,
         "IndexCount": 6,

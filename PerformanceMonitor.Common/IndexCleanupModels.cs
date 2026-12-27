@@ -153,6 +153,9 @@ namespace PerformanceMonitor.Common
         /// <summary>#13735: the databases that are a readable secondary here. An index without reads in one is a REVIEW row.</summary>
         public IReadOnlySet<string> SecondaryDatabases { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 
+        /// <summary>#13760: the databases that were a secondary copy here until shortly before the snapshot. Treated as <see cref="SecondaryDatabases"/>.</summary>
+        public IReadOnlySet<string> RecentSecondaryDatabases { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
         /// <summary>Minimum index size (GB) for a PAGE-compression candidate (sp_IndexCleanup's <c>@min_size_gb</c>, applied per index here).</summary>
         public decimal MinSizeGb { get; init; }
 
@@ -275,6 +278,9 @@ namespace PerformanceMonitor.Common
 
         /// <summary>No reads on a readable secondary (#13735). A REVIEW row with no script, because the primary can use the index.</summary>
         public const string UnusedOnSecondary = "Unused Index (readable secondary)";
+
+        /// <summary>No reads since the database stopped being a secondary copy here (#13760). A REVIEW row with no script.</summary>
+        public const string UnusedAfterSecondary = "Unused Index (recently a secondary)";
 
         /// <summary>Identical keys (with direction), includes, and filter (Rule 2) → the redundant one is disabled.</summary>
         public const string ExactDuplicate = "Exact Duplicate";
@@ -399,6 +405,9 @@ namespace PerformanceMonitor.Common
         /// <summary>Whether the database is a readable secondary here (#13735). False on the overall rollup.</summary>
         public bool ReadableSecondary { get; init; }
 
+        /// <summary>Whether the database was a secondary copy here until shortly before the snapshot (#13760). False on the overall rollup.</summary>
+        public bool RecentSecondary { get; init; }
+
         /// <summary>The database id the analyzer grouped this rollup by; null on the overall rollup and for any caller that does not fill it. Names can repeat across ids (a dropped and recreated database), the id cannot.</summary>
         public int? DatabaseId { get; init; }
 
@@ -505,8 +514,9 @@ namespace PerformanceMonitor.Common
         /// </summary>
         public bool ShowUptimeCaveat => UptimeWarning && !DedupeOnlyApplied;
 
-        /// <summary><see cref="ReadableSecondaryIndexUsage.Note"/> when a database analyzed is a readable secondary here, else null (#13735).</summary>
-        public string? ReadableSecondaryNote => DatabaseRollups.Any(r => r.ReadableSecondary) ? ReadableSecondaryIndexUsage.Note : null;
+        /// <summary>The sentences for the databases analyzed that are, or recently were, a secondary copy here, else null (#13735, #13760).</summary>
+        public string? ReadableSecondaryNote =>
+            ReadableSecondaryIndexUsage.NoteOf(DatabaseRollups.Any(r => r.ReadableSecondary), DatabaseRollups.Any(r => r.RecentSecondary));
 
         /// <summary>Precisely-surfaced limitations of this data-driven reproduction (e.g. omitted filegroup placement, compression exclusions not reproducible, out-of-scope rules).</summary>
         public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();

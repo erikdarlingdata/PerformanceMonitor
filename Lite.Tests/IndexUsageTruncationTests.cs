@@ -237,28 +237,34 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
 
     /// <summary>Usage read from a secondary holds only its own reads: the reply says so, and an unused row of the procedure becomes a
     /// review row. The database's own group decides, now and (for the stored usage) at the index snapshot. The other database, outside the
-    /// group or in a group that is primary here, answers as it did.</summary>
+    /// group or in a group that is primary here, answers as it did. #13760: a database that was a secondary until recently is reviewed too, with
+    /// its own sentence.</summary>
     [Theory]
-    [InlineData("secondary", true, true)]
-    [InlineData("forwarder", true, true)]
-    [InlineData("two groups", true, true)]
-    [InlineData("failed over to", true, false)]
-    [InlineData("standby", true, true)]
-    [InlineData("primary", false, false)]
-    public async Task ADatabaseThatIsAReadableSecondaryHere_CarriesTheSentence_AndItsUnusedRowsAreForReview(string server, bool usageNote, bool secondary)
+    [InlineData("secondary", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
+    [InlineData("forwarder", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
+    [InlineData("two groups", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
+    [InlineData("failed over to", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.RecentNote)]
+    [InlineData("left the group", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.RecentNote)]
+    [InlineData("standby", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
+    [InlineData("recovered standby", ReadableSecondaryIndexUsage.RecentNote, ReadableSecondaryIndexUsage.RecentNote)]
+    [InlineData("long primary", null, null)]
+    [InlineData("primary", null, null)]
+    public async Task ADatabaseThatIsAReadableSecondaryHere_CarriesTheSentence_AndItsUnusedRowsAreForReview(string server, string? usageNote, string? liveNote)
     {
         var now = DateTime.UtcNow;
         await PlantTwoDatabasesAsync(now.AddDays(-1));
         const string insertProperties = "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role) VALUES ($1,$2,$3,'s','Enterprise Edition','16.0','RTM',3,8,1,16384,$4)";
-        await SeedAsync(insertProperties, now.AddDays(-3), server == "standby" ? "Standalone" : "Primary");
+        await SeedAsync(insertProperties, now.AddDays(-3), server.EndsWith("standby", StringComparison.Ordinal) ? "Standalone" : "Primary");
         async Task Group(DateTime at, string group, string role, string database)
         {
             await SeedAsync($"INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, role_desc, ag_name, replica_server_name, is_local) VALUES ($1,$2,$3,'s',$4,'{group}','one',true)", at, role);
             await SeedAsync($"INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, database_name, ag_name, replica_server_name, is_local) VALUES ($1,$2,$3,'s',$4,'{group}','one',true)", at, database);
         }
 
-        if (server == "failed over to") await Group(now.AddDays(-2), "ag", "SECONDARY", Asked);
-        if (server != "standby") await Group(now.AddMinutes(-2), "ag", server is "secondary" or "two groups" ? "SECONDARY" : "PRIMARY", Asked);
+        if (server is "failed over to" or "left the group") await Group(now.AddDays(-2), "ag", "SECONDARY", Asked);
+        if (server == "long primary") await Group(now.AddDays(-20), "ag", "SECONDARY", Asked);
+        if (server == "long primary") await Group(now.AddDays(-2), "ag", "PRIMARY", Asked);
+        if (!server.EndsWith("standby", StringComparison.Ordinal)) await Group(now.AddMinutes(-2), "ag", server is "secondary" or "two groups" or "left the group" ? "SECONDARY" : "PRIMARY", server == "left the group" ? "Stayed" : Asked);
         if (server == "two groups") await Group(now.AddMinutes(-2), "other", "PRIMARY", Louder);
         if (server is "forwarder" or "primary")
         {
@@ -266,13 +272,18 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
                 now.AddMinutes(-2), server == "forwarder" ? "SECONDARY" : "PRIMARY");
         }
 
-        if (server == "standby")
+        foreach (var (at, standby) in server switch
         {
-            await SeedAsync("INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,'s',$4,5,'ONLINE',true)", now.AddMinutes(-2), Asked);
+            "standby" => [(now.AddMinutes(-2), "true")],
+            "recovered standby" => [(now.AddDays(-2), "true"), (now.AddMinutes(-2), "false")],
+            _ => Array.Empty<(DateTime, string)>(),
+        })
+        {
+            await SeedAsync("INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,'s',$4,5,'ONLINE'," + standby + ")", at, Asked);
         }
 
         string? Note(JsonElement root) => root.TryGetProperty(ReadableSecondaryIndexUsage.NoteKey, out var note) ? note.GetString() : null;
-        Assert.Equal(usageNote ? ReadableSecondaryIndexUsage.Note : null, Note(Root(await McpObjectStatsTools.GetIndexUsage(_dataService, _serverManager, ServerName))));
+        Assert.Equal(usageNote, Note(Root(await McpObjectStatsTools.GetIndexUsage(_dataService, _serverManager, ServerName))));
         Assert.Null(Note(Root(await McpObjectStatsTools.GetIndexUsage(_dataService, _serverManager, ServerName, Louder))));
 
         var rows = new[] { Asked, Louder }.Select(d => new IndexCleanupResultRow
@@ -281,8 +292,9 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
         }).ToList();
         rows.Add(new IndexCleanupResultRow { DatabaseName = Asked, ScriptType = "DISABLE SCRIPT", ConsolidationRule = IndexCleanupRules.ExactDuplicate, Script = "ALTER INDEX" });
 
-        Assert.Equal(secondary ? ReadableSecondaryIndexUsage.Note + " " + ReadableSecondaryIndexUsage.ProcedureTotalsNote : null, await _dataService.ReviewUnusedOnSecondaryAsync(_serverId, rows));
-        Assert.Equal(secondary ? ("REVIEW", "") : ("DISABLE SCRIPT", "ALTER INDEX"), (rows[0].ScriptType, rows[0].Script));
+        Assert.Equal(liveNote is not null ? liveNote + " " + ReadableSecondaryIndexUsage.ProcedureTotalsNote : null, await _dataService.ReviewUnusedOnSecondaryAsync(_serverId, rows));
+        Assert.Equal(liveNote ?? "", rows[0].AdditionalInfo);
+        Assert.Equal(liveNote is not null ? ("REVIEW", "") : ("DISABLE SCRIPT", "ALTER INDEX"), (rows[0].ScriptType, rows[0].Script));
         Assert.All(rows.Skip(1), r => Assert.Equal(("DISABLE SCRIPT", "ALTER INDEX"), (r.ScriptType, r.Script)));
     }
 
