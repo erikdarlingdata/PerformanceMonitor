@@ -69,10 +69,10 @@ public partial class ServerTab : UserControl
     private readonly StripGridReads _blockedProcessReads = new();
     private readonly StripGridReads _deadlockReads = new();
 
-    /// <summary>#13019: a test answers the reads of these grids and strips by hand through this. Null in the app.</summary>
+    /// <summary>#13019: a test answers the reads that go through <see cref="StripReadAsync"/> by hand. Null in the app.</summary>
     internal Func<string, DateTime?, System.Threading.Tasks.Task<object>>? StripReadsOverride { get; set; }
 
-    /// <summary>One read of a grid with a strip, or of the strip.</summary>
+    /// <summary>One read of a grid with a strip, of the strip, or of another surface that a test answers by hand.</summary>
     private async System.Threading.Tasks.Task<T> StripReadAsync<T>(string what, DateTime? fromUtc, Func<System.Threading.Tasks.Task<T>> read) =>
         StripReadsOverride is { } answer ? (T)await answer(what, fromUtc) : await read();
 
