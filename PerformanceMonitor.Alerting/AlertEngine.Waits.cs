@@ -403,6 +403,7 @@ public sealed partial class AlertEngine
             var waitTypes = findings.Select(f => f.WaitType).ToList();
             var requests = await _readAdapter.GetWaitPileupRequestsAsync(
                 key, collectionTime, waitTypes, _settings.ExcludedDatabases, WaitPileupEvaluator.DetailMaxRows, ct);
+            requestClock.Restart();
 
             foreach (var capture in reading.LastCaptures
                 .Where(c => c.WaitTypes.Any(w => waitTypes.Contains(w, StringComparer.OrdinalIgnoreCase)))
@@ -411,6 +412,7 @@ public sealed partial class AlertEngine
                 var databases = capture.Select(c => c.DatabaseName).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var earlier = await _readAdapter.GetWaitPileupRequestsAsync(
                     key, capture.Key, waitTypes, _settings.ExcludedDatabases, WaitPileupEvaluator.DetailMaxRows, ct);
+                requestClock.Restart();
                 requests = [.. requests, .. earlier.Where(r => r.DatabaseName is not null && databases.Contains(r.DatabaseName))];
             }
 
