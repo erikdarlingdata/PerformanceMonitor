@@ -2105,6 +2105,7 @@ public partial class ViewerServerTab
         [
             Section("I/O statistics", PgIoNote, () => LoadPgIoStatsAsync(startUtc, endUtc, timer), PgIoStatsGrid),
             Section("write statistics", PgWriteStatsNote, () => LoadPgWriteStatsAsync(startUtc, endUtc, timer), PgWriteStatsGrid),
+            Section("SLRU caches", PgSlruNote, () => LoadPgSlruAsync(startUtc, endUtc, timer), PgSlruGrid),
             Section("buffer usage", PgBufferUsageNote, () => LoadPgBufferUsageAsync(startUtc, endUtc, timer), PgBufferUsageGrid),
             Section("I/O trend", PgIoTrendNote, () => LoadPgIoTrendAsync(startUtc, endUtc, timer)),
         ]);
@@ -2205,6 +2206,20 @@ public partial class ViewerServerTab
 
         PerformanceMonitor.Ui.EmptyState.SetShortened(PgWriteStatsNote,
             PgDisplay.WriteStatsShortNote(row, _server.EngineKind), PgDisplay.WriteStatsNote(row, _server.EngineKind));
+    }
+
+    /// <summary>The SLRU caches over the window (#13379), from the reads and the sentences get_pg_write_stats uses.</summary>
+    private async Task LoadPgSlruAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        var (status, rows) = await Timed(timer, "PostgreSQL SLRU caches read",
+            _dataService.GetPgSlruAsync(_server.ServerId, _server.PostgresMajorVersion, startUtc, endUtc));
+
+        var shown = PgDisplay.SlruRows(status, rows);
+        ClientStep(timer, "PostgreSQL SLRU caches grid build", () => PgSlruGrid.ItemsSource = shown);
+        PgSlruGridHost.Visibility = shown.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var (line, full) = PgDisplay.SlruNote(status, rows, _server.EngineKind, _server.PostgresMajorVersion, BannerTime);
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgSlruNote, line, full);
+        PgSlruNote.Visibility = line.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Replication — slot WAL retention and the xmin each slot pins.</summary>

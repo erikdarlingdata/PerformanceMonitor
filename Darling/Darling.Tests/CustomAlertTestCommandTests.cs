@@ -6,7 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -43,6 +45,19 @@ public sealed class CustomAlertTestCommandTests
         Assert.Equal("bad", AlertRuleTest.ParseResult(new CommandResult("succeeded", null, """{"status":"invalid","message":"bad"}""")).Text);
         Assert.Equal(AlertRuleTest.OlderServiceText, AlertRuleTest.ParseResult(new CommandResult("failed", "unknown command_type", null)).Text);
         Assert.Equal(AlertRuleTest.TimedOutText, AlertRuleTest.ParseResult(null).Text);
+    }
+
+    /// <summary>#13393: servers the test did not reach are named, and are not reported as outside the scope.</summary>
+    [Fact]
+    public void ATestThatReachedNoServer_NamesThem_AndDoesNotSayNoneMatched()
+    {
+        var json = DarlingMcpCustomAlertTools.FormatRuleTest(
+            7, "r", new DarlingMcpCustomAlertTools.RuleTestRun(Array.Empty<DarlingMcpCustomAlertTools.RuleTestRow>(), new[] { "srv-x", "srv-y" }));
+        var answer = AlertRuleTest.ParseResult(new CommandResult("succeeded", "alert rule tested", json));
+        Assert.Empty(answer.Rows);
+        Assert.Contains("srv-x", answer.Text);
+        Assert.Contains("srv-y", answer.Text);
+        Assert.DoesNotContain(AlertRuleTest.NoServersText, answer.Text);
     }
 
     [Fact]
