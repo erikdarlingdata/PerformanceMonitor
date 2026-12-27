@@ -244,6 +244,11 @@ public partial class QueryStatsHistoryWindow : Window
             return;
         }
 
+        if (this.IsGone())
+        {
+            return;
+        }
+
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
@@ -270,7 +275,12 @@ public partial class QueryStatsHistoryWindow : Window
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 
@@ -347,6 +357,11 @@ public partial class QueryStatsHistoryWindow : Window
             return;
         }
 
+        if (this.IsGone())
+        {
+            return;
+        }
+
         if (result.Status != LivePlanFetchStatus.Fetched || string.IsNullOrEmpty(result.PlanXml))
         {
             MessageBox.Show(this, result.Message ?? "The live plan could not be fetched.",
@@ -369,7 +384,12 @@ public partial class QueryStatsHistoryWindow : Window
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 

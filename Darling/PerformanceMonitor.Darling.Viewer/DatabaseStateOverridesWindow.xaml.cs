@@ -15,6 +15,7 @@ using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -390,7 +391,7 @@ public partial class DatabaseStateOverridesWindow : Window
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (!_busy && !_confirming && await SaveAsync())
+        if (!_busy && !_confirming && await SaveAsync() && !this.IsGone())
         {
             DialogResult = true;
         }

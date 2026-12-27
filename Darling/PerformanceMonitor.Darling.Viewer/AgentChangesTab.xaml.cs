@@ -131,6 +131,11 @@ public partial class AgentChangesTab : UserControl
                 return;
             }
 
+            if (Window.GetWindow(this).IsGone())
+            {
+                return;
+            }
+
             if (!AskApprove(ApproveConfirmText(selected, first)))
             {
                 Status?.Invoke("Not approved. The proposal is still waiting.");
@@ -252,6 +257,11 @@ public partial class AgentChangesTab : UserControl
         {
             Status?.Invoke(shown.Message);
             await LoadAsync();
+            return;
+        }
+
+        if (Window.GetWindow(this).IsGone())
+        {
             return;
         }
 

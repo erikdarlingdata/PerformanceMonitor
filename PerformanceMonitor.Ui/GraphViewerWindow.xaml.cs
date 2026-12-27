@@ -46,9 +46,16 @@ public partial class GraphViewerWindow : Window
     /// <summary>
     /// Opens a new, owned, non-modal graph window hosting <paramref name="content"/>. A new window per
     /// call lets the user compare graphs side by side; owned so it stays usable above a modal host window.
+    /// Null, with nothing shown, when the owner closed while the caller was reading (#13503).
     /// </summary>
-    public static GraphViewerWindow ShowGraph(Window? owner, FrameworkElement content, string title)
+    public static GraphViewerWindow? ShowGraph(Window? owner, FrameworkElement content, string title)
     {
+        if (owner.IsGone())
+        {
+            (content as IGraphViewer)?.Cleanup();
+            return null;
+        }
+
         var window = new GraphViewerWindow(content, title) { Owner = owner };
         window.Show();
         return window;

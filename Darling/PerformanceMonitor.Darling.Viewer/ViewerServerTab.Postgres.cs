@@ -710,6 +710,12 @@ public partial class ViewerServerTab
         try
         {
             var detail = await Timed(timer, "deadlock graph read", _dataService.GetPgDeadlockDetailAsync(_server.ServerId, row.DeadlockHash));
+            var owner = Window.GetWindow(this);
+            if (owner.IsGone())
+            {
+                return;
+            }
+
             var text = detail.Count == 0
                 ? "No wait graph is stored for this deadlock any more: a report can age out of retention while its row is still on screen."
                 : $"Deadlock at {PgDisplay.SnapshotTime(detail[0].OccurredAtUtc)}, victim PID {detail[0].VictimPid}, "
@@ -718,7 +724,7 @@ public partial class ViewerServerTab
             var window = new Window
             {
                 Title = "PostgreSQL deadlock graph",
-                Owner = Window.GetWindow(this),
+                Owner = owner,
                 Width = 900,
                 Height = 600,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
