@@ -43,8 +43,12 @@ public sealed class ViewerWindowClosedMidReadTests
     private static void WithTheme(Func<string, Task> body) => StaTestThread.Run(async () =>
     {
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        var theme = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") };
-        app.Resources.MergedDictionaries.Add(theme);
+        /* Settings applies its theme by a name only the running app serves, so the provider names the Viewer's own files. */
+        static Uri ThemeUri(string name) => new($"pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/{name}Theme.xaml");
+        var (previousTheme, previousProvider) = (ThemeManager.CurrentTheme, ThemeManager.ThemeUriProvider);
+        var previousDictionaries = app.Resources.MergedDictionaries.ToList();
+        ThemeManager.ThemeUriProvider = ThemeUri;
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeUri("Dark") });
         var dir = Directory.CreateTempSubdirectory("ClosedMidRead_").FullName;
         try
         {
@@ -52,7 +56,10 @@ public sealed class ViewerWindowClosedMidReadTests
         }
         finally
         {
-            app.Resources.MergedDictionaries.Remove(theme);
+            ThemeManager.Apply(previousTheme);
+            ThemeManager.ThemeUriProvider = previousProvider;
+            app.Resources.MergedDictionaries.Clear();
+            previousDictionaries.ForEach(app.Resources.MergedDictionaries.Add);
             Directory.Delete(dir, recursive: true);
         }
     });
@@ -90,14 +97,12 @@ public sealed class ViewerWindowClosedMidReadTests
             StoreWriteOverride = () => { writes++; return write.Task; },
         };
         StaTestThread.ShowOffScreen(window);
-        void Set(string field) => typeof(SettingsWindow).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
-        Set("_storeLoaded");
+        typeof(SettingsWindow).GetField("_storeLoaded", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
 
         Raise(window, "SaveButton_Click");
         Assert.Equal(1, writes);
         Assert.False(((Button)window.FindName("SaveButton")).IsEnabled);
 
-        Set("_themeSaved");
         window.Close();
         write.SetResult(true);
         await Idle();
