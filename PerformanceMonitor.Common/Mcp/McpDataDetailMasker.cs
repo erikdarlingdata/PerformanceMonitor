@@ -260,15 +260,16 @@ public sealed class McpDataDetailMasker
         return any;
     }
 
-    /// <summary>A copy of <paramref name="node"/> with the JSON text of each <c>*_json</c> argument replaced by what it holds, and of
-    /// the node itself when <paramref name="open"/>. Any other text (a definition, a template) is one value, judged by its key.</summary>
+    /// <summary>A copy of <paramref name="node"/> with the JSON text of each <c>*_json</c> or <c>definition</c> argument replaced by what
+    /// it holds, judged key by key as in the answer's <c>previous</c>, and of the node itself when <paramref name="open"/>. Any other
+    /// text (a pattern, a message template) is one value, judged by its key.</summary>
     private static JsonNode? Opened(JsonNode? node, bool open)
     {
         switch (node)
         {
             case JsonObject obj:
                 var copy = new JsonObject();
-                foreach (var (key, value) in obj) copy[key] = Opened(value, key.EndsWith("_json", StringComparison.Ordinal));
+                foreach (var (key, value) in obj) copy[key] = Opened(value, key == "definition" || key.EndsWith("_json", StringComparison.Ordinal));
                 return copy;
             case JsonArray items:
                 return new JsonArray(items.Select(item => Opened(item, open: false)).ToArray());

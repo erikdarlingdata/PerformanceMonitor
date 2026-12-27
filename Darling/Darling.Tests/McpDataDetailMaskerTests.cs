@@ -697,7 +697,10 @@ public sealed class McpDataDetailMaskerTests
     [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"changes_json":"{\"database_name\":\"orders_batch\"}"}}}""", true)]
     [InlineData(McpDataDetail.MaskLiterals, """{"undo":{"tool":"t","arguments":{"servers_json":"[{\"username\":\"orders_batch\",\"password\":\"<password>\"}]"}}}""", true)]
     [InlineData(McpDataDetail.MaskLiterals, """{"undo":"{\"servers_json\":\"[{\\\"username\\\":\\\"orders_batch\\\",\\\"password\\\":\\\"<password>\\\"}]\"}"}""", true)]
-    [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"definition":"{\"name\":\"orders_batch\"}"}}}""", false)]
+    [InlineData(McpDataDetail.MaskLiterals, """{"previous":{"definition":{"predicate":{"warnThreshold":1000000}}},"undo":{"tool":"t","arguments":{"definition":"{\"predicate\":{\"warnThreshold\":1000000}}"}}}""", true)]
+    [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"definition":"{\"predicate\":{\"warnThreshold\":1000000}}"}}}""", true)]
+    [InlineData(McpDataDetail.MaskLiterals, """{"undo":{"tool":"t","arguments":{"definition":"{\"filter\":{\"pattern\":\"name = 'orders_batch'\"}}"}}}""", false)]
+    [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"definition":"{\"filter\":{\"login_name\":\"orders_batch\"}}"}}}""", false)]
     [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"generic_body_template":"{\"text\":\"orders_batch\"}"}}}""", true)]
     [InlineData(McpDataDetail.MetadataOnly, """{"undo":"None needed: orders_batch did not change."}""", true)]
     public void AnUndo_IsWholeOrLeftOut(McpDataDetail mode, string json, bool kept)
