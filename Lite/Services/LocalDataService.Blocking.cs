@@ -466,11 +466,13 @@ LIMIT 1";
     /// <para>wait_type (#5235) matches exactly, ignoring case, with or without the trailing space
     /// <c>sys.dm_os_wait_stats</c> reports. A NULL wait never matches.</para>
     ///
+    /// <para><paramref name="sortProperty"/> cuts the page by the wait drill-down's figure instead of by time (#13459).</para>
+    ///
     /// <para>Predicates are composed as SQL text (values bound) because DuckDB cannot type a bare
     /// <c>$N IS NULL</c>.</para>
     /// </summary>
     public async Task<(List<QuerySnapshotRow> Rows, long PopulationCount)> GetActiveQueriesPageAsync(
-        int serverId, int hoursBack, int cap, string? databaseName = null, bool blockingOnly = false, string? waitType = null, DateTime? asOfUtc = null, QueryTagReadScope? tags = null, bool includeMonitor = false)
+        int serverId, int hoursBack, int cap, string? databaseName = null, bool blockingOnly = false, string? waitType = null, DateTime? asOfUtc = null, QueryTagReadScope? tags = null, bool includeMonitor = false, string? sortProperty = null)
     {
         using var _q = TimeQuery("GetActiveQueriesPageAsync", "v_query_snapshots filtered page (MCP)");
         var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
@@ -599,7 +601,9 @@ SELECT
     p.max_used_memory_mb,
     p.tempdb_allocations_mb
 FROM population p
-ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
+ORDER BY " + (sortProperty == null
+    ? "p.collection_time DESC, p.cpu_time_ms DESC"
+    : $"p.{PerformanceMonitor.Common.WaitDrillDownHelper.SortColumn(sortProperty)} DESC NULLS LAST, p.collection_time DESC") + @", p.session_id, p.request_id
 LIMIT $4";
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
         if (tags is not null)
@@ -1828,6 +1832,9 @@ public class QuerySnapshotRow
     public double TranLogUsedMb { get; set; }
     public DateTime? TranStartTime { get; set; }
     public int RequestId { get; set; }
+
+    /// <summary>The rows the wait drill-down's read matched before its cap, the same on every row of the read (#13459).</summary>
+    public long MatchedRowCount { get; set; }
     /// <summary>The transaction begin time, empty when the request has no open transaction.
     /// <c>query_snapshots.tran_start_time</c> is <c>MIN(transaction_begin_time)</c> off
     /// <c>sys.dm_tran_active_transactions</c>, the server's own wall clock rather than naive UTC, so it renders through

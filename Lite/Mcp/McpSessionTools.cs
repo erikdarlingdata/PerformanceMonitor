@@ -31,7 +31,7 @@ public sealed partial class McpSessionTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(QueryTagReadScope.ParameterDescription)] string? tag = null,
         [Description(McpLongQueryTools.IncludeMonitorDescription)] bool include_monitor = false,
-        [Description("With wait_type: answer as the apps' wait drill-down does, adding wait_view. Default false.")] bool related = false)
+        [Description("With wait_type: answer as the apps' wait drill-down does, adding wait_view. On a lock wait the head blocker then stays on the page, whatever the filters. Default false.")] bool related = false)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
@@ -61,10 +61,17 @@ public sealed partial class McpSessionTools
             var waitClass = related && waitFilter != null ? WaitDrillDownHelper.Classify(waitFilter.ToUpperInvariant()) : null;
             var showsAll = waitClass?.Category is WaitDrillDownHelper.WaitCategory.Correlated or WaitDrillDownHelper.WaitCategory.Uncapturable;
 
-            var (rows, populationCount) = await dataService.GetActiveQueriesPageAsync(
-                resolved.ServerId, hours_back, waitClass != null ? DrillDownRowCap : limit + 1, filter, blocking_only, showsAll ? null : waitFilter,
-                asOfUtc: windowEnd, tags: tagScope, includeMonitor: include_monitor);
-            var view = waitClass == null ? null : await WaitViewAsync(dataService, resolved.ServerId, hours_back, windowEnd, waitClass, rows, populationCount);
+            var (view, chainCut) = waitClass?.Category == WaitDrillDownHelper.WaitCategory.Chain
+                ? await HeadBlockerViewAsync(dataService, resolved.ServerId, hours_back, windowEnd, waitClass, waitFilter!, filter, tagScope, include_monitor)
+                : (null, "");
+            /* #13459: a drill-down that sorts by a figure is cut by it, so the highest rows of the window are the ones kept. */
+            var (rows, populationCount) = view != null
+                ? (view.Rows, view.Total)
+                : await dataService.GetActiveQueriesPageAsync(
+                    resolved.ServerId, hours_back, waitClass != null ? DrillDownRowCap : limit + 1, filter, blocking_only, showsAll ? null : waitFilter,
+                    asOfUtc: windowEnd, tags: tagScope, includeMonitor: include_monitor,
+                    sortProperty: waitClass == null || waitClass.Category == WaitDrillDownHelper.WaitCategory.Chain ? null : waitClass.SortProperty);
+            if (waitClass != null) view ??= PageView(waitClass, rows, populationCount, chainCut);
             if (view != null) rows = view.Rows;
 
             /* #4966: where this server's query_snapshots start for the window, beside the page cut below — the two
@@ -115,7 +122,7 @@ public sealed partial class McpSessionTools
             }
 
             var truncated = rows.Count > limit;
-            if (view != null && view.Total > rows.Count) truncated = true;
+            if (view != null && (view.Total > rows.Count || chainCut.Length > 0)) truncated = true;
             var shown = rows.Count > limit ? rows.GetRange(0, limit) : rows;
 
             /* The page's own (capture, session) pairs, so a victim can say whether its blocker made the page. */
