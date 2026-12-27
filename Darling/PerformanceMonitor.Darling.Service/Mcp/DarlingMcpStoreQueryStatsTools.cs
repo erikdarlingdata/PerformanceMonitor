@@ -62,9 +62,9 @@ public sealed class DarlingMcpStoreQueryStatsTools
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["owner"] = "the service: collection, maintenance and alerting (and a bring-your-own store's web viewer or MCP tools when they have no login of their own)",
-            [DarlingManagedPostgres.AdminRoleName] = "the Darling Viewer on the service's machine and its Settings window, and any remote seat given the admin role",
+            [DarlingManagedPostgres.AdminRoleName] = "the Darling Viewer on the service's machine and its Settings window, any remote seat given the admin role, and a signed-in web admin's Admin page requests on a managed store",
             [DarlingManagedPostgres.ViewerRoleName] = "remote read-only Darling Viewer seats, the web dashboard's composed panels, the metrics port, and the whole web dashboard while its web login is missing",
-            [DarlingManagedPostgres.WebRoleName] = "the web dashboard's other reads and its writes, and the service's custom-alert rule evaluation",
+            [DarlingManagedPostgres.WebRoleName] = "the web dashboard's other reads and its other writes, and the service's custom-alert rule evaluation",
             [DarlingManagedPostgres.McpRoleName] = "MCP tools",
         };
 
@@ -460,7 +460,7 @@ FROM {PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.TextFunctionName}($1)
 
         if (!state.MayRead)
         {
-            return "This role may not read the store's statement statistics. The service grants them to the admin, viewer and mcp roles when it builds them; any other role has no grant by design. " + Cadence;
+            return "This role may not read the store's statement statistics. The service grants them to the admin, viewer, web and mcp roles when it builds them; any other role has no grant by design. " + Cadence;
         }
 
         if (!state.Loaded)

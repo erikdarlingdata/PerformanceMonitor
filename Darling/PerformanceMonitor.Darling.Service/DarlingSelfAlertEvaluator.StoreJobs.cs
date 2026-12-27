@@ -778,7 +778,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                             "collect.store_metrics (object_kind = 'dimension', toast_bytes / toast_live_bytes) and " +
                             "get_store_metrics publishes toast_utilisation_pct per dimension." +
                             (key == PayloadDimensions.QueryPlanDimTable
-                                ? $" {StoreSelfMetrics.PlanContentSizeNote} {StoreSelfMetrics.PlanContentToastNote}"
+                                ? " These TOAST figures are query_plan_dim's own, the table the rebuild rewrites: the plan_content table's TOAST is not in them."
                                 : string.Empty),
                         /* No override: the per-metric map's declared INFO arm decides (the digest reasoning). */
                         severity: null,

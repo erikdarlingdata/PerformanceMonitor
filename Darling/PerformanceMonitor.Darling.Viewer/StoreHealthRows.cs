@@ -267,7 +267,7 @@ internal static class StoreHealthRows
                 ? growth == 0 ? "flat" : (growth > 0 ? "+" : "-") + PgDisplay.Bytes(Math.Abs(growth))
                 : PgDisplay.NotApplicableText,
             Growth7dSort = r.GrowthBytes7d,
-            Growth7dNote = r.GrowthNote,
+            Growth7dNote = r.GrowthNote is null ? null : StoreSelfMetrics.PlanDimGrowthGridNote,
             LastVacuum = FleetWideTimestamp(lastVacuum),
             LastVacuumUtc = lastVacuum,
             LastAnalyze = FleetWideTimestamp(lastAnalyze),

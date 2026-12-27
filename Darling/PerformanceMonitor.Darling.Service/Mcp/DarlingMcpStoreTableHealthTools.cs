@@ -375,7 +375,7 @@ public sealed class DarlingMcpStoreTableHealthTools
                 {
                     result["tables_returned"] = tablePage.Count;
                     result["truncated"] = tableRows.Count > offset + tablePage.Count;
-                    result["tables"] = tablePage.Select(Table).ToList();
+                    result["tables"] = tablePage.Select(r => Table(r, forGrid: responseByteBudget is null)).ToList();
                 }
 
                 if (wantIndexes)
@@ -411,7 +411,7 @@ public sealed class DarlingMcpStoreTableHealthTools
         }
     }
 
-    private static object Table(DarlingStoreTableHealthReader.StoreTableHealthRow r) => new
+    private static object Table(DarlingStoreTableHealthReader.StoreTableHealthRow r, bool forGrid) => new
     {
         schema_name = r.SchemaName,
         table_name = r.TableName,
@@ -468,7 +468,8 @@ public sealed class DarlingMcpStoreTableHealthTools
         deletes_per_day = Round(r.DeletesPerDay, 1),
         turnover_per_day = Round(r.TurnoverPerDay, 4),
         growth_bytes_7d = r.GrowthBytes7d,
-        growth_note = r.GrowthNote,
+        /* #13741: the web route (no byte budget) shows the note to an operator, who has no tool to call. */
+        growth_note = forGrid && r.GrowthNote is not null ? StoreSelfMetrics.PlanDimGrowthGridNote : r.GrowthNote,
         autovacuum_cancels_24h = r.AutovacuumCancels,
         last_autovacuum_cancel = Iso(r.LastAutovacuumCancel),
         repeatedly_cancelled = r.RepeatedlyCancelled,
