@@ -242,6 +242,26 @@ public sealed class WebUnsavedEditsBehaviourTests
         Assert.Equal(1, run.GetProperty("sameServer").GetInt32());
     }
 
+    /* #13709: the same when the page moves by itself, because the write's server left the server list. */
+    [Theory]
+    [InlineData("states", "SRV1")]
+    [InlineData("schedules", "")]
+    public void AdminEditors_ShowAWriteAnswerOnlyForItsOwnServer_WhenThatServerLeavesTheList(string kind, string movedTo)
+    {
+        var run = Run(kind, "adminAnswerServerGone");
+        var done = run.GetProperty("done");
+        var refused = run.GetProperty("refused");
+        var noEdits = run.GetProperty("noEdits");
+        Assert.All(new[] { done, refused, noEdits }, r => Assert.Equal(movedTo, r.GetProperty("server").GetString()));
+
+        Assert.Single(done.GetProperty("own").EnumerateArray());
+        Assert.Empty(done.GetProperty("after").EnumerateArray());
+        Assert.Empty(noEdits.GetProperty("after").EnumerateArray());
+
+        var own = Assert.Single(refused.GetProperty("own").EnumerateArray()).GetString();
+        Assert.Equal("SRV2: " + own, Assert.Single(refused.GetProperty("after").EnumerateArray()).GetString());
+    }
+
     [Fact]
     public void ResetToDefaults_KeepsOnlyTheFieldEditedWhileItRuns()
     {
