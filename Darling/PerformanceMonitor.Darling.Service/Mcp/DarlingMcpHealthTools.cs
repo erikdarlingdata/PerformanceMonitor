@@ -154,11 +154,28 @@ public sealed class DarlingMcpHealthTools
             var row = await DarlingHealthReader.GetDailySummaryAsync(
                 postgres, resolved.ServerId, date, separatelyMonitored, logger, cancellationToken);
 
+            /* #7193: HasData is false when the store holds nothing for the day, no run and no signal row: nothing was observed, so the word
+               is "unavailable" and not "empty". #13756: nothing was purged for a day from before the server was added, so that is asked first. */
+            var purged = row.DataState == DailySummaryDataState.Purged;
+            if (purged || !row.HasData)
+            {
+                var missing = McpHelpers.Status(
+                    "unavailable",
+                    $"No data collected for {resolved.DisplayName} on {row.SummaryDate:yyyy-MM-dd}. Nothing was collected that day, so this is a gap in collection, not a quiet day: check get_collection_health.",
+                    new { summary_date = row.SummaryDate.ToString("yyyy-MM-dd"), overall_health = row.HealthBand.ToString() });
+                var answer = await DarlingServerOfflineNote.OrAddedAfterRangeAsync(
+                    postgres, resolved.ServerId, row.SummaryDate.Date, row.SummaryDate.Date.AddDays(1), missing, cancellationToken);
+                if (!purged || answer != missing)
+                {
+                    return answer;
+                }
+            }
+
             /* #3541 A9: a day before the retention horizon is "unavailable" in the miss vocabulary's own
                sense — it existed and is not retrievable now — and it is told apart from a never-collected
                day because the two send a caller to different places (nowhere useful, versus collection
                health). What the spine still holds for it rides in the hints, named for what it is. */
-            if (row.DataState == DailySummaryDataState.Purged)
+            if (purged)
                 return McpHelpers.Status(
                     "unavailable",
                     DailySummaryRetention.PurgedDayMessage(row.SummaryDate, resolved.DisplayName, row.RetentionHorizon),
@@ -171,16 +188,6 @@ public sealed class DarlingMcpHealthTools
                         collection_runs = row.CollectionRuns,
                         alert_count = row.AlertCount,
                     });
-
-            /* #7193: HasData is false only when the spine holds nothing for the day, no run and no signal row.
-               That is a day the service was down or the server was not yet registered: nothing was observed, so
-               "empty" (we looked and found nothing) was the wrong word. This server could have the day and does
-               not, which is "unavailable", and it sends the caller to collection health. */
-            if (!row.HasData)
-                return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, row.SummaryDate.Date, row.SummaryDate.Date.AddDays(1), McpHelpers.Status(
-                    "unavailable",
-                    $"No data collected for {resolved.DisplayName} on {row.SummaryDate:yyyy-MM-dd}. Nothing was collected that day, so this is a gap in collection, not a quiet day: check get_collection_health.",
-                    new { summary_date = row.SummaryDate.ToString("yyyy-MM-dd"), overall_health = row.HealthBand.ToString() }), cancellationToken);
 
             return JsonSerializer.Serialize(new
             {
