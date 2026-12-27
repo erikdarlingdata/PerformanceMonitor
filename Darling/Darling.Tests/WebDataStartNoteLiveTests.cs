@@ -473,6 +473,12 @@ public sealed class WebDataStartNoteLiveTests
         const string name = "web-data-start-early-end";
         var last = store.End.AddHours(-2);
         await store.SeedTableAsync("pg_database_stats", id, name, store.End.AddDays(-3), store.End.AddDays(-3), ct, lastRow: last);
+        await using (var load = store.DataSource.CreateCommand(
+            "UPDATE collect.pg_database_stats SET xact_commit = extract(epoch FROM collection_time)::bigint WHERE server_id = $1"))
+        {
+            load.Parameters.AddWithValue(id);
+            await load.ExecuteNonQueryAsync(ct);
+        }
         if (everyMinutes is int minutes)
         {
             await using var set = store.DataSource.CreateCommand(
@@ -484,6 +490,7 @@ public sealed class WebDataStartNoteLiveTests
 
         var answer = (await store.AskWebAsync("get_pg_database_stats", name, 6, last.AddMinutes(minutesAfter), ct)).AsObject();
 
+        Assert.NotEmpty(answer["databases"]!.AsArray());
         Assert.Equal(named, answer.ContainsKey("last_sample_utc"));
     }
 
