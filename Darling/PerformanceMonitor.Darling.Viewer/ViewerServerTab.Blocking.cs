@@ -480,21 +480,23 @@ public partial class ViewerServerTab
     private async Task LoadBlockingSlicerAsync(DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "Blocking slicer read", _dataService.GetBlockingSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
+        var runs = await StripRunsAsync("blocked_process_report", startUtc, endUtc, data.Count, timer);
         _blockingSlicerData = data;
         _blockingSlicerMetric = "Events";
         if (data.Count == 0)
             BlockingSlicer.ShowEmpty(await note.Value ?? NoBlockedProcessReportsText);
         else
-            BlockingSlicer.LoadData(data, "Blocking Events", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            BlockingSlicer.LoadData(data, "Blocking Events", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
     }
 
     private async Task LoadDeadlockSlicerAsync(DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "Deadlock slicer read", _dataService.GetDeadlockSlicerDataAsync(_server.ServerId, startUtc, endUtc));
+        var runs = await StripRunsAsync("deadlocks", startUtc, endUtc, data.Count, timer);
         if (data.Count == 0)
             DeadlockSlicer.ShowEmpty(await note.Value ?? NoDeadlocksText);
         else
-            DeadlockSlicer.LoadData(data, "Deadlocks", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            DeadlockSlicer.LoadData(data, "Deadlocks", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
     }
 
     /// <summary>The slicer sends UTC bounds; the viewer's reads take naive UTC directly (no clock shift).</summary>

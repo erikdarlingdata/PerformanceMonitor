@@ -159,6 +159,45 @@ public sealed class WebUnsavedEditsBehaviourTests
         AssertSeen(run.GetProperty("watched"), true, editor, typed);
     }
 
+    /* #13423: the edits are SRV2's, whatever the server list answers. Only a list that was read moves a page with no edits. */
+    [Theory]
+    [InlineData("states", "OFFLINE", "adminScopeFailed", "SRV2")]
+    [InlineData("states", "OFFLINE", "adminScopeGone", "SRV1")]
+    [InlineData("states", "OFFLINE", "adminScopeEmpty", null)]
+    [InlineData("schedules", "5", "adminScopeFailed", "SRV2")]
+    [InlineData("schedules", "5", "adminScopeGone", "")]
+    [InlineData("schedules", "5", "adminScopeEmpty", "")]
+    public void AdminEditors_KeepAndSaveUnsavedEditsForTheirServer_WhenTheServerListLacksIt(string kind, string typed, string scenario, string? afterSave)
+    {
+        var run = Run(kind, scenario);
+        Assert.Equal("SRV2", run.GetProperty("server").GetString());
+        Assert.Equal(typed, run.GetProperty("typed").GetString());
+        Assert.Equal("SRV2", Assert.Single(run.GetProperty("sent").EnumerateArray()).GetString());
+        Assert.Equal(afterSave, run.GetProperty("afterSave").GetString());
+    }
+
+    [Theory]
+    [InlineData("states", "OFFLINE")]
+    [InlineData("schedules", "5")]
+    public void AdminEditors_ALateAnswerMovesNeitherTheServerNorTheEdits(string kind, string typed)
+    {
+        var run = Run(kind, "adminScopeLate");
+        var before = run.GetProperty("before").GetString();
+        void At(string step, string server, string? text)
+        {
+            Assert.Equal((step, server), (step, run.GetProperty(step).GetProperty("server").GetString()));
+            Assert.Equal((step, text), (step, run.GetProperty(step).GetProperty("typed").GetString()));
+        }
+
+        At("back", "SRV2", before);
+        At("typedDuringRead", "SRV2", typed);
+        Assert.Equal("SRV2", Assert.Single(run.GetProperty("sentAfterRead").EnumerateArray()).GetString());
+        At("picked", "SRV1", before);
+        Assert.Equal(0, run.GetProperty("sentAfterPick").GetInt32());
+        At("answered", "SRV2", typed);
+        Assert.True(run.GetProperty("stillUnsaved").GetBoolean());
+    }
+
     [Theory]
     [InlineData("settings", "#/admin/settings", "20")]
     [InlineData("daily", "#/admin/settings", "First")]
