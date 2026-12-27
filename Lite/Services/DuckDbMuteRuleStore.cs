@@ -109,12 +109,11 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
         using var cmd = connection.CreateCommand();
         cmd.CommandText = @"
                     UPDATE config_mute_rules SET
-                        enabled = $2, expires_at_utc = $3, reason = $4,
-                        server_name = $5, metric_name = $6, database_pattern = $7,
-                        query_text_pattern = $8, wait_type_pattern = $9, job_name_pattern = $10, client_app_pattern = $11
+                        expires_at_utc = $2, reason = $3,
+                        server_name = $4, metric_name = $5, database_pattern = $6,
+                        query_text_pattern = $7, wait_type_pattern = $8, job_name_pattern = $9, client_app_pattern = $10
                     WHERE id = $1";
         cmd.Parameters.Add(new DuckDBParameter { Value = rule.Id });
-        cmd.Parameters.Add(new DuckDBParameter { Value = rule.Enabled });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.ExpiresAtUtc ?? System.DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.Reason ?? System.DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.ServerName ?? System.DBNull.Value });

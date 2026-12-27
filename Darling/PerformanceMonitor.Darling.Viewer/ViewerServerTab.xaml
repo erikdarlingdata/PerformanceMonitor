@@ -4938,7 +4938,17 @@
                              so the database this row was read in is what makes the State column legible. -->
                         <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="150"/>
                         <DataGridTextColumn Header="Extension" Binding="{Binding ExtensionName}" Width="200"/>
-                        <DataGridTextColumn Header="State" Binding="{Binding State}" Width="130"/>
+                        <DataGridTextColumn Header="State" Binding="{Binding State}" Width="130">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding State}" Value="outdated">
+                                            <Setter Property="Foreground" Value="{Binding State, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
                         <DataGridTextColumn Header="Installed (this database)" Binding="{Binding InstalledVersion}" Width="170"/>
                         <DataGridTextColumn Header="Server Offers" Binding="{Binding DefaultVersion}" Width="130"/>
                         <DataGridTemplateColumn Header="What It Would Give Us" Width="*">
@@ -5377,7 +5387,23 @@
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="When" Binding="{Binding OccurredAtUtc, Converter={StaticResource PgUtcTime}}" SortMemberPath="OccurredAtUtc" Width="150"/>
                                     <DataGridTextColumn Header="Family" Binding="{Binding Family, Converter={StaticResource PgLogFamily}}" SortMemberPath="Family" Width="110"/>
-                                    <DataGridTextColumn Header="Severity" Binding="{Binding Severity}" Width="80"/>
+                                    <DataGridTextColumn Header="Severity" Binding="{Binding Severity}" Width="80">
+                                        <DataGridTextColumn.ElementStyle>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Severity}" Value="ERROR">
+                                                        <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Severity}" Value="FATAL">
+                                                        <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Critical}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Severity}" Value="PANIC">
+                                                        <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Critical}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
                                     <DataGridTextColumn Header="SQLSTATE" Binding="{Binding SqlState}" Width="80"/>
                                     <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="110"/>
                                     <DataGridTextColumn Header="User" Binding="{Binding UserName}" Width="100"/>
@@ -6193,7 +6219,17 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Satisfied" Binding="{Binding Satisfied}" Width="80"/>
+                        <DataGridTextColumn Header="Satisfied" Binding="{Binding Satisfied}" Width="80">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource TrimmedCell}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsUnready}" Value="True">
+                                            <Setter Property="Foreground" Value="{Binding IsUnready, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Observed" Binding="{Binding Observed}" Width="240"/>
                         <DataGridTextColumn Header="What it means / what to do" Binding="{Binding Detail}" Width="*"/>
                         <!-- Newest row per facet, so the rows can come from different snapshots. -->
@@ -6674,6 +6710,9 @@
                     <DataGrid.RowStyle>
                         <Style TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
                             <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsLagging}" Value="True">
+                                    <Setter Property="Background" Value="#33FFB86B"/>
+                                </DataTrigger>
                                 <DataTrigger Binding="{Binding IsStalled}" Value="True">
                                     <Setter Property="Background" Value="#33FF6B6B"/>
                                 </DataTrigger>
@@ -6856,7 +6895,7 @@
                         <DataGridTextColumn Header="Correlation" Binding="{Binding Correlation, StringFormat=N3}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                         <!-- NEGATIVE IS A RATIO of row count, not a count: -1 means distinct is about every
                              row. The header says so because the number alone reads as nonsense. -->
-                        <DataGridTextColumn Header="Distinct (neg = ratio)" Binding="{Binding NDistinct, StringFormat='{}{0:#,##0.###}'}" ElementStyle="{StaticResource NumericCell}" Width="160"/>
+                        <DataGridTextColumn Header="Distinct (neg = ratio)" Binding="{Binding NDistinct, StringFormat='{}{0:#,##0;-0.###;0}'}" ElementStyle="{StaticResource NumericCell}" Width="160"/>
                         <DataGridTextColumn Header="Null Frac" Binding="{Binding NullFrac, StringFormat=N3}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                         <DataGridTextColumn Header="Avg Width" Binding="{Binding AvgWidth}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                         <DataGridTextColumn Header="Common Values" Binding="{Binding CommonValueCount}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
@@ -7153,10 +7192,30 @@
                         <DataGridTextColumn Header="Schedule" Binding="{Binding Schedule}" Width="120"/>
                         <DataGridTextColumn Header="Active" Binding="{Binding Active}" Width="70"/>
                         <DataGridTextColumn Header="Runs" Binding="{Binding Runs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
-                        <DataGridTextColumn Header="Failures" Binding="{Binding Failures, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Failures" Binding="{Binding Failures, StringFormat=N0}" Width="80">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource NumericCell}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasFailures}" Value="True">
+                                            <Setter Property="Foreground" Value="{Binding HasFailures, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
                         <DataGridTextColumn Header="Avg Seconds" Binding="{Binding AvgSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                         <DataGridTextColumn Header="Max Seconds" Binding="{Binding MaxSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                        <DataGridTextColumn Header="Last Status" Binding="{Binding Outcome}" Width="90"/>
+                        <DataGridTextColumn Header="Last Status" Binding="{Binding Outcome}" Width="90">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Outcome}" Value="failed">
+                                            <Setter Property="Foreground" Value="{Binding Outcome, Converter={StaticResource PgSecuritySeverityBrush}, ConverterParameter=Warning}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
                         <DataGridTextColumn Header="Last Run Ended" Binding="{Binding LastRunEnded}" Width="150" SortMemberPath="LastRunEndedUtc"/>
                         <DataGridTemplateColumn Header="Last Failure" Width="*" MinWidth="240">
                             <DataGridTemplateColumn.CellTemplate>
