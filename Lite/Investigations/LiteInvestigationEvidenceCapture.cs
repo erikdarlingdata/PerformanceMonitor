@@ -1408,7 +1408,7 @@ SELECT collection_time, session_id, database_name, login_name, host_name, progra
        status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
        tran_log_used_mb, tran_start_time, open_transaction_count, query_text
 FROM (
-    SELECT DISTINCT ON (session_id, /*SCOPE:*/, COALESCE(request_id, 0), login_name)
+    SELECT DISTINCT ON (session_id || '|' || /*SCOPE:*/, COALESCE(request_id, 0), login_name)
            collection_time, session_id, database_name, login_name, host_name, program_name,
            status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
            tran_log_used_mb, tran_start_time, open_transaction_count, query_text
