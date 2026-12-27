@@ -2257,7 +2257,7 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
-        var patroni = Section("Patroni cluster", PgPatroniNote, () => LoadPgPatroniAsync(timer), PgPatroniGrid, PgPatroniPromotionsGrid);
+        var patroni = Section("Patroni cluster", PgPatroniNote, () => LoadPgPatroniAsync(endUtc, timer), PgPatroniGrid, PgPatroniPromotionsGrid);
         await RunPgSectionsAsync(
         [
             /* The panel is hidden until a read says the server has a Patroni address, so a failed read has to show it. */
@@ -2286,7 +2286,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>The Patroni cluster and its promotions (#12875). Neither grid shows for a server with no Patroni address.</summary>
-    private async Task LoadPgPatroniAsync(ViewerLoadTimer? timer = null)
+    private async Task LoadPgPatroniAsync(DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         if (PgCollectorIsGatedOff("pg_patroni_cluster"))
         {
@@ -2296,7 +2296,7 @@ public partial class ViewerServerTab
 
         try
         {
-            var read = await Timed(timer, "PostgreSQL Patroni read", _dataService.GetPgPatroniAsync(_server.ServerId));
+            var read = await Timed(timer, "PostgreSQL Patroni read", _dataService.GetPgPatroniAsync(_server.ServerId, endUtc));
 
             if (read is null)
             {
@@ -2306,7 +2306,7 @@ public partial class ViewerServerTab
 
             PgPatroniGrid.ItemsSource = PgDisplay.PatroniMembers(read.Snapshot?.Members ?? []);
             PgPatroniPromotionsGrid.ItemsSource = PgDisplay.PatroniPromotions(read.History);
-            var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, DateTime.UtcNow);
+            var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, endUtc);
             ShowNote(PgPatroniNote, new PanelNoteText(note, null));
             PgPatroniNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated);
