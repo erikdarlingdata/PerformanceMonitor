@@ -374,9 +374,9 @@ ON CONFLICT (server_id) DO UPDATE SET
         }
     }
 
-    /// <summary>Records one collector run in collection_log. duration_ms is SQL fetch plus storage.</summary>
+    /// <summary>Records one collector run in collection_log and returns whether the row was written. duration_ms is SQL fetch plus storage.</summary>
     /// <param name="fanout">Per-database rollup of a fanned-out run, else null (#2472). Required so no success site omits it.</param>
-    public static Task LogCollectionAsync(
+    public static Task<bool> LogCollectionAsync(
         NpgsqlDataSource postgres,
         ServerRuntime server,
         string collectorName,
