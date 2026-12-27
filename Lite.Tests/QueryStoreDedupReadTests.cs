@@ -281,6 +281,43 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(0.3, b.AvgCpuTimeMs, precision: 6);
     }
 
+    /// <summary>#13415: the store holds 0 for three Query Store figures that SQL Server 2016 does not have. The grid and the history give null
+    /// for them there, and the stored 0 for a newer or an unknown version.</summary>
+    [Theory]
+    [InlineData("13.0.5026.0", null)]
+    [InlineData("14.0.3456.2", 0.0)]
+    [InlineData(null, 0.0)]
+    public async Task TheFigures2016DoesNotHave_AreNullOnlyThere(string? productVersion, double? expected)
+    {
+        await SeedBothIntervalShapesAsync();
+        using (_duckDb.AcquireReadLock())
+        {
+            var connection = await SeedConnectionAsync();
+            using var setup = connection.CreateCommand();
+            setup.CommandText = "UPDATE query_store_stats SET avg_num_physical_io_reads = 0, min_num_physical_io_reads = 0, max_num_physical_io_reads = 0, avg_log_bytes_used = 0, min_log_bytes_used = 0, max_log_bytes_used = 0, avg_tempdb_space_used = 0, min_tempdb_space_used = 0, max_tempdb_space_used = 0";
+            await setup.ExecuteNonQueryAsync();
+            if (productVersion is not null)
+            {
+                setup.CommandText = $"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition) VALUES (1, now()::TIMESTAMP, {ServerId}, 's', 'Enterprise Edition', '{productVersion}', 'RTM', 3)";
+                await setup.ExecuteNonQueryAsync();
+            }
+        }
+
+        var service = new LocalDataService(_duckDb);
+        var grid = Assert.Single(await service.GetQueryStoreTopQueriesAsync(ServerId, hoursBack: 24), r => r.QueryId == 1);
+        var history = (await service.GetQueryStoreHistoryAsync(ServerId, Db, 1, hoursBack: 24))[0];
+
+        double?[] figures =
+        [
+            history.AvgNumPhysicalReads, history.MinNumPhysicalReads, history.MaxNumPhysicalReads, history.AvgLogMb, history.MinLogMb, history.MaxLogMb,
+            history.AvgTempdbMb, history.MinTempdbMb, history.MaxTempdbMb,
+            grid.AvgNumPhysicalIoReads, grid.MinNumPhysicalIoReads, grid.MaxNumPhysicalIoReads, grid.AvgLogBytesUsed, grid.MinLogBytesUsed, grid.MaxLogBytesUsed,
+            grid.AvgTempdbSpaceUsed, grid.MinTempdbSpaceUsed, grid.MaxTempdbSpaceUsed,
+        ];
+        Assert.All(figures, figure => Assert.Equal(expected, figure));
+        Assert.Equal(2.0, grid.AvgDurationMs, precision: 6);
+    }
+
     [Fact]
     public async Task TopQueries_ExecutionTypeFilterSeparatesOutcomesBeforeRanking()
     {
