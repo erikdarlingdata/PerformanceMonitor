@@ -157,7 +157,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
                 budget_truncated = kept < page.Count,
                 budget_note = kept < page.Count
                     ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "service starts",
-                        "Pass a smaller limit, or service_host to read one host's starts.")
+                        "Pass service_host to read one host's starts.")
                     : null,
                 upgrade_runs_note = upgradeRunsNote,
                 starts = page.Take(kept).Select(r => Shape(r, upgradeRuns)),
@@ -206,7 +206,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
             budget_truncated = kept < page.Count,
             budget_note = kept < page.Count
                 ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "service starts",
-                    "Pass a smaller limit, or service_host to read one host's starts.")
+                    "Pass service_host to read one host's starts.")
                 : null,
             starts = page.Take(kept).Select(l => new
             {

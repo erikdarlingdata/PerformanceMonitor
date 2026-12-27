@@ -59,7 +59,7 @@ public sealed class DarlingMcpFleetSweepTools
         "usual order). truncated is true only when something was cut; sweeps_returned and watch_items_returned say how " +
         "many of each count ride, and budget_note names what was cut. latest and the sweep_id read are never cut, so a " +
         "reply can still be over the budget at its floor: then over_budget is true and budget_note says OVER BUDGET " +
-        "with the never-cut pieces' sizes, rather than claiming a fit. Narrow hours_back or move as_of to see the " +
+        "with the never-cut pieces' sizes, rather than claiming a fit. Move as_of back to see the " +
         "older sweeps; pass watch_state for one state's worklist. Every sweep id the payload carries (sweep_id, previous_sweep_id, the watch items' " +
         "*_sweep_id anchors) is spelled as a JSON string for the same reason - pass one back verbatim. " +
         "Two honesty rules ride every payload, and both carry field-level meaning an agent must read. " +
@@ -355,13 +355,13 @@ public sealed class DarlingMcpFleetSweepTools
         if (sweepsCut && itemsCut)
         {
             return string.Create(CultureInfo.InvariantCulture,
-                $"TRUNCATED: {sweepsInWindow:#,0} sweeps fell in the window and {itemsStanding:#,0} watch items stand; only the newest {sweepsKept:#,0} sweeps and the {itemsKept:#,0} watch items standing first (open before carried, newest first) fit the {McpResponseBudget.DefaultBytes:#,0}-byte response budget beside latest. Narrow hours_back, or move as_of, to see the older sweeps; pass watch_state for one state's worklist; latest and the sweep_id read carry a sweep's full document.");
+                $"TRUNCATED: {sweepsInWindow:#,0} sweeps fell in the window and {itemsStanding:#,0} watch items stand; only the newest {sweepsKept:#,0} sweeps and the {itemsKept:#,0} watch items standing first (open before carried, newest first) fit the {McpResponseBudget.DefaultBytes:#,0}-byte response budget beside latest. Move as_of back to see the older sweeps; pass watch_state for one state's worklist; latest and the sweep_id read carry a sweep's full document.");
         }
 
         if (sweepsCut)
         {
             return string.Create(CultureInfo.InvariantCulture,
-                $"TRUNCATED: {sweepsInWindow:#,0} sweeps fell in the window; only the newest {sweepsKept:#,0} fit the {McpResponseBudget.DefaultBytes:#,0}-byte response budget beside latest and the {itemsStanding:#,0}-item worklist. Narrow hours_back, or move as_of, to see the older sweeps; latest and the sweep_id read carry a sweep's full document.");
+                $"TRUNCATED: {sweepsInWindow:#,0} sweeps fell in the window; only the newest {sweepsKept:#,0} fit the {McpResponseBudget.DefaultBytes:#,0}-byte response budget beside latest and the {itemsStanding:#,0}-item worklist. Move as_of back to see the older sweeps; latest and the sweep_id read carry a sweep's full document.");
         }
 
         if (itemsCut)

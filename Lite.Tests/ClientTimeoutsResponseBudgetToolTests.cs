@@ -92,7 +92,7 @@ public sealed class ClientTimeoutsResponseBudgetToolTests : IClassFixture<Shared
         Assert.Contains("collected_at", note, StringComparison.Ordinal);
         Assert.DoesNotContain("event_time", note, StringComparison.Ordinal);
         Assert.Contains("hours_back", note, StringComparison.Ordinal);
-        Assert.Contains("limit", note, StringComparison.Ordinal);
+        Assert.Contains("as_of", note, StringComparison.Ordinal);
 
         /* The window notice still closes the reply. */
         Assert.False(doc.RootElement.GetProperty("window_truncated").GetBoolean());

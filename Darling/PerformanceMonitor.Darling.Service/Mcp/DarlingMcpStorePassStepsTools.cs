@@ -124,7 +124,7 @@ public sealed class DarlingMcpStorePassStepsTools
                 budget_truncated = kept < rows.Count,
                 budget_note = kept < rows.Count
                     ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest first", "steps",
-                        "Filter with pass or step, or narrow the window with hours_back or as_of, to read the rest.")
+                        "Move as_of back to the oldest started_at returned to read on, or filter with pass or step.")
                     : null,
                 steps = rows.Take(kept).Select(r => new
                 {

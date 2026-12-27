@@ -216,8 +216,9 @@ public static class ClientTimeoutsRead
             : McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", eventNoun,
                 (samples[0].CollectionTime == samples[eventsKept - 1].CollectionTime
                     ? "Every listed event has the same collected_at, so that one run alone fills the reply and a window that ends there returns it again. " +
-                      $"Pass as_of {McpResponseBudget.JustBefore(samples[0].CollectionTime)} to read the runs before it, which skips the rest of this run, or pass a smaller limit. "
-                    : "Move as_of back to the oldest returned collected_at, with hours_back wide enough to reach the older events, to read them (that collector run is read again whole, so no event is skipped), or pass a smaller limit. ") +
+                      $"Pass as_of {McpResponseBudget.JustBefore(samples[0].CollectionTime)} to read the runs before it" +
+                      (eventsKept < samples.Count && samples[eventsKept].CollectionTime == samples[0].CollectionTime ? ", which skips the rest of this run. " : ". ")
+                    : "Move as_of back to the oldest returned collected_at, with hours_back wide enough to reach the older events, to read them (that collector run is read again whole, so no event is skipped). ") +
                 "count, the rates, the top lists and matched_calls are whole.");
     }
 

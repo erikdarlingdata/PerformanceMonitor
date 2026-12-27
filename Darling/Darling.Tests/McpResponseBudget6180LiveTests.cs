@@ -301,7 +301,7 @@ VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 340, 260, 40, 5000, 180, 60, 12, 5000, 81
             Assert.Equal(returned, root.GetProperty("runs_returned").GetInt32());
             Assert.InRange(returned, 1, 299);
             Assert.Equal(returned, root.GetProperty("run_count").GetInt32());
-            Assert.Contains("limit", root.GetProperty("size_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("as_of", root.GetProperty("size_note").GetString(), StringComparison.Ordinal);
 
             /* The fleet form shares the cut. */
             var fleet = await DarlingMcpDataTools.GetCollectionLog(postgres, server_name: "*", hours_back: 24, limit: 1000);

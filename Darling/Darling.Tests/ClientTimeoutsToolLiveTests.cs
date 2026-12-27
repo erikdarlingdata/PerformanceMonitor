@@ -789,7 +789,7 @@ public sealed class ClientTimeoutsToolLiveTests
             Assert.Contains("collected_at", note, StringComparison.Ordinal);
             Assert.DoesNotContain("event_time", note, StringComparison.Ordinal);
             Assert.Contains("hours_back", note, StringComparison.Ordinal);
-            Assert.Contains("limit", note, StringComparison.Ordinal);
+            Assert.Contains("as_of", note, StringComparison.Ordinal);
             Assert.False(doc.RootElement.GetProperty("window_truncated").GetBoolean());
 
             /* The newest events are the ones kept, in the order the unbudgeted read lists them. */

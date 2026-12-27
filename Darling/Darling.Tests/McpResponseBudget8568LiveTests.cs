@@ -679,6 +679,23 @@ VALUES ($1, $2, $3, $4, 91.5, 80, TRUE, 'email', NULL, FALSE, FALSE, $5, NULL)",
             var next = AssertWithinBudget("get_blocking", await DarlingMcpBlockingTools.GetBlocking(
                 postgres, ServerName, limit: 100, as_of: NextAsOf(first, "oldest_returned_event_time")));
             Assert.Equal([180], next.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("blocked_spid").GetInt32()));
+
+            /* Every row is in one database, so database_name returns the same page and the note does not name it. */
+            Assert.DoesNotContain("database_name", first.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+
+            /* With the snapshot in two databases it splits the rows, and the note names it until the caller passes it. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE dmv_blocking_snapshots SET database_name = 'db2' WHERE blocked_spid % 2 = 0 AND server_id = $1", ServerId);
+            var two = AssertWithinBudget("get_blocking", await DarlingMcpBlockingTools.GetBlocking(postgres, ServerName, limit: 100));
+            Assert.Contains("database_name", two.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            var listed = new HashSet<int>();
+            foreach (var database in new[] { "db", "db2" })
+            {
+                var part = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlocking(postgres, ServerName, limit: 100, database_name: database)).RootElement;
+                listed.UnionWith(part.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("blocked_spid").GetInt32()));
+                Assert.DoesNotContain("database_name", part.GetProperty("budget_note").GetString() ?? "", StringComparison.Ordinal);
+            }
+
+            Assert.True(listed.Count > two.GetProperty("events").GetArrayLength());
         });
     }
 
@@ -710,6 +727,7 @@ VALUES ($1, $2, $3, $4, 91.5, 80, TRUE, 'email', NULL, FALSE, FALSE, $5, NULL)",
                 postgres, ServerName, limit: 100, collection_time: first.GetProperty("newest_returned_collection_time").GetString()));
             Assert.True(one.GetProperty("budget_truncated").GetBoolean());
             Assert.DoesNotContain("Pass as_of", one.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("database_name", one.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
         });
     }
 
@@ -886,6 +904,19 @@ VALUES ($1, $2, $3, $4, 91.5, 80, TRUE, 'email', NULL, FALSE, FALSE, $5, NULL)",
                 Assert.Equal(60, watches[i].GetProperty("changes").GetArrayLength());
                 Assert.False(watches[i].TryGetProperty("changes_left_out", out _));
             }
+
+            /* The note's offset reads the watches left out, each once. */
+            var listed = watches.Select(w => w.GetProperty("watch_id").GetGuid()).ToList();
+            for (var page = root; page.TryGetProperty("budget_note", out var note) && note.ValueKind == JsonValueKind.String;)
+            {
+                var next = System.Text.RegularExpressions.Regex.Match(note.GetString()!, @"offset (\d+)");
+                Assert.True(next.Success);
+                page = AssertWithinBudget("get_change_watches offset", await DarlingMcpChangeWatchTools.GetChangeWatches(
+                    postgres, ServerName, offset: int.Parse(next.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)));
+                listed.AddRange(page.GetProperty("watches").EnumerateArray().Select(w => w.GetProperty("watch_id").GetGuid()));
+            }
+
+            Assert.Equal(new[] { ids[2], ids[1], ids[0] }, listed);
 
             /* watch_id reads one watch in full: the oldest, which the page left out. */
             var one = AssertWithinBudget("get_change_watches watch_id", await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ServerName, watch_id: ids[0].ToString()));

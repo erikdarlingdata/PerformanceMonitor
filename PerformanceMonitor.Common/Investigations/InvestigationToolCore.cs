@@ -533,7 +533,7 @@ internal static class InvestigationToolCore
     /// A request that is alone over the budget is kept whole, and the note says so.</summary>
     private static string BudgetNote(BudgetCut cut)
     {
-        const string remedy = "Read the rest with a narrower call: pass server_name or request_id, or a smaller hours_back.";
+        const string remedy = "Read the rest with a narrower call: pass server_name or request_id.";
         if (cut.Total == cut.Kept)
             return string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"This one request is over the {cut.BudgetBytes:#,0}-byte response budget on its own. It is kept whole: its journal rows, report and feedback are never split from it.");

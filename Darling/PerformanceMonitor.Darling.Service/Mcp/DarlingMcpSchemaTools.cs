@@ -139,7 +139,7 @@ public sealed class DarlingMcpSchemaTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_object_definition"), Description(
-        "Gets the stored definition of one table or view of a database, from the schema history: its columns, indexes, constraints and triggers, the times of the version shown, versions_kept and history_starts_at. object_name is 'schema.name', or a bare name when only one object has it. Without as_of it is the current version (a dropped object answers with its last definition and dropped_at); with as_of it is the version that held at that instant, and an as_of before the history starts answers with the oldest version and a note (status empty when the oldest kept version is its creation). Columns are paged (column_offset, column_limit) and cut to the response budget; columns_returned and next_column_offset say what is left. A view's text past 8 KB of JSON is cut on a character boundary, with view_definition_truncated and view_definition_length. A database of an availability group answers from the group's history whichever replica server_name names (resolved_from_ag). Expression text (check_definition, computed_definition, default_definition, filter_definition, view_definition) is masked by mcp.dataDetail; names, types and structure are not. status not_collected: the schema_objects collector has never run for the server, cannot run on its engine, or never read the named database. Each column carries selectivity and the table carries column_combinations (leading column combinations of a statistic): distinct_estimate, rows_per_value and selectivity from the statistics density vectors the opt-in column_stats collector reads, numbers only, with unique only from a unique index or constraint covering exactly those columns; selectivity_status says whether they are current, not_collected, not_read_yet, not_read (no SELECT grant for a database outside the collector's own list), a precondition with the grant, current_only (an as_of before the stored read shows no numbers), or unavailable (the store read failed; the definition is still returned). Where column_stats is off for the server, only selectivity_status (not_collected) is added: no per-column selectivity and no column_combinations. stats_updated_at is UTC: exact on SQL Server 2022 and later and on Azure, which report their time zone; on earlier versions it is moved by the server's current UTC offset, so it can be an hour off for a statistic updated on the other side of a daylight saving change.")]
+        "Gets the stored definition of one table or view of a database, from the schema history: its columns, indexes, constraints and triggers, the times of the version shown, versions_kept and history_starts_at. object_name is 'schema.name', or a bare name when only one object has it. Without as_of it is the current version (a dropped object answers with its last definition and dropped_at); with as_of it is the version that held at that instant, and an as_of before the history starts answers with the oldest version and a note (status empty when the oldest kept version is its creation). Columns are paged (column_offset, column_limit) and cut to the response budget; columns_returned and next_column_offset say what is left. indexes_left_out, constraints_left_out and triggers_left_out count what the budget cut, and column_offset at column_count lists them all. A view's text past 8 KB of JSON is cut on a character boundary, with view_definition_truncated and view_definition_length. A database of an availability group answers from the group's history whichever replica server_name names (resolved_from_ag). Expression text (check_definition, computed_definition, default_definition, filter_definition, view_definition) is masked by mcp.dataDetail; names, types and structure are not. status not_collected: the schema_objects collector has never run for the server, cannot run on its engine, or never read the named database. Each column carries selectivity and the table carries column_combinations (leading column combinations of a statistic): distinct_estimate, rows_per_value and selectivity from the statistics density vectors the opt-in column_stats collector reads, numbers only, with unique only from a unique index or constraint covering exactly those columns; selectivity_status says whether they are current, not_collected, not_read_yet, not_read (no SELECT grant for a database outside the collector's own list), a precondition with the grant, current_only (an as_of before the stored read shows no numbers), or unavailable (the store read failed; the definition is still returned). Where column_stats is off for the server, only selectivity_status (not_collected) is added: no per-column selectivity and no column_combinations. stats_updated_at is UTC: exact on SQL Server 2022 and later and on Azure, which report their time zone; on earlier versions it is moved by the server's current UTC offset, so it can be an hour off for a statistic updated on the other side of a daylight saving change.")]
     public static Task<string> GetObjectDefinition(
         NpgsqlDataSource postgres,
         [Description("Database name.")] string database_name,
@@ -332,9 +332,7 @@ public sealed class DarlingMcpSchemaTools
                                 : null,
                             childrenCut
                                 ? McpResponseBudget.PageCutNote(childCount, shownChildren, "indexes, then constraints, then triggers", "indexes, constraints and triggers",
-                                    page.Count > 0
-                                        ? $"Pass column_offset {totalColumns} for an answer without columns, which has the most room for them."
-                                        : "This answer has no columns, so no call shows more of them.")
+                                    $"Pass column_offset {totalColumns} for an answer without columns, which lists all of them.")
                                 : null,
                         }.Where(part => part is not null))
                         : combinationsCut ? McpResponseBudget.PageCutNote(combinations.Count, shownCombinations, "ordered by column list", "column combinations",
@@ -417,7 +415,10 @@ public sealed class DarlingMcpSchemaTools
 
             /* #13456: a page keeps room for its first columns, so next_column_offset always moves on. */
             var reserved = Math.Min(page.Count, ReservedColumns);
-            var children = McpResponseBudget.FitPrefix(childCount, k => Build(reserved, 0, k), McpResponseBudget.DefaultBytes, 0).Count;
+            /* An answer without columns lists every index, constraint and trigger, over the budget when they are, so none is out of reach. */
+            var children = page.Count == 0
+                ? childCount
+                : McpResponseBudget.FitPrefix(childCount, k => Build(reserved, 0, k), McpResponseBudget.DefaultBytes, 0).Count;
             return McpResponseBudget.FitPrefix(page.Count, n => Build(n, 0, children), McpResponseBudget.DefaultBytes).Json;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -542,7 +543,7 @@ public sealed class DarlingMcpSchemaTools
                     has_more = more,
                     next_offset = more ? offset + shown.Count : (int?)null,
                     truncated = more,
-                    budget_note = cut ? McpResponseBudget.PageCutNote(shapedRows.Count, shown.Count, "newest first", "changes", $"Pass offset {offset + shown.Count} to read the next ones.") : null,
+                    budget_note = cut ? McpResponseBudget.PageCutNote(shapedRows.Count, shown.Count, "newest first", "changes", $"Pass offset {offset + shown.Count} with as_of at window_end to read the next ones.") : null,
                     effective_start = notice.EffectiveStart,
                     window_truncated = notice.WindowTruncated,
                     truncation_note = notice.TruncationNote,
@@ -659,7 +660,7 @@ public sealed class DarlingMcpSchemaTools
                 has_more = more,
                 next_offset = more ? offset + shown.Count : (int?)null,
                 truncated = more,
-                budget_note = cut ? McpResponseBudget.PageCutNote(shaped.Count, shown.Count, "newest first", "changes", $"Pass offset {offset + shown.Count} to read the next ones.") : null,
+                budget_note = cut ? McpResponseBudget.PageCutNote(shaped.Count, shown.Count, "newest first", "changes", $"Pass offset {offset + shown.Count} with as_of at window_end to read the next ones.") : null,
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,

@@ -1371,7 +1371,7 @@ public sealed class McpHealthTools
                 runs_returned = pageCount,
                 runs_total = matchingRuns,
                 size_note = cut
-                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Ask for fewer rows (limit), a narrower window (hours_back or as_of), or one collector_name / status to read the rest in full."
+                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Move as_of back to oldest_returned_collection_time to read on, or ask for one collector_name / status to read the rest in full."
                     : null,
                 runs = runRows.Take(pageCount),
             }, McpHelpers.JsonOptions), pageRows.Select(r => r.ReadSource));
@@ -1499,7 +1499,7 @@ public sealed class McpHealthTools
                 runs_returned = pageCount,
                 runs_total = matchingRuns,
                 size_note = cut
-                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Ask for fewer rows (limit), a narrower window (hours_back or as_of), or one server_name / collector_name / status to read the rest in full."
+                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Move as_of back to oldest_returned_collection_time to read on, or ask for one server_name / collector_name / status to read the rest in full."
                     : null,
                 runs = result.Take(pageCount),
             }, McpHelpers.JsonOptions), pageRows.Select(r => r.ReadSource));

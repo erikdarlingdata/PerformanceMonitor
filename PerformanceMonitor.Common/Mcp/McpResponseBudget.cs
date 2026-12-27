@@ -278,28 +278,52 @@ public static class McpResponseBudget
     /// <param name="kept">How many of them the reply holds.</param>
     /// <param name="oldestField">The reply's field with the oldest time returned.</param>
     /// <param name="noun">The rows, plural.</param>
-    /// <param name="narrow">The other ways to a smaller page, as a clause after "or".</param>
-    /// <param name="sameTime">What reaches the rows left out at that one time, as a clause that starts with a verb.</param>
+    /// <param name="otherRead">Another call that lists every row, as a clause that starts with a verb, or null.</param>
+    /// <param name="filters">The read's filters.</param>
     public static string ReadOnRemedy(
-        IReadOnlyList<DateTime?> times, int kept, string oldestField, string noun, string narrow, string sameTime)
+        IReadOnlyList<DateTime?> times, int kept, string oldestField, string noun, string? otherRead, params ReadOnFilter[] filters)
     {
         ArgumentNullException.ThrowIfNull(times);
         var shown = times.Take(kept).ToList();
         if (shown.Min() is not DateTime oldest)
         {
-            return $"To read the {noun} left out, {sameTime}.";
+            return $"The {noun} returned have no time to move as_of to. {RestRemedy(kept, Enumerable.Range(kept, times.Count - kept), otherRead, filters)}";
         }
 
         if (shown.Max() > oldest)
         {
-            return $"Pass as_of at {oldestField} to read on from there, or {narrow}.";
+            return $"Pass as_of at {oldestField} to read on from there.";
         }
 
-        var skips = times.Skip(kept).Any(t => t == oldest);
+        var skipped = Enumerable.Range(kept, times.Count - kept).Where(i => times[i] == oldest).ToList();
         return $"The {noun} returned all have one time, so a window that ends there returns them again. "
             + $"Pass as_of {JustBefore(oldest)} to read the older {noun}"
-            + (skips ? $", which skips the rest at that time. To read those, {sameTime}." : ".");
+            + (skipped.Count > 0 ? $", which skips the rest at that time. {RestRemedy(kept, skipped, otherRead, filters)}" : ".");
     }
+
+    /// <summary>
+    /// How to read the rows <paramref name="leftOut"/> (indexes into the page) that <c>as_of</c> cannot reach: the filters that
+    /// split them from the rows shown, else <paramref name="otherRead"/>, else that no call of this read lists them.
+    /// </summary>
+    public static string RestRemedy(int kept, IEnumerable<int> leftOut, string? otherRead, params ReadOnFilter[] filters)
+    {
+        ArgumentNullException.ThrowIfNull(filters);
+        var rows = leftOut.ToList();
+        var names = filters.Where(f => !f.Passed && Splits(f)).Select(f => f.Name).ToList();
+        return names.Count > 0
+            ? $"To read those, narrow the page with {(names.Count == 1 ? names[0] : string.Join(", ", names.Take(names.Count - 1)) + " or " + names[^1])}."
+            : otherRead is null ? "This read cannot list those." : $"To read those, {otherRead}.";
+
+        bool Splits(ReadOnFilter filter)
+        {
+            var values = rows.Select(filter.ValueOf).Where(v => !string.IsNullOrEmpty(v)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            return values.Count > 1
+                || (values.Count == 1 && !Enumerable.Range(0, kept).Any(i => string.Equals(filter.ValueOf(i), values[0], StringComparison.OrdinalIgnoreCase)));
+        }
+    }
+
+    /// <summary>One filter of a read: its argument, whether this call passed it, and its value on the page's row at an index.</summary>
+    public readonly record struct ReadOnFilter(string Name, bool Passed, Func<int, string?> ValueOf);
 
     /// <summary>#13456: the last <c>as_of</c> before <paramref name="instant"/>. Both stores keep microseconds.</summary>
     public static string JustBefore(DateTime instant) =>

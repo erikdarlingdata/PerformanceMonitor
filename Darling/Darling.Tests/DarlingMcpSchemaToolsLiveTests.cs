@@ -407,11 +407,13 @@ public sealed class DarlingMcpSchemaToolsLiveTests
 
             Assert.Equal(names, seen.ToArray());
 
-            /* The answer past the last column has more room for the indexes, as the note says. */
-            var withColumns = await Parse(Definition(s, ct, "dbo.Indexed"));
-            var without = await Parse(Definition(s, ct, "dbo.Indexed", offset: 60));
-            Assert.Contains("column_offset 60", withColumns.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
-            Assert.True(without.GetProperty("indexes").GetArrayLength() > withColumns.GetProperty("indexes").GetArrayLength());
+            /* The note names the call that lists every index and constraint. */
+            var last = await Parse(Definition(s, ct, "dbo.Indexed", offset: 40));
+            var named = System.Text.RegularExpressions.Regex.Matches(last.GetProperty("budget_note").GetString()!, @"column_offset (\d+)");
+            var without = await Parse(Definition(s, ct, "dbo.Indexed", offset: int.Parse(named[^1].Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)));
+            Assert.Equal(indexes.Select(i => i.Name).ToArray(), Names(without.GetProperty("indexes"), "name").ToArray());
+            Assert.Equal(1, without.GetProperty("constraints").GetArrayLength());
+            Assert.False(without.GetProperty("truncated").GetBoolean());
         });
     }
 

@@ -101,7 +101,7 @@ public sealed class CollectionLogPerServerResponseBudgetToolTests : IClassFixtur
         Assert.Equal(returned, root.GetProperty("runs_returned").GetInt32());
         Assert.InRange(returned, 1, 299);
         Assert.Equal(returned, root.GetProperty("run_count").GetInt32());
-        Assert.Contains("limit", root.GetProperty("size_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("as_of", root.GetProperty("size_note").GetString(), StringComparison.Ordinal);
 
         /* A request that fits is not marked cut. */
         var small = System.Text.Json.JsonDocument.Parse(await McpHealthTools.GetCollectionLog(service, _serverManager, server_name: ServerName, hours_back: 24, limit: 10));

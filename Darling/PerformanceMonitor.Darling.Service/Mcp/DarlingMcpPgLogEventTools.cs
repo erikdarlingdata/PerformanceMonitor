@@ -285,7 +285,10 @@ public sealed class DarlingMcpPgLogEventTools
                     payload["budget_truncated"] = true;
                     /* as_of is inclusive, so a page of one instant would only return itself again. */
                     var readOn = McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.OccurredAtUtc).ToList(), kept, "oldest_returned_at", "events",
-                        "lower limit, narrow hours_back, or filter by family or min_severity", "filter by family or min_severity");
+                        null,
+                        new("family", familyFilter != null, i => rows[i].Family),
+                        /* min_severity keeps the rows at or above it, so it splits only rows of more than one severity. */
+                        new("min_severity", !string.IsNullOrWhiteSpace(min_severity) || rows.Skip(kept).Select(r => r.Severity).Distinct().Count() < 2, i => rows[i].Severity));
                     var budgetNote = rowCut
                         ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest first", "events",
                             readOn)

@@ -598,6 +598,9 @@ VALUES ($1, $2, $3, $4, $5, 'attention', 'Db', '0', NULL)",
             _dataService, _serverManager, ServerName, 24, 100, as_of: NextAsOf(blocking, "oldest_returned_event_time")));
         Assert.Equal([180], older.GetProperty("reports").EnumerateArray().Select(r => r.GetProperty("blocked_spid").GetInt32()));
 
+        /* Every row is in one database, so database_name returns the same page and the note does not name it. */
+        Assert.DoesNotContain("database_name", blocking.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+
         var active = Parse(await McpSessionTools.GetActiveQueries(_dataService, _serverManager, ServerName, 1, limit: 100));
         var olderActive = Parse(await McpSessionTools.GetActiveQueries(
             _dataService, _serverManager, ServerName, 1, limit: 100, as_of: NextAsOf(active, "oldest_returned_collection_time")));

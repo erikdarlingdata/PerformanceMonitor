@@ -39,22 +39,22 @@ public static class McpEventListBudget
     {
         var leftOut = Math.Max(0, totalEvents - shownEvents);
         return string.Create(CultureInfo.InvariantCulture,
-            $"Showing the newest {shownEvents:#,0} of {totalEvents:#,0} events in the window (limit {limit:#,0}); {CountText.Plural(leftOut, "older event")} {CountText.WasOrWere(leftOut)} left out. Raise limit (max {maxLimit:#,0}) or narrow the window with hours_back and as_of to see them. summary counts the whole window.");
+            $"Showing the newest {shownEvents:#,0} of {totalEvents:#,0} events in the window (limit {limit:#,0}); {CountText.Plural(leftOut, "older event")} {CountText.WasOrWere(leftOut)} left out. Raise limit (max {maxLimit:#,0}) or move as_of back to see them. summary counts the whole window.");
     }
 
     /// <summary>
     /// Names the events left off (<paramref name="leftOff"/>, "oldest"), the <c>limit</c> that fits a page, and the ways to the
-    /// events not shown: a shorter <c>hours_back</c>, and an earlier <c>as_of</c> when <paramref name="oldestShownUtc"/> is known.
+    /// events not shown: an earlier <c>as_of</c> when <paramref name="oldestShownUtc"/> is known.
     /// A smaller limit returns the same newest events, so it is offered only as the size that fits.
     /// When <paramref name="newestShownUtc"/> is the same instant, the <c>as_of</c> is the one just before it (#13456).
     /// </summary>
     public static string CutRemedy(int kept, string leftOff, DateTime? oldestShownUtc, DateTime? newestShownUtc = null)
     {
         var reach = oldestShownUtc is DateTime oldest
-            ? $"narrow hours_back or set as_of to {(newestShownUtc == oldest ? McpResponseBudget.JustBefore(oldest) : oldest.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFF'Z'", CultureInfo.InvariantCulture))} to read the events before it"
+            ? $"To read the events left off, set as_of to {(newestShownUtc == oldest ? McpResponseBudget.JustBefore(oldest) : oldest.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFF'Z'", CultureInfo.InvariantCulture))}, with hours_back wide enough to reach them"
                 + (newestShownUtc == oldest ? " (the events returned all have one time, and any others at that time are skipped)" : string.Empty)
-            : "narrow hours_back";
+            : "The events returned have no time, so no as_of reaches the events left off";
         return string.Create(CultureInfo.InvariantCulture,
-            $"The {leftOff} events of the page were left off. Set limit to {kept:#,0} or lower so a page fits the budget. To read the events left off, {reach}.");
+            $"The {leftOff} events of the page were left off. Set limit to {kept:#,0} or lower so a page fits the budget. {reach}.");
     }
 }

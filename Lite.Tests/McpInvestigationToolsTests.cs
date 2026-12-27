@@ -484,7 +484,7 @@ public sealed class McpInvestigationToolsTests : IDisposable
         Assert.True(root.GetProperty("budget_truncated").GetBoolean());
         var note = root.GetProperty("budget_note").GetString()!;
         Assert.Contains($"{total - kept:#,0} {(total - kept == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
-        Assert.Contains("server_name or request_id, or a smaller hours_back", note, StringComparison.Ordinal);
+        Assert.Contains("server_name or request_id", note, StringComparison.Ordinal);
 
         /* A window that fits is the same reply as the read without a budget, with no budget fields. */
         var small = await McpInvestigationTools.GetInvestigationReports(_servers, _store, composer, null, ids[total - 1].ToString(), 24, Ct);
