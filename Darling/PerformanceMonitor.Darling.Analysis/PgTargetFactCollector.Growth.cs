@@ -19,14 +19,13 @@ public sealed partial class PgTargetFactCollector
 {
     /// <summary>
     /// Database growth trend over <c>pg_database_size_stats</c> (V136): per database with a sized sample in the lookback, the latest sample
-    /// beside the earliest, top <c>$7</c> by growth, each row carrying server-wide counts and the instance total's trend. One row of counts
+    /// beside the earliest, the fact's subject and the top <c>$7</c> by growth, each row carrying server-wide counts and the instance total's trend. One row of counts
     /// with NULL database columns when none qualified (the <c>LEFT JOIN</c> to the summary).
     /// Sized means <c>size_bytes IS NOT NULL</c>: NULL is "could not measure" (no CONNECT or <c>pg_read_all_stats</c>), never zero.
     /// The instance total trends from <c>total_bytes</c>, never a sum, because the collector writes it NULL on every row when any
     /// database is unsized (R5). <c>databases_over_line</c> uses the scorer's two-arm line so count and grade agree.
-    /// Window functions run before the <c>LIMIT</c>.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> lookback (naive UTC, <see cref="PgTargetScorer.GrowthLookbackDays"/>, not the pass window),
-    /// <c>$4</c> minimum samples, <c>$5</c> growth line bytes, <c>$6</c> growth line fraction, <c>$7</c> row limit.
+    /// <c>$4</c> minimum samples, <c>$5</c> growth line bytes, <c>$6</c> growth line fraction, <c>$7</c> how many of the largest gainers.
     /// </summary>
     public const string PgTargetDatabaseGrowthSql = @"
 WITH rows_in AS (
@@ -92,11 +91,24 @@ graded AS (
     JOIN earliest AS e ON e.database_name = l.database_name
     WHERE l.samples >= $4
 ),
+placed AS (
+    /* The grade of a database over the line, on GrowthGrade's ramps: the weaker of the bytes and the fraction position. 0 under the line. */
+    SELECT
+        g.*,
+        CASE WHEN g.growth_bytes >= $5 AND g.growth_bytes::double precision >= g.first_bytes * $6
+             THEN 1 + LEAST(
+                 1,
+                 (g.growth_bytes - $5) / ($8 - $5),
+                 CASE WHEN g.first_bytes > 0 THEN (g.growth_bytes::double precision / g.first_bytes - $6) / ($9 - $6) ELSE 1 END)
+             ELSE 0 END AS grade_position
+    FROM graded AS g
+),
 ranked AS (
-    SELECT *
-    FROM graded
-    ORDER BY growth_bytes DESC NULLS LAST, latest_bytes DESC, database_name
-    LIMIT $7
+    SELECT
+        p.*,
+        ROW_NUMBER() OVER (ORDER BY p.grade_position DESC, p.growth_bytes DESC NULLS LAST, p.latest_bytes DESC, p.database_name) AS subject_rank,
+        ROW_NUMBER() OVER (ORDER BY p.growth_bytes DESC NULLS LAST, p.latest_bytes DESC, p.database_name) AS growth_rank
+    FROM placed AS p
 )
 SELECT
     s.samples_in_lookback,
@@ -118,11 +130,11 @@ SELECT
     g.growth_bytes
 FROM summary AS s
 CROSS JOIN total_trend AS t
-LEFT JOIN ranked AS g ON TRUE
-ORDER BY g.growth_bytes DESC NULLS LAST, g.latest_bytes DESC, g.database_name";
+LEFT JOIN ranked AS g ON g.subject_rank = 1 OR g.growth_rank <= $7
+ORDER BY g.subject_rank";
 
     /// <summary>
-    /// <c>PG_DATABASE_GROWTH</c>: the fastest-growing database across the lookback, with the top three and the instance total's trend.
+    /// <c>PG_DATABASE_GROWTH</c>: the fastest-growing database across the lookback, with the largest gainers and the instance total's trend.
     /// One read behind its own degrade so a pre-V136 store costs only this fact. No rows means no fact. Rows mean one fact, which names the
     /// withholding gate (<see cref="PgTargetScorer.GrowthUnavailableReasonKey"/>) when nothing could grade.
     /// Growth is a level, so nothing divides by <see cref="AnalysisContext.ObservedDurationMs"/>.
@@ -141,6 +153,8 @@ ORDER BY g.growth_bytes DESC NULLS LAST, g.latest_bytes DESC, g.database_name";
             cmd.Parameters.AddWithValue(PgTargetScorer.GrowthConcerningBytes);
             cmd.Parameters.AddWithValue(PgTargetScorer.GrowthConcerningFraction);
             cmd.Parameters.AddWithValue(PgTargetScorer.GrowthTopDatabases);
+            cmd.Parameters.AddWithValue((double)PgTargetScorer.GrowthCriticalBytes);
+            cmd.Parameters.AddWithValue(PgTargetScorer.GrowthCriticalFraction);
 
             Fact? fact = null;
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
@@ -211,7 +225,7 @@ ORDER BY g.growth_bytes DESC NULLS LAST, g.latest_bytes DESC, g.database_name";
                         break;
                     }
 
-                    /* The first row is the worst database (the read's ORDER BY): it is the fact's subject. */
+                    /* The first row is the database with the best grade, or the largest gainer when none crossed the line: it is the fact's subject. */
                     var databaseName = reader.GetString(10);
                     var firstAt = reader.GetDateTime(11);
                     var first = ToInt64(reader.GetValue(12));
@@ -242,7 +256,7 @@ ORDER BY g.growth_bytes DESC NULLS LAST, g.latest_bytes DESC, g.database_name";
                     StampSlope(fact, PgTargetScorer.GrowthBytesPerDayKey, PgTargetScorer.GrowthPctPerDayKey, PgTargetScorer.GrowthDaysToDoubleKey, growth, latest, spanHours, first);
                 }
 
-                /* Every returned row — the worst included — rides by name, so the advice can list the top three and
+                /* Every returned row — the worst included — rides by name, so the advice can list the largest gainers and
                    the graph can intersect on the database. The earliest-zero case carries no percentage. */
                 var rowName = reader.GetString(10);
                 var rowFirst = ToInt64(reader.GetValue(12));

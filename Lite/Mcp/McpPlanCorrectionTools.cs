@@ -85,7 +85,7 @@ public sealed class McpPlanCorrectionTools
                 return McpHelpers.WithDatabase(
                            await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "plan_correction")
                            /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of an empty or unavailable answer. */
-                           ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "plan_correction"),
+                           ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "plan_correction", range: (windowEnd.AddHours(-hours_back), windowEnd)),
                            database)
                     ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.StatusForDatabase("empty",
                         /* #5244: a filtered empty is a verdict about the chosen database only, the same words as Darling's twin. */

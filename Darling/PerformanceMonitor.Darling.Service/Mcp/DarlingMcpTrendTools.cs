@@ -106,7 +106,7 @@ public sealed class DarlingMcpTrendTools
                 }
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
-                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken);
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (precondition != null)
                 {
                     return precondition;
@@ -229,7 +229,7 @@ public sealed class DarlingMcpTrendTools
                    collected in the window, or this counter was. An unknown counter over a window that holds other counters keeps its own answer
                    below. Lite's twin. */
                 if ((collected.Count == 0 || collected.Contains(counter_name))
-                    && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken) is { } precondition)
+                    && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", (start, windowEnd), cancellationToken) is { } precondition)
                 {
                     return precondition;
                 }
@@ -342,7 +342,7 @@ public sealed class DarlingMcpTrendTools
                 }
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
-                var precondition = McpHelpers.WithDatabase(await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken), echo);
+                var precondition = McpHelpers.WithDatabase(await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", (start, windowEnd), cancellationToken), echo);
                 if (precondition != null)
                 {
                     return precondition;
@@ -695,7 +695,7 @@ public sealed class DarlingMcpTrendTools
 
                 /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window notice and the healthy-empty
                    message. Lite's twin does the same. */
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken) is { } precondition)
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken) is { } precondition)
                 {
                     return McpHelpers.WithDatabase(precondition, databases.Describe())!;
                 }
@@ -817,7 +817,7 @@ public sealed class DarlingMcpTrendTools
 
                 /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window notice and the healthy-empty
                    message. Lite's twin does the same. */
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken) is { } precondition)
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken) is { } precondition)
                 {
                     return WithProcedureEcho(McpHelpers.WithDatabase(precondition, databases.Describe())!, procedureName);
                 }
@@ -996,7 +996,7 @@ public sealed class DarlingMcpTrendTools
 
                 /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window messages below.
                    Lite's twin does the same. */
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken) is { } precondition)
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken) is { } precondition)
                 {
                     return McpHelpers.WithDatabase(precondition, databases.Describe())!;
                 }

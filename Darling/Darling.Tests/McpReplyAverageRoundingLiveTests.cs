@@ -11,12 +11,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Http;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
-using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -74,11 +72,13 @@ public sealed class McpReplyAverageRoundingLiveTests
                 CollectionIdGenerator.Next(), at, ServerId, ServerName, "appdb", "dbo", name, "P", executions, cpuUs, elapsedUs, reads);
         }
 
-        foreach (var read in new[] { "get_top_queries_by_cpu", "get_top_procedures_by_cpu" })
+        /* The web read keeps full averages (#13457), so this asks the MCP tools. */
+        foreach (var (read, reply) in new[]
         {
-            var context = new DefaultHttpContext();
-            context.Request.QueryString = QueryString.Create("server_name", ServerName);
-            var reply = await DarlingWebEndpoints.BuildReadDispatch()[read](context, postgres, null!);
+            ("get_top_queries_by_cpu", await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, cancellationToken: ct)),
+            ("get_top_procedures_by_cpu", await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, cancellationToken: ct)),
+        })
+        {
             using var doc = JsonDocument.Parse(reply);
             var row = FirstObjectWith(doc.RootElement, "avg_cpu_ms");
             Assert.True(row is not null, read + " answered no row: " + reply);

@@ -811,10 +811,20 @@ LIMIT 1";
 
     /// <summary>Which instrument wrote the range's sampled waits (#3604, #13454), or the collector's own recorded
     /// arm when the range holds none, so the panel note can say whether the grid is the extension's 10 ms profile or the service's
-    /// one-second floor. Null when no cycle has recorded one.</summary>
-    public Task<DarlingPgWaitSamplingReader.WaitInstrumentState?> GetPgWaitInstrumentAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+    /// one-second floor. Null when no cycle has recorded one, and when the read fails: the note goes without it, the waits still draw.</summary>
+    public async Task<DarlingPgWaitSamplingReader.WaitInstrumentState?> GetPgWaitInstrumentAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("PostgreSQL waits", $"Wait instrument read failed: {ex.Message}");
+            return null;
+        }
+    }
 
     /// <summary>
     /// #8913: the optional extensions this server's newest census shows as absent, the fact that turns an Aurora server's kernel and

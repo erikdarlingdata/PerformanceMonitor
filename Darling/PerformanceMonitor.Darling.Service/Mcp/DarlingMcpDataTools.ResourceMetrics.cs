@@ -73,7 +73,7 @@ public sealed partial class DarlingMcpDataTools
                 if (gated != null) return gated;
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before the window notice. */
-                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", cancellationToken);
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (precondition != null) return precondition;
 
                 /* #7010: the empty answer carries the window floor under hints. The probe goes by collection_time, the samples by the time they were measured (CpuSampleTimeSql). */
@@ -125,7 +125,7 @@ public sealed partial class DarlingMcpDataTools
                 if (gated != null) return gated;
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken) is { } precondition)
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken) is { } precondition)
                 {
                     return precondition;
                 }
@@ -220,7 +220,7 @@ public sealed partial class DarlingMcpDataTools
                 }
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Lite's twin. */
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken) is { } precondition)
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken) is { } precondition)
                 {
                     return precondition;
                 }
@@ -309,7 +309,7 @@ public sealed partial class DarlingMcpDataTools
                    skip could be hiding: nothing was collected in the window, or this wait type was. An unknown wait type over a window that holds
                    other types keeps its own answer below. Lite's twin. */
                 if ((collected.Count == 0 || collected.Contains(wait_type))
-                    && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken) is { } precondition)
+                    && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", (start, windowEnd), cancellationToken) is { } precondition)
                 {
                     return precondition;
                 }
@@ -611,7 +611,7 @@ public sealed partial class DarlingMcpDataTools
             if (points.Count == 0)
             {
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats", cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (gated != null) return gated;
 
                 /* #7010: the empty answer carries the window floor under hints. */

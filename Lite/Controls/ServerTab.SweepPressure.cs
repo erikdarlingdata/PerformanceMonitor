@@ -7,6 +7,7 @@
  */
 
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Alerting;
@@ -22,7 +23,7 @@ public partial class ServerTab : UserControl
     /// <summary>The Sweep Pressure and Heaviest Collectors grids, from the health rows the tab already read (#12805).</summary>
     internal void ShowSweepPressure(IReadOnlyList<CollectorHealthRow> health, bool readFailed = false)
     {
-        if (readFailed || health.Count == 0)
+        if (readFailed || health.All(r => r.NoRunInWindow))
         {
             SweepPressureStatsGrid.ItemsSource = null;
             HeaviestCollectorsGrid.ItemsSource = null;

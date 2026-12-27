@@ -56,7 +56,29 @@ public static partial class PgTargetScorer
     {
         if (fact.Key != PgTargetFactKeys.BufferCachePressure) return 0.0;
 
+        var (_, score, armsGraded) = LeadingBufferArm(fact);
+        fact.Metadata["arms_graded"] = armsGraded;
+        fact.Metadata["threshold_lineage"] = 0;
+        return score;
+    }
+
+    /// <summary>The three signals of the composite. <see cref="None"/> when no signal crossed its line.</summary>
+    public enum BufferArm { None, HitRatio, Evictions, BackgroundWriter }
+
+    /// <summary>The signal with the best grade, that grade, and how many signals could be graded. The headline names this signal (#13480).</summary>
+    public static (BufferArm Arm, double Score, int ArmsGraded) LeadingBufferArm(Fact fact)
+    {
+        ArgumentNullException.ThrowIfNull(fact);
+
+        var lead = BufferArm.None;
         var score = 0.0;
+        void Grade(BufferArm arm, double grade)
+        {
+            if (grade <= score) return;
+            score = grade;
+            lead = arm;
+        }
+
         var armsGraded = 0;
 
         /* unmeasured: the hit-ratio arm — BufferHitArmMinimumBlocksPerSec floor, BufferMissShareConcerning /
@@ -64,7 +86,7 @@ public static partial class PgTargetScorer
         if (fact.Metadata.GetValueOrDefault("hit_ratio_suppressed") == 0
             && fact.Metadata.GetValueOrDefault("block_requests_per_sec") >= BufferHitArmMinimumBlocksPerSec)
         {
-            score = Math.Max(score, GradeArm(fact.Metadata.GetValueOrDefault("miss_share"), BufferMissShareConcerning, BufferMissShareCritical));
+            Grade(BufferArm.HitRatio, GradeArm(fact.Metadata.GetValueOrDefault("miss_share"), BufferMissShareConcerning, BufferMissShareCritical));
             armsGraded++;
         }
 
@@ -72,7 +94,7 @@ public static partial class PgTargetScorer
         if (fact.Metadata.GetValueOrDefault("evictions_tracked") > 0
             && fact.Metadata.TryGetValue("cache_turnovers_per_hour", out var turnovers))
         {
-            score = Math.Max(score, GradeArm(turnovers, BufferTurnoverPerHourConcerning, BufferTurnoverPerHourCritical));
+            Grade(BufferArm.Evictions, GradeArm(turnovers, BufferTurnoverPerHourConcerning, BufferTurnoverPerHourCritical));
             armsGraded++;
         }
 
@@ -80,13 +102,11 @@ public static partial class PgTargetScorer
         if (fact.Metadata.GetValueOrDefault("bgwriter_tracked") > 0
             && fact.Metadata.TryGetValue("bgwriter_halt_share", out var haltShare))
         {
-            score = Math.Max(score, GradeArm(haltShare, BufferBgwriterHaltShareConcerning, BufferBgwriterHaltShareCritical));
+            Grade(BufferArm.BackgroundWriter, GradeArm(haltShare, BufferBgwriterHaltShareConcerning, BufferBgwriterHaltShareCritical));
             armsGraded++;
         }
 
-        fact.Metadata["arms_graded"] = armsGraded;
-        fact.Metadata["threshold_lineage"] = 0;
-        return score;
+        return (lead, score, armsGraded);
     }
 
     /// <summary>

@@ -400,7 +400,7 @@ public sealed class PgCronJobLiveTests
         return reply.RootElement.TryGetProperty("jobs_hidden_note", out var note) && note.ValueKind == System.Text.Json.JsonValueKind.String;
     }
 
-    private static async Task<string> ReadAsync(NpgsqlConnection connection, string scratchConnectionString, CancellationToken ct, Func<Task>? seed = null)
+    private static async Task<string> ReadAsync(NpgsqlConnection connection, string scratchConnectionString, CancellationToken ct, Func<Task>? seed = null, string? asOf = null)
     {
         await PgMigrations.MigrateAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
@@ -410,18 +410,18 @@ public sealed class PgCronJobLiveTests
         }
 
         await using var source = NpgsqlDataSource.Create(scratchConnectionString);
-        return await DarlingMcpPgCronTools.GetPgCronJobs(source, ServerName, cancellationToken: ct);
+        return await DarlingMcpPgCronTools.GetPgCronJobs(source, ServerName, as_of: asOf, cancellationToken: ct);
     }
 
-    private static async Task CensusAsync(NpgsqlConnection connection, CancellationToken ct, string state) =>
+    private static async Task CensusAsync(NpgsqlConnection connection, CancellationToken ct, string state, int daysAgo = 0) =>
         await Exec(connection, ct,
             "INSERT INTO pg_extension_availability (collection_id, collection_time, server_id, server_name, database_name, extension_name, state, is_monitoring_relevant) VALUES ($1, $2, $3, $4, 'postgres', 'pg_cron', $5, TRUE)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), ServerId, ServerName, state);
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-daysAgo).AddMinutes(-5)), ServerId, ServerName, state);
 
-    private static async Task LogAsync(NpgsqlConnection connection, CancellationToken ct, string status, string? message = null) =>
+    private static async Task LogAsync(NpgsqlConnection connection, CancellationToken ct, string status, string? message = null, int daysAgo = 0) =>
         await Exec(connection, ct,
             "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message) VALUES ($1, $2, $3, 'pg_cron_job_runs', $4, $5, $6)",
-            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)), status, message);
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-daysAgo).AddMinutes(-1)), status, message);
 
     [Fact]
     public async Task OnGoogle_TheMissingExtensionAnswer_NamesTheDatabaseFlag_NotThePreloadSettingGoogleOwns()
@@ -482,6 +482,33 @@ public sealed class PgCronJobLiveTests
                 await LogAsync(connection, ct, CollectorRuntimePrecondition.CollectorSuccessStatus);
             });
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(json));
+        }
+
+        /* #13447: over a past range the same causes are told in the past, with no statement to run. */
+        foreach (var (listed, status, note, says) in new (string, string?, string?, string)[]
+        {
+            ("installed", CollectorRuntimePrecondition.DegradedStatus, null, "In this range the pg_cron_job_runs collector could not read its source"),
+            ("available", null, null, "At the end of this range pg_cron was not installed"),
+            ("installed", CollectorRuntimePrecondition.CollectorSuccessStatus, PgCronJobRunsCollector.JobsHiddenMeasurement + "=1", "Jobs of other logins may have been hidden in this range"),
+        })
+        {
+            await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            var json = await ReadAsync(connection, scratch.ConnectionString, ct, async () =>
+            {
+                await Exec(connection, ct, "UPDATE servers SET created_date = $1 WHERE server_id = $2", DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-30)), ServerId);
+                await CensusAsync(connection, ct, listed, daysAgo: 3);
+                if (status is not null)
+                {
+                    await LogAsync(connection, ct, status, note, daysAgo: 3);
+                }
+            }, DateTime.UtcNow.AddDays(-3).AddMinutes(5).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture));
+            Assert.Equal("precondition", DarlingMcpTestData.StatusOf(json));
+            Assert.Contains(says, json, StringComparison.Ordinal);
+            Assert.True(System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("hints").GetProperty("past_range").GetBoolean(), json);
+            Assert.DoesNotContain("GRANT ", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("CREATE ", json, StringComparison.Ordinal);
         }
 
         /* #12780: a collector whose runs fail is named as the reason, not "registered a moment ago". */

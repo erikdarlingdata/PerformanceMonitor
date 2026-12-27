@@ -44,6 +44,32 @@ public static class DarlingPgAutovacuumReader
         bool IsCurrent = true,
         DateTime? LatestCaptureAt = null);
 
+    /// <summary>The higher of dead tuples over the vacuum threshold and inserts over the insert threshold, the rule <see cref="PgAutovacuumSql"/>
+    /// orders by. Null when the table has neither trigger.</summary>
+    public static (double Ratio, bool IsInserts)? WorstThresholdRatio(PgAutovacuumRow row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+
+        double? dead = row.VacuumThreshold > 0 ? (double)row.DeadTuples / row.VacuumThreshold : null;
+        double? inserts = row.InsertVacuumThreshold > 0 && row.InsertsSinceVacuum >= 0
+            ? (double)row.InsertsSinceVacuum / row.InsertVacuumThreshold
+            : null;
+        return inserts is { } i && !(dead >= i) ? (i, true) : dead is { } d ? (d, false) : null;
+    }
+
+    /// <summary>A threshold ratio rounded for display. One under 1 rounds down when it would read 1, which means "at the threshold".</summary>
+    public static double RoundRatio(double ratio, int digits)
+    {
+        var rounded = Math.Round(ratio, digits);
+        if (ratio >= 1 || rounded < 1)
+        {
+            return rounded;
+        }
+
+        var scale = Math.Pow(10, digits);
+        return Math.Floor(ratio * scale) / scale;
+    }
+
     /// <summary>
     /// Latest state per table, joined to the earliest reading in the window, which shows the trend: climbing dead tuples mean
     /// autovacuum is losing, a flat ten-times figure usually means it is blocked or off.

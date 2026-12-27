@@ -60,11 +60,16 @@ public static partial class PgTargetAdvice
                   .Append(" of the pool on its own, before the knob, look at what reads it (get_pg_top_queries, the shape whose shared_blks_read dwarfs its shared_blks_hit) and at its bloat: one sequential scanner or one bloated relation can churn a cache no size would satisfy, and fixing the statement or the bloat is the cheaper move. ");
             }
 
-            if (summary.ColdShare is { } cold)
+            if (summary.ColdShare is { } cold && ListedShareOfUsed(summary) is { } covered)
             {
-                sb.Append(cold >= BufferCompositionColdMajority
-                    ? $"{KnobPct(cold)} of resident buffers sit in relations whose average usage count is at or below 1 (pages the clock sweep evicts first and nobody re-read), so a larger shared_buffers would mostly hold more of the same; raising it buys little here and still pays the counter-objective named above. "
-                    : $"Only {KnobPct(cold)} of resident buffers are cold (average usage count at or below 1), so what is in the cache is being re-read and a larger shared_buffers would hold pages that earn their place. ");
+                /* The unlisted buffers can be all warm or all cold, so the cold share of the used cache lies between these two. */
+                var coldAtLeast = cold * covered;
+                var coldAtMost = coldAtLeast + (1 - covered);
+                sb.Append(coldAtLeast >= BufferCompositionColdMajority
+                    ? $"{KnobPct(cold)} of the listed relations' buffers ({KnobPct(covered)} of the used cache) sit in relations whose average usage count is at or below 1 (pages the clock sweep evicts first and nobody re-read), so a larger shared_buffers would mostly hold more of the same; raising it buys little here and still pays the counter-objective named above. "
+                    : coldAtMost >= BufferCompositionColdMajority
+                    ? $"{KnobPct(cold)} of the listed relations' buffers are cold (average usage count at or below 1), and those relations hold {KnobPct(covered)} of the used cache: the unlisted rest could turn the reading either way, so these shares do not settle the size. "
+                    : $"Only {KnobPct(cold)} of the listed relations' buffers ({KnobPct(covered)} of the used cache) are cold (average usage count at or below 1), so what is in the cache is being re-read and a larger shared_buffers would hold pages that earn their place. ");
             }
 
             if (summary.PoolFill is { } fill && fill < BufferCompositionPoolFillFloor)
@@ -85,8 +90,12 @@ public static partial class PgTargetAdvice
     /// </summary>
     internal const double BufferCompositionDominantRelationShare = 0.5;
 
-    /// <summary>The cold share at or above which the sentence says a larger cache would hold pages nobody re-reads: a majority. Chosen, not measured.</summary>
+    /// <summary>The cold share of the used cache at or above which the sentence says a larger cache would hold pages nobody re-reads: a majority. Chosen, not measured.</summary>
     internal const double BufferCompositionColdMajority = 0.5;
+
+    /// <summary>How much of the used cache the listed relations hold. Null when the used count is unknown or zero.</summary>
+    public static double? ListedShareOfUsed(PgTargetBufferCompositionSummary summary) =>
+        summary.PoolBuffersUsed is { } used && used > 0 ? Math.Min(1, (double)summary.BuffersListed / used) : null;
 
     /// <summary>Below this fill the pool has room and the size is not the constraint — 0.9, chosen, not measured; the sentence states the fill either way.</summary>
     internal const double BufferCompositionPoolFillFloor = 0.9;
@@ -145,7 +154,9 @@ public static partial class PgTargetAdvice
 
         if (summary.HeapShare is { } heap && summary.IndexShare is { } index && summary.ToastShare is { } toast && summary.OtherShare is { } other)
         {
-            text.Append("; of the resident buffers, indexes hold ").Append(KnobPct(index))
+            text.Append("; of the listed relations (")
+                .Append(ListedShareOfUsed(summary) is { } covered ? KnobPct(covered) : "an unknown share")
+                .Append(" of the used cache), indexes hold ").Append(KnobPct(index))
                 .Append(", heaps ").Append(KnobPct(heap))
                 .Append(", TOAST ").Append(KnobPct(toast));
             if (other > 0)
@@ -153,16 +164,16 @@ public static partial class PgTargetAdvice
         }
 
         if (summary.DirtyShareOfPool is { } dirty)
-            text.Append("; ").Append(KnobPct(dirty)).Append(" of the pool is dirty");
+            text.Append("; at least ").Append(KnobPct(dirty)).Append(" of the pool is dirty");
 
         if (summary.ColdShare is { } coldShare)
-            text.Append("; ").Append(KnobPct(coldShare)).Append(" of resident buffers sit in relations whose average usage count is at or below 1: the clock sweep evicts those first");
+            text.Append("; ").Append(KnobPct(coldShare)).Append(" of the listed relations' buffers sit in relations whose average usage count is at or below 1: the clock sweep evicts those first");
 
         text.Append('.');
         if (summary.CapturedAt is { } at)
             text.Append(" Captured at ").Append(at.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append(" UTC: a level, not the window's counters; pg_buffer_usage collects hourly.");
         if (summary.RelationsInCapture > summary.TopRelations.Count)
-            text.Append(" The drill-down carries the top ").Append(KnobNum(summary.TopRelations.Count)).Append(" of ").Append(KnobNum(summary.RelationsInCapture)).Append(" resident relations; get_pg_buffer_usage lists the rest.");
+            text.Append(" The drill-down carries the top ").Append(KnobNum(summary.TopRelations.Count)).Append(" of ").Append(KnobNum(summary.RelationsInCapture)).Append(" listed relations; get_pg_buffer_usage lists the rest.");
         return text.ToString();
     }
 
@@ -281,6 +292,14 @@ public static partial class PgTargetAdvice
         var suppressed = (KnobMeta(pressure, "hit_ratio_suppressed") ?? 0) > 0;
         var evictionsTracked = (KnobMeta(pressure, "evictions_tracked") ?? 0) > 0;
         var turnovers = KnobMeta(pressure, "cache_turnovers_per_hour");
+
+        switch (PgTargetScorer.LeadingBufferArm(pressure).Arm)
+        {
+            case PgTargetScorer.BufferArm.Evictions:
+                return $"Buffer cache under pressure: shared_buffers turned over {KnobNum(turnovers ?? 0)} times per hour";
+            case PgTargetScorer.BufferArm.BackgroundWriter:
+                return $"Buffer cache under pressure: the background writer stopped at its page limit in {KnobPct(KnobMeta(pressure, "bgwriter_halt_share") ?? 0)} of its rounds";
+        }
 
         if (!suppressed)
             return $"Buffer cache under pressure: {KnobPct(pressure.Value)} of block requests left shared_buffers";

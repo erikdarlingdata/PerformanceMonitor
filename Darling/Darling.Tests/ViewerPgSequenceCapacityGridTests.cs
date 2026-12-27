@@ -48,6 +48,9 @@ public sealed class ViewerPgSequenceCapacityGridTests
         var quiet = rows.Single(r => r.Sequence == "public.quiet");
         Assert.Equal("", quiet.Band);
         Assert.Equal("public.t_quiet.id", quiet.Owner);
+
+        Assert.Contains("Capacity Forecast", PgDisplay.SequenceRateNote([Row("quiet", 10)]), StringComparison.Ordinal);
+        Assert.Empty(PgDisplay.SequenceRateNote([Row("quiet", 10) with { FirstValue = 5, FirstAt = s_now.AddDays(-1) }, Row("hidden", null, readable: false)]));
     }
 
     [Fact]

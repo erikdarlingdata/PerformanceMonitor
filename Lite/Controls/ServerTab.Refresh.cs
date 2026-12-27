@@ -41,14 +41,37 @@ public partial class ServerTab : UserControl
         await RefreshAllDataAsync(LoadStarter.TabPick);
     }
 
-    private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount) =>
-        ShowGridNoteAsync(BlockedProcessReportGrid, "blocked_process_report", rowCount, "No blocked process reports in this window.");
+    private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
+        ShowGridNoteAsync(BlockedProcessReportGrid, rowCount, "No blocked process reports in this window.", () =>
+            BlockedProcessGridNoteAsync(_dataService, _serverId, () => GridNoteAsync("blocked_process_report", range),
+                range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion));
 
-    private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount) =>
-        ShowGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, "No active queries in this window.");
+    /// <summary>
+    /// The note of the empty Blocked Process Reports grid, or null. The grid also lists DMV snapshot rows, so either collector watches
+    /// it, and <paramref name="reportNote"/>, about the report collector alone, gives way to a snapshot collector that watched the
+    /// range (#13447).
+    /// </summary>
+    internal static async System.Threading.Tasks.Task<string?> BlockedProcessGridNoteAsync(
+        LocalDataService dataService, int serverId, Func<System.Threading.Tasks.Task<string?>> reportNote, DateTime startUtc, DateTime endUtc,
+        TimeZoneInfo zone, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind, int sqlMajorVersion)
+    {
+        var note = await reportNote();
+        if (note is not null
+            && !(await System.Threading.Tasks.Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, "dmv_blocking_snapshot", startUtc, endUtc,
+                t => PerformanceMonitor.Ui.DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")))).OutweighsRefusal)
+        {
+            return note;
+        }
 
-    private System.Threading.Tasks.Task ShowProcStatsGridNoteAsync(int rowCount) =>
-        ShowGridNoteAsync(ProcedureStatsGrid, "procedure_stats", rowCount, "No procedure executions in this window.");
+        return (await JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone,
+            awsRdsKind: awsRdsKind, sqlMajorVersion: sqlMajorVersion, overRows: false))?.Sentence;
+    }
+
+    private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
+        ShowWatchedGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, "No active queries in this window.", range);
+
+    private System.Threading.Tasks.Task ShowProcStatsGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
+        ShowWatchedGridNoteAsync(ProcedureStatsGrid, "procedure_stats", rowCount, "No procedure executions in this window.", range);
 
     /* Deadlock-graph XML parsing (XElement.Parse + deep Descendants traversal per row) is heavy
        enough to hitch the dispatcher on the Blocking tab; run it on the thread pool so only the
@@ -914,7 +937,7 @@ public partial class ServerTab : UserControl
                         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, windowStart4, windowEnd4, overRows: snapshots.Count > 0, mine: activeMine);
                         if (activeMine.IsNewest) HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
                     }
-                    if (activeMine.IsNewest) await ShowSnapshotGridNoteAsync(snapshots.Count);
+                    if (activeMine.IsNewest) await ShowSnapshotGridNoteAsync(snapshots.Count, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
                     break;
                 case TopQueriesByDurationSubTabIndex: // Top Queries by Duration
                     /* One pair of instants for the grid read, the strip load, the comparison and the banner. */
@@ -972,7 +995,7 @@ public partial class ServerTab : UserControl
                         HideBannerSaidByStrip(ProcStatsSlicer, ProcStatsWindowTruncatedBanner, procStats.Count);
                         await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, windowStart, windowEnd, procMine);
                     }
-                    if (procMine.IsNewest) await ShowProcStatsGridNoteAsync(procStats.Count);
+                    if (procMine.IsNewest) await ShowProcStatsGridNoteAsync(procStats.Count, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
                     break;
                 case 4: // Query Store by Duration: the pass reads it through RefreshQueryStoreByDurationAsync (#11757), never through this switch
                     break;
@@ -992,7 +1015,7 @@ public partial class ServerTab : UserControl
                     /* Where the version has no automatic tuning, the grid already says so. */
                     if (PerformanceMonitor.Collectors.PlanCorrectionCollector.Instance.AppliesTo(planTarget))
                         await ShowEmptyGridWatchedAsync(PlanCorrectionGrid, PlanCorrectionsWindowTruncatedBanner, "plan_correction", planCorrections.Count, PlanCorrectionsOwnText(planTarget),
-                            () => RefreshPlanCorrectionsBannerAsync(planCorrections, hoursBack, fromDate, toDate));
+                            () => RefreshPlanCorrectionsBannerAsync(planCorrections, hoursBack, fromDate, toDate), LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
                     else
                         await RefreshPlanCorrectionsBannerAsync(planCorrections, hoursBack, fromDate, toDate);
                     break;
@@ -1392,7 +1415,7 @@ public partial class ServerTab : UserControl
             SetCardNote(TempDbChart, TempDbLogHolderLine.BuildShort(tempDbHolderTask.Result), TempDbLogHolderLine.Build(tempDbHolderTask.Result, includeLogin: true));
             UpdateTempDbSizeChart(tempDbTask.Result, hoursBack, fromDate, toDate);
             UpdateTempDbFileIoChart(tempDbFileIoTask.Result, hoursBack, fromDate, toDate);
-            await ShowTempDbOutcomeAsync(tempDbTask.Result.Count);
+            await ShowTempDbOutcomeAsync(tempDbTask.Result.Count, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
             (TempDbFileIoNoDataMessage.Text, TempDbFileIoNoDataMessage.Visibility) =
                 TempDbFileIoGapState(_server.DisplayName, _isAzureSqlDatabase, tempDbFileIoTask.Result.Count);
             SilenceChartsUnder(TempDbNoDataMessage, TempDbChart);
@@ -1469,7 +1492,7 @@ public partial class ServerTab : UserControl
                            resolves from GetTimeRange. */
                         var (windowStart6, windowEnd6) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                         await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, windowStart6, windowEnd6, bpr, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: blockedMine);
-                        if (blockedMine.IsNewest) await ShowBlockedProcessGridNoteAsync(bpr.Count);
+                        if (blockedMine.IsNewest) await ShowBlockedProcessGridNoteAsync(bpr.Count, (windowStart6, windowEnd6));
                     }
                     load = null;
                     await LoadBlockingSlicerAsync(blockedMine);
@@ -1491,7 +1514,7 @@ public partial class ServerTab : UserControl
                            resolves from GetTimeRange. */
                         var (windowStart7, windowEnd7) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                         await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, windowStart7, windowEnd7, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: deadlockMine);
-                        if (deadlockMine.IsNewest) await ShowGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, deadlockOwnText);
+                        if (deadlockMine.IsNewest) await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, deadlockOwnText, (windowStart7, windowEnd7));
                     }
                     load = null;
                     await LoadDeadlockSlicerAsync(deadlockMine);
@@ -1789,8 +1812,11 @@ public partial class ServerTab : UserControl
             var tabClock = _serverClock;
             var healthRows = collectionHealthTask.Result ?? [];
             var logRows = collectionLogTask.Result ?? [];
+            /* #13491: not after a failed health read, which would call every run-time collector missing. */
+            if (!healthReadFailed) await AddMissedRunTimeRowsAsync(healthRows, ct);
             foreach (var row in healthRows) row.Clock = tabClock;
             ApplyEngineGate(healthRows, _server.DisplayName, _engineEdition, _awsRdsKind, _sqlMajorVersion);
+            healthRows.RemoveAll(row => row.NoRunInWindow && row.EngineGated);
             foreach (var row in logRows) row.Clock = tabClock;
 
             SkippedCyclesSummary.Text = (await skippedCyclesTask)?.SummaryLine(tabClock) ?? "Skipped cycles in 24 h: could not be read";
@@ -1828,6 +1854,24 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshCollectionHealthAsync failed: {ex}");
+        }
+    }
+
+    /// <summary>#13491: appends the run-time collectors the health window holds no run of. A failed read adds none and is logged.</summary>
+    private async System.Threading.Tasks.Task AddMissedRunTimeRowsAsync(List<CollectorHealthRow> rows, CancellationToken ct)
+    {
+        if (_collectorRunTimes is null) return;
+        try
+        {
+            rows.AddRange(await Task.Run(() => _collectorRunTimes.MissingRowsAsync(_dataService, _serverId, rows, ct), ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] missed collector runs could not be read: {ex.Message}");
         }
     }
 

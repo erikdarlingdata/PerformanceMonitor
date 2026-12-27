@@ -94,7 +94,11 @@ public static partial class PgTargetScorer
     /// <summary>Reason flag: <c>log_lock_waits</c> is on but the <c>pg_log_events</c> collector recorded no SUCCESS run
     /// in the window (<c>collection_log</c>) — the log was not being read, so its silence is the collector's.</summary>
     public const string LockWaitReasonLogCollectorSilentKey = "reason_log_collector_silent";
-    /// <summary>1 when <c>log_lock_waits</c> is on, the collector ran, and no <c>lock_wait</c> line arrived — a measured
+    /// <summary>Reason flag: the log was last read less than <c>deadlock_timeout</c> after the last sampled blocking, so a line about it can still be unread.</summary>
+    public const string LockWaitReasonLogReadTooEarlyKey = "reason_log_read_before_blocking";
+    /// <summary>Unix seconds of the last successful log read in the window. Absent when there was none.</summary>
+    public const string LockWaitLogReadAtKey = "log_last_read_unix";
+    /// <summary>1 when <c>log_lock_waits</c> is on, the collector read the log after the last sampled blocking, and no <c>lock_wait</c> line arrived — a measured
     /// zero, which is a fact and not an absence.</summary>
     public const string LockWaitNoEventsKey = "no_events";
     /// <summary>Metadata key: 1 when <c>log_lock_waits</c> read <c>on</c> in the snapshot, 0 when <c>off</c>, absent when unknown.</summary>

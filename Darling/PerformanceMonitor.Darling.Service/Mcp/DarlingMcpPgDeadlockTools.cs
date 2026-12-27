@@ -123,7 +123,7 @@ public sealed class DarlingMcpPgDeadlockTools
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken)
                     ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", (windowStart, windowEnd), cancellationToken);
                 if (unmet is null)
                 {
                     /* #4966: not_collected and the precondition stay bare; a quiet answer carries the window keys under hints. */

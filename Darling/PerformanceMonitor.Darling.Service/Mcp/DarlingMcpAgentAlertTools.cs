@@ -77,14 +77,15 @@ public sealed class DarlingMcpAgentAlertTools
             if (!read.HasCapture)
             {
                 var bare = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
                     /* #6874: the gate is !IsAzureSqlDb && !IsAwsRds && !IsAzureManagedInstance. The engine half is answered above, so AWS RDS
                        is the one candidate left. Since #6894 the registry records the RDS fact on every connect and the capability read above answers
                        not_collected for it, so this route is reached only by a server no connect has stamped yet (or a read that failed). The
                        gated-off route is the one get_running_jobs uses for the same case. */
-                    ?? await DarlingRuntimePrecondition.GatedOffStatusAsync(
+                    /* #13447: whether the collector runs today does not explain a past range. */
+                    ?? (WatchedRange.IsPast((start, windowEnd)) ? null : await DarlingRuntimePrecondition.GatedOffStatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts",
-                        CollectorRuntimePrecondition.AgentAlertsPossibleCauses, cancellationToken);
+                        CollectorRuntimePrecondition.AgentAlertsPossibleCauses, cancellationToken));
                 if (bare != null) return bare;
 
                 var unavailableNotice = await NoticeAsync(emptyAnswer: true);

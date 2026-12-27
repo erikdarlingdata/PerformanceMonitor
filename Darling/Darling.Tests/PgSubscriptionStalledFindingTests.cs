@@ -98,8 +98,9 @@ public sealed class PgSubscriptionStalledFindingTests
         Assert.Equal(2, fact.Value);
         Assert.Equal("a_sub", fact.ObjectName);
         Assert.Equal(1, fact.Metadata[PgTargetAdvice.SubscriptionNoWorkerKey]);
-        Assert.Equal(4, fact.Metadata[PgTargetAdvice.SubscriptionApplyErrorsKey]);
-        Assert.Equal(1, fact.Metadata[PgTargetAdvice.SubscriptionSyncErrorsKey]);
+        /* #13479: the errors are b_sub's, so they do not stand beside a_sub. */
+        Assert.Equal(0, fact.Metadata[PgTargetAdvice.SubscriptionApplyErrorsKey]);
+        Assert.Equal(0, fact.Metadata[PgTargetAdvice.SubscriptionSyncErrorsKey]);
     }
 
     [Fact]
@@ -116,9 +117,9 @@ public sealed class PgSubscriptionStalledFindingTests
         var advice = PgTargetAdvice.Compose(fact.Key, Lookup(fact));
         Assert.NotNull(advice);
         Assert.Contains("Subscription orders_sub in database app", advice!.Headline);
-        Assert.Contains("1 enabled with no apply worker", advice.Headline);
+        Assert.Contains("no apply worker", advice.Headline);
         Assert.Contains("3 apply errors", advice.Headline);
-        Assert.Contains("1 table-sync error ", advice.Headline);
+        Assert.DoesNotContain("table-sync error", advice.Headline);
         Assert.Contains("1 more is also affected", advice.Headline);
         Assert.Contains("get_pg_subscriptions", advice.Remediation);
 

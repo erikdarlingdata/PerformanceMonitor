@@ -681,6 +681,17 @@ export function shortEmptyLine(res, extensionLine) {
   if (h.reason === "pg_stats_unreadable") {
     return "No column statistics are collected because the monitoring login cannot read pg_stats. " + PG_STATS_GRANT;
   }
+  /* #13447: the range is over, so its cause is told in the past and without a step to take. */
+  if (h.past_range === true) {
+    const cause = {
+      source_unreadable: "The monitoring login could not read the source for this panel in this range",
+      capture_session_missing: "The Extended Events session this panel reads was not running in this range",
+      extension_missing: "The extension this panel reads was not installed on this server in this range",
+      extension_not_loaded: "The library of the extension this panel reads was not loaded on this server in this range",
+      pg_cron_jobs_hidden: "Jobs of other logins may have been hidden in this range",
+    }[h.reason];
+    return cause ? cause + "." : null;
+  }
   if (h.reason === "extension_not_loaded") {
     const names = Array.isArray(h.extensions) ? h.extensions.filter((n) => typeof n === "string" && n) : [];
     return names.length ? "The library of " + names.join(" and ") + " is not loaded on this server. It loads at server start, after a change of the server's settings." : null;

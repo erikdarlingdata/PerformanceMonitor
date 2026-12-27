@@ -85,7 +85,7 @@ VALUES ($1, $2, $3, $4, $5, 'TestDb', $6, 'running', 0, 'LCK_M_X', 1000, 600000,
     }
 
     /* The wait drill-down's chain view walks GetAllQuerySnapshotsInRangeAsync to find each waiter's head blocker. The monitor's session 60 heads the chain and
-       the application's session 61 waits on it. The grid read leaves 60 out, so the walk finds no head; the chain walk passes includeMonitor and reaches 60. */
+       the application's session 61 waits on it. The grid read leaves 60 out, so the walk cannot see its request; the chain walk passes includeMonitor and reaches 60. */
     [Fact]
     public async Task TheWaitDrillDownChainWalk_ReachesAHeadBlockerThatIsAMonitorSession()
     {
@@ -114,7 +114,8 @@ VALUES ($1, $2, $3, $4, 61, 'TestDb', 'SELECT victim', 'running', 60, 'LCK_M_X',
         Assert.Equal(61, Assert.Single(waiters).SessionId);
 
         var grid = (await _dataService.GetAllQuerySnapshotsInRangeAsync(_serverId, hoursBack: 1)).Select(Info);
-        Assert.Empty(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, grid));
+        /* Without the monitor's rows the head looks like a session that runs nothing (#13459). */
+        Assert.Contains("no running request", Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, grid)).BlockingPath, StringComparison.Ordinal);
 
         var all = (await _dataService.GetAllQuerySnapshotsInRangeAsync(_serverId, hoursBack: 1, includeMonitor: true)).Select(Info);
         var head = Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, all));
