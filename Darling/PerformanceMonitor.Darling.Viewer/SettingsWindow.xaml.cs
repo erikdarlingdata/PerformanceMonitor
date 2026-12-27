@@ -43,6 +43,12 @@ public partial class SettingsWindow : Window
     /// <summary>Branding the shared email/webhook renderers stamp on test messages (mirrors the service's).</summary>
     private static readonly AlertBranding s_branding = new("Performance Monitor Darling", null);
 
+    /// <summary>How often the window reads a pause or resume that outlasted its wait.</summary>
+    private static readonly TimeSpan s_pauseFollowInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>Cancelled when the window closes.</summary>
+    private readonly System.Threading.CancellationTokenSource _closed = new();
+
     private readonly ViewerAppSettingsStore _appSettingsStore;
     private readonly ViewerAppSettings _appSettings;
     private readonly ViewerDataService? _dataService;
@@ -54,6 +60,9 @@ public partial class SettingsWindow : Window
 
     /// <summary>The alert row the controls were filled from. A save writes only what differs from it (#13500).</summary>
     private AlertSettingsRow _openedAlert = AlertSettingsRow.Defaults();
+
+    /// <summary>The service flags as the window loaded them, for the same comparison.</summary>
+    private ServiceConfigRow _openedService = new();
 
     /// <summary>The password the box was pre-filled with: a value saved before passwords were sealed that this machine
     /// could read. Null when the box was left blank (nothing saved, or a sealed value nobody here can read).</summary>
@@ -151,6 +160,7 @@ public partial class SettingsWindow : Window
 
         /* Read the authoritative operator config from the store (async), then apply read-only gating. */
         Loaded += async (_, _) => await LoadFromStoreAsync();
+        Closed += (_, _) => _closed.Cancel();
     }
 
     /// <summary>
@@ -185,6 +195,7 @@ public partial class SettingsWindow : Window
 
             if (sections.Service is not null)
             {
+                _openedService = sections.Service;
                 CapturePlansCheckBox.IsChecked = sections.Service.CapturePlans;
                 QueryStoreBackfillCheckBox.IsChecked = sections.Service.QueryStoreBackfillEnabled;
                 QueryStoreTextBudgetMbTextBox.Text = sections.Service.QueryStoreTextBudgetMb.ToString(CultureInfo.InvariantCulture);
@@ -469,24 +480,31 @@ public partial class SettingsWindow : Window
         CollectionStatusText.Text = "Status: waiting for an agent change in progress to finish, if there is one...";
         try
         {
-            var result = pausing
-                ? await _dataService.PauseServiceAsync()
-                : await _dataService.ResumeServiceAsync();
-
+            var commandId = await _dataService.EnqueuePauseAsync(pausing);
+            var result = await _dataService.PollCommandResultAsync(commandId, pausing ? ViewerDataService.PauseCommandTimeout : null);
             if (result is null)
             {
-                CollectionStatusText.Text = "Status: the service is running the command. Check again later";
+                CollectionStatusText.Text = "Status: the service is still running the command. This line updates when it is done.";
+                (result, _paused) = await ViewerDataService.FollowPauseAsync(
+                    () => _dataService.ReadCommandResultAsync(commandId, _closed.Token),
+                    () => _dataService.GetServiceConfigAsync(_closed.Token),
+                    () => Task.Delay(s_pauseFollowInterval, _closed.Token));
             }
             else if (result.Status == ViewerDataService.StatusSucceeded)
             {
                 _paused = pausing;
             }
-            else
+
+            if (result is not null && result.Status != ViewerDataService.StatusSucceeded)
             {
                 MessageBox.Show(
                     $"The service could not {(pausing ? "pause" : "resume")} collection: {result.ResultStatus}",
                     "Data Collection", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+        }
+        catch (OperationCanceledException) when (_closed.IsCancellationRequested)
+        {
+            /* The window closed while the command ran. */
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -2211,7 +2229,7 @@ public partial class SettingsWindow : Window
     /// <summary>
     /// The sentence that refuses a save that would leave a signing key unreadable (#5998), or null: a key is sealed for the stored
     /// generic URL text and the generic proxy, and a route's key for the settings row's proxy. It runs inside the save's own
-    /// transaction (<see cref="ViewerDataService.UpsertNotificationCheckingSigningKeysAsync"/>) on rows that transaction has locked.
+    /// transaction (<see cref="ViewerDataService.SaveNotificationCheckingSigningKeysAsync"/>) on rows that transaction has locked.
     /// </summary>
     private string? SigningKeyRefusal(NotificationRow row, ViewerSigningKeyState? stored, System.Collections.Generic.IReadOnlyList<int> routeIdsHoldingKeys) =>
         ViewerWebhookSigningKeys.SaveRefusal(stored, row.GenericUrl, row.GenericProxy, checkProxy: true)
@@ -2803,11 +2821,28 @@ public partial class SettingsWindow : Window
 
                 await SealWebhookValuesAsync(notifyRow);
                 var routeValuesNeedEnteringAgain = await RouteValuesNeedEnteringAgainAsync(notifyRow);
-                await _dataService.UpsertAlertSettingsAsync(alertRow);
-                await _dataService.UpsertNotificationCheckingSigningKeysAsync(notifyRow, (stored, ids) => SigningKeyRefusal(notifyRow, stored, ids));
-                await _dataService.UpdateServiceFlagsAsync(capturePlans, mcpEnabled, mcpPort, webEnabled, webPort,
-                    QueryStoreBackfillCheckBox.IsChecked == true, textBudgetMb, maxSweeps, fetchTopN,
-                    planRetentionDays, composeTimeoutSeconds, planXmlCompression);
+                /* Each saved row becomes the one to compare with: the window stays open when a later write fails, and the next Save
+                   must see a value that was changed back as a change. */
+                await _dataService.SaveAlertSettingsAsync(_openedAlert, alertRow);
+                _openedAlert = alertRow;
+                await _dataService.SaveNotificationCheckingSigningKeysAsync(_loadedNotification, notifyRow, SigningKeyRefusal);
+                _loadedNotification = notifyRow;
+                await _dataService.SaveServiceFlagsAsync(_openedService, new ServiceConfigRow
+                {
+                    Paused = _openedService.Paused,
+                    CapturePlans = capturePlans,
+                    McpEnabled = mcpEnabled,
+                    McpPort = mcpPort,
+                    WebEnabled = webEnabled,
+                    WebPort = webPort,
+                    QueryStoreBackfillEnabled = QueryStoreBackfillCheckBox.IsChecked == true,
+                    QueryStoreTextBudgetMb = textBudgetMb,
+                    MaxConcurrentSweeps = maxSweeps,
+                    QueryStoreFetchTopN = fetchTopN,
+                    PlanContentRetentionDays = planRetentionDays,
+                    ComposeStatementTimeoutSeconds = composeTimeoutSeconds,
+                    PlanXmlCompression = planXmlCompression,
+                });
                 if (routeValuesNeedEnteringAgain)
                 {
                     /* The settings were saved; the routes' sealed values were bound to the old proxy (#5366). */
