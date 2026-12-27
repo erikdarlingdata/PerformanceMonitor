@@ -161,7 +161,7 @@ public class FactScorer
                 || avgMs < ThreadpoolMinAvgMsPerWait) return 0.0;
         }
 
-        // PAGELATCH_UP (tempdb allocation contention) scores wait_time_ms per observed hour, matching the one-hour bar of the
+        // PAGELATCH_UP (allocation page contention in any database) scores wait_time_ms per observed hour, matching the one-hour bar of the
         // Dashboard's report.tempdb_contention_analysis source (install/47: pagelatch_up_ms > 10000 is MEDIUM). Flat 0.5
         // because the source has one tier. Its CRITICAL comes from a tempdb-scoped flag this fact does not carry (#3538).
         if (fact.Key == "PAGELATCH_UP")

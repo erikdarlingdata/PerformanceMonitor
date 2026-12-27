@@ -55,6 +55,24 @@ internal static class ServerEntryRules
     };
 
     /// <summary>
+    /// The mode the window saves for a box position. An edit that leaves the box where the stored word put it keeps that word (#13516).
+    /// </summary>
+    internal static string EncryptModeToSave(int boxIndex, bool editing, string? stored)
+    {
+        if (editing && boxIndex == EncryptBoxIndexFor(stored))
+        {
+            return stored!;
+        }
+
+        return boxIndex switch
+        {
+            1 => "Mandatory",
+            2 => "Strict",
+            _ => "Optional"
+        };
+    }
+
+    /// <summary>
     /// The Test Connection builder before authentication is applied. The Data Source goes through
     /// <see cref="ServerHostSetting.TcpDataSource"/> so the test does not fall back to a named pipe over SMB with this
     /// process's Windows credentials (#6352).

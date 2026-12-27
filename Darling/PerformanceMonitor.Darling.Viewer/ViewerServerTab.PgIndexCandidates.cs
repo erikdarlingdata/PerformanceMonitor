@@ -27,6 +27,9 @@ public partial class ViewerServerTab
 
     private bool _pgCandidateCheckRunning;
 
+    /// <summary>Test seam: answers the check in place of the service.</summary>
+    internal Func<Task<CommandResult?>>? PgCandidateCheckOverride { get; set; }
+
     private void UpdatePgCandidateButton()
     {
         var reason = _pgCandidateSelection?.DisabledReason ?? PgIndexCandidateSelection.NothingCheckedText;
@@ -42,6 +45,8 @@ public partial class ViewerServerTab
             return;
         }
 
+        /* The range, not the list: every refresh makes a new list, and a check can outlast a refresh. */
+        var range = HeldRange;
         _pgCandidateCheckRunning = true;
         UpdatePgCandidateButton();
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidateResultsNote, $"Checking {selection.Checked.Count} candidates. The service plans every statement twice, so this can take a minute or two.");
@@ -50,11 +55,22 @@ public partial class ViewerServerTab
         {
             Mouse.OverrideCursor = Cursors.Wait;
 
-            var result = await _dataService.RunCommandAsync(
+            var result = await (PgCandidateCheckOverride?.Invoke() ?? _dataService.RunCommandAsync(
                 "test_hypothetical_indexes", _server.ServerId, selection.BuildArgs(), requestedBy: Environment.UserName,
-                timeout: PgIndexCandidateSelection.CommandTimeout);
+                timeout: PgIndexCandidateSelection.CommandTimeout));
 
-            ShowPgCandidateResults(result);
+            if (HeldRange.Equals(range))
+            {
+                ShowPgCandidateResults(result);
+            }
+            else
+            {
+                ShowPgCandidateRangeChanged();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !HeldRange.Equals(range))
+        {
+            ShowPgCandidateRangeChanged();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -67,6 +83,12 @@ public partial class ViewerServerTab
             _pgCandidateCheckRunning = false;
             UpdatePgCandidateButton();
         }
+    }
+
+    private void ShowPgCandidateRangeChanged()
+    {
+        PgIndexCandidateResultsGrid.ItemsSource = null;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidateResultsNote, "The range changed during the check. Check again.");
     }
 
     private void ShowPgCandidateResults(CommandResult? result)
