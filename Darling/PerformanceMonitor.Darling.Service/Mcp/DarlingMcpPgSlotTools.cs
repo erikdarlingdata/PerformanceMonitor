@@ -33,21 +33,7 @@ public sealed class DarlingMcpPgSlotTools
     /// reads as flat, because "flat" is a measured claim (#3535).</para>
     /// </summary>
     internal static string Classify(string? walStatus, bool isActive, bool? retainedWalGrowing) =>
-        walStatus switch
-        {
-            /* The slot is already unusable — its consumer cannot resume and needs recreating. */
-            "lost" => "critical_slot_lost",
-            /* Required WAL goes at the next checkpoint; a consumer that catches up before then can go on. */
-            "unreserved" => "critical_wal_removal_due",
-            /* WAL is being retained BECAUSE of this slot. Inactive and still growing is the disk bomb. */
-            "extended" when !isActive && retainedWalGrowing == true => "critical_orphan_filling_disk",
-            "extended" when !isActive && retainedWalGrowing is null => "warning_retaining_wal_growth_unknown",
-            "extended" => "warning_retaining_wal",
-            _ when !isActive && retainedWalGrowing == true => "warning_inactive_and_growing",
-            _ when !isActive && retainedWalGrowing is null => "info_inactive_growth_unknown",
-            _ when !isActive => "info_inactive",
-            _ => "ok",
-        };
+        PgSeverityGrades.Slot(walStatus, isActive, retainedWalGrowing);
 
     /// <summary>
     /// Rank by how bad the label is, so the headline slot is the worst-CLASSIFIED one, not the fattest. Ranking by retained size let an active 45 GB
@@ -180,14 +166,13 @@ public sealed class DarlingMcpPgSlotTools
                         ? r.RetainedWalBytes - r.FirstRetainedWalBytes
                         : null;
                 var hours = Math.Max((r.MeasuredAt - r.FirstSeenAt).TotalHours, 0);
-                bool? growing = growthBytes is null ? null : growthBytes > 0;
 
                 return new
                 {
                     slot_name = r.SlotName,
                     /* #7910: the sample every figure below comes from. */
                     last_seen = r.MeasuredAt,
-                    severity = Classify(r.WalStatus, r.IsActive, growing),
+                    severity = PgSeverityGrades.Slot(r),
                     slot_type = r.SlotType,
                     plugin = r.Plugin,
                     database_name = r.DatabaseName,

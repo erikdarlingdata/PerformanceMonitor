@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
@@ -455,6 +456,16 @@ ORDER BY b.estimated_wait_ms DESC NULLS LAST";
                         maxStandout = Math.Max(maxStandout, standout.WaitMs / waitObservedMs);
                 }
                 fact.Metadata[PgTargetScorer.WaitMaxStandoutFractionKey] = maxStandout;
+
+                if (type.Equals("LWLock", StringComparison.Ordinal))
+                {
+                    foreach (var cache in rows.Where(r => r.TypeKey.Equals(typeKey, StringComparison.Ordinal)).GroupBy(r => PgTargetScorer.SlruWaitCache(r.EventKey)))
+                    {
+                        if (cache.Key is null) continue;
+                        fact.Metadata[PgTargetScorer.SlruWaitFractionKey(cache.Key)] = cache.Sum(r => r.WaitMs) / waitObservedMs;
+                        fact.Metadata[PgTargetScorer.SlruWaitCountKey(cache.Key)] = cache.Sum(r => r.Count);
+                    }
+                }
             }
             else if (byType.TryGetValue(typeKey, out var parent) && parent.WaitMs > 0)
             {

@@ -252,19 +252,26 @@ public sealed class PgNumbackendsAndSampledMsLivePostgresTests
             }, ct);
 
             /* pg_wait_sampling through the REAL writer, two cycles so the existing differencing read has an
-               oldest and a newest: a sampler-arm key carrying its window and an extension-arm key carrying NULL,
-               as the two arms' ReadAsync produce them. */
+               oldest and a newest: an extension-arm key carrying NULL, then a sampler-arm key carrying its window,
+               as the two arms' ReadAsync produce them. One server has one arm at a time (#13412). */
+            var extensionEarlier = TimeSpan.FromMinutes(30);
+            await WriteThroughTheCollectorAsync(connection, PgWaitSamplingCollector.Instance, t1 - extensionEarlier, new[]
+            {
+                new PgWaitSamplingCollector.Row("IO", "DataFileRead", 222, 3_000, 10, 3, null),
+            }, ct);
+            await WriteThroughTheCollectorAsync(connection, PgWaitSamplingCollector.Instance, t2 - extensionEarlier, new[]
+            {
+                new PgWaitSamplingCollector.Row("IO", "DataFileRead", 222, 4_000, 10, 3, null),
+            }, ct);
             await WriteThroughTheCollectorAsync(connection, PgWaitSamplingCollector.Instance, t1, new[]
             {
                 new PgWaitSamplingCollector.Row("Lock", "relation", 111, 20, PgWaitSamplingCollector.SamplerPeriodMs, 1,
                     PgWaitSamplingCollector.SamplerSnapshotsPerCycle * PgWaitSamplingCollector.SamplerPeriodMs),
-                new PgWaitSamplingCollector.Row("IO", "DataFileRead", 222, 3_000, 10, 3, null),
             }, ct);
             await WriteThroughTheCollectorAsync(connection, PgWaitSamplingCollector.Instance, t2, new[]
             {
                 new PgWaitSamplingCollector.Row("Lock", "relation", 111, 27, PgWaitSamplingCollector.SamplerPeriodMs, 1,
                     PgWaitSamplingCollector.SamplerSnapshotsPerCycle * PgWaitSamplingCollector.SamplerPeriodMs),
-                new PgWaitSamplingCollector.Row("IO", "DataFileRead", 222, 4_000, 10, 3, null),
             }, ct);
 
             using (var stored = new NpgsqlCommand(
@@ -312,7 +319,9 @@ public sealed class PgNumbackendsAndSampledMsLivePostgresTests
                 Assert.Equal(7, lockRow.SampleCount);
                 Assert.Equal(7L * PgWaitSamplingCollector.SamplerPeriodMs, lockRow.EstimatedWaitMs);
                 Assert.False(lockRow.CounterReset);
-                var ioRow = Assert.Single(page.Rows, r => r.EventType == "IO");
+                var before = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(
+                    postgres, ServerId, t1.AddMinutes(-1) - extensionEarlier, t2.AddMinutes(1) - extensionEarlier, 10, ct);
+                var ioRow = Assert.Single(before.Rows, r => r.EventType == "IO");
                 Assert.Equal(1_000, ioRow.SampleCount);
                 Assert.Equal(10_000, ioRow.EstimatedWaitMs);
             }

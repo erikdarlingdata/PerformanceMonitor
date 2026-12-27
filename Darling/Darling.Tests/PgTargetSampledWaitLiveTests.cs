@@ -268,8 +268,9 @@ CROSS JOIN (VALUES ('Lock', 'relation', 1001::bigint), ('IO', 'DataFileRead', 10
             Assert.Equal(1, anomaly.Metadata[PgTargetScorer.WaitSampledMsKnownKey]);
             Assert.Equal(1, anomaly.Metadata[PgTargetScorer.WaitIsSampledKey]);
             Assert.Equal(0, anomaly.Metadata["threshold_lineage"]);
-            Assert.Equal(48 * HeavyRelation * PeriodMs, anomaly.Metadata["contrib_Lock:relation"], precision: 3);
-            Assert.Equal(48 * ReadPerCycle * PeriodMs, anomaly.Metadata["contrib_IO:DataFileRead"], precision: 3);
+            /* The leading waits are those of the hour that fired, which can be a partial hour. */
+            Assert.Equal(anomaly.Metadata["window_samples"] * HeavyRelation * PeriodMs, anomaly.Metadata["contrib_Lock:relation"], precision: 3);
+            Assert.Equal(anomaly.Metadata["window_samples"] * ReadPerCycle * PeriodMs, anomaly.Metadata["contrib_IO:DataFileRead"], precision: 3);
             Assert.False(anomaly.Metadata.ContainsKey("contrib_CPU:Running"));
             Assert.Equal(new[] { PgTargetFactKeys.WaitKey("Lock", "relation"), PgTargetFactKeys.WaitKey("Lock", null) }, PgTargetFactKeys.WaitProfileFamilies(anomaly.Metadata));
 

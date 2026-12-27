@@ -1010,24 +1010,33 @@ ORDER BY local_hour";
             }
 
             // Top 6 contributors — named in the metadata KEY (a Dictionary<string,double> can't hold
-            // the type name in the value), value = the type's total wait ms in the window.
+            // the type name in the value), value = the type's total wait ms in the hour that fired (#13567), or in the
+            // whole window on the arms that score the whole window.
             using (var contribCmd = connection.CreateCommand())
             {
                 /* Keyed on rtrim(wait_type), as the wait facts are: a name stored with the DMV's trailing space
                    is one contributor with its clean name. */
-                contribCmd.CommandText = @"
+                var firedHourSql = tv is null ? "" : $"AND   {WindowTiles.LocalHourSql} = $7\n";
+                contribCmd.CommandText = $@"
 SELECT rtrim(wait_type) AS wait_type,
        SUM(delta_wait_time_ms)::BIGINT AS total_ms
 FROM v_wait_stats
 WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
 AND   delta_wait_time_ms > 0
-GROUP BY rtrim(wait_type)
+{firedHourSql}GROUP BY rtrim(wait_type)
 ORDER BY total_ms DESC
 LIMIT 6";
                 contribCmd.CommandText = plan.Apply(contribCmd.CommandText);
                 contribCmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
                 contribCmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
                 contribCmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+                if (tv is { } fired)
+                {
+                    contribCmd.Parameters.Add(new DuckDBParameter { Value = map.WindowClock.TransitionAtUtc });
+                    contribCmd.Parameters.Add(new DuckDBParameter { Value = map.WindowClock.OffsetBeforeMinutes });
+                    contribCmd.Parameters.Add(new DuckDBParameter { Value = map.WindowClock.OffsetAfterMinutes });
+                    contribCmd.Parameters.Add(new DuckDBParameter { Value = fired.Tile.LocalHour });
+                }
 
                 using var contribReader = await contribCmd.ExecuteProfiledReaderAsync("anomaly-wait-contribution", context.CancellationToken);
                 while (await contribReader.ReadAsync(context.CancellationToken))

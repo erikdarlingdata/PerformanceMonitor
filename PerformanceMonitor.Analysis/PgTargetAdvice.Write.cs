@@ -709,9 +709,8 @@ public static partial class PgTargetAdvice
         foreach (var o in over)
             if (o.Cause.Length > 0 && (o.Prefix != "multixact_offset" || over.All(x => x.Prefix != "multixact_member")))
                 sb.Append(o.Cause).Append(' ');
-        if (facts.Any(kv => kv.Key.StartsWith(PgTargetFactKeys.WaitKeyPrefix, StringComparison.Ordinal) && kv.Value.BaseSeverity > 0
-                && (kv.Key.Contains("SUBTRANS", StringComparison.Ordinal) || kv.Key.Contains("MULTIXACT", StringComparison.Ordinal))))
-            sb.Append("The LWLock waits on the same cache fired in the wait samples, so sessions are paying for these misses in time. ");
+        if (PgTargetScorer.SlruWaitFired(facts))
+            sb.Append("The LWLock waits on the same cache are heavy in this window, so sessions are paying for these misses in time. ");
         else
             sb.Append("get_pg_wait_stats shows whether sessions are waiting on the same cache. ");
 

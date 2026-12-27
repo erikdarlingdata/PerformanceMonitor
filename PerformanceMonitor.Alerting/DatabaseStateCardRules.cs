@@ -20,8 +20,17 @@ public static class DatabaseStateCardRules
     /// <summary>How many database names the reason names before "and N more".</summary>
     public const int NamesShown = 3;
 
-    /// <summary>How far back a database-state snapshot may be and still count for a card. Older than this the state is not collected.</summary>
-    public static readonly TimeSpan Freshness = TimeSpan.FromHours(2);
+    private static readonly TimeSpan s_minimumFreshness = TimeSpan.FromHours(2);
+
+    /// <summary>
+    /// How far back a database-state snapshot may be and still count for a card. Older than this the state is not collected. Just before a run
+    /// the previous snapshot is two intervals old, so the limit is two intervals and half an hour for a late run, and never under two hours (#13441).
+    /// </summary>
+    public static TimeSpan Freshness(int? intervalMinutes)
+    {
+        var twoRuns = TimeSpan.FromMinutes((2.0 * (intervalMinutes ?? 0)) + 30);
+        return twoRuns > s_minimumFreshness ? twoRuns : s_minimumFreshness;
+    }
 
     /// <summary>The row's detail when no snapshot is fresh enough to judge.</summary>
     public const string NotCollected = "Database state is not collected on this server.";

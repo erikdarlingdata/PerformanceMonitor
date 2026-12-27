@@ -121,6 +121,20 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         Assert.Equal(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), captured.GetProperty("truncation_note").GetString());
     }
 
+    /// <summary>#13435: raw starts five minutes before as_of with another query's snapshot, which says nothing about an interval begun before it.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_KeepsTheInterval_WhenRawStartsJustBeforeAsOf()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 4, S.AddHours(5), ct);
+        await WriteAsync(rig, 4, S.AddHours(5), ct, collectedAfterMinutes: 90, executions: 9, lastRunAfterMinutes: 80);
+        await DropDaySFromRawAsync(rig, ct);
+        await WriteAsync(rig, 45, S.AddHours(5), ct);
+
+        Assert.Equal(9, Executions(await PrecheckAsync(rig, 4, 6, S.AddHours(5).AddMinutes(15), ct)));
+    }
+
     [Fact]
     public async Task PlanForcePrecheck_ReadsRaw_ForARecentAsOf()
     {

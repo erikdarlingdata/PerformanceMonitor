@@ -57,14 +57,22 @@ internal static class SchemaHistoryKeyResolver
             && databaseStates.All(s => s.SessionCreateTime is null);
         if (database is not null)
         {
-            var row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.OrdinalIgnoreCase));
+            /* #13444: names can differ by case alone. The exact spelling wins in either source, before a match that ignores case in the first. */
+            var row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.Ordinal));
+            var memberships = row is null
+                ? await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, database, nowUtc, cancellationToken)
+                : [];
+            if (row is null && !memberships.Any(m => string.Equals(m.DatabaseName, database, StringComparison.Ordinal)))
+            {
+                row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.OrdinalIgnoreCase));
+            }
+
             if (row is not null)
             {
                 var key = KeyOf(serverId, row);
                 return new SchemaHistoryResolution(true, [key], row.DatabaseName, key.AgGroupId is not null) { SessionNotRunning = sessionNotRunning };
             }
 
-            var memberships = await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, database, nowUtc, cancellationToken);
             if (memberships.Count > 0)
             {
                 return new SchemaHistoryResolution(true, [new SchemaHistoryKey(null, memberships[0].GroupId, memberships[0].AgName)], memberships[0].DatabaseName, true)

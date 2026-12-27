@@ -306,8 +306,10 @@ public static class DailySummarySql
                blocked wait of one DMV snapshot in the day after the alert's persistence gate (three adjacent snapshots,
                or one at three times the bar), in milliseconds, 0 when the day has no snapshot. Replaces
                blocking_reports (#5644), which the band no longer reads: it bands on blocking_events (waits). Appended
-               LAST, after signal_sources_present, so every existing ordinal read stays where it was. */
-            COALESCE(CAST(ROUND(dm.peak_snapshot_wait_ms) AS bigint), 0) AS peak_snapshot_wait_ms
+               after signal_sources_present, so every existing ordinal read stays where it was. */
+            COALESCE(CAST(ROUND(dm.peak_snapshot_wait_ms) AS bigint), 0) AS peak_snapshot_wait_ms,
+            /* #13486: how many of blocking_events came from blocked process reports. The rest came from the snapshots. */
+            COALESCE(b.xe_c, 0) AS blocking_report_waits
         FROM day_spine s
         LEFT JOIN waits w ON w.d = s.d
         LEFT JOIN queries q ON q.d = s.d
