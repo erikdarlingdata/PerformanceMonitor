@@ -6559,10 +6559,12 @@
         </TabItem>
 
         <TabItem x:Name="PgReplicationTab" Header="Replication" Visibility="Collapsed">
+            <ScrollViewer x:Name="PgReplicationScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          PreviewMouseWheel="PgReplicationScroll_PreviewMouseWheel">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <!-- #12875 Patroni, first on the tab. Collapsed for a server with no Patroni address. -->
                 <StackPanel Grid.Row="0" x:Name="PgPatroniPanel" Margin="8,8,8,0" Visibility="Collapsed">
@@ -6601,9 +6603,9 @@
             <Grid Grid.Row="1" Margin="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -6613,7 +6615,7 @@
                     <TextBlock x:Name="PgReplicationNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 </StackPanel>
-                <DataGrid Grid.Row="1" x:Name="PgReplicationSlotsGrid" Style="{StaticResource DarkGrid}"
+                <DataGrid Grid.Row="1" x:Name="PgReplicationSlotsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.RowStyle>
                         <Style TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
@@ -6678,7 +6680,7 @@
                                Foreground="{DynamicResource ForegroundBrush}"
                                Background="#22FFAA00"/>
                 </StackPanel>
-                <DataGrid Grid.Row="3" x:Name="PgReplicationStatsGrid" Style="{StaticResource DarkGrid}"
+                <DataGrid Grid.Row="3" x:Name="PgReplicationStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Standby" Binding="{Binding ApplicationName}" Width="150"/>
@@ -6733,6 +6735,7 @@
                 </DataGrid>
             </Grid>
             </Grid>
+            </ScrollViewer>
         </TabItem>
 
         <!-- Storage (#2541, #2542). Two grids, bloat above index usage: the bloat number is an ESTIMATE
@@ -7043,16 +7046,26 @@
                             </DataGridTemplateColumn>
                         </DataGrid.Columns>
                     </DataGrid>
-                    <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
-                        <Button x:Name="PgCheckSelectedButton" Content="Check selected" Padding="14,4" IsEnabled="False" Click="PgCheckSelected_Click"/>
-                        <TextBlock x:Name="PgCheckSelectedReason" FontSize="12" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="900"
+                    <DockPanel Margin="0,6,0,2">
+                        <Button x:Name="PgCheckSelectedButton" DockPanel.Dock="Left" VerticalAlignment="Center" Content="Check selected" Padding="14,4" IsEnabled="False" Click="PgCheckSelected_Click"/>
+                        <TextBlock x:Name="PgCheckSelectedReason" FontSize="12" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"
                                    Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                    </StackPanel>
+                    </DockPanel>
+                    <TextBlock x:Name="PgIndexCandidateResultsTitle" Text="Check results" FontWeight="SemiBold" Margin="0,8,0,2" Visibility="{Binding Visibility, ElementName=PgIndexCandidateResultsGrid}"/>
                     <TextBlock x:Name="PgIndexCandidateResultsNote" FontSize="12" Margin="0,2,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                    <DataGrid x:Name="PgIndexCandidateResultsGrid" Style="{StaticResource DarkGrid}" MinHeight="100" MaxHeight="420" AutoGenerateColumns="False"
+                    <DataGrid x:Name="PgIndexCandidateResultsGrid" MinHeight="100" MaxHeight="420" AutoGenerateColumns="False"
                               RowDetailsVisibilityMode="VisibleWhenSelected"
                               HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                        <DataGrid.Style>
+                            <Style TargetType="DataGrid" BasedOn="{StaticResource DarkGrid}">
+                                <Style.Triggers>
+                                    <Trigger Property="HasItems" Value="False">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DataGrid.Style>
                         <DataGrid.Columns>
                             <DataGridTemplateColumn Header="Candidate" Width="*" MinWidth="260">
                                 <DataGridTemplateColumn.CellTemplate>
