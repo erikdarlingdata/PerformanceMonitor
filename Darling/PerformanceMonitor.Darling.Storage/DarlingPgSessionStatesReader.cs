@@ -379,17 +379,7 @@ public static class DarlingPgSessionStatesReader
     /// static string field, and a placeholder cannot parse.</para>
     /// </summary>
     public static string CurrentLongRunningSessionsSqlTemplate => """
-        WITH last_run AS (
-            SELECT l.collection_time, l.rows_collected
-            FROM collection_log AS l
-            WHERE l.server_id = $1
-            AND   l.collector_name = 'pg_session_states'
-            AND   l.status = 'SUCCESS'
-            AND   l.collection_time >= $3
-            ORDER BY l.collection_time DESC
-            LIMIT 1
-        ),
-        newest AS (
+        WITH newest AS (
             SELECT max(collection_time) AS latest_capture
             FROM pg_session_states
             WHERE server_id = $1
@@ -400,9 +390,13 @@ public static class DarlingPgSessionStatesReader
             FROM newest AS n
             WHERE NOT EXISTS (
                 SELECT 1
-                FROM last_run AS q
-                WHERE q.rows_collected = 0
-                AND   q.collection_time > n.latest_capture)
+                FROM collection_log AS l
+                WHERE l.server_id = $1
+                AND   l.collector_name = 'pg_session_states'
+                AND   l.status = 'SUCCESS'
+                AND   l.rows_collected = 0
+                AND   l.collection_time >= $3
+                AND   l.collection_time > n.latest_capture)
         ),
         candidates AS (
             SELECT
