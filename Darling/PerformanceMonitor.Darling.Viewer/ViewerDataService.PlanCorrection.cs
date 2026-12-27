@@ -25,7 +25,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// Engine plan correction recommendations over the window, each once at its newest capture (#13802), keyed as the web page keys it:
     /// database, name and query id. The SQL keeps the chronological ORDER BY because the grid sorts by score. The first
-    /// scan reads narrow columns only. The page keeps every recommendation of its last capture, so the score decides the cut at 200. The
+    /// scan reads narrow columns only. The page keeps every recommendation of its last capture, so the score decides the cut at 200, rows without one cut first. The
     /// second scan reads the wide text of the page's rows, and its own time bounds keep it out of the other chunks.
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 db filter.
     /// </summary>
@@ -126,7 +126,7 @@ public sealed partial class ViewerDataService
             revert_action_initiated_time,
             implementation_script
         FROM wide
-        ORDER BY collection_time DESC, score DESC, recommendation_name, database_name, query_id
+        ORDER BY collection_time DESC, score DESC NULLS LAST, recommendation_name, database_name, query_id
         LIMIT 200
         """;
 

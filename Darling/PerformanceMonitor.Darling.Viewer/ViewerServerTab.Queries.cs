@@ -1100,7 +1100,7 @@ public partial class ViewerServerTab
 
         _planCorrectionFilterMgr!.UpdateData(rows);
         /* #4966: the notice names the earlier of the coverage start and the earliest row shown. A full grid left out recommendations
-           and not hours, so it names its limit instead (#13802). */
+           and not hours, so its limit goes beside that notice (#13802). */
         await ShowEventDataStartAsync(PlanCorrectionsTruncationBanner, dataStartTask, "Plan Corrections", startUtc, rows.Select(r => (DateTime?)r.CollectionTime));
         PlanCorrectionGridLimit.Show(PlanCorrectionsTruncationBanner, rows.Count, ViewerDataService.PlanCorrectionsRowCap);
         SetDefaultSortIfNone(PlanCorrectionGrid, "Score", ListSortDirection.Descending);

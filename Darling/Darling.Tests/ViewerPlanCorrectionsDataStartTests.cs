@@ -105,7 +105,8 @@ public sealed class ViewerPlanCorrectionsDataStartTests : IDisposable
         Assert.Null(BannerFor(At(-20), [At(0, 5), At(2)]));
     }
 
-    /* A full grid left out recommendations and not hours, so the note names the limit (#13802). One row fewer leaves the banner alone. */
+    /* A full grid left out recommendations and not hours, so the note names the limit (#13802), after a data-start notice where there
+       is one. One row fewer leaves the banner alone. */
     [Fact]
     public void AFullGrid_NamesItsLimit_AndOneRowFewerLeavesTheBanner()
     {
@@ -117,6 +118,12 @@ public sealed class ViewerPlanCorrectionsDataStartTests : IDisposable
             Assert.Equal(Visibility.Collapsed, banner.Visibility);
             Assert.True(PlanCorrectionGridLimit.Show(banner, cap, cap));
             Assert.Equal((Visibility.Visible, PlanCorrectionGridLimit.Text(cap)), (banner.Visibility, banner.Text));
+
+            const string since = "Showing since 2026-09-04 00:00:00";
+            banner.Text = since;
+            PlanCorrectionGridLimit.Show(banner, cap, cap);
+            Assert.StartsWith(since, banner.Text, StringComparison.Ordinal);
+            Assert.EndsWith(PlanCorrectionGridLimit.Text(cap), banner.Text, StringComparison.Ordinal);
         });
     }
 

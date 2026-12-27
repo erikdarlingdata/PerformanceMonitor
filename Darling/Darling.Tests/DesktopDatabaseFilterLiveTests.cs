@@ -289,7 +289,7 @@ VALUES ($1,$2,$3,$4,$5,'PR_1',$6::bigint,$7::integer,$8,$9)",
     }
 
     /// <summary>#13802: when one capture holds more recommendations than the grid lists, the score decides which stay. Two rows of one
-    /// recommendation at one instant are one row, the higher score.</summary>
+    /// recommendation at one instant are one row, the higher score. A row without a score is cut first.</summary>
     [Fact]
     public async Task PlanCorrections_ACaptureLargerThanTheGrid_KeepsTheHighestScores()
     {
@@ -309,6 +309,10 @@ VALUES ($1,$2,$3,$4,$5,'PR_1',$6::bigint,$7::integer,$8,$9)",
 SELECT $1::bigint + 2 * n + copy, $2, $3, $4, $5, 'PR_' || n, n, 2 * n - copy, CASE copy WHEN 0 THEN 'High' ELSE 'Low' END
 FROM generate_series(1, $6::integer) AS n CROSS JOIN generate_series(0, 1) AS copy",
                 CollectionIdGenerator.Next(), end.AddMinutes(-10), ServerId, ServerName, DbA, cap + 5);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, recommendation_name, query_id, recommendation_state)
+VALUES ($1, $2, $3, $4, $5, 'PR_none', 1, 'None')",
+                CollectionIdGenerator.Next() + 1000, end.AddMinutes(-10), ServerId, ServerName, DbA);
 
             var rows = await viewer.GetPlanCorrectionsAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct);
             Assert.Equal(Enumerable.Range(6, cap).Reverse().Select(n => ((int?)(2 * n), "High")).ToArray(), rows.Select(r => (r.Score, r.RecommendationState)).ToArray());
