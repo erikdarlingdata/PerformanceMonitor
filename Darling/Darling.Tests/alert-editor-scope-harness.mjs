@@ -35,7 +35,7 @@ let mod;
 try {
   fs.cpSync(jsDir, dir, { recursive: true });
   const file = path.join(dir, "alert-editor.js");
-  fs.appendFileSync(file, "\nexport { definitionToModel as __scopeHarnessLoad, modelToDefinition as __scopeHarnessSave, previewRequest as __scopeHarnessPreview, hysteresisSection as __harnessSamples, advancedSection as __harnessAdvanced, alertSaveBlocker as __harnessBlocker, readyToCheck as __harnessReady, thresholdInput as __harnessThreshold, blankModel as __harnessBlank, seededModel as __harnessSeeded };\n");
+  fs.appendFileSync(file, "\nexport { definitionToModel as __scopeHarnessLoad, modelToDefinition as __scopeHarnessSave, previewRequest as __scopeHarnessPreview, hysteresisSection as __harnessSamples, advancedSection as __harnessAdvanced, alertSaveBlocker as __harnessBlocker, readyToCheck as __harnessReady, thresholdInput as __harnessThreshold, blankModel as __harnessBlank, seededModel as __harnessSeeded, storedServerNames as __harnessStoredNames };\n");
   mod = await import(pathToFileURL(file).href);
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
@@ -93,7 +93,12 @@ function unreadableCritical() {
 /* #12805: what a rule starts with, by where it came from. */
 const starts = (m) => [m.windowHours, m.breachSamples, m.clearSamples];
 
+const fleet = [["host-a", "Sales"], ["host-b", "Twin"], ["host-c", "Twin"], ["host-d", "Billing"]].map(([value, label]) => ({ value, label }));
+
 console.log(JSON.stringify({
+  storedNames: mod.__harnessStoredNames(["Sales", "HOST-D", "Twin", "gone"], fleet),
+  operators: ["<", "<=", ">", ">=", "near"].map((op) =>
+    mod.__scopeHarnessSave(mod.__scopeHarnessLoad({ metric, predicate: { op, warnThreshold: 1 } }, "rule", "", true)).predicate.op),
   startsNew: starts(mod.__harnessBlank()),
   startsSeeded: starts(mod.__harnessSeeded({ name: "x" })),
   startsStored: starts(mod.__scopeHarnessLoad({ metric: { ...metric, hours: 6 }, predicate, hysteresis: { breachSamples: 5, clearSamples: 4 } }, "rule", "", true)),

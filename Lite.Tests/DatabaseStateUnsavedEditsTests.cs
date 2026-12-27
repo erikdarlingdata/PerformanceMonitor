@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -20,6 +21,46 @@ namespace PerformanceMonitorLite.Tests;
 [Collection("application-theme")]
 public sealed class DatabaseStateUnsavedEditsTests
 {
+    [Fact]
+    public void ADatabaseWithNoExpectedState_ShowsNoState_AndOnlyItOffersThat()
+    {
+        var dir = DialogWalkTestHost.ScratchDir("OverridesNotSet");
+        try
+        {
+            var (pending, pendingChoices, learned, learnedChoices) = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
+            {
+                var window = new DatabaseStateOverridesWindow(new ServerManager(dir));
+                window._rows =
+                [
+                    DatabaseStateOverridesWindow.ToEditRow(new DatabaseStateExpectedRow { DatabaseName = "Restoring", CurrentState = "RESTORING" }),
+                    DatabaseStateOverridesWindow.ToEditRow(new DatabaseStateExpectedRow { DatabaseName = "Learned", CurrentState = "ONLINE", ExpectedState = "ONLINE" }),
+                ];
+                foreach (var row in window._rows)
+                {
+                    row.States = ["ONLINE", "RESTORING"];
+                }
+
+                window.StatesGrid.ItemsSource = window._rows;
+                DialogWalkTestHost.LayOutUnshown(window);
+                var boxes = window._rows.Select(r => (ComboBox)window.ExpectedColumn.GetCellContent(r)).ToArray();
+                var result = ((string)boxes[0].SelectedItem, boxes[0].Items.OfType<string>().ToArray(),
+                    (string)boxes[1].SelectedItem, boxes[1].Items.OfType<string>().ToArray());
+                window.Close();
+                return result;
+            }));
+
+            Assert.NotEqual("RESTORING", pending);
+            Assert.Contains(pending, pendingChoices);
+            Assert.Contains("RESTORING", pendingChoices);
+            Assert.Equal("ONLINE", learned);
+            Assert.DoesNotContain(pending, learnedChoices);
+        }
+        finally
+        {
+            DialogWalkTestHost.Delete(dir);
+        }
+    }
+
     [Fact]
     public void Refresh_AsksFirst_CancelKeepsTheEdit_AndNoDropsIt()
     {
