@@ -1274,6 +1274,31 @@ public sealed class DarlingMcpSchemaToolsLiveTests
         });
     }
 
+    /// <summary>#13442: after a run that did not finish, the stored numbers stay, but they are not called current and the time is the last full read's.</summary>
+    [Fact]
+    public async Task AnUnfinishedRefresh_IsNotCurrent_AndGivesTheLastFullRead()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            await Baseline(s, ct, Table(10, "Orders", new[] { "Id" }));
+            await EnableSelectivityAsync(s, ct);
+            await ColumnStatsStore.ReplaceStatisticsAsync(
+                s.Connection, s_serverId, K(s_key), Db, new[] { StatEntry(10, 1, "Orders", "PK_Orders", new[] { "Id" }, new[] { 0.001 }) }, s_statsRead, ct);
+            var fullRead = s_statsRead.AddMinutes(1);
+            await SeedRunAsync(s, ct, s_key, null);
+            await SeedRunAsync(s, ct, s_key, null, at: fullRead.AddHours(1));
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct, "UPDATE collect.column_stats_runs SET complete = false WHERE collection_time = $1", DarlingMcpTestData.Naive(fullRead.AddHours(1)));
+            await ColumnStatsStore.SaveStateAsync(s.Connection, new ColumnStatsStateRow(s_serverId, Db, K(s_key), null, fullRead.AddHours(1), fullRead), ct);
+
+            var answer = await Parse(Definition(s, ct, "dbo.Orders"));
+
+            Assert.Equal("unfinished", answer.GetProperty("selectivity_status").GetString());
+            Assert.Equal(fullRead, answer.GetProperty("selectivity_checked_at").GetDateTime().ToUniversalTime(), TimeSpan.FromMilliseconds(1));
+            Assert.Equal(JsonValueKind.Object, answer.GetProperty("columns")[0].GetProperty("selectivity").ValueKind);
+        });
+    }
+
     [Fact]
     public async Task Budget_CutsCombinationsBeforeColumns()
     {
