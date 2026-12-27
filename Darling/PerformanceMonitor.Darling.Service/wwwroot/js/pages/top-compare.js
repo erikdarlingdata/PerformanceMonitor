@@ -42,10 +42,14 @@
  * inside a window, `counted_from` is the start of the first interval that counts, and the held hours run from there. `compared_hours` is the length of both
  * windows when whole intervals of both lengths do not fill the picked one, and on a row the length its own database was read over when that is another one.
  *
+ * #13633: each reply says how much of its window was collected (`compare_watch`, judged by the service with the rule of the Viewer and Lite). A query
+ * without a row in a window that was not watched as a whole, or of a database whose Query Store stored nothing for a part of it, is not GONE or NEW, and
+ * its changes are blank. Execs Δ then compares executions per hour, the counts, or nothing. The line above the grid says which.
+ *
  * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
  */
-import { el, mount, noticeStripWithDetail, readPinWindow, pinnedWindowText, readToolWithinKeptHistory, windowEndMs, localTime, parseUtc, buildQuery, getActiveDatabaseFilter } from "../util.js";
+import { el, mount, noticeStripWithDetail, readPinWindow, pinnedWindowText, readToolWithinKeptHistory, windowEndMs, localTime, parseUtc, buildQuery, getActiveDatabaseFilter, localizeIsoText } from "../util.js";
 import { withheldDisplayText } from "../mute-context.js";
 import { plainText, shortEmptyLine, longEmptyLine } from "../plain-text.js";
 
@@ -175,9 +179,73 @@ function lackedKeys(kind, rows, otherRows, measured) {
   return [...aggregateByKey(kind, otherRows).keys()].filter((id) => !have.has(id) && !(measured && measured.has(id)));
 }
 
+/* #13633: what a reply says about its own window: `whole`, `sentence`, `executions` (whole, not_judged, per_hour, counts or blank), `hours` (the watched
+   ones, for per_hour), and `stopped`, the databases whose Query Store stored nothing for a part of it, by name. */
+function watchOf(res) {
+  const w = (res && res.data && res.data.compare_watch) || { whole: true, executions: "whole" };
+  return {
+    whole: w.whole === true, sentence: w.sentence || "", executions: w.executions, hours: num(w.hours),
+    stopped: new Map((Array.isArray(w.stopped_databases) ? w.stopped_databases : []).map((d) => [d.database_name, d])),
+  };
+}
+
+const WHOLE = watchOf(null);
+
+/* Whether nothing shows that a query of `database` without a row in this window did not run. */
+const notKnown = (watch, database) => !watch.whole || watch.stopped.has(database);
+
+/* Whether too much of this window is missing to compare the counts of `database`. */
+const blankCounts = (watch, database) => watch.executions === "blank" || (watch.stopped.has(database) && watch.stopped.get(database).counts_compare !== true);
+
+const MAX_NAMED = 3;
+
+/* A sentence for each database of `watch` that has a row, up to MAX_NAMED, and one for how many more there are. `name`: the window. */
+function stoppedNote(watch, name, rows) {
+  const shown = new Set(rows.map((r) => r.database_name));
+  const all = [...watch.stopped.values()].filter((d) => shown.has(d.database_name));
+  const from = (d) => localTime(d.from);
+  const until = (d) => localTime(d.until);
+  const when = (d) =>
+    d.times > 1 ? d.times + " times" + (d.from ? ", first from " + from(d) : "") + (d.until ? ", last to " + until(d) : "") + ", and stored nothing then."
+    : d.from && d.until ? "from " + from(d) + " to " + until(d) + ", so it stored nothing in that time."
+    : d.from ? "from " + from(d) + " on, so it stored nothing from then on."
+    : d.until ? "until " + until(d) + ", so it stored nothing before then."
+    : "all the time, so it stored nothing.";
+  const out = all.slice(0, MAX_NAMED).map((d) => "In " + name + ", the Query Store of " + d.database_name + " was " + d.state + " " + when(d));
+  const more = all.length - MAX_NAMED;
+  if (more > 0) out.push(more + (more === 1 ? " more database" : " more databases") + " stored nothing for a part of " + name + ".");
+  return out;
+}
+
+/* #13633: the sentences for windows that were not watched as a whole, "" when both were. `rows`: compareRows' answer. `perHourSaid`: listNote says it. */
+function watchNote(kind, now, before, rows, perHourSaid) {
+  const { noun } = KINDS[kind];
+  const sides = [["this window", now], ["the earlier window", before]];
+  const out = [];
+  for (const [name, watch] of sides) {
+    if (!watch.whole && watch.sentence) out.push(startOfSentence(name) + ": " + localizeIsoText(plainText(watch.sentence)));
+    out.push(...stoppedNote(watch, name, rows));
+  }
+  if (rows.some((r) => r.execution_count === 0 && r.baseline_execution_count > 0 && notKnown(now, r.database_name))) out.push("A " + noun + " without executions in this window is not known to be gone, so its changes are blank.");
+  if (rows.some((r) => r.baseline_execution_count === 0 && r.execution_count > 0 && notKnown(before, r.database_name))) out.push("A " + noun + " without executions in the earlier window is not known to be new.");
+  const both = rows.filter((r) => r.execution_count > 0 && r.baseline_execution_count > 0);
+  const blank = both.filter((r) => blankCounts(now, r.database_name) || blankCounts(before, r.database_name));
+  const compared = both.filter((r) => !blank.includes(r));
+  if (blank.length && !compared.length) out.push("Execs Δ is blank.");
+  else if (blank.length) out.push("Execs Δ is blank for a database whose Query Store stored nothing for more than a tenth of a window.");
+  if (compared.length) {
+    if (!perHourSaid && sides.some(([, watch]) => watch.executions === "per_hour")) out.push("Execs Δ compares executions per hour.");
+    const uncounted = sides.filter(([, watch]) => watch.executions === "counts" || compared.some((r) => watch.stopped.has(r.database_name))).map(([name]) => name);
+    if (uncounted.length) out.push("Execs Δ does not allow for the part of " + uncounted.join(" and of ") + " that was not " + (sides.some(([, watch]) => watch.executions === "counts") ? "watched." : "stored."));
+  }
+  return out.map((sentence) => " " + sentence).join("");
+}
+
+const startOfSentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
 /* The sentences for what the two lists leave out, "" when both are whole. `dashes`: a cut list still lacks a row. `measured`: a second read answered.
-   `heldNow` and `heldBefore`: heldWindow's answers. */
-function listNote(kind, noNow, noBefore, dashes, measured, heldNow, heldBefore) {
+   `heldNow` and `heldBefore`: heldWindow's answers. `blank`: no Execs Δ is drawn, which watchNote says. */
+function listNote(kind, noNow, noBefore, dashes, measured, heldNow, heldBefore, blank) {
   const { noun } = KINDS[kind];
   const sides = [["this window", noNow], ["the earlier window", noBefore]].filter(([, missing]) => missing);
   const cuts = sides.filter(([, missing]) => missing.cut);
@@ -193,8 +261,8 @@ function listNote(kind, noNow, noBefore, dashes, measured, heldNow, heldBefore) 
     const known = parts.every(([, held]) => held.from);
     const starts = parts.map(([name, held]) => (two ? "the data of " + name : "its data") + (held.from ? " starts at " + localTime(held.from) : " starts at a time the reply does not name"));
     out.push("The store holds only part of " + (two ? "each window" : parts[0][0]) + ": " + starts.join(" and ") +
-      ", so " + (two ? "each window's figures cover only the part after its start" : "its figures cover only the part after it") + ", and Execs Δ " +
-      (known ? "compares executions per hour." : "shows —, because the held hours are not known."));
+      ", so " + (two ? "each window's figures cover only the part after its start" : "its figures cover only the part after it") +
+      (blank ? "." : ", and Execs Δ " + (known ? "compares executions per hour." : "shows —, because the held hours are not known.")));
   }
   return out.map((sentence) => " " + sentence).join("");
 }
@@ -214,8 +282,9 @@ function band(pct, red, green) {
  * `currentMissing` and `baselineMissing` (missingFrom) say what a row absent from that window means: null is 0, anything else
  * leaves its figures and every delta null. `currentMeasured` and `baselineMeasured`: the keys a second read of that window answered for,
  * so one without a row is 0 there, unless the store holds only part of the window. `hours`: executionPct's.
+ * `watchNow` and `watchBefore` (watchOf): a 0 of a window that was not watched as a whole is no NEW and no GONE.
  */
-export function compareRows(kind, currentRows, baselineRows, currentMissing = null, baselineMissing = null, currentMeasured = null, baselineMeasured = null, hours = null) {
+export function compareRows(kind, currentRows, baselineRows, currentMissing = null, baselineMissing = null, currentMeasured = null, baselineMeasured = null, hours = null, watchNow = WHOLE, watchBefore = WHOLE) {
   const lack = (id, missing, measured) => (missing && measured && measured.has(id) ? (missing.part ? { cut: 0, part: true } : null) : missing);
   const cur = aggregateByKey(kind, currentRows);
   const base = aggregateByKey(kind, baselineRows);
@@ -229,13 +298,16 @@ export function compareRows(kind, currentRows, baselineRows, currentMissing = nu
     const unknown = noNow || noBefore;
     const now = c || (noNow ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
     const before = b || (noBefore ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
-    const isNew = !unknown && now.execs > 0 && before.execs === 0;
-    const isGone = !unknown && now.execs === 0 && before.execs > 0;
-    const durationPct = unknown ? null : deltaPct(now.avgDuration, before.avgDuration);
-    const cpuPct = unknown ? null : deltaPct(now.avgCpu, before.avgCpu);
-    const own = hours && { now: (c && c.hours) || hours.now, before: (b && b.hours) || hours.before };
-    const execPct = unknown ? null : executionPct(now.execs, before.execs, own);
     const src = c || b;
+    const onlyNow = !unknown && now.execs > 0 && before.execs === 0;
+    const onlyBefore = !unknown && now.execs === 0 && before.execs > 0;
+    const isNew = onlyNow && !notKnown(watchBefore, src.database_name);
+    const isGone = onlyBefore && !notKnown(watchNow, src.database_name);
+    const noChange = unknown || (onlyBefore && !isGone);
+    const durationPct = noChange ? null : deltaPct(now.avgDuration, before.avgDuration);
+    const cpuPct = noChange ? null : deltaPct(now.avgCpu, before.avgCpu);
+    const own = hours && { now: (c && c.hours) || hours.now, before: (b && b.hours) || hours.before };
+    const execPct = noChange || blankCounts(watchNow, src.database_name) || blankCounts(watchBefore, src.database_name) ? null : executionPct(now.execs, before.execs, own);
     rows.push({
       database_name: src.database_name,
       name: src.name,
@@ -254,7 +326,7 @@ export function compareRows(kind, currentRows, baselineRows, currentMissing = nu
       duration_delta_sev: band(durationPct, 25, 25),
       cpu_delta_sev: band(cpuPct, 25, 25),
       execution_delta_sev: band(execPct, 100, 50),
-      _group: isNew ? 0 : noBefore ? 2 : noNow ? 3 : isGone ? 4 : 1,
+      _group: isNew ? 0 : noBefore || onlyNow ? 2 : noNow ? 3 : onlyBefore ? 4 : 1,
       _sort: durationPct != null ? durationPct : isNew ? Infinity : -Infinity,
     });
   }
@@ -336,12 +408,20 @@ export function planComparison(kind, currentRes, baselineRes, more = {}, asked =
   const heldBefore = heldWindow(baselineRes, asked.hours, asked.beforeEnd);
   const counted = [currentRes, baselineRes].some((res) => res.data.counted_from);
   const ownHours = [...now, ...before].some((r) => r.compared_hours);
-  const hours = heldNow.part || heldBefore.part || counted || ownHours ? { now: heldNow.hours, before: heldBefore.hours } : null;
+  const watchNow = watchOf(currentRes);
+  const watchBefore = watchOf(baselineRes);
+  const perHour = [watchNow, watchBefore].some((watch) => watch.executions === "per_hour");
+  const hours = heldNow.part || heldBefore.part || counted || ownHours || perHour ? { now: watchNow.hours || heldNow.hours, before: watchBefore.hours || heldBefore.hours } : null;
+  const rows = compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured, hours, watchNow, watchBefore);
+  const both = rows.filter((r) => r.execution_count > 0 && r.baseline_execution_count > 0);
+  const blank = watchNow.executions === "blank" || watchBefore.executions === "blank" ||
+    (both.length > 0 && both.every((r) => blankCounts(watchNow, r.database_name) || blankCounts(watchBefore, r.database_name)));
   return {
     mode: "delta",
-    rows: compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured, hours),
+    rows,
     note: [asked.through ? comparedThrough(asked.through) : "", leftOut, ...new Set([currentRes, baselineRes].map((res) => res.data.approximation_note || ""))]
-      .filter(Boolean).map((sentence) => " " + sentence).join("") + listNote(kind, noNow, noBefore, dashes, !!(more.now || more.before), heldNow, heldBefore),
+      .filter(Boolean).map((sentence) => " " + sentence).join("") + listNote(kind, noNow, noBefore, dashes, !!(more.now || more.before), heldNow, heldBefore, blank) +
+      watchNote(kind, watchNow, watchBefore, rows, heldNow.part || heldBefore.part),
   };
 }
 
