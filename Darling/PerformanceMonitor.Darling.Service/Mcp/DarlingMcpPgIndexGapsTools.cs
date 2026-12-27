@@ -99,6 +99,7 @@ public sealed class DarlingMcpPgIndexGapsTools
                    window makes it the first: a new server's caller must not read "healthy" from a collector that never looked. */
                 var where = (string.IsNullOrEmpty(database_name) ? "" : $" in database '{database_name}'") + (kind is null ? "" : $" of kind {kind}");
                 var cleanRun = await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);
+                if (cleanRun is not null) notice = notice.WithCleanRun();
                 var answer = cleanRun is { } ranAt
                     ? McpHelpers.Status(
                         "empty",

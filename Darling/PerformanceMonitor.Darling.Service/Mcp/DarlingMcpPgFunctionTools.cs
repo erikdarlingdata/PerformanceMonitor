@@ -108,6 +108,7 @@ public sealed class DarlingMcpPgFunctionTools
                         ? "track_functions has not been collected for this server."
                         : $"track_functions is {trackFunctions} (pl counts procedural languages, all adds SQL and C functions).";
                     var cleanRun = await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);
+                    if (cleanRun is not null) notice = notice.WithCleanRun();
                     answer = cleanRun is { } ranAt
                         ? McpHelpers.Status(
                             "empty",

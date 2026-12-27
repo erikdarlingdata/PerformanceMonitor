@@ -386,9 +386,7 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
             {
                 using var doc = JsonDocument.Parse(answer);
                 var status = doc.RootElement.GetProperty("status").GetString();
-                /* With no finding stored, the gaps tool's own coverage notice can answer unavailable for a past window: the lists must only not say not_collected. */
-                var right = tool == "gaps" && expected == "empty" ? status != "not_collected" : status == expected;
-                if (!right)
+                if (status != expected)
                 {
                     wrong.Add($"{tool} {database} as of {asOf ?? "now"}: {status}, expected {expected}: {doc.RootElement.GetProperty("message").GetString()}");
                 }
@@ -396,6 +394,110 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
         }
 
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    /// <summary>
+    /// #13617: a database that was excluded during the asked window and is back on the list now was not read there. The daily extension runs
+    /// show it: they hold rows for every database they read.
+    /// </summary>
+    [Fact]
+    public async Task ADatabaseExcludedDuringTheWindow_IsUnavailable_AndOneThatWasReadOrCreatedInItIsNot()
+    {
+        const int server = 913618;
+        const string name = "idxgap-then";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, server, name, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        async Task RunAsync(DateTime at, params string[] collectors)
+        {
+            foreach (var collector in collectors)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                      VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
+                    CollectionIdGenerator.Next(), server, name, collector, DarlingMcpTestData.Naive(at));
+            }
+        }
+        async Task ListAsync(DateTime at, params string[] databases)
+        {
+            foreach (var database in databases)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 0)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), server, name, database);
+            }
+        }
+        async Task ExtensionsAsync(DateTime at, params string[] databases)
+        {
+            foreach (var database in databases)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_extension_availability (collection_id, collection_time, server_id, server_name, database_name, extension_name, state, is_monitoring_relevant) VALUES ($1, $2, $3, $4, $5, 'plpgsql', 'installed', false)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), server, name, database);
+            }
+        }
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var daily = now.AddMinutes(-185);
+        for (var day = 3; day >= 0; day--)
+        {
+            await RunAsync(daily.AddDays(-day), "pg_index_gaps", "pg_predicate_stats", "pg_function_stats");
+            await ListAsync(daily.AddDays(-day), "collected", "excluded_then");
+        }
+
+        await ListAsync(now.AddMinutes(-182), "collected", "excluded_then", "created_then");
+        await RunAsync(now.AddMinutes(-90), "pg_function_stats");
+        await RunAsync(now.AddMinutes(-62), "pg_function_stats");
+
+        async Task ExpectAsync(string step, params (string Database, string Expected)[] cases)
+        {
+            var wrong = new List<string>();
+            foreach (var (database, expected) in cases)
+            {
+                var past = Stamp(now.AddHours(-3));
+                foreach (var (tool, answer) in new[]
+                {
+                    ("gaps", await DarlingMcpPgIndexGapsTools.GetPgIndexGaps(dataSource, name, hours_back: 48, as_of: past, database_name: database, cancellationToken: ct)),
+                    ("functions", await DarlingMcpPgFunctionTools.GetPgTopFunctions(dataSource, name, hours_back: 48, as_of: past, database_name: database, cancellationToken: ct)),
+                    ("candidates", await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(dataSource, name, hours_back: 48, as_of: past, database_name: database, cancellationToken: ct)),
+                    /* No extension run falls in this hour, so the day's run before it decides. */
+                    ("functions, one hour", await DarlingMcpPgFunctionTools.GetPgTopFunctions(dataSource, name, hours_back: 1, as_of: Stamp(now.AddHours(-1)), database_name: database, cancellationToken: ct)),
+                })
+                {
+                    using var doc = JsonDocument.Parse(answer);
+                    var status = doc.RootElement.GetProperty("status").GetString();
+                    if (status != expected)
+                    {
+                        wrong.Add($"{step}: {tool} {database}: {status}, expected {expected}: {answer}");
+                    }
+                }
+            }
+
+            Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+        }
+
+        /* No extension row at all: nothing shows that the database was left out. */
+        await ExpectAsync("no extension rows", ("collected", "empty"), ("excluded_then", "empty"), ("created_then", "empty"));
+
+        /* The runs before and after the window read it, the runs inside did not. */
+        await ExtensionsAsync(daily.AddDays(-3), "collected", "excluded_then");
+        await ExtensionsAsync(daily.AddDays(-2), "collected");
+        await ExtensionsAsync(daily.AddDays(-1), "collected");
+        await ExtensionsAsync(daily, "collected");
+        await ExtensionsAsync(now.AddMinutes(-1), "collected", "excluded_then", "created_then");
+        await ExpectAsync("extension rows", ("collected", "empty"), ("excluded_then", "unavailable"), ("created_then", "empty"));
+
+        /* A schedule that limits the extension collector to one database makes its missing rows prove nothing. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, databases) VALUES ($1, 'pg_extension_availability', ARRAY['collected'])", server);
+        await ExpectAsync("limited extension collector", ("excluded_then", "empty"));
+
+        static string Stamp(DateTime at) => at.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>

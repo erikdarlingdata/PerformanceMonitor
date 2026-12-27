@@ -518,6 +518,14 @@ public sealed class DarlingMcpPgIndexUsageTools
             start, end, UsageTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
             watched: DarlingMcpWindowNotice.WatchedByTable(postgres, UsageTable, serverName, start, end, logger, cancellationToken));
 
+        var cleanRun = probe.SnapshotsInWindow == 0
+            ? await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, serverId, "pg_index_usage_stats", start, end, cancellationToken)
+            : null;
+        if (cleanRun is not null)
+        {
+            notice = notice.WithCleanRun();
+        }
+
         var hints = new Dictionary<string, object?>
         {
             ["server"] = displayName,
@@ -565,8 +573,7 @@ public sealed class DarlingMcpPgIndexUsageTools
                 hints, cancellationToken);
         }
 
-        if (probe.SnapshotsInWindow == 0
-            && await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, serverId, "pg_index_usage_stats", start, end, cancellationToken) is { } ranAt)
+        if (cleanRun is { } ranAt)
         {
             var answer = McpHelpers.Status(
                 "empty",

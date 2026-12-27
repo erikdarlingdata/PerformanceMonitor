@@ -24,6 +24,53 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class DarlingPgExtensionAvailabilityReader
 {
     /// <summary>
+    /// Whether the daily <c>pg_extension_availability</c> runs of a window read other databases of server <c>$1</c> but not <c>$2</c> (#13617).
+    /// They fan out over the same Excluded Databases list as the other per-database collectors and store rows for every database they read.
+    /// The runs are those in <c>$3</c> to <c>$4</c>, or with none there the newest of the two days before <c>$3</c>. False with no such run,
+    /// for a collector that a schedule limits to named databases, and for a database that the server's database list did not hold yet at the
+    /// window's start or at that newest run.
+    /// </summary>
+    public const string DatabaseNotReadInWindowSql = @"
+WITH newest AS (
+    SELECT MAX(e.collection_time) AS t
+    FROM pg_extension_availability AS e
+    WHERE e.server_id = $1
+    AND   e.collection_time >= $3::timestamp - interval '2 days'
+    AND   e.collection_time <= $4::timestamp
+    AND   e.database_name IS NOT NULL
+)
+SELECT EXISTS (
+    SELECT 1
+    FROM newest AS n
+    CROSS JOIN LATERAL (
+        SELECT s.collection_time AS t
+        FROM pg_database_stats AS s
+        WHERE s.server_id = $1
+        AND   s.collection_time >= $3::timestamp - interval '3 days'
+        AND   s.collection_time <= LEAST(n.t, $3::timestamp)
+        ORDER BY s.collection_time DESC
+        LIMIT 1) AS listed
+    JOIN pg_database_stats AS d
+      ON  d.server_id = $1
+      AND d.collection_time >= $3::timestamp - interval '3 days'
+      AND d.collection_time = listed.t
+      AND d.database_name = $2
+    WHERE n.t IS NOT NULL
+    AND   NOT EXISTS (
+        SELECT 1
+        FROM pg_extension_availability AS r
+        WHERE r.server_id = $1
+        AND   r.collection_time >= LEAST(n.t, $3::timestamp)
+        AND   r.collection_time <= n.t
+        AND   r.database_name = $2)
+    AND   NOT EXISTS (
+        SELECT 1
+        FROM config.config_collector_schedules AS c
+        WHERE lower(c.collector_name) = 'pg_extension_availability'
+        AND   (c.server_id = $1 OR c.server_id IS NULL)
+        AND   cardinality(c.databases) > 0))";
+
+    /// <summary>
     /// The database filter, normalised (blank becomes null, padding trimmed). The row read, install census and echoed scope
     /// must share this one definition (#3425).
     /// <para>Blank means every database: selecting an empty name returns none, which reads as no inventory.</para>
