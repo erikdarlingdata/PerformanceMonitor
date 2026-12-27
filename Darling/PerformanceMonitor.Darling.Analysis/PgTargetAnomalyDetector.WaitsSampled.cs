@@ -136,11 +136,18 @@ ORDER BY " + WindowTiles.LocalHourSql;
     /// per-series reset-aware difference, CPU/Running and the idle Extension wait excluded — named in the anomaly's <c>contrib_Type:event</c>
     /// metadata keys (the value is estimated milliseconds) so the advice leads with them and the reconciler folds
     /// the story onto the dominant wait's own card (<c>PgTargetFactKeys.WaitProfileFamilies</c>).</summary>
-    public const string SampledWaitContribWindowSql = @"
+    public const string SampledWaitContribWindowSql = SampledWaitContribSeriesSql + SampledWaitContribTotalsSql;
+
+    /// <summary>#13468: <see cref="SampledWaitContribWindowSql"/> for one local hour of the window ($7), on the tile read's clock ($4..$6).
+    /// The difference runs over the whole window first, so the hour's first collection keeps its previous reading.</summary>
+    public const string SampledWaitContribTileSql = SampledWaitContribSeriesSql + @"
+WHERE " + WindowTiles.LocalHourSql + @" = $7" + SampledWaitContribTotalsSql;
+
+    private const string SampledWaitContribSeriesSql = @"
 WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
 " + PgWaitSamplingLookback.Cte + @",
 series AS (
-    SELECT w.event_type, w.event, w.sample_count, w.profile_period_ms,
+    SELECT w.collection_time, w.event_type, w.event, w.sample_count, w.profile_period_ms,
            " + DarlingPgWaitSamplingReader.PrevCountSql + @" AS prev_count
     FROM pg_wait_sampling AS w
     CROSS JOIN first_snapshot AS f
@@ -155,7 +162,9 @@ SELECT event_type, event,
                      WHEN sample_count < prev_count THEN sample_count
                      ELSE sample_count - prev_count
                 END * profile_period_ms) AS bigint) AS total_ms
-FROM series
+FROM series";
+
+    private const string SampledWaitContribTotalsSql = @"
 GROUP BY event_type, event
 HAVING SUM(CASE WHEN prev_count IS NULL THEN 0
                 WHEN sample_count < prev_count THEN sample_count
@@ -353,7 +362,9 @@ LIMIT 6";
             if (isTiled)
                 WindowTiles.AddTileMetadata(metadata, tv!.Value, tiles!, map.WindowClock);
 
-            using (var contribCmd = WindowCommand(SampledWaitContribWindowSql, connection, context))
+            using (var contribCmd = isTiled
+                ? TileWindowCommand(SampledWaitContribTileSql, connection, context, map, tv!.Value.Tile)
+                : WindowCommand(SampledWaitContribWindowSql, connection, context))
             {
                 using var contribReader = await contribCmd.ExecuteReaderAsync(context.CancellationToken);
                 while (await contribReader.ReadAsync(context.CancellationToken))

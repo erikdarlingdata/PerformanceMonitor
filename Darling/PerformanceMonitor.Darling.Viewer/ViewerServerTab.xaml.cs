@@ -369,14 +369,27 @@ public partial class ViewerServerTab : UserControl
     public DarlingServer Server => _server;
 
     /// <summary>
-    /// Swaps in the reloaded server record after a rename (#7212), so export file names and the Block Chain and Deadlock
+    /// Swaps in the reloaded server record after a rename (#7212) or when the engine became known (#13530), so export file names and the Block Chain and Deadlock
     /// window titles use the new display name without reopening the tab. The id is unchanged, so every read keeps its key.
     /// </summary>
     public void UpdateServer(DarlingServer server)
     {
         ArgumentNullException.ThrowIfNull(server);
+        var becamePostgres = server.IsPostgres && !_server.IsPostgres;
         _server = server;
         ServerNameText.Text = server.DisplayName;
+        if (becamePostgres)
+        {
+            _loadPass?.Cancel();
+            _serverDataStartReadUtc = DateTime.MinValue;
+            /* The selection this moves starts the refresh of a tab on screen. A tab off screen refreshes when it is shown. */
+            ApplyEngineTabSet();
+        }
+        else
+        {
+            ShowEngineBadge();
+        }
+
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
     }
 
@@ -677,6 +690,7 @@ public partial class ViewerServerTab : UserControl
         var timer = loadTimer ?? new ViewerLoadTimer();
         var cancelled = false;
         _partialFailureText = null;
+        _pgActivityPass?.Cancel();
         ViewerReadScope.Enter(cancel);
         try
         {

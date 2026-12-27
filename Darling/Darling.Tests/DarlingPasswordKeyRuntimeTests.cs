@@ -96,7 +96,7 @@ public sealed class DarlingPasswordKeyRuntimeTests
             "configProvider.SeedIfEmptyAsync(",
             "DarlingPasswordKeyRuntime.StartForServiceAsync(",
             "configProvider.LegacyPinsWaiting =",
-            "configProvider.LoadViewAsync(",
+            "configProvider.LoadStartupViewAsync(",
         };
         var last = -1;
         foreach (var call in calls)

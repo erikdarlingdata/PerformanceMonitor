@@ -14,10 +14,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Reloads the viewer's server list when a server was added or removed outside this window. Only the fleet refresh
+/// Reloads the viewer's server list when a server was added or removed outside this window, or its engine became known. Only the fleet refresh
 /// tick calls <see cref="ApplyAsync"/>.
 ///
-/// <para>Only the set of server ids is compared (registry: <c>GetConfigManagedServersAsync</c>), or the sidebar would
+/// <para>Only the set of server ids and each server's engine are compared (registry: <c>GetConfigManagedServersAsync</c>), or the sidebar would
 /// rebuild after every collection. No config list (unseeded store or failed seeded check) means no change: the
 /// observed-list fallback lacks servers that never collected and would forget them.</para>
 ///
@@ -29,7 +29,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 internal static class ViewerServerSetSync
 {
     /// <summary>
-    /// Whether the id sets of <paramref name="loaded"/> and <paramref name="registered"/> differ, and the
+    /// Whether the id sets of <paramref name="loaded"/> and <paramref name="registered"/> or a server's known engine differ, and the
     /// loaded servers whose ids the registry no longer has.
     /// </summary>
     internal static (bool Changed, IReadOnlyList<DarlingServer> Removed) Compare(
@@ -43,15 +43,22 @@ internal static class ViewerServerSetSync
         var registeredIds = new HashSet<int>(registered.Select(server => server.ServerId));
         var removed = loaded.Where(server => !registeredIds.Contains(server.ServerId)).ToList();
 
-        return (!loadedIds.SetEquals(registeredIds), removed);
+        var engines = loaded.GroupBy(server => server.ServerId).ToDictionary(group => group.Key, group => group.First());
+        var engineLearned = registered.Any(server => engines.TryGetValue(server.ServerId, out var held) && EngineLearned(held, server));
+
+        return (!loadedIds.SetEquals(registeredIds) || engineLearned, removed);
     }
 
+    /// <summary>Whether <paramref name="fresh"/> names an engine that <paramref name="held"/> does not (#13530).</summary>
+    private static bool EngineLearned(DarlingServer held, DarlingServer fresh) =>
+        fresh.EngineKind is not null && !string.Equals(fresh.EngineKind, held.EngineKind, StringComparison.Ordinal);
+
     /// <summary>
-    /// The loaded servers an open tab shows under an out-of-date display name (#7212): the loaded server for each open tab's
-    /// server id, kept when its name differs from the tab's. A tab whose server is not in <paramref name="loaded"/> is
+    /// The loaded servers an open tab shows under an out-of-date display name (#7212) or engine (#13530): the loaded server for each
+    /// open tab's server id, kept when its name or known engine differs from the tab's. A tab whose server is not in <paramref name="loaded"/> is
     /// left alone (a removed server's tab stays open). Matched by id, so a rename never makes a second tab.
     /// </summary>
-    internal static IReadOnlyList<DarlingServer> RenamedForOpenTabs(
+    internal static IReadOnlyList<DarlingServer> ChangedForOpenTabs(
         IEnumerable<DarlingServer> openTabServers,
         IReadOnlyList<DarlingServer> loaded)
     {
@@ -60,7 +67,8 @@ internal static class ViewerServerSetSync
 
         var byId = loaded.GroupBy(server => server.ServerId).ToDictionary(group => group.Key, group => group.First());
         return openTabServers
-            .Select(open => byId.TryGetValue(open.ServerId, out var fresh) && !string.Equals(fresh.DisplayName, open.DisplayName, StringComparison.Ordinal)
+            .Select(open => byId.TryGetValue(open.ServerId, out var fresh)
+                && (!string.Equals(fresh.DisplayName, open.DisplayName, StringComparison.Ordinal) || EngineLearned(open, fresh))
                 ? fresh
                 : null)
             .OfType<DarlingServer>()
