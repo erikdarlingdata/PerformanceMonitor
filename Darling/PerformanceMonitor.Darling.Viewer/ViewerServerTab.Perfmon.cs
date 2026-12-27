@@ -78,6 +78,7 @@ public partial class ViewerServerTab
         if (PerfmonPackCombo.SelectedItem is not string pack) return;
 
         _isUpdatingPerfmonSelection = true;
+        int notTicked = 0;
 
         /* Clear search so all counters are visible */
         if (PerfmonSearchBox != null)
@@ -102,18 +103,17 @@ public partial class ViewerServerTab
             int count = 0;
             foreach (var item in _perfmonCounterItems)
             {
-                if (count >= 12) break;
-                if (packSet.Contains(item.DisplayName))
-                {
-                    item.IsSelected = true;
-                    count++;
-                }
+                if (!packSet.Contains(item.DisplayName)) continue;
+                if (count >= PickerLimits.PerfmonCounters) { notTicked++; continue; }
+                item.IsSelected = true;
+                count++;
             }
         }
 
         _isUpdatingPerfmonSelection = false;
         _perfmonRefresh?.Invalidate();
         RefreshPerfmonListOrder();
+        UpdatePerfmonCount(notTicked);
         _ = UpdatePerfmonChartFromPickerAsync();
     }
 
@@ -125,6 +125,20 @@ public partial class ViewerServerTab
             .ThenBy(x => _perfmonCounterItems.IndexOf(x))
             .ToList();
         ApplyPerfmonFilter();
+        UpdatePerfmonCount();
+    }
+
+    /* A later re-order of the same selection keeps the "not ticked" note */
+    private (string Selection, int NotTicked) _perfmonLeftOut;
+
+    private void UpdatePerfmonCount(int notTicked = 0)
+    {
+        if (PerfmonCountText == null) return;
+        var names = _perfmonCounterItems.Where(x => x.IsSelected).Select(x => x.DisplayName).ToList();
+        var selection = string.Join("\n", names.OrderBy(n => n, StringComparer.Ordinal));
+        if (notTicked > 0) _perfmonLeftOut = (selection, notTicked);
+        PerfmonCountText.Text = PickerLimits.CountText(names.Count, PickerLimits.PerfmonCounters,
+            _perfmonLeftOut.Selection == selection ? _perfmonLeftOut.NotTicked : 0);
     }
 
     private void ApplyPerfmonFilter()
@@ -143,18 +157,19 @@ public partial class ViewerServerTab
     {
         _isUpdatingPerfmonSelection = true;
         var visible = (PerfmonCountersList.ItemsSource as IEnumerable<SelectableItem>)?.ToList() ?? _perfmonCounterItems;
-        int count = visible.Count(i => i.IsSelected);
-        foreach (var item in visible)
+        /* Ticks hidden by the search count against the limit too */
+        int count = _perfmonCounterItems.Count(i => i.IsSelected);
+        int notTicked = 0;
+        foreach (var item in visible.Where(i => !i.IsSelected))
         {
-            if (!item.IsSelected && count < 12)
-            {
-                item.IsSelected = true;
-                count++;
-            }
+            if (count >= PickerLimits.PerfmonCounters) { notTicked++; continue; }
+            item.IsSelected = true;
+            count++;
         }
         _isUpdatingPerfmonSelection = false;
         _perfmonRefresh?.Invalidate();
         RefreshPerfmonListOrder();
+        UpdatePerfmonCount(notTicked);
         _ = UpdatePerfmonChartFromPickerAsync();
     }
 
@@ -176,6 +191,12 @@ public partial class ViewerServerTab
     private void PerfmonCounter_CheckChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingPerfmonSelection) return;
+        if (sender is CheckBox { IsChecked: true, DataContext: SelectableItem ticked } box
+            && PickerLimits.Refuses(_perfmonCounterItems.Count(i => i.IsSelected && i != ticked), PickerLimits.PerfmonCounters))
+        {
+            box.IsChecked = false;
+            return;
+        }
         (_perfmonRefresh ??= new PickerRefreshCoalescer(
             a => Dispatcher.BeginInvoke(a, System.Windows.Threading.DispatcherPriority.Background),
             () =>
@@ -202,7 +223,8 @@ public partial class ViewerServerTab
         var gen = ++_perfmonPickerGen;
         try
         {
-            var selected = _perfmonCounterItems.Where(i => i.IsSelected).Take(12).ToList();
+            /* Counters have no common unit to rank by, so a selection over the limit keeps list order */
+            var selected = _perfmonCounterItems.Where(i => i.IsSelected).Take(PickerLimits.PerfmonCounters).ToList();
 
             ClearChart(PerfmonChart);
             _perfmonHover?.Clear();

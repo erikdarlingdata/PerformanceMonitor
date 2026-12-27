@@ -500,7 +500,7 @@ public sealed partial class ViewerDataService
             AND f.query_hash IS NOT DISTINCT FROM r.query_hash
             AND f.host_object_name IS NOT DISTINCT FROM r.host_object_name
         LEFT JOIN module AS m ON m.sql_handle = r.sql_handle
-        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR COALESCE(t.query_text, f.query_text) NOT LIKE 'WAITFOR%'
+        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}COALESCE(t.query_text, f.query_text){PerformanceMonitor.Common.WaitForText.After}
         ORDER BY r.total_elapsed_us DESC, r.database_name, r.query_hash, r.host_object_name
         LIMIT $4
         )

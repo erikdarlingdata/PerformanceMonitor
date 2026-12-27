@@ -367,7 +367,7 @@ internal static partial class DarlingDataReader
             ON  f.database_name IS NOT DISTINCT FROM r.database_name
             AND f.query_hash IS NOT DISTINCT FROM r.query_hash
             AND f.host_object_name IS NOT DISTINCT FROM r.host_object_name
-        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR COALESCE(t.query_text, f.query_text) NOT LIKE 'WAITFOR%'
+        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}COALESCE(t.query_text, f.query_text){PerformanceMonitor.Common.WaitForText.After}
         ORDER BY r.rank_metric DESC NULLS LAST, r.rank_cpu DESC NULLS LAST, r.database_name, r.query_hash, r.host_object_name
         LIMIT $4
         )
@@ -631,7 +631,7 @@ internal static partial class DarlingDataReader
             ON  f.database_name IS NOT DISTINCT FROM r.database_name
             AND f.host_object_name IS NOT DISTINCT FROM r.host_object_name
             AND f.group_hash IS NOT DISTINCT FROM CASE WHEN r.host_object_name IS NULL THEN r.query_hash END
-        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR COALESCE(t.query_text, f.query_text) NOT LIKE 'WAITFOR%'
+        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}COALESCE(t.query_text, f.query_text){PerformanceMonitor.Common.WaitForText.After}
         ORDER BY r.rank_metric DESC NULLS LAST, r.rank_cpu DESC NULLS LAST, r.database_name, r.host_object_name, r.query_hash
         LIMIT $4
         )
@@ -808,7 +808,7 @@ internal static partial class DarlingDataReader
         LEFT JOIN latest_any AS a
             ON  a.database_name IS NOT DISTINCT FROM r.database_name
             AND a.query_hash IS NOT DISTINCT FROM r.query_hash
-        WHERE COALESCE(w.query_text, a.query_text) IS NULL OR COALESCE(w.query_text, a.query_text) NOT LIKE 'WAITFOR%'
+        WHERE COALESCE(w.query_text, a.query_text) IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}COALESCE(w.query_text, a.query_text){PerformanceMonitor.Common.WaitForText.After}
         ORDER BY r.rank_metric DESC NULLS LAST, r.rank_cpu DESC NULLS LAST, r.database_name, r.query_hash
         LIMIT $4
         )
