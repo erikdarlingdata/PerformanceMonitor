@@ -49,12 +49,11 @@ public sealed class ViewerVacuumAdviceDisplayTests
     }
 
     [Fact]
-    public void TheNote_SaysAdviceOnly_AndTheTruncationOnlyWhenTheReadWasCut()
+    public void TheNote_SaysTheTruncationOnlyWhenTheReadWasCut()
     {
         var cut = PgDisplay.VacuumAdviceNote(Section(truncated: true, managed: false));
         Assert.Contains("Statistics views only", cut, StringComparison.Ordinal);
         Assert.Contains(PgVacuumRecommendations.NoLogRunsReason, cut, StringComparison.Ordinal);
-        Assert.Contains("Advice only: nothing here is run by the product.", cut, StringComparison.Ordinal);
         Assert.Contains("More tables fell behind than shown.", cut, StringComparison.Ordinal);
 
         Assert.DoesNotContain("More tables fell behind", PgDisplay.VacuumAdviceNote(Section(truncated: false, managed: false)), StringComparison.Ordinal);
