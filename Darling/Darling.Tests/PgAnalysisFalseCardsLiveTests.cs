@@ -140,7 +140,7 @@ public sealed class PgAnalysisFalseCardsLiveTests
         await store.BlockingAsync(minutesAgo: 30);
         await store.LogReadAsync(logReadMinutesAgo);
 
-        var fact = Assert.Single(await store.FactsAsync(), f => f.Key == PgTargetFactKeys.LockWaitEvents);
+        var fact = Assert.Single(await store.FactsAsync(observed: true), f => f.Key == PgTargetFactKeys.LockWaitEvents);
 
         Assert.Equal(measuredZero ? 1 : 0, fact.Metadata.GetValueOrDefault("no_events"));
         Assert.Equal(measuredZero ? 0 : 1, fact.Metadata.GetValueOrDefault("unavailable"));
@@ -205,7 +205,7 @@ public sealed class PgAnalysisFalseCardsLiveTests
 
     private sealed class Store(ScratchPostgres scratch, NpgsqlDataSource source, NpgsqlConnection connection, CancellationToken ct) : IAsyncDisposable
     {
-        public async Task<List<Fact>> FactsAsync()
+        public async Task<List<Fact>> FactsAsync(bool observed = false)
         {
             var facts = await new PgTargetFactCollector(source).CollectFactsAsync(new AnalysisContext
             {
@@ -214,6 +214,7 @@ public sealed class PgAnalysisFalseCardsLiveTests
                 TimeRangeStart = s_end.AddHours(-12),
                 TimeRangeEnd = s_end,
                 ServerUtcOffset = TimeSpan.Zero,
+                Coverage = observed ? new WindowCoverage { NominalMs = 43_200_000, ObservedMs = 43_200_000, SampleCount = 4 } : null,
             });
             new FactScorer().ScoreAll(facts);
             return facts;
