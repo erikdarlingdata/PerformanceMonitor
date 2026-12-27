@@ -324,9 +324,9 @@ VALUES ($1, $2, 7, 'srv-7', $7, $8, $9, $3, $4, $5, 300, $6)", connection)
             var later = new InvestigationRequestStore(dataSource, 30, () => SweepAt);
             Assert.Equal(1, (await later.SweepAsync(ct)).FollowUps);
             var content = await DeploySectionAsync(dataSource, connection, earlier, ct);
-            Assert.Equal("Shop.dbo.USP_ORDERS", content.GetProperty("module").GetString());
             Assert.Equal(100, content.GetProperty("before").GetProperty("executions").GetInt64());
             Assert.Equal(300, content.GetProperty("after").GetProperty("executions").GetInt64());
+            Assert.Equal("Shop.dbo.USP_ORDERS", content.GetProperty("module").GetString());
         });
     }
 
