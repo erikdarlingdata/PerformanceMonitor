@@ -514,7 +514,8 @@ AND   NOT (c.bt = 'startup' AND t < '{Ts(Late)}')";
 
             var wal = Assert.Single((await DarlingPgIoReader.GetPgIoPageAsync(dataSource, 1, start, Now, 1000, ct)).Rows, r => r.IsWal);
             Assert.Null(wal.ReadVolume);
-            Assert.Equal(200 * 24_576m, wal.WriteVolume);
+            // 140 of the 200 steps lie inside the 48 hours.
+            Assert.Equal(140 * 24_576m, wal.WriteVolume);
         });
     }
 
