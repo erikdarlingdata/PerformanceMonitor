@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -25,9 +26,6 @@ public sealed class DarlingPgIoTiming
 {
     /// <summary>A snapshot at the edge of a run of equal values.</summary>
     public readonly record struct Snapshot(DateTime TimeUtc, bool On);
-
-    /// <summary>The value moved to <paramref name="On"/> somewhere between two snapshots.</summary>
-    public readonly record struct Change(DateTime AfterUtc, DateTime SeenUtc, bool On);
 
     /// <summary>A stretch in which a recorded time counts.</summary>
     public readonly record struct TimedSpan(DateTime FromUtc, DateTime ToUtc);
@@ -89,6 +87,10 @@ public sealed class DarlingPgIoTiming
         ORDER BY collection_time
         """;
 
+    /// <summary>The filter over the bound <see cref="TimedSpans"/> (<c>span</c>) for one step: all of it lies inside a stretch, else a change
+    /// could lie in it. The statement supplies <c>previous_time</c> and <c>collection_time</c>.</summary>
+    public const string StepInSpanSql = "previous_time   >= span.from_time AND collection_time <= span.to_time";
+
     private readonly IReadOnlyList<Snapshot> _snapshots;
 
     public DarlingPgIoTiming(IReadOnlyList<Snapshot> snapshots)
@@ -100,10 +102,24 @@ public sealed class DarlingPgIoTiming
     public static async Task<DarlingPgIoTiming> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
-        var start = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified);
-        var end = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified);
         await using var command = postgres.CreateCommand(SettingRunsSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        return await ReadAsync(command, serverId, startUtc, endUtc, cancellationToken);
+    }
+
+    /// <summary>The same read on a caller's open connection, with its deadline.</summary>
+    public static async Task<DarlingPgIoTiming> ReadAsync(
+        NpgsqlConnection connection, int commandTimeoutSeconds, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand(SettingRunsSql, connection) { CommandTimeout = commandTimeoutSeconds };
+        return await ReadAsync(command, serverId, startUtc, endUtc, cancellationToken);
+    }
+
+    private static async Task<DarlingPgIoTiming> ReadAsync(
+        NpgsqlCommand command, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        var start = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified);
+        var end = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified);
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(start);
         command.Parameters.AddWithValue(end);
@@ -167,6 +183,15 @@ public sealed class DarlingPgIoTiming
         return spans;
     }
 
+    /// <summary>Binds <see cref="TimedSpans"/> as the next two parameters: their starts and their ends, both <c>timestamp[]</c>.</summary>
+    public void AddTimedSpans(NpgsqlParameterCollection parameters)
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+        var spans = TimedSpans();
+        parameters.AddWithValue(spans.Select(s => DateTime.SpecifyKind(s.FromUtc, DateTimeKind.Unspecified)).ToArray());
+        parameters.AddWithValue(spans.Select(s => DateTime.SpecifyKind(s.ToUtc, DateTimeKind.Unspecified)).ToArray());
+    }
+
     /// <summary>What the history says about the time from <paramref name="fromUtc"/> to <paramref name="toUtc"/>.</summary>
     public Summary Over(DateTime fromUtc, DateTime toUtc)
     {
@@ -175,13 +200,13 @@ public sealed class DarlingPgIoTiming
             return Summary.Unknown;
         }
 
-        var changes = new List<Change>();
+        var changes = new List<PgIoTimingText.Change>();
         for (var i = 1; i < _snapshots.Count; i++)
         {
             var (before, after) = (_snapshots[i - 1], _snapshots[i]);
             if (before.On != after.On && before.TimeUtc < toUtc && after.TimeUtc > fromUtc)
             {
-                changes.Add(new Change(before.TimeUtc, after.TimeUtc, after.On));
+                changes.Add(new PgIoTimingText.Change(before.TimeUtc, after.TimeUtc, after.On));
             }
         }
 
@@ -202,9 +227,9 @@ public sealed class DarlingPgIoTiming
     /// <param name="UnknownBeforeUtc">The first snapshot, when the time asked about starts before it.</param>
     /// <param name="UnknownAfterUtc">Where the newest snapshot stops speaking, when the time asked about ends after it.</param>
     public sealed record Summary(
-        bool Known, bool On, bool EverOn, IReadOnlyList<Change> Changes, DateTime? UnknownBeforeUtc, DateTime? UnknownAfterUtc)
+        bool Known, bool On, bool EverOn, IReadOnlyList<PgIoTimingText.Change> Changes, DateTime? UnknownBeforeUtc, DateTime? UnknownAfterUtc)
     {
-        public static Summary Unknown { get; } = new(false, false, false, Array.Empty<Change>(), null, null);
+        public static Summary Unknown { get; } = new(false, false, false, Array.Empty<PgIoTimingText.Change>(), null, null);
 
         /// <summary>Some part of the time, or all of it, has no known setting.</summary>
         public bool HasUnknownPart => !Known || UnknownBeforeUtc is not null || UnknownAfterUtc is not null;
@@ -213,39 +238,13 @@ public sealed class DarlingPgIoTiming
         public bool? OnThroughout => Known ? On && Changes.Count == 0 : null;
 
         /// <summary>When the setting changed, or null when it did not.</summary>
-        public string? ChangeSentence(Func<DateTime, string> formatTime)
-        {
-            ArgumentNullException.ThrowIfNull(formatTime);
-            if (Changes.Count == 0)
-            {
-                return null;
-            }
-
-            const int named = 3;
-            var parts = Changes.TakeLast(named)
-                .Select(c => $"switched {(c.On ? "on" : "off")} between {formatTime(c.AfterUtc)} and {formatTime(c.SeenUtc)}");
-            var earlier = Changes.Count > named ? $" It also changed {CountText(Changes.Count - named)} before that." : "";
-            return $"track_io_timing was {string.Join(", then ", parts)}.{earlier}";
-        }
+        public string? ChangeSentence(Func<DateTime, string> formatTime) =>
+            PgIoTimingText.ChangeSentence(Changes, Changes.Count, formatTime);
 
         /// <summary>Which part of the time has no known setting, or null when all of it has one.</summary>
-        public string? UnknownSentence(Func<DateTime, string> formatTime)
-        {
-            ArgumentNullException.ThrowIfNull(formatTime);
-            if (!Known)
-            {
-                return "No settings snapshot covers this time, so it is not known whether track_io_timing was on.";
-            }
-
-            return (UnknownBeforeUtc, UnknownAfterUtc) switch
-            {
-                ({ } before, { } after) => $"The track_io_timing setting is not known before {formatTime(before)} or after {formatTime(after)}.",
-                ({ } before, null) => $"The track_io_timing setting is not known before {formatTime(before)}.",
-                (null, { } after) => $"The track_io_timing setting is not known after {formatTime(after)}.",
-                _ => null,
-            };
-        }
-
-        private static string CountText(int times) => times == 1 ? "once" : times + " times";
+        public string? UnknownSentence(Func<DateTime, string> formatTime) =>
+            Known
+                ? PgIoTimingText.UnknownPartSentence(UnknownBeforeUtc, UnknownAfterUtc, formatTime)
+                : "No settings snapshot covers this time, so it is not known whether track_io_timing was on.";
     }
 }

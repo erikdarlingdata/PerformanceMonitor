@@ -28,8 +28,8 @@ public sealed partial class PgTargetAnomalyDetector
     /// <c>BaselineMath.RestoreThreshold</c>, so anomalies would be judged against the hour-of-day collapse. The floor is
     /// <c>PgTargetScorer.IoBaselineBucketMinimumReads</c>, the literal 250 below, pinned equal by <c>PgTargetIoTests</c>.</para>
     /// <para><c>MAX(counter)</c> per sample is the identity's last value, as a counter is monotone within one
-    /// <c>stats_reset</c> epoch, and a reset makes the next difference negative, which <c>GREATEST(raw, 0)</c> drops. With
-    /// timing off every delta is 0, so the detector is silent where the regular fact says <c>unavailable</c>.</para>
+    /// <c>stats_reset</c> epoch, and a reset makes the next difference negative, which <c>GREATEST(raw, 0)</c> drops. Reads
+    /// without a recorded time (<c>track_io_timing</c> off) are in no sample, so they cannot lower one (#13574).</para>
     /// </summary>
     public const string IoLatencyWindowSql = @"
 WITH sampled AS (
@@ -55,6 +55,7 @@ per_sample AS (
            SUM(GREATEST(raw_read_ms, 0))::DOUBLE PRECISION AS read_ms
     FROM deltas
     WHERE raw_reads IS NOT NULL
+    AND   raw_read_ms > 0
     GROUP BY sample_start
 ),
 rated AS (

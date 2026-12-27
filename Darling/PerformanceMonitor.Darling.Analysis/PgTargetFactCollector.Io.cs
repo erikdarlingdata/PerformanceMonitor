@@ -32,9 +32,10 @@ public sealed partial class PgTargetFactCollector
     /// <c>DarlingPgDatabaseReader.PgDatabaseSql</c>. One <c>stats_reset</c> guards both families because <c>pg_stat_io</c> resets as one
     /// view.
     /// NULL is "not reported", never zero: Aurora backends write no data files (<c>writes</c> NULL, so <c>writes_tracked</c>), and the
-    /// checkpointer's <c>reads</c> is NULL. Timing off is detected on the data: with <c>track_io_timing = off</c> (can flip mid-window) reads count but their time stays 0.
+    /// checkpointer's <c>reads</c> is NULL. With <c>track_io_timing = off</c> reads count but their time stays 0, so the <c>timed_*</c> sums
+    /// (#13574) hold only steps with a recorded time inside the stretches <c>$5</c>/<c>$6</c> (<see cref="DarlingPgIoTiming.TimedSpans"/>).
     /// </summary>
-    public const string PgTargetIoLatencySql = @"
+    public const string PgTargetIoLatencySql = $@"
 WITH differenced AS (
     SELECT
         collection_time,
@@ -44,6 +45,7 @@ WITH differenced AS (
         read_time_ms  - LAG(read_time_ms)  OVER series AS raw_read_ms,
         writes        - LAG(writes)        OVER series AS raw_writes,
         write_time_ms - LAG(write_time_ms) OVER series AS raw_write_ms,
+        LAG(collection_time) OVER series AS previous_time,
         extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here,
@@ -69,6 +71,10 @@ sampled AS (
         reset_here,
         reads_tracked,
         writes_tracked,
+        EXISTS (
+            SELECT 1
+            FROM unnest($5::timestamp[], $6::timestamp[]) AS span(from_time, to_time)
+            WHERE {DarlingPgIoTiming.StepInSpanSql}) AS time_counts,
         CASE WHEN interval_sec <= $4 THEN raw_reads    END AS raw_reads,
         CASE WHEN interval_sec <= $4 THEN raw_read_ms  END AS raw_read_ms,
         CASE WHEN interval_sec <= $4 THEN raw_writes   END AS raw_writes,
@@ -85,7 +91,11 @@ SELECT
     CAST(count(*) FILTER (WHERE reset_here) AS integer)       AS stats_reset_count,
     CAST(count(DISTINCT collection_time) AS integer)          AS sample_count,
     CAST(count(DISTINCT collection_time) FILTER (WHERE raw_reads IS NOT NULL OR raw_writes IS NOT NULL) AS integer) AS differenced_samples,
-    CAST(count(DISTINCT ROW(backend_type, context)) FILTER (WHERE raw_reads IS NOT NULL OR raw_writes IS NOT NULL) AS integer) AS identity_count
+    CAST(count(DISTINCT ROW(backend_type, context)) FILTER (WHERE raw_reads IS NOT NULL OR raw_writes IS NOT NULL) AS integer) AS identity_count,
+    CAST(coalesce(SUM(GREATEST(raw_reads, 0)) FILTER (WHERE raw_read_ms > 0 AND time_counts), 0) AS bigint)   AS timed_reads,
+    coalesce(SUM(raw_read_ms) FILTER (WHERE raw_read_ms > 0 AND time_counts), 0)                              AS timed_read_ms,
+    CAST(coalesce(SUM(GREATEST(raw_writes, 0)) FILTER (WHERE raw_write_ms > 0 AND time_counts), 0) AS bigint) AS timed_writes,
+    coalesce(SUM(raw_write_ms) FILTER (WHERE raw_write_ms > 0 AND time_counts), 0)                            AS timed_write_ms
 FROM sampled";
 
     /// <summary>
@@ -93,10 +103,11 @@ FROM sampled";
     /// (1) A registry major below <see cref="PgTargetScorer.IoStatIoMinimumMajor"/> emits the read fact <c>unavailable</c>
     /// (<see cref="PgTargetScorer.IoReasonPgStatIoAbsentKey"/>) and reads nothing. A NULL major is not old: the rows decide.
     /// (2) Too few differenced collections, or a counter never reported, emits no fact.
-    /// (3) Operations with time summing to exactly 0 is <c>track_io_timing = off</c>: <c>unavailable</c>
+    /// (3) The latency divides the timed operations only (#13574). When no settings snapshot covers the window, it divides all of them.
+    /// (4) Operations with time summing to exactly 0 is <c>track_io_timing = off</c>: <c>unavailable</c>
     /// (<see cref="PgTargetScorer.IoReasonTrackIoTimingOffKey"/>), with <see cref="Fact.Value"/> = 0 as a placeholder, never rendered
     /// (#3541).
-    /// Otherwise graded only above <see cref="PgTargetScorer.IoMinimumOps"/>, else <see cref="PgTargetScorer.IoInsufficientOpsKey"/> = 1.
+    /// Otherwise graded only above <see cref="PgTargetScorer.IoMinimumOps"/> timed operations, else <see cref="PgTargetScorer.IoInsufficientOpsKey"/> = 1.
     /// <c>ops_per_sec</c> divides by <see cref="AnalysisContext.ObservedDurationMs"/> (#3538). The write fact needs a reported write
     /// counter (none on Aurora) and is never graded: there is no measured write bar.
     /// </summary>
@@ -137,11 +148,16 @@ FROM sampled";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
+            var settings = await DarlingPgIoTiming.ReadAsync(
+                connection, FactCommandTimeoutSeconds, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
+            var timing = settings.Over(AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd));
+
             using var cmd = new NpgsqlCommand(PgTargetIoLatencySql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
             cmd.Parameters.AddWithValue(CollectorDeltaCalculator.DefaultMaxGapSeconds);
+            settings.AddTimedSpans(cmd.Parameters);
 
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             if (!await reader.ReadAsync(context.CancellationToken)) return;
@@ -151,10 +167,8 @@ FROM sampled";
             /* (2) A difference needs two rows; a window with none differenced is a family with nothing to say. */
             if (sampleCount < 2 || differencedSamples < 1) return;
 
-            var reads = ToInt64(reader.GetValue(0));
-            var readMs = Convert.ToDouble(reader.GetValue(1));
-            var writes = ToInt64(reader.GetValue(2));
-            var writeMs = Convert.ToDouble(reader.GetValue(3));
+            var reads = new IoSums(ToInt64(reader.GetValue(0)), Convert.ToDouble(reader.GetValue(1)), ToInt64(reader.GetValue(10)), Convert.ToDouble(reader.GetValue(11)));
+            var writes = new IoSums(ToInt64(reader.GetValue(2)), Convert.ToDouble(reader.GetValue(3)), ToInt64(reader.GetValue(12)), Convert.ToDouble(reader.GetValue(13)));
             var readsTracked = !reader.IsDBNull(4) && reader.GetBoolean(4);
             var writesTracked = !reader.IsDBNull(5) && reader.GetBoolean(5);
             var resetCount = reader.IsDBNull(6) ? 0 : Convert.ToInt32(reader.GetValue(6));
@@ -162,12 +176,12 @@ FROM sampled";
 
             if (readsTracked)
             {
-                facts.Add(LatencyFact(context, PgTargetFactKeys.IoReadLatencyMs, reads, readMs, resetCount, sampleCount, identityCount, major, isAurora, timingKnob));
+                facts.Add(LatencyFact(context, PgTargetFactKeys.IoReadLatencyMs, reads, timing, resetCount, sampleCount, identityCount, major, isAurora, timingKnob));
             }
 
             if (writesTracked)
             {
-                facts.Add(LatencyFact(context, PgTargetFactKeys.IoWriteLatencyMs, writes, writeMs, resetCount, sampleCount, identityCount, major, isAurora, timingKnob));
+                facts.Add(LatencyFact(context, PgTargetFactKeys.IoWriteLatencyMs, writes, timing, resetCount, sampleCount, identityCount, major, isAurora, timingKnob));
             }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -179,15 +193,20 @@ FROM sampled";
         }
     }
 
+    /// <summary>One kind of operation over the window: all of it, and the part whose time counts.</summary>
+    private readonly record struct IoSums(long Ops, double Ms, long TimedOps, double TimedMs);
+
     /// <summary>
-    /// One latency fact from a differenced (ops, ms) pair, shared by read and write so both agree on "timing off": ops &gt; 0 with time 0 is
+    /// One latency fact from the differenced sums, shared by read and write so both agree on "timing off": ops &gt; 0 with no time that counts is
     /// untimed, ops = 0 is "no operations" (a zero rate, not a latency), anything else is a measured quotient.
     /// </summary>
     private static Fact LatencyFact(
-        AnalysisContext context, string key, long ops, double opMs, int resetCount, int sampleCount, int identityCount,
+        AnalysisContext context, string key, IoSums sums, DarlingPgIoTiming.Summary timing, int resetCount, int sampleCount, int identityCount,
         int major, bool isAurora, Fact? timingKnob)
     {
         var observedSeconds = context.ObservedDurationMs / 1000.0;
+        var ops = sums.Ops;
+        var (timedOps, opMs) = timing.Known ? (sums.TimedOps, sums.TimedMs) : (sums.Ops, sums.Ms);
         var timingOff = ops > 0 && opMs <= 0;
         var measured = !timingOff;
 
@@ -195,13 +214,14 @@ FROM sampled";
         {
             Source = PgTargetSources.IoSource,
             Key = key,
-            Value = measured && ops > 0 ? opMs / ops : 0.0,
+            Value = measured && timedOps > 0 ? opMs / timedOps : 0.0,
             ServerId = context.ServerId,
             Metadata =
             {
                 [PgTargetScorer.IoLatencyMeasuredKey] = measured ? 1 : 0,
                 [PgTargetScorer.IoUnavailableKey] = timingOff ? 1 : 0,
                 [PgTargetScorer.IoOpsKey] = ops,
+                [PgTargetScorer.IoTimedOpsKey] = timedOps,
                 [PgTargetScorer.IoOpTimeMsKey] = opMs,
                 [PgTargetScorer.IoOpsPerSecKey] = ops / observedSeconds,
                 [PgTargetScorer.IoOpsTrackedKey] = 1,
@@ -217,10 +237,35 @@ FROM sampled";
         if (timingOff)
             fact.Metadata[PgTargetScorer.IoReasonTrackIoTimingOffKey] = 1;
         else
-            fact.Metadata[PgTargetScorer.IoInsufficientOpsKey] = ops < PgTargetScorer.IoMinimumOps ? 1 : 0;
+            fact.Metadata[PgTargetScorer.IoInsufficientOpsKey] = timedOps < PgTargetScorer.IoMinimumOps ? 1 : 0;
 
+        if (timingOff && sums.Ms > 0)
+            fact.Metadata[PgTargetScorer.IoUncountedTimeMsKey] = sums.Ms;
+
+        StampTimingHistory(fact, timing);
         StampTimingKnob(fact, timingKnob);
         return fact;
+    }
+
+    /// <summary>The parts of the window that <c>track_io_timing</c> was switched in or is not known for, for the advice to name (#13574).</summary>
+    private static void StampTimingHistory(Fact fact, DarlingPgIoTiming.Summary timing)
+    {
+        static double Unix(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();
+        if (timing.Changes.Count > 0)
+        {
+            fact.Metadata[PgTargetScorer.IoTimingChangesKey] = timing.Changes.Count;
+            var named = Math.Min(timing.Changes.Count, PgIoTimingText.NamedChanges);
+            for (var i = 0; i < named; i++)
+            {
+                var change = timing.Changes[timing.Changes.Count - named + i];
+                fact.Metadata[PgTargetScorer.IoTimingChangeKey(i, "after_unix")] = Unix(change.AfterUtc);
+                fact.Metadata[PgTargetScorer.IoTimingChangeKey(i, "seen_unix")] = Unix(change.SeenUtc);
+                fact.Metadata[PgTargetScorer.IoTimingChangeKey(i, "on")] = change.On ? 1 : 0;
+            }
+        }
+
+        if (timing.UnknownBeforeUtc is { } before) fact.Metadata[PgTargetScorer.IoTimingUnknownBeforeKey] = Unix(before);
+        if (timing.UnknownAfterUtc is { } after) fact.Metadata[PgTargetScorer.IoTimingUnknownAfterKey] = Unix(after);
     }
 
     /// <summary>The <c>track_io_timing</c> knob's value beside the data-side decision, when lane 2's config

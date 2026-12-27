@@ -557,6 +557,135 @@ FROM generate_series(0, $5) AS n", windowStart, 240, UntimedServerId, UntimedSer
         }
     }
 
+    /* ───────────────────────── track_io_timing switched inside the window (#13574) ───────────────────────── */
+
+    private static readonly DateTime TimingStart = new(2026, 3, 5, 10, 0, 0);
+
+    /// <summary>Two hours of snapshots every 10 minutes for a new server, 1,000 reads of 40 ms and 200 writes of 5 ms each. Time is recorded in the
+    /// intervals that end after <paramref name="timedAfter"/>. The settings are minutes from the start.</summary>
+    private static async Task<Dictionary<string, Fact>> IoFactsAsync(
+        NpgsqlDataSource postgres, int serverId, int timedAfter, (int Minute, string Value)[] settings, CancellationToken ct)
+    {
+        var name = "pg-io-switch-" + serverId;
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, serverId, name, MonitoredEngineKind.Postgres, 17, ct);
+        /* The coverage witness, which the rate divides by. */
+        await PlantAsync(connection, """
+            INSERT INTO pg_database_stats
+                (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks)
+            SELECT $1 + n, $2 + (n * interval '10 minutes'), $3, $4, 'appdb', 1000 + n, 10, 100, 9000, 0, 0, 0
+            FROM generate_series(0, $5) AS n
+            """, TimingStart, 12, serverId, name, ct);
+        await PlantAsync(connection, """
+            INSERT INTO pg_io_stats
+                (collection_id, collection_time, server_id, server_name, backend_type, object_type, context,
+                 reads, read_time_ms, writes, write_time_ms)
+            SELECT $1 + n, $2 + (n * interval '10 minutes'), $3, $4, 'client backend', 'relation', 'normal',
+                   1000 * n, 40000.0 * GREATEST(n - $6, 0), 200 * n, 1000.0 * GREATEST(n - $6, 0)
+            FROM generate_series(0, $5) AS n
+            """, TimingStart, 12, serverId, name, ct, timedAfter / 10);
+        foreach (var (minute, value) in settings)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting) VALUES (1, $1, $2, $3, 'track_io_timing', $4)",
+                TimingStart.AddMinutes(minute), serverId, name, value);
+        }
+
+        var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(Context(serverId, name, TimingStart, TimingStart.AddHours(2)));
+        return Lookup([.. facts.Where(f => f.Source == PgTargetSources.IoSource)]);
+    }
+
+    [Fact]
+    public async Task ASwitchOfTrackIoTiming_LeavesTheUntimedIntervalsOutOfTheLatency_AndTheFindingNamesThePart()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O timing switch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath });
+
+        /* Off for the first hour, on for the second. The rate keeps every interval. */
+        var switched = await IoFactsAsync(postgres, -1357401, 60, [(-60, "off"), (50, "off"), (60, "on"), (120, "on")], ct);
+        var (read, write) = (switched[PgTargetFactKeys.IoReadLatencyMs], switched[PgTargetFactKeys.IoWriteLatencyMs]);
+        Assert.Equal(40.0, read.Value, precision: 9);
+        Assert.Equal(5.0, write.Value, precision: 9);
+        Assert.Equal(12_000, read.Metadata[PgTargetScorer.IoOpsKey]);
+        Assert.Equal(6_000, read.Metadata["timed_ops"]);
+        Assert.Equal(12_000 / (2 * 3600.0), read.Metadata[PgTargetScorer.IoOpsPerSecKey], precision: 9);
+        new FactScorer().ScoreAll([read]);
+        Assert.Equal(1.0, read.BaseSeverity);
+        var advice = FactAdvice.Compose(PgTargetFactKeys.IoReadLatencyMs, switched)!;
+        Assert.Contains("switched on between 2026-03-05 10:50:00 UTC and 2026-03-05 11:00:00 UTC", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("6,000 of the 12,000 reads", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("timed part", advice.Headline, StringComparison.Ordinal);
+        Assert.Contains("1,200 of the 2,400 writes", FactAdvice.Compose(PgTargetFactKeys.IoWriteLatencyMs, switched)!.Investigation, StringComparison.Ordinal);
+
+        /* 2,400 writes, 400 of them timed: the floor counts what the latency rests on. */
+        var late = await IoFactsAsync(postgres, -1357402, 100, [(-60, "off"), (90, "off"), (100, "on"), (120, "on")], ct);
+        Assert.Equal(1, late[PgTargetFactKeys.IoWriteLatencyMs].Metadata[PgTargetScorer.IoInsufficientOpsKey]);
+        Assert.Equal(0, late[PgTargetFactKeys.IoReadLatencyMs].Metadata[PgTargetScorer.IoInsufficientOpsKey]);
+
+        /* A time recorded while the snapshots say off belongs to no known interval. */
+        var stale = await IoFactsAsync(postgres, -1357403, 60, [(-60, "off"), (120, "off")], ct);
+        Assert.Equal(1, stale[PgTargetFactKeys.IoReadLatencyMs].Metadata[PgTargetScorer.IoReasonTrackIoTimingOffKey]);
+        Assert.DoesNotContain("for all of them", FactAdvice.Compose(PgTargetFactKeys.IoReadLatencyMs, stale)!.Investigation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WithoutAStoredSetting_OrWithoutATimedInterval_TheIoFactsAreUnchanged()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O timing switch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath });
+
+        var unknown = (await IoFactsAsync(postgres, -1357404, 60, [], ct))[PgTargetFactKeys.IoReadLatencyMs];
+        Assert.Equal(20.0, unknown.Value, precision: 9);
+        Assert.Equal(1, unknown.Metadata[PgTargetScorer.IoLatencyMeasuredKey]);
+        Assert.DoesNotContain("timed part", FactAdvice.Compose(PgTargetFactKeys.IoReadLatencyMs, Lookup(unknown))!.Headline, StringComparison.Ordinal);
+
+        var off = await IoFactsAsync(postgres, -1357405, 120, [(-60, "off"), (60, "off"), (120, "off")], ct);
+        var untimed = off[PgTargetFactKeys.IoReadLatencyMs];
+        Assert.Equal(1, untimed.Metadata[PgTargetScorer.IoReasonTrackIoTimingOffKey]);
+        Assert.Equal(12_000, untimed.Metadata[PgTargetScorer.IoOpsKey]);
+        Assert.Contains("for all of them", FactAdvice.Compose(PgTargetFactKeys.IoReadLatencyMs, off)!.Investigation, StringComparison.Ordinal);
+    }
+
+    /// <summary>Four weeks at 2 ms a read, the first two without a recorded time: the routine is 2 ms, not a mix with zero.</summary>
+    [Fact]
+    public async Task ReadsWithoutARecordedTime_AreNotInTheReadLatencyBaseline()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O baseline test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath });
+        const int serverId = -1357406;
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            await PlantAsync(connection, """
+                INSERT INTO pg_io_stats
+                    (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, read_time_ms)
+                SELECT $1 + n, $2 + (n * interval '15 minutes'), $3, $4, 'client backend', 'relation', 'normal', 1000 * n, 2000.0 * GREATEST(n - $6, 0)
+                FROM generate_series(0, $5) AS n
+                """, TimingStart.AddDays(-28), 28 * 96, serverId, "pg-io-baseline", ct, 14 * 96);
+        }
+
+        var bucket = await new PgTargetBaselineProvider(postgres).GetBaselineAsync(serverId, MetricNames.PgIoReadLatency, TimingStart, ct);
+        Assert.True(bucket.SampleCount > 0);
+        Assert.Equal(2.0, bucket.Mean, precision: 9);
+
+        var switchedAt = TimingStart.AddDays(-14);
+        await using var read = postgres.CreateCommand(PgTargetAnomalyDetector.IoLatencyWindowSql);
+        foreach (var value in new object[] { serverId, switchedAt.AddHours(-1), switchedAt.AddHours(1), TimingStart.AddYears(1), 0, 0 }) read.Parameters.AddWithValue(value);
+        await using var rows = await read.ExecuteReaderAsync(ct);
+        var averages = new List<double>();
+        while (await rows.ReadAsync(ct)) if (!rows.IsDBNull(2)) averages.Add(Convert.ToDouble(rows.GetValue(2), CultureInfo.InvariantCulture));
+        Assert.NotEmpty(averages);
+        Assert.All(averages, average => Assert.Equal(2.0, average, precision: 9));
+    }
+
     /* ───────────────────────── helpers ───────────────────────── */
 
     private static Fact ReadFact(double msPerRead, long ops, bool aurora = true, int major = 17) => LatencyFact(PgTargetFactKeys.IoReadLatencyMs, msPerRead, ops, aurora, major);
