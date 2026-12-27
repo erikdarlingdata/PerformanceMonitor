@@ -636,7 +636,7 @@ public sealed class DarlingMcpCustomAlertTools
                 tagServerIds = members.TryGetValue(tagId, out var ids) ? ids : null;
             }
 
-            def = await AsSweptAsync(def, postgres, CancellationToken.None);
+            def = await AsSweptAsync(def, postgres, limit.Token);
             var inScope = servers
                 .Where(s => CustomAlertEvaluator.RuleAppliesToServer(def, tagServerIds, s.ServerId, s.ServerName))
                 .ToList();
