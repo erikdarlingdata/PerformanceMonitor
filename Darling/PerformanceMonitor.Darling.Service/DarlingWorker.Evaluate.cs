@@ -1253,7 +1253,11 @@ public sealed partial class DarlingWorker
             }
 
             var wasActive = _activePgDeadlockAlert.TryGetValue(key, out var activeBefore) && activeBefore;
-            _activePgDeadlockAlert[key] = decision.Active;
+            _activePgDeadlockAlert[key] = decision.Active || wasActive;
+            if (decision.Active)
+            {
+                RememberPgReading(_newestPgDeadlockReading, key, rows.Max(r => (DateTime?)r.OccurredAtUtc));
+            }
 
             if (decision.Fire)
             {
@@ -1374,8 +1378,10 @@ public sealed partial class DarlingWorker
             }
             else if (!decision.Active && wasActive)
             {
-                await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, OpenEngineAlerts.DeadlocksClearedTitle,
-                    $"{snapshot.ServerName}: No deadlocks in the last hour");
+                await ResolvePgWhenRecheckedAsync(
+                    _activePgDeadlockAlert, _newestPgDeadlockReading, snapshot, runtime.ServerId, metricName,
+                    OpenEngineAlerts.DeadlocksClearedTitle, $"{snapshot.ServerName}: No deadlocks in the last hour",
+                    PgDeadlocksCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, cancellationToken);
             }
         }
         catch (OperationCanceledException)

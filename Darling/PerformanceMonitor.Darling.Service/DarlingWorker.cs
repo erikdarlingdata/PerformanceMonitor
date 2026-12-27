@@ -1540,6 +1540,7 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #13785: per server, the time of the newest reading the open alert counted. ResolvePgWhenRecheckedAsync clears only on a collector run after it. */
     private readonly ConcurrentDictionary<string, DateTime> _newestPgLongRunningQueryReading = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _newestPgBlockingReading = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _newestPgDeadlockReading = new(StringComparer.Ordinal);
     /* #12274: the connection saturation and idle in transaction alerts. The cooldown stamp is per server|metric|subject|severity, and the standing set (server|metric|subject)
        is what a cleared notice is judged against. Both live in memory, as the Long-Running Query alert's active flag does. */
     private readonly ConcurrentDictionary<string, DateTime> _lastPgStandingAlert = new(StringComparer.Ordinal);
