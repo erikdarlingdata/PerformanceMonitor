@@ -1671,14 +1671,20 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Opens a SQL connection to one database on an Azure SQL DB logical server. Deliberately NOT retried: it runs per database per
-    /// collector and the caller skips a database it cannot open, so backoff would stall the cycle behind one auto-paused serverless
-    /// database (40613). The next cycle is the retry.
+    /// Opens a SQL connection to one database on an Azure SQL DB logical server. It runs per database per collector and the
+    /// caller skips a database it cannot open, so there is no retry here, and SqlClient's own retry is off for a database whose last
+    /// open failed (<see cref="FailedDatabaseOpens"/>, #13722). The next cycle is the retry.
     /// </summary>
     protected async Task<SqlConnection> OpenAzureDatabaseConnectionAsync(ServerConnection server, string databaseName, CancellationToken cancellationToken, bool withoutReadOnlyIntent = false)
     {
         var connStr = AzureDatabaseConnectionString(server, databaseName, withoutReadOnlyIntent);
         var builder = new SqlConnectionStringBuilder(connStr);
+        if (FailedDatabaseOpens.Shared.SkipsRetry(
+                server.Id, databaseName, () => new SqlConnectionStringBuilder(RegistrationConnectionString(server)).InitialCatalog))
+        {
+            builder.ConnectRetryCount = 0;
+            connStr = builder.ConnectionString;
+        }
 
         /* A registration that signs in interactively does so over this connection as it does over CreateConnectionAsync's
            (#4961). The long-query trace creates its session's definition over a connection with the read-only intent forced
@@ -1712,12 +1718,14 @@ public partial class RemoteCollectorService
             var conn = new SqlConnection(connStr);
             try
             {
-                await conn.OpenAsync(openCancellation?.Token ?? cancellationToken);
+                await OpenSqlConnectionAsync(conn, openCancellation?.Token ?? cancellationToken);
+                FailedDatabaseOpens.Shared.NoteOpened(server.Id, databaseName);
                 return conn;
             }
             catch (Exception ex)
             {
                 conn.Dispose();
+                FailedDatabaseOpens.Shared.NoteFailed(server.Id, databaseName);
 
                 /* A declined sign-in is flagged so the opens queued behind this one stop instead of each raising a prompt of
                    its own, and it is decided as CreateConnectionAsync decides it, by the same helper, for either interactive
@@ -1739,6 +1747,10 @@ public partial class RemoteCollectorService
             }
         }
     }
+
+    /// <summary>The open itself, a member of its own so a test sees the connection string and decides the outcome.</summary>
+    protected virtual Task OpenSqlConnectionAsync(SqlConnection connection, CancellationToken cancellationToken) =>
+        connection.OpenAsync(cancellationToken);
 
     /// <summary>
     /// The registration's own connection string, resolved beside the opens that handle a device-code sign-in so a partial reads it
