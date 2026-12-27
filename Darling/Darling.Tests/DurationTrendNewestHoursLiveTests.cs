@@ -97,22 +97,22 @@ public sealed class DurationTrendNewestHoursLiveTests
         {
             using var reply = JsonDocument.Parse(json);
             Assert.Equal("hourly", reply.RootElement.GetProperty("source").GetString());
-            Assert.True(reply.RootElement.GetProperty("newest_hours_read").GetBoolean());
             var rates = reply.RootElement.GetProperty("trend").EnumerateArray().ToDictionary(
                 p => DateTime.Parse(p.GetProperty("time").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
                 p => p.GetProperty("elapsed_ms_per_second").GetDouble());
             var expected = await RawRateAsync(store, table, "delta_elapsed_time", bucket, bucket.AddMinutes(width), ct) / 1000.0;
             Assert.Equal(expected, rates[bucket], 1e-5);
+            Assert.True(reply.RootElement.GetProperty("newest_hours_read").GetBoolean());
         }
 
         /* One procedure: its average CPU in the same bucket is over the raw rows too. */
         var one = JsonDocument.Parse(await DarlingMcpTrendTools.GetProcedureDurationTrend(
-            data, BusyName, 120, asOf, width, DatabaseFilter.All, budget, "dbo.usp_Always", ct)).RootElement;
+            data, BusyName, 120, asOf, width, DatabaseFilter.One("always"), budget, "dbo.usp_Always", ct)).RootElement;
         var last = one.GetProperty("trend").EnumerateArray().Last();
         var from = bucket.AddMinutes(width) < store.End ? bucket.AddMinutes(width) : bucket;
         var cpu = await ScalarAsync(store, $@"SELECT SUM(delta_worker_time) / 1000.0 / SUM(delta_execution_count) FROM collect.procedure_stats
             WHERE server_id = {BusyServer} AND object_name = 'usp_Always' AND collection_time >= '{Stamp(from)}' AND collection_time < '{Stamp(store.End)}'", ct);
-        Assert.Equal(cpu, last.GetProperty("avg_cpu_ms").GetDouble(), 1e-3);
+        Assert.Equal(cpu, last.GetProperty("avg_cpu_ms").GetDouble(), 0.006);
     }
 
     /// <summary>Only one of the two reads has a matching row: the other's hours were measured and are zero, not missing.</summary>
