@@ -38,12 +38,12 @@ public partial class FinOpsTab
     private string? _finopsLockingGridDb;
 
     /// <summary>Entry point (refresh / sub-tab activate): reset to the grid, repopulate the DB selector, load.</summary>
-    private async Task LoadFinOpsIndexLockingAsync() => await LoadFinOpsIndexLockingAsync(null);
+    private async Task<bool> LoadFinOpsIndexLockingAsync() => await LoadFinOpsIndexLockingAsync(null);
 
     /// <summary>#8549: the selector's database list and the grid's reads do not depend on each other here, because this entry point resets the
     /// selector to "All databases", so the grid reads every database whatever the list holds. They ran one after another (the list, then the grid,
     /// then the two notes one by one); now all four start together, and each is booked on the load's clock by name.</summary>
-    private async Task LoadFinOpsIndexLockingAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsIndexLockingAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
         ShowFinOpsLockingView(FinOpsLockingLevel.Parent);
@@ -52,14 +52,16 @@ public partial class FinOpsTab
         using var readFanOut = ViewerReadFanOut.Of(4);
         var databasesRead = ViewerServerTab.Timed(timer, "locking databases read", _dataService.GetIndexLockingDatabasesAsync(server.ServerId, SelectedDatabaseFilter));
         var gridLoad = LoadFinOpsIndexLockingGridAsync(timer, db: null);
-        await Task.WhenAll(PopulateFinOpsLockingDbSelectorAsync(databasesRead, server, timer), gridLoad);
+        var applied = await Task.WhenAll(PopulateFinOpsLockingDbSelectorAsync(databasesRead, server, timer), gridLoad);
+        return applied.Contains(true);
     }
 
-    private async Task PopulateFinOpsLockingDbSelectorAsync(Task<List<string>> databasesRead, DarlingServer server, ViewerLoadTimer? timer)
+    private async Task<bool> PopulateFinOpsLockingDbSelectorAsync(Task<List<string>> databasesRead, DarlingServer server, ViewerLoadTimer? timer)
     {
+        var applied = false;
         try
         {
-            await _finopsLockingDatabasesLoads.RunAsync(
+            applied = await _finopsLockingDatabasesLoads.RunAsync(
                 () => databasesRead,
                 dbs => ViewerServerTab.ClientStep(timer, "locking database selector bind", () =>
                 {
@@ -73,9 +75,11 @@ public partial class FinOpsTab
             /* A database picked from the list before is not always in this one. The grid follows the selector. */
             if (IsPicked(server) && _finopsLockingGridDb != SelectedFinOpsLockingDb())
             {
-                await LoadFinOpsIndexLockingGridAsync(timer, SelectedFinOpsLockingDb());
+                applied |= await LoadFinOpsIndexLockingGridAsync(timer, SelectedFinOpsLockingDb());
             }
         }
+
+        return applied;
     }
 
     /// <summary>Fills the selector. A database picked while the list was read stays picked when the list has it.</summary>
@@ -103,26 +107,27 @@ public partial class FinOpsTab
 
     /// <summary>The grid's own reload (a database pick, the Refresh button). It declares its own fan-out; the entry point, which starts the
     /// selector's list beside the grid, declares one for all four reads and calls <see cref="LoadFinOpsIndexLockingGridAsync(ViewerLoadTimer?, string?)"/> directly.</summary>
-    private async Task LoadFinOpsIndexLockingGridAsync()
+    private async Task<bool> LoadFinOpsIndexLockingGridAsync()
     {
         using var readFanOut = ViewerReadFanOut.Of(3);
-        await LoadFinOpsIndexLockingGridAsync(null, SelectedFinOpsLockingDb());
+        return await LoadFinOpsIndexLockingGridAsync(null, SelectedFinOpsLockingDb());
     }
 
     /// <summary>#8549: the grid's read and the two notes' reads do not depend on each other, so they start together; each is booked by name. The grid
     /// is bound as soon as its own read is in. The caller picks <paramref name="db"/> and declares the fan-out.</summary>
-    private async Task LoadFinOpsIndexLockingGridAsync(ViewerLoadTimer? timer, string? db)
+    private async Task<bool> LoadFinOpsIndexLockingGridAsync(ViewerLoadTimer? timer, string? db)
     {
         var server = _server;
         var token = _finopsLockingGridLoads.Begin();
         _finopsLockingGridDb = db;
+        ReadParts[FinOpsIndexLockingDataGrid].Reading(db ?? "");
         var gridRead = ViewerServerTab.Timed(timer, "index locking read", _dataService.GetIndexLockingAsync(server.ServerId, 200, db, SelectedDatabaseFilter));
         /* Writers on an optimized-locking database wait on transaction-ID locks the grid's counters do not count. */
         var noteRead = ViewerServerTab.Timed(timer, "optimized locking note read", _dataService.GetOptimizedLockingNoteAsync(server.ServerId, SelectedDatabaseFilter));
         /* #4925: a master target keeps its separately monitored databases' rows here; one line says why. */
         var separatelyMonitoredRead = ViewerServerTab.Timed(timer, "separately monitored read", _dataService.GetSeparatelyMonitoredAsync(server.ServerId));
 
-        await Task.WhenAll(
+        var applied = await Task.WhenAll(
             _finopsLockingGridLoads.ApplyAsync(token, () => gridRead, data => ViewerServerTab.ClientStep(timer, "index locking bind", () =>
             {
                 ApplyFinOpsLockingHeat(data);
@@ -139,6 +144,7 @@ public partial class FinOpsTab
             _finopsLockingGridLoads.ApplyAsync(token, () => separatelyMonitoredRead,
                 separate => ShowLockingNote(FinOpsSeparatelyMonitoredNote, ViewerDataService.SeparatelyMonitoredListNoteFor(separate), server),
                 () => IsPicked(server), () => ShowFailedRead(server, FinOpsSeparatelyMonitoredNote)));
+        return applied.Contains(true);
     }
 
     private void ShowLockingNote(TextBlock line, string? note, DarlingServer server)

@@ -804,6 +804,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
+            ReadParts[DatabaseResourcesDataGrid].Reading(ResourceUsageTimeRangePicker.Value);
             var hoursBack = LiteTimeRange.HoursBackOf(ResourceUsageTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetDatabaseResourceUsageAsync(serverId, hoursBack, cancellationToken));
             if (_loads.Superseded(nameof(LoadDatabaseResourcesAsync), gen)) return;
@@ -1243,7 +1244,7 @@ public partial class FinOpsTab : UserControl
             _storageGrowthFilterMgr!.UpdateData(data);
             _storageGrowthNeedReload = data.Count == 0;
             NoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            StorageGrowthCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "database") : "";
+            ShowStorageCount(StorageDrillLevel.Parent, data.Count > 0 ? CountText.Plural(data.Count, "database") : "");
 
             /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets
                no empty column. */
@@ -1253,7 +1254,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load storage growth: {ex.Message}", ex);
-            ShowFailedRead(nameof(LoadStorageGrowthAsync), gen, serverId, StorageGrowthDataGrid);
+            ShowFailedStorageRead(nameof(LoadStorageGrowthAsync), gen, serverId, StorageDrillLevel.Parent, StorageGrowthDataGrid);
         }
     }
 
@@ -1338,6 +1339,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
+            ReadParts[HighImpactDataGrid].Reading(HighImpactTimeRangePicker.Value);
             var hoursBack = LiteTimeRange.HoursBackOf(HighImpactTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetHighImpactQueriesAsync(serverId, hoursBack, cancellationToken));
             var emptyText = data.Count == 0
@@ -1368,6 +1370,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
+            ReadParts[WaitCategorySummaryDataGrid].Reading(WaitStatsTimeRangePicker.Value);
             var hoursBack = LiteTimeRange.HoursBackOf(WaitStatsTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetWaitCategorySummaryAsync(serverId, hoursBack, cancellationToken));
             var emptyText = data.Count == 0
@@ -1410,6 +1413,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
+            ReadParts[ExpensiveQueriesDataGrid].Reading(ExpensiveQueriesTimeRangePicker.Value);
             var hoursBack = LiteTimeRange.HoursBackOf(ExpensiveQueriesTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetExpensiveQueriesAsync(serverId, hoursBack, cancellationToken: cancellationToken));
             var emptyText = data.Count == 0

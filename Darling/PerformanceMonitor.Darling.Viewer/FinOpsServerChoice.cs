@@ -104,14 +104,15 @@ internal sealed class FinOpsLoadSequence
     internal bool IsCurrent(int token) => System.Threading.Volatile.Read(ref _latest) == token;
 
     /// <summary>Starts a load of one read. See <see cref="ApplyAsync"/>.</summary>
-    internal System.Threading.Tasks.Task RunAsync<T>(
+    internal System.Threading.Tasks.Task<bool> RunAsync<T>(
         Func<System.Threading.Tasks.Task<T>> read, Action<T> apply, Func<bool>? stillPicked = null, Action? failed = null) =>
         ApplyAsync(Begin(), read, apply, stillPicked, failed);
 
     /// <summary>One read of the load <paramref name="token"/>: applies the answer only while no later load began (#13050) and
     /// <paramref name="stillPicked"/> holds (#13605). A failure of a load that still counts runs <paramref name="failed"/> and
     /// reaches the caller, any other is dropped. Reads that share a token each keep their own answer and failure.</summary>
-    internal async System.Threading.Tasks.Task ApplyAsync<T>(
+    /// <returns>True when the answer was applied, false when it or its failure was dropped.</returns>
+    internal async System.Threading.Tasks.Task<bool> ApplyAsync<T>(
         int token, Func<System.Threading.Tasks.Task<T>> read, Action<T> apply, Func<bool>? stillPicked = null, Action? failed = null)
     {
         bool Counts() => IsCurrent(token) && stillPicked?.Invoke() != false;
@@ -119,16 +120,19 @@ internal sealed class FinOpsLoadSequence
         try
         {
             var answer = await read();
-            if (Counts())
+            if (!Counts())
             {
-                apply(answer);
+                return false;
             }
+
+            apply(answer);
+            return true;
         }
         catch (Exception)
         {
             if (!Counts())
             {
-                return;
+                return false;
             }
 
             failed?.Invoke();

@@ -63,30 +63,27 @@ public partial class FinOpsTab
     }
 
     /// <summary>Refresh-aware load: reloads whichever drill level is currently showing (server tab timer / Refresh).</summary>
-    private async Task LoadFinOpsStorageGrowthActiveAsync() => await LoadFinOpsStorageGrowthActiveAsync(null);
+    private async Task<bool> LoadFinOpsStorageGrowthActiveAsync() => await LoadFinOpsStorageGrowthActiveAsync(null);
 
     /// <summary>#8549: each drill level books its reads on the load's clock by name.</summary>
-    private async Task LoadFinOpsStorageGrowthActiveAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsStorageGrowthActiveAsync(ViewerLoadTimer? timer)
     {
         switch (_finopsStorageLevel)
         {
             case FinOpsStorageDrillLevel.Objects when !string.IsNullOrEmpty(_finopsObjDrillDb):
-                await LoadFinOpsObjectGrowthTimedAsync(_finopsObjDrillDb, timer);
-                break;
+                return await LoadFinOpsObjectGrowthTimedAsync(_finopsObjDrillDb, timer);
             case FinOpsStorageDrillLevel.Indexes when !string.IsNullOrEmpty(_finopsObjDrillTable):
-                await LoadFinOpsObjectIndexDetailTimedAsync(_finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable, timer);
-                break;
+                return await LoadFinOpsObjectIndexDetailTimedAsync(_finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable, timer);
             default:
-                await LoadFinOpsStorageGrowthAsync(timer);
-                break;
+                return await LoadFinOpsStorageGrowthAsync(timer);
         }
     }
 
-    private async Task LoadFinOpsStorageGrowthAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsStorageGrowthAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
         /* The answer binds behind an open drill too: Back shows these rows and starts no read. */
-        await _finopsStorageGrowthLoads.RunAsync(
+        return await _finopsStorageGrowthLoads.RunAsync(
             () => ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter)),
             data => ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
             {
@@ -192,12 +189,6 @@ public partial class FinOpsTab
     private async Task DrillFinOpsToObjectsAsync(string databaseName)
     {
         if (string.IsNullOrEmpty(databaseName)) return;
-        if (_finopsObjDrillDb != databaseName)
-        {
-            /* The rows are another database's, so a failed read empties them. */
-            ReadParts[FinOpsObjectGrowthDetailGrid].Forget();
-        }
-
         _finopsObjDrillDb = databaseName;
         ShowFinOpsStorageView(FinOpsStorageDrillLevel.Objects);
         await RunFinOpsLoad(() => LoadFinOpsObjectGrowthAsync(databaseName));
@@ -206,11 +197,6 @@ public partial class FinOpsTab
     private async Task DrillFinOpsToIndexesAsync(string databaseName, string schemaName, string tableName)
     {
         if (string.IsNullOrEmpty(tableName)) return;
-        if ((_finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable) != (databaseName, schemaName, tableName))
-        {
-            ReadParts[FinOpsObjectIndexDetailGrid].Forget();
-        }
-
         /* The row can be of the database drilled into before, while the newer one is still read: the drill follows the row. */
         _finopsObjDrillDb = databaseName;
         _finopsObjDrillSchema = schemaName;
@@ -221,14 +207,15 @@ public partial class FinOpsTab
 
     /// <summary>The unclocked load. Its name stays the one callers (and tests that reach it by name) know; the clocked form is
     /// <see cref="LoadFinOpsObjectGrowthTimedAsync"/> (#8549).</summary>
-    private async Task LoadFinOpsObjectGrowthAsync(string databaseName) => await LoadFinOpsObjectGrowthTimedAsync(databaseName, null);
+    private async Task<bool> LoadFinOpsObjectGrowthAsync(string databaseName) => await LoadFinOpsObjectGrowthTimedAsync(databaseName, null);
 
-    private async Task LoadFinOpsObjectGrowthTimedAsync(string databaseName, ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsObjectGrowthTimedAsync(string databaseName, ViewerLoadTimer? timer)
     {
         var server = _server;
         var days = GetFinOpsObjectHeatmapDaysBack();
+        ReadParts[FinOpsObjectGrowthDetailGrid].Reading((databaseName, FinOpsObjectHeatmapWindowCombo.Value));
         var (level, drilledDb, rangePicked) = (_finopsStorageLevel, _finopsObjDrillDb, StillPicked(server, FinOpsObjectHeatmapWindowCombo));
-        await _finopsObjectGrowthLoads.RunAsync(
+        return await _finopsObjectGrowthLoads.RunAsync(
             async () =>
             {
                 /* The heatmap's columns are days of the selected time display on this server's clock, the days the FinOps day tables count. The
@@ -275,14 +262,15 @@ public partial class FinOpsTab
         _finopsObjHeatmapMatrix = _finopsObjHeatmapHandle.Matrix ?? _finopsObjHeatmapMatrix;
     }
 
-    private async Task LoadFinOpsObjectIndexDetailAsync(string databaseName, string schemaName, string tableName)
+    private async Task<bool> LoadFinOpsObjectIndexDetailAsync(string databaseName, string schemaName, string tableName)
         => await LoadFinOpsObjectIndexDetailTimedAsync(databaseName, schemaName, tableName, null);
 
-    private async Task LoadFinOpsObjectIndexDetailTimedAsync(string databaseName, string schemaName, string tableName, ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsObjectIndexDetailTimedAsync(string databaseName, string schemaName, string tableName, ViewerLoadTimer? timer)
     {
         var server = _server;
+        ReadParts[FinOpsObjectIndexDetailGrid].Reading((databaseName, schemaName, tableName));
         var drilled = (_finopsStorageLevel, _finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable);
-        await _finopsObjectIndexLoads.RunAsync(
+        return await _finopsObjectIndexLoads.RunAsync(
             () => ViewerServerTab.Timed(timer, "index detail read", _dataService.GetObjectIndexDetailAsync(server.ServerId, databaseName, schemaName, tableName)),
             data => ViewerServerTab.ClientStep(timer, "index detail bind", () =>
             {

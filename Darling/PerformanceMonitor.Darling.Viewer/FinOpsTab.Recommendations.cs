@@ -21,17 +21,17 @@ public partial class FinOpsTab
     private readonly FinOpsLoadSequence _finopsRecommendationsLoads = new();
 
     /// <summary>Reads the collected recommendations for this server and repaints the grid + count indicator.</summary>
-    private async Task LoadFinOpsRecommendationsAsync() => await LoadFinOpsRecommendationsAsync(null);
+    private async Task<bool> LoadFinOpsRecommendationsAsync() => await LoadFinOpsRecommendationsAsync(null);
 
     /// <summary>#8549: the read and the grid bind are booked on the load's clock by name.</summary>
-    private async Task LoadFinOpsRecommendationsAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsRecommendationsAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
         /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
         FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
         FinOpsRecommendationsNoCostNote.Visibility = server.MonthlyCostUsd > 0 || server.IsPostgres ? Visibility.Collapsed : Visibility.Visible;
         FinOpsRecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
-        await _finopsRecommendationsLoads.RunAsync(
+        return await _finopsRecommendationsLoads.RunAsync(
             () => ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsViewAsync(server)),
             view => ViewerServerTab.ClientStep(timer, "recommendations bind", () =>
             {

@@ -122,14 +122,15 @@ public partial class FinOpsTab
     /// Loads the FinOps tab's ACTIVE sub-tab only (Lite's visible-only rule). The shell's
     /// <see cref="LoadInnerTabAsync"/> owns the try/catch that surfaces failures on the status bar.
     /// </summary>
-    private async Task LoadFinOpsAsync(ViewerLoadTimer? timer = null)
+    /// <returns>False when every answer was dropped, so the load showed nothing. Each loader answers the same.</returns>
+    private async Task<bool> LoadFinOpsAsync(ViewerLoadTimer? timer = null)
     {
         /* A PostgreSQL target has no SQL Server data for any single-server panel: run none of their reads (ApplyServerGate
            shows the one line). Server Inventory lists the fleet and always runs. */
         if (FinOpsServerChoice.NotCollectedLine(ServerSelector.SelectedItem as DarlingServer, crossServer: SelectedSubTabIsCrossServer,
                 recommendations: FinOpsSubTabControl.SelectedIndex == FinOpsRecommendationsSubTabIndex) is not null)
         {
-            return;
+            return true;
         }
 
         /* #8549: every sub-tab's reads are booked on this load's clock by name, and the line leads with the sub-tab's own name. */
@@ -137,42 +138,30 @@ public partial class FinOpsTab
         switch (FinOpsSubTabControl.SelectedIndex)
         {
             case FinOpsDatabaseResourcesSubTabIndex:
-                await LoadFinOpsDatabaseResourcesAsync(timer);
-                break;
+                return await LoadFinOpsDatabaseResourcesAsync(timer);
             case FinOpsStorageGrowthSubTabIndex:
-                await LoadFinOpsStorageGrowthActiveAsync(timer);
-                break;
+                return await LoadFinOpsStorageGrowthActiveAsync(timer);
             case FinOpsLockingSubTabIndex:
-                await LoadFinOpsIndexLockingAsync(timer);
-                break;
+                return await LoadFinOpsIndexLockingAsync(timer);
             case FinOpsDatabaseSizesSubTabIndex:
-                await LoadFinOpsDatabaseSizesAsync(timer);
-                break;
+                return await LoadFinOpsDatabaseSizesAsync(timer);
             case FinOpsPvsStatsSubTabIndex:
-                await LoadFinOpsPvsStatsAsync(timer);
-                break;
+                return await LoadFinOpsPvsStatsAsync(timer);
             case FinOpsOptimizationSubTabIndex:
-                await LoadFinOpsOptimizationAsync(timer);
-                break;
+                return await LoadFinOpsOptimizationAsync(timer);
             case FinOpsHighImpactSubTabIndex:
-                await LoadFinOpsHighImpactAsync(timer);
-                break;
+                return await LoadFinOpsHighImpactAsync(timer);
             case FinOpsApplicationConnectionsSubTabIndex:
-                await LoadFinOpsApplicationConnectionsAsync(timer);
-                break;
+                return await LoadFinOpsApplicationConnectionsAsync(timer);
             case FinOpsServerInventorySubTabIndex:
-                await LoadFinOpsServerInventoryAsync(timer);
-                break;
+                return await LoadFinOpsServerInventoryAsync(timer);
             case FinOpsIndexAnalysisSubTabIndex:
-                await LoadFinOpsIndexAnalysisAsync(timer);
-                break;
+                return await LoadFinOpsIndexAnalysisAsync(timer);
             case FinOpsRecommendationsSubTabIndex:
-                await LoadFinOpsRecommendationsAsync(timer);
-                break;
+                return await LoadFinOpsRecommendationsAsync(timer);
             case FinOpsUtilizationSubTabIndex:
             default:
-                await LoadFinOpsUtilizationAsync(timer);
-                break;
+                return await LoadFinOpsUtilizationAsync(timer);
         }
     }
 
@@ -188,19 +177,17 @@ public partial class FinOpsTab
     /// <summary>#8549: each store read of the page is booked on the load's clock by name, and the client's own stretches (the summary cards, the grid and
     /// chart binds) as steps. The load logged "no store phase timed" and 3.5 s of "client work" in the field, which could not say whether the time was the
     /// six reads (they run one after another) or the page.</summary>
-    private async Task LoadFinOpsUtilizationAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsUtilizationAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
         var token = _finopsUtilizationLoads.Begin();
         bool Picked() => IsPicked(server);
 
-        var answered = false;
         UtilizationEfficiencyRow? data = null;
-        await _finopsUtilizationLoads.ApplyAsync(token,
+        var answered = await _finopsUtilizationLoads.ApplyAsync(token,
             () => ViewerServerTab.Timed(timer, "utilization read", _dataService.GetUtilizationEfficiencyAsync(server.ServerId)),
             row =>
             {
-                answered = true;
                 data = row;
                 if (row is null)
                 {
@@ -210,7 +197,7 @@ public partial class FinOpsTab
             Picked, () => ShowFailedRead(server, FinOpsSummaryContent, FinOpsTopTotalGrid, FinOpsDbSizeChart, FinOpsProvisioningTrendGrid));
         if (!answered || data is null)
         {
-            return;
+            return answered;
         }
 
         /* Per-server FinOps budget (0 = hide the cost cards, like Lite). */
@@ -228,7 +215,7 @@ public partial class FinOpsTab
         var summaryRead = ViewerServerTab.Timed(timer, "database size summary read", _dataService.GetDatabaseSizeSummaryAsync(server.ServerId, databaseNames: SelectedDatabaseFilter));
         var trendRead = ReadProvisioningTrendAsync(server, timer);
 
-        await Task.WhenAll(
+        var applied = await Task.WhenAll(
             _finopsUtilizationLoads.ApplyAsync(token, () => sizesRead, dbSizes => ViewerServerTab.ClientStep(timer, "utilization summary", () =>
             {
                 /* Free space % for the storage health score, from the latest database sizes. */
@@ -265,6 +252,7 @@ public partial class FinOpsTab
                 FinOpsProvisioningTrendGrid.ItemsSource = trend;
                 MarkShown(FinOpsProvisioningTrendGrid, server);
             }), Picked, () => ShowFailedRead(server, FinOpsProvisioningTrendGrid)));
+        return applied.Contains(true);
     }
 
     /// <summary>The page of a server with no utilization row: the empty text, and no figure of an earlier read.</summary>
@@ -472,13 +460,14 @@ public partial class FinOpsTab
         return () => IsPicked(server) && Equals(picker.Value, range);
     }
 
-    private async Task LoadFinOpsDatabaseResourcesAsync() => await LoadFinOpsDatabaseResourcesAsync(null);
+    private async Task<bool> LoadFinOpsDatabaseResourcesAsync() => await LoadFinOpsDatabaseResourcesAsync(null);
 
-    private async Task LoadFinOpsDatabaseResourcesAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsDatabaseResourcesAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
         var hoursBack = HoursBackFromPicker(FinOpsResourceUsageTimeRangeCombo);
-        await _finopsDatabaseResourcesLoads.RunAsync(
+        ReadParts[FinOpsDatabaseResourcesDataGrid].Reading(FinOpsResourceUsageTimeRangeCombo.Value);
+        return await _finopsDatabaseResourcesLoads.RunAsync(
             () => ViewerServerTab.Timed(timer, "database resources read", _dataService.GetDatabaseResourceUsageAsync(server.ServerId, hoursBack)),
             data => ViewerServerTab.ClientStep(timer, "database resources bind", () =>
             {
@@ -492,9 +481,9 @@ public partial class FinOpsTab
 
     // ── Database Sizes ──
 
-    private async Task LoadFinOpsDatabaseSizesAsync() => await LoadFinOpsDatabaseSizesAsync(null);
+    private async Task<bool> LoadFinOpsDatabaseSizesAsync() => await LoadFinOpsDatabaseSizesAsync(null);
 
-    private async Task LoadFinOpsDatabaseSizesAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsDatabaseSizesAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
         /* #8549: the table sizes read does not depend on the database sizes read, so it starts beside it. It started only after the sizes grid was
@@ -508,7 +497,7 @@ public partial class FinOpsTab
         var tablesRead = ViewerServerTab.Timed(timer, "table sizes read", _dataService.GetTableSizesAsync(server.ServerId, SelectedDatabaseFilter));
 
         var token = _finopsDatabaseSizesLoads.Begin();
-        await Task.WhenAll(
+        var applied = await Task.WhenAll(
             _finopsDatabaseSizesLoads.ApplyAsync(token, () => sizesRead, data => ViewerServerTab.ClientStep(timer, "database sizes bind", () =>
             {
                 _finopsDbSizesFilterMgr!.UpdateData(data);
@@ -522,6 +511,7 @@ public partial class FinOpsTab
             _finopsDatabaseSizesLoads.ApplyAsync(token, () => tablesRead,
                 rows => ViewerServerTab.ClientStep(timer, "table sizes bind", () => BindFinOpsTableSizes(rows, server)),
                 () => IsPicked(server), () => ShowFailedRead(server, FinOpsTableSizesDataGrid)));
+        return applied.Contains(true);
     }
 
     /// <summary>#6388: Table &amp; Index Sizes under the database files, the same shared read as the web's <c>get_table_index_sizes</c>
@@ -544,9 +534,9 @@ public partial class FinOpsTab
 
     // ── Version Store (PVS) ──
 
-    private async Task LoadFinOpsPvsStatsAsync() => await LoadFinOpsPvsStatsAsync(null);
+    private async Task<bool> LoadFinOpsPvsStatsAsync() => await LoadFinOpsPvsStatsAsync(null);
 
-    private async Task LoadFinOpsPvsStatsAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsPvsStatsAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
         /* #8549: the trend read does not depend on the grid's, so it starts beside it (it started only once the grid was bound). The grid is
@@ -558,7 +548,7 @@ public partial class FinOpsTab
         var trendRead = ViewerServerTab.Timed(timer, "version store trend read", _dataService.GetPvsTrendAsync(server.ServerId, DateTime.UtcNow.AddDays(-7), SelectedDatabaseFilter));
 
         var token = _finopsPvsLoads.Begin();
-        await Task.WhenAll(
+        var applied = await Task.WhenAll(
             _finopsPvsLoads.ApplyAsync(token, () => statsRead, stats => ViewerServerTab.ClientStep(timer, "version store grid bind", () =>
             {
                 var (data, secondaryNote) = stats;
@@ -575,6 +565,7 @@ public partial class FinOpsTab
                 RenderPvsTrendChart(trend);
                 MarkShown(FinOpsPvsTrendChart, server);
             }), () => IsPicked(server), () => ShowFailedRead(server, FinOpsPvsTrendChart)));
+        return applied.Contains(true);
     }
 
     /// <summary>
@@ -621,12 +612,12 @@ public partial class FinOpsTab
 
     // ── Application Connections ──
 
-    private async Task LoadFinOpsApplicationConnectionsAsync() => await LoadFinOpsApplicationConnectionsAsync(null);
+    private async Task<bool> LoadFinOpsApplicationConnectionsAsync() => await LoadFinOpsApplicationConnectionsAsync(null);
 
-    private async Task LoadFinOpsApplicationConnectionsAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsApplicationConnectionsAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
-        await _finopsAppConnectionsLoads.RunAsync(
+        return await _finopsAppConnectionsLoads.RunAsync(
             () => ViewerServerTab.Timed(timer, "application connections read", _dataService.GetApplicationConnectionsAsync(server.ServerId)),
             data => ViewerServerTab.ClientStep(timer, "application connections bind", () =>
             {
@@ -652,13 +643,14 @@ public partial class FinOpsTab
         return await _dataService.EmptyRangeClaimAsync(server.ServerId, collectorName, now.AddHours(-hoursBack), now, readRaw: true) ?? usual;
     }
 
-    private async Task LoadFinOpsHighImpactAsync() => await LoadFinOpsHighImpactAsync(null);
+    private async Task<bool> LoadFinOpsHighImpactAsync() => await LoadFinOpsHighImpactAsync(null);
 
-    private async Task LoadFinOpsHighImpactAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsHighImpactAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
         var hoursBack = HoursBackFromPicker(FinOpsHighImpactTimeRangeCombo);
-        await _finopsHighImpactLoads.RunAsync(
+        ReadParts[FinOpsHighImpactDataGrid].Reading(FinOpsHighImpactTimeRangeCombo.Value);
+        return await _finopsHighImpactLoads.RunAsync(
             async () =>
             {
                 var data = await ViewerServerTab.Timed(timer, "high impact queries read", _dataService.GetHighImpactQueriesAsync(server.ServerId, hoursBack));
@@ -679,26 +671,27 @@ public partial class FinOpsTab
 
     // ── Optimization (idle DBs + tempdb + wait categories + expensive queries + memory grants) ──
 
-    private async Task LoadFinOpsOptimizationAsync() => await LoadFinOpsOptimizationAsync(null);
+    private async Task<bool> LoadFinOpsOptimizationAsync() => await LoadFinOpsOptimizationAsync(null);
 
     /// <summary>#8549: the five panels load side by side, and each is booked on the load's clock by name (its read and its grid bind), so a slow
     /// Optimization says which panel was slow.</summary>
-    private async Task LoadFinOpsOptimizationAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsOptimizationAsync(ViewerLoadTimer? timer)
     {
         using var readFanOut = ViewerReadFanOut.Of(5);
 
-        await Task.WhenAll(
+        var applied = await Task.WhenAll(
             ViewerServerTab.Timed(timer, "idle databases panel", LoadFinOpsIdleDatabasesAsync()),
             ViewerServerTab.Timed(timer, "tempdb summary panel", LoadFinOpsTempdbSummaryAsync()),
             ViewerServerTab.Timed(timer, "wait categories panel", LoadFinOpsWaitCategorySummaryAsync()),
             ViewerServerTab.Timed(timer, "expensive queries panel", LoadFinOpsExpensiveQueriesAsync()),
             ViewerServerTab.Timed(timer, "memory grants panel", LoadFinOpsMemoryGrantEfficiencyAsync()));
+        return applied.Contains(true);
     }
 
-    private async Task LoadFinOpsIdleDatabasesAsync()
+    private async Task<bool> LoadFinOpsIdleDatabasesAsync()
     {
         var server = _server;
-        await _finopsIdleDatabasesLoads.RunAsync(
+        return await _finopsIdleDatabasesLoads.RunAsync(
             () => _dataService.GetIdleDatabaseReadAsync(server.ServerId),
             answer =>
             {
@@ -712,10 +705,10 @@ public partial class FinOpsTab
             () => IsPicked(server), () => ShowFailedRead(server, FinOpsIdleDatabasesDataGrid));
     }
 
-    private async Task LoadFinOpsTempdbSummaryAsync()
+    private async Task<bool> LoadFinOpsTempdbSummaryAsync()
     {
         var server = _server;
-        await _finopsTempdbLoads.RunAsync(
+        return await _finopsTempdbLoads.RunAsync(
             () => _dataService.GetTempdbSummaryAsync(server.ServerId),
             data =>
             {
@@ -726,11 +719,12 @@ public partial class FinOpsTab
             () => IsPicked(server), () => ShowFailedRead(server, FinOpsTempdbPressureDataGrid));
     }
 
-    private async Task LoadFinOpsWaitCategorySummaryAsync()
+    private async Task<bool> LoadFinOpsWaitCategorySummaryAsync()
     {
         var server = _server;
         var hoursBack = HoursBackFromPicker(FinOpsWaitStatsTimeRangeCombo);
-        await _finopsWaitCategoryLoads.RunAsync(
+        ReadParts[FinOpsWaitCategorySummaryDataGrid].Reading(FinOpsWaitStatsTimeRangeCombo.Value);
+        return await _finopsWaitCategoryLoads.RunAsync(
             async () =>
             {
                 var data = await _dataService.GetWaitCategorySummaryAsync(server.ServerId, hoursBack);
@@ -763,11 +757,12 @@ public partial class FinOpsTab
         FinOpsWaitCategorySummaryNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async Task LoadFinOpsExpensiveQueriesAsync()
+    private async Task<bool> LoadFinOpsExpensiveQueriesAsync()
     {
         var server = _server;
         var hoursBack = HoursBackFromPicker(FinOpsExpensiveQueriesTimeRangeCombo);
-        await _finopsExpensiveQueriesLoads.RunAsync(
+        ReadParts[FinOpsExpensiveQueriesDataGrid].Reading(FinOpsExpensiveQueriesTimeRangeCombo.Value);
+        return await _finopsExpensiveQueriesLoads.RunAsync(
             async () =>
             {
                 var data = await _dataService.GetExpensiveQueriesAsync(server.ServerId, hoursBack);
@@ -804,10 +799,10 @@ public partial class FinOpsTab
             : clamped ? coverageNote.TrimStart(',', ' ') : "";
     }
 
-    private async Task LoadFinOpsMemoryGrantEfficiencyAsync()
+    private async Task<bool> LoadFinOpsMemoryGrantEfficiencyAsync()
     {
         var server = _server;
-        await _finopsMemoryGrantLoads.RunAsync(
+        return await _finopsMemoryGrantLoads.RunAsync(
             async () =>
             {
                 /* The rows' days are counted in the selected time display on this server's clock, as every other time on the page reads. */
@@ -828,14 +823,14 @@ public partial class FinOpsTab
     /* Newest Server Inventory load wins: a read that finishes after a later one began is dropped (#5492 round 2). */
     private readonly FinOpsLoadSequence _finopsInventoryLoads = new();
 
-    private async Task LoadFinOpsServerInventoryAsync() { await LoadFinOpsServerInventoryAsync(null); }
+    private async Task<bool> LoadFinOpsServerInventoryAsync() { return await LoadFinOpsServerInventoryAsync(null); }
 
     /// <summary>#8549: the inventory read and the fleet metrics read are each booked on the load's clock by name.</summary>
-    private async Task LoadFinOpsServerInventoryAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsServerInventoryAsync(ViewerLoadTimer? timer)
     {
         var includeRemoved = FinOpsServerChoice.IncludeRemoved(FinOpsShowRemovedCheck.IsChecked);
         /* The list holds the whole fleet, so another picked server does not drop it. */
-        await _finopsInventoryLoads.RunAsync(
+        return await _finopsInventoryLoads.RunAsync(
             () => ReadServerInventoryAsync(includeRemoved, timer),
             servers =>
             {
@@ -980,7 +975,7 @@ public partial class FinOpsTab
     }
 
     /// <summary>Runs a FinOps loader with the same status-bar error surfacing the shell's <see cref="LoadInnerTabAsync"/> uses. The loader marks its own panels.</summary>
-    private async Task RunFinOpsLoad(Func<Task> loader)
+    private async Task RunFinOpsLoad(Func<Task<bool>> loader)
     {
         if (ServerSelector.SelectedItem is not DarlingServer server)
         {
@@ -990,8 +985,8 @@ public partial class FinOpsTab
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await loader();
-            ReportRefreshed(server);
+            var applied = await loader();
+            ReportRefreshed(server, applied);
         }
         catch (Exception ex)
         {

@@ -239,7 +239,8 @@ public partial class FinOpsTab : UserControl
 
     /// <summary>
     /// Loads the active FinOps sub-tab with an overlap guard mirroring the per-server tab's <c>RefreshActiveInnerTabAsync</c>.
-    /// A switch mid-load, of the sub-tab or of the server, bounces off the guard and the running loop reloads once more, so no sub-tab is left stale.
+    /// A sub-tab switch or a request mid-load bounces off the guard and the running loop reloads once more. Every control that switches the
+    /// server asks for a load itself, so the loop does not watch the server: it would read the new one twice.
     /// </summary>
     public async Task RefreshActiveSubTabAsync()
     {
@@ -258,16 +259,14 @@ public partial class FinOpsTab : UserControl
         try
         {
             int loadedTab;
-            DarlingServer loadedServer;
             do
             {
                 _refreshRequested = false;
                 loadedTab = FinOpsSubTabControl.SelectedIndex;
-                loadedServer = _server;
                 await LoadActiveSubTabGuardedAsync();
             }
             while (ServerSelector.SelectedItem is DarlingServer
-                && (_refreshRequested || FinOpsSubTabControl.SelectedIndex != loadedTab || !IsPicked(loadedServer)));
+                && (_refreshRequested || FinOpsSubTabControl.SelectedIndex != loadedTab));
         }
         finally
         {
@@ -303,10 +302,10 @@ public partial class FinOpsTab : UserControl
         var server = _server;
         try
         {
-            await LoadFinOpsAsync(timer);
+            var applied = await LoadFinOpsAsync(timer);
             /* #8549: the page's grids and cards are measured and drawn after the loader's own code, so the clock waits for that pass and the line names it. */
             await timer.SettleLayoutAsync(Dispatcher);
-            ReportRefreshed(server);
+            ReportRefreshed(server, applied);
         }
         catch (Exception ex)
         {
@@ -322,10 +321,10 @@ public partial class FinOpsTab : UserControl
         }
     }
 
-    /// <summary>The status line of a load that ended well. A load whose server is no longer picked showed nothing, so it says nothing.</summary>
-    private void ReportRefreshed(DarlingServer server)
+    /// <summary>The status line of a load that ended well. A load whose answers were all dropped showed nothing, so it says nothing.</summary>
+    private void ReportRefreshed(DarlingServer server, bool applied)
     {
-        if (IsPicked(server))
+        if (applied && IsPicked(server))
         {
             StatusChanged?.Invoke($"{server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
         }
