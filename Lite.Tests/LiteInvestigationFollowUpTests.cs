@@ -112,6 +112,26 @@ public sealed class LiteInvestigationFollowUpTests : IDisposable
         Assert.Single(swept.Failures);
     }
 
+    /// <summary>#13646: a follow-up that fails holds back no other, and opens once it can. Its expiry is past what the store can add up.</summary>
+    [Fact]
+    public async Task AFollowUpThatFails_HoldsBackNoOther_AndIsTriedAgain()
+    {
+        _now = DateTime.UtcNow;
+        var due = _now.AddHours(2);
+        var (refused, _) = await ReportAsync(7, 1, Iso(due));
+        var (other, _) = await ReportAsync(8, 1, Iso(due.AddMinutes(1)));
+        Exec($"UPDATE investigation_requests SET expires_at = TIMESTAMP '294246-01-01', opened_at = TIMESTAMP '1900-01-01' WHERE request_id = '{refused}'", _db);
+
+        _now = due.AddMinutes(5);
+        var swept = await _store.SweepAsync(Ct);
+        Assert.Equal(1, swept.FollowUps);
+        Assert.Contains(refused.ToString(), Assert.Single(swept.Failures).Step, StringComparison.Ordinal);
+        Assert.Equal(other.ToString(), Scalar("SELECT follow_up_of FROM investigation_requests WHERE follow_up_of IS NOT NULL"));
+
+        Exec($"UPDATE investigation_requests SET expires_at = TIMESTAMP '1900-01-02' WHERE request_id = '{refused}'", _db);
+        Assert.Equal(1, (await _store.SweepAsync(Ct)).FollowUps);
+    }
+
     [Fact]
     public async Task AFollowUp_OpensOnceAtItsTime_NamesTheEarlierRequest_AndItsBriefCarriesTheEarlierReport()
     {

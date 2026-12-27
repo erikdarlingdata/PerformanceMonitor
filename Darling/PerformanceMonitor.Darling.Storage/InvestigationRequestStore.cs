@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -282,7 +283,7 @@ UPDATE config.investigation_requests SET follow_up_condition = $2 WHERE request_
     /// <summary>#6009: how far before a module's change the counts' "before" side reaches.</summary>
     internal const string DeployCountsBeforeHours = "24";
 
-    /* #6008: the reported requests whose follow-up is due and not yet opened, oldest first. Locked, so two passes never open one twice. $1 now.
+    /* #6008: the reported requests whose follow-up is due and not yet opened, oldest first. $1 now.
        #6009: a request that names a module (follow_up_condition = 'module:db.schema.object') is also due when a collection of the last
        DeployReadWindowMinutes carries a modify_date for that module later than the report: a module's modify_date is the time it was last
        altered, so a later one means a deploy since the report, and no baseline is needed. Column 2 is that date (the newest), NULL for a
@@ -306,8 +307,12 @@ WHERE r.state = 'reported'
   AND (r.follow_up_at <= $1 OR d.changed_to IS NOT NULL)
   AND NOT EXISTS (SELECT 1 FROM config.investigation_requests AS f WHERE f.follow_up_of = r.request_id)
 ORDER BY r.follow_up_at, r.request_id
-LIMIT 50
-FOR UPDATE OF r SKIP LOCKED";
+LIMIT 50";
+
+    /* #13646: held while one follow-up opens. OpenFollowUpSql runs after it, so its check sees what a pass that held the lock before wrote:
+       two passes never open one twice. $1 the request. */
+    internal const string LockFollowUpSql = @"
+SELECT 1 FROM config.investigation_requests WHERE request_id = $1 FOR UPDATE SKIP LOCKED";
 
     /* #6009: the module's procedure stats around its change ($2, the new modify_date), split by collection_time against it: the 24 hours
        before it and from it up to now ($3). Per side: how many collections, executions, and the CPU and elapsed time those executions
@@ -341,6 +346,8 @@ SELECT $1, r.route_id, r.server_id, r.server_name, r.family, r.first_metric, r.s
        " + ChatKindCopySql + @"
 FROM config.investigation_requests AS r
 WHERE r.request_id = $2
+  AND r.state = 'reported'
+  AND NOT EXISTS (SELECT 1 FROM config.investigation_requests AS f WHERE f.follow_up_of = r.request_id)
 RETURNING route_id, server_id";
 
     /* #7659: a follow-up and a force check copy trigger_kind and the thread link only from a chat request; any other source opens an alert
@@ -1646,8 +1653,7 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
              await ExecAsync(connection, transaction, SweepExpireSql, cancellationToken, P(now))), cancellationToken);
         var resolved = await SweepStepAsync("the resolved journal", failures,
             (connection, transaction) => SweepResolvedAsync(connection, transaction, now, cancellationToken), cancellationToken);
-        var followUps = await SweepStepAsync("the follow-ups", failures,
-            (connection, transaction) => SweepFollowUpsAsync(connection, transaction, now, cancellationToken), cancellationToken);
+        var followUps = await SweepFollowUpsAsync(failures, now, cancellationToken);
         /* #7109: after the resolved journal, so an alert that resolved this pass voids its pending kill in the same pass. */
         var proposals = await SweepStepAsync("the action proposals", failures,
             (connection, transaction) => SweepProposalsAsync(connection, transaction, now, cancellationToken), cancellationToken);
@@ -1751,10 +1757,45 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     /// The follow-up sweep (#6008): for each reported request whose <c>follow_up_at</c> has come and that has no follow-up yet,
     /// opens a new request that names it in <c>follow_up_of</c> and journals one <c>follow_up</c> event for the new request,
     /// once per earlier request. It runs as the store owner because the journal's trigger refuses event rows from every other
-    /// role. Returns the follow-ups opened.
+    /// role. Each follow-up opens in a transaction of its own (#13646): one that fails is named in <paramref name="failures"/>, stays due and
+    /// holds back no other (<see cref="InvestigationSweepBackoff"/>). Returns the follow-ups opened.
     /// </summary>
-    private async Task<int> SweepFollowUpsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
-        CancellationToken cancellationToken)
+    private async Task<int> SweepFollowUpsAsync(List<InvestigationSweepFailure> failures, DateTime now, CancellationToken cancellationToken)
+    {
+        var due = await SweepStepAsync("the list of follow-ups", failures,
+            (connection, transaction) => DueFollowUpsAsync(connection, transaction, now, cancellationToken), cancellationToken);
+        if (due is null)
+        {
+            return 0;
+        }
+
+        var opened = 0;
+        var started = Stopwatch.GetTimestamp();
+        var first = true;
+        foreach (var (earlier, changedTo) in _followUpBackoff.Take(due, d => d.Id))
+        {
+            if (!first && Stopwatch.GetElapsedTime(started) >= FollowUpsStartWithin)
+            {
+                break;
+            }
+
+            first = false;
+            var failed = failures.Count;
+            opened += await SweepStepAsync($"the follow-up of request {earlier:D}", failures,
+                (connection, transaction) => OpenFollowUpAsync(connection, transaction, earlier, changedTo, now, cancellationToken), cancellationToken);
+            _followUpBackoff.Record(earlier, failures.Count > failed);
+        }
+
+        return opened;
+    }
+
+    private readonly InvestigationSweepBackoff _followUpBackoff = new();
+
+    /// <summary>How long into its follow-ups a sweep still starts another one (#13646). The rest stay due for the next pass.</summary>
+    internal TimeSpan FollowUpsStartWithin { get; init; } = TimeSpan.FromSeconds(15);
+
+    private async Task<List<(Guid Id, DateTime? ChangedTo)>> DueFollowUpsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        DateTime now, CancellationToken cancellationToken)
     {
         var due = new List<(Guid Id, DateTime? ChangedTo)>();
         await using (var candidates = Command(connection, transaction, DueFollowUpsSql, P(now)))
@@ -1766,32 +1807,48 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
             }
         }
 
-        foreach (var (earlier, changedTo) in due)
+        return due;
+    }
+
+    /// <summary>Opens the follow-up of one request. Returns 1, or 0 when another pass holds it or opened it first.</summary>
+    private async Task<int> OpenFollowUpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid earlier, DateTime? changedTo,
+        DateTime now, CancellationToken cancellationToken)
+    {
+        await using (var hold = Command(connection, transaction, LockFollowUpSql, P(earlier)))
         {
-            /* #6009: opened by a deploy when the module's modify_date moved, whatever the time says; the time ending is the rest. */
-            var deployed = changedTo is not null;
-            var followUpId = Guid.NewGuid();
-            int routeId, serverId;
-            await using (var insert = Command(connection, transaction, OpenFollowUpSql, P(followUpId), P(earlier), P(now)))
-            await using (var returned = await insert.ExecuteReaderAsync(cancellationToken))
+            if (await hold.ExecuteScalarAsync(cancellationToken) is null)
             {
-                await returned.ReadAsync(cancellationToken);
-                routeId = returned.GetInt32(0);
-                serverId = returned.GetInt32(1);
+                return 0;
             }
-
-            await ExecAsync(connection, transaction, CopyFollowUpAlertsSql, cancellationToken, P(followUpId), P(earlier));
-            await ExecAsync(connection, transaction, CopyAskersSql, cancellationToken, P(followUpId), P(earlier));
-            if (deployed)
-            {
-                await WriteDeployEvidenceAsync(connection, transaction, followUpId, earlier, changedTo!.Value, now, cancellationToken);
-            }
-
-            await JournalAsync(connection, transaction, now, followUpId, routeId, serverId, InvestigationEvents.FollowUp, "service",
-                null, "{\"follow_up_of\":\"" + earlier.ToString("D") + "\",\"trigger\":\"" + (deployed ? "deploy" : "time") + "\"}", InvestigationEvents.FollowUpOnceKey(earlier), cancellationToken);
         }
 
-        return due.Count;
+        /* #6009: opened by a deploy when the module's modify_date moved, whatever the time says; the time ending is the rest. */
+        var deployed = changedTo is not null;
+        var followUpId = Guid.NewGuid();
+        int routeId, serverId;
+        await using (var insert = Command(connection, transaction, OpenFollowUpSql, P(followUpId), P(earlier), P(now)))
+        await using (var returned = await insert.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await returned.ReadAsync(cancellationToken))
+            {
+                return 0;
+            }
+
+            routeId = returned.GetInt32(0);
+            serverId = returned.GetInt32(1);
+        }
+
+        await ExecAsync(connection, transaction, CopyFollowUpAlertsSql, cancellationToken, P(followUpId), P(earlier));
+        await ExecAsync(connection, transaction, CopyAskersSql, cancellationToken, P(followUpId), P(earlier));
+        if (deployed)
+        {
+            await WriteDeployEvidenceAsync(connection, transaction, followUpId, earlier, changedTo!.Value, now, cancellationToken);
+        }
+
+        await JournalAsync(connection, transaction, now, followUpId, routeId, serverId, InvestigationEvents.FollowUp, "service",
+            null, "{\"follow_up_of\":\"" + earlier.ToString("D") + "\",\"trigger\":\"" + (deployed ? "deploy" : "time") + "\"}", InvestigationEvents.FollowUpOnceKey(earlier), cancellationToken);
+
+        return 1;
     }
 
     /// <summary>

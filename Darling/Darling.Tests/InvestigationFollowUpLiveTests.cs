@@ -200,6 +200,37 @@ VALUES (ARRAY[7], $1, $2, 'script', 'test')", connection))
         });
     }
 
+    /// <summary>#13646: a follow-up the store refuses holds back no other. It is named in the failures, tried on the next pass, then sits one
+    /// out, and opens once the store takes it.</summary>
+    [Fact]
+    public async Task AFollowUpThatFails_HoldsBackNoOther_AndIsTriedAgain()
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var due = DateTime.UtcNow.AddHours(1);
+            var refused = await ClaimedAsync(store, "blocking", ct);
+            await SubmitAsync(store, refused, At(due), ct);
+            var other = await ClaimedAsync(store, "resources", ct, "High CPU");
+            await SubmitAsync(store, other, At(due.AddMinutes(1)), ct);
+            await ScalarAsync(connection, $@"CREATE FUNCTION config.refuse_follow_up() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+CREATE TRIGGER refuse_follow_up BEFORE INSERT ON config.investigation_requests FOR EACH ROW
+WHEN (NEW.follow_up_of = '{refused.Id}') EXECUTE FUNCTION config.refuse_follow_up()", ct);
+
+            var later = new InvestigationRequestStore(dataSource, 30, () => due.AddMinutes(5));
+            var swept = await later.SweepAsync(ct);
+            Assert.Equal(1, swept.FollowUps);
+            Assert.Contains(refused.Id.ToString(), Assert.Single(swept.Failures).Step, StringComparison.Ordinal);
+            Assert.Equal(other.Id.ToString(), await ScalarAsync(connection, "SELECT string_agg(follow_up_of::text, ',') FROM config.investigation_requests WHERE follow_up_of IS NOT NULL", ct));
+
+            Assert.Single((await later.SweepAsync(ct)).Failures);
+            Assert.Empty((await later.SweepAsync(ct)).Failures);
+
+            await ScalarAsync(connection, "DROP TRIGGER refuse_follow_up ON config.investigation_requests", ct);
+            Assert.Equal(1, (await later.SweepAsync(ct)).FollowUps);
+            Assert.Equal(0, (await later.SweepAsync(ct)).FollowUps);
+        });
+    }
+
     /// <summary>#13433: a sweep that has time for one check takes the oldest force, and after that one failed, the other force first.</summary>
     [Fact]
     public async Task AForceCheckThatFailed_GoesAfterTheOthers_OnTheNextSweep()
