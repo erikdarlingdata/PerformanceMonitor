@@ -390,11 +390,9 @@ public static class WaitPileupEvaluator
     }
 
     /// <summary>
-    /// The oldest snapshot <c>collection_time</c> that <see cref="Read"/> can match at <paramref name="now"/>: the oldest
-    /// judged run less <see cref="MatchTolerance"/>, so a collection stamped a moment before the run's start is still found.
-    /// Null when <see cref="Read"/> makes no evaluation. The adapters floor the counts read here instead of reading the
-    /// whole lookback (#10153). When one of these runs is in <paramref name="partialPasses"/> it is
-    /// <see cref="SnapshotPassReach.LastCaptureMinutes"/> earlier, for the older captures of the databases that run lacks (#13698).
+    /// The oldest <c>collection_time</c> <see cref="Read"/> can match at <paramref name="now"/>, where the adapters floor the counts read
+    /// (#10153): the oldest judged run less <see cref="MatchTolerance"/>, and <see cref="SnapshotPassReach.LastCaptureMinutes"/> earlier
+    /// when a judged run is in <paramref name="partialPasses"/> (#13698). Null when <see cref="Read"/> makes no evaluation.
     /// </summary>
     public static DateTime? CountsFloor(
         IReadOnlyList<DateTime> runTimes, DateTime now, int windowMinutes, IReadOnlyList<SnapshotPassReach.PartialPass>? partialPasses = null)
