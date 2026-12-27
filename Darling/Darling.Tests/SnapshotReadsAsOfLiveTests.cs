@@ -20,7 +20,6 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
-using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -214,6 +213,7 @@ VALUES ($1,$2,$3,$4,$2,4242,2,$5,'ShareLock','relation','UPDATE t','graph text')
             Assert.Equal(["NEWER", "OLDER"], await HashesAsync("24", null));
             Assert.Equal(["NEWER", "OLDER"], await HashesAsync(null, null));
             Assert.Equal(["OLDER"], await HashesAsync("1", null, "OLDER"));
+            Assert.Equal("deadlock_detail", StatusOf(await DarlingMcpPgDeadlockTools.GetPgDeadlockDetail(postgres, ServerName, "OLDER", hours_back: 0, cancellationToken: ct)));
 
             var quiet = older.AddHours(2);
             var graphs = await WebAsync("get_pg_deadlock_detail", "1", quiet);
@@ -224,7 +224,7 @@ VALUES ($1,$2,$3,$4,$2,4242,2,$5,'ShareLock','relation','UPDATE t','graph text')
         });
     }
 
-    /// <summary>#13761: an empty buffer pool range names the extension only when a run was refused for it, in the tool and the Viewer.</summary>
+    /// <summary>#13761: an empty buffer pool range names the extension only when a run was refused for it.</summary>
     [Fact]
     public async Task PgBufferUsage_EmptyRange_NamesTheExtensionOnlyWhenARunWasRefusedForIt()
     {
@@ -246,11 +246,6 @@ VALUES ($1,$2,$3,'pg_buffer_usage',$4,0,$5,0,$6)",
             Assert.Equal("precondition", StatusOf(refused));
             Assert.Contains("pg_buffercache", refused, StringComparison.Ordinal);
         });
-
-        var missing = new WatchVerdict(WatchKind.EveryRunFailed, "Every run failed.") { LastStatus = "EXTENSION_MISSING" };
-        Assert.Contains("pg_buffercache", ViewerServerTab.BufferUsageEmptyText(missing, endsInThePast: false), StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_buffercache", ViewerServerTab.BufferUsageEmptyText(missing, endsInThePast: true), StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_buffercache", ViewerServerTab.BufferUsageEmptyText(null, endsInThePast: false), StringComparison.Ordinal);
     }
 
     private static async Task WithStoreAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)

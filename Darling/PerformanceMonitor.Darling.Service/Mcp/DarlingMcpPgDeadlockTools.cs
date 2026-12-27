@@ -205,11 +205,11 @@ public sealed class DarlingMcpPgDeadlockTools
         if (asOfError != null) return asOfError;
 
         (DateTime Start, DateTime End, int Hours)? window = null;
-        if (hours_back is { } hours)
+        if (hours_back is { } hours && string.IsNullOrWhiteSpace(deadlock_hash))
         {
             var validation = DarlingReadWindow.Validate(hours, as_of, out var windowEnd);
             if (validation != null) return validation;
-            if (string.IsNullOrWhiteSpace(deadlock_hash)) window = (windowEnd.AddHours(-hours), windowEnd, hours);
+            window = (windowEnd.AddHours(-hours), windowEnd, hours);
         }
 
         var limitError = McpHelpers.ValidateTop(limit);
