@@ -107,6 +107,178 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         Assert.Equal(expected == ProvisioningVerdict.UnderProvisioned, hasNote);
     });
 
+    /// <summary>#13432: a primary that failed over three days ago is judged on its days as primary and not on its days as secondary, the day of the
+    /// failover says so, a day with no role row takes the newest one before it, and the day before the first one takes none.</summary>
+    [Fact]
+    public Task AFailover_ChangesTheVerdict_OnlyFromItsOwnDayOn() => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            foreach (var (daysBack, hour, role) in new[] { (5, 1, "Primary"), (3, 1, "Primary"), (3, 20, "Secondary"), (1, 1, "Secondary") })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, ag_replica_role) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, $5)",
+                    CollectionIdGenerator.Next(), today.AddDays(-daysBack).AddHours(hour), ServerId, ServerName, role);
+            }
+        }
+
+        var trend = await DarlingFinOpsUtilizationReader.GetProvisioningTrendAsync(dataSource, ServerId, 30, ct);
+
+        /* One CPU sample a day: a judged day reads NOT_ENOUGH_DATA. */
+        Assert.Equal(
+            ["NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_JUDGED_ROLE_CHANGED", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY"],
+            trend.Select(r => r.Status));
+        Assert.NotNull(trend[3].StatusReason);
+    });
+
+    /// <summary>#13432: server_properties is read once a day, so the day of a failover holds one role there. The minute rows of the availability
+    /// group hold both, and only the row of the connected replica counts.</summary>
+    [Fact]
+    public Task AFailoverDay_IsSeenInTheAvailabilityGroupRows_WhenThePropertiesHoldOneRoleADay() => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var daysBack = 6; daysBack >= 1; daysBack--)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, ag_replica_role) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, $5)",
+                    CollectionIdGenerator.Next(), today.AddDays(-daysBack).AddHours(2), ServerId, ServerName, daysBack >= 3 ? "Primary" : "Secondary");
+            }
+            foreach (var (daysBack, hour, role) in new[] { (6, 1, "PRIMARY"), (4, 1, "PRIMARY"), (3, 1, "PRIMARY"), (3, 20, "SECONDARY"), (2, 1, "SECONDARY"), (1, 1, "SECONDARY") })
+            {
+                foreach (var isLocal in new[] { true, false })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1, $2, $3, $4, 'ag', $5, $6, $7)",
+                        CollectionIdGenerator.Next(), today.AddDays(-daysBack).AddHours(hour), ServerId, ServerName, isLocal ? "one" : "two",
+                        isLocal ? role : role == "PRIMARY" ? "SECONDARY" : "PRIMARY", isLocal);
+                }
+            }
+        }
+
+        var trend = await DarlingFinOpsUtilizationReader.GetProvisioningTrendAsync(dataSource, ServerId, 30, ct);
+
+        Assert.Equal(
+            ["NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_JUDGED_ROLE_CHANGED", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY"],
+            trend.Select(r => r.Status));
+    });
+
+    /// <summary>#13432: the 24-hour verdict and the right-sizing rows take the roles of the window from the availability group rows, while the newest
+    /// server_properties row still holds the role from before the failover. Without such rows that row answers.</summary>
+    [Theory]
+    [InlineData("Primary", "PRIMARY", "SECONDARY", ProvisioningVerdict.NotJudgedRoleChanged, "role changed")]
+    [InlineData("Secondary", "SECONDARY", "PRIMARY", ProvisioningVerdict.NotJudgedRoleChanged, "role changed")]
+    [InlineData("Secondary", "PRIMARY", "PRIMARY", ProvisioningVerdict.RightSized, null)]
+    [InlineData("Secondary", null, null, ProvisioningVerdict.NotJudgedSecondary, "secondary replica")]
+    public Task TheLast24Hours_TakeTheirRolesFromTheAvailabilityGroupRows(string storedRole, string? before, string? after, string verdict, string? finding) => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var i = 1; i <= 12; i++)
+                await SeedCpuAsync(connection, nowUtc.AddMinutes(-i), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, ag_replica_role) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, $5)",
+                CollectionIdGenerator.Next(), nowUtc.AddHours(-25), ServerId, ServerName, storedRole);
+            foreach (var (minutesBack, role) in new[] { (180, before), (60, after) })
+            {
+                if (role is null) continue;
+                foreach (var isLocal in new[] { true, false })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1, $2, $3, $4, 'ag', $5, $6, $7)",
+                        CollectionIdGenerator.Next(), nowUtc.AddMinutes(-minutesBack), ServerId, ServerName, isLocal ? "one" : "two",
+                        isLocal ? role : role == "PRIMARY" ? "SECONDARY" : "PRIMARY", isLocal);
+                }
+            }
+        }
+
+        using var doc = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(dataSource, "utilization", ServerName, 24, 10, cancellationToken: ct));
+        Assert.Equal(verdict, doc.RootElement.GetProperty("verdict").GetString());
+        var reason = doc.RootElement.GetProperty("verdict_reason").GetString()!;
+        Assert.Equal(verdict == ProvisioningVerdict.NotJudgedRoleChanged, reason.Contains("only a part of the last 24 hours", StringComparison.Ordinal));
+
+        var hardware = (await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, ServerId, 1000m, 30, cancellationToken: ct)).Where(r => r.Category == "Hardware").ToList();
+        if (finding is null)
+            Assert.DoesNotContain(hardware, r => r.Finding.StartsWith("Availability Group", StringComparison.Ordinal));
+        else
+            Assert.Contains(finding, Assert.Single(hardware).Finding, StringComparison.Ordinal);
+    });
+
+    /// <summary>#13443: memory collection stopped 30 hours ago with 80% of the memory stolen, and CPU goes on. The old reading decides neither
+    /// today's verdict nor the score, and the answer gives its time.</summary>
+    [Fact]
+    public Task AMemoryReadingFromBeforeTheWindow_DecidesNothing_AndIsNamedWithItsTime() => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var old = nowUtc.AddHours(-30);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var i = 1; i <= 12; i++)
+                await SeedCpuAsync(connection, nowUtc.AddMinutes(-i), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE memory_stats SET collection_time = $2, total_server_memory_mb = 1000, target_server_memory_mb = 1000, buffer_pool_mb = 200 WHERE server_id = $1", ServerId, old);
+        }
+
+        using var doc = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(dataSource, "utilization", ServerName, 24, 10, cancellationToken: ct));
+        Assert.Equal(ProvisioningVerdict.RightSized, doc.RootElement.GetProperty("verdict").GetString());
+        Assert.Contains(old.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), doc.RootElement.GetProperty("verdict_reason").GetString(), StringComparison.Ordinal);
+        Assert.True(!doc.RootElement.TryGetProperty("health_score", out var score) || score.ValueKind == JsonValueKind.Null);
+
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        var inventory = (await DarlingFinOpsInventoryReader.GetServerMetricsAsync(dataSource, rollups, coverage, 30, cancellationToken: ct))[ServerId];
+        Assert.Equal((ProvisioningVerdict.RightSized, (int?)null), (inventory.ProvisioningStatus, inventory.HealthScore));
+
+        /* With no CPU sample either there is no verdict, and the old reading still shows its time. */
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM cpu_utilization_stats WHERE server_id = $1", ServerId);
+        var time = old.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        using var noCpu = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(dataSource, "utilization", ServerName, 24, 10, cancellationToken: ct));
+        Assert.Contains(time, noCpu.RootElement.GetProperty("verdict_reason").GetString(), StringComparison.Ordinal);
+        var dto = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, ServerId, 30, ct);
+        Assert.Contains(time, FinOpsUtilizationFigures.Explanation(dto!, CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    });
+
+    /// <summary>#13616: the inventory takes the role from the newest availability group snapshot since the properties row, so a failover shows at once.
+    /// A second group this server is a secondary of, a RESOLVING row and a snapshot from before the properties row change nothing.</summary>
+    [Theory]
+    [InlineData("Secondary", "SECONDARY", "PRIMARY", "Primary", ProvisioningVerdict.RightSized)]
+    [InlineData("Primary", "PRIMARY", "SECONDARY", "Secondary", ProvisioningVerdict.NotJudgedSecondary)]
+    [InlineData("Secondary", null, null, "Secondary", ProvisioningVerdict.NotJudgedSecondary)]
+    [InlineData("Primary", "SECONDARY", null, "Primary", ProvisioningVerdict.RightSized)]
+    public Task TheInventoryRole_IsTheNewestSnapshotSinceThePropertiesRow(string storedRole, string? before, string? after, string role, string verdict) => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var i = 1; i <= 12; i++)
+                await SeedCpuAsync(connection, nowUtc.AddMinutes(-i), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, ag_replica_role) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, $5)",
+                CollectionIdGenerator.Next(), nowUtc.AddHours(-6), ServerId, ServerName, storedRole);
+            foreach (var (hoursBack, group, local) in new[] { (7, "ag", before), (4, "ag", after), (4, "ag2", after is null ? null : "SECONDARY"), (1, "ag", after is null ? null : "RESOLVING") })
+            {
+                if (local is null) continue;
+                foreach (var isLocal in new[] { true, false })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                        CollectionIdGenerator.Next(), nowUtc.AddHours(-hoursBack), ServerId, ServerName, group, isLocal ? "one" : "two",
+                        isLocal ? local : local == "PRIMARY" ? "SECONDARY" : "PRIMARY", isLocal);
+                }
+            }
+        }
+
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        var metrics = await DarlingFinOpsInventoryReader.GetServerMetricsAsync(dataSource, rollups, coverage, 30, cancellationToken: ct);
+        var row = (await DarlingFinOpsInventoryReader.GetServerInventoryAsync(dataSource, 30, cancellationToken: ct)).Single(r => r.ServerId == ServerId);
+        var facts = await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(dataSource, ServerId, 30, ct);
+
+        Assert.Equal((role, verdict, role), (row.AgReplicaRole, metrics[ServerId].ProvisioningStatus, facts?.AgReplicaRole));
+    });
+
     private static DateTime[] SevenDays(DateTime today) => Enumerable.Range(0, 7).Select(i => today.AddDays(i - 6)).ToArray();
 
     private static async Task WithStoreAsync(Func<NpgsqlDataSource, DateTime, CancellationToken, Task> body)

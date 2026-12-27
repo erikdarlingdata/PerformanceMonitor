@@ -33,7 +33,15 @@ public sealed record WaitCategorySummary(
 /// <summary>One of the most expensive statements by total CPU over the window.</summary>
 public sealed record ExpensiveQuery(
     string DatabaseName, long TotalCpuMs, decimal AvgCpuMsPerExec, long TotalReads, double AvgReadsPerExec,
-    long Executions, string QueryPreview, string FullQueryText, string? QueryPlanXml, string? QueryHash = null);
+    long Executions, string QueryPreview, string FullQueryText, string? QueryPlanXml, string? QueryHash = null)
+{
+    /// <summary>The CPU of every query in the window, not only of the listed ones: what a cost share is a share of (#13509).</summary>
+    public decimal WindowCpuMs { get; init; }
+
+    /// <summary>The first good run of the query collector in the window (naive UTC), or the first stored sample when no run is logged: the budget
+    /// does not start before it (#13509).</summary>
+    public DateTime? FirstCollectionUtc { get; init; }
+}
 
 /// <summary>
 /// The FinOps Optimization reads: idle databases, the tempdb summary, wait time by category and the most expensive queries.
@@ -487,6 +495,7 @@ WITH grp AS (
         SUM(f.delta_worker_time) AS cpu,
         SUM(f.delta_logical_reads) AS reads,
         SUM(f.delta_execution_count) AS execs,
+        MIN(f.collection_time) AS first_at,
         MAX(f.query_hash) AS query_hash,
         MAX(f.query_plan_xml) AS inline_plan,
         BOOL_OR(f.query_plan_xml IS NULL) AS has_row_without_inline_plan
@@ -494,7 +503,6 @@ WITH grp AS (
     WHERE f.server_id = $1
     AND   f.collection_time >= $2
     AND   f.delta_worker_time IS NOT NULL
-    AND   f.delta_worker_time > 0
     AND   f.{TimescaleSupport.IntervalHonestSourceFilter}
     GROUP BY
         f.database_name,
@@ -502,6 +510,8 @@ WITH grp AS (
         f.query_text,
         f.query_text_digest,
         f.query_plan_digest
+    /* #13509: a sample with no CPU keeps its executions and reads. A group with none of the three adds nothing. */
+    HAVING SUM(f.delta_worker_time) > 0 OR SUM(f.delta_execution_count) > 0 OR SUM(f.delta_logical_reads) > 0
 ),
 resolved AS (
     SELECT
@@ -514,7 +524,8 @@ resolved AS (
         g.query_hash,
         g.plan_digest,
         g.inline_plan,
-        g.has_row_without_inline_plan
+        g.has_row_without_inline_plan,
+        g.first_at
     FROM grp AS g
 ),
 top AS (
@@ -531,6 +542,7 @@ top AS (
         database_name,
         sql_handle,
         query_text
+    HAVING SUM(cpu) > 0
     ORDER BY SUM(cpu) DESC, database_name, sql_handle, query_text
     LIMIT $3
 )
@@ -546,7 +558,15 @@ SELECT
     MAX(GREATEST(r.inline_plan, CASE WHEN r.has_row_without_inline_plan THEN p.query_plan_xml END)) AS query_plan_xml,
     /* #9802: the largest stored plan, in the form PostgreSQL 16 and 17 run too, which have no max(bytea). */
     {ByteaMaxSql.Before}p.query_plan_gz{ByteaMaxSql.After} AS query_plan_gz,
-    t.query_hash
+    t.query_hash,
+    (SELECT SUM(a.cpu) FROM resolved AS a) / 1000.0 AS window_cpu_ms,
+    /* #13509: the read starts at the first good run of the collector: a run that found nothing stores no row. The first row stands in for a missing log. */
+    COALESCE((SELECT MIN(l.collection_time)
+              FROM v_collection_log AS l
+              WHERE l.server_id = $1
+              AND   l.collector_name = 'query_stats'
+              AND   l.status = 'SUCCESS'
+              AND   l.collection_time >= $2), (SELECT MIN(a.first_at) FROM resolved AS a)) AS read_from
 FROM top AS t
 JOIN resolved AS r
     ON  r.database_name IS NOT DISTINCT FROM t.database_name
@@ -602,7 +622,7 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_text";
     /// <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>, the partial leading hour and the unmaterialized tail from raw.
     /// Statements rank at (database, sql_handle, query_hash), and only the top N have text and plan read, newest sample first.
     /// <para>Unlike raw: literal variants sharing a hash are one row, one text with two hashes is two, and CPU ties break on
-    /// the hash. Executions, reads and averages also count samples with no CPU delta. CPU, ranking and window are the same.
+    /// the hash. Executions, reads and averages also count samples with an unknown CPU delta. CPU, ranking and window are the same.
     /// Text and plan are the newest sample's that has one, not the greatest plan. A NULL query_hash reads no text or plan.</para>
     /// </summary>
     public static string ExpensiveQueriesSqlFor(ExpensiveQueriesRoute route)
@@ -613,7 +633,7 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_text";
 
         return $@"
 WITH parts AS (
-    SELECT f.database_name, f.sql_handle, f.query_hash,
+    SELECT f.database_name, f.sql_handle, f.query_hash, f.bucket AS first_at,
            f.worker_time_sum AS cpu, f.logical_reads_sum AS reads, f.execution_count_sum AS execs
     FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f
     WHERE f.server_id = $1
@@ -622,7 +642,7 @@ WITH parts AS (
 
     UNION ALL
 
-    SELECT database_name, sql_handle, query_hash, delta_worker_time, delta_logical_reads, delta_execution_count
+    SELECT database_name, sql_handle, query_hash, collection_time, delta_worker_time, delta_logical_reads, delta_execution_count
     FROM query_stats
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -631,7 +651,7 @@ WITH parts AS (
 
     UNION ALL
 
-    SELECT database_name, sql_handle, query_hash, delta_worker_time, delta_logical_reads, delta_execution_count
+    SELECT database_name, sql_handle, query_hash, collection_time, delta_worker_time, delta_logical_reads, delta_execution_count
     FROM query_stats
     WHERE server_id = $1
     AND   collection_time >= {trailing}
@@ -639,7 +659,8 @@ WITH parts AS (
 ),
 top AS (
     SELECT database_name, sql_handle, query_hash,
-           SUM(cpu) AS cpu, SUM(reads) AS reads, SUM(execs) AS executions
+           SUM(cpu) AS cpu, SUM(reads) AS reads, SUM(execs) AS executions,
+           SUM(SUM(cpu)) OVER () AS window_cpu, MIN(MIN(first_at)) OVER () AS first_sample
     FROM parts
     GROUP BY database_name, sql_handle, query_hash
     HAVING SUM(cpu) > 0
@@ -657,7 +678,15 @@ SELECT
     tx.query_text AS full_query_text,
     pl.query_plan_xml,
     pl.query_plan_gz,
-    t.query_hash
+    t.query_hash,
+    t.window_cpu / 1000.0 AS window_cpu_ms,
+    /* #13509: the read starts at the first good run of the collector: a run that found nothing stores no row. The first row stands in for a missing log. */
+    COALESCE((SELECT MIN(l.collection_time)
+              FROM v_collection_log AS l
+              WHERE l.server_id = $1
+              AND   l.collector_name = 'query_stats'
+              AND   l.status = 'SUCCESS'
+              AND   l.collection_time >= $2), t.first_sample) AS read_from
 FROM top AS t
 LEFT JOIN LATERAL (
     SELECT COALESCE(q.query_text, d.query_text) AS query_text
@@ -718,7 +747,11 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_hash";
                 PayloadDimensions.ResolveContent(
                     reader.IsDBNull(8) ? null : reader.GetString(8),
                     reader.IsDBNull(9) ? null : reader.GetFieldValue<byte[]>(9)),
-                reader.IsDBNull(10) ? null : reader.GetString(10)));
+                reader.IsDBNull(10) ? null : reader.GetString(10))
+            {
+                WindowCpuMs = reader.IsDBNull(11) ? 0m : Convert.ToDecimal(reader.GetValue(11), CultureInfo.InvariantCulture),
+                FirstCollectionUtc = reader.IsDBNull(12) ? null : reader.GetDateTime(12)
+            });
         }
         return items;
     }

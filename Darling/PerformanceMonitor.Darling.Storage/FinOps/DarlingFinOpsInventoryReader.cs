@@ -96,7 +96,8 @@ cpu_24h AS (
     /// <summary>The newest memory row per server.</summary>
     private const string MemoryLatestCte = @"/* The worker counts feed the verdict (memory_ratio used to feed this read's own CASE, and that CASE was the #2246 bug), and the
    physical memory and buffer pool of the same newest row feed the health score, exactly as the Utilization read takes them
-   (DarlingFinOpsUtilizationReader). A server with no memory row has no row here (CROSS JOIN LATERAL), no Utilization card and no score. */
+   (DarlingFinOpsUtilizationReader). A server with no memory row in the 24 hours has no row here (CROSS JOIN LATERAL), so an old reading
+   decides neither the verdict nor the score (#13443). */
 mem_latest AS (
     SELECT
         s.server_id,
@@ -111,6 +112,7 @@ mem_latest AS (
         SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, target_server_memory_mb
         FROM v_memory_stats
         WHERE server_id = s.server_id
+        AND   collection_time >= $1
         ORDER BY collection_time DESC
         LIMIT 1
     ) AS latest
@@ -232,22 +234,36 @@ idle_dbs AS (
     st.free_mb,
     c.cpu_samples,
     m.total_server_memory_mb,
-    props.ag_replica_role,
+    COALESCE(ag_role.ag_replica_role, props.ag_replica_role),
     m.target_server_memory_mb
 FROM servers s
 LEFT JOIN LATERAL (
-    SELECT engine_edition, edition, ag_replica_role
+    SELECT server_id, collection_time, engine_edition, edition, ag_replica_role
     FROM server_properties
     WHERE server_id = s.server_id
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
+" + NewestAgRoleJoin + @"
 LEFT JOIN cpu_24h c ON c.server_id = s.server_id
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN storage_totals st ON st.server_id = s.server_id
 LEFT JOIN idle_dbs id ON id.server_id = s.server_id
 LEFT JOIN grants g ON g.server_id = s.server_id
 WHERE s.server_id <> 0";
+
+    /// <summary>The local replica's role from the newest Availability Group snapshot taken since the <c>props</c> row (#13616), in that row's
+    /// spelling. The primary of any group reads Primary, RESOLVING and an unknown role are neither. No row: the <c>props</c> role stands.</summary>
+    internal const string NewestAgRoleJoin = @"LEFT JOIN LATERAL (
+    SELECT CASE a.role_desc WHEN 'PRIMARY' THEN 'Primary' ELSE 'Secondary' END AS ag_replica_role
+    FROM ag_replica_states AS a
+    WHERE a.server_id = props.server_id
+    AND   a.collection_time >= props.collection_time
+    AND   a.is_local
+    AND   a.role_desc IN ('PRIMARY', 'SECONDARY')
+    ORDER BY a.collection_time DESC, a.role_desc
+    LIMIT 1
+) AS ag_role ON true";
 
     /// <summary>The per-server memory, grant and property columns the fleet read selects, in <see cref="FleetQueries.Base"/>'s order: server id, max workers,
     /// current workers, grant waiters, grant timeouts, forced grants, grant utilization, engine edition, edition, physical memory, buffer pool, the
@@ -267,16 +283,17 @@ SELECT
     m.buffer_pool_mb,
     m.server_id AS mem_server_id,
     m.total_server_memory_mb,
-    props.ag_replica_role,
+    COALESCE(ag_role.ag_replica_role, props.ag_replica_role),
     m.target_server_memory_mb
 FROM servers s
 LEFT JOIN LATERAL (
-    SELECT engine_edition, edition, ag_replica_role
+    SELECT server_id, collection_time, engine_edition, edition, ag_replica_role
     FROM server_properties
     WHERE server_id = s.server_id
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
+" + NewestAgRoleJoin + @"
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN grants g ON g.server_id = s.server_id
 WHERE s.server_id <> 0";
@@ -639,7 +656,7 @@ active_dbs AS (
     /// <summary>
     /// The Server Inventory health score for one fleet-read row: the same score the Utilization view shows, from the same inputs and window
     /// (<see cref="FinOpsUtilizationFigures.HealthScore(bool, decimal, int, int, decimal)"/>): 24-hour p95 CPU, the newest memory row's buffer pool over
-    /// physical memory, and the free share of the newest database-size snapshot. Null when the window holds no CPU sample or the server has no memory row.
+    /// physical memory, and the free share of the newest database-size snapshot. Null when the window holds no CPU sample or no memory row.
     /// Ordinals: 1 avg CPU, 5 p95 CPU, 14 physical memory, 15 buffer pool, 16 memory-row server id, 17 allocated MB, 18 free MB.
     /// </summary>
     public static int? FleetHealthScoreFor(System.Data.Common.DbDataReader reader)
@@ -719,7 +736,8 @@ SELECT
     sp.collection_time,
     sp.sqlserver_start_time,
     sp.host_os_version,
-    sp.ag_replica_role,
+    /* #13616: a failover stores no properties row, so a newer Availability Group snapshot decides the role. */
+    COALESCE(ag_role.ag_replica_role, sp.ag_replica_role) AS ag_replica_role,
     s.is_enabled,
     COALESCE(s.monthly_cost_usd, 0) AS monthly_cost_usd,
     /* #2359: real collection freshness, which is NOT what sp.collection_time means. server_properties
@@ -740,6 +758,16 @@ FROM (
     ORDER BY server_id, collection_time DESC
 ) sp
 JOIN servers s ON s.server_id = sp.server_id
+LEFT JOIN LATERAL (
+    SELECT CASE a.role_desc WHEN 'PRIMARY' THEN 'Primary' ELSE 'Secondary' END AS ag_replica_role
+    FROM ag_replica_states AS a
+    WHERE a.server_id = sp.server_id
+    AND   a.collection_time >= sp.collection_time
+    AND   a.is_local
+    AND   a.role_desc IN ('PRIMARY', 'SECONDARY')
+    ORDER BY a.collection_time DESC, a.role_desc
+    LIMIT 1
+) AS ag_role ON true
 WHERE $1
    OR s.is_enabled
    OR EXISTS (SELECT 1 FROM config.config_monitored_servers c WHERE c.server_id = s.server_id)

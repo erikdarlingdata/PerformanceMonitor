@@ -196,6 +196,7 @@ public static class FinOpsRecommendationFigures
         decimal monthlyCost,
         string agReplicaRole,
         bool isHadrEnabled,
+        LicensedCores? licensedCores = null,
         IReadOnlyList<string>? notCaptured = null)
     {
         var recommendations = new List<FinOpsRecommendation>();
@@ -303,17 +304,18 @@ public static class FinOpsRecommendationFigures
             });
 
             // Check 10: license cost impact estimate (only when features ARE in use).
-            if (cpuCount > 0)
+            var cores = licensedCores ?? LicensedCores.For(cpuCount, null, null, null);
+            if (cores.Count > 0)
             {
-                var monthlySavings = cpuCount * 5000m / 12m;
+                var monthlySavings = cores.Count * 5000m / 12m;
                 recommendations.Add(new FinOpsRecommendation
                 {
                     Category = "Licensing",
                     Severity = "Low",
                     Confidence = "Low",
-                    Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({cpuCount} cores)",
+                    Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({cores.Count} {cores.Noun})",
                     Detail = "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. " +
-                         "Check the Enterprise feature audit for downgrade blockers first.",
+                         "Check the Enterprise feature audit for downgrade blockers first." + cores.Note,
                     EstMonthlySavings = monthlySavings
                 });
             }
@@ -435,6 +437,16 @@ public static class FinOpsRecommendationFigures
         Confidence = "High",
         Finding = ProvisioningVerdict.NotJudgedSecondaryFinding,
         Detail = ProvisioningVerdict.NotJudgedSecondaryExplanation
+    };
+
+    /// <summary>#13432: the same one row for a server that was a secondary for only a part of the last 24 hours.</summary>
+    public static FinOpsRecommendation RoleChangedSizing() => new()
+    {
+        Category = "Hardware",
+        Severity = "Low",
+        Confidence = "High",
+        Finding = ProvisioningVerdict.NotJudgedRoleChangedFinding,
+        Detail = ProvisioningVerdict.NotJudgedRoleChanged24HoursExplanation
     };
 
     /// <summary>The VM right-sizing advice: up to two rows, one for the cores and one for the memory, each only when its own prescription qualifies.

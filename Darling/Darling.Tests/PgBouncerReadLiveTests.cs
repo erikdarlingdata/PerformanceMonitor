@@ -88,6 +88,23 @@ public sealed class DarlingMcpPgBouncerToolsLiveTests
     private static string[] Each(JsonElement answer, string list, string field) =>
         answer.GetProperty(list).EnumerateArray().Select(e => e.GetProperty(field).ToString()).ToArray();
 
+    /// <summary>#13660: the newest run only names the last error, so its failure leaves the pools.</summary>
+    [Fact]
+    public Task AnUnreadableRunLog_KeepsThePools_AndSaysTheLastErrorIsNotKnown() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var at = DateTime.UtcNow.AddMinutes(-2);
+        await TotalAsync(c, at, A);
+        await PoolAsync(c, at, A, "one", 1, 2);
+        Assert.False((await ReadAsync(postgres)).GetProperty("last_error_read_failed").GetBoolean());
+
+        await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken, "ALTER TABLE collection_log RENAME COLUMN error_message TO error_gone");
+        var answer = await ReadAsync(postgres);
+
+        Assert.Equal(new[] { "one" }, Each(answer, "pools", "database"));
+        Assert.True(answer.GetProperty("last_error_read_failed").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, answer.GetProperty("last_error").ValueKind);
+    });
+
     [Fact]
     public Task TheWebReadAnswersTheStoredPools() => WithStoreAsync(A, async (postgres, c) =>
     {

@@ -213,7 +213,15 @@ SELECT
 
     /// <summary>One fleet server's overlay metrics — <see cref="GetServerMetricsAsync"/>'s per-server result.</summary>
     public readonly record struct ServerMetricsRow(
-        decimal? AvgCpuPct, decimal? StorageTotalGb, int? IdleDbCount, string? ProvisioningStatus, int? HealthScore = null);
+        decimal? AvgCpuPct, decimal? StorageTotalGb, int? IdleDbCount, string? ProvisioningStatus, int? HealthScore = null)
+    {
+        /// <summary>The role of the newest Availability Group snapshot since the properties row, in the live read's words, or null, and when it
+        /// was taken (UTC).</summary>
+        public (string? Role, DateTime AtUtc) AgRole { get; init; }
+
+        /// <summary>The stored role that <see cref="ProvisioningStatus"/> goes by, or null when the store has none.</summary>
+        public string? VerdictRole { get; init; }
+    }
 
     /// <summary>
     /// Collected metrics for every server in the local DuckDB in one read (#4227). A server with a <c>server_properties</c> row and no
@@ -260,10 +268,22 @@ SELECT
             "server_id, collection_time, database_name, total_size_mb, used_size_mb");
         var propertiesRelation = await HotFirstRelationAsync(connection, knownIds, "server_properties", "v_server_properties",
             "server_id, collection_time, engine_edition, edition, ag_replica_role");
+        var agRelation = await HotFirstRelationAsync(connection, knownIds, "ag_replica_states", "v_ag_replica_states",
+            "server_id, collection_time, is_local, role_desc");
 
         command.CommandText = @"
 WITH known_servers AS (
     " + knownServersSql + @"
+),
+ag_role AS (
+    /* #13616: a failover stores no properties row, so a newer Availability Group snapshot decides the role. The primary of any group reads PRIMARY,
+       RESOLVING and an unknown role are neither. */
+    SELECT server_id, collection_time, MIN(role_desc) AS role
+    FROM " + agRelation + @"
+    WHERE is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+    GROUP BY server_id, collection_time
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY collection_time DESC) = 1
 ),
 cpu_24h AS (
     SELECT
@@ -278,7 +298,8 @@ cpu_24h AS (
 ),
 /* The worker counts feed the verdict (memory_ratio used to feed this read's own CASE, and that CASE was the #2246 bug), and the
    physical memory and buffer pool of the same newest row feed the health score, exactly as the Utilization read takes them
-   (GetUtilizationEfficiencyAsync). mem_time is NULL for a server with no memory row, which has no Utilization card and so no score. */
+   (GetUtilizationEfficiencyAsync). mem_time is NULL for a server with no memory row in the 24 hours, so an old reading decides neither the
+   verdict nor the score (#13443). */
 mem_latest AS (
     SELECT
         s.server_id,
@@ -294,6 +315,7 @@ mem_latest AS (
         SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, target_server_memory_mb, collection_time
         FROM " + memoryRelation + @"
         WHERE server_id = s.server_id
+        AND   collection_time >= $1
         ORDER BY collection_time DESC
         LIMIT 1
     ) AS latest ON true
@@ -399,16 +421,19 @@ SELECT
     st.free_mb,
     c.cpu_samples,
     m.total_server_memory_mb,
-    props.ag_replica_role,
-    m.target_server_memory_mb
+    COALESCE(ag_role.role, props.ag_replica_role),
+    m.target_server_memory_mb,
+    ag_role.role,
+    ag_role.collection_time
 FROM known_servers s
 LEFT JOIN LATERAL (
-    SELECT engine_edition, edition, ag_replica_role
+    SELECT collection_time, engine_edition, edition, ag_replica_role
     FROM " + propertiesRelation + @"
     WHERE server_id = s.server_id
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
+LEFT JOIN ag_role ON ag_role.server_id = s.server_id AND ag_role.collection_time >= props.collection_time
 LEFT JOIN cpu_24h c ON c.server_id = s.server_id
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN storage_totals st ON st.server_id = s.server_id
@@ -434,7 +459,13 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
                 reader.IsDBNull(2) ? null : Convert.ToDecimal(reader.GetValue(2)),
                 reader.IsDBNull(3) ? null : Convert.ToInt32(reader.GetValue(3)),
                 status,
-                FleetHealthScoreFor(reader));
+                FleetHealthScoreFor(reader))
+            {
+                AgRole = reader.IsDBNull(23)
+                    ? default
+                    : (reader.GetString(23) == "PRIMARY" ? "Primary" : "Secondary", DateTime.SpecifyKind(reader.GetDateTime(24), DateTimeKind.Utc)),
+                VerdictRole = reader.IsDBNull(21) ? null : reader.GetString(21),
+            };
         }
 
         return results;

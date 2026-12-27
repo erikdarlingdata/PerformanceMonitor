@@ -3892,7 +3892,8 @@ QUARANTINE_REACH = ("own file changed", "covers a changed file", "text pattern",
                     "shares a collection with a changed class", "names a changed shared const or enum",
                     "covers a file a changed shared const or enum is compiled into")
 # A test runner's name prefix says which suite a test belongs to.
-QUARANTINE_SUITES = (("Darling.Tests.", "darling"), ("Lite.Tests.", "lite"))
+QUARANTINE_SUITES = (("Darling.Tests.", "darling"), ("PerformanceMonitor.Darling.Tests.", "darling"),
+                     ("Lite.Tests.", "lite"), ("PerformanceMonitorLite.Tests.", "lite"))
 # One line of the runner's own log (the xUnit.net v3 in-process runner, as run-ci-leg.ps1 and run-darling-pg-shard.ps1 Tee it
 # into TestResults/*-runner-*.log, CRLF ended and with no time stamp): a test result is indented 4 spaces, its output and stack
 # trace 6, so a `[FAIL]` printed by a test's own output is not a result line. The runner prints its banner once per host start
@@ -4028,9 +4029,13 @@ def quarantine_decide(entries: list[dict], now: "datetime.datetime", selection: 
         if age < datetime.timedelta(minutes=-5):
             no("its timestamp is in the future")
             continue
-        suite = next((s for prefix, s in QUARANTINE_SUITES if name.startswith(prefix)), "")
+        prefix, suite = next((ps for ps in QUARANTINE_SUITES if name.startswith(ps[0])), ("", ""))
         if not suite:
-            no("the name does not start with Darling.Tests. or Lite.Tests.")
+            no("the name does not start with " + " or ".join(p for p, _ in QUARANTINE_SUITES))
+            continue
+        # The three-part prefix lets a class-only name pass _TEST_NAME, and `-method-` then matches no test (#10406).
+        if "." not in name[len(prefix):]:
+            no("the name has no method after the class")
             continue
         if mode == "pull_request":
             if not isinstance(why, dict):

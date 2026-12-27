@@ -564,7 +564,7 @@ FROM generate_series(0, $5) AS n", windowStart, 240, UntimedServerId, UntimedSer
     /// intervals that end after <paramref name="timedAfter"/> and up to <paramref name="timedUntil"/>. The settings are minutes from the start.
     /// From <paramref name="nodeFrom"/> on another node answers, with higher counters and an older reset.</summary>
     private static async Task<Dictionary<string, Fact>> IoFactsAsync(
-        NpgsqlDataSource postgres, int serverId, int timedAfter, (int Minute, string Value)[] settings, CancellationToken ct, int timedUntil = 120, int nodeFrom = int.MaxValue)
+        NpgsqlDataSource postgres, int serverId, int timedAfter, (int Minute, string Value)[] settings, CancellationToken ct, int timedUntil = 120, int nodeFrom = int.MaxValue, bool historyUnread = false)
     {
         var name = "pg-io-switch-" + serverId;
         await using var connection = await postgres.OpenConnectionAsync(ct);
@@ -595,6 +595,11 @@ FROM generate_series(0, $5) AS n", windowStart, 240, UntimedServerId, UntimedSer
                 """, serverId, TimingStart.AddMinutes(nodeFrom));
         }
 
+        if (historyUnread)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE pg_server_config RENAME COLUMN vartype TO vartype_gone");
+        }
+
         foreach (var (minute, value) in settings)
         {
             await DarlingMcpTestData.ExecAsync(connection, ct,
@@ -604,6 +609,31 @@ FROM generate_series(0, $5) AS n", windowStart, 240, UntimedServerId, UntimedSer
 
         var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(Context(serverId, name, TimingStart, TimingStart.AddHours(2)));
         return Lookup([.. facts.Where(f => f.Source == PgTargetSources.IoSource)]);
+    }
+
+    /// <summary>#13660: without the settings history the reads and writes are still counted, and no latency is stated or graded.</summary>
+    [Fact]
+    public async Task AnUnreadableTimingHistory_KeepsBothFacts_WithoutALatency()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O timing history test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath });
+
+        var facts = await IoFactsAsync(postgres, -1366001, 60, [], ct, historyUnread: true);
+
+        foreach (var (key, ops) in new[] { (PgTargetFactKeys.IoReadLatencyMs, 12_000), (PgTargetFactKeys.IoWriteLatencyMs, 2_400) })
+        {
+            var fact = facts[key];
+            Assert.Equal(ops, fact.Metadata[PgTargetScorer.IoOpsKey]);
+            Assert.Equal(0, fact.Metadata[PgTargetScorer.IoLatencyMeasuredKey]);
+            Assert.Equal(1, fact.Metadata[PgTargetScorer.IoReasonTimingUnreadKey]);
+            Assert.False(fact.Metadata.ContainsKey(PgTargetScorer.IoReasonTrackIoTimingOffKey));
+            new FactScorer().ScoreAll([fact]);
+            Assert.Equal(0.0, fact.BaseSeverity);
+            Assert.NotNull(FactAdvice.Compose(key, facts));
+        }
     }
 
     [Fact]

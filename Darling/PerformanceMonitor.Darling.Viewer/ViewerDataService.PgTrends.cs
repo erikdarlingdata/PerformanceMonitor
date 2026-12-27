@@ -124,7 +124,7 @@ public sealed partial class ViewerDataService
             return new(null, bucketMinutes, Array.Empty<DarlingPgTrendReader.PgIoTrendPoint>(), DarlingPgIoTiming.Summary.Unknown, false);
         }
 
-        var timing = await DarlingPgIoTiming.ReadAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var timing = await ReadPgIoTimingAsync(serverId, startUtc, endUtc, cancellationToken);
         var points = await DarlingPgTrendReader.GetIoTrendAsync(
             _dataSource, serverId, dominant.Value.BackendType, dominant.Value.Context, startUtc, endUtc, bucketMinutes, timing, cancellationToken);
         if (points.Count == 0)

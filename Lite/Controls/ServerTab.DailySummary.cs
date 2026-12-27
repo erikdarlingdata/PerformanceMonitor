@@ -27,14 +27,16 @@ public partial class ServerTab : UserControl
     /// </summary>
     private async Task LoadCalendarMonthAsync(DateTime month)
     {
+        var gen = _loads.Claim(nameof(LoadCalendarMonthAsync));
         try
         {
             var start = new DateTime(month.Year, month.Month, 1);
             var end = start.AddMonths(1);
 
             var zone = GetPickerZone();
-            var rows = await Task.Run(() => _dataService.GetDailySummaryRangeAsync(_serverId, start, end,
-                formatTime: t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")));
+            var rows = await StripReadAsync("DailyCalendar", start, () => Task.Run(() => _dataService.GetDailySummaryRangeAsync(_serverId, start, end,
+                formatTime: t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"))));
+            if (_loads.Superseded(nameof(LoadCalendarMonthAsync), gen)) return;
 
             /* #12805: a day with no row before this horizon reads as purged in the day detail. */
             DailyCalendar.RetentionHorizon = _dataService.GetDailySummaryHorizon();
@@ -63,8 +65,9 @@ public partial class ServerTab : UserControl
         }
         finally
         {
-            /* #8647: the read returned, with rows or without; the month is no longer "Loading...". */
-            DailyCalendar.IsLoading = false;
+            /* #8647: the read returned, with rows or without; the month is no longer "Loading...". A newer month still is (#13502). */
+            if (!_loads.Superseded(nameof(LoadCalendarMonthAsync), gen))
+                DailyCalendar.IsLoading = false;
         }
     }
 

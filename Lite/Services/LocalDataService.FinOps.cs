@@ -27,7 +27,7 @@ public class ProvisioningTrendRow
     public string Status { get; set; } = "";
     /// <summary>Stolen memory as a share of total server memory over the day; null when the day has no memory sample.</summary>
     public decimal? StolenMemoryPct { get; set; }
-    /// <summary>Why the day read UNDER PROVISIONED, in the badge's words; null for any other verdict.</summary>
+    /// <summary>Why the day read UNDER PROVISIONED, in the badge's words, or that its replica role changed; null for any other verdict.</summary>
     public string? StatusReason { get; set; }
     /// <summary>True for a day that has not ended (today): the row is judged on the hours collected so far.</summary>
     public bool IsPartial { get; set; }
@@ -93,6 +93,9 @@ public class UtilizationEfficiencyRow
 {
     /// <summary>The server is an Availability Group secondary replica (#7705): its verdict is not judged from its own load, and it gets no CPU or memory right-sizing row.</summary>
     public bool IsAgSecondary { get; set; }
+
+    /// <summary>The server was a secondary replica for only a part of the 24 hours (#13432): its load sizes nothing either.</summary>
+    public bool ReplicaRoleChanged { get; set; }
     public decimal AvgCpuPct { get; set; }
     public int MaxCpuPct { get; set; }
     public decimal P95CpuPct { get; set; }
@@ -145,6 +148,19 @@ public class UtilizationEfficiencyRow
     /// CPU sample is not told to shrink.</summary>
     public bool HasCpuSample => ProvisioningStatus.Length > 0;
 
+    /// <summary>When the memory reading was taken (naive UTC).</summary>
+    internal DateTime? MemoryCollectedUtc { get; set; }
+
+    /// <summary>The memory reading is older than the window: it is shown with its time, and neither the verdict nor the score uses it (#13443).</summary>
+    internal bool MemoryIsStale { get; set; }
+
+    /// <summary>True when the window holds both samples a score is made of: CPU and memory.</summary>
+    internal bool HasHealthScore => HasCpuSample && !MemoryIsStale;
+
+    /// <summary>Why there is no health score, null when there is one.</summary>
+    internal string? HealthScoreNote =>
+        HasHealthScore ? null : HasCpuSample ? ProvisioningVerdict.NoMemorySampleNote + "." : FinOpsHealthCalculator.NoScoreNote;
+
     /// <summary>The Avg CPU figure: a dash when the window held no CPU sample (<see cref="HasCpuSample"/> false), never the 0.00% that
     /// came from nothing.</summary>
     public string AvgCpuText => HasCpuSample ? $"{AvgCpuPct:N1}%" : "-";
@@ -167,12 +183,12 @@ public class UtilizationEfficiencyRow
     public decimal FreeSpacePct { get; set; }
     public int HealthScore { get; set; }
 
-    /// <summary>The badge color: the score's own, or gray when the window held no CPU sample and there is no score to color.</summary>
-    public string HealthScoreColor => HasCpuSample ? FinOpsHealthCalculator.ScoreColor(HealthScore) : FinOpsHealthCalculator.NoScoreColor;
+    /// <summary>The badge color: the score's own, or gray when there is no score to color (<see cref="HasHealthScore"/>).</summary>
+    public string HealthScoreColor => HasHealthScore ? FinOpsHealthCalculator.ScoreColor(HealthScore) : FinOpsHealthCalculator.NoScoreColor;
 
     /// <summary>The badge text: "Health: 87", or "Health: -" when the window held no CPU sample (<see cref="HasCpuSample"/> false). Memory and
     /// storage alone can read a perfect 100 beside a "No Data" card, so with no CPU sample there is no score, not a partial one.</summary>
-    public string HealthScoreText => HasCpuSample ? $"Health: {HealthScore}" : "Health: -";
+    public string HealthScoreText => HasHealthScore ? $"Health: {HealthScore}" : "Health: -";
 
     /// <summary>The health score for these figures: CPU p95, the buffer pool's share of physical memory, and free storage. The memory term
     /// reads <see cref="PhysicalMemoryMb"/> and <see cref="BufferPoolMb"/> from <c>memory_stats</c>, which on an Azure SQL Database are the
@@ -206,13 +222,13 @@ public class DatabaseResourceUsageRow
 public class ApplicationConnectionRow
 {
     public string ApplicationName { get; set; } = "";
-    public int AvgConnections { get; set; }
+    public decimal AvgConnections { get; set; }
     public int MaxConnections { get; set; }
-    public int AvgRunning { get; set; }
+    public decimal AvgRunning { get; set; }
     public int MaxRunning { get; set; }
-    public int AvgSleeping { get; set; }
+    public decimal AvgSleeping { get; set; }
     public int MaxSleeping { get; set; }
-    public int AvgDormant { get; set; }
+    public decimal AvgDormant { get; set; }
     public int MaxDormant { get; set; }
     public long AvgCpuTimeMs { get; set; }
     public long MaxCpuTimeMs { get; set; }
@@ -450,7 +466,14 @@ public class ServerPropertyRow : System.ComponentModel.INotifyPropertyChanged
 
     public bool? IsHadrEnabled { get; set; }
     public bool? IsClustered { get; set; }
-    public string AgReplicaRole { get; set; } = "Standalone";
+
+    public string AgReplicaRole
+    {
+        get => _agReplicaRole;
+        set { if (_agReplicaRole != value) { _agReplicaRole = value; Raise(nameof(AgReplicaRole), nameof(AgReplicaRoleDisplay)); } }
+    }
+
+    private string _agReplicaRole = "Standalone";
 
     /// <summary>Set when the sys.dm_os_sys_info read failed (e.g. an Azure SQL DB login without VIEW DATABASE STATE).
     /// Shown as a non-alarming note in the Server Inventory grid (#1535).</summary>
@@ -652,8 +675,28 @@ public class ExpensiveQueryRow
     public string QueryPreview { get; set; } = "";
     public string FullQueryText { get; set; } = "";
 
+    /// <summary>The CPU of every query in the window, listed or not.</summary>
+    internal decimal WindowCpuMs { get; set; }
+
+    /// <summary>The first good run of the query collector in the window (naive UTC), or the first stored sample when no run is logged: the budget
+    /// does not start before it.</summary>
+    internal DateTime? FirstCollectionUtc { get; set; }
+
     // FinOps cost — proportional share of server monthly budget based on CPU fraction
     public decimal MonthlyCostShare { get; set; }
+
+    /// <summary>Sets each row's share of the window's budget, out of the CPU of the whole window (#13509). The budget starts at the first
+    /// collection when that is later than the window's start. A gap after it stays inside the budget.</summary>
+    internal static void SetCostShares(IEnumerable<ExpensiveQueryRow> rows, decimal monthlyCost, int hoursBack, DateTime nowUtc)
+    {
+        if (monthlyCost <= 0) return;
+        foreach (var row in rows)
+        {
+            if (row.WindowCpuMs <= 0) continue;
+            var hours = row.FirstCollectionUtc is DateTime first ? Math.Clamp((decimal)(nowUtc - first).TotalHours, 0m, hoursBack) : hoursBack;
+            row.MonthlyCostShare = row.TotalCpuMs / row.WindowCpuMs * (monthlyCost * (hours / 730.0m));
+        }
+    }
 }
 
 public static class FinOpsHealthCalculator

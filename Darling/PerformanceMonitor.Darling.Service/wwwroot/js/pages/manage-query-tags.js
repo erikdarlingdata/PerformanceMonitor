@@ -283,6 +283,20 @@ function refreshOptions(state) {
   if (!opts.some((o) => o.value === form.values[form.tagField])) form.values[form.tagField] = "";
   mount(form.tagSelect, opts.map((o) => el("option", { value: o.value, text: o.label })));
   form.tagSelect.value = form.values[form.tagField];
+  dropStaleTest();
+}
+
+const STALE_TEST = { error: "The rule changed since this test. Test it again." };
+
+function ruleTestQuery(f) {
+  return testQuery(f.values, f.values.server_id, "");
+}
+
+/** Replaces a drawn test result once the form no longer holds the rule that was tested. */
+function dropStaleTest() {
+  if (!form || !form.testResult || form.testResult === STALE_TEST || form.testedAs === ruleTestQuery(form)) return;
+  form.testResult = STALE_TEST;
+  if (form.resultBox) mount(form.resultBox, testNodes(STALE_TEST));
 }
 
 function draw(state) {
@@ -494,7 +508,7 @@ function ruleFormFor(rule) {
   const values = rule
     ? { field: rule.field, pattern: rule.pattern, tag_id: rule.tag_id == null ? "" : String(rule.tag_id), priority: String(rule.priority), enabled: !!rule.enabled, server_id: rule.server_id == null ? "" : String(rule.server_id) }
     : { field: "application", pattern: "", tag_id: "", priority: "100", enabled: true, server_id: "" };
-  return { kind: "rule", mode: rule ? "edit" : "create", id: rule ? rule.id : null, original: rule, tagField: "tag_id", values, testResult: null, testBusy: false };
+  return { kind: "rule", mode: rule ? "edit" : "create", id: rule ? rule.id : null, original: rule, tagField: "tag_id", values, testResult: null, testedAs: null, testBusy: false };
 }
 
 function openForm(f) {
@@ -522,14 +536,14 @@ function ruleTagOptions(state) {
 
 function input(label, field, extra = {}) {
   const node = el("input", { type: "text", class: "tag-input", "aria-label": label, "data-field": field, value: form.values[field], ...extra });
-  node.addEventListener("input", () => { form.values[field] = node.value; });
+  node.addEventListener("input", () => { form.values[field] = node.value; dropStaleTest(); });
   return el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: label }), node]);
 }
 
 function select2(label, field, options) {
   const node = el("select", { class: "tag-input", "aria-label": label, "data-field": field }, options.map((o) => el("option", { value: o, text: o })));
   node.value = form.values[field];
-  node.addEventListener("change", () => { form.values[field] = node.value; reflow(); });
+  node.addEventListener("change", () => { form.values[field] = node.value; dropStaleTest(); reflow(); });
   return el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: label }), node]);
 }
 
@@ -543,14 +557,14 @@ function serverField(label, field) {
   if (!live.servers.length) return input(label, field);
   const node = el("select", { class: "tag-input", "aria-label": label, "data-field": field }, serverOptions(live, "All servers", form.values[field]).map((o) => el("option", { value: o.value, text: o.label })));
   node.value = form.values[field];
-  node.addEventListener("change", () => { form.values[field] = node.value; });
+  node.addEventListener("change", () => { form.values[field] = node.value; dropStaleTest(); });
   return el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: label }), node]);
 }
 
 function tagSelectField(label, field, options) {
   const node = el("select", { class: "tag-input", "aria-label": label, "data-field": field }, options.map((o) => el("option", { value: o.value, text: o.label })));
   node.value = form.values[field];
-  node.addEventListener("change", () => { form.values[field] = node.value; });
+  node.addEventListener("change", () => { form.values[field] = node.value; dropStaleTest(); });
   form.tagSelect = node;
   return el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: label }), node]);
 }
@@ -644,6 +658,8 @@ function testNodes(r) {
 async function runTest() {
   if (!form || form.kind !== "rule" || form.testBusy) return;
   const f = form;
+  const asked = ruleTestQuery(f);
+  f.testedAs = asked;
   const refusal = priorityRefusal(f.values.priority);
   if (refusal) {
     f.testResult = { error: refusal };
@@ -651,9 +667,9 @@ async function runTest() {
   }
   f.testBusy = true;
   try {
-    const res = await apiGet("/api/query-tag-rules/test?" + testQuery(f.values, f.values.server_id, ""));
+    const res = await apiGet("/api/query-tag-rules/test?" + asked);
     const b = bodyOf(res);
-    f.testResult = b ? b : { error: res.message || "The test could not run." };
+    f.testResult = asked !== ruleTestQuery(f) ? STALE_TEST : b ? b : { error: res.message || "The test could not run." };
     if (form === f && f.resultBox) mount(f.resultBox, testNodes(f.testResult));
   } finally {
     f.testBusy = false;

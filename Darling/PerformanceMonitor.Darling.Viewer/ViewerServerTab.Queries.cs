@@ -206,6 +206,8 @@ public partial class ViewerServerTab
         /* #13344: why a baseline has no rows and where the stored ones start, handed (baseline start, baseline end). */
         public Func<DateTime, DateTime, Task<(WatchVerdict Verdict, DateTime? DataStart)>>? EmptyBaseline { get; init; }
         public Func<DateTime, DateTime, Task<WatchVerdict>>? ComparedRange { get; init; }
+        /* #13665: the databases whose Query Store stopped, handed (start, end) of one compared period. */
+        public Func<DateTime, DateTime, Task<IReadOnlyList<QueryStoreStop>?>>? QueryStoreStops { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? RegressionsDataStart { get; init; }
         public Func<DateTime, DateTime, Task<ViewerQueryStoreRegressionsRead>>? Regressions { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? ClutterDataStart { get; init; }
@@ -215,7 +217,14 @@ public partial class ViewerServerTab
         public Func<DateTime, DateTime, Task<DateTime?>>? HeatmapDataStart { get; init; }
         public Func<HeatmapMetric, DateTime, DateTime, Task<HeatmapResult>>? Heatmap { get; init; }
         /* #13019: the grid reads of a strip pick on three grids outside the Queries sub-tabs above. */
+        public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLoad { get; init; }
         public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesPick { get; init; }
+        public Func<Task<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLatest { get; init; }
+        public Func<Task<bool>>? LongQueryTraceEnabled { get; init; }
+        public Func<DateTime, DateTime, Task<DateTime?>>? LongQueriesDataStart { get; init; }
+        public Func<DateTime, DateTime, Task<List<ViewerLongQueryRow>>>? LongQueries { get; init; }
+        public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessLoad { get; init; }
+        public Func<DateTime, DateTime, Task<List<ViewerDeadlockRow>>>? DeadlockLoad { get; init; }
         public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessPick { get; init; }
         public Func<DateTime, DateTime, Task<List<ViewerDeadlockRow>>>? DeadlockPick { get; init; }
     }
@@ -268,7 +277,9 @@ public partial class ViewerServerTab
                 /* A sort redraws the strip from this data, so it goes too. */
                 if (strip == QueryStatsSlicer) _queryStatsSlicerData = null;
                 else if (strip == ProcStatsSlicer) _procStatsSlicerData = null;
-                else _queryStoreSlicerData = null;
+                else if (strip == QueryStoreSlicer) _queryStoreSlicerData = null;
+                else if (strip == ActiveQueriesSlicer) _activeQueriesSlicerData = null;
+                else if (strip == BlockingSlicer) _blockingSlicerData = null;
                 strip.ShowEmpty(StripNotLoadedText);
                 break;
         }
@@ -1167,7 +1178,8 @@ public partial class ViewerServerTab
             return;
         }
 
-        var runs = await StripRunsAsync("query_stats", startUtc, endUtc, data?.Count ?? 0, timer);
+        var bucketMinutes = ViewerDataService.SlicerWidthMinutes(data, startUtc, endUtc);
+        var runs = await StripRunsAsync("query_stats", startUtc, endUtc, data?.Count ?? 0, timer, bucketMinutes);
         /* #13019: a newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -1189,7 +1201,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             await ShowEmptyStripWatchedAsync(QueryStatsSlicer, "No query statistics in this window.", "query_stats", startUtc, endUtc, readRaw: !_queryStatsSlicerReadsRollup, timer);
         else
-            QueryStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
+            QueryStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, bucketMinutes, runs);
         UpdateQueryStatsEmptyMessage();
     }
 
@@ -1255,7 +1267,8 @@ public partial class ViewerServerTab
             return;
         }
 
-        var runs = await StripRunsAsync("procedure_stats", startUtc, endUtc, data?.Count ?? 0, timer);
+        var bucketMinutes = ViewerDataService.SlicerWidthMinutes(data, startUtc, endUtc);
+        var runs = await StripRunsAsync("procedure_stats", startUtc, endUtc, data?.Count ?? 0, timer, bucketMinutes);
         /* #13019: a newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -1275,7 +1288,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             await ShowEmptyStripWatchedAsync(ProcStatsSlicer, "No procedure statistics in this window.", "procedure_stats", startUtc, endUtc, readRaw: !_procStatsSlicerReadsRollup, timer);
         else
-            ProcStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
+            ProcStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, bucketMinutes, runs);
     }
 
     private async void OnProcStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
