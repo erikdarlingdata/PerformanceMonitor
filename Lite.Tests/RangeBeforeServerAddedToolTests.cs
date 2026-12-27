@@ -104,6 +104,21 @@ public sealed class RangeBeforeServerAddedToolTests : IClassFixture<SharedDuckDb
         Assert.NotEqual(line, MessageOf(await AskAsync(read, before, _added)));
     }
 
+    [Fact]
+    public async Task AnEventTheFirstRunReadFromBeforeTheServerWasAdded_StaysCounted()
+    {
+        await SeedRunsAsync(_added.AddMinutes(5));
+        await ExecAsync("INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml) "
+            + "VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            _nextId++, _added.AddMinutes(5), _serverId, ServerName, _added.AddHours(-3), SystemHealthParser.ErrorReportedEvent,
+            "<event name=\"error_reported\"><data name=\"severity\"><value>10</value></data></event>");
+
+        var answer = await AskAsync("get_health_parser_severe_errors", _added.AddHours(-1), _added);
+
+        Assert.Equal(1, answer.GetProperty("events_in_window").GetInt32());
+        Assert.NotEqual(WatchedRange.AddedAfterRange(WatchedRange.DefaultTime(_added)), MessageOf(answer));
+    }
+
     private static string? MessageOf(JsonElement answer) =>
         answer.TryGetProperty("message", out var message) ? message.GetString() : null;
 

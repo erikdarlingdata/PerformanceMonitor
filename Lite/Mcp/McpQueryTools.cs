@@ -2288,7 +2288,7 @@ public sealed class McpQueryTools
         string? snapshotCollector = null, IReadOnlyList<string>? watchedBy = null, IReadOnlyList<string>? offlineWatchedBy = null,
         McpWindowNotice? offlineNotice = null, bool keepOpening = false)
     {
-        if (status.IsEmptyOrUnavailable && windowStart is { } rangeFrom
+        if (status.IsEmptyOrUnavailable && !keepOpening && windowStart is { } rangeFrom
             && await AddedAfterRangeOrNullAsync(dataService, serverId, rangeFrom, windowEnd, answer) is { } addedLater)
         {
             return (addedLater, ReadStatus(addedLater) with { IsAddedAfterRange = true });
@@ -2357,6 +2357,12 @@ public sealed class McpQueryTools
         {
             if (await dataService.HasCollectorRunInRangeAsync(serverId, startUtc, endUtc)
                 || System.Text.Json.Nodes.JsonNode.Parse(answer) is not System.Text.Json.Nodes.JsonObject node)
+            {
+                return null;
+            }
+
+            /* The first run also stores events from before the server was added. The answer's count of them stays (#13036). */
+            if (node["events_in_window"] is System.Text.Json.Nodes.JsonValue held && held.TryGetValue<long>(out var events) && events > 0)
             {
                 return null;
             }
