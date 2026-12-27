@@ -201,7 +201,7 @@ export function buildTimeline(reads, window) {
 
   const rows = [
     markerRow("blocking", "Blocking roots", "#2a78d6", reads.blocking, "blocking",
-      marksOf(rowsOf(reads.blocking, "chains"), "captured_at", (r) => "Root PID " + r.root_pid + (r.total_victims != null ? ", " + r.total_victims + " blocked" : ""))),
+      marksOf(rowsOf(reads.blocking, "chains"), "captured_at", (r) => (r.root_pid === 0 ? "Prepared transaction" : "Root PID " + r.root_pid) + (r.total_victims != null ? ", " + r.total_victims + " blocked" : ""))),
     markerRow("deadlocks", "Deadlocks", "#ef5350", reads.deadlocks, "deadlocks",
       marksOf(rowsOf(reads.deadlocks, "deadlocks"), "occurred_at", () => "Deadlock")),
     markerRow("config", "Config changes", "#ffb74d", reads.config, "configuration changes",
