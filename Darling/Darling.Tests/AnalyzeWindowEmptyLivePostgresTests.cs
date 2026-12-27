@@ -552,7 +552,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
         command.Parameters.AddWithValue(ServerId);
         command.Parameters.AddWithValue(ServerName);
         command.Parameters.AddWithValue(ServerName);
-        command.Parameters.AddWithValue(Naive(DateTime.UtcNow));
+        command.Parameters.AddWithValue(Naive(DateTime.UtcNow.AddYears(-1)));
         await command.ExecuteNonQueryAsync(ct);
     }
 

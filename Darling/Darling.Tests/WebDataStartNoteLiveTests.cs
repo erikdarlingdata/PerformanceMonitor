@@ -1338,6 +1338,7 @@ WHERE server_id = $1"))
 
         /* PostgreSQL event logs, Blocking and Deadlocks (#4966). */
         ("get_pg_deadlocks", "pg_deadlocks", "occurred_at"),
+        ("get_pg_deadlock_detail", "pg_deadlocks", "occurred_at"),
         ("get_pg_log_events", "pg_log_events", "occurred_at"),
         ("get_blocking", "blocked_process_reports", "event_time"),
         ("get_deadlocks", "deadlocks", "deadlock_time"),
@@ -1832,6 +1833,7 @@ ORDER BY ordinal_position", connection))
                 "get_memory_pressure_events" => await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(DataSource, server_name: server, hours_back: hours, cancellationToken: ct),
                 "get_default_trace_events" => await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(DataSource, server_name: server, hours_back: hours, limit: 100, cancellationToken: ct),
                 "get_pg_deadlocks" => await DarlingMcpPgDeadlockTools.GetPgDeadlocks(DataSource, server_name: server, hours_back: hours, limit: 100, cancellationToken: ct),
+                "get_pg_deadlock_detail" => await DarlingMcpPgDeadlockTools.GetPgDeadlockDetail(DataSource, server_name: server, hours_back: hours, limit: 100, cancellationToken: ct),
                 "get_pg_log_events" => await DarlingMcpPgLogEventTools.GetPgLogEvents(DataSource, server_name: server, hours_back: hours, limit: 100, cancellationToken: ct),
                 "get_blocking" => await DarlingMcpBlockingTools.GetBlocking(DataSource, server, hours, 100, null, false, null, DatabaseFilter.All, DarlingMcpBlockingTools.WebSqlTextPreviewLength, cancellationToken: ct, responseByteBudget: null),
                 "get_deadlocks" => await DarlingMcpBlockingTools.GetDeadlocks(DataSource, server, hours, 100, null, null, null, null, ct, responseByteBudget: null),

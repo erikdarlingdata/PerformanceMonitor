@@ -710,9 +710,9 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
 
                         /* A newest-first capped read is judged against the window it read: with no anchor sent, the end is
                            taken once here and handed to both the read and the note check. A request with its own anchor
-                           is left as sent. */
+                           is left as sent, and so is one without hours: it gets no note, and get_pg_deadlock_detail then has no range. */
                         var askedAsOf = AsOf(context);
-                        if (askedAsOf is null && WebDataStartNote.CappedByRead.ContainsKey(name))
+                        if (askedAsOf is null && WebDataStartNote.CappedByRead.ContainsKey(name) && QueryInt(context, "hours", "hours_back", 0) > 0)
                         {
                             askedAsOf = WebDataStartNote.FormatWindowEnd(DateTime.UtcNow);
                             context.Request.QueryString = context.Request.QueryString.Add("as_of", askedAsOf);

@@ -955,9 +955,9 @@ ORDER BY {order}
             excludeMiscWaits, excludeCdc, exclusions, excludedDatabases, orderByCpu, lastSeen: null);
 
     /// <summary>#13779: the start and the length of each successful <c>query_snapshots</c> run, newest first. Lite logs the start and the whole
-    /// elapsed time of a run. $1 server_id, $2 the naive-UTC floor.</summary>
+    /// elapsed time of a run. DISTINCT, as a row can be in the store and in the archive. $1 server_id, $2 the naive-UTC floor.</summary>
     public static readonly string SnapshotRunsSql = $"""
-SELECT collection_time, COALESCE(duration_ms, 0) AS duration_ms
+SELECT DISTINCT collection_time, COALESCE(duration_ms, 0) AS duration_ms
 FROM v_collection_log
 WHERE server_id = $1
 AND   collection_time >= $2

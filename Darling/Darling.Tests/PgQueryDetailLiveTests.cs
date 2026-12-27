@@ -410,6 +410,33 @@ public sealed class PgQueryDetailLiveTests
         });
     }
 
+    /// <summary>#13771: a later pass that found nothing stores no batch, so the statement's old finding is not the latest pass's.</summary>
+    [Theory]
+    [InlineData("", PgQueryDetailStatus.Empty)]
+    [InlineData("1 of 30 fact families could not be read. ", PgQueryDetailStatus.Unavailable)]
+    public async Task AFindingOlderThanAPassThatFoundNothing_IsNotListed(string stateMessage, string status)
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+            var key = PgTargetFactKeys.BadActorKeyPrefix + Flipped.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            await new PgFindingStore(postgres).SaveFindingsAsync(
+                [new AnalysisStory { Severity = 1.0, Confidence = 1.0, Category = "queries", StoryPath = key, StoryPathHash = "l13771", StoryText = "", RootFactKey = key, FactCount = 1 }],
+                new AnalysisContext { ServerId = ServerId, ServerName = ServerName, TimeRangeStart = now.AddHours(-4), TimeRangeEnd = now });
+            Assert.Single((await ReadAsync(postgres, Flipped, now, NoGate, ct)).Findings.Value);
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO analysis_state (server_id, insufficient_data, message, analysis_time) VALUES ($1, FALSE, $2, $3)",
+                ServerId, stateMessage, DarlingMcpTestData.Naive(DateTime.UtcNow));
+
+            var findings = (await ReadAsync(postgres, Flipped, now, NoGate, ct)).Findings;
+            Assert.Empty(findings.Value);
+            Assert.Equal(status, findings.Status);
+            Assert.Contains(stateMessage.TrimEnd(), findings.Message, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task NoAnalysisPassInTheWindow_FindingsAreUnavailable_NotEmpty()
     {

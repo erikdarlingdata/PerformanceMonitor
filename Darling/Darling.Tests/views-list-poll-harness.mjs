@@ -385,11 +385,12 @@ try {
   /* Two databases of one server, added without a name: both show the host. The names are long, because a view's name has a limit. */
   const host = "h".repeat(52);
   const shared = ["Orders", "Stock"].map((name) => host + ":" + name + "_".repeat(72 - name.length));
-  setFleet(...shared.map((address, i) => ({ ...card(5 + i, address), display_name: host })));
+  const typed = "10.0.0.9";
+  setFleet(...shared.map((address, i) => ({ ...card(5 + i, address), display_name: host })), { ...card(7, typed), display_name: shared[0] });
   await page.renderViewList(main4, { poll: true });
   await settle();
   out.sharedName = [];
-  for (const address of shared) {
+  for (const address of [...shared, typed]) {
     pick(hero(main4), address);
     const from = posted.length;
     await clickAll(starterRow(hero(main4)), "hero-chip");

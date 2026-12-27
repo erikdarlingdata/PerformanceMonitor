@@ -150,6 +150,12 @@ VALUES ($1, $2, $3, $4, 1, 1, FALSE, 'none', NULL, FALSE, FALSE, NULL, NULL)",
             await using var postgres = OpenDataSource(cs);
             using var answer = JsonDocument.Parse(await DarlingMcpAlertTools.GetAlertHistory(postgres, DisplayName, 72, 50, cancellationToken: ct));
             Assert.True(answer.RootElement.GetProperty("window_truncated").GetBoolean());
+            Assert.Contains("this server", answer.RootElement.GetProperty("truncation_note").GetString()!, StringComparison.Ordinal);
+
+            /* #13761: a read of every server does not speak of one. No store holds data from 2001, so the notice is there. */
+            using var fleet = JsonDocument.Parse(await DarlingMcpAlertTools.GetAlertHistory(postgres, null, 24, 50, as_of: "2001-01-02T00:00:00Z", cancellationToken: ct));
+            var note = fleet.RootElement.GetProperty("hints").GetProperty("truncation_note").GetString()!;
+            Assert.DoesNotContain("this server", note, StringComparison.Ordinal);
             bodySucceeded = true;
         }
         finally

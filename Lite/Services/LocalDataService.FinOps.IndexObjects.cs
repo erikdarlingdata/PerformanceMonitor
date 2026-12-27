@@ -627,13 +627,12 @@ ORDER BY schema_name, table_name, the_day";
         return (objects, samples);
     }
 
-    /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here (#13735).</summary>
+    /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here and was not recently (#13735, #13760).</summary>
     public async Task<(List<IndexUsageRow> Rows, string? SecondaryNote)> GetObjectIndexDetailWithNoteAsync(int serverId, string databaseName, string schemaName, string tableName)
     {
         var rows = await GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName);
-        var names = rows.Select(r => r.DatabaseName).ToList();
         var secondary = await GetReadableSecondaryDatabasesAsync(serverId, rows.Select(r => ((string?)r.DatabaseName, (DateTime?)r.CollectionTime)));
-        return (rows, ReadableSecondaryIndexUsage.NoteFor(secondary, names));
+        return (rows, secondary.NoteFor(rows.Select(r => r.DatabaseName)));
     }
 
     /// <summary>Per-index detail for a single object at its database's latest snapshot (#1138 §3C): the leaf of the Storage Growth,

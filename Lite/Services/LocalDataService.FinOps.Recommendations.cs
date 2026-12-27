@@ -274,7 +274,7 @@ AND   collection_time >= $2";
             failures.Add(label, ex);
         }
 
-        var secondary = await SecondaryReplicaScope.ReadAsync(_duckDb, serverId, DateTime.UtcNow, System.Threading.CancellationToken.None, withForwarders: true);
+        var secondary = await SecondaryReplicaScope.ReadAsync(_duckDb, serverId, DateTime.UtcNow, withForwarders: true, System.Threading.CancellationToken.None);
         /* #5633 review M3: the databases the server has now (its newest database_states snapshot; null when unknown, which filters
            nothing), as Darling's recommendations reader does. The two rules below read DuckDB history, where a database dropped
            last week still has rows; the live-query rules (1, 4, 5, 7) are current by construction. */

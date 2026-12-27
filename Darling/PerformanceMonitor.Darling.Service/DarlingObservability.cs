@@ -16,6 +16,7 @@ using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -234,6 +235,20 @@ ON CONFLICT (server_id) DO UPDATE SET
     insufficient_data = EXCLUDED.insufficient_data,
     message = EXCLUDED.message,
     analysis_time = EXCLUDED.analysis_time;";
+
+    /* #13771: the state of a pass that saw nothing newer (nothing watched the window, or its end). Over a quiet pass's row it keeps that pass's time and
+       mark (QuietPass), so findings that pass had ended do not come back, and its note when this pass has none. Over any other row it writes like the statement above. */
+    internal const string WriteUnseenAnalysisStateSql = @"
+INSERT INTO analysis_state AS s (server_id, insufficient_data, message, analysis_time)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (server_id) DO UPDATE SET
+    insufficient_data = EXCLUDED.insufficient_data,
+    message = CASE
+        WHEN NOT s.insufficient_data AND (s.message = '' OR right(s.message, 1) = ' ') THEN COALESCE(EXCLUDED.message || ' ', s.message)
+        ELSE EXCLUDED.message END,
+    analysis_time = CASE
+        WHEN NOT s.insufficient_data AND (s.message = '' OR right(s.message, 1) = ' ') THEN s.analysis_time
+        ELSE EXCLUDED.analysis_time END;";
 
     /// <summary>
     /// Registers or refreshes a connected server in the registry. is_enabled is set on first insert only, so a
@@ -807,24 +822,30 @@ ON CONFLICT (server_id) DO UPDATE SET
     /// facts (#3524/#3551), written only for that shape. <c>false</c> and null for a pass on measured facts. The Viewer's
     /// Recommendations tab never calls the engine and reads this. One row per server. Failure-isolated.
     /// </summary>
+    /// <param name="quiet">#13771, for a pass with no finding: true when it saw the server's present state, which stores the message as a
+    /// <see cref="QuietPass"/>, false when it did not (<see cref="WriteUnseenAnalysisStateSql"/>). Null for every other pass.</param>
+    /// <param name="readUpToUtc">The row's time: the window's end of a quiet pass, so a finding stored while the pass ran stays. Null is now.</param>
     public static async Task WriteAnalysisStateAsync(
         NpgsqlDataSource postgres,
         int serverId,
         bool insufficientData,
         string? message,
+        bool? quiet,
+        DateTime? readUpToUtc,
         ILogger? logger,
         CancellationToken cancellationToken)
     {
         try
         {
+            message = quiet == true ? QuietPass.MessageFor(message) : message?.TrimEnd();
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.Observability, cancellationToken);
-            using var command = new NpgsqlCommand(WriteAnalysisStateSql, connection);
+            using var command = new NpgsqlCommand(quiet == false ? WriteUnseenAnalysisStateSql : WriteAnalysisStateSql, connection);
             command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
             command.Parameters.AddWithValue(serverId);
             command.Parameters.AddWithValue(insufficientData);
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)message ?? DBNull.Value });
             /* Naive-UTC storage: Npgsql 6+ rejects Kind=Utc against `timestamp` — see PgCollectorRowWriter. */
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(readUpToUtc ?? DateTime.UtcNow, DateTimeKind.Unspecified));
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

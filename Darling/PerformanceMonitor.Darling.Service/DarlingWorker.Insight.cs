@@ -456,22 +456,24 @@ public sealed partial class DarlingWorker
             if (analysisService.InsufficientDataMessage is string insufficient)
             {
                 await DarlingObservability.WriteAnalysisStateAsync(
-                    _postgres!, serverId, insufficientData: true, insufficient, _logger, stoppingToken);
+                    _postgres!, serverId, insufficientData: true, insufficient, quiet: null, readUpToUtc: null, _logger, stoppingToken);
                 return new AnalysisPassResult(AnalysisPassStatus.InsufficientData, 0, insufficient);
             }
 
             if (analysisService.WindowEmptyMessage is string windowEmpty)
             {
                 await DarlingObservability.WriteAnalysisStateAsync(
-                    _postgres!, serverId, insufficientData: false, windowEmpty, _logger, stoppingToken);
+                    _postgres!, serverId, insufficientData: false, windowEmpty, quiet: false, readUpToUtc: null, _logger, stoppingToken);
                 return new AnalysisPassResult(AnalysisPassStatus.Ran, 0, CollectionCaveats.Compose(windowEmpty, collectionCaveat));
             }
 
             /* #12948: a pass with no finding that saw only part of its window, or could not read some facts, is not an
-               all-clear either. Its reason goes in the same shape, so the Viewer shows it in the all-clear's place. */
+               all-clear either. Its reason goes in the same shape, so the Viewer shows it in the all-clear's place.
+               #13771: only a pass with no finding says whether it was quiet. NULL after a pass with findings keeps its batch on the tab, although
+               this row is written later than the batch. */
             await DarlingObservability.WriteAnalysisStateAsync(
                 _postgres!, serverId, insufficientData: false, ZeroFindingNote(findings.Count, analysisService.LastWindowCoverage, collectionCaveat),
-                _logger, stoppingToken);
+                quiet: findings.Count == 0 ? analysisService.LastQuietPassUtc is not null : null, analysisService.LastQuietPassUtc, _logger, stoppingToken);
             return new AnalysisPassResult(AnalysisPassStatus.Ran, findings.Count, collectionCaveat);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

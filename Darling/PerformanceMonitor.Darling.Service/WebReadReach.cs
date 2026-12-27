@@ -187,6 +187,7 @@ internal static class WebReadReach
         /* #12809: two collectors write it (SQL Server and PostgreSQL), so it names neither. */
         ["get_schema_changes"] = List(null),
         ["get_pg_deadlocks"] = List("pg_deadlocks"),
+        ["get_pg_deadlock_detail"] = List("pg_deadlocks"),
         ["get_pg_log_events"] = List("pg_log_events"),
         ["get_pg_log_summary"] = List("pg_log_events"),
         ["get_pg_instance_events"] = List("pg_instance_events"),

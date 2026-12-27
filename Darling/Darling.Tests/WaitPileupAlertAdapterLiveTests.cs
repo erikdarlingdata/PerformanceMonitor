@@ -220,6 +220,52 @@ public sealed class WaitPileupAlertAdapterLiveTests
         }
     }
 
+    /// <summary>#13775: an older capture gives the card only the counted wait type and database pairs, ahead of the cap.</summary>
+    [Fact]
+    public async Task TheCaptureRead_TakesOnlyItsPairs_WhenAnotherDatabaseFillsTheCap()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var adapter = new DarlingAlertReadAdapter(dataSource);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var collected = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            for (var s = 0; s < 5; s++)
+            {
+                await SnapshotAsync(connection, ct, ServerId, collected, 1000 + s, Clr, "BillingService", 2_000_000L + s, "Crm");
+                await SnapshotAsync(connection, ct, ServerId, collected, 200 + s, "PAGEIOLATCH_SH", "BillingService", 1_000);
+            }
+
+            for (var s = 0; s < 3; s++)
+            {
+                await SnapshotAsync(connection, ct, ServerId, collected, 100 + s, Clr, "BillingService", 60_000);
+            }
+
+            var requests = await adapter.GetWaitPileupCaptureRequestsAsync(
+                ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture), collected,
+                [new WaitPileupPair(Clr, "Billing"), new WaitPileupPair("PAGEIOLATCH_SH", "Crm")], 4, ct);
+
+            Assert.Equal(3, requests.Count);
+            Assert.All(requests, r => Assert.Equal((Clr, "Billing"), (r.WaitType, r.DatabaseName)));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     [Fact]
     public async Task TheCountsRead_TakesTheJudgedRunsRows_EvenStoredBeforeTheFloor_AndNoMore()
     {

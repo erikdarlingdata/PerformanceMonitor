@@ -2478,6 +2478,13 @@ ORDER BY ranked.wait_type, ranked.wait_rank
     /// <summary>The place in <see cref="WaitPileupRequestsSql"/> the excluded-database predicate goes.</summary>
     private const string ExcludedDatabasesToken = "/*excluded_databases*/";
 
+    /// <summary><see cref="WaitPileupRequestsSql"/> for the pairs of an older capture (#13775): the wait types are $3 and the database of each,
+    /// at the same index, $5. An excluded database is never a pair.</summary>
+    public static readonly string WaitPileupCaptureRequestsSql = WaitPileupRequestsSql.Replace(
+        $"NOT {ExcludedDatabasesToken}",
+        "(btrim(r.wait_type), r.database_name) IN (SELECT p.wait_type, p.database_name FROM unnest($3::text[], $5::text[]) AS p(wait_type, database_name))",
+        StringComparison.Ordinal);
+
     public Task<WaitPileupWindow> GetWaitPileupWindowAsync(
         string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default)
     {
@@ -2543,14 +2550,33 @@ ORDER BY ranked.wait_type, ranked.wait_rank
         CancellationToken cancellationToken = default)
     {
         return ExecuteWithOneRetryAsync(
-            ct => GetWaitPileupRequestsCoreAsync(serverKey, collectionTimeUtc, waitTypes, excludedDatabases, maxRows, ct),
+            ct =>
+            {
+                /* #10752: the excluded databases are left out in the query, ahead of the per-wait-type cap. The builder's database operands bind from $5. */
+                var exclusionSql = LongRunningQueryExclusions.None.BuildSqlPredicates("r.program_name", "r.login_name", "r.database_name", excludedDatabases, firstParameterOrdinal: 5);
+                var sql = WaitPileupRequestsSql.Replace(ExcludedDatabasesToken, exclusionSql.DatabasePredicate, StringComparison.Ordinal);
+                return GetWaitPileupRequestsCoreAsync(serverKey, collectionTimeUtc, waitTypes, sql, exclusionSql.Operands, maxRows, ct);
+            },
             serverKey,
             "wait pile-up requests",
             cancellationToken);
     }
 
+    public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupCaptureRequestsAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<WaitPileupPair> pairs, int maxRows, CancellationToken cancellationToken = default)
+    {
+        return ExecuteWithOneRetryAsync(
+            ct => GetWaitPileupRequestsCoreAsync(
+                serverKey, collectionTimeUtc, pairs.Select(p => p.WaitType).ToList(), WaitPileupCaptureRequestsSql,
+                [pairs.Select(p => p.DatabaseName).ToArray()], maxRows, ct),
+            serverKey,
+            "wait pile-up requests",
+            cancellationToken);
+    }
+
+    /* The operands bind from $5, in the order the statement names them. */
     private async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsCoreAsync(
-        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, string sql, IEnumerable<object> operands, int maxRows,
         CancellationToken cancellationToken)
     {
         if (waitTypes.Count == 0)
@@ -2560,16 +2586,13 @@ ORDER BY ranked.wait_type, ranked.wait_rank
 
         var serverId = ParseServerKey(serverKey);
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
-        /* #10752: the excluded databases are left out in the query, ahead of the per-wait-type cap. The builder's database operands bind from $5. */
-        var exclusionSql = LongRunningQueryExclusions.None.BuildSqlPredicates("r.program_name", "r.login_name", "r.database_name", excludedDatabases, firstParameterOrdinal: 5);
-        var sql = WaitPileupRequestsSql.Replace(ExcludedDatabasesToken, exclusionSql.DatabasePredicate, StringComparison.Ordinal);
         using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         /* The collection time came back from the store as naive UTC; Kind is pinned so Npgsql binds it as timestamp, never timestamptz. */
         command.Parameters.AddWithValue(DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(waitTypes.Select(w => w.Trim()).ToArray());
         command.Parameters.AddWithValue(Math.Clamp(maxRows, 1, 1000));
-        foreach (var operand in exclusionSql.Operands)
+        foreach (var operand in operands)
         {
             command.Parameters.AddWithValue(operand);
         }

@@ -140,7 +140,7 @@ public sealed class PgSecondaryReplicaScopeTests
         await using var unreachable = NpgsqlDataSource.Create(
             FastFailingStore.Endpoint + ";Username=x;Database=x;Timeout=2;Pooling=false");
 
-        var set = await PgSecondaryReplicaScope.ReadAsync(unreachable, 1, DateTime.UtcNow, logger: null, CancellationToken.None);
+        var set = await PgSecondaryReplicaScope.ReadAsync(unreachable, 1, DateTime.UtcNow, withForwarders: false, logger: null, CancellationToken.None);
         Assert.Empty(set);
 
         Assert.Null(await PgSecondaryReplicaScope.NoteAsync(unreachable, 1, logger: null, CancellationToken.None));

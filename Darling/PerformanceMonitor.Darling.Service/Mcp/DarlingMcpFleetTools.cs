@@ -361,7 +361,8 @@ public sealed class DarlingMcpFleetTools
         truncated.Sort(StringComparer.Ordinal);
         var top = DarlingMcpWindowNotice.Build(
             latest, windowStart, "blocking and deadlock data",
-            "The fleet blocking and deadlock totals sum the cards' counts, so they under-count the window that was asked for; window_truncated_servers names the servers whose cards are affected.");
+            "The fleet blocking and deadlock totals sum the cards' counts, so they under-count the window that was asked for; window_truncated_servers names the servers whose cards are affected.",
+            fleet: true);
         return new FleetWindowNotice(top, cards, truncated);
     }
 

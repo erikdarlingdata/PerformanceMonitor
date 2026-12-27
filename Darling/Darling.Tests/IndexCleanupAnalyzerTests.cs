@@ -1124,6 +1124,17 @@ public class IndexCleanupAnalyzerTests
         Assert.Equal(3, other.OverallRollup.UnusedIndexes);
         Assert.Null(other.ReadableSecondaryNote);
         Assert.Equal(IndexCleanupAnalyzer.Analyze(inputs, Opts()).Recommendations, other.Recommendations);
+
+        /* #13760: recently a secondary gives the same rows under its own rule and sentence. A database in both sets is a secondary. */
+        var set = new HashSet<string> { "TestDb" };
+        var recent = IndexCleanupAnalyzer.Analyze(inputs, Opts() with { RecentSecondaryDatabases = set });
+        var unread = Rec(recent, "IX_Unread")!;
+        Assert.Equal((IndexCleanupResultKind.Review, IndexCleanupRules.UnusedAfterSecondary, "", ReadableSecondaryIndexUsage.RecentNote),
+            (unread.ResultKind, unread.ConsolidationRule, unread.Script, unread.AdditionalInfo));
+        Assert.Equal(secondary.OverallRollup, recent.OverallRollup);
+        Assert.Equal(ReadableSecondaryIndexUsage.RecentNote, recent.ReadableSecondaryNote);
+        var both = IndexCleanupAnalyzer.Analyze(inputs, Opts() with { SecondaryDatabases = set, RecentSecondaryDatabases = set });
+        Assert.Equal((IndexCleanupRules.UnusedOnSecondary, ReadableSecondaryIndexUsage.Note), (Rec(both, "IX_Unread")!.ConsolidationRule, both.ReadableSecondaryNote));
     }
 
     /// <summary>#13735: without group rows, or with a role that is neither PRIMARY nor SECONDARY, the server's one role decides, and an
