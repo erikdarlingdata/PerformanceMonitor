@@ -53,7 +53,7 @@ public sealed class DarlingMcpFleetTools
         "alert's consecutive-snapshot gate (null when the window holds no snapshot), banded only when the snapshot " +
         "tiers in get_alert_settings are above 0. " +
         "max_blocking_wait_ms is null on a PostgreSQL card: the card counts captures and does not read their waits (not measured, not 0, " +
-        "get_pg_blocking has them). A 0 on a SQL Server card is a real 0. " +
+        "get_pg_blocking has them). A 0 on a SQL Server card is measured only when blocking_measured is true. " +
         "cpu_source names which collector produced each card's total_cpu_percent, so a missing number is never " +
         "ambiguous: RingBuffer (SQL Server, and the only arm that also fills cpu_percent / " +
         "other_process_cpu_percent with the per-process split), PerformanceInsights (an Aurora PostgreSQL " +

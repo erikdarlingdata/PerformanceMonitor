@@ -272,7 +272,7 @@ public static class PgQueryDetailRead
             var duration = await GetQueryDurationBucketsAsync(postgres, serverId, queryId, startUtc, endUtc, bucketMinutes, cancellationToken);
             var resources = await GetQueryResourceBucketsAsync(postgres, serverId, queryId, startUtc, endUtc, bucketMinutes, cancellationToken);
             /* #13733: the totals' WAL rule (#12244). Where no statement of the window reports WAL, or that could not be read, a 0 is not measured. */
-            if (statements is not { WindowReportsWal: true })
+            if (statements is not { WindowReportsWal: true } && !resources.Exists(b => b.WalBytes > 0))
             {
                 resources = resources.ConvertAll(b => b.WalBytes is 0 ? b with { WalBytes = null } : b);
             }

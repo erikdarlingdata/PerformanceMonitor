@@ -121,6 +121,13 @@ public sealed class PgQueryDetailLiveTests
             Assert.Equal(0L, some.Totals!.WalBytes);
             Assert.NotEmpty(some.Series.Value.Resources);
             Assert.All(some.Series.Value.Resources, b => Assert.Equal(0L, b.WalBytes));
+
+            /* Calls of 0 ms leave no statistics row. The statement's own WAL shows that the server reports it, so its 0 stays. */
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-50), 3002, 7, 0, walBytes: 4096);
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-10), 3002, 7, 0);
+            var ownWal = await ReadAsync(postgres, 3002, now, NoGate, ct);
+            Assert.Equal(4096L, ownWal.Series.Value.Resources.Sum(b => b.WalBytes));
+            Assert.All(ownWal.Series.Value.Resources, b => Assert.NotNull(b.WalBytes));
         });
     }
 
