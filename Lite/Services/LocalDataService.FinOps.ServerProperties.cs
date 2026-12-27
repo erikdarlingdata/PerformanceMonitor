@@ -260,10 +260,22 @@ SELECT
             "server_id, collection_time, database_name, total_size_mb, used_size_mb");
         var propertiesRelation = await HotFirstRelationAsync(connection, knownIds, "server_properties", "v_server_properties",
             "server_id, collection_time, engine_edition, edition, ag_replica_role");
+        var agRelation = await HotFirstRelationAsync(connection, knownIds, "ag_replica_states", "v_ag_replica_states",
+            "server_id, collection_time, is_local, role_desc");
 
         command.CommandText = @"
 WITH known_servers AS (
     " + knownServersSql + @"
+),
+ag_role AS (
+    /* #13616: a failover stores no properties row, so a newer Availability Group snapshot decides the role. The primary of any group reads PRIMARY,
+       RESOLVING and an unknown role are neither. */
+    SELECT server_id, collection_time, MIN(role_desc) AS role
+    FROM " + agRelation + @"
+    WHERE is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+    GROUP BY server_id, collection_time
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY collection_time DESC) = 1
 ),
 cpu_24h AS (
     SELECT
@@ -401,16 +413,17 @@ SELECT
     st.free_mb,
     c.cpu_samples,
     m.total_server_memory_mb,
-    props.ag_replica_role,
+    COALESCE(ag_role.role, props.ag_replica_role),
     m.target_server_memory_mb
 FROM known_servers s
 LEFT JOIN LATERAL (
-    SELECT engine_edition, edition, ag_replica_role
+    SELECT collection_time, engine_edition, edition, ag_replica_role
     FROM " + propertiesRelation + @"
     WHERE server_id = s.server_id
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
+LEFT JOIN ag_role ON ag_role.server_id = s.server_id AND ag_role.collection_time >= props.collection_time
 LEFT JOIN cpu_24h c ON c.server_id = s.server_id
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN storage_totals st ON st.server_id = s.server_id

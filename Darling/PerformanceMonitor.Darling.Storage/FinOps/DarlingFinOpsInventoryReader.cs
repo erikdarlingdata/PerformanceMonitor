@@ -234,22 +234,36 @@ idle_dbs AS (
     st.free_mb,
     c.cpu_samples,
     m.total_server_memory_mb,
-    props.ag_replica_role,
+    COALESCE(ag_role.ag_replica_role, props.ag_replica_role),
     m.target_server_memory_mb
 FROM servers s
 LEFT JOIN LATERAL (
-    SELECT engine_edition, edition, ag_replica_role
+    SELECT server_id, collection_time, engine_edition, edition, ag_replica_role
     FROM server_properties
     WHERE server_id = s.server_id
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
+" + NewestAgRoleJoin + @"
 LEFT JOIN cpu_24h c ON c.server_id = s.server_id
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN storage_totals st ON st.server_id = s.server_id
 LEFT JOIN idle_dbs id ON id.server_id = s.server_id
 LEFT JOIN grants g ON g.server_id = s.server_id
 WHERE s.server_id <> 0";
+
+    /// <summary>The local replica's role from the newest Availability Group snapshot taken since the <c>props</c> row (#13616), in that row's
+    /// spelling. The primary of any group reads Primary, RESOLVING and an unknown role are neither. No row: the <c>props</c> role stands.</summary>
+    internal const string NewestAgRoleJoin = @"LEFT JOIN LATERAL (
+    SELECT CASE a.role_desc WHEN 'PRIMARY' THEN 'Primary' ELSE 'Secondary' END AS ag_replica_role
+    FROM ag_replica_states AS a
+    WHERE a.server_id = props.server_id
+    AND   a.collection_time >= props.collection_time
+    AND   a.is_local
+    AND   a.role_desc IN ('PRIMARY', 'SECONDARY')
+    ORDER BY a.collection_time DESC, a.role_desc
+    LIMIT 1
+) AS ag_role ON true";
 
     /// <summary>The per-server memory, grant and property columns the fleet read selects, in <see cref="FleetQueries.Base"/>'s order: server id, max workers,
     /// current workers, grant waiters, grant timeouts, forced grants, grant utilization, engine edition, edition, physical memory, buffer pool, the
@@ -269,16 +283,17 @@ SELECT
     m.buffer_pool_mb,
     m.server_id AS mem_server_id,
     m.total_server_memory_mb,
-    props.ag_replica_role,
+    COALESCE(ag_role.ag_replica_role, props.ag_replica_role),
     m.target_server_memory_mb
 FROM servers s
 LEFT JOIN LATERAL (
-    SELECT engine_edition, edition, ag_replica_role
+    SELECT server_id, collection_time, engine_edition, edition, ag_replica_role
     FROM server_properties
     WHERE server_id = s.server_id
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
+" + NewestAgRoleJoin + @"
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN grants g ON g.server_id = s.server_id
 WHERE s.server_id <> 0";
@@ -721,7 +736,8 @@ SELECT
     sp.collection_time,
     sp.sqlserver_start_time,
     sp.host_os_version,
-    sp.ag_replica_role,
+    /* #13616: a failover stores no properties row, so a newer Availability Group snapshot decides the role. */
+    COALESCE(ag_role.ag_replica_role, sp.ag_replica_role) AS ag_replica_role,
     s.is_enabled,
     COALESCE(s.monthly_cost_usd, 0) AS monthly_cost_usd,
     /* #2359: real collection freshness, which is NOT what sp.collection_time means. server_properties
@@ -742,6 +758,16 @@ FROM (
     ORDER BY server_id, collection_time DESC
 ) sp
 JOIN servers s ON s.server_id = sp.server_id
+LEFT JOIN LATERAL (
+    SELECT CASE a.role_desc WHEN 'PRIMARY' THEN 'Primary' ELSE 'Secondary' END AS ag_replica_role
+    FROM ag_replica_states AS a
+    WHERE a.server_id = sp.server_id
+    AND   a.collection_time >= sp.collection_time
+    AND   a.is_local
+    AND   a.role_desc IN ('PRIMARY', 'SECONDARY')
+    ORDER BY a.collection_time DESC, a.role_desc
+    LIMIT 1
+) AS ag_role ON true
 WHERE $1
    OR s.is_enabled
    OR EXISTS (SELECT 1 FROM config.config_monitored_servers c WHERE c.server_id = s.server_id)
