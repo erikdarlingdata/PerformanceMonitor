@@ -38,6 +38,29 @@ public sealed class CollectorRuntimePreconditionTests
 {
     private const string Server = "precondition-probe";
 
+    /// <summary>#13447: a run refused in a range that is over is told in the past, for a client and for a person, with nothing about today.</summary>
+    [Theory]
+    [InlineData("system_health_events", "SESSION_MISSING", "The session was not there.")]
+    [InlineData("tempdb_stats", "PERMISSIONS", "The SELECT permission was denied.")]
+    [InlineData("agent_alerts", "PERMISSIONS", null)]
+    [InlineData("pg_buffer_usage", "EXTENSION_MISSING", null)]
+    [InlineData("pg_buffer_usage", "EXTENSION_MISSING", CollectorRuntimePrecondition.LibraryNotLoadedText)]
+    [InlineData("default_trace_events", "SUCCESS", PerformanceMonitor.Common.DefaultTraceOffNote.Label + "=1")]
+    public void ARefusedRunOfAPastRange_IsToldInThePast(string collector, string status, string? stored)
+    {
+        var ran = new DateTime(2026, 8, 20, 14, 0, 0, DateTimeKind.Utc);
+        var message = CollectorRuntimePrecondition.CollectionOutcomeMessage(Server, collector, status, stored, ran, pastRange: true);
+
+        Assert.NotNull(message);
+        Assert.Equal(message, CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(Server, collector, status, stored, ran, pastRange: true));
+        Assert.Contains("2026-08-20 14:00:00Z", message, StringComparison.Ordinal);
+        Assert.Contains(" this range", message, StringComparison.Ordinal);
+        foreach (var today in new[] { "its last run", "currently", " is ", " are ", "PRECONDITION", "within the hour", "Grant", "ALTER ANY", "nothing from", "turned off" })
+        {
+            Assert.DoesNotContain(today, stored is null ? message : message.Replace(stored, "", StringComparison.Ordinal), StringComparison.Ordinal);
+        }
+    }
+
     /// <summary>
     /// The state the vocabulary exists for. A missing capture session yields zero rows for as long as it is
     /// missing, which is byte-identical to a server that simply did not deadlock — so the message has to say

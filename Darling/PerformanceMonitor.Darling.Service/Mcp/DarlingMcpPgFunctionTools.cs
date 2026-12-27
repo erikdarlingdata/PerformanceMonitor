@@ -88,7 +88,7 @@ public sealed class DarlingMcpPgFunctionTools
             if (page.Rows.Count == 0)
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
                     ?? await DarlingRuntimePrecondition.DatabaseNotCollectedAsync(postgres, resolved.ServerId, resolved.DisplayName, database_name, windowEnd, cancellationToken);
                 if (unmet is not null) return unmet;
 

@@ -179,6 +179,8 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.StartsWith("The monitoring login could not read the source for this panel on this server.", p.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("named non-fatal skip", p.GetProperty("text").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
         Assert.Equal(1, p.GetProperty("hasDetails").GetInt32());
+        Assert.StartsWith("The monitoring login could not read the source for this panel in this range.",
+            Run().GetProperty("pastSourceUnreadable").GetProperty("text").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

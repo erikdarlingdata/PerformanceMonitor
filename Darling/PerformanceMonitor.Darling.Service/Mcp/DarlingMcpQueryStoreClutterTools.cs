@@ -278,8 +278,8 @@ public sealed class DarlingMcpQueryStoreClutterTools
                    the clerk are not consulted here — a server with QDS waits and no Query Store rows is a
                    server whose Query Store this tool cannot see, which is what the miss says. */
                 var unmet = McpHelpers.WithDatabase(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, DarlingQueryStoreClutterReader.CollectorName, cancellationToken), databaseFilter.Describe())
-                    ?? McpHelpers.WithDatabase(await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databaseFilter, cancellationToken), databaseFilter.Describe())
-                    ?? McpHelpers.WithDatabase(await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, DarlingQueryStoreClutterReader.CollectorName, cancellationToken), databaseFilter.Describe());
+                    ?? McpHelpers.WithDatabase(await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databaseFilter, windowEnd, cancellationToken), databaseFilter.Describe())
+                    ?? McpHelpers.WithDatabase(await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, DarlingQueryStoreClutterReader.CollectorName, (requestedStart, windowEnd), cancellationToken), databaseFilter.Describe());
                 if (unmet is not null) return McpHelpers.WithDatabasesLeftOut(unmet, leftOut)!;
 
                 /* #7010: the three answers above say their own cause and stay bare. What is left is a window with no Query Store row in it,

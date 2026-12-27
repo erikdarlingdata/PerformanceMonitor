@@ -95,6 +95,34 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
         "INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml) VALUES ($1, $2, $3, $4, $2, $5)",
         _nextId, Naive(at), _serverId, ServerName, $"<deadlock id=\"{_nextId++}\"/>");
 
+    /// <summary>#13447: the Blocked Process Reports grid also lists DMV snapshots, so a report collector that was refused, or never ran,
+    /// does not speak over a snapshot collector that watched the range.</summary>
+    [Theory]
+    [InlineData("PERMISSIONS")]
+    [InlineData(null)]
+    public async Task TheBlockedProcessGridNote_IsSilent_WhenTheSnapshotCollectorWatchedTheRange(string? reportRuns)
+    {
+        await _duckDb.InitializeAsync();
+        await SeedRunsAsync(Held, 24, "dmv_blocking_snapshot");
+        if (reportRuns is not null)
+        {
+            await _seed.ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'blocked_process_report', $4, 12, $5, 0)",
+                _nextId++, _serverId, ServerName, Naive(_end.AddHours(-2)), reportRuns);
+        }
+
+        var data = Service();
+        var (from, to) = (_end.AddHours(-24), _end);
+
+        var note = await ServerTab.BlockedProcessGridNoteAsync(data, _serverId,
+            () => ServerTab.ReadGridNoteAsync(data, _serverId, ServerName, false, "blocked_process_report",
+                PerformanceMonitor.Collectors.AwsRdsKind.None, 0, PerformanceMonitor.Collectors.CollectorEngineCapability.UnknownEngineEdition, (from, to)),
+            from, to, TimeZoneInfo.Utc, PerformanceMonitor.Collectors.AwsRdsKind.None, 0);
+
+        Assert.Null(note);
+    }
+
     /// <summary>#13253: a comparison baseline with no rows says why, and only one that was watched and is held lets a row be NEW.</summary>
     [Theory]
     [InlineData("query_stats", "query_stats", "query_hash", "delta_execution_count", QueryWindowRelation.QueryStats)]

@@ -139,7 +139,7 @@ public sealed class McpIoTools
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
                 var precondition = McpHelpers.WithDatabase(
-                    await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats"), scope);
+                    await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats", range: (windowEnd.AddHours(-hours_back), windowEnd)), scope);
                 if (precondition != null)
                 {
                     return precondition;

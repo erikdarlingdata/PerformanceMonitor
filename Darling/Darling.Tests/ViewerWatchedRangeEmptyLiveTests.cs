@@ -73,6 +73,18 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         }, zeroLines: sentence is null, endsDaysAgo: state == "purged" ? 20 : 0);
     }
 
+    /// <summary>#13521: a past range that was watched to its end keeps each surface's own words, although every collector is refused today.</summary>
+    [Fact]
+    public async Task APastRange_KeepsItsOwnWords_WhateverTheCollectorsSayToday() =>
+        await RunAsync(24, async (connection, start, end) =>
+        {
+            foreach (var collector in AllCollectors)
+            {
+                await SeedRunsAsync(connection, collector, start, end, "SUCCESS", 0);
+                await SeedRunsAsync(connection, collector, end.AddDays(3), end.AddDays(3), "SESSION_MISSING", 0);
+            }
+        }, texts => Assert.All(texts, t => Assert.True(t.Value.Own == t.Value.Text, $"{t.Key}: {t.Value.Text}")), zeroLines: true, endsDaysAgo: 3);
+
     /// <summary>The blocking surfaces list DMV snapshot rows too, so the snapshot collector alone watches their range.</summary>
     [Fact]
     public async Task TheBlockingSurfaces_KeepTheirWords_WhenTheSnapshotCollectorAloneWatchedTheRange()
@@ -197,7 +209,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         [
             "SchedulerIssuesNoDataMessage", "SevereErrorsNoDataMessage", "MemoryConditionsNoDataMessage", "MemoryBrokerNoDataMessage",
             "MemoryNodeOomNoDataMessage", "SignificantWaitsNoDataMessage", "CpuTasksNoDataMessage", "IoIssuesNoDataMessage",
-            "DefaultTraceNoDataMessage", "ServerConfigChangesNoDataMessage", "DatabaseConfigChangesNoDataMessage", "TraceFlagChangesNoDataMessage",
+            "DefaultTraceNoDataMessage", "SystemHealthEntriesNoDataMessage", "ServerConfigChangesNoDataMessage", "DatabaseConfigChangesNoDataMessage", "TraceFlagChangesNoDataMessage",
         ];
         var ownMessage = messages.ToDictionary(m => m, m => Named<TextBlock>(tab, m).Text);
 
@@ -209,7 +221,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         foreach (var load in new[]
         {
             "LoadSchedulerIssuesAsync", "LoadSevereErrorsAsync", "LoadMemoryConditionsAsync", "LoadMemoryBrokerAsync", "LoadMemoryNodeOomAsync",
-            "LoadSignificantWaitsAsync", "LoadCpuTasksAsync", "LoadIoIssuesAsync", "LoadDefaultTraceEventsAsync", "LoadConfigChangesAsync",
+            "LoadSignificantWaitsAsync", "LoadCpuTasksAsync", "LoadIoIssuesAsync", "LoadDefaultTraceEventsAsync", "LoadSystemHealthEntriesAsync", "LoadConfigChangesAsync",
             "LoadLongQueriesAsync", "LoadSystemHealthChartsAsync",
         })
         {

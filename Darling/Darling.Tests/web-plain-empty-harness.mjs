@@ -72,6 +72,10 @@ out.panelOwnLine = describe(panelEmptyStrip({ extensionMissingLine: "pg_stat_kca
 out.sourceUnreadable = describe(panelEmptyStrip({}, {
   kind: "empty", status: "precondition", message: longMessage, hints: { reason: "source_unreadable", collector: "pg_column_stats" },
 }));
+/* #13447: a range that is over tells its cause in the past. */
+out.pastSourceUnreadable = describe(panelEmptyStrip({}, {
+  kind: "empty", status: "precondition", message: longMessage, hints: { reason: "source_unreadable", collector: "pg_column_stats", past_range: true },
+}));
 out.planCapture = describe(panelEmptyStrip({}, {
   kind: "empty", status: "precondition", message: "This server cannot capture execution plans yet. Unsatisfied precondition(s): capture_threshold = -1 | extension_available = false",
   hints: { reason: "plan_capture_not_ready", unsatisfied_count: 2 },
