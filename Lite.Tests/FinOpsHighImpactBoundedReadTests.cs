@@ -185,6 +185,31 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         }
     }
 
+    /// <summary>#13749: 20 equal hashes are 5% each, though the read keeps 10 of them, and a measure that totals zero has no share.</summary>
+    [Fact]
+    public async Task Shares_AreOfEveryHashInTheWindow_NotOfTheListedOnes()
+    {
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            var at = DateTime.UtcNow.AddHours(-2);
+            for (var i = 1; i <= 20; i++)
+            {
+                await Plant(connection, -13_749_000L - i, at, Hash(i), "Db0", BusiestText(Hash(i)), 10, 100_000L, 200_000L, 1_000L, 0L, 1_024L);
+            }
+        }
+
+        var rows = await new LocalDataService(_duckDb).GetHighImpactQueriesAsync(ServerId, 24);
+
+        Assert.Equal(10, rows.Count);
+        Assert.All(rows, r =>
+        {
+            Assert.Equal(new decimal?[] { 5m, 5m, 5m, 5m, 5m }, new[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.MemoryShare, r.ExecutionsShare });
+            Assert.Null(r.WritesShare);
+        });
+    }
+
     /// <summary>
     /// The statement ships the scorer at most six times its keep count, however many hashes the window holds, and what
     /// it ships scores to the same result as every hash would. The statement is <c>LocalDataService.HighImpactQueriesSql</c>
@@ -228,6 +253,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
                     SampleQueryText = reader.IsDBNull(9) ? "" : reader.GetString(9),
                     FullQueryText = reader.IsDBNull(10) ? "" : reader.GetString(10),
                 });
+                /* #13749: the statement ships the window's totals with the cut list. */
+                candidates[^1].SetWindowTotals(new HighImpactTotals(
+                    Total(reader, 11), Total(reader, 12), Total(reader, 13), Total(reader, 14), Total(reader, 15), Total(reader, 16)));
             }
         }
 
@@ -242,6 +270,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         Assert.Equal(expected.Select(r => r.MemoryShare).ToList(), scored.Select(r => r.MemoryShare).ToList());
         Assert.Equal(expected.Select(r => r.SampleQueryText).ToList(), scored.Select(r => r.SampleQueryText).ToList());
     }
+
+    private static decimal? Total(System.Data.Common.DbDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : Convert.ToDecimal(reader.GetValue(ordinal));
 
     /// <summary>A summed BIGINT comes back from DuckDB as a <see cref="BigInteger"/>.</summary>
     private static long ToInt64(object value) => value is BigInteger big ? (long)big : Convert.ToInt64(value);

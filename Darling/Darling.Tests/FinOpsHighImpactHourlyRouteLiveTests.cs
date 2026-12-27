@@ -380,6 +380,34 @@ ORDER BY total_worker_time DESC, query_hash";
             Assert.True(!wire["0xNOGRANTOLD"].TryGetProperty("peak_memory_mb", out var noGrantOld) || noGrantOld.ValueKind == JsonValueKind.Null, json);
         });
 
+    /// <summary>#13749: 20 equal hashes are 5% each on the hourly statement, though it keeps 5 of them, and a zero total has no share.</summary>
+    [Fact]
+    public Task Shares_OnTheHourlyRoute_AreOfEveryHashInTheWindow() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
+            for (var i = 1; i <= 20; i++)
+            {
+                var hash = "0xEQ" + i.ToString("D2");
+                await PlantAsync(connection, ct, hour.AddHours(-30).AddMinutes(10), hash, "Db1", 5, 50_000, 100_000, 500, 0, 1_024);
+                await PlantAsync(connection, ct, hour.AddHours(-2).AddMinutes(10), hash, "Db1", 5, 50_000, 100_000, 500, 0, 1_024);
+            }
+
+            await RefreshAsync(connection, hour.AddHours(-48), hour.AddHours(-1), ct);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (rows, route) = await DarlingFinOpsHighImpactReader.ReadRoutedAsync(source, ServerId, 168, 60, ct, topN: 5);
+
+            Assert.NotNull(route);
+            Assert.Equal(5, rows.Count);
+            Assert.All(rows, r =>
+            {
+                Assert.Equal(new decimal?[] { 5m, 5m, 5m, 5m, 5m }, new[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.MemoryShare, r.ExecutionsShare });
+                Assert.Null(r.WritesShare);
+            });
+        });
+
     /// <summary>
     /// A refresh outage leaves an hour the rollup lacks while the raw rows still hold it. The rollup is built for every other hour and the
     /// raw rows begin inside the window, so the hourly route would read the window with that hour missing. The read takes the raw statement

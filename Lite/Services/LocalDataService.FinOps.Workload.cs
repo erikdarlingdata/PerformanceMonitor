@@ -605,6 +605,13 @@ ranked AS
     -- way the scorer's stable sort over this statement's final order does: more CPU first, then query_hash. A NULL
     -- measure ranks as 0. A NULL grant stays NULL in the row: the picked row carries none, which is not a grant of zero.
     SELECT h.*, g.max_grant_kb AS peak_grant_kb,
+           -- #13749: the totals of every hash of the window, the denominators of the shares.
+           CAST(SUM(h.total_worker_time) OVER () AS DOUBLE) / 1000.0 AS all_cpu_ms,
+           CAST(SUM(h.total_elapsed_time) OVER () AS DOUBLE) / 1000.0 AS all_duration_ms,
+           CAST(SUM(h.total_reads) OVER () AS DOUBLE) AS all_reads,
+           CAST(SUM(h.total_writes) OVER () AS DOUBLE) AS all_writes,
+           CAST(SUM(g.max_grant_kb) OVER () AS DOUBLE) / 1024.0 AS all_memory_mb,
+           CAST(SUM(h.total_executions) OVER () AS DOUBLE) AS all_executions,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_worker_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS cpu_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_elapsed_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS duration_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_reads, 0) DESC, h.total_worker_time DESC, h.query_hash) AS reads_rank,
@@ -693,7 +700,13 @@ SELECT
     k.peak_grant_kb / 1024.0 AS peak_memory_mb,
     k.database_count,
     LEFT(COALESCE(t.query_text, e.query_text), 200) AS sample_query_text,
-    COALESCE(t.query_text, e.query_text) AS full_query_text
+    COALESCE(t.query_text, e.query_text) AS full_query_text,
+    k.all_cpu_ms,
+    k.all_duration_ms,
+    k.all_reads,
+    k.all_writes,
+    k.all_memory_mb,
+    k.all_executions
 FROM kept AS k
 LEFT JOIN span_text AS t ON t.query_hash = k.query_hash
 LEFT JOIN earlier_text AS e ON e.query_hash = k.query_hash
@@ -731,9 +744,11 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
 
         // Step 1: Read the hashes the scorer can keep
         var allRows = new List<HighImpactQueryRow>();
+        HighImpactTotals? totals = null;
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            totals ??= new HighImpactTotals(Total(11), Total(12), Total(13), Total(14), Total(15), Total(16));
             allRows.Add(new HighImpactQueryRow
             {
                 QueryHash = reader.IsDBNull(0) ? "" : reader.GetString(0),
@@ -748,9 +763,12 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
                 FullQueryText = reader.IsDBNull(10) ? "" : reader.GetString(10),
                 DatabaseCount = reader.IsDBNull(8) ? 1 : Convert.ToInt32(reader.GetValue(8))
             });
+            allRows[^1].SetWindowTotals(totals);
         }
 
         return HighImpactScorer.Score(allRows, HighImpactTopN);
+
+        decimal? Total(int ordinal) => reader.IsDBNull(ordinal) ? null : Convert.ToDecimal(reader.GetValue(ordinal));
         }
     }
 }
