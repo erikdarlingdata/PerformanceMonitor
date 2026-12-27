@@ -242,7 +242,7 @@ WHERE server_id = $1";
             var readable = window.Samples - window.UnreadableSamples;
             if (readable > 0)
             {
-                long? maxWorkers = null, costLimit = null;
+                long? maxWorkers = null, costLimit = null, vacuumCostLimit = null;
                 onRungTable = false;
                 foreach (var row in await ReadConfigAsync())
                 {
@@ -260,10 +260,15 @@ WHERE server_id = $1";
 
                     if (string.Equals(row.Name, "autovacuum_max_workers", StringComparison.Ordinal)) maxWorkers = value;
                     else if (string.Equals(row.Name, "autovacuum_vacuum_cost_limit", StringComparison.Ordinal)) costLimit = value;
+                    else if (string.Equals(row.Name, "vacuum_cost_limit", StringComparison.Ordinal)) vacuumCostLimit = value;
                 }
 
-                server = new PgVacuumRecommendations.ServerBasis(readable, window.SaturatedSamples, maxWorkers, costLimit);
                 onRungTable = true;
+                /* A total under the finding's floor holds no run that reaches it, so only a busy server pays for this read. */
+                var busyRun = window.SaturatedSamples >= PgTargetScorer.SaturationMinSamples
+                    ? await DarlingPgAutovacuumWorkersReader.ReadLongestSaturatedRunAsync(postgres, serverId, start, end, cancellationToken)
+                    : window.SaturatedSamples;
+                server = new PgVacuumRecommendations.ServerBasis(readable, window.SaturatedSamples, busyRun, maxWorkers, costLimit, vacuumCostLimit);
                 indexPhase = (await DarlingPgVacuumAdviceReader.ReadIndexPhaseAsync(postgres, serverId, start, end, cancellationToken))
                     .Select(r => new PgVacuumRecommendations.IndexPhaseBasis(r.DatabaseName, r.Relation, r.Samples, r.IndexPhaseSamples))
                     .ToList();

@@ -112,7 +112,7 @@ internal static class PgTimelineModel
         var rows = new List<Row>
         {
             MakeRow("blocking", "Blocking roots", "#ef5350", reads.Blocking.Status, NoneReported,
-                reads.Blocking.Rows.Select(r => new Mark(r.CapturedAt, $"Root PID {r.RootPid}, {r.TotalVictims} blocked"))),
+                reads.Blocking.Rows.Select(r => new Mark(r.CapturedAt, (r.RootPid == 0 ? "Prepared transaction" : $"Root PID {r.RootPid}") + $", {r.TotalVictims} blocked"))),
             MakeRow("deadlocks", "Deadlocks", "#ab47bc", reads.Deadlocks.Status, NoneReported,
                 reads.Deadlocks.Rows.Select(r => new Mark(r.OccurredAtUtc, "Deadlock"))),
             MakeRow("config", "Config changes", "#ffb74d", reads.Config.Status, NoneReported,
