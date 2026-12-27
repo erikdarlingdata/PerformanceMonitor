@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -83,6 +84,33 @@ public sealed class ViewerFailedReadWordsTests
             store.Stop();
             Assert.Null(await Record.ExceptionAsync(() => older));
             Assert.Equal(Visibility.Collapsed, tab.LongQueriesTruncationBanner.Visibility);
+        }, $"Host=127.0.0.1;Port={((IPEndPoint)store.LocalEndpoint).Port};Database=darling;Username=darling;Timeout=30");
+    }
+
+    /// <summary>Picking another sub-tab cancels the load that the store holds.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACancelledLongQueriesLoad_IsNoFailedRead(bool earlierRows)
+    {
+        using var store = new TcpListener(IPAddress.Loopback, 0);
+        store.Start();
+        OnTab(async tab =>
+        {
+            var quiet = LongQueriesEmptyText.Text(traceEnabled: true);
+            EmptyState.SetText(tab.LongQueryCompletionsGrid, quiet);
+            var rows = (DataGridFilterManager<ViewerLongQueryRow>)typeof(ViewerServerTab).GetField("_longQueryFilterMgr", Private)!.GetValue(tab)!;
+            rows.UpdateData(earlierRows ? [new ViewerLongQueryRow()] : []);
+
+            using var pick = new CancellationTokenSource();
+            ViewerReadScope.Enter(pick.Token);
+            var load = (Task)typeof(ViewerServerTab).GetMethod("LoadLongQueriesAsync", Private)!.Invoke(tab, [null])!;
+            Assert.False(load.IsCompleted);
+            pick.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => load);
+
+            Assert.Equal(Visibility.Collapsed, tab.LongQueriesTruncationBanner.Visibility);
+            Assert.Equal(quiet, EmptyState.GetText(tab.LongQueryCompletionsGrid));
         }, $"Host=127.0.0.1;Port={((IPEndPoint)store.LocalEndpoint).Port};Database=darling;Username=darling;Timeout=30");
     }
 

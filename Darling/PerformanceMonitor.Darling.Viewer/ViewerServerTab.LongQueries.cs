@@ -180,6 +180,11 @@ public partial class ViewerServerTab
         {
             /* The picked tag's own read comes first, and without it there are no rows either. */
             _ = ApplyTraceNoteAfterFailureAsync(traceTask, gen);
+            if (ViewerReadScope.Current.IsCancellationRequested)
+            {
+                throw; // the reader picked another sub-tab: no failure to show or log
+            }
+
             if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
             {
                 _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true);
@@ -202,6 +207,11 @@ public partial class ViewerServerTab
                follows the check's answer when the check finishes (as it did when the check was awaited first), through a helper
                that observes a failed check. */
             _ = ApplyTraceNoteAfterFailureAsync(traceTask, gen);
+            if (ViewerReadScope.Current.IsCancellationRequested)
+            {
+                throw; // the reader picked another sub-tab: no failure to show or log
+            }
+
             if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
             {
                 _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true);
