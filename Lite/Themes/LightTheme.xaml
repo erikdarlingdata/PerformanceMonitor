@@ -319,10 +319,8 @@
     <!-- Tab Close Button Style -->
     <Style x:Key="TabCloseButton" TargetType="Button">
         <Setter Property="Background" Value="Transparent"/>
-        <!-- No Foreground setter on purpose (#3577): the × inherits the tab header's ink, so it reads on an
-             unselected tab (page text on the tab well) and on the selected one (AccentForegroundBrush on the
-             accent fill) alike. The hard-coded White it carried was invisible on this theme's white unselected
-             tab. The hover/pressed triggers below still paint White on red. -->
+        <!-- The stock Button style sets black text, so the mark takes the tab's own ink by name (#13728). -->
+        <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}"/>
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Width" Value="22"/>
         <Setter Property="Height" Value="22"/>

@@ -76,6 +76,22 @@ public sealed class ViewerDialogReadabilityTests
         });
     }, theme);
 
+    [Theory]
+    [InlineData("DarkTheme")]
+    [InlineData("LightTheme")]
+    [InlineData("CoolBreezeTheme")]
+    public void AServerTabsCloseMark_HasTheTabsOwnTextColor(string theme) => InDialog((_, _) =>
+    {
+        var tabs = new TabControl();
+        foreach (var name in new[] { "Overview", "server" })
+        {
+            var close = new Button { Style = (Style)Application.Current.FindResource("TabCloseButton") };
+            tabs.Items.Add(new TabItem { Header = new StackPanel { Orientation = Orientation.Horizontal, Children = { new TextBlock { Text = name }, close } } });
+        }
+        return new Window { Content = tabs, Width = 400, Height = 200 };
+    }, window => Assert.All(((TabControl)window.Content).Items.OfType<TabItem>(), tab =>
+        Assert.Equal(((SolidColorBrush)tab.Foreground).Color, ((SolidColorBrush)((StackPanel)tab.Header).Children.OfType<Button>().Single().Foreground).Color)), theme);
+
     [Fact]
     public void APostgresServersSignIn_IsNotCalledSqlServer()
     {
