@@ -164,4 +164,18 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
         Assert.Equal("latest", run.GetProperty("latest").GetProperty("selected").GetString());
         Assert.Equal(new string?[] { Newest }, Asks(run.GetProperty("latest"), "collection_time"));
     }
+
+    [Fact]
+    public void AWaitDrillDown_OpensOnTheWholeWindow_WhenTheHeldPickIsNotInTheWaitsList()
+    {
+        var run = Run("waitHeldPick");
+
+        var unlisted = run.GetProperty("unlisted");
+        Assert.Equal("all", unlisted.GetProperty("selected").GetString());
+        Assert.All(Asks(unlisted, "collection_time"), Assert.Null);
+
+        var listed = run.GetProperty("listed");
+        Assert.Equal(Middle, listed.GetProperty("selected").GetString());
+        Assert.Contains(Middle, Asks(listed, "collection_time"));
+    }
 }

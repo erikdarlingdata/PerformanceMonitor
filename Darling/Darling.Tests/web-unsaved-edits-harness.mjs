@@ -347,6 +347,17 @@ const scenarios = {
     await go("#/fleet");
     return { ...out, asked: asked(), hash: location.hash };
   },
+  async adminAnswer() {
+    const strips = () => all(main).filter((n) => /(^| )strip( |$)/.test(n.className)).map((n) => n.textContent);
+    const before = strips();
+    type(FIRST);
+    await save();
+    const answer = strips().filter((t) => !before.includes(t));
+    await go("#/fleet");
+    await go(EDIT);
+    await openEditor();
+    return { answers: answer.length, again: strips().filter((t) => answer.includes(t)).length };
+  },
   async adminPicker() {
     const before = box().value;
     const own = picker().value;
