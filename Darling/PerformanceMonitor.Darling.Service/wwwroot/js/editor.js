@@ -31,7 +31,7 @@ import { el, mount, apiGetFleet, readToolWithinKeptHistory, storeHash } from "./
 import { renderPanel, VIZ } from "./panels.js";
 import { withCatalogWords } from "./read-fields.js";
 import { withEmptyText } from "./pages/pg-index-candidates.js";
-import { orderServers } from "./server-order.js";
+import { distinctLabels, orderServers } from "./server-order.js";
 import { SERIES_COLORS, normalizeColor } from "./charts.js";
 import { renderComposedPanelCard } from "./compose.js";
 import { buildCreateAlertAction } from "./alert-seed.js";
@@ -127,15 +127,15 @@ export async function renderEditor(main, id) {
 export async function loadFleetOptions() {
   const res = await apiGetFleet();
   if (res.kind !== "data" || !res.data) return [];
-  return orderServers(res.data.cards || [])
+  return distinctLabels(orderServers(res.data.cards || [])
     .map((c) => ({
       value: c.server_name || c.display_name,
-      label: c.display_name,
+      label: c.display_name || c.server_name,
       engineEdition: typeof c.engine_edition === "number" ? c.engine_edition : null,
       isAzureSqlDb: c.is_azure_sql_db === true,
       isAzureMi: c.is_azure_mi === true,
     }))
-    .filter((o) => o.value);
+    .filter((o) => o.value));
 }
 
 /* Fleet TAG options for the alert-rule scope picker (#3350): the /api/fleet tag forest flattened depth-first

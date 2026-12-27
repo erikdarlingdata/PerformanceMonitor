@@ -25,7 +25,7 @@ import { storeHash, el, mount, readTool, onPageLeave, loadingStrip, errorStrip, 
 import { setPanelSignal } from "../panels.js";
 import { peekSession } from "../views-api.js";
 import { showPageWhenSettled, dropWaitingSwap } from "../refresh-in-place.js";
-import { orderServers } from "../server-order.js";
+import { distinctLabels, orderServers } from "../server-order.js";
 import { isPostgresRow } from "./finops/gate.js";
 import { tab as utilization } from "./finops/utilization.js";
 import { tab as database_resources } from "./finops/database-resources.js";
@@ -160,7 +160,8 @@ function serverPicker(rows, server, tabId) {
   const sel = el(
     "select",
     { class: "range-select-inline finops-server-select", "aria-label": "Server" },
-    rows.map((r) => el("option", { value: r.server_name, text: (r.display_name || r.server_name) + (isPostgresRow(r) ? " (PostgreSQL)" : "") }))
+    distinctLabels(rows.map((r) => ({ value: r.server_name, label: r.display_name || r.server_name, postgres: isPostgresRow(r) })))
+      .map((o) => el("option", { value: o.value, text: o.label + (o.postgres ? " (PostgreSQL)" : "") }))
   );
   sel.value = server;
   sel.addEventListener("change", () => {

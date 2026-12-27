@@ -93,7 +93,7 @@ public sealed partial class McpAlertTools
                 () => serverId is { } id
                     ? dataService.GetOldestWindowRowAsync(QueryWindowRelation.WaitStats, id)
                     : dataService.GetOldestFleetWindowRowAsync(QueryWindowRelation.WaitStats),
-                windowStart, windowEnd, "collector data");
+                windowStart, windowEnd, "collector data", fleet: serverId is null);
         }
         catch (Exception ex)
         {

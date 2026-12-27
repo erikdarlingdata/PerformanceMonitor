@@ -24,7 +24,7 @@ import { el, mount, clear, onPageLeave, readTool, readToolWithinKeptHistory, kep
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { plainText } from "../plain-text.js";
 import { relativeSpec } from "../time-range.js";
-import { orderServers, displayNameFor } from "../server-order.js";
+import { distinctLabels, orderServers, displayNameFor } from "../server-order.js";
 
 const DEFAULT_HOURS = 24;
 const FLEET = "";
@@ -381,7 +381,7 @@ function serverRows(data) {
 
 function fillServers(sel) {
   clear(sel);
-  const opts = [{ value: FLEET, label: "Fleet" }, ...knownServers.map((r) => ({ value: r.server_name, label: r.display_name || r.server_name }))];
+  const opts = [{ value: FLEET, label: "Fleet" }, ...distinctLabels(knownServers.map((r) => ({ value: r.server_name, label: r.display_name || r.server_name })))];
   if (state.server !== FLEET && !opts.some((o) => o.value === state.server)) opts.push({ value: state.server, label: state.server });
   for (const o of opts) sel.appendChild(el("option", { value: o.value, text: o.label }));
   sel.value = state.server;

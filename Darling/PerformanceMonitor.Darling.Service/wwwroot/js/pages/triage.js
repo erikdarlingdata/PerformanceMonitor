@@ -20,7 +20,7 @@
  * every cell go through the shared builders; nothing touches innerHTML.
  */
 
-import { el, mount, apiGet, buildQuery, loadingStrip, errorStrip, emptyStrip, noticeStrip, captionStrip, localTime, fmtNum,
+import { storeHash, el, mount, apiGet, buildQuery, loadingStrip, errorStrip, emptyStrip, noticeStrip, captionStrip, localTime, fmtNum,
          alertDeliveryState, localizeAlertDetail, alertValueText } from "../util.js";
 import { VIZ } from "../panels.js";
 import { suggestViz, deriveVizConfig } from "../derive.js";
@@ -186,6 +186,14 @@ export async function renderTriage(main, queryString) {
   const metric = params.get("metric") || "";
   const at = params.get("at") || "";
   const dedup = params.get("dedup") || "";
+
+  if (!server && !metric && !dedup) {
+    mount(main, [
+      el("div", { class: "page-head" }, [el("h2", { text: "Triage" })]),
+      el("div", { class: "strip empty" }, ["Open an alert from ", el("a", { href: storeHash("#/alerts"), text: "Alert History" }), " to see its triage."]),
+    ]);
+    return;
+  }
 
   const box = el("div", {});
   mount(main, [
