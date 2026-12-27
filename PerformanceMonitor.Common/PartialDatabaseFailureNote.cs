@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace PerformanceMonitor.Common;
 
@@ -67,6 +69,32 @@ public static class PartialDatabaseFailureNote
         total = 0;
         return false;
     }
+
+    /// <summary>
+    /// #13437: the failed databases a collection-log note names, empty when it has no such sentence. The writer names a few and then says
+    /// "and N more", and those stay unknown here.
+    /// </summary>
+    public static IReadOnlyList<string> NamedDatabases(string? note)
+    {
+        const string open = Marker + " (";
+        if (!TryParse(note, out _, out _))
+        {
+            return [];
+        }
+
+        var from = note!.IndexOf(open, StringComparison.Ordinal) + open.Length;
+        var to = note.IndexOf(NamesEnd, StringComparison.Ordinal);
+        return from < open.Length || to < from
+            ? []
+            : note[from..to].Split(", ").Where(name => !(name.StartsWith("and ", StringComparison.Ordinal) && name.EndsWith(" more", StringComparison.Ordinal))).ToList();
+    }
+
+    /// <summary>#13437: SQL, for PostgreSQL and DuckDB, that is true when the note in <c>error_message</c> does not name the database
+    /// <paramref name="name"/>, an SQL expression. The same names as <see cref="NamedDatabases"/> reads.</summary>
+    public static string DoesNotNameSql(string name) =>
+        $"strpos(', ' || split_part(split_part(COALESCE(error_message, ''), '{Marker} (', 2), '{NamesEnd}', 1) || ', ', ', ' || {name} || ', ') = 0";
+
+    private const string NamesEnd = ") - any rows this cycle";
 
     /// <summary>Reads "&lt;failed&gt; of &lt;total&gt;" ending at <paramref name="end"/> (the index of the space
     /// in front of the marker).</summary>

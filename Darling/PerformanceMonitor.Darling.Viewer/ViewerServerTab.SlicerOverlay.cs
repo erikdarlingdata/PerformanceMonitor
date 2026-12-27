@@ -25,7 +25,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// The successful runs of a strip's collector, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
+    /// The runs in which a strip's collector looked, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
     /// of hours, and when the read fails: the strip then shows no gap.
     /// </summary>
     private async Task<List<DateTime>?> StripRunsAsync(string collectorName, DateTime startUtc, DateTime endUtc, int buckets, ViewerLoadTimer? timer)
@@ -33,8 +33,7 @@ public partial class ViewerServerTab
         if (buckets == 0 || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
         try
         {
-            var runs = await Timed(timer, "strip collector runs read", _dataService.GetCollectionLogByCollectorAsync(_server.ServerId, collectorName, startUtc, endUtc));
-            return runs.Where(r => r.Status == "SUCCESS").Select(r => r.CollectionTime).ToList();
+            return await Timed(timer, "strip collector runs read", _dataService.GetGoodRunTimesAsync(_server.ServerId, collectorName, startUtc, endUtc));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -57,20 +56,27 @@ public partial class ViewerServerTab
         {
             /* A refresh momentarily clears the selection (UpdateData rebinds the grid); don't wipe the
                overlay then — only when the user actually deselects. Mirrors Lite's _isRefreshing guard. */
-            if (!_refreshInFlight) QueryStatsSlicer.ClearOverlay();
+            if (!_refreshInFlight)
+            {
+                _loads.Claim(nameof(QueryStatsGrid_SelectionChanged));
+                QueryStatsSlicer.ClearOverlay();
+            }
+
             return;
         }
 
+        var gen = _loads.Claim(nameof(QueryStatsGrid_SelectionChanged));
         try
         {
             var (startUtc, endUtc) = GetWindowUtc();
             var timeline = await _dataService.GetQueryStatsItemTimelineAsync(
                 _server.ServerId, row.DatabaseName, row.QueryHash, startUtc, endUtc);
+            if (_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) return;
             QueryStatsSlicer.SetOverlay(ComputeOverlayPoints(timeline, _queryStatsSlicerMetric), row.QueryHash);
         }
         catch
         {
-            QueryStatsSlicer.ClearOverlay();
+            if (!_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) QueryStatsSlicer.ClearOverlay();
         }
     }
 
@@ -78,21 +84,28 @@ public partial class ViewerServerTab
     {
         if (ProcedureStatsGrid.SelectedItem is not ViewerProcedureStatsRow row || string.IsNullOrEmpty(row.ObjectName))
         {
-            if (!_refreshInFlight) ProcStatsSlicer.ClearOverlay();
+            if (!_refreshInFlight)
+            {
+                _loads.Claim(nameof(ProcedureStatsGrid_SelectionChanged));
+                ProcStatsSlicer.ClearOverlay();
+            }
+
             return;
         }
 
+        var gen = _loads.Claim(nameof(ProcedureStatsGrid_SelectionChanged));
         try
         {
             var (startUtc, endUtc) = GetWindowUtc();
             var timeline = await _dataService.GetProcStatsItemTimelineAsync(
                 _server.ServerId, row.DatabaseName, row.SchemaName, row.ObjectName, startUtc, endUtc);
             var label = row.ObjectName.Length > 30 ? row.ObjectName[..30] + "..." : row.ObjectName;
+            if (_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) return;
             ProcStatsSlicer.SetOverlay(ComputeOverlayPoints(timeline, _procStatsSlicerMetric), label);
         }
         catch
         {
-            ProcStatsSlicer.ClearOverlay();
+            if (!_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) ProcStatsSlicer.ClearOverlay();
         }
     }
 
@@ -100,10 +113,16 @@ public partial class ViewerServerTab
     {
         if (QueryStoreGrid.SelectedItem is not ViewerQueryStoreRow row)
         {
-            if (!_refreshInFlight) QueryStoreSlicer.ClearOverlay();
+            if (!_refreshInFlight)
+            {
+                _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
+                QueryStoreSlicer.ClearOverlay();
+            }
+
             return;
         }
 
+        var gen = _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
         try
         {
             var (startUtc, endUtc) = GetWindowUtc();
@@ -112,11 +131,12 @@ public partial class ViewerServerTab
             var label = !string.IsNullOrWhiteSpace(row.ModuleName)
                 ? row.ModuleName
                 : $"Query {row.QueryId} / Plan {row.PlanId}";
+            if (_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) return;
             QueryStoreSlicer.SetOverlay(ComputeOverlayPoints(timeline, _queryStoreSlicerMetric), label);
         }
         catch
         {
-            QueryStoreSlicer.ClearOverlay();
+            if (!_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) QueryStoreSlicer.ClearOverlay();
         }
     }
 

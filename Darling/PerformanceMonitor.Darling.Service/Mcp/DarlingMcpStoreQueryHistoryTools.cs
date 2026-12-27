@@ -397,7 +397,7 @@ GROUP BY f.queryid";
                    exceeds, so it keeps every hour and carries the same keys, budget_truncated false and budget_note null. */
                 return McpResponseBudget.CapArrayInReply(
                     seriesReply, "series", "newest points kept, oldest first", "points",
-                    kept => SeriesCutRemedy(nowUtc, series[series.Count - kept].CaptureTime), "budget_truncated", "budget_note", responseByteBudget ?? int.MaxValue,
+                    kept => SeriesCutRemedy(nowUtc, series[series.Count - kept].CaptureTime, series.Select(s => s.Role).Distinct().Skip(1).Any()), "budget_truncated", "budget_note", responseByteBudget ?? int.MaxValue,
                     (node, kept) => node["hours_returned"] = kept, keepNewest: true);
             }
 
@@ -462,7 +462,8 @@ GROUP BY f.queryid";
                and carries the same keys, budget_truncated false and budget_note null. */
             return McpResponseBudget.CapArrayInReply(
                 rankedReply, "statements", "ranked order kept, heaviest first", "statements",
-                _ => "Lower top, pass role to read one role's statements, or set order_by to rank by blocks dirtied, blocks written or WAL bytes to see others.",
+                kept => McpResponseBudget.RestRemedy(kept, page.Count, null, new McpResponseBudget.ReadOnFilter("role", i => page[i].Role))
+                    + " Another order_by ranks other statements first.",
                 "budget_truncated", "budget_note", responseByteBudget ?? int.MaxValue,
                 (node, kept) => node["statements_returned"] = kept);
         }
@@ -477,11 +478,11 @@ GROUP BY f.queryid";
     /// that narrow it. The read windows back from <paramref name="nowUtc"/> and takes no window end, so earlier hours are read through
     /// <c>role</c>, and <c>hours_back</c> set to the covered span (rounded up to a whole hour) reads the same hours.
     /// </summary>
-    internal static string SeriesCutRemedy(DateTime nowUtc, DateTime firstKept)
+    internal static string SeriesCutRemedy(DateTime nowUtc, DateTime firstKept, bool severalRoles)
     {
         var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         var span = Math.Max(1, (int)Math.Ceiling((nowUtc - firstKept).TotalHours));
-        return $"The oldest points were left off and the first point returned is at {stamp}. The read windows back from now and takes no window end, so pass role to read one role's hours over the same hours_back, or set hours_back to {span.ToString(CultureInfo.InvariantCulture)} to read from that first point on.";
+        return $"The oldest points were left off and the first point returned is at {stamp}. The read windows back from now and takes no window end, so {(severalRoles ? "pass role to read one role's hours over the same hours_back" : "it cannot list the older hours")}, or set hours_back to {span.ToString(CultureInfo.InvariantCulture)} to read from that first point on.";
     }
 
     private const string Note =

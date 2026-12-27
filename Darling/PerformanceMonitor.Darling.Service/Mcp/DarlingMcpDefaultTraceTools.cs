@@ -202,7 +202,7 @@ public sealed class DarlingMcpDefaultTraceTools
             return responseByteBudget is int byteBudget
                 ? McpResponseBudget.CapArrayInReply(
                     reply, "events", "newest events kept, newest first", "events",
-                    kept => McpEventListBudget.CutRemedy(kept, "oldest", significant[kept - 1].EventTimeUtc),
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", significant[kept - 1].EventTimeUtc, significant[0].EventTimeUtc),
                     "budget_truncated", "budget_note", byteBudget,
                     onKept: (payload, kept) => payload["shown"] = kept)
                 : reply;

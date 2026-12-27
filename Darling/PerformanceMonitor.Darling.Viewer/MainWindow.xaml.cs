@@ -2051,6 +2051,7 @@ public partial class MainWindow : Window
 
     // ── Recommendations tab (advise-only cards; own server selector, tab-activation refresh) ─────
 
+
     /// <summary>
     /// Reads the latest analysis findings and the per-server analysis-state marker (V19) for the Recommendations tab's server and renders advise-only,
     /// incident-grouped cards. The marker separates the zero-finding cases: "still collecting" (the engine skipped for its 24h data-span gate),

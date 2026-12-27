@@ -148,6 +148,7 @@ public sealed class HousekeepingLedgerTests
                     var seen = ledger.Overlapping(DateTime.UtcNow.AddHours(-1), DateTime.UtcNow.AddHours(1));
                     Assert.True(seen.Count <= HousekeepingLedger.Capacity + 3); /* finished (at most 32) plus up to 3 running */
                     _ = ledger.FinishedCount;
+                    Thread.Yield(); /* #13617: without it the reader can retake the lock and starve the writers. */
                 }
             }
             catch (Exception ex)

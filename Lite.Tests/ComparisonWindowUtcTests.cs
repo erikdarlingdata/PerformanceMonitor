@@ -114,20 +114,148 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
     [Fact]
     public void TheQueriesGridsComparisons_ReadTheBaselineOverTheUtcWindow()
     {
+        var now = DateTime.UtcNow;
+        var to = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Unspecified).AddHours(-1);
+        var from = to.AddHours(-2);
+
+        RunOnTab(async (tab, serverId) =>
+        {
+            Seed(serverId, from.AddHours(1), executions: 10);
+            Seed(serverId, from.AddHours(1).AddDays(-1), executions: 7);
+
+            var subTabs = (TabControl)tab.FindName("QueriesSubTabControl");
+            var compare = (ComboBox)tab.FindName("CompareToCombo");
+
+            foreach (var (subTab, grid, rowsGrid, strip) in new[] { (2, "QueryStatsComparisonGrid", "QueryStatsGrid", "QueryStatsSlicer"), (3, "ProcStatsComparisonGrid", "ProcedureStatsGrid", "ProcStatsSlicer"), (4, "QueryStoreComparisonGrid", "QueryStoreGrid", "QueryStoreSlicer") })
+            {
+                subTabs.SelectedIndex = subTab;
+                compare.SelectedIndex = 1; // Yesterday
+                var comparison = (DataGrid)tab.FindName(grid);
+
+                comparison.ItemsSource = null;
+                await (subTab == 4
+                    ? Call(tab, "RefreshQueryStoreByDurationAsync", 24, from, to, CancellationToken.None)
+                    : Call(tab, "RefreshQueriesAsync", 24, from, to));
+                AssertBaselineRead(comparison, grid + " after a refresh");
+                /* #13523: the toolbar still stands on its own preset, so only the range the rows were read with answers here. */
+                var rows = (DataGrid)tab.FindName(rowsGrid);
+                Assert.Equal((from, to), tab.RowsRangeUtc(rows));
+
+                comparison.ItemsSource = null;
+                /* The refresh does not wait for its strip. A strip that draws after a pick and is not narrowed, as here, reads the whole range again. */
+                var slicer = (TimeRangeSlicerControl)tab.FindName(strip);
+                for (var wait = 0; wait < 300 && !slicer.HasData; wait++)
+                {
+                    await Task.Delay(50);
+                }
+
+                Assert.True(slicer.HasData, strip + " was not filled");
+                var handler = subTab == 2 ? "OnQueryStatsSlicerChanged" : subTab == 3 ? "OnProcStatsSlicerChanged" : "OnQueryStoreSlicerChanged";
+                typeof(ServerTab).GetMethod(handler, Private)!.Invoke(tab, new object?[] { null, new SlicerRangeEventArgs(from.AddMinutes(30), to) });
+                for (var wait = 0; wait < 300 && comparison.ItemsSource is null; wait++)
+                {
+                    await Task.Delay(50);
+                }
+
+                AssertBaselineRead(comparison, grid + " after a time strip pick");
+                Assert.Equal((from.AddMinutes(30), to), tab.RowsRangeUtc(rows));
+            }
+        });
+    }
+
+    /// <summary>
+    /// #13618: a preset grid and the range its history windows open with share one end. The load waits for the store while a sample is
+    /// stored, so a read that ends later than the kept range shows a sample that the history leaves out.
+    /// </summary>
+    [Theory]
+    [InlineData("ProcedureStatsGrid")]
+    [InlineData("QueryStoreRegressionsGrid")]
+    public void ASampleStoredWhileAPresetLoadWaits_IsInTheGridOnlyWhenTheKeptRangeHoldsIt(string gridName)
+    {
+        RunOnTab(async (tab, serverId) =>
+        {
+            var older = DateTime.UtcNow.AddHours(-2);
+            Seed(serverId, older.AddDays(-2), executions: 10);
+            Seed(serverId, older, executions: 10, cpuUs: 5_000_000);
+
+            ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 3;
+            var grid = (DataGrid)tab.FindName(gridName);
+            Task LoadAsync() => gridName == "ProcedureStatsGrid"
+                ? Call(tab, "RefreshQueriesAsync", 24, null, null)
+                : tab.LoadQueryStoreRegressionsAsync(24, null, null);
+
+            var (load, sampleAt) = StoreWhileWaiting(LoadAsync, serverId);
+            await load;
+            var range = tab.RowsRangeUtc(grid);
+            Assert.InRange(older, range.StartUtc, range.EndUtc);
+            Assert.Equal(sampleAt <= range.EndUtc ? 15 : 10, ShownExecutions(grid));
+
+            await LoadAsync();
+            range = tab.RowsRangeUtc(grid);
+            Assert.InRange(sampleAt, range.StartUtc, range.EndUtc);
+            Assert.Equal(15, ShownExecutions(grid));
+        });
+    }
+
+    /// <summary>#13618: a Query Store answer that is shown again keeps the range it was read over. A new sample is read again, over a new range.</summary>
+    [Fact]
+    public void AKeptQueryStoreAnswer_KeepsTheRangeItWasReadOver()
+    {
+        RunOnTab(async (tab, serverId) =>
+        {
+            Seed(serverId, DateTime.UtcNow.AddHours(-2), executions: 10);
+            ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 4;
+            var grid = (DataGrid)tab.FindName("QueryStoreGrid");
+            Task LoadAsync() => Call(tab, "RefreshQueryStoreByDurationAsync", 24, null, null, CancellationToken.None);
+
+            await LoadAsync();
+            var first = tab.RowsRangeUtc(grid);
+            Assert.Single(grid.Items);
+
+            await Task.Delay(20);
+            await LoadAsync();
+            Assert.Equal(first, tab.RowsRangeUtc(grid));
+
+            var sampleAt = DateTime.UtcNow;
+            Seed(serverId, sampleAt, executions: 5);
+            await Task.Delay(20);
+            await LoadAsync();
+            var range = tab.RowsRangeUtc(grid);
+            Assert.InRange(sampleAt, range.StartUtc, range.EndUtc);
+        });
+    }
+
+    private static long ShownExecutions(DataGrid grid) => Assert.Single(grid.Items.Cast<object>()) switch
+    {
+        ProcedureStatsRow row => row.TotalExecutions,
+        QueryStoreRegressionRow row => row.RecentExecCount,
+        var other => throw new InvalidOperationException(other.GetType().Name),
+    };
+
+    /// <summary>Starts a load while the store is locked, stores a sample of 5 executions later than the load's start, then lets the load read.</summary>
+    private (Task Load, DateTime SampleAt) StoreWhileWaiting(Func<Task> load, int serverId)
+    {
+        using var writeLock = _duckDb.AcquireWriteLock();
+        var started = load();
+        Assert.False(started.IsCompleted);
+        TestWait.Elapse(TimeSpan.FromMilliseconds(20));
+        var at = DateTime.UtcNow;
+        at = new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerMillisecond, at.Kind);
+        Seed(serverId, at, executions: 5, cpuUs: 5_000_000);
+        return (started, at);
+    }
+
+    /// <summary>Runs <paramref name="body"/> with a tab that is never shown, for a server 7 hours behind UTC.</summary>
+    private void RunOnTab(Func<ServerTab, int, Task> body)
+    {
         var server = new ServerConnection
         {
             Id = Guid.NewGuid().ToString(), ServerName = "comparison-tab-test", DisplayName = "comparison-tab-test", IsEnabled = true,
         };
         var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
-        var now = DateTime.UtcNow;
-        var to = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Unspecified).AddHours(-1);
-        var from = to.AddHours(-2);
 
         StaTestThread.Run(async () =>
         {
-            await SeedAsync(serverId, from.AddHours(1), executions: 10);
-            await SeedAsync(serverId, from.AddHours(1).AddDays(-1), executions: 7);
-
             var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             ResourceDictionary? added = null;
             if (!app.Resources.Contains("NumericCell"))
@@ -141,31 +269,7 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
             try
             {
                 typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!.SetValue(tab, true);
-                var subTabs = (TabControl)tab.FindName("QueriesSubTabControl");
-                var compare = (ComboBox)tab.FindName("CompareToCombo");
-
-                foreach (var (subTab, grid) in new[] { (2, "QueryStatsComparisonGrid"), (3, "ProcStatsComparisonGrid"), (4, "QueryStoreComparisonGrid") })
-                {
-                    subTabs.SelectedIndex = subTab;
-                    compare.SelectedIndex = 1; // Yesterday
-                    var comparison = (DataGrid)tab.FindName(grid);
-
-                    comparison.ItemsSource = null;
-                    await (subTab == 4
-                        ? Call(tab, "RefreshQueryStoreByDurationAsync", 24, from, to, CancellationToken.None)
-                        : Call(tab, "RefreshQueriesAsync", 24, from, to));
-                    AssertBaselineRead(comparison, grid + " after a refresh");
-
-                    comparison.ItemsSource = null;
-                    var handler = subTab == 2 ? "OnQueryStatsSlicerChanged" : subTab == 3 ? "OnProcStatsSlicerChanged" : "OnQueryStoreSlicerChanged";
-                    typeof(ServerTab).GetMethod(handler, Private)!.Invoke(tab, new object?[] { null, new SlicerRangeEventArgs(from, to) });
-                    for (var wait = 0; wait < 300 && comparison.ItemsSource is null; wait++)
-                    {
-                        await Task.Delay(50);
-                    }
-
-                    AssertBaselineRead(comparison, grid + " after a time strip pick");
-                }
+                await body(tab, serverId);
             }
             finally
             {
@@ -193,12 +297,12 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
         (Task)typeof(ServerTab).GetMethod(method, Private)!.Invoke(tab, args)!;
 
     /// <summary>One query, procedure and Query Store interval collected at <paramref name="at"/> (UTC).</summary>
-    private async Task SeedAsync(int serverId, DateTime at, int executions)
+    private void Seed(int serverId, DateTime at, int executions, int cpuUs = 100)
     {
-        var time = $"TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss}'";
-        var began = $"TIMESTAMP '{at.AddMinutes(-10):yyyy-MM-dd HH:mm:ss}'";
+        var time = $"TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss.fff}'";
+        var began = $"TIMESTAMP '{at.AddMinutes(-10):yyyy-MM-dd HH:mm:ss.fff}'";
         using var connection = _duckDb.CreateConnection();
-        await connection.OpenAsync();
+        connection.Open();
         foreach (var sql in new[]
         {
             $@"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
@@ -211,12 +315,12 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
                    execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
                    avg_duration_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads, runtime_stats_interval_id, interval_start_time_utc, interval_end_time_utc)
                VALUES ({++_nextId}, {time}, {serverId}, 'S', 'Db', 11, 22, 'Regular', {began}, {time}, 'SELECT 1', '0x0000000000000011',
-                   {executions}, 100, 200, 1, 1, 1, {at.Ticks / TimeSpan.TicksPerHour}, {began}, {time})",
+                   {executions}, {cpuUs}, {cpuUs * 2}, 1, 1, 1, {at.Ticks / TimeSpan.TicksPerHour}, {began}, {time})",
         })
         {
             using var command = connection.CreateCommand();
             command.CommandText = sql;
-            await command.ExecuteNonQueryAsync();
+            command.ExecuteNonQuery();
         }
     }
 }

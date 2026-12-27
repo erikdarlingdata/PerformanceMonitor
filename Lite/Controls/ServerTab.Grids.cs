@@ -140,51 +140,71 @@ public partial class ServerTab : UserControl
     {
         if (QueryStatsGrid.SelectedItem is not QueryStatsRow row || string.IsNullOrEmpty(row.QueryHash))
         {
-            if (!_isRefreshing) QueryStatsSlicer.ClearOverlay();
+            if (!_isRefreshing)
+            {
+                _loads.Claim(nameof(QueryStatsGrid_SelectionChanged));
+                QueryStatsSlicer.ClearOverlay();
+            }
+
             return;
         }
 
+        var gen = _loads.Claim(nameof(QueryStatsGrid_SelectionChanged));
         try
         {
             var hoursBack = GetHoursBack();
             var (fromDate, toDate) = GetCurrentViewDates();
-            var history = await Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, row.DatabaseName, row.QueryHash, hoursBack, fromDate, toDate));
+            var history = await StripReadAsync("QueryStatsOverlay", fromDate, () => Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, row.DatabaseName, row.QueryHash, hoursBack, fromDate, toDate)));
 
+            if (_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) return;
             var points = ComputeQueryOverlayPoints(history, _queryStatsSlicerMetric);
             QueryStatsSlicer.SetOverlay(points, row.QueryHash);
         }
-        catch { QueryStatsSlicer.ClearOverlay(); }
+        catch { if (!_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) QueryStatsSlicer.ClearOverlay(); }
     }
 
     private async void ProcedureStatsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (ProcedureStatsGrid.SelectedItem is not ProcedureStatsRow row || string.IsNullOrEmpty(row.ObjectName))
         {
-            if (!_isRefreshing) ProcStatsSlicer.ClearOverlay();
+            if (!_isRefreshing)
+            {
+                _loads.Claim(nameof(ProcedureStatsGrid_SelectionChanged));
+                ProcStatsSlicer.ClearOverlay();
+            }
+
             return;
         }
 
+        var gen = _loads.Claim(nameof(ProcedureStatsGrid_SelectionChanged));
         try
         {
             var hoursBack = GetHoursBack();
             var (fromDate, toDate) = GetCurrentViewDates();
             var history = await Task.Run(() => _dataService.GetProcedureStatsHistoryAsync(_serverId, row.DatabaseName, row.SchemaName, row.ObjectName, hoursBack, fromDate, toDate));
 
+            if (_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) return;
             var points = ComputeProcOverlayPoints(history, _procStatsSlicerMetric);
             var label = row.ObjectName.Length > 30 ? row.ObjectName[..30] + "..." : row.ObjectName;
             ProcStatsSlicer.SetOverlay(points, label);
         }
-        catch { ProcStatsSlicer.ClearOverlay(); }
+        catch { if (!_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) ProcStatsSlicer.ClearOverlay(); }
     }
 
     private async void QueryStoreGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (QueryStoreGrid.SelectedItem is not QueryStoreRow row)
         {
-            if (!_isRefreshing) QueryStoreSlicer.ClearOverlay();
+            if (!_isRefreshing)
+            {
+                _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
+                QueryStoreSlicer.ClearOverlay();
+            }
+
             return;
         }
 
+        var gen = _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
         try
         {
             var hoursBack = GetHoursBack();
@@ -216,9 +236,23 @@ public partial class ServerTab : UserControl
             var qsLabel = !string.IsNullOrWhiteSpace(row.ModuleName)
                 ? row.ModuleName
                 : $"Query {row.QueryId} / Plan {row.PlanId}";
+            if (_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) return;
             QueryStoreSlicer.SetOverlay(points, qsLabel);
         }
-        catch { QueryStoreSlicer.ClearOverlay(); }
+        catch { if (!_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) QueryStoreSlicer.ClearOverlay(); }
+    }
+
+    private readonly Dictionary<DataGrid, (DateTime StartUtc, DateTime EndUtc)> _rowsRanges = [];
+
+    /// <summary>Keeps the UTC range that a grid's rows were read with. Call it where the rows are bound.</summary>
+    private void KeepRowsRange(DataGrid grid, DateTime startUtc, DateTime endUtc) => _rowsRanges[grid] = (startUtc, endUtc);
+
+    /// <summary>#13523: the range a window opened from a row of this grid covers. The toolbar and the strip can have moved since the rows were read.</summary>
+    internal (DateTime StartUtc, DateTime EndUtc) RowsRangeUtc(DataGrid grid)
+    {
+        if (_rowsRanges.TryGetValue(grid, out var range)) return range;
+        var (hoursBack, fromUtc, toUtc) = GetCurrentWindowUtc();
+        return LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromUtc, toUtc);
     }
 
     private void QueryStatsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -227,8 +261,9 @@ public partial class ServerTab : UserControl
         if (QueryStatsGrid.SelectedItem is not QueryStatsRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || string.IsNullOrEmpty(item.QueryHash)) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
-        var window = new Windows.QueryStatsHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryHash, GetHoursBack(), item.QueryText, connStr, GetPickerZone, () => _serverClock);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
+        var (fromUtc, toUtc) = RowsRangeUtc(QueryStatsGrid);
+        var window = new Windows.QueryStatsHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryHash, GetHoursBack(), item.QueryText, connStr, GetPickerZone, () => _serverClock, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }
@@ -239,8 +274,9 @@ public partial class ServerTab : UserControl
         if (ProcedureStatsGrid.SelectedItem is not ProcedureStatsRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || string.IsNullOrEmpty(item.ObjectName)) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
-        var window = new Windows.ProcedureHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.SchemaName, item.ObjectName, GetHoursBack(), connStr, GetPickerZone, () => _serverClock);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
+        var (fromUtc, toUtc) = RowsRangeUtc(ProcedureStatsGrid);
+        var window = new Windows.ProcedureHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.SchemaName, item.ObjectName, GetHoursBack(), connStr, GetPickerZone, () => _serverClock, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }
@@ -251,10 +287,9 @@ public partial class ServerTab : UserControl
         if (QueryStoreGrid.SelectedItem is not QueryStoreRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || item.QueryId == 0) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
-        /* #13341: a range that ends in the past reaches the history too, so both read the same intervals. */
-        var (hoursBack, fromUtc, toUtc) = GetCurrentWindowUtc();
-        var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, item.PlanId, item.QueryText, hoursBack, connStr, GetPickerZone, fromUtc, toUtc);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
+        var (fromUtc, toUtc) = RowsRangeUtc(QueryStoreGrid);
+        var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, item.PlanId, item.QueryText, GetHoursBack(), connStr, GetPickerZone, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }

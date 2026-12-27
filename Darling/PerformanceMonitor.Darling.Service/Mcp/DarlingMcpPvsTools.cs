@@ -248,7 +248,7 @@ public sealed class DarlingMcpPvsTools
                 payload["trend"] = JsonSerializer.SerializeToNode(TrendGroups(kept), McpHelpers.JsonOptions);
                 payload["budget_truncated"] = cut;
                 payload["budget_note"] = firstKept is { } first
-                    ? McpResponseBudget.PageCutNote(trendPoints.Count, kept.Count, "newest points kept, oldest first", "points", TrendCutRemedy(trend_hours_back, trendNowUtc, first))
+                    ? McpResponseBudget.PageCutNote(trendPoints.Count, kept.Count, "newest points kept, oldest first", "points", TrendCutRemedy(trend_hours_back, trendNowUtc, first, trendPoints.Select(p => p.DatabaseName).Distinct().Skip(1).Any()))
                     : null;
                 return payload.ToJsonString(McpHelpers.JsonOptions);
             }
@@ -287,11 +287,11 @@ public sealed class DarlingMcpPvsTools
     /// The trend looks back from <paramref name="nowUtc"/> and takes no window end, so <c>trend_hours_back</c> is the span to
     /// <paramref name="firstKept"/> rounded up to a whole hour.
     /// </summary>
-    internal static string TrendCutRemedy(int trendHoursBack, DateTime nowUtc, DateTime firstKept)
+    internal static string TrendCutRemedy(int trendHoursBack, DateTime nowUtc, DateTime firstKept, bool severalDatabases)
     {
         var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
         var span = Math.Clamp((int)Math.Ceiling((nowUtc - firstKept).TotalHours), 1, trendHoursBack);
-        return $"The oldest points were left off and the first point returned is at {stamp}. The trend looks back from now and takes no window end, so pass database_name to read one database's points over the same trend_hours_back, or set trend_hours_back to {span.ToString(System.Globalization.CultureInfo.InvariantCulture)} to read from that first point on.";
+        return $"The oldest points were left off and the first point returned is at {stamp}. The trend looks back from now and takes no window end, so {(severalDatabases ? "pass database_name to read one database's points over the same trend_hours_back" : "it cannot list the older points")}, or set trend_hours_back to {span.ToString(System.Globalization.CultureInfo.InvariantCulture)} to read from that first point on.";
     }
 
     /// <summary>Oldest active minus oldest aborted transaction id; null unless both are non-zero.</summary>

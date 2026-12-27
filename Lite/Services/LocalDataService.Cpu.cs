@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitorLite.Services;
@@ -22,13 +23,11 @@ public partial class LocalDataService
     /// CPU utilization for charting. <c>sample_time</c> is server local time, not UTC. WPF charts ask for
     /// <see cref="CpuTimeFrame.Utc"/> and plot <c>SampleTimeUtc</c>.
     ///
-    /// <para>A row with <c>sample_time_utc</c> is windowed on it, one without on <c>sample_time</c> against server-local bounds,
-    /// so a window across a DST change selects both (#3653, #4766). Known limit: an old row in the repeated autumn hour names
-    /// two instants, so a bound there compares wall time only.</para>
+    /// <para>Each sample is windowed on the time it was measured (<see cref="CpuSamplesSql"/>, #13535), whatever the server's clock says.</para>
     ///
     /// <para><paramref name="frame"/> (#4766) picks the bucket clock. ServerLocal merges a repeated hour's two readings into one
-    /// point, Utc keeps two, and never merges a row lacking <c>sample_time_utc</c> with rows that have it. Points return in
-    /// instant order. MCP <c>get_cpu_utilization</c> reads this window through <c>GetCpuBucketsAsync</c>.</para>
+    /// point, Utc keeps two. Points return in time order. MCP <c>get_cpu_utilization</c> reads the same samples through
+    /// <c>GetCpuBucketsAsync</c>.</para>
     /// </summary>
     /// <param name="serverClock">
     /// <paramref name="serverId"/>'s own clock. <c>null</c> uses the selected tab's, right only for that WPF tab. Any caller
@@ -37,19 +36,13 @@ public partial class LocalDataService
     /// <param name="frame">The clock the points are bucketed on (#4766).</param>
     public async Task<List<CpuUtilizationRow>> GetCpuUtilizationAsync(int serverId, int hoursBack = 4, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, ServerClock? serverClock = null, CpuTimeFrame frame = CpuTimeFrame.ServerLocal)
     {
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-
-        /* sample_time is in server local time, not UTC. Both windows are asked for: the UTC bounds, the same
-           instants taken from the one anchor so a preset window is exact (a custom range arrives as UTC and
-           passes through GetTimeRange unchanged, #4766), and the server-local bounds this read always computed. A row with a sample_time_utc is
-           compared on it against the UTC bounds; a row without one (collected before v63) is compared on its
-           server-local sample_time against the server-local bounds, so neither arm applies one offset to the
-           whole window and both are exact on each side of a daylight saving change. */
         var clock = serverClock ?? ServerTimeHelper.ActiveServerClock;
         var anchor = asOfUtc ?? DateTime.UtcNow;
         var (startUtc, endUtc) = GetTimeRange(hoursBack, fromDate, toDate, anchor);
-        var (startTime, endTime) = GetTimeRangeServerLocal(hoursBack, fromDate, toDate, anchor, clock);
+        var stampsArePlatformUtc = await CpuStampsArePlatformUtcAsync(serverId);
+
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
 
         /* #4234: bucketed to TrendBudget.Chart's point budget so the Overview lane and this same read's CPU
            tab chart stop shipping one point per collection over a multi-day window. seriesCount is always 1 —
@@ -64,14 +57,15 @@ public partial class LocalDataService
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
         command.Parameters.Add(new DuckDBParameter { Value = endUtc });
-        command.Parameters.Add(new DuckDBParameter { Value = startTime });
-        command.Parameters.Add(new DuckDBParameter { Value = endTime });
+        command.Parameters.Add(new DuckDBParameter { Value = stampsArePlatformUtc });
         command.Parameters.Add(new DuckDBParameter { Value = bucketMinutes });
+        if (!utcFrame)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = GetTimeRangeServerLocal(hoursBack, fromDate, toDate, anchor, clock).startTime });
+        }
 
-        /* BucketIsServerLocal says which clock BucketStart and FirstSampleTime are in. The server-local frame cuts
-           every bucket on sample_time, so it is always true and the statement does not return it; the UTC frame
-           returns it as a sixth column, false for a bucket of rows that had a sample_time_utc. */
-        var rows = new List<(DateTime BucketStart, int SqlCpu, int? OtherCpu, int? TotalCpu, DateTime FirstSampleTime, long SampleCount, bool BucketIsServerLocal)>();
+        /* BucketStart and FirstSampleTime are in UTC in the UTC frame and on the server's clock in the other. */
+        var rows = new List<(DateTime BucketStart, int SqlCpu, int? OtherCpu, int? TotalCpu, DateTime FirstSampleTime)>();
         var everyBucketSingleton = true;
 
         using var reader = await command.ExecuteReaderAsync();
@@ -87,10 +81,8 @@ public partial class LocalDataService
                 reader.GetDateTime(0),
                 reader.GetInt32(1),
                 reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                reader.IsDBNull(utcFrame ? 6 : 5) ? null : reader.GetInt32(utcFrame ? 6 : 5),
-                reader.GetDateTime(3),
-                sampleCount,
-                !utcFrame || reader.GetBoolean(5)));
+                reader.IsDBNull(5) ? null : reader.GetInt32(5),
+                reader.GetDateTime(3)));
         }
 
         /* Every bucket in this call held exactly one physical sample: stamp each point at that sample's OWN
@@ -110,16 +102,9 @@ public partial class LocalDataService
 
             if (utcFrame)
             {
-                /* A bucket of post-rung rows was cut on the instant already; one of pre-rung rows was cut on the
-                   wall time, and the clock says which instant that names. The wall clock shown beside it is the
-                   server's at that instant, so two readings of a repeated hour read the same wall time. The
-                   point says when that wall time names two instants, because a chart can only word such a point
-                   as a wall time; a wall time that happens once converted exactly and needs no such word. */
-                var instant = row.BucketIsServerLocal ? clock.ToUtc(stamp) : stamp;
-                item.SampleTimeUtc = instant;
-                item.SampleTime = clock.ToServerLocal(instant);
-                item.SampleTimeNamesTwoInstants = row.BucketIsServerLocal
-                    && serverZone.IsAmbiguousTime(DateTime.SpecifyKind(stamp, DateTimeKind.Unspecified));
+                /* Two readings of a repeated hour are two instants that read the same wall time. */
+                item.SampleTimeUtc = stamp;
+                item.SampleTime = clock.ToServerLocal(stamp);
             }
             else
             {
@@ -131,9 +116,7 @@ public partial class LocalDataService
             items.Add(item);
         }
 
-        /* The statement can only order a bucket within the clock it was cut on, so the pre-rung buckets come
-           back apart from the post-rung ones; the stable sort puts them in one line by instant. */
-        return utcFrame ? items.OrderBy(i => i.SampleTimeUtc).ToList() : items;
+        return items;
     }
 
     /// <summary>
@@ -142,55 +125,83 @@ public partial class LocalDataService
     /// </summary>
     internal static string CpuUtilizationTrendSql => CpuUtilizationTrendSqlFor(CpuTimeFrame.ServerLocal);
 
+    /// <summary>How long after a window's end a collection can still store samples of that window (#13535). The collector stores the newest
+    /// 60 ring buffer records, or the hour <c>sys.dm_db_resource_stats</c> keeps.</summary>
+    private const int CpuLongestCatchupHours = 4;
+
+    /// <summary>How far a collection's newest sample may be from <c>collection_time</c> and still be a right clock's (#13535).
+    /// A stamp can be this far after its own <c>collection_time</c>, so the read starts this long before the window.</summary>
+    private const int CpuNewestSampleToleranceSeconds = 120;
+
     /// <summary>
-    /// The bucketed CPU trend SQL (#4234), separate so its shape is testable without DuckDB. $1 server_id, $2/$3 UTC window,
-    /// $4/$5 server-local window (for rows with no <c>sample_time_utc</c>; $4 also clamps the first bucket to the window),
-    /// $6 bucket minutes. A NULL reading counts as 0.
-    ///
-    /// <para>The frame (#4766) never changes the WHERE. Under <see cref="CpuTimeFrame.Utc"/>, rows with <c>sample_time_utc</c>
-    /// bucket on it, others on <c>sample_time</c>, and <c>bucket_is_server_local</c> says which. A window over the collector
-    /// upgrade can split a bucket in two.</para>
+    /// The CPU samples measured in a window, each at the time it was measured (#13535): <c>measured_utc</c>, the server's own
+    /// <c>sample_time</c> and the two CPU columns. $1 server_id, $2/$3 UTC window, $4 true when the stamps are the platform's own UTC.
+    /// <para>The server's clock is not trusted. A collection's newest sample is at most about a minute old, so the distance from it to
+    /// <c>collection_time</c> is the clock's error plus its UTC offset. A distance close to a whole quarter hour is taken out as that quarter
+    /// hour, which keeps a right clock's stamps exact. Any other is taken out whole. Darling twin: <c>CpuSampleTimeSql</c>.</para>
+    /// </summary>
+    internal static readonly string CpuSamplesSql = $@"
+    SELECT measured_utc, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization
+    FROM
+    (
+        SELECT
+            stamp - to_microseconds(CAST(1000000 * (CASE
+                WHEN $4 THEN 0
+                WHEN ABS(ahead - 900 * ROUND(ahead / 900)) <= {CpuNewestSampleToleranceSeconds} THEN 900 * ROUND(ahead / 900)
+                ELSE ahead
+            END) AS BIGINT)) AS measured_utc,
+            sample_time,
+            sqlserver_cpu_utilization,
+            other_process_cpu_utilization
+        FROM
+        (
+            SELECT
+                COALESCE(sample_time_utc, sample_time) AS stamp,
+                epoch(CASE WHEN sample_time_utc IS NULL
+                           THEN MAX(sample_time) OVER (PARTITION BY collection_time)
+                           ELSE MAX(sample_time_utc) OVER (PARTITION BY collection_time) END - collection_time) AS ahead,
+                sample_time,
+                sqlserver_cpu_utilization,
+                other_process_cpu_utilization
+            FROM v_cpu_utilization_stats
+            WHERE server_id = $1
+            AND   collection_time > $2 - INTERVAL {CpuNewestSampleToleranceSeconds} SECOND
+            AND   collection_time <= $3 + INTERVAL {CpuLongestCatchupHours} HOUR
+        ) AS stamped
+    ) AS placed
+    WHERE measured_utc > $2
+    AND   measured_utc <= $3";
+
+    /// <summary>
+    /// Whether the server's CPU stamps are the platform's own UTC (#13535): an Azure SQL Database, whose <c>end_time</c> needs no
+    /// correction and whose newest row can be late.
+    /// </summary>
+    private async Task<bool> CpuStampsArePlatformUtcAsync(int serverId) =>
+        await GetSqlEngineEditionAsync(serverId) == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
+
+    /// <summary>
+    /// The bucketed CPU trend SQL (#4234) over <see cref="CpuSamplesSql"/>, separate so its shape is testable without DuckDB. $1 to $4 as
+    /// there, $5 bucket minutes, $6 the window start on the server's clock (the server-local frame only, clamps its first bucket).
+    /// A NULL reading counts as 0. The frame (#4766) never changes which samples are read.
     /// </summary>
     internal static string CpuUtilizationTrendSqlFor(CpuTimeFrame frame)
     {
-        var utc = frame == CpuTimeFrame.Utc;
-
-        var serverLocalBucket = $"GREATEST(time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time, {TrendBuckets.OriginSql}), $4)";
-        var utcBucket = $"GREATEST(time_bucket(to_minutes(CAST($6 AS INTEGER)), sample_time_utc, {TrendBuckets.OriginSql}), $2)";
-
-        /* The fragments are inline (no line breaks) so the server-local statement keeps its exact text. */
-        var rawUtcColumn = utc ? " sample_time_utc," : string.Empty;
-        var bucket = utc
-            ? $"CASE WHEN sample_time_utc IS NULL THEN {serverLocalBucket} ELSE {utcBucket} END"
-            : serverLocalBucket;
-        var firstSample = utc ? "MIN(COALESCE(sample_time_utc, sample_time))" : "MIN(sample_time)";
-        var bucketIsServerLocal = utc ? ", (sample_time_utc IS NULL) AS bucket_is_server_local" : string.Empty;
-        var groupBy = utc ? "1, 6" : "1";
+        var (stamp, start) = frame == CpuTimeFrame.Utc ? ("measured_utc", "$2") : ("sample_time", "$6");
 
         return $@"
 WITH raw AS
-(
-    SELECT
-        sample_time,{rawUtcColumn}
-        sqlserver_cpu_utilization,
-        other_process_cpu_utilization
-    FROM v_cpu_utilization_stats
-    WHERE server_id = $1
-    AND   (
-              (sample_time_utc IS NOT NULL AND sample_time_utc > $2 AND sample_time_utc <= $3)
-           OR (sample_time_utc IS NULL AND sample_time > $4 AND sample_time <= $5)
-          )
+({CpuSamplesSql}
 )
 SELECT
-    {bucket} AS bucket_start,
+    GREATEST(time_bucket(to_minutes(CAST($5 AS INTEGER)), {stamp}, {TrendBuckets.OriginSql}), {start}) AS bucket_start,
     CAST(ROUND(AVG(COALESCE(sqlserver_cpu_utilization, 0))) AS INTEGER) AS sql_server_cpu,
     CAST(ROUND(AVG(other_process_cpu_utilization)) AS INTEGER) AS other_process_cpu,
-    {firstSample} AS first_sample_time,
-    COUNT(*) AS sample_count{bucketIsServerLocal},
+    MIN({stamp}) AS first_sample_time,
+    COUNT(*) AS sample_count,
     CAST(ROUND(AVG(CASE WHEN other_process_cpu_utilization IS NOT NULL THEN COALESCE(sqlserver_cpu_utilization, 0) + other_process_cpu_utilization END)) AS INTEGER) AS total_cpu
 FROM raw
-GROUP BY {groupBy}
-ORDER BY {groupBy}";
+GROUP BY 1
+ORDER BY 1";
     }
 
     /// <summary>
@@ -244,9 +255,7 @@ public enum CpuTimeFrame
     /// share a bucket and are one point, whose <see cref="CpuUtilizationRow.SampleTimeUtc"/> is the first of the two instants.</summary>
     ServerLocal = 0,
 
-    /// <summary>The instant: a row with <c>sample_time_utc</c> is bucketed on it, so the two readings of a repeated hour are two points.
-    /// A row without it is bucketed on its wall time, its bucket start taken through the server's clock (the first instant where the wall time
-    /// names two), and <see cref="CpuUtilizationRow.SampleTimeNamesTwoInstants"/> says so. Points are in instant order and
+    /// <summary>The instant the sample was measured, so the two readings of a repeated hour are two points. Points are in instant order and
     /// <see cref="CpuUtilizationRow.SampleTime"/> is the server's wall clock at <see cref="CpuUtilizationRow.SampleTimeUtc"/>.</summary>
     Utc = 1,
 }
@@ -267,9 +276,7 @@ public class CpuUtilizationRow
 
     /// <summary>
     /// True when the bucket was cut on the stored wall clock AND that wall time happens twice there (#4766), the repeated autumn hour.
-    /// <see cref="SampleTimeUtc"/> is then only the first of the two instants. Covers ServerLocal points, and Utc-frame buckets of rows
-    /// without a UTC stamp whose wall time falls in that hour. False for a wall time that happens once, for a bucket cut on the stored
-    /// instant, and on a fixed-offset or UTC server.
+    /// <see cref="SampleTimeUtc"/> is then only the first of the two instants. Always false in the Utc frame, which is cut on the instant.
     /// </summary>
     public bool SampleTimeNamesTwoInstants { get; set; }
 

@@ -44,6 +44,10 @@ public partial class ViewerServerTab
         {
             return await check;
         }
+        catch (Exception) when (ViewerReadScope.Current.IsCancellationRequested)
+        {
+            return null; // the reader picked another sub-tab: no failure to log
+        }
         catch (Exception ex)
         {
             (warn ?? ViewerLogger.Warn)(
@@ -169,7 +173,7 @@ public partial class ViewerServerTab
 
         /* #5555: the trace check does not depend on the grid's reads, so it starts beside them and is awaited once the grid is in.
            It used to be awaited first, which put one whole store round trip in front of the grid's two reads on every load. */
-        var traceTask = Timed(timer, "trace check", _dataService.GetLongQueryTraceEnabledAsync(_server.ServerId));
+        var traceTask = Timed(timer, "trace check", QueriesReadsOverride?.LongQueryTraceEnabled?.Invoke() ?? _dataService.GetLongQueryTraceEnabledAsync(_server.ServerId));
         var (startUtc, endUtc) = GetWindowUtc();
         QueryTagFilter tagFilter;
         try
@@ -180,6 +184,11 @@ public partial class ViewerServerTab
         {
             /* The picked tag's own read comes first, and without it there are no rows either. */
             _ = ApplyTraceNoteAfterFailureAsync(traceTask, gen);
+            if (ViewerReadScope.Current.IsCancellationRequested)
+            {
+                throw; // the reader picked another sub-tab: no failure to show or log
+            }
+
             if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
             {
                 _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true);
@@ -190,8 +199,8 @@ public partial class ViewerServerTab
             throw;
         }
 
-        var dataStartTask = Timed(timer, "data start", _dataService.GetLongQueriesDataStartAsync(_server.ServerId, startUtc, endUtc));
-        var dataReadTask = Timed(timer, "grid read", _dataService.GetRecentLongQueryCompletionsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter, includeMonitor: LongQueriesIncludeMonitorCheckBox.IsChecked == true));
+        var dataStartTask = Timed(timer, "data start", QueriesReadsOverride?.LongQueriesDataStart?.Invoke(startUtc, endUtc) ?? _dataService.GetLongQueriesDataStartAsync(_server.ServerId, startUtc, endUtc));
+        var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.LongQueries?.Invoke(startUtc, endUtc) ?? _dataService.GetRecentLongQueryCompletionsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter, includeMonitor: LongQueriesIncludeMonitorCheckBox.IsChecked == true));
         try
         {
             await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Long Queries");
@@ -202,6 +211,11 @@ public partial class ViewerServerTab
                follows the check's answer when the check finishes (as it did when the check was awaited first), through a helper
                that observes a failed check. */
             _ = ApplyTraceNoteAfterFailureAsync(traceTask, gen);
+            if (ViewerReadScope.Current.IsCancellationRequested)
+            {
+                throw; // the reader picked another sub-tab: no failure to show or log
+            }
+
             if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
             {
                 _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true);

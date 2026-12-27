@@ -341,11 +341,12 @@ public partial class FinOpsTab : UserControl
             : null;
 
     /// <summary>
-    /// Reads the stored plan for a High Impact row. Server and connection string are captured at click time so a server
-    /// switch cannot change the read. An empty or all-zero hash looks up no plan (#5639).
+    /// Reads the stored plan for a High Impact row. The server is captured at click time so a server switch cannot
+    /// change the read. An empty or all-zero hash looks up no plan (#5639). The live read uses the row's database (#13640).
     /// </summary>
-    private async System.Threading.Tasks.Task<string?> FetchFinOpsHighImpactPlanAsync(string queryHash, int serverId, string? connStr)
+    private async System.Threading.Tasks.Task<string?> FetchFinOpsHighImpactPlanAsync(HighImpactQueryRow row, int serverId, ServerConnection? server)
     {
+        var queryHash = row.QueryHash;
         if (!QueryModificationDetector.IsUsableQueryHash(queryHash)) return null;
         string? plan = null;
         if (serverId != 0 && _dataService != null)
@@ -355,8 +356,15 @@ public partial class FinOpsTab : UserControl
         }
         if (string.IsNullOrEmpty(plan))
         {
-            if (!string.IsNullOrEmpty(connStr))
+            if (server != null && _credentialResolver is { } resolver)
+            {
+                var dataService = _dataService;
+                var edition = dataService == null
+                    ? CollectorEngineCapability.UnknownEngineEdition
+                    : await Task.Run(() => Mcp.McpEngineCapability.EngineEditionAsync(dataService, serverId));
+                var connStr = resolver.GetLivePlanConnectionString(server, edition, row.DatabaseName);
                 plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, queryHash));
+            }
         }
         return plan;
     }
@@ -365,7 +373,7 @@ public partial class FinOpsTab : UserControl
     {
         if (GetFinOpsRow(sender) is HighImpactQueryRow row)
             await PlanActions.ViewPlanAsync(
-                () => FetchFinOpsHighImpactPlanAsync(row.QueryHash, GetSelectedServerId(), GetSelectedConnectionString()),
+                () => FetchFinOpsHighImpactPlanAsync(row, GetSelectedServerId(), ServerSelector.SelectedItem as ServerConnection),
                 $"Est Plan - {row.QueryHash}", row.FullQueryText);
     }
 
@@ -396,7 +404,7 @@ public partial class FinOpsTab : UserControl
                    several) is the database the prompt names and the run uses. Since #7695 that is the database with the most CPU for the hash, and the
                    prompt says when the figures also cover other databases. */
                 await PlanActions.GetActualPlanAsync(hi.FullQueryText, hi.DatabaseName, $"Actual Plan - {hi.QueryHash}",
-                    fetchPlanXml: () => FetchFinOpsHighImpactPlanAsync(hi.QueryHash, serverId, connStr),
+                    fetchPlanXml: () => FetchFinOpsHighImpactPlanAsync(hi, serverId, server),
                     target: target, databaseCount: hi.DatabaseCount);
                 break;
             case ExpensiveQueryRow ex:
@@ -470,18 +478,23 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null || _credentialResolver == null) return;
 
-        var gen = 0;
+        /* #13502: claimed before the credentials are resolved. A refused server is still the newest choice, so the rows of the
+           server before it must not arrive under it. */
+        var gen = _loads.Claim(nameof(LoadRecommendationsAsync));
         try
         {
             var selectedServer = ServerSelector.SelectedItem as Models.ServerConnection;
             var connectionString = selectedServer == null ? null : _credentialResolver.GetConnectionString(selectedServer);
-            if (string.IsNullOrEmpty(connectionString)) return;
+            if (string.IsNullOrEmpty(connectionString))
+            {
+                /* The load this one replaced no longer writes the caption. */
+                if (RecommendationsCountIndicator.Text == RecommendationsLoadingText)
+                {
+                    RecommendationsCountIndicator.Text = RecommendationsFailedText;
+                }
 
-            /* Claimed here and not at the top of the method: the return above paints nothing, so a claim
-               above it would supersede an in-flight load and then leave without replacing its paint —
-               switching from a credentialed server to one with no resolvable credentials would strand the
-               grid on the first server's answer. Caught in review on this change. */
-            gen = _loads.Claim(nameof(LoadRecommendationsAsync));
+                return;
+            }
 
             /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
             RecommendationsCountIndicator.Text = RecommendationsLoadingText;
@@ -521,8 +534,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load recommendations: {ex.Message}", ex);
-            /* A load that never claimed painted nothing, and a superseded load's failure must not overwrite the newest load's caption. */
-            if (gen == 0) return;
+            /* A superseded load's failure must not overwrite the newest load's caption. */
             if (_loads.Superseded(nameof(LoadRecommendationsAsync), gen)) return;
             /* Whatever ended the load, the caption must not keep saying it is loading: the grid under it already shows the last rows it was given. */
             if (RecommendationsCountIndicator.Text == RecommendationsLoadingText)

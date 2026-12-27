@@ -80,23 +80,27 @@ public partial class ServerTab : UserControl
         try
         {
             var trendTask = Helpers.MethodProfiler.TimeAsync("CpuScheduler.Trend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetCpuSchedulerTrendAsync(_serverId, hoursBack, fromDate, toDate))));
-            var snapshotTask = Helpers.MethodProfiler.TimeAsync("CpuScheduler.Snapshot", () => Task.Run(() => _dataService.GetCpuSchedulerSnapshotAsync(_serverId, hoursBack, fromDate, toDate)));
+            var snapshotTask = Helpers.MethodProfiler.TimeAsync("CpuScheduler.Snapshot", () => Task.Run(() => SafeReadAsync(() => _dataService.GetCpuSchedulerSnapshotAsync(_serverId, hoursBack, fromDate, toDate))));
 
             await System.Threading.Tasks.Task.WhenAll(trendTask, snapshotTask);
 
-            UpdateCpuSchedulerChart(trendTask.Result, hoursBack, fromDate, toDate);
-            CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result);
+            GivePlotBack(CpuSchedulerChart, trendTask.Result is not null);
+            UpdateCpuSchedulerChart(trendTask.Result ?? [], hoursBack, fromDate, toDate);
+            CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result.Value);
 
             var gap = CpuSchedulerGapNote(_server.DisplayName, _isAzureSqlDatabase);
             PerformanceMonitor.Ui.CpuSchedulerPageState.Show(CpuSchedulerGrid, CpuSchedulerNoDataMessage, CpuSchedulerPage,
-                gap, trendTask.Result.Count > 0, CpuSchedulerEmptyText);
-            if (gap is not null && trendTask.Result.Count == 0)
+                gap, !snapshotTask.Result.Ok || trendTask.Result?.Count != 0,
+                snapshotTask.Result.Ok ? CpuSchedulerEmptyText : ReadFailedText("the CPU scheduler snapshot"));
+            if (gap is not null && trendTask.Result?.Count == 0)
             {
                 /* The note says why, so the chart says nothing of its own. */
                 ClearChart(CpuSchedulerChart);
                 ApplyTheme(CpuSchedulerChart);
                 CpuSchedulerChart.Refresh();
             }
+
+            ShowChartReadFailed(CpuSchedulerChart, trendTask.Result is null, "the CPU scheduler trend");
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

@@ -68,16 +68,18 @@ public partial class ServerTab : UserControl
     private readonly StripGridReads _queryStoreGridReads = new();
     private readonly StripGridReads _blockedProcessReads = new();
     private readonly StripGridReads _deadlockReads = new();
+    /// <summary>#13502: the order of the heatmap's loads and metric picks. It has no strip.</summary>
+    private readonly StripGridReads _heatmapReads = new();
 
-    /// <summary>#13019: a test answers the reads of these grids and strips by hand through this. Null in the app.</summary>
+    /// <summary>#13019: a test answers the reads that go through <see cref="StripReadAsync"/> by hand. Null in the app.</summary>
     internal Func<string, DateTime?, System.Threading.Tasks.Task<object>>? StripReadsOverride { get; set; }
 
-    /// <summary>One read of a grid with a strip, or of the strip.</summary>
+    /// <summary>One read of a grid with a strip, of the strip, or of another surface that a test answers by hand.</summary>
     private async System.Threading.Tasks.Task<T> StripReadAsync<T>(string what, DateTime? fromUtc, Func<System.Threading.Tasks.Task<T>> read) =>
         StripReadsOverride is { } answer ? (T)await answer(what, fromUtc) : await read();
 
     /// <summary>
-    /// The successful runs of a strip's collector, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
+    /// The runs in which a strip's collector looked, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
     /// of hours, and when the read fails: the strip then shows no gap.
     /// </summary>
     private async System.Threading.Tasks.Task<List<DateTime>?> StripRunsAsync(string collectorName, int hoursBack, DateTime? fromDate, DateTime? toDate, int buckets)
@@ -86,8 +88,7 @@ public partial class ServerTab : UserControl
         if (buckets == 0 || StripReadsOverride is not null || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
         try
         {
-            var runs = await Task.Run(() => _dataService.GetCollectionLogByCollectorAsync(_serverId, collectorName, startUtc, endUtc));
-            return runs.Where(r => r.Status == "SUCCESS").Select(r => r.CollectionTime).ToList();
+            return await Task.Run(() => _dataService.GetGoodRunTimesAsync(_serverId, collectorName, startUtc, endUtc));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -214,7 +215,12 @@ public partial class ServerTab : UserControl
 
     private async void OnActiveQueriesSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _activeQueriesReads.BeginPick();
+        if (e.Carried && _activeQueriesReads.ShowsRowsWithoutStrip)
+        {
+            return;
+        }
+
+        var mine = _activeQueriesReads.BeginPick(e.Carried);
         var includeMonitor = ActiveQueriesIncludeMonitor;
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
@@ -223,7 +229,8 @@ public partial class ServerTab : UserControl
             if (!mine.IsNewest) return;
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
             TabFirstLoad.RowsHanded();
-            LiveSnapshotIndicator.Text = "";
+            LiveLine.StoredRows(mine, carried: e.Carried);
+            LiveSnapshotIndicator.Text = LiveLine.Text;
             /* The banner takes e.StartUtc/e.EndUtc, the selection's own UTC bounds (same as the three Queries grids). */
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc, overRows: snapshots.Count > 0, mine: mine);
             if (!mine.IsNewest) return;
@@ -304,6 +311,7 @@ public partial class ServerTab : UserControl
             var queryStats = await StripReadAsync("QueryStats", e.StartUtc, () => ReadTopQueriesAsync(0, e.ReadStartUtc, e.EndUtc));
             if (!mine.IsNewest) return;
             _queryStatsFilterMgr!.UpdateData(queryStats);
+            KeepRowsRange(QueryStatsGrid, e.ReadStartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             UpdateQueryStatsEmptyMessage(queryStats.Count);
             /* #4284: the comparison reads UTC collection_time directly, with no offset conversion of its own
@@ -461,6 +469,7 @@ public partial class ServerTab : UserControl
             var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc, SelectedDatabaseFilter, tags: tags))));
             if (!mine.IsNewest) return;
             _queryStoreFilterMgr!.UpdateData(qsData);
+            KeepRowsRange(QueryStoreGrid, e.StartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
             await RefreshQueryStoreComparisonAsync(e.StartUtc, e.EndUtc);
@@ -524,6 +533,7 @@ public partial class ServerTab : UserControl
             var (procStats, procLeftOut) = await StripReadAsync("ProcStats", e.StartUtc, () => ReadTopProceduresAsync(0, e.ReadStartUtc, e.EndUtc));
             if (!mine.IsNewest) return;
             _procStatsFilterMgr!.UpdateData(procStats);
+            KeepRowsRange(ProcedureStatsGrid, e.ReadStartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
             await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);

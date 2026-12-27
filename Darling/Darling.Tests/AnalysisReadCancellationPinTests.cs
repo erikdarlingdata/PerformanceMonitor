@@ -10,6 +10,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Analysis;
 using Xunit;
 
@@ -67,5 +68,20 @@ public sealed class AnalysisReadCancellationPinTests
                 baselineStart: now.AddHours(-8), baselineEnd: now.AddHours(-4),
                 comparisonStart: now.AddHours(-4), comparisonEnd: now,
                 cancellationToken: cts.Token));
+    }
+
+    /// <summary>#13508: no facts would read as a server with nothing to audit.</summary>
+    [Fact]
+    public async Task CollectConfigAuditFactsAsync_WhenTheStoreDoesNotAnswer_Throws()
+    {
+        await using var store = DeadStore();
+
+        await Assert.ThrowsAnyAsync<NpgsqlException>(() =>
+            new DarlingAnalysisService(store).CollectConfigAuditFactsAsync(serverId: 1, serverName: "s", cancellationToken: TestContext.Current.CancellationToken));
+
+        var now = DateTime.UtcNow;
+        var context = new AnalysisContext { ServerId = 1, ServerName = "s", TimeRangeStart = now.AddHours(-1), TimeRangeEnd = now };
+        var postgres = await Assert.ThrowsAsync<InvalidOperationException>(() => new PgTargetFactCollector(store).CollectConfigAuditFactsAsync(context));
+        Assert.Contains("PostgreSQL settings could not be read", postgres.Message, StringComparison.Ordinal);
     }
 }

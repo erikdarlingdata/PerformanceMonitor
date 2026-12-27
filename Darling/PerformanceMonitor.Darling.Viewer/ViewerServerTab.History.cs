@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -67,19 +68,27 @@ public partial class ViewerServerTab
                 ViewerLogger.Warn("PostgreSQL timeline", $"top queries for a range failed: {ex.Message}");
             }
         };
-        PgTopQueriesGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgTopQueriesGrid.SelectedItem as PgDisplay.StatementRow)?.QueryId));
-        PgCapturedPlansGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgCapturedPlansGrid.SelectedItem as PgDisplay.CapturedPlanRow)?.QueryId));
-        PgPredicateStatsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgPredicateStatsGrid.SelectedItem as PgDisplay.PredicateStatRow)?.QueryId));
-        PgWaitSamplingGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgWaitSamplingGrid.SelectedItem as PgDisplay.WaitSamplingRow)?.QueryId));
-        PgWaitInsightsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgWaitInsightsGrid.SelectedItem as PgDisplay.WaitInsightsRow)?.QueryId));
-        PgKernelStatsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgKernelStatsGrid.SelectedItem as PgDisplay.KernelStatRow)?.QueryId));
+        PgTopQueriesGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgTopQueriesGrid, PgQueryDetailSections.KeyFor((PgTopQueriesGrid.SelectedItem as PgDisplay.StatementRow)?.QueryId));
+        PgCapturedPlansGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgCapturedPlansGrid, PgQueryDetailSections.KeyFor((PgCapturedPlansGrid.SelectedItem as PgDisplay.CapturedPlanRow)?.QueryId));
+        PgPredicateStatsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgPredicateStatsGrid, PgQueryDetailSections.KeyFor((PgPredicateStatsGrid.SelectedItem as PgDisplay.PredicateStatRow)?.QueryId));
+        PgWaitSamplingGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgWaitSamplingGrid, PgQueryDetailSections.KeyFor((PgWaitSamplingGrid.SelectedItem as PgDisplay.WaitSamplingRow)?.QueryId));
+        PgWaitInsightsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgWaitInsightsGrid, PgQueryDetailSections.KeyFor((PgWaitInsightsGrid.SelectedItem as PgDisplay.WaitInsightsRow)?.QueryId));
+        PgKernelStatsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgKernelStatsGrid, PgQueryDetailSections.KeyFor((PgKernelStatsGrid.SelectedItem as PgDisplay.KernelStatRow)?.QueryId));
     }
 
-    private void OpenPgQueryDetail(MouseButtonEventArgs e, string? queryId)
+    private readonly Dictionary<DataGrid, (DateTime StartUtc, DateTime EndUtc)> _rowsRanges = [];
+
+    /// <summary>Keeps the UTC range that a grid's rows were read with. Call it where the rows are bound.</summary>
+    private void KeepRowsRange(DataGrid grid, DateTime startUtc, DateTime endUtc) => _rowsRanges[grid] = (startUtc, endUtc);
+
+    /// <summary>#13523: the range a window opened from a row of this grid covers. The toolbar and the strip can have moved since the rows were read.</summary>
+    internal (DateTime StartUtc, DateTime EndUtc) RowsRangeUtc(DataGrid grid) => _rowsRanges.TryGetValue(grid, out var range) ? range : GetWindowUtc();
+
+    private void OpenPgQueryDetail(MouseButtonEventArgs e, DataGrid grid, string? queryId)
     {
         if (!DataGridRowHit.IsOnRow(e.OriginalSource) || queryId is null) return;
 
-        var (startUtc, endUtc) = GetWindowUtc();
+        var (startUtc, endUtc) = RowsRangeUtc(grid);
         var window = new PgQueryDetailWindow(_dataService, _server, queryId, startUtc, endUtc)
         {
             Owner = Window.GetWindow(this),
@@ -121,7 +130,7 @@ public partial class ViewerServerTab
         if (!DataGridRowHit.IsOnRow(e.OriginalSource)) return;
         if (MapQueryStatsHistoryKey(QueryStatsGrid.SelectedItem as ViewerQueryStatsRow) is not { } key) return;
 
-        var (startUtc, endUtc) = GetWindowUtc();
+        var (startUtc, endUtc) = RowsRangeUtc(QueryStatsGrid);
         var window = new QueryStatsHistoryWindow(
             _dataService, _server.ServerId, _server.DisplayName, key.DatabaseName, key.QueryHash, key.QueryText, startUtc, endUtc)
         {
@@ -135,7 +144,7 @@ public partial class ViewerServerTab
         if (!DataGridRowHit.IsOnRow(e.OriginalSource)) return;
         if (MapProcedureHistoryKey(ProcedureStatsGrid.SelectedItem as ViewerProcedureStatsRow) is not { } key) return;
 
-        var (startUtc, endUtc) = GetWindowUtc();
+        var (startUtc, endUtc) = RowsRangeUtc(ProcedureStatsGrid);
         var window = new ProcedureHistoryWindow(
             _dataService, _server.ServerId, key.DatabaseName, key.SchemaName, key.ObjectName, startUtc, endUtc)
         {
@@ -149,7 +158,7 @@ public partial class ViewerServerTab
         if (!DataGridRowHit.IsOnRow(e.OriginalSource)) return;
         if (MapQueryStoreHistoryKey(QueryStoreGrid.SelectedItem as ViewerQueryStoreRow) is not { } key) return;
 
-        var (startUtc, endUtc) = GetWindowUtc();
+        var (startUtc, endUtc) = RowsRangeUtc(QueryStoreGrid);
         var window = new QueryStoreHistoryWindow(
             _dataService, _server.ServerId, _server.DisplayName, key.DatabaseName, key.QueryId, key.PlanId, key.QueryText, startUtc, endUtc)
         {
@@ -163,7 +172,7 @@ public partial class ViewerServerTab
         if (!DataGridRowHit.IsOnRow(e.OriginalSource)) return;
         if (MapQueryStoreRegressionHistoryKey(QueryStoreRegressionsGrid.SelectedItem as ViewerQueryStoreRegressionRow) is not { } key) return;
 
-        var (startUtc, endUtc) = GetWindowUtc();
+        var (startUtc, endUtc) = RowsRangeUtc(QueryStoreRegressionsGrid);
         var window = new QueryStoreHistoryWindow(
             _dataService, _server.ServerId, _server.DisplayName, key.DatabaseName, key.QueryId, key.PlanId, key.QueryText, startUtc, endUtc)
         {

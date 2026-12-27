@@ -264,6 +264,13 @@ public sealed partial class PgTargetFactCollector : IFactCollector
            fact when stamping not_applicable on max_wal_size and checkpoint_timeout for Aurora targets. */
         await CollectServerMetadataFactsAsync(context, facts);
         await CollectConfigFactsAsync(context, facts);
+        /* #13508: the audit is these settings, so a failed read of them is no empty audit. A store without the table has none. */
+        if (context.CollectionFailures.Find(f => f.Read == nameof(CollectConfigFactsAsync)
+            && f.Outcome != CollectionFailureOutcome.MissingSchema) is { } failure)
+        {
+            throw new InvalidOperationException($"The PostgreSQL settings could not be read ({failure.Message}).");
+        }
+
         await CollectMemoryFactsAsync(context, facts);
         await CollectVacuumFactsAsync(context, facts);
         return facts;

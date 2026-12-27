@@ -7,14 +7,19 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
 public partial class ViewerServerTab
 {
+    /// <summary>Test seam: answers the lock statistics read in place of the store.</summary>
+    internal Func<Task<List<DarlingPgLockStatsReader.PgLockStatRow>>>? PgLockStatsReadOverride { get; set; }
+
     /// <summary>Test seam: answers the watched range read, given the range's start, in place of the store.</summary>
     internal Func<DateTime, Task<WatchVerdict>>? PgWatchedReadOverride { get; set; }
 

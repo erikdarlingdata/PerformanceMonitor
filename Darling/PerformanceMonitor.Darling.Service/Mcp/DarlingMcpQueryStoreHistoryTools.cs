@@ -414,6 +414,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         "is_forced_plan true with forced_state null: when forced_plans_status is ok, no force is in the capture at all; when it is no_capture_in_window or unavailable, the force state is unknown. " +
         "truncation_note says when the interval that was open at as_of ran on after it. " +
         "Each forced_plans entry also lists variant_plans (plans SQL Server compiled to run the force, which count as the forced plan running) and plan_guide (a plan guide that covers the query), as get_forced_plans does. " +
+        "forced_plans_note says when an entry's runs include a mixed_interval, one that began before first_seen and ran after it. " +
         "detail=snapshots returns snapshots instead of plans and points: one row per stored snapshot, newest first, with every figure the desktop history grid has, paged by limit and offset. " +
         "On SQL Server 2016 the physical I/O read (num_physical_reads), log and tempdb figures are null: that version does not report them. " +
         "Snapshots are not folded per interval: an interval that was still open appears again with a higher execution_count, told apart by first_execution_time, so never sum execution_count across rows. They are read from the raw tier only, and take the same intervals as the totals, so with a past as_of the list can hold rows collected after as_of.")]
@@ -550,6 +551,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 plans_truncated = plansTruncated,
                 forced_plans = forced.Facts.Select(DarlingMcpForcedPlanTools.ForceNode),
                 forced_plans_status = forced.Status,
+                forced_plans_note = DarlingMcpForcedPlanTools.MixedNote(forced.Facts),
                 points,
                 points_truncated = pointsTruncated
             }, McpHelpers.JsonOptions);

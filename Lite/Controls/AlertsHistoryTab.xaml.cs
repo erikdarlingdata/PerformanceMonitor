@@ -705,8 +705,7 @@ public partial class AlertsHistoryTab : UserControl
             return;
         }
 
-        var detailWindow = new Windows.AlertDetailWindow(item, FullChainOpener?.Invoke(item), DetailWindowSizeStore, attached);
-        if (owner != null) detailWindow.Owner = owner;
+        var detailWindow = new Windows.AlertDetailWindow(item, FullChainOpener?.Invoke(item), DetailWindowSizeStore, attached) { Owner = owner };
         ShowDetailDialog(detailWindow, Dispatcher);
     }
 

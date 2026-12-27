@@ -24,15 +24,35 @@ internal sealed class StripGridReads
     private int _drawnPick;
     private int _loadWhenPickDrew;
     private int _emptiedPick;
+    private int _drawnAlone;
+    private int _chosenPick;
 
     /// <summary>Starts a load of the given UTC range. Call it before the load's first await.</summary>
     internal Ticket BeginLoad(DateTime startUtc, DateTime endUtc) => new(this, _newestLoad = ++_newest, isPick: false, startUtc, endUtc);
 
-    /// <summary>Starts a pick. Call it before the pick's first await.</summary>
-    internal Ticket BeginPick() => new(this, _newestPick = ++_newest, isPick: true, default, default);
+    /// <summary>Starts a pick. Call it before the pick's first await. <paramref name="carried"/>: the strip raised it again by itself.</summary>
+    internal Ticket BeginPick(bool carried = false)
+    {
+        _newestPick = ++_newest;
+        if (!carried)
+        {
+            _chosenPick = _newest;
+        }
+
+        return new(this, _newestPick, isPick: true, default, default);
+    }
+
+    /// <summary>The number of the newest read, to ask later what began after it.</summary>
+    internal int Newest => _newest;
+
+    /// <summary>#13614: true when a person picked a range on the strip after the read <paramref name="number"/> began.</summary>
+    internal bool PickedAfter(int number) => _chosenPick > number;
 
     /// <summary>Rows that come with no strip of their own are drawn now: no older read draws over them, and a running load keeps its strip.</summary>
-    internal void DrawWithoutStrip() => _drawnLoad = ++_newest;
+    internal void DrawWithoutStrip() => _drawnLoad = _drawnAlone = ++_newest;
+
+    /// <summary>True while the grid shows the rows of <see cref="DrawWithoutStrip"/>: a selection the strip carries over a reload must not replace them.</summary>
+    internal bool ShowsRowsWithoutStrip => _drawnAlone > _newestPick && _drawnAlone == _drawnLoad;
 
     /// <summary>What the strip does once a load, or its strip read, has failed.</summary>
     internal enum AfterFailure
@@ -57,6 +77,9 @@ internal sealed class StripGridReads
         internal bool IsNewest => isPick
             ? number == owner._newestPick && number > owner._drawnLoad && number > owner._emptiedPick
             : number == owner._newest;
+
+        /// <summary>True when this read began after the read <paramref name="other"/>.</summary>
+        internal bool BeganAfter(int other) => number > other;
 
         /// <summary>True while no newer load has begun, so this load's strip is the one to show.</summary>
         internal bool OwnsStrip => number == owner._newestLoad;
@@ -96,6 +119,7 @@ internal sealed class StripGridReads
             }
 
             owner._emptiedPick = owner._drawnPick;
+            owner._drawnAlone = 0;
             return true;
         }
 

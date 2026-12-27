@@ -18,6 +18,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -109,6 +110,10 @@ public sealed class StripGridOlderAnswerTests : IDisposable
             "Deadlock" => new List<DeadlockRow> { new() { DeadlockTime = Day, DeadlockGraphXml = $"<deadlock><process-list><process id=\"p\" spid=\"{row}\"/></process-list></deadlock>" } },
             _ => new List<QuerySnapshotRow> { new() { SessionId = row } },
         });
+
+        internal void PressLiveSnapshot() => typeof(ServerTab).GetMethod("LiveSnapshot_Click", Private)!.Invoke(_tab, [_tab, new RoutedEventArgs()]);
+
+        internal async Task AnswerLiveSnapshotAsync(int index, params QuerySnapshotRow[] rows) => (await ReadAsync("LiveSnapshot", index)).SetResult(rows.ToList());
 
         internal async Task FailGridAsync(int index, Exception? error = null) => (await ReadAsync(_grid, index)).SetException(error ?? new InvalidOperationException("grid"));
 
@@ -202,6 +207,32 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await UntilAsync(() => held.Row == 1);
         await SettleAsync();
         Assert.Equal(2, held.GridReads);
+    });
+
+    /// <summary>#13502: the live rows land after a refresh drew its grid and before its strip is in, so the range the strip carries over does not read over them.</summary>
+    [Fact]
+    public Task ACarriedRange_LeavesTheLiveSnapshotAlone() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        await SettleAsync();
+        held.PickSecondHalf(Day);
+        await held.AnswerGridAsync(1, row: 2);
+        await UntilAsync(() => held.Row == 2);
+
+        var second = held.Load(Day);
+        await held.AnswerGridAsync(2, row: 3);
+        await held.StripReadBeganAsync(1);
+        var order = typeof(ServerTab).GetField("_activeQueriesReads", Private)!.GetValue(tab)!;
+        order.GetType().GetMethod("DrawWithoutStrip", Private)!.Invoke(order, null);
+        await held.AnswerStripAsync(1, Day);
+        await second;
+        await SettleAsync();
+        Assert.True(held.Strip.IsNarrowed);
+        Assert.Equal(3, held.GridReads);
     });
 
     [Theory]
@@ -314,6 +345,68 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(Day.AddDays(2), held.Strip.SelectionStartUtc);
     });
 
+    /// <summary>#13614: the live rows follow the databases and the monitor switch chosen when they are drawn.</summary>
+    [Fact]
+    public Task ALiveSnapshot_ShowsTheDatabasesAndTheMonitorSwitch_ChosenWhileItRan() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        var picked = (HashSet<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!;
+        picked.Add("db_a");
+        held.PressLiveSnapshot();
+        picked.Clear();
+        picked.Add("db_b");
+        ((CheckBox)tab.FindName("ActiveQueriesIncludeMonitorCheckBox")).IsChecked = true;
+        await held.AnswerLiveSnapshotAsync(0,
+            new() { SessionId = 1, DatabaseName = "db_a" },
+            new() { SessionId = 2, DatabaseName = "db_b", ProgramName = "PerformanceMonitorLite" });
+        await SettleAsync();
+        Assert.Equal(2, held.Row);
+    });
+
+    /// <summary>#13614: a range picked on the strip after the click keeps the grid, and the line beside the button says why.</summary>
+    [Fact]
+    public Task ALiveSnapshot_ThatEndsAfterANewerPick_LeavesThePicksRows_AndSaysSo() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        held.PressLiveSnapshot();
+        held.PickSecondHalf(Day);
+        await held.AnswerLiveSnapshotAsync(0, new QuerySnapshotRow { SessionId = 1 });
+        await SettleAsync();
+        Assert.Null(held.Row);
+        await held.AnswerGridAsync(0, row: 2);
+        await UntilAsync(() => held.Row == 2);
+        Assert.NotEqual("", ((TextBlock)tab.FindName("LiveSnapshotIndicator")).Text);
+        Assert.True(((Button)tab.FindName("LiveSnapshotButton")).IsEnabled);
+    });
+
+    /// <summary>#13614: a refresh that ran meanwhile does not take the snapshot away.</summary>
+    [Fact]
+    public Task ALiveSnapshot_ThatEndsAfterARefresh_IsShown() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        held.PressLiveSnapshot();
+        var refresh = held.Load(Day);
+        await held.AnswerGridAsync(1, row: 2);
+        await held.AnswerStripAsync(1, Day);
+        await refresh;
+        await held.AnswerLiveSnapshotAsync(0, new QuerySnapshotRow { SessionId = 3 });
+        await UntilAsync(() => held.Row == 3);
+    });
+
+    /// <summary>#13614: this tab is in no window, as one that was closed while the graph was parsed.</summary>
+    [Fact]
+    public Task ADeadlockGraph_WhoseTabWasClosed_IsNotShown() => WithTabAsync(async tab =>
+    {
+        await (Task)typeof(ServerTab).GetMethod("OpenDeadlockGraphAsync", Private)!.Invoke(tab, [new DeadlockProcessDetail()])!;
+        var graphs = Application.Current.Windows.OfType<GraphViewerWindow>().ToList();
+        graphs.ForEach(graph => graph.Close());
+        Assert.Empty(graphs);
+    });
+
     /// <summary>Lets everything already queued on the UI thread run.</summary>
     private static async Task SettleAsync()
     {
@@ -334,6 +427,118 @@ public sealed class StripGridOlderAnswerTests : IDisposable
     }
 
     /// <summary>A real ServerTab over the empty store, with no live connection and no refresh of its own.</summary>
+    /// <summary>#13502: the reads of a surface with no strip, answered by hand in the order they began.</summary>
+    private static List<TaskCompletionSource<object>> HoldReads(ServerTab tab, string surface, Action? began = null)
+    {
+        var reads = new List<TaskCompletionSource<object>>();
+        tab.StripReadsOverride = (what, _) =>
+        {
+            Assert.Equal(surface, what);
+            began?.Invoke();
+            reads.Add(new TaskCompletionSource<object>());
+            return reads[^1].Task;
+        };
+        return reads;
+    }
+
+    private static object? Call(ServerTab tab, string method, params object?[] args) => typeof(ServerTab).GetMethod(method, Private)!.Invoke(tab, args);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task AnOlderCalendarMonth_NeitherDrawsNorEndsTheNewerOnesLoading(bool olderEndsLast) => WithTabAsync(async tab =>
+    {
+        var reads = HoldReads(tab, "DailyCalendar");
+        var calendar = (PerformanceMonitor.Ui.PerformanceCalendar)tab.FindName("DailyCalendar");
+        var older = (Task)Call(tab, "LoadCalendarMonthAsync", Day.AddMonths(-1))!;
+        var newer = (Task)Call(tab, "LoadCalendarMonthAsync", Day)!;
+        calendar.IsLoading = true;
+        async Task EndOlderAsync()
+        {
+            reads[0].SetResult(new List<DailySummaryRow> { new() { SummaryDate = Day.AddMonths(-1) } });
+            await older;
+        }
+
+        if (!olderEndsLast)
+        {
+            await EndOlderAsync();
+            Assert.True(calendar.IsLoading);
+        }
+
+        reads[1].SetResult(new List<DailySummaryRow> { new() { SummaryDate = Day } });
+        await newer;
+        if (olderEndsLast)
+        {
+            await EndOlderAsync();
+        }
+
+        Assert.Equal(Day, Assert.Single(calendar.Days!).Date);
+        Assert.False(calendar.IsLoading);
+    });
+
+    [Fact]
+    public Task AnOlderHeatmapRead_DoesNotDrawOverTheNewerMetric() => WithTabAsync(async tab =>
+    {
+        var reads = HoldReads(tab, "QueryHeatmap");
+        static HeatmapResult Answer(int hour) => new() { Intensities = new double[,] { { 1 } }, TimeBuckets = [Day.AddHours(hour)], BucketLabels = ["0-1ms"], CellDetails = new HeatmapCell[1, 1] };
+        var older = (Task)Call(tab, "LoadQueryHeatmapAsync", 24, Day, Day.AddDays(1))!;
+        var newer = (Task)Call(tab, "LoadQueryHeatmapAsync", 24, Day, Day.AddDays(1))!;
+        reads[1].SetResult(Answer(2));
+        await newer;
+        reads[0].SetResult(Answer(1));
+        await older;
+        var drawn = (HeatmapResult)typeof(ServerTab).GetField("_lastHeatmapResult", Private)!.GetValue(tab)!;
+        Assert.Equal(Day.AddHours(2), Assert.Single(drawn.TimeBuckets));
+    });
+
+    /// <summary>The Refresh button is pressed again while its first read still runs, and the first read ends last if it can.</summary>
+    [Fact]
+    public Task AnOlderSystemEventsRefresh_DoesNotStayOverTheNewerOne() => WithTabAsync(async tab =>
+    {
+        var firstPass = CancellationToken.None;
+        var reads = HoldReads(tab, "SchedulerIssues", () => firstPass = firstPass.CanBeCanceled ? firstPass : ReadScope.Current);
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = 16;
+        ((TabControl)tab.FindName("SystemEventsSubTabControl")).SelectedIndex = 2;
+        SchedulerIssueRow older = new(new SchedulerIssueRecord { EventTime = Day }), newer = new(new SchedulerIssueRecord { EventTime = Day });
+        object? Row() => ((DataGrid)tab.FindName("SchedulerIssuesGrid")).ItemsSource is IEnumerable rows ? rows.Cast<object>().SingleOrDefault() : null;
+
+        Call(tab, "SystemEventsRefresh_Click", null, new RoutedEventArgs());
+        await UntilAsync(() => reads.Count == 1);
+        Call(tab, "SystemEventsRefresh_Click", null, new RoutedEventArgs());
+        await UntilAsync(() => reads.Count == 2 || firstPass.IsCancellationRequested);
+        if (reads.Count == 2)
+        {
+            reads[1].SetResult(new List<SchedulerIssueRow> { newer });
+            await UntilAsync(() => ReferenceEquals(Row(), newer));
+        }
+
+        reads[0].SetResult(new List<SchedulerIssueRow> { older });
+        await UntilAsync(() => reads.Count == 2);
+        reads[1].TrySetResult(new List<SchedulerIssueRow> { newer });
+        await UntilAsync(() => ReferenceEquals(Row(), newer));
+        await SettleAsync();
+        Assert.Same(newer, Row());
+    });
+
+    [Fact]
+    public Task AnOlderRowsLine_DoesNotDrawOverTheNewerRowsLine() => WithTabAsync(async tab =>
+    {
+        var reads = HoldReads(tab, "QueryStatsOverlay");
+        var grid = (DataGrid)tab.FindName("QueryStatsGrid");
+        QueryStatsRow first = new() { QueryHash = "0x01" }, second = new() { QueryHash = "0x02" };
+        grid.ItemsSource = new List<QueryStatsRow> { first, second };
+        object? Line() => typeof(TimeRangeSlicerControl).GetField("_overlayLabel", Private)!.GetValue(tab.FindName("QueryStatsSlicer"));
+
+        grid.SelectedItem = first;
+        grid.SelectedItem = second;
+        Assert.Equal(2, reads.Count);
+        reads[1].SetResult(new List<QueryStatsHistoryRow>());
+        await UntilAsync(() => Equals(Line(), "0x02"));
+        reads[0].SetResult(new List<QueryStatsHistoryRow>());
+        await SettleAsync();
+        Assert.Equal("0x02", Line());
+    });
+
     private async Task WithTabAsync(Func<ServerTab, Task> body)
     {
         await _duckDb.InitializeFromTemplateAsync();

@@ -214,7 +214,14 @@ public partial class ViewerServerTab
         public Func<DateTime, DateTime, Task<DateTime?>>? HeatmapDataStart { get; init; }
         public Func<HeatmapMetric, DateTime, DateTime, Task<HeatmapResult>>? Heatmap { get; init; }
         /* #13019: the grid reads of a strip pick on three grids outside the Queries sub-tabs above. */
+        public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLoad { get; init; }
         public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesPick { get; init; }
+        public Func<Task<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLatest { get; init; }
+        public Func<Task<bool>>? LongQueryTraceEnabled { get; init; }
+        public Func<DateTime, DateTime, Task<DateTime?>>? LongQueriesDataStart { get; init; }
+        public Func<DateTime, DateTime, Task<List<ViewerLongQueryRow>>>? LongQueries { get; init; }
+        public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessLoad { get; init; }
+        public Func<DateTime, DateTime, Task<List<ViewerDeadlockRow>>>? DeadlockLoad { get; init; }
         public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessPick { get; init; }
         public Func<DateTime, DateTime, Task<List<ViewerDeadlockRow>>>? DeadlockPick { get; init; }
     }
@@ -267,7 +274,9 @@ public partial class ViewerServerTab
                 /* A sort redraws the strip from this data, so it goes too. */
                 if (strip == QueryStatsSlicer) _queryStatsSlicerData = null;
                 else if (strip == ProcStatsSlicer) _procStatsSlicerData = null;
-                else _queryStoreSlicerData = null;
+                else if (strip == QueryStoreSlicer) _queryStoreSlicerData = null;
+                else if (strip == ActiveQueriesSlicer) _activeQueriesSlicerData = null;
+                else if (strip == BlockingSlicer) _blockingSlicerData = null;
                 strip.ShowEmpty(StripNotLoadedText);
                 break;
         }
@@ -294,6 +303,7 @@ public partial class ViewerServerTab
             if (mine.TakeGrid())
             {
                 _queryStatsFilterMgr!.UpdateData(rows);
+                KeepRowsRange(QueryStatsGrid, startUtc, endUtc);
                 _queryStatsRowCount = rows.Count;
             }
 
@@ -448,6 +458,7 @@ public partial class ViewerServerTab
             if (mine.TakeGrid())
             {
                 _procStatsFilterMgr!.UpdateData(rows);
+                KeepRowsRange(ProcedureStatsGrid, startUtc, endUtc);
             }
 
             SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
@@ -536,6 +547,7 @@ public partial class ViewerServerTab
             {
                 ClearQueryStoreNotLoadedText();
                 _queryStoreFilterMgr!.UpdateData(rows);
+                KeepRowsRange(QueryStoreGrid, startUtc, endUtc);
             }
 
             SetDefaultSortIfNone(QueryStoreGrid, "TotalDurationMs", ListSortDirection.Descending);
@@ -856,6 +868,7 @@ public partial class ViewerServerTab
         }
 
         ShowQueryStoreRegressionsRows(read);
+        KeepRowsRange(QueryStoreRegressionsGrid, startUtc, endUtc);
         await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc, gridNamesStart);
         AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
         AddQueryStoreRegressionsAfterEndNote(QueryStoreRegressionsTruncationBanner, read);
@@ -1215,6 +1228,7 @@ public partial class ViewerServerTab
             }
 
             _queryStatsFilterMgr!.UpdateData(rows);
+            KeepRowsRange(QueryStatsGrid, e.ReadStartUtc, e.EndUtc);
             UpdateQueryStatsEmptyMessage(rows.Count);
             var floor = await DataStartOrNullAsync(floorTask, "Query Stats");
             if (!mine.IsNewest)
@@ -1300,6 +1314,7 @@ public partial class ViewerServerTab
             }
 
             _procStatsFilterMgr!.UpdateData(rows);
+            KeepRowsRange(ProcedureStatsGrid, e.ReadStartUtc, e.EndUtc);
             var floor = await DataStartOrNullAsync(floorTask, "Procedure Stats");
             if (!mine.IsNewest)
             {
@@ -1415,6 +1430,7 @@ public partial class ViewerServerTab
 
             ClearQueryStoreNotLoadedText();
             _queryStoreFilterMgr!.UpdateData(rows);
+            KeepRowsRange(QueryStoreGrid, e.StartUtc, e.EndUtc);
             var floor = await DataStartOrNullAsync(floorTask, "Query Store");
             if (!mine.IsNewest)
             {
