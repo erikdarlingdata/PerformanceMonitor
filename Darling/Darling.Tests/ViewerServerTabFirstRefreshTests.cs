@@ -455,14 +455,56 @@ public sealed class ViewerServerTabFirstRefreshTests
         });
     }
 
-    /// <summary>#13688: "Generate now" that fails after another server was picked writes nothing on that server's page and loads nothing.</summary>
+    /// <summary>#13688: "Generate now" that did not complete says so beside the buttons after the tab's reload, which writes the same text.</summary>
     [Fact]
-    public void AGenerateNow_ThatEndsAfterAnotherPick_WritesNothing()
+    public void AGenerateNow_ThatDidNotComplete_KeepsItsNoteAfterTheReload()
+    {
+        RunThemed(async () =>
+        {
+            using var store = new HeldStore { CommandResult = (ViewerDataService.StatusFailed, "held result") };
+            var w = RecommendationsShell(store);
+            var button = (Button)w.FindName("RecommendationsGenerateButton");
+            typeof(MainWindow).GetMethod("RecommendationsGenerateNow_Click", Instance)!.Invoke(w, [button, new RoutedEventArgs()]);
+            while (!button.IsEnabled)
+            {
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            }
+
+            Assert.StartsWith("left: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
+            Assert.Contains("held result", ((TextBlock)w.FindName("RecommendationsStatusText")).Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13688: a failed read of the server's clock does not leave the Recommendations tab saying that it is loading.</summary>
+    [Fact]
+    public void AFailedClockRead_DoesNotLeaveTheRecommendationsTabLoading()
+    {
+        RunThemed(async () =>
+        {
+            using var store = new HeldStore { Failing = "utc_offset_minutes IS NOT NULL" };
+            var w = RecommendationsShell(store);
+            await Within(Refresh(w));
+
+            Assert.Equal(Visibility.Collapsed, ((UIElement)w.FindName("RecommendationsLoadingText")).Visibility);
+            Assert.StartsWith("left: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13688: "Generate now" that fails after another server was picked writes nothing on that server's page, whether the request itself
+    /// failed or the pass did.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AGenerateNow_ThatEndsAfterAnotherPick_WritesNothing(bool passFailed)
     {
         RunThemed(async () =>
         {
             using var patience = LongReads();
-            using var store = new HeldStore { Failing = ViewerDataService.CommandPollSql };
+            using var store = new HeldStore
+            {
+                Failing = passFailed ? null : ViewerDataService.CommandPollSql,
+                CommandResult = (ViewerDataService.StatusFailed, "held result"),
+            };
             var w = RecommendationsShell(store);
             var note = (TextBlock)w.FindName("RecommendationsStatusText");
             var button = (Button)w.FindName("RecommendationsGenerateButton");

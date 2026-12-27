@@ -2081,12 +2081,13 @@ public partial class MainWindow : Window
     /// Reads the latest analysis findings and the per-server analysis-state marker (V19) for the Recommendations tab's server and renders advise-only,
     /// incident-grouped cards. The marker separates the zero-finding cases: "still collecting" (the engine skipped for its 24h data-span gate),
     /// "collection appears broken" (span gate passed, nothing collected, #3524, #3551), and a genuine all-clear.
+    /// True when this load ended as the newest one, so the tab shows its answer.
     /// </summary>
-    private async Task LoadRecommendationsAsync()
+    private async Task<bool> LoadRecommendationsAsync()
     {
         if (_dataService is null)
         {
-            return;
+            return false;
         }
 
         var load = _recommendationsOrder.Begin();
@@ -2096,7 +2097,7 @@ public partial class MainWindow : Window
             /* A pick or a load that came during this wait has its own load. */
             if (!_recommendationsOrder.IsNewest(load))
             {
-                return;
+                return false;
             }
         }
 
@@ -2105,7 +2106,7 @@ public partial class MainWindow : Window
             ApplyRecommendationsViewModel(
                 RecommendationsViewModel.FromFindings(Array.Empty<ViewerFindingRow>(), string.Empty));
             RecommendationsStatusText.Text = string.Empty;
-            return;
+            return false;
         }
 
         ApplyRecommendationsViewModel(RecommendationsViewModel.Loading());
@@ -2120,6 +2121,7 @@ public partial class MainWindow : Window
                 /* The driver can report the cancel as a failure of its own. The picked server's load owns the tab. */
             }
         });
+        return _recommendationsOrder.IsNewest(load);
     }
 
     /// <param name="store">The store to read.</param>
@@ -2143,10 +2145,18 @@ public partial class MainWindow : Window
            per-server source the viewer's other reads use, and convert each end of the window at its own instant.
            This used to be the viewer machine's offset in force now, added to every window: another zone's clock
            for a server elsewhere, and an hour off for a finding from before a daylight saving change. A server
-           with no collected clock yet gets the machine's offset, which is what Server mode shows for it, not UTC. */
-        var serverClock = ViewerTimeHelper.ClockForServerOrMachine(
-            await store.GetServerClocksAsync(server.ServerId, left),
-            server.ServerId, TimeZoneInfo.Local, DateTime.UtcNow);
+           with no collected clock yet gets the machine's offset, which is what Server mode shows for it, not UTC. So does one whose clock read failed (#13688): no other read here throws. */
+        var clocks = new Dictionary<int, PerformanceMonitor.Analysis.Baselines.ServerClock>();
+        try
+        {
+            clocks = await store.GetServerClocksAsync(server.ServerId, left);
+        }
+        catch (Exception ex) when (!left.IsCancellationRequested)
+        {
+            ViewerLogger.Warn("Recommendations", $"server clock read failed for {server.DisplayName}: {ex.Message}");
+        }
+
+        var serverClock = ViewerTimeHelper.ClockForServerOrMachine(clocks, server.ServerId, TimeZoneInfo.Local, DateTime.UtcNow);
 
         var unwatchedNote = rows.Count == 0 && analysisState is { ReadFailed: false, InsufficientData: false, WindowEmpty: false }
             ? await store.UnwatchedAnalysisNoteAsync(server.ServerId, server.IsPostgres, analysisState,
@@ -2293,7 +2303,8 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// "Generate now": asks the Darling service for an immediate analysis pass through <c>analyze_now</c>, then refreshes the cards. Disabled on a
-    /// read-only seat. A timeout surfaces a "still running" note. Once another server is picked the pass goes on, and its end writes nothing (#13688).
+    /// read-only seat. A timeout surfaces a "still running" note. Once another server is picked the pass goes on, and its end writes nothing on the
+    /// tab (#13688). Every failure goes to the log, since a newer load can replace the note.
     /// </summary>
     private async void RecommendationsGenerateNow_Click(object sender, RoutedEventArgs e)
     {
@@ -2312,21 +2323,22 @@ public partial class MainWindow : Window
         try
         {
             var result = await _dataService.RequestAnalyzeNowAsync(server.ServerId);
-            if (!RecommendationsShows(server))
-            {
-                return;
-            }
-
+            string? note = null;
             if (result is null)
             {
-                RecommendationsStatusText.Text = "Analysis is still running: refresh in a moment.";
+                note = "Analysis is still running: refresh in a moment.";
             }
             else if (result.Status != ViewerDataService.StatusSucceeded)
             {
-                RecommendationsStatusText.Text = $"Analysis did not complete: {result.ResultStatus}";
+                note = $"Analysis did not complete: {result.ResultStatus}";
+                ViewerLogger.Warn("Recommendations", $"Generate now for {server.DisplayName}: {note}");
             }
 
-            await LoadRecommendationsAsync();
+            /* The load writes the same text, so the note comes after it. */
+            if (RecommendationsShows(server) && await LoadRecommendationsAsync() && note is not null)
+            {
+                RecommendationsStatusText.Text = note;
+            }
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -2336,13 +2348,13 @@ public partial class MainWindow : Window
         {
             MessageBox.Show(ex.Message, "Store out of date", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
-        catch (Exception ex) when (!RecommendationsShows(server))
-        {
-            ViewerLogger.Warn("Recommendations", $"Generate now failed for {server.DisplayName}: {ex.Message}");
-        }
         catch (Exception ex)
         {
-            RecommendationsStatusText.Text = $"Generate now failed: {ex.Message}";
+            ViewerLogger.Warn("Recommendations", $"Generate now failed for {server.DisplayName}: {ex.Message}");
+            if (RecommendationsShows(server))
+            {
+                RecommendationsStatusText.Text = $"Generate now failed: {ex.Message}";
+            }
         }
         finally
         {

@@ -786,7 +786,7 @@ ORDER BY local_bucket, story_path_hash";
     /// <summary>
     /// Muted rows visible to a server (own plus global, where <c>server_id</c> is NULL or the legacy 0), with
     /// <c>mute_id</c>. The viewer does not unmute a global row, which would unmute it everywhere. Failures give an
-    /// empty list. #2443 exempt: off the analysis pass, no pass token.
+    /// empty list. A cancelled read throws (#13688).
     /// </summary>
     public async Task<List<MutedStory>> GetMutedStoriesAsync(int serverId, CancellationToken cancellationToken = default)
     {

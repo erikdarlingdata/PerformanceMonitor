@@ -20,7 +20,7 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace Darling.Tests;
 
 /// <summary>A PostgreSQL server of a few messages: every statement answers with no rows, or with an error when its text holds
-/// <see cref="Failing"/>. A statement waits at the gate that was current when it arrived. A cancel request ends that wait.</summary>
+/// <see cref="Failing"/>, or a command's result read with <see cref="CommandResult"/>. A statement waits at the gate that was current when it arrived. A cancel request ends that wait.</summary>
 internal sealed class HeldStore : IDisposable
 {
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
@@ -41,6 +41,9 @@ internal sealed class HeldStore : IDisposable
 
     public string? Failing { get => _failing; set => _failing = value; }
 
+    /// <summary>The status and the result status a command's result read answers with. Null: no row.</summary>
+    public (string Status, string ResultStatus)? CommandResult { get; set; }
+
     /// <summary>A statement that fails does not wait at the gate.</summary>
     public bool FailsAtOnce { get; set; }
 
@@ -50,9 +53,15 @@ internal sealed class HeldStore : IDisposable
     /// <summary>How many statements arrived.</summary>
     public int Statements => Volatile.Read(ref _statements);
 
-    /// <summary>The object growth bounds are aggregates with no GROUP BY, which always return a row: two NULL times.</summary>
-    private static bool ReturnsANullRow(string message) =>
-        message.Contains(DarlingFinOpsStorageGrowthReader.ObjectGrowthBoundsSql, StringComparison.Ordinal);
+    /// <summary>The columns and the values of a statement that returns a row. The object growth bounds are aggregates with no GROUP BY, which
+    /// always return one: two NULL times.</summary>
+    private (byte[] Columns, byte[] Values)? RowOf(string statement) =>
+        statement.Contains(DarlingFinOpsStorageGrowthReader.ObjectGrowthBoundsSql, StringComparison.Ordinal)
+            ? ([0, 2, .. TimeColumn("latest"), .. TimeColumn("earliest")], [0, 2, 255, 255, 255, 255, 255, 255, 255, 255])
+            : CommandResult is { } result && statement.Contains("FROM config_command", StringComparison.Ordinal)
+                ? ([0, 3, .. TextColumn("status"), .. TextColumn("result_status"), .. TextColumn("result")],
+                    [0, 3, .. TextValue(result.Status), .. TextValue(result.ResultStatus), 255, 255, 255, 255])
+                : null;
 
     public HeldStoreGate Hold() => _gate = new HeldStoreGate();
 
@@ -108,7 +117,7 @@ internal sealed class HeldStore : IDisposable
                 .. Message('K', key), .. Ready()]);
 
             var failed = false;
-            var nullRow = false;
+            (byte[] Columns, byte[] Values)? row = null;
             while (true)
             {
                 var header = new byte[5];
@@ -138,7 +147,7 @@ internal sealed class HeldStore : IDisposable
                         return;
                     }
 
-                    nullRow = ReturnsANullRow(statement);
+                    row = RowOf(statement);
                     if (cancelled)
                     {
                         failed = true;
@@ -162,8 +171,8 @@ internal sealed class HeldStore : IDisposable
                     'P' => Message('1', []),
                     'B' => Message('2', []),
                     'C' => Message('3', []),
-                    'D' when body[0] == (byte)'P' => nullRow ? Message('T', [0, 2, .. TimeColumn("latest"), .. TimeColumn("earliest")]) : Message('n', []),
-                    'E' when nullRow => [.. Message('D', [0, 2, 255, 255, 255, 255, 255, 255, 255, 255]), .. Message('C', "SELECT 1\0"u8.ToArray())],
+                    'D' when body[0] == (byte)'P' => row is { } described ? Message('T', described.Columns) : Message('n', []),
+                    'E' when row is { } returned => [.. Message('D', returned.Values), .. Message('C', "SELECT 1\0"u8.ToArray())],
                     'E' => Message('C', "SELECT 0\0"u8.ToArray()),
                     'S' => Ready(),
                     'Q' => [.. Message('C', "SELECT 0\0"u8.ToArray()), .. Ready()],
@@ -192,6 +201,12 @@ internal sealed class HeldStore : IDisposable
     /// <summary>A column of type timestamp (oid 1114, 8 bytes) in the binary format.</summary>
     private static byte[] TimeColumn(string name) =>
         [.. Encoding.UTF8.GetBytes(name), 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 90, 0, 8, 255, 255, 255, 255, 0, 1];
+
+    /// <summary>A column of type text (oid 25) in the binary format.</summary>
+    private static byte[] TextColumn(string name) =>
+        [.. Encoding.UTF8.GetBytes(name), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 255, 255, 255, 255, 255, 255, 0, 1];
+
+    private static byte[] TextValue(string value) => [0, 0, 0, (byte)Encoding.UTF8.GetByteCount(value), .. Encoding.UTF8.GetBytes(value)];
 
     private static byte[] Ready() => Message('Z', "I"u8.ToArray());
 
