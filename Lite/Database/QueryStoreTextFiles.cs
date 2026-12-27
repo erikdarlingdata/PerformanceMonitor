@@ -65,8 +65,8 @@ internal static class QueryStoreTextFiles
                 i++;
             }
 
-            /* #13809: one time range and one id list for the batch. DuckDB takes no Parquet scan filter from an OR of per-slice
-               ranges, so it reads every file. The check below puts each row in its slice. */
+            /* #13809: one time range and one id list for the batch. DuckDB cannot skip Parquet row groups on an OR of
+               per-slice ranges, so it reads every file. The check below puts each row in its slice. */
             var wanted = batch.ToDictionary(n => n, n => slices[n].Ids.ToHashSet());
             using var command = connection.CreateCommand();
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
