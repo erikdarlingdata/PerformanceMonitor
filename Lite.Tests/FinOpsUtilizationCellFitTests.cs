@@ -69,6 +69,23 @@ public sealed class FinOpsUtilizationCellFitTests
         Assert.True(cut.Count == 0, string.Join(Environment.NewLine, cut));
     }
 
+    [Fact]
+    public void AUtilizationBar_ComesBack_AfterAServerWithNoData()
+    {
+        var width = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var tab = new FinOpsTab();
+            var bar = (Border)tab.FindName("AvgCpuBar");
+            bar.Width = 0; // what a load with no data does
+            var setBar = typeof(FinOpsTab).GetMethod("SetBar", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.True(setBar is not null, "FinOpsTab.SetBar, which this test reaches by name, has moved");
+            setBar!.Invoke(null, [bar, tab.FindName("AvgCpuFilled"), tab.FindName("AvgCpuEmpty"), 40.0, true]);
+            return bar.Width;
+        }));
+
+        Assert.True(double.IsNaN(width), $"the bar keeps a fixed width of {width}, so it does not fill its column");
+    }
+
     /// <summary>The busiest database on a large server (the issue's 115,538,069 executions), one at twelve digits, and one small row.</summary>
     private static List<TopResourceConsumerRow> Rows() =>
     [

@@ -67,12 +67,12 @@ public static class ProvisioningVerdict
     public const string NoStatusNote = "No CPU sample in the last 24 hours";
 
     /// <summary>What a Server Inventory Health cell shows in place of a score for a server whose Status holds a verdict. A score needs
-    /// a CPU sample in the last 24 hours and a memory sample; a verdict needs only the CPU sample, so this server lacks the memory
+    /// a CPU sample and a memory sample in the last 24 hours; a verdict needs only the CPU sample, so this server lacks the memory
     /// sample.</summary>
     public const string NoMemorySampleLabel = "No memory sample";
 
     /// <summary>The tooltip on a Health cell that reads <see cref="NoMemorySampleLabel"/>.</summary>
-    public const string NoMemorySampleNote = "No health score: no memory sample has been collected";
+    public const string NoMemorySampleNote = "No health score: the last 24 hours hold no memory sample";
 
     /// <summary>The tooltip on a Health cell that reads <see cref="NotCollectedLabel"/>: the server has no verdict either, so the
     /// last 24 hours hold no CPU sample.</summary>
@@ -107,6 +107,7 @@ public static class ProvisioningVerdict
         string.IsNullOrEmpty(status) ? "No Data"
         : status == NotApplicable ? NotApplicableLabel
         : status == NotJudgedSecondary ? NotJudgedSecondaryLabel
+        : status == NotJudgedRoleChanged ? NotJudgedRoleChangedLabel
         : status == NotEnoughData ? (samples is long n ? NotEnoughDataLabel(n) : NotEnoughDataShortLabel)
         : SentenceCase(status);
 
@@ -132,6 +133,16 @@ public static class ProvisioningVerdict
             ? ""
             : string.Create(culture,
                 $"{stolen.Percent:0.#}% of the memory SQL Server holds is outside the buffer pool (plans, grants, other caches). Amber from {HighStolenMemoryPercent:N0}%, red above 85%.");
+
+    /// <summary>#13443: puts the age of an old memory reading before <paramref name="reason"/>, the verdict's sentence. An empty reason is a window
+    /// with no verdict: the age still shows. <paramref name="oldReadingUtc"/> is null when the window holds a memory reading.</summary>
+    public static string WithStaleMemoryNote(string reason, DateTime? oldReadingUtc)
+    {
+        if (oldReadingUtc is not DateTime at) return reason;
+        var note = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"No memory was collected in the last 24 hours: the memory figures are from {at:yyyy-MM-dd HH:mm} UTC");
+        return reason.Length == 0 ? note + "." : note + " and did not decide this verdict. " + reason;
+    }
 
     /// <summary>Over-provisioned: a downsizing candidate.</summary>
     public const string OverProvisioned = "OVER_PROVISIONED";
@@ -164,6 +175,35 @@ public static class ProvisioningVerdict
     /// <summary>The headline of the one informational recommendation row a secondary replica gets in place of the CPU and memory right-sizing rows.</summary>
     public const string NotJudgedSecondaryFinding = "Availability Group secondary replica: not right-sized from its own load";
 
+    /// <summary>A trend day, or the last 24 hours, with the secondary role and another one (#13432): part of the load is a secondary's, so it sizes nothing.</summary>
+    public const string NotJudgedRoleChanged = "NOT_JUDGED_ROLE_CHANGED";
+
+    /// <summary>What a grid cell shows for <see cref="NotJudgedRoleChanged"/>.</summary>
+    public const string NotJudgedRoleChangedLabel = "Not judged (replica role changed)";
+
+    /// <summary>The sentence shown beside <see cref="NotJudgedRoleChanged"/> on a trend day.</summary>
+    public const string NotJudgedRoleChangedExplanation =
+        "This server was a secondary replica for only a part of this day, so the day's load does not size it.";
+
+    /// <summary>The sentence shown beside <see cref="NotJudgedRoleChanged"/> for the last 24 hours.</summary>
+    public const string NotJudgedRoleChanged24HoursExplanation =
+        "This server was a secondary replica for only a part of the last 24 hours, so their load does not size it.";
+
+    /// <summary>The headline of the one informational recommendation row such a server gets in place of the CPU and memory right-sizing rows.</summary>
+    public const string NotJudgedRoleChangedFinding = "Availability Group replica role changed in the last 24 hours: not right-sized from its load";
+
+    /// <summary>What separates the roles in a read's roles column.</summary>
+    public const char RoleSeparator = '|';
+
+    /// <summary>The replica roles a trend day or the last 24 hours hold, joined by <see cref="RoleSeparator"/>, as the verdict reads them. No stored role is neither.</summary>
+    public static (bool IsSecondary, bool RoleChanged) DayRole(string? roles)
+    {
+        var all = (roles ?? "").Split(RoleSeparator, StringSplitOptions.RemoveEmptyEntries);
+        var secondary = Array.Exists(all, IsSecondaryReplicaRole);
+        var changed = secondary && !Array.TrueForAll(all, IsSecondaryReplicaRole);
+        return (secondary && !changed, changed);
+    }
+
     /// <summary>The Availability Group replica role the collector stores for a secondary replica.</summary>
     public static bool IsSecondaryReplicaRole(string? agReplicaRole) =>
         string.Equals(agReplicaRole?.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase);
@@ -185,6 +225,7 @@ public static class ProvisioningVerdict
     /// <param name="engineEdition">The target's engine edition, when known.</param>
     /// <param name="edition">The target's stored edition, when known.</param>
     /// <param name="isAgSecondary">An Availability Group secondary (#7705) gets <see cref="NotJudgedSecondary"/>.</param>
+    /// <param name="replicaRoleChanged">A window with the secondary role and another one (#13432) gets <see cref="NotJudgedRoleChanged"/>.</param>
     public static string Evaluate(
         decimal avgCpuPercent,
         decimal maxCpuPercent,
@@ -199,11 +240,17 @@ public static class ProvisioningVerdict
         string? edition = null,
         long? cpuSamples = null,
         StolenMemory? stolenMemory = null,
-        bool isAgSecondary = false)
+        bool isAgSecondary = false,
+        bool replicaRoleChanged = false)
     {
         if (ServerHardwareScope.IsLogicalServerMaster(engineEdition, edition))
         {
             return NotApplicable;
+        }
+
+        if (replicaRoleChanged)
+        {
+            return NotJudgedRoleChanged;
         }
 
         /* #7705: a secondary replica's load is only what it does as a secondary, not what it must carry after a failover, so neither
