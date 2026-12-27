@@ -77,6 +77,11 @@ internal static partial class AlertNotebookEndpoint
             detailParams["server"] = serverName;
         }
 
+        if (!string.IsNullOrEmpty(asOf))
+        {
+            detailParams["as_of"] = asOf;
+        }
+
         detailParams["limit"] = "3";
         cells.Add(new JsonObject
         {
