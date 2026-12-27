@@ -126,7 +126,7 @@ public static class PgIndexGapsFinding
         if (droppable.All(x => x.Row.IndexBytes is not null))
             fact.Metadata[PgTargetAdvice.IndexGapReclaimableBytesKey] = droppable.Sum(x => x.Row.IndexBytes!.Value);
         foreach (var x in droppable.Take(FactRanked.MaxObjects))
-            fact.Ranked.Add(new RankedObject(Name(x.Row), x.Row.DatabaseName, x.Row.IndexBytes ?? 0, Figures(x)));
+            fact.Ranked.Add(new RankedObject(Name(x.Row), x.Row.DatabaseName, x.Row.IndexBytes ?? 0, Figures(x), PgRelationName.From(x.Row.SchemaName, x.Row.IndexName)));
         return fact;
     }
 
@@ -198,7 +198,7 @@ public static class PgIndexGapsFinding
         foreach (var (key, value) in Figures(top))
             fact.Metadata[key] = value;
         foreach (var x in foreignKeys.Take(FactRanked.MaxObjects))
-            fact.Ranked.Add(new RankedObject(Name(x.Row), x.Row.DatabaseName, x.Row.TableBytes ?? 0, Figures(x)));
+            fact.Ranked.Add(new RankedObject(Name(x.Row), x.Row.DatabaseName, x.Row.TableBytes ?? 0, Figures(x), new PgRelationName(x.Row.SchemaName, x.Row.TableName!, x.Row.IndexColumns)));
         return fact;
     }
 }

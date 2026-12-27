@@ -81,9 +81,9 @@ public partial class ManageServersWindow : Window
 
             /* One collection-freshness read for the whole list — the same MAX(collection_time) per server the
                sidebar dots + Overview cards derive freshness from — so the grid shows when the Darling SERVICE
-               last collected each server (the viewer never connects to a monitored server). Defensive: a
-               read-only seat or a transient failure just leaves the column showing "Never". */
-            Dictionary<int, DateTime> freshness;
+               last collected each server (the viewer never connects to a monitored server). Null when the read
+               failed: the column then says so (#13516). */
+            Dictionary<int, DateTime>? freshness;
             try
             {
                 freshness = await _dataService.GetServerFreshnessAsync();
@@ -91,13 +91,13 @@ public partial class ManageServersWindow : Window
             catch (Exception ex)
             {
                 ViewerLogger.Warn("ManageServersWindow", $"collection-freshness read failed: {ex.Message}");
-                freshness = new Dictionary<int, DateTime>();
+                freshness = null;
             }
 
             /* #3967: the registry's first-connect instants, so a server whose whole history retention has
                dropped reads "None retained" rather than "Never" — the registration rule the sidebar dot and the
-               Overview card apply. Defensive like the freshness read: a failure leaves every row on "Never". */
-            Dictionary<int, DarlingServer> registered;
+               Overview card apply. Null when the read failed: a row with no time then cannot say which of the two it is. */
+            Dictionary<int, DarlingServer>? registered;
             try
             {
                 registered = (await _dataService.GetServersAsync()).ToDictionary(s => s.ServerId);
@@ -105,7 +105,7 @@ public partial class ManageServersWindow : Window
             catch (Exception ex)
             {
                 ViewerLogger.Warn("ManageServersWindow", $"registry read failed: {ex.Message}");
-                registered = new Dictionary<int, DarlingServer>();
+                registered = null;
             }
 
             /* Every server's own clock, read once for the list (#4766): each row's "Last Collected" converts on ITS
@@ -123,22 +123,8 @@ public partial class ManageServersWindow : Window
                 clocks = new Dictionary<int, ServerClock>();
             }
 
-            var nowUtc = DateTime.UtcNow;
-            var items = new List<ManagedServerListItem>(rows.Count);
-            foreach (var row in rows)
-            {
-                var lastCollected = freshness.TryGetValue(row.ServerId, out var t) ? t : (DateTime?)null;
-                var server = registered.TryGetValue(row.ServerId, out var r) ? r : null;
-                /* The flag is filed under the server's id (#4768); the host is what earlier versions filed it under. */
-                items.Add(new ManagedServerListItem(row, _serverStore.IsFavorite(row.ServerId, row.Host))
-                {
-                    LastCollectedUtc = lastCollected,
-                    Clock = ViewerTimeHelper.ClockForServerOrMachine(clocks, row.ServerId, TimeZoneInfo.Local, nowUtc),
-                    HistoryAgedOut = lastCollected is null && ServerSummaryItem.HistoryAgedOut(server?.RegisteredAt, nowUtc),
-                    Registry = server,
-                });
-            }
-
+            /* The flag is filed under the server's id (#4768); the host is what earlier versions filed it under. */
+            var items = BuildItems(rows, freshness, registered, clocks, row => _serverStore.IsFavorite(row.ServerId, row.Host), DateTime.UtcNow);
             ServersGrid.ItemsSource = items;
             if (previouslySelected is int prev)
             {
@@ -151,6 +137,29 @@ public partial class ManageServersWindow : Window
             MessageBox.Show($"Could not read the configured servers: {ex.Message}",
                 "Manage Servers", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    /// <summary>The grid's rows. A null <paramref name="freshness"/> or <paramref name="registered"/> is a read that failed.</summary>
+    internal static List<ManagedServerListItem> BuildItems(
+        IReadOnlyList<MonitoredServerRow> rows, IReadOnlyDictionary<int, DateTime>? freshness, IReadOnlyDictionary<int, DarlingServer>? registered,
+        IReadOnlyDictionary<int, ServerClock> clocks, Func<MonitoredServerRow, bool> isFavorite, DateTime nowUtc)
+    {
+        var items = new List<ManagedServerListItem>(rows.Count);
+        foreach (var row in rows)
+        {
+            var lastCollected = freshness is not null && freshness.TryGetValue(row.ServerId, out var t) ? t : (DateTime?)null;
+            var server = registered is not null && registered.TryGetValue(row.ServerId, out var r) ? r : null;
+            items.Add(new ManagedServerListItem(row, isFavorite(row))
+            {
+                LastCollectedUtc = lastCollected,
+                LastCollectedUnread = freshness is null || registered is null,
+                Clock = ViewerTimeHelper.ClockForServerOrMachine(clocks, row.ServerId, TimeZoneInfo.Local, nowUtc),
+                HistoryAgedOut = lastCollected is null && ServerSummaryItem.HistoryAgedOut(server?.RegisteredAt, nowUtc),
+                Registry = server,
+            });
+        }
+
+        return items;
     }
 
     private static string GetAppVersion()
@@ -216,6 +225,11 @@ public partial class ManageServersWindow : Window
             ViewerLogger.Error("ManageServersWindow", "Failed to load the server for editing", ex);
             MessageBox.Show($"Could not load the server for editing: {ex.Message}",
                 "Edit Server", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (this.IsGone())
+        {
             return;
         }
 
@@ -426,15 +440,19 @@ public sealed class ManagedServerListItem
     /// binding.</summary>
     public bool HistoryAgedOut { get; set; }
 
+    /// <summary>True when a read behind the "Last Collected" cell failed, so a missing time says nothing about collection (#13516).</summary>
+    public bool LastCollectedUnread { get; set; }
+
     /// <summary>The "Last Collected" cell in the viewer's timestamp-display mode, formatted on this row's own
     /// <see cref="Clock"/> (adds the UTC offset in the repeated autumn hour, #4766). "None retained" when retention
-    /// dropped all of it, "Never" when the service has not collected this server. It reflects service activity, not a
+    /// dropped all of it, "Never" when the service has not collected this server, "Could not be read" when the read failed. It reflects service activity, not a
     /// viewer connection.</summary>
     public string LastCollectedDisplay =>
         LastCollectedUtc is { } utc
             ? ViewerTimeHelper.FormatForDisplay(
                 utc, ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, Clock ?? ViewerTimeHelper.ActiveServerClock),
                 "yyyy-MM-dd HH:mm")
+        : LastCollectedUnread ? "Could not be read"
         : HistoryAgedOut ? "None retained"
         : "Never";
 }

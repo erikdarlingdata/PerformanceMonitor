@@ -30,13 +30,22 @@ public static class DarlingPgXminReader
         long SamplesAsWinner,
         long Samples,
         bool IsCurrent = true,
-        DateTime? LatestCaptureAt = null);
+        DateTime? LatestCaptureAt = null,
+        long? HolderPeakXminAge = null,
+        string? PeakHolder = null,
+        DateTime? PeakMeasuredAt = null)
+    {
+        /// <summary>The window's peak was set by another holder than the one the row names (#13453).</summary>
+        public bool PeakIsAnotherHolders => HolderPeakXminAge is { } own && own < PeakXminAge;
+    }
 
     /// <summary>
     /// The current holder per source with its behaviour across the window, which separates a chronic holder from a transient one.
     /// Both branches read the same window, so the join cannot drop a row.
     /// <para>#7878: a source whose newest row is not from the collector's newest run has cleared (no holder stores no row), so
     /// <c>is_current</c> is false and <c>latest_capture_at</c> is when the collector last looked (<see cref="PgCurrentCapture"/>).</para>
+    /// <para>#13453: <c>peak_xmin_age</c> covers every holder of the source, <c>holder_peak_xmin_age</c> only the named one. A tie
+    /// goes to the named one.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgXminHorizonSql = $"""
@@ -52,15 +61,19 @@ public static class DarlingPgXminReader
         ),
         window_stats AS (
             SELECT
-                source,
-                MAX(xmin_age) AS peak_xmin_age,
-                COUNT(*) FILTER (WHERE is_winner) AS samples_as_winner,
-                COUNT(*) AS samples
-            FROM pg_xmin_horizon
-            WHERE server_id = $1
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            GROUP BY source
+                h.source,
+                MAX(h.xmin_age) AS peak_xmin_age,
+                COUNT(*) FILTER (WHERE h.is_winner) AS samples_as_winner,
+                COUNT(*) AS samples,
+                MAX(h.xmin_age) FILTER (WHERE h.holder IS NOT DISTINCT FROM n.holder) AS holder_peak_xmin_age,
+                (ARRAY_AGG(h.holder ORDER BY h.xmin_age DESC NULLS LAST, (h.holder IS NOT DISTINCT FROM n.holder) DESC, h.collection_time DESC))[1] AS peak_holder,
+                (ARRAY_AGG(h.collection_time ORDER BY h.xmin_age DESC NULLS LAST, (h.holder IS NOT DISTINCT FROM n.holder) DESC, h.collection_time DESC))[1] AS peak_measured_at
+            FROM pg_xmin_horizon AS h
+            JOIN latest AS n ON n.source = h.source
+            WHERE h.server_id = $1
+            AND   h.collection_time > $2
+            AND   h.collection_time <= $3
+            GROUP BY h.source
         )
         SELECT
             l.source,
@@ -73,7 +86,10 @@ public static class DarlingPgXminReader
             w.samples_as_winner,
             w.samples,
             {PgCurrentCapture.IsCurrentSql} AS is_current,
-            cw.newest_at AS latest_capture_at
+            cw.newest_at AS latest_capture_at,
+            w.holder_peak_xmin_age,
+            w.peak_holder,
+            w.peak_measured_at
         FROM latest AS l
         JOIN window_stats AS w ON w.source = l.source
         CROSS JOIN capture_window AS cw
@@ -157,7 +173,10 @@ public static class DarlingPgXminReader
                 reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
                 reader.IsDBNull(8) ? 0 : reader.GetInt64(8),
                 isCurrent,
-                reader.IsDBNull(10) ? null : reader.GetDateTime(10)));
+                reader.IsDBNull(10) ? null : reader.GetDateTime(10),
+                reader.IsDBNull(11) ? null : reader.GetInt64(11),
+                reader.IsDBNull(12) ? null : reader.GetString(12),
+                reader.IsDBNull(13) ? null : reader.GetDateTime(13)));
         }
 
         return rows;

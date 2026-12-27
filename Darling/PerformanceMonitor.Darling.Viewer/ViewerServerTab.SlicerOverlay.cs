@@ -8,7 +8,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Controls;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -21,6 +24,25 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public partial class ViewerServerTab
 {
+    /// <summary>
+    /// The successful runs of a strip's collector, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
+    /// of hours, and when the read fails: the strip then shows no gap.
+    /// </summary>
+    private async Task<List<DateTime>?> StripRunsAsync(string collectorName, DateTime startUtc, DateTime endUtc, int buckets, ViewerLoadTimer? timer)
+    {
+        if (buckets == 0 || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
+        try
+        {
+            var runs = await Timed(timer, "strip collector runs read", _dataService.GetCollectionLogByCollectorAsync(_server.ServerId, collectorName, startUtc, endUtc));
+            return runs.Where(r => r.Status == "SUCCESS").Select(r => r.CollectionTime).ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("ViewerServerTab", $"The {collectorName} runs behind a time strip could not be read | {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>Wires the three query grids' SelectionChanged to their slicer overlay. Called once from the constructor.</summary>
     private void WireSlicerOverlays()
     {

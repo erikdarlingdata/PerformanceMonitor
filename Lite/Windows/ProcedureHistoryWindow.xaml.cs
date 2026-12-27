@@ -30,6 +30,9 @@ public partial class ProcedureHistoryWindow : Window
     private readonly string _schemaName;
     private readonly string _objectName;
     private readonly int _hoursBack;
+    /// <summary>The range the grid was read over when it is not hours back from now (naive UTC), else null.</summary>
+    private readonly DateTime? _fromUtc;
+    private readonly DateTime? _toUtc;
     private readonly string? _connectionString;
     /// <summary>The zone the tab shows times in: the tick labels and the hover read it each time they draw, and the summary reads it when the history loads.</summary>
     private readonly Func<TimeZoneInfo> _displayZone;
@@ -44,7 +47,7 @@ public partial class ProcedureHistoryWindow : Window
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
 
-    public ProcedureHistoryWindow(LocalDataService dataService, int serverId, string serverName, string databaseName, string schemaName, string objectName, int hoursBack, string? connectionString, Func<TimeZoneInfo> displayZone, Func<ServerClock> serverClock)
+    public ProcedureHistoryWindow(LocalDataService dataService, int serverId, string serverName, string databaseName, string schemaName, string objectName, int hoursBack, string? connectionString, Func<TimeZoneInfo> displayZone, Func<ServerClock> serverClock, DateTime? fromUtc = null, DateTime? toUtc = null)
     {
         InitializeComponent();
         /* Opens taller than a 768 screen's work area, so cap it to the work area of the monitor it is on the way the Add Server
@@ -57,6 +60,8 @@ public partial class ProcedureHistoryWindow : Window
         _schemaName = schemaName;
         _objectName = objectName;
         _hoursBack = hoursBack;
+        _fromUtc = fromUtc;
+        _toUtc = toUtc;
         _connectionString = connectionString;
         _displayZone = displayZone;
         _serverClock = serverClock;
@@ -87,7 +92,7 @@ public partial class ProcedureHistoryWindow : Window
         try
         {
             /* #5457: off the UI thread: the read takes the store read lock, which an archive or compaction pass can hold. */
-            _historyData = await System.Threading.Tasks.Task.Run(() => _dataService.GetProcedureStatsHistoryAsync(_serverId, _databaseName, _schemaName, _objectName, _hoursBack));
+            _historyData = await System.Threading.Tasks.Task.Run(() => _dataService.GetProcedureStatsHistoryAsync(_serverId, _databaseName, _schemaName, _objectName, _hoursBack, _fromUtc, _toUtc));
             /* #4766: the grid words each row's times in this window's own zone, as the chart and the summary below do,
                not in whichever server's tab is selected when the row is drawn (this window stays open after another
                tab is selected). The columns that hold the server's own wall clock are converted on the opening tab's
@@ -115,7 +120,7 @@ public partial class ProcedureHistoryWindow : Window
             {
                 /* #13021: a range the collector did not watch says so. */
                 var emptyZone = _displayZone();
-                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "procedure_stats", _hoursBack, null, null, emptyZone))
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "procedure_stats", _hoursBack, _fromUtc, _toUtc, emptyZone))
                     ?? "No history data found for this procedure in this window.");
             }
 
@@ -266,11 +271,20 @@ public partial class ProcedureHistoryWindow : Window
         btn.Content = "...";
         try
         {
-            var plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(_connectionString, _databaseName, _schemaName, _objectName));
+            var read = await FetchRowPlanAsync(RowOf(sender));
+            var plan = read.PlanXml;
             if (string.IsNullOrEmpty(plan))
             {
                 MessageBox.Show("No plan found in the plan cache for this procedure. The plan may have been evicted.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
+            }
+
+            /* A plan the statement filter withheld whole is the marker, not a plan: say so before any note, save nothing. */
+            if (WithheldPlanGuard.RefuseSave(plan)) return;
+
+            if (read.IsOther)
+            {
+                MessageBox.Show(HistoryRowPlan.OtherPlanText, "Showing Another Plan", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             FileSaveHelper.SavePlanFile(plan, $"proc_plan_{_objectName}");
@@ -293,16 +307,29 @@ public partial class ProcedureHistoryWindow : Window
 
     // Procedures are View Plan only — re-executing a proc without parameter values is unsafe,
     // matching the main Procedure grid (no Get Actual case in its switch).
-    private async System.Threading.Tasks.Task<string?> FetchPlanAsync()
+    private async System.Threading.Tasks.Task<HistoryRowPlan> FetchRowPlanAsync(ProcedureStatsHistoryRow? row)
     {
-        if (string.IsNullOrEmpty(_connectionString) || string.IsNullOrEmpty(_objectName)) return null;
-        return await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(_connectionString, _databaseName, _schemaName, _objectName));
+        if (string.IsNullOrEmpty(_connectionString) || string.IsNullOrEmpty(_objectName)) return new HistoryRowPlan(null, IsOther: false);
+        return await HistoryRowPlan.FetchAsync(row?.PlanHandle, async planHandle =>
+            await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(_connectionString, _databaseName, _schemaName, _objectName, planHandle)));
     }
+
+    /// <summary>The row a plan action was raised for: the Download button's own row, else the grid's current one.</summary>
+    private ProcedureStatsHistoryRow? RowOf(object sender) =>
+        (sender as Button)?.DataContext as ProcedureStatsHistoryRow
+        ?? (HistoryDataGrid.CurrentItem ?? HistoryDataGrid.SelectedItem) as ProcedureStatsHistoryRow;
 
     private async void ViewPlan_Click(object sender, RoutedEventArgs e)
     {
         var fullName = string.IsNullOrEmpty(_schemaName) ? _objectName : $"{_schemaName}.{_objectName}";
-        await _planActions.ViewPlanAsync(FetchPlanAsync, $"Est Plan - {fullName}", queryText: null);
+        var row = RowOf(sender);
+        var isOther = false;
+        await _planActions.ViewPlanAsync(async () =>
+        {
+            var read = await FetchRowPlanAsync(row);
+            isOther = read.IsOther;
+            return read.PlanXml;
+        }, $"Est Plan - {fullName}", queryText: null, () => isOther ? HistoryRowPlan.OtherPlanText : null);
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();

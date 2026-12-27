@@ -75,6 +75,7 @@ public sealed class WebDetails7655BehaviourTests
         Assert.Equal(["\u2014", "\u2014", "2"], r.GetProperty("promotions")[0].EnumerateArray().Select(c => c.GetString()!));
         Assert.Equal("Failover is paused. address 1: HTTP 503.", r.GetProperty("note").GetString());
         Assert.Equal(JsonValueKind.Null, r.GetProperty("quiet").ValueKind);
+        Assert.True(r.GetProperty("timed").GetBoolean());
         Assert.NotEqual(r.GetProperty("noPromotion").GetString(), r.GetProperty("failedPromotion").GetString());
         var cut = r.GetProperty("cutNote").GetString()!;
         Assert.Contains("HTTP 500", r.GetProperty("historyNote").GetString()!, System.StringComparison.Ordinal);

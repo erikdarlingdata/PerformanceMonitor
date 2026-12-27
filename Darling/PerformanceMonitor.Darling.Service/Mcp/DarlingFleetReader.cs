@@ -361,7 +361,8 @@ GROUP BY server_id";
     /// database and must agree with <c>DarlingPgDatabaseReader.PgDatabaseSql</c> (#3368).</para>
     /// <para><c>intervals</c> counts the differences taken: with none, a zero is not an observation.</para>
     /// <para>Flat pairs skip the ordered <c>LAG</c> (#5526). The NULL-named series needs <c>IS NULL</c> because
-    /// <c>= ANY</c> never matches NULL.</para></summary>
+    /// <c>= ANY</c> never matches NULL.</para>
+    /// <para>A step to another node is no difference at all (#13421), so a pair whose stamp moved is never flat.</para></summary>
     public const string FleetPgDeadlockSql = @"
 WITH pairs AS
 (
@@ -369,7 +370,8 @@ WITH pairs AS
         server_id,
         database_name,
         count(*) AS n,
-        (count(deadlocks) = count(*) AND min(deadlocks) = max(deadlocks)) AS flat
+        (count(deadlocks) = count(*) AND min(deadlocks) = max(deadlocks)
+         AND min(stats_reset) IS NOT DISTINCT FROM max(stats_reset)) AS flat
     FROM pg_database_stats
     WHERE collection_time >= $1
     AND   collection_time <= $2
@@ -401,13 +403,14 @@ CROSS JOIN LATERAL
     (
         SELECT
             collection_time,
-            deadlocks - LAG(deadlocks) OVER (PARTITION BY database_name ORDER BY collection_time) AS raw_delta
+            CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
         FROM pg_database_stats
         WHERE (cardinality(s.ordered_names) > 0 OR s.ordered_null_name)
         AND   server_id = s.server_id
         AND   collection_time >= $1
         AND   collection_time <= $2
         AND   (database_name = ANY (s.ordered_names) OR (s.ordered_null_name AND database_name IS NULL))
+        WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
     ) AS sampled
 ) AS d";
 
@@ -944,8 +947,8 @@ AND   c.column_name IS NOT NULL";
     }
 
     /// <summary>#7647: each SQL Server target's database states, through the Database State alert's own statement
-    /// (<see cref="DarlingDatabaseStateDeviations.ReadAsync"/>), one bounded probe per server on one connection. A PostgreSQL target has no such snapshot and is
-    /// left out of the map. A server whose read finds no snapshot inside <see cref="DarlingDatabaseStateDeviations.Freshness"/> maps to "not collected".</summary>
+    /// (<see cref="DarlingDatabaseStateDeviations.ReadWithinAsync"/>), one bounded probe per server on one connection. A PostgreSQL target has no such snapshot and is
+    /// left out of the map. A server without two snapshots inside its limit (<see cref="DarlingDatabaseStateDeviations.ReadFreshnessAsync"/>, read once for all) maps to "not collected".</summary>
     internal static Task<Dictionary<int, FleetDatabaseStates>> ReadDatabaseStatesAsync(
         NpgsqlDataSource postgres, IReadOnlyList<FleetServerRow> servers, DateTime nowUtc, CancellationToken cancellationToken) =>
         ReadDatabaseStatesAsync(postgres, servers.Where(s => !MonitoredEngineKind.IsPostgres(s.EngineKind)).Select(s => s.ServerId), nowUtc, cancellationToken);
@@ -961,9 +964,11 @@ AND   c.column_name IS NOT NULL";
     {
         var map = new Dictionary<int, FleetDatabaseStates>();
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        foreach (var serverId in serverIds)
+        var ids = serverIds.Distinct().ToArray();
+        var limits = await DarlingDatabaseStateDeviations.ReadFreshnessAsync(connection, ids, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        foreach (var serverId in ids)
         {
-            var read = await DarlingDatabaseStateDeviations.ReadAsync(connection, serverId, nowUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            var read = await DarlingDatabaseStateDeviations.ReadWithinAsync(connection, serverId, nowUtc, limits[serverId], McpCommandDeadlines.ReadSeconds, cancellationToken);
             map[serverId] = FleetDatabaseStates.Of(read);
         }
 

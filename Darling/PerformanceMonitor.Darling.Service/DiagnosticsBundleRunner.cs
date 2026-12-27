@@ -123,6 +123,21 @@ FROM collect.pg_database_stats
 WHERE collection_time >= (now() AT TIME ZONE 'UTC') - INTERVAL '24 hours'
 AND   database_name IS NOT NULL";
 
+    /// <summary>The instances and clusters a cloud provider listed for a PostgreSQL target: a run error can name a member that no
+    /// host or setting names. The span is longer than a bundle's, because a refused collector stores no new rows.</summary>
+    internal const string CloudInstanceNamesSql = @"
+SELECT DISTINCT item_id
+FROM collect.pg_instance_cluster
+WHERE collection_time >= (now() AT TIME ZONE 'UTC') - INTERVAL '30 days'
+AND   item_id IS NOT NULL";
+
+    /// <summary>The twin of <see cref="CloudInstanceNamesSql"/> for SQL Server targets: instances, and an Azure SQL server's databases.</summary>
+    internal const string CloudStateNamesSql = @"
+SELECT DISTINCT item_id
+FROM collect.instance_cloud_state
+WHERE collection_time >= (now() AT TIME ZONE 'UTC') - INTERVAL '30 days'
+AND   item_id IS NOT NULL";
+
     /// <summary>
     /// Whether the statement-history tables exist (V163). The section reads <c>not_present</c> when they are absent, so the verb
     /// works on an older store. The statements themselves come from
@@ -428,7 +443,9 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         string Roles = StoreRolesSql,
         string Databases = StoreDatabasesSql,
         string Inventory = DatabaseInventorySql,
-        string PgInventory = PgDatabaseInventorySql);
+        string PgInventory = PgDatabaseInventorySql,
+        string CloudInstances = CloudInstanceNamesSql,
+        string CloudState = CloudStateNamesSql);
 
     /// <summary>What reading the store's name sources gave: the first source that failed (null when none did).</summary>
     internal sealed record SeedResult(string? FailedNameSource);
@@ -570,6 +587,17 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
             failedNameSource ??= "collect.pg_database_stats";
         }
 
+        /* After the databases, so a database this server already has keeps its database alias. */
+        if (!await TryReadAsync(postgres, sql.CloudInstances, reader => aliaser.AddName(AliasKind.Host, reader.GetString(0)), ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "collect.pg_instance_cluster";
+        }
+
+        if (!await TryReadAsync(postgres, sql.CloudState, reader => aliaser.AddName(AliasKind.Host, reader.GetString(0)), ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "collect.instance_cloud_state";
+        }
+
         return new SeedResult(failedNameSource);
     }
 
@@ -588,9 +616,9 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
 
             return true;
         }
-        catch (PostgresException ex) when (missingColumnIsEmpty && ex.SqlState == PostgresErrorCodes.UndefinedColumn)
+        catch (PostgresException ex) when (missingColumnIsEmpty && ex.SqlState is PostgresErrorCodes.UndefinedColumn or PostgresErrorCodes.UndefinedTable)
         {
-            /* A store older than the column this read asks for: no such rows exist, so there is nothing to alias. */
+            /* A store older than the column or table this read asks for: no such rows exist, so there is nothing to alias. */
             return true;
         }
         catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or InvalidCastException)

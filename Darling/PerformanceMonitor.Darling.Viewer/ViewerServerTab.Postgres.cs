@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -53,17 +54,12 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Picks the engine's tab set once, in the constructor (#2530). Only a positive PostgreSQL claim switches:
+    /// Picks the engine's tab set in the constructor (#2530), and again when <see cref="UpdateServer"/> learns the engine (#13530). Only a positive PostgreSQL claim switches:
     /// <see cref="DarlingServer.IsPostgres"/> is false for an unknown or never-connected server, which keeps the SQL Server tabs.
     /// </summary>
     private void ApplyEngineTabSet()
     {
-        var engine = _server.EngineDescription;
-        if (engine is not null)
-        {
-            ServerEngineText.Text = engine;
-            ServerEngineBadge.Visibility = Visibility.Visible;
-        }
+        ShowEngineBadge();
 
         if (!_server.IsPostgres)
         {
@@ -95,15 +91,24 @@ public partial class ViewerServerTab
            worse answer than not offering. */
         DatabaseFilterButton.Visibility = Visibility.Collapsed;
 
-        /* IsPostgres is only true for a token the describer recognises, so `engine` has words here by
+        /* IsPostgres is only true for a token the describer recognises, so the description has words here by
            construction; the coalesce is the compiler's, not a state this can reach. */
-        PgEngineBanner.Text = $"{_server.DisplayName} runs {engine ?? "PostgreSQL"}.";
+        PgEngineBanner.Text = $"{_server.DisplayName} runs {_server.EngineDescription ?? "PostgreSQL"}.";
 
         /* Looked up by ID, never by position: the registry's order is the STRIP order and is free to change,
            while these assignments are about which tab gets which framing. Indexing by position would
            have put the Storage note above the Activity grids the first time someone reordered. */
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgActivityNote, ViewerPostgresTabs.NoteFor("activity"));
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgStorageNote, ViewerPostgresTabs.NoteFor("storage"));
+    }
+
+    private void ShowEngineBadge()
+    {
+        if (_server.EngineDescription is { } engine)
+        {
+            ServerEngineText.Text = engine;
+            ServerEngineBadge.Visibility = Visibility.Visible;
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -212,6 +217,9 @@ public partial class ViewerServerTab
     /// <summary>The words a panel with no rows shows when the shared Overview card calls this server Offline (#6155).</summary>
     internal const string OfflineEmptyText =
         "This server is offline, so an empty panel may be missing data, not a healthy answer.";
+
+    /// <summary>The words of an offline server's panel whose collector has no run in the range (#13529).</summary>
+    internal const string OfflineNotMeasuredText = "This server is offline, and nothing was measured in this range.";
 
     /// <summary>
     /// The pure half of <see cref="PanelNote"/>. An engine gap speaks first. An offline server's empty panel says it may be
@@ -554,7 +562,7 @@ public partial class ViewerServerTab
         }
 
         using var readFanOut = ViewerReadFanOut.Of(2);
-        var coverageTask = Timed(timer, "PostgreSQL schema changes coverage read", _dataService.GetPgSchemaChangesCoverageAsync(_server.ServerId, startUtc));
+        var coverageTask = Timed(timer, "PostgreSQL schema changes coverage read", _dataService.GetPgSchemaChangesCoverageAsync(_server.ServerId, startUtc, endUtc));
         var fetchedTask = Timed(timer, "PostgreSQL schema changes read", _dataService.GetPgSchemaChangesAsync(
             _server.ServerId, startUtc, endUtc, ViewerDataService.PgSchemaChangesRowCap + 1));
         await Task.WhenAll(coverageTask, fetchedTask);
@@ -707,9 +715,16 @@ public partial class ViewerServerTab
         }
 
         var timer = new ViewerLoadTimer();
+        var listed = PgDeadlocksGrid.ItemsSource;
         try
         {
             var detail = await Timed(timer, "deadlock graph read", _dataService.GetPgDeadlockDetailAsync(_server.ServerId, row.DeadlockHash));
+            var owner = Window.GetWindow(this);
+            if (owner.IsGone())
+            {
+                return;
+            }
+
             var text = detail.Count == 0
                 ? "No wait graph is stored for this deadlock any more: a report can age out of retention while its row is still on screen."
                 : $"Deadlock at {PgDisplay.SnapshotTime(detail[0].OccurredAtUtc)}, victim PID {detail[0].VictimPid}, "
@@ -718,7 +733,7 @@ public partial class ViewerServerTab
             var window = new Window
             {
                 Title = "PostgreSQL deadlock graph",
-                Owner = Window.GetWindow(this),
+                Owner = owner,
                 Width = 900,
                 Height = 600,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
@@ -734,6 +749,10 @@ public partial class ViewerServerTab
                 },
             };
             window.Show();
+        }
+        catch (Exception) when (PgDeadlocksGrid.ItemsSource != listed)
+        {
+            /* The note belongs to the newer list. */
         }
         catch (Exception ex)
         {
@@ -804,8 +823,34 @@ public partial class ViewerServerTab
         ApplyServerClockToHelper();
         RefreshRangePicker();
 
-        /* #13502: through the refresh pass, so an older read cannot end after this one. */
-        await RefreshActiveInnerTabAsync();
+        _loadPass?.Cancel();
+        await LoadPgActivityInPassAsync();
+    }
+
+    private CancellationTokenSource? _pgActivityPass;
+
+    /// <summary>An Activity load that no tab refresh started. A newer range or a newer load cancels it, and then it draws nothing more (#13525).</summary>
+    private async Task LoadPgActivityInPassAsync()
+    {
+        _pgActivityPass?.Cancel();
+        using var pass = new CancellationTokenSource();
+        _pgActivityPass = pass;
+        ViewerReadScope.Enter(pass.Token);
+        try
+        {
+            await LoadPgActivityAsync();
+        }
+        catch (Exception) when (pass.IsCancellationRequested)
+        {
+            /* The newer load owns the panels. */
+        }
+        finally
+        {
+            if (_pgActivityPass == pass)
+            {
+                _pgActivityPass = null;
+            }
+        }
     }
 
     /// <summary>Activity: blocking and query shapes. One load reads every section, so switching sub-tabs needs no second load.</summary>
@@ -830,7 +875,8 @@ public partial class ViewerServerTab
             Section("deadlocks", PgDeadlocksNote, 2, () => LoadPgDeadlocksAsync(startUtc, endUtc, timer), PgDeadlocksGrid),
             Section("log events", PgLogEventsNote, 2, () => LoadPgLogEventsAsync(startUtc, endUtc, timer), PgLogEventsGrid),
             Section("instance events", PgInstanceEventsNote, () => LoadPgInstanceEventsAsync(startUtc, endUtc, timer), PgInstanceEventsGrid),
-            Section("database trends", PgDatabaseTrendNote, 2, () => LoadPgActivityTrendsAsync(startUtc, endUtc, timer)),
+            TrendSection("database trend", PgDatabaseTrendNote, PgDatabaseTrendHost, 1, () => LoadPgDatabaseTrendAsync(startUtc, endUtc, timer)),
+            TrendSection("query duration trend", PgQueryDurationTrendNote, PgQueryDurationTrendHost, 1, () => LoadPgQueryDurationTrendAsync(startUtc, endUtc, timer)),
             .. PgConnectionSections(startUtc, endUtc, timer),
             .. PgBouncerSections(startUtc, endUtc, timer),
         ]);
@@ -947,6 +993,7 @@ public partial class ViewerServerTab
         }
 
         ClientStep(timer, "PostgreSQL top queries grid build", () => PgTopQueriesGrid.ItemsSource = statementsTask.Result.Rows.Select(PgDisplay.Statement).ToList());
+        KeepRowsRange(PgTopQueriesGrid, startUtc, endUtc);
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgStatementsNote, statementsNote);
         /* #12050: one of the two grids is drawn. The empty note of the grouped one says why when per-query rows exist and none has a fingerprint. */
         PgTopQueriesGrid.Visibility = byStatement ? Visibility.Collapsed : Visibility.Visible;
@@ -994,8 +1041,7 @@ public partial class ViewerServerTab
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            /* #13502: through the refresh pass, so an older read cannot end after this one. */
-            await RefreshActiveInnerTabAsync();
+            await LoadPgActivityInPassAsync();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1213,16 +1259,31 @@ public partial class ViewerServerTab
     private readonly PgLogLatestRead _pgLogSummaryReads = new();
     private readonly PgLogLatestRead _pgLogEventReads = new();
 
-    /// <summary>The Log Events grid under the current filter. A late answer for an older filter or range is dropped.</summary>
+    /// <summary>Test seam: answers the log events read, given the filter, in place of the store.</summary>
+    internal Func<PgLogFilterChoice?, Task<DarlingPgLogEventReader.PgLogEventsPage>>? PgLogEventsReadOverride { get; set; }
+
+    /// <summary>The Log Events grid under the current filter. A late answer or failure for an older filter or range is dropped.</summary>
     private async Task ShowPgLogEventsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         var ticket = _pgLogEventReads.Begin();
+        try
+        {
+            await ShowPgLogEventsAtAsync(ticket, startUtc, endUtc, timer);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !_pgLogEventReads.IsLatest(ticket))
+        {
+            /* The newer read owns the grid and the note. */
+        }
+    }
+
+    private async Task ShowPgLogEventsAtAsync(int ticket, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
         var filter = _pgLogFilter;
         ShowPgLogFilter();
 
         using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = Timed(timer, "PostgreSQL log events data start read", StartPgDataStartProbe("pg_log_events", startUtc, endUtc));
-        var pageTask = Timed(timer, "PostgreSQL log events read", _dataService.GetPgLogEventsAsync(
+        var pageTask = Timed(timer, "PostgreSQL log events read", PgLogEventsReadOverride?.Invoke(filter) ?? _dataService.GetPgLogEventsAsync(
             _server.ServerId, startUtc, endUtc, family: filter?.Family, filters: filter?.Filters ?? default));
         await AwaitReadWatchingProbeAsync(pageTask, dataStartTask, "PostgreSQL Log Events");
         var page = pageTask.Result;
@@ -1493,6 +1554,7 @@ public partial class ViewerServerTab
         if (view.FromInsights)
         {
             ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitInsightsGrid.ItemsSource = view.InsightsRows);
+            KeepRowsRange(PgWaitInsightsGrid, startUtc, endUtc);
             PgWaitSamplingGrid.ItemsSource = null;
             ShowWaitSamplingSource(fromInsights: true);
             ShowNote(PgWaitSamplingNote, new PanelNoteText(PgDisplay.WaitInsightsSummary(view.InsightsRows.Count, view.InsightsTotalSessionSeconds), null));
@@ -1509,6 +1571,7 @@ public partial class ViewerServerTab
         var waitMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_wait_sampling", 5));
 
         ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitSamplingGrid.ItemsSource = PgDisplay.WaitSamplingRows(rows));
+        KeepRowsRange(PgWaitSamplingGrid, startUtc, endUtc);
 
         var reset = rows.Any(r => r.CounterReset);
         /* #13412: the two instruments count differently, so the grid starts at the last switch. */
@@ -1567,6 +1630,7 @@ public partial class ViewerServerTab
         readFanOut.Release();
 
         ClientStep(timer, "PostgreSQL kernel stats grid build", () => PgKernelStatsGrid.ItemsSource = rows.Select(PgDisplay.KernelStat).ToList());
+        KeepRowsRange(PgKernelStatsGrid, startUtc, endUtc);
         UpdateTruncationBanner(PgKernelStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Kernel Stats"), startUtc);
 
         var reset = rows.Any(r => r.CounterReset);
@@ -1600,6 +1664,7 @@ public partial class ViewerServerTab
         var rows = await Timed(timer, "PostgreSQL predicate stats read", _dataService.GetPgPredicateStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
 
         ClientStep(timer, "PostgreSQL predicate stats grid build", () => PgPredicateStatsGrid.ItemsSource = rows.Select(PgDisplay.PredicateStat).ToList());
+        KeepRowsRange(PgPredicateStatsGrid, startUtc, endUtc);
 
         var sampled = rows.Count == 0 ? 1.0 : rows[0].SampleRate;
         var misestimated = rows.Count(r => r.WorstEstimateErrorRatio >= 10);
@@ -1642,6 +1707,7 @@ public partial class ViewerServerTab
         readFanOut.Release();
 
         ClientStep(timer, "PostgreSQL captured plans grid build", () => PgCapturedPlansGrid.ItemsSource = rows.Select(PgDisplay.CapturedPlan).ToList());
+        KeepRowsRange(PgCapturedPlansGrid, startUtc, endUtc);
         UpdateTruncationBanner(PgCapturedPlansDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Captured Plans"), startUtc);
 
         var orphans = rows.Count(r => r.QueryId == 0);
@@ -2104,7 +2170,7 @@ public partial class ViewerServerTab
         [
             Section("wait statistics", PgWaitsNote, () => LoadPgWaitStatsAsync(startUtc, endUtc, timer), PgWaitStatsGrid),
             Section("wait sampling", PgWaitSamplingNote, () => LoadPgWaitSamplingAsync(startUtc, endUtc, timer), PgWaitSamplingGrid, PgWaitInsightsGrid),
-            Section("wait trend", PgWaitTrendNote, () => LoadPgWaitTrendAsync(startUtc, endUtc, timer)),
+            TrendSection("wait trend", PgWaitTrendNote, PgWaitTrendHost, 1, () => LoadPgWaitTrendAsync(startUtc, endUtc, timer)),
         ]);
     }
 
@@ -2139,7 +2205,7 @@ public partial class ViewerServerTab
             Section("write statistics", PgWriteStatsNote, () => LoadPgWriteStatsAsync(startUtc, endUtc, timer), PgWriteStatsGrid),
             Section("SLRU caches", PgSlruNote, () => LoadPgSlruAsync(startUtc, endUtc, timer), PgSlruGrid),
             Section("buffer usage", PgBufferUsageNote, () => LoadPgBufferUsageAsync(startUtc, endUtc, timer), PgBufferUsageGrid),
-            Section("I/O trend", PgIoTrendNote, () => LoadPgIoTrendAsync(startUtc, endUtc, timer)),
+            TrendSection("I/O trend", PgIoTrendNote, PgIoTrendHost, 1, () => LoadPgIoTrendAsync(startUtc, endUtc, timer)),
         ]);
     }
 
@@ -2147,18 +2213,21 @@ public partial class ViewerServerTab
     {
         /* #8918: PostgreSQL 15 has no pg_stat_io, so there is nothing to read and the note says so instead of calling the window idle. */
         var ioGatedOff = PgCollectorIsGatedOff("pg_io_stats");
-        using var readFanOut = ViewerReadFanOut.Of(2);
+        using var readFanOut = ViewerReadFanOut.Of(3);
         var dataStartTask = ioGatedOff ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL io stats data start read", StartPgDataStartProbe("pg_io_stats", startUtc, endUtc));
         var rowsTask = ioGatedOff
             ? Task.FromResult(new List<DarlingPgIoReader.PgIoRow>())
             : Timed(timer, "PostgreSQL I/O read", _dataService.GetPgIoAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
-        await AwaitReadWatchingProbeAsync(rowsTask, dataStartTask, "PostgreSQL I/O Stats");
-        var rows = rowsTask.Result;
+        var timingTask = ioGatedOff
+            ? Task.FromResult(DarlingPgIoTiming.Summary.Unknown)
+            : Timed(timer, "PostgreSQL I/O timing setting read", _dataService.GetPgIoTimingAsync(_server.ServerId, startUtc, endUtc));
+        await AwaitReadWatchingProbeAsync(Task.WhenAll(rowsTask, timingTask), dataStartTask, "PostgreSQL I/O Stats");
+        var (rows, timing) = (rowsTask.Result, timingTask.Result);
         readFanOut.Release();
 
-        ClientStep(timer, "PostgreSQL I/O stats grid build", () => PgIoStatsGrid.ItemsSource = PgDisplay.IoRows(rows));
+        ClientStep(timer, "PostgreSQL I/O stats grid build", () => PgIoStatsGrid.ItemsSource = PgDisplay.IoRows(rows, timing));
         UpdateTruncationBanner(PgIoStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL I/O Stats"), startUtc);
-        ShowNote(PgIoNote, await WatchedPanelNotePartsAsync("pg_io_stats", rows.Count,
+        ShowNote(PgIoNote, PgDisplay.IoTimingNote(rows, timing) is { } timingNote ? new PanelNoteText(timingNote, null) : await WatchedPanelNotePartsAsync("pg_io_stats", rows.Count,
             "No I/O was recorded in this window.",
             "No backend / object / context combination did any I/O in this window. This view needs "
             + "PostgreSQL 16 or newer, where pg_stat_io exists; below that the collector does not run and "
@@ -2259,7 +2328,7 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
-        var patroni = Section("Patroni cluster", PgPatroniNote, () => LoadPgPatroniAsync(timer), PgPatroniGrid, PgPatroniPromotionsGrid);
+        var patroni = Section("Patroni cluster", PgPatroniNote, () => LoadPgPatroniAsync(endUtc, timer), PgPatroniGrid, PgPatroniPromotionsGrid);
         await RunPgSectionsAsync(
         [
             /* The panel is hidden until a read says the server has a Patroni address, so a failed read has to show it. */
@@ -2288,7 +2357,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>The Patroni cluster and its promotions (#12875). Neither grid shows for a server with no Patroni address.</summary>
-    private async Task LoadPgPatroniAsync(ViewerLoadTimer? timer = null)
+    private async Task LoadPgPatroniAsync(DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         if (PgCollectorIsGatedOff("pg_patroni_cluster"))
         {
@@ -2298,7 +2367,7 @@ public partial class ViewerServerTab
 
         try
         {
-            var read = await Timed(timer, "PostgreSQL Patroni read", _dataService.GetPgPatroniAsync(_server.ServerId));
+            var read = await Timed(timer, "PostgreSQL Patroni read", _dataService.GetPgPatroniAsync(_server.ServerId, endUtc));
 
             if (read is null)
             {
@@ -2308,7 +2377,7 @@ public partial class ViewerServerTab
 
             PgPatroniGrid.ItemsSource = PgDisplay.PatroniMembers(read.Snapshot?.Members ?? []);
             PgPatroniPromotionsGrid.ItemsSource = PgDisplay.PatroniPromotions(read.History);
-            var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, DateTime.UtcNow);
+            var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, endUtc);
             ShowNote(PgPatroniNote, new PanelNoteText(note, null));
             PgPatroniNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated);
@@ -2510,6 +2579,7 @@ public partial class ViewerServerTab
             };
 
             var read = await _dataService.GetPgIndexCandidatesAsync(_server.ServerId, _server.DisplayName, startUtc, endUtc);
+            ViewerReadScope.Current.ThrowIfCancellationRequested();
             var rows = read.Candidates.Take(PgIndexCandidateListLimit).ToList();
 
             _pgCandidateSelection = new PgIndexCandidateSelection(rows, _pgCandidateLoginReason);
@@ -2608,12 +2678,13 @@ public partial class ViewerServerTab
         }
 
         var stored = await Timed(timer, "PostgreSQL index gaps read", _dataService.GetPgIndexGapsAsync(_server.ServerId, startUtc, endUtc));
-        var rows = PgDisplay.IndexGaps(stored).Take(PgGridRowLimit).ToList();
+        var found = PgDisplay.IndexGaps(stored);
+        var rows = found.Take(PgGridRowLimit).ToList();
 
         ClientStep(timer, "PostgreSQL index gaps grid build", () => PgIndexGapsGrid.ItemsSource = rows);
 
-        var droppable = rows.Count(r => r.CanItGo == "Yes");
-        var foreignKeys = rows.Count(r => r.Kind == "Foreign key");
+        var droppable = found.Count(r => r.CanItGo == "Yes");
+        var foreignKeys = found.Count(r => r.Kind == "Foreign key");
         var replicaNote = rows.Count == 0 ? null : await _dataService.GetPgIndexReplicaNoteAsync(_server.ServerId);
 
         ShowNote(PgIndexGapsNote, rows.Count == 0
@@ -2621,7 +2692,8 @@ public partial class ViewerServerTab
                 "No duplicate index, overlapping index or foreign key without an index was stored in this window.",
                 "No finding was stored in this window. The collector runs once a day and stores a row only for a finding, so an empty list is either a schema with none or a collector "
                 + "that has not run yet. Collector health on the Overview tab lists its runs.", startUtc, endUtc, timer)
-            : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index", "redundant indexes")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
+            : new PanelNoteText($"{CountText.Plural(found.Count - foreignKeys, "redundant index", "redundant indexes")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
+              + (found.Count > rows.Count ? $", {rows.Count} of {found.Count:N0} listed" : string.Empty)
               + ". Scans count from the last statistics reset. Check an index's use before you drop it with DROP INDEX CONCURRENTLY."
               + (replicaNote is null ? string.Empty : " " + replicaNote),
                 "A count of 0 right after a reset says little. A blank count means the usage collector has no row for the index."));
@@ -2715,16 +2787,18 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// #8943: the two Storage empty sentences. Null <paramref name="runs"/> makes no claim. A collector with no run gets
-    /// <see cref="WriterOnlyEmptyText"/>, except on an offline server.
+    /// <see cref="WriterOnlyEmptyText"/>. An offline server gets no healthy sentence (#13529).
     /// </summary>
     internal static (string TableBloat, string IndexUsage) StorageEmptyTexts(IReadOnlyList<ViewerDataService.PostgresCollectorLogFacts>? runs, bool offline)
     {
-        if (runs is null || offline)
-        {
-            return (TableBloatHealthyEmptyText, IndexUsageHealthyEmptyText);
-        }
+        bool Ran(string name) => runs is null || runs.Any(r => string.Equals(r.CollectorName, name, StringComparison.Ordinal) && r.Runs > 0);
 
-        bool Ran(string name) => runs.Any(r => string.Equals(r.CollectorName, name, StringComparison.Ordinal) && r.Runs > 0);
+        if (offline)
+        {
+            return (
+                Ran("pg_table_bloat_stats") ? OfflineEmptyText : OfflineNotMeasuredText,
+                Ran("pg_index_usage_stats") ? OfflineEmptyText : OfflineNotMeasuredText);
+        }
 
         return (
             Ran("pg_table_bloat_stats") ? TableBloatHealthyEmptyText : WriterOnlyEmptyText("pg_table_bloat_stats", "table bloat"),
@@ -2885,6 +2959,9 @@ public partial class ViewerServerTab
     /// under the pointer can scroll that way (<c>PageScroll.ForwardWheel</c>).
     /// </summary>
     private void PgVacuumScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
+
+    /// <summary>#13554: the Replication page scrolls as one, like Vacuum and Storage.</summary>
+    private void PgReplicationScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
 
     /// <summary>#8663: the Storage page scrolls as one, like Vacuum: a wheel over a grid at its end moves the page.</summary>
     private void PgStorageScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);

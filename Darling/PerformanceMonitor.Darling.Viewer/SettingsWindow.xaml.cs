@@ -1979,7 +1979,7 @@ public partial class SettingsWindow : Window
     /// <summary>Builds the <see cref="NotificationRow"/> from the SMTP + webhook controls. A DISABLED channel
     /// writes EMPTY key fields so the service (which derives enablement from non-empty fields) treats it as off;
     /// an enabled SMTP channel seals the typed password (or preserves the existing blob when left unchanged).</summary>
-    private NotificationRow BuildNotificationRowFromControls(SettingsValidationErrors errors)
+    internal NotificationRow BuildNotificationRowFromControls(SettingsValidationErrors errors)
     {
         var row = new NotificationRow();
         _smtpPasswordToSeal = null;
@@ -1992,8 +1992,14 @@ public partial class SettingsWindow : Window
         if (SmtpEnabledCheckBox.IsChecked == true)
         {
             row.SmtpHost = SmtpServerBox.Text?.Trim() ?? "";
-            if (int.TryParse(SmtpPortBox.Text, out var port) && port is > 0 and < 65536)
-                row.SmtpPort = port;
+            if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is { } portRefusal)
+            {
+                errors.Add(portRefusal, SmtpPortBox);
+                /* The loaded port, so ResolveSmtpPassword does not also ask for the password again. */
+                port = _loadedNotification.SmtpPort;
+            }
+
+            row.SmtpPort = port;
             row.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
             var username = SmtpUsernameBox.Text?.Trim();
             row.SmtpUsername = string.IsNullOrWhiteSpace(username) ? null : username;
@@ -2112,9 +2118,13 @@ public partial class SettingsWindow : Window
         GenericSigningKeyShownPanel.Visibility = Visibility.Collapsed;
     }
 
+    /* A key is shown once, so the window stays open from the click until it is on the screen (#13503). */
+    private bool _makingKey;
+
     private async void GenericSigningKeyButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null)
+        /* Save closes the window, so a key is not made while one runs, and Save is off while the key is made. */
+        if (_dataService is null || !SaveButton.IsEnabled)
         {
             return;
         }
@@ -2137,6 +2147,9 @@ public partial class SettingsWindow : Window
         }
 
         GenericSigningKeyButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
+        GenericSigningKeyStatusText.Text = "Making the key…";
+        _makingKey = true;
         try
         {
             var key = await ViewerPasswordKey.GetSealKeyAsync(_dataService, this);
@@ -2171,6 +2184,8 @@ public partial class SettingsWindow : Window
         }
         finally
         {
+            _makingKey = false;
+            SaveButton.IsEnabled = true;
             await RefreshGenericSigningKeyAsync();
         }
     }
@@ -2349,8 +2364,8 @@ public partial class SettingsWindow : Window
 
         if (string.IsNullOrWhiteSpace(SmtpServerBox.Text))
             errors.Add("SMTP server is required");
-        if (!int.TryParse(SmtpPortBox.Text, out var port) || port is < 1 or > 65535)
-            errors.Add("Port must be between 1 and 65535");
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out _) is { } portRefusal)
+            errors.Add(portRefusal);
         if (string.IsNullOrWhiteSpace(SmtpFromBox.Text))
             errors.Add("From address is required");
         else if (!SmtpFromBox.Text.Trim().Contains('@'))
@@ -2416,35 +2431,51 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        if (SmtpPasswordBox.Password.Length == 0 && !string.IsNullOrEmpty(_loadedNotification.SmtpEncryptedPassword))
+        {
+            /* The saved password is never read back into this window: nothing here can send with it. */
+            InAppMessage.Show(this, "Test Email", ViewerSmtpSeal.SavedCannotTestText);
+            return;
+        }
+
+        var (sent, error) = await SendTestEmailFromBoxesAsync(settings => EmailSendCore.SendTestEmailAsync(settings, s_branding));
+        if (!sent)
+        {
+            return;
+        }
+
+        if (error == null)
+        {
+            InAppMessage.Show(this, "Test Email", "Test email sent successfully!");
+        }
+        else
+        {
+            MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>Sends a test with the values in the boxes, before they are saved. Sent is false when the port was refused, and the
+    /// status line says so: <see cref="System.Net.Mail.SmtpClient"/> takes port 0 as 25 (#13607).</summary>
+    internal async Task<(bool Sent, string? Error)> SendTestEmailFromBoxesAsync(Func<IAlertSettings, Task<string?>> send)
+    {
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out _) is { } portRefusal)
+        {
+            SmtpStatusText.Text = "The test email was not sent. " + portRefusal;
+            return (false, null);
+        }
+
+        SmtpStatusText.Text = "";
         TestEmailButton.IsEnabled = false;
         TestEmailButton.Content = "Sending...";
 
         try
         {
-            /* Build the test settings straight from the live UI (test before save), so the user verifies
-               exactly what they typed. The shared EmailSendCore renders + sends — no store/service needed. */
-            var settings = TestAlertSettings.FromUi(this);
-            if (SmtpPasswordBox.Password.Length == 0 && !string.IsNullOrEmpty(_loadedNotification.SmtpEncryptedPassword))
-            {
-                /* The saved password is never read back into this window: nothing here can send with it. */
-                InAppMessage.Show(this, "Test Email", ViewerSmtpSeal.SavedCannotTestText);
-                return;
-            }
-
-            var error = await EmailSendCore.SendTestEmailAsync(settings, s_branding);
-            if (error == null)
-            {
-                InAppMessage.Show(this, "Test Email", "Test email sent successfully!");
-            }
-            else
-            {
-                MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
-            }
+            return (true, await send(TestAlertSettings.FromUi(this)));
         }
         finally
         {
             TestEmailButton.Content = "Send Test _Email";
-            TestEmailButton.IsEnabled = true;
+            TestEmailButton.IsEnabled = SmtpEnabledCheckBox.IsChecked == true;
         }
     }
 
@@ -2693,6 +2724,9 @@ public partial class SettingsWindow : Window
 
     // ── Save / Close ──
 
+    /// <summary>Stands in for Save's store writes in a test. Answers whether they succeeded.</summary>
+    internal Func<Task<bool>>? StoreWriteOverride { get; set; }
+
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         var errors = new SettingsValidationErrors();
@@ -2787,14 +2821,14 @@ public partial class SettingsWindow : Window
         /* Write the operator config to the control-plane store (the service reloads on the config_version bump). */
         if (_dataService is not null)
         {
-            try
+            async Task<bool> WriteToStoreAsync()
             {
                 var sealRefusal = await SealSmtpPasswordAsync(notifyRow);
                 if (sealRefusal is not null)
                 {
                     SmtpStatusText.Text = sealRefusal;
                     MessageBox.Show(sealRefusal, "SMTP password not saved", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return;
+                    return false;
                 }
 
                 await SealWebhookValuesAsync(notifyRow);
@@ -2810,6 +2844,18 @@ public partial class SettingsWindow : Window
                     MessageBox.Show(
                         ViewerWebhookSealing.RouteValuesNeedEnteringAgainText,
                         "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+
+                return true;
+            }
+
+            /* One save at a time: a second click would write the same rows again and end a window that is already closed. */
+            SaveButton.IsEnabled = false;
+            try
+            {
+                if (!await (StoreWriteOverride is { } write ? write() : WriteToStoreAsync()))
+                {
+                    return;
                 }
             }
             catch (ViewerReadOnlyException ex)
@@ -2836,6 +2882,15 @@ public partial class SettingsWindow : Window
                     "Settings", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
+            finally
+            {
+                SaveButton.IsEnabled = true;
+            }
+        }
+
+        if (this.IsGone())
+        {
+            return;
         }
 
         DialogResult = true;
@@ -2845,7 +2900,7 @@ public partial class SettingsWindow : Window
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
         /* Revert the live theme preview when closing without saving (the X button is handled in OnClosing). */
-        if (!_themeSaved)
+        if (!_themeSaved && !_makingKey)
         {
             ThemeManager.Apply(_originalTheme);
         }
@@ -2854,6 +2909,12 @@ public partial class SettingsWindow : Window
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        if (_makingKey)
+        {
+            e.Cancel = true;
+            return;
+        }
+
         RememberSelectedTab();
 
         /* Catches the title-bar X / Esc: an unsaved theme preview reverts to what was active on open. */

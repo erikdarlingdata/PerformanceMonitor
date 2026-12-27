@@ -146,6 +146,10 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_security_checks", "Each database where PUBLIC can create in the public schema"),
         ],
+        [PgTargetFactKeys.ConfigHiddenByLogin] =
+        [
+            new("get_pg_server_config", "The source of the setting, and the per-role and per-database overrides"),
+        ],
         [PgTargetFactKeys.ConfigHugePages] =
         [
             new("get_pg_server_config", "huge_pages, huge_pages_status, shared_buffers and shared_memory_size_in_huge_pages as configured, and whether a restart is pending"),
@@ -231,7 +235,7 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.PgLogOutOfMemory] =
         [
             new("get_pg_log_events", "The error family (SQLSTATE 53200): each error's time, database and message"),
-            new("get_pg_server_config", "work_mem, hash_mem_multiplier, maintenance_work_mem and max_connections"),
+            new("get_pg_server_config", "work_mem, hash_mem_multiplier, maintenance_work_mem, max_connections and max_locks_per_transaction"),
         ],
         [PgTargetFactKeys.PgLogTooManyConnections] =
         [

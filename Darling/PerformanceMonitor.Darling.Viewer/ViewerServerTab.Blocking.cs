@@ -545,6 +545,7 @@ public partial class ViewerServerTab
     {
         var data = await Timed(timer, "Blocking slicer read", _dataService.GetBlockingSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         var emptyNote = data.Count == 0 ? await note.Value : null;
+        var runs = await StripRunsAsync("blocked_process_report", startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -556,13 +557,14 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             BlockingSlicer.ShowEmpty(emptyNote ?? NoBlockedProcessReportsText);
         else
-            BlockingSlicer.LoadData(data, "Blocking Events", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            BlockingSlicer.LoadData(data, "Blocking Events", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
     }
 
     private async Task LoadDeadlockSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "Deadlock slicer read", _dataService.GetDeadlockSlicerDataAsync(_server.ServerId, startUtc, endUtc));
         var emptyNote = data.Count == 0 ? await note.Value : null;
+        var runs = await StripRunsAsync("deadlocks", startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -572,7 +574,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             DeadlockSlicer.ShowEmpty(emptyNote ?? NoDeadlocksText);
         else
-            DeadlockSlicer.LoadData(data, "Deadlocks", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            DeadlockSlicer.LoadData(data, "Deadlocks", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
     }
 
     /// <summary>The slicer sends UTC bounds; the viewer's reads take naive UTC directly (no clock shift).</summary>

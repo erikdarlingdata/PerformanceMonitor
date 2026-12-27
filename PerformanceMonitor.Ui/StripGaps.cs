@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
@@ -56,13 +57,20 @@ public static class StripGaps
 
     /// <summary>
     /// #6651: the pieces the strip's line and area are drawn in, as (first index, count) into the filled buckets. The gap is
-    /// decided on the real buckets (<paramref name="realTimes"/>), because <c>FillEmptyBuckets</c> gives every hour a bucket and
-    /// hides it. Filled buckets between two real buckets further apart than the threshold are left out. A shorter hole keeps its zeros.
+    /// decided on the real buckets (<paramref name="realTimes"/>), because <c>FillEmptyBuckets</c> leaves no bucket
+    /// out and hides it. Times are compared as buckets of <paramref name="bucketMinutes"/>, the width of the strip (#13506).
+    /// On a strip of minutes the threshold comes from <paramref name="collectedTimes"/>, the runs of the collector, alone: its rows can carry
+    /// the time of an event. Fewer than three runs do not tell how often it runs, so there is no gap. Filled buckets between two real buckets
+    /// further apart than the threshold are left out. A shorter hole keeps its zeros.
     /// </summary>
-    public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes)
+    public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null)
     {
-        var real = realTimes.Select(t => FloorToHour(t).Ticks).Distinct().OrderBy(t => t).ToList();
-        var threshold = GapThresholdTicks(real);
+        /* A minute without a row is a quiet one unless the collector did not run, and only its runs tell. An hour without a row tells by itself. */
+        var minutes = bucketMinutes < 60;
+        List<long> Buckets(IEnumerable<DateTime> times) => times.Select(t => SlicerBuckets.Floor(t, bucketMinutes).Ticks).Distinct().OrderBy(t => t).ToList();
+        var collected = minutes ? collectedTimes ?? [] : [];
+        var real = Buckets(realTimes.Concat(collected));
+        var threshold = GapThresholdTicks(minutes ? Buckets(collected) : real);
         var gaps = new List<(long Lo, long Hi)>();
         if (threshold.HasValue)
         {
@@ -75,12 +83,26 @@ public static class StripGaps
             }
         }
 
+        /* The runs also tell of a collector that started late or stopped before the end of the window. */
+        if (minutes && threshold.HasValue && bucketTimes.Count > 0)
+        {
+            if (real[0] - bucketTimes[0].Ticks > threshold.Value)
+            {
+                gaps.Add((long.MinValue, real[0]));
+            }
+
+            if (bucketTimes[^1].Ticks - real[^1] > threshold.Value)
+            {
+                gaps.Add((real[^1], long.MaxValue));
+            }
+        }
+
         var runs = new List<(int Start, int Count)>();
         var start = -1;
         var count = 0;
         for (var i = 0; i < bucketTimes.Count; i++)
         {
-            var t = FloorToHour(bucketTimes[i]).Ticks;
+            var t = SlicerBuckets.Floor(bucketTimes[i], bucketMinutes).Ticks;
             var missing = gaps.Exists(g => t > g.Lo && t < g.Hi);
             if (!missing)
             {
@@ -93,7 +115,7 @@ public static class StripGaps
             }
 
             var breaksAfter = i + 1 < bucketTimes.Count
-                && gaps.Exists(g => t >= g.Lo && FloorToHour(bucketTimes[i + 1]).Ticks <= g.Hi);
+                && gaps.Exists(g => t >= g.Lo && SlicerBuckets.Floor(bucketTimes[i + 1], bucketMinutes).Ticks <= g.Hi);
             if ((missing || breaksAfter || i + 1 == bucketTimes.Count) && count > 0)
             {
                 runs.Add((start, count));
@@ -104,7 +126,4 @@ public static class StripGaps
 
         return runs;
     }
-
-    private static DateTime FloorToHour(DateTime dt) =>
-        new DateTime(dt.Year, dt.Month, dt.Day, dt.Hour, 0, 0, dt.Kind);
 }

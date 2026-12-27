@@ -209,7 +209,7 @@ public partial class ProcedureHistoryWindow : Window
 
             if (read!.IsFallback)
             {
-                MessageBox.Show(this, StoredPlanNotice.Text, "Showing The Newest Plan", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, StoredPlanNotice.Text, "Showing Another Plan", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             /* The history window pre-fills the clicked snapshot's own time (UTC), so a plan saved from a fallback or an old row names its source. */
@@ -248,6 +248,11 @@ public partial class ProcedureHistoryWindow : Window
             return;
         }
 
+        if (this.IsGone())
+        {
+            return;
+        }
+
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
@@ -255,7 +260,7 @@ public partial class ProcedureHistoryWindow : Window
             return;
         }
 
-        /* #7175: name the plan that was read. On a fallback, say the clicked row's plan was not stored. */
+        /* #7175: name the plan that was read. On a fallback, say the clicked row's plan is not stored. */
         var label = read!.CollectionTime is { } snapshot ? $"Est Plan - {fullName} ({snapshot:yyyy-MM-dd HH:mm}Z)" : $"Est Plan - {fullName}";
         if (read.IsFallback) label += " - " + StoredPlanNotice.Text;
         var viewer = new PlanViewerControl();
@@ -273,7 +278,12 @@ public partial class ProcedureHistoryWindow : Window
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 
@@ -316,6 +326,11 @@ public partial class ProcedureHistoryWindow : Window
             return;
         }
 
+        if (this.IsGone())
+        {
+            return;
+        }
+
         if (result.Status != LivePlanFetchStatus.Fetched || string.IsNullOrEmpty(result.PlanXml))
         {
             MessageBox.Show(this, result.Message ?? "The live plan could not be fetched.",
@@ -338,7 +353,12 @@ public partial class ProcedureHistoryWindow : Window
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 

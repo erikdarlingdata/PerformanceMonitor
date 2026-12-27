@@ -159,6 +159,34 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
         Assert.All(root.GetProperty("sources").EnumerateArray(), s => Assert.False(s.GetProperty("truncated").GetBoolean()));
     }
 
+    /// <summary>#13472: the index gap run stored a duplicate index of one database and could not read another.</summary>
+    [Fact]
+    public async Task AForeignKeySourceThatDidNotReadEveryDatabase_ReadsTheSameInTheViewerAndTheTool()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var ___ = source;
+
+        var now = DateTime.UtcNow;
+        await ForeignKeyAsync(connection, ct, now.AddMinutes(-30), "orders", "customer_id", partitioned: false);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_index_gaps SET kind = 'duplicate_index'");
+        /* The run of the day before read every database. It says nothing for this one. */
+        await RunAsync(connection, ct, now.AddHours(-24), "pg_index_gaps");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+              VALUES ($1, $2, $3, 'pg_index_gaps', $4, 12, 'SUCCESS', 1, 'Could not read 1 of 2 databases: locked (timeout)')",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddMinutes(-30)));
+
+        using var tool = await ReadAsync(source, ct);
+        await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(scratch.ConnectionString);
+        var read = await viewer.GetPgIndexCandidatesAsync(ServerId, ServerName, now.AddHours(-48), now, ct);
+
+        Assert.Equal("unavailable", State(tool.RootElement, "fk"));
+        Assert.Equal("unavailable", read.Sources.Single(s => s.Name == PgIndexCandidates.SourceForeignKey).State);
+    }
+
     [Fact]
     public async Task APredicateReadCutAtItsCap_SaysSoOnTheSourceTheSummaryAndTheWarnings_AndOneAtTheCapDoesNot()
     {
@@ -359,6 +387,24 @@ VALUES ($1, $2, $3, $4, 'app', 'pg_qualstats', 'absent', TRUE)",
             Assert.Equal("empty", State(clean.RootElement, "qualstats"));
             Assert.Equal("empty", State(clean.RootElement, "fk"));
             Assert.Equal(0, clean.RootElement.GetProperty("candidates").GetArrayLength());
+        }
+
+        /* #13451: the clean run did not look at an excluded database or at one the server does not have. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', ARRAY['left_out', 'scratch_*'])", ServerId, ServerName);
+        foreach (var database in new[] { "collected", "left_out", "scratch_1" })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 0)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-1)), ServerId, ServerName, database);
+        }
+
+        foreach (var (database, state) in new[] { ("collected", "empty"), ("left_out", "not_collected"), ("scratch_1", "not_collected"), ("no_such_database", "not_collected") })
+        {
+            using var named = JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(source, ServerName, hours_back: 48, database_name: database, cancellationToken: ct));
+            Assert.Equal(state, State(named.RootElement, "qualstats"));
+            Assert.Equal(state, State(named.RootElement, "fk"));
+            Assert.Equal(state == "empty", named.RootElement.GetProperty("status").GetString() == "empty");
         }
 
         /* The predicate store cannot be read: that source is unavailable and the answer is not an all-clear. */

@@ -358,17 +358,6 @@ public sealed partial class DarlingWorker
            (QueryStoreSelfKeys explains the gate). Once per start, a no-op once the state row exists, and it never throws. */
         var queryStoreSelfKeys = QueryStoreSelfKeys.RunDelayedAsync(postgres, _logger, QueryStoreBackgroundIndexes.StartDelay, stoppingToken);
 
-        /* #8967: the older attention rows. V277 swapped a populated plain collect.attention_events to collect.attention_events_legacy with a rename,
-           and this copies the rows still inside retention into the new table in short, paced batches, then drops the legacy table. It runs
-           whenever the legacy table exists, whatever the TimescaleDB mode, resumes at its last committed batch after a restart, never throws, and a
-           store with no legacy table finishes it at once. Drained with the other background work. */
-        var attentionLegacyCopy = AttentionLegacyCopy.RunDelayedAsync(
-            postgres, _logger, QueryStoreBackgroundIndexes.StartDelay,
-            () => DarlingRetention.EffectivePurgeRetentionDays(
-                "attention", StoreConfigProvider.ResolveFleetRetentionDays("attention", _scheduleOverrides)),
-            async token => new AttentionLegacyCopyPacer(await RetentionWalPacer.CreateAsync(postgres, _logger, token)),
-            stoppingToken);
-
         /* #4957: one rollup-coverage probe in the background RollupCoverageWarmup.ServiceStartDelay after start, so
            the first MCP or web call finds each rollup's floor already measured and does not wait ~10 s on the
            large stores for the oldest compressed chunk's min(bucket). Launched after migrations, never awaited on
@@ -706,7 +695,7 @@ public sealed partial class DarlingWorker
         /* Control-plane Stage 1: SEED the config store from darling.json once (idempotent; only empty
            sections), then read the store view and make it authoritative — the held DarlingConfig is
            mutated in place so the alert-settings/capture-plans/analysis seams below all reflect the
-           store. Store-unreachable degrades to the darling.json-loaded config (never worse than before).
+           store. While the settings cannot be read the start waits for them (LoadStartupViewAsync, #13427).
            The initial server set comes from config_monitored_servers WHERE is_enabled = TRUE (post-seed
            equivalent to darling.json, but store-authoritative); the config_version read here is the
            reload baseline, so the seed's own version bumps do not trigger a spurious first-sweep reload. */
@@ -739,7 +728,8 @@ public sealed partial class DarlingWorker
            Set before the first view so that view's line already knows; the pins it takes bump config_version, which every
            host's reload beacon picks up. */
         configProvider.LegacyPinsWaiting = () => _passwordKeyRuntime?.PinsWaiting == true;
-        var initialView = await configProvider.LoadViewAsync(config, stoppingToken);
+        var initialView = await configProvider.LoadStartupViewAsync(
+            config, StoreConfigProvider.StartupViewRetryDelay, _collectorState.PublishWaitingForSettings, stoppingToken);
         IReadOnlyList<MonitoredServer> initialServers = config.Servers;
         if (initialView is not null)
         {
@@ -765,7 +755,7 @@ public sealed partial class DarlingWorker
 
         /* #1560/#1562: publish the effective MCP + web enable/port (store-authoritative when the view loaded,
            else the darling.json values) so the two hosts' supervisors start from the same truth the worker
-           holds — including on a store-unreachable boot. Re-published on every reload below. */
+           holds. Re-published on every reload below. */
         _mcpState.Publish(config.Mcp.Enabled, config.Mcp.Port);
         _webState.Publish(config.Web.Enabled, config.Web.Port);
         /* #10531: the saved projection checks' CPU tolerance, file-only and read at start. */
@@ -788,6 +778,15 @@ public sealed partial class DarlingWorker
         }
         /* #5812 (L1): the PLAN_REGRESSION candidate cache evicts the entries of servers outside this set on its next store. */
         PerformanceMonitor.Darling.Analysis.PgFactCollector.PlanRegressionCandidateCache.Shared.RetainServers(initialServers.Select(s => s.ServerId));
+
+        /* #8967: copies the older attention rows into the hypertable in the background, then drops the table they were in. Launched after
+           the store's settings are read: the copy saves its cutoff once, and rows older than it are lost with that table. */
+        var attentionLegacyCopy = AttentionLegacyCopy.RunDelayedAsync(
+            postgres, _logger, QueryStoreBackgroundIndexes.StartDelay,
+            () => DarlingRetention.EffectivePurgeRetentionDays(
+                "attention", StoreConfigProvider.ResolveFleetRetentionDays("attention", _scheduleOverrides)),
+            async token => new AttentionLegacyCopyPacer(await RetentionWalPacer.CreateAsync(postgres, _logger, token)),
+            stoppingToken);
 
         /* #7674: the opt-in trigram index on the plan-cache text. Off by default; when on it is built CONCURRENTLY in this background
            task QueryTextTrigramIndex.StartDelay after start (a build is a whole-table read), and when off an existing one is dropped at

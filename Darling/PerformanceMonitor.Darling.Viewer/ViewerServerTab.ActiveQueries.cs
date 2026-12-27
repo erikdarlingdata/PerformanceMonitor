@@ -77,25 +77,24 @@ public partial class ViewerServerTab
            tab-activation refresh, which lands here over the toolbar window and would clobber the targeted
            read. Honor a pending deep-link window instead so a concurrent activation load uses the SAME
            narrow window + indicator; consumed once (a later refresh reverts to the toolbar window, matching
-           the heatmap / per-chart drills). The ±1h slicer padding mirrors NavigateToActiveQueriesForWindowAsync. */
+           the heatmap / per-chart drills). */
         if (_pendingActiveQueriesWindow is { } pending)
         {
             _pendingActiveQueriesWindow = null;
-            await ReadAndDrawActiveQueriesAsync(pending.FromUtc, pending.ToUtc, pending.FromUtc.AddHours(-1), pending.ToUtc.AddHours(1), pending.Indicator, timer);
+            await ReadAndDrawActiveQueriesAsync(pending.FromUtc, pending.ToUtc, pending.Indicator, timer);
             return;
         }
 
-        await ReadAndDrawActiveQueriesAsync(startUtc, endUtc, startUtc, endUtc, null, timer);
+        await ReadAndDrawActiveQueriesAsync(startUtc, endUtc, null, timer);
     }
 
     /// <summary>
-    /// One load of the snapshot grid and its strip, which a drill-down draws an hour wider on each side than the grid. A drag, a
-    /// drill-down or a load that began later keeps its rows (#13502). query_snapshots can start after the grid's range does
-    /// (retention, or a server added since), so the banner says where coverage starts.
+    /// One load of the snapshot grid and its strip. A drag, a drill-down or a load that began later keeps its rows (#13502).
+    /// query_snapshots can start after the range does (retention, or a server added since), so the banner says where coverage starts.
     /// </summary>
-    private async Task ReadAndDrawActiveQueriesAsync(DateTime startUtc, DateTime endUtc, DateTime stripStartUtc, DateTime stripEndUtc, string? indicator, ViewerLoadTimer? timer)
+    private async Task ReadAndDrawActiveQueriesAsync(DateTime startUtc, DateTime endUtc, string? indicator, ViewerLoadTimer? timer)
     {
-        var mine = _activeQueriesReads.BeginLoad(stripStartUtc, stripEndUtc);
+        var mine = _activeQueriesReads.BeginLoad(startUtc, endUtc);
         try
         {
             var dataStartTask = _dataService.GetQuerySnapshotsDataStartAsync(_server.ServerId, startUtc, endUtc);
@@ -129,8 +128,7 @@ public partial class ViewerServerTab
                 return;
             }
 
-            var stripNote = stripStartUtc == startUtc && stripEndUtc == endUtc ? note : ActiveQueriesNote(stripStartUtc, stripEndUtc, timer);
-            await LoadActiveQueriesSlicerAsync(mine, stripStartUtc, stripEndUtc, stripNote, timer);
+            await LoadActiveQueriesSlicerAsync(mine, startUtc, endUtc, note, timer);
             if (mine.GridNeedsWholeRange(ActiveQueriesSlicer.IsNarrowed))
             {
                 await PickActiveQueriesAsync(new SlicerRangeEventArgs(startUtc, endUtc));
@@ -157,6 +155,7 @@ public partial class ViewerServerTab
     {
         var data = await Timed(timer, "slicer read", _dataService.GetActiveQuerySlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
         var emptyNote = data.Count == 0 ? await note.Value : null;
+        var runs = await StripRunsAsync("query_snapshots", startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -168,7 +167,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             ActiveQueriesSlicer.ShowEmpty(emptyNote ?? "No active query samples in this window.");
         else
-            ActiveQueriesSlicer.LoadData(data, "Sessions", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            ActiveQueriesSlicer.LoadData(data, "Sessions", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
     }
 
     private async void OnActiveQueriesSlicerChanged(object? sender, SlicerRangeEventArgs e)
@@ -471,8 +470,8 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// Switches to Active Queries and loads the grid and slicer for a narrow window, the heatmap drill-down target. The
-    /// suppress flag skips the sub-tab auto-refresh so it does not clobber this read. The slicer window is padded one hour
-    /// each side so hourly buckets still overlap. The "Showing since" banner is set for the drill window as every read of
+    /// suppress flag skips the sub-tab auto-refresh so it does not clobber this read. The slicer spans the same
+    /// window as the grid. The "Showing since" banner is set for the drill window as every read of
     /// this grid does (#4953).
     /// </summary>
     private async Task NavigateToActiveQueriesForWindowAsync(DateTime fromUtc, DateTime toUtc, string indicator, ViewerLoadTimer? timer = null)
@@ -493,6 +492,6 @@ public partial class ViewerServerTab
         }
 
         _activeQueriesChoice++;
-        await ReadAndDrawActiveQueriesAsync(fromUtc, toUtc, fromUtc.AddHours(-1), toUtc.AddHours(1), indicator, timer);
+        await ReadAndDrawActiveQueriesAsync(fromUtc, toUtc, indicator, timer);
     }
 }

@@ -177,7 +177,7 @@ late AS MATERIALIZED
     /// <summary>The caveat read's second half: whether the table holds a row stored after the end that the late set would carry. Asked only where raw does not reach the end, where every such row stands.</summary>
     /// <remarks>#11347: the first row that matches sits near the end of the (server_id, first_execution_time) index while the rows before it fail the collection_time test. EXISTS drops ORDER BY and LIMIT, so the planner walked the index from the floor and read the whole span. Asked as a scalar subquery with ORDER BY first_execution_time DESC LIMIT 1, the walk starts at the end and stops at the first match. The answer is the same.</remarks>
     internal static string LateRowsExist(string tableRelation, string server, string end, string tableFilter) =>
-        $"SELECT (SELECT 1 FROM {tableRelation} WHERE server_id = {server} AND collection_time > {end} AND first_execution_time <= {end} AND {tableFilter} ORDER BY first_execution_time DESC LIMIT 1) IS NOT NULL";
+        $"SELECT (SELECT 1 FROM {tableRelation} WHERE server_id = {server} AND collection_time > {end} AND first_execution_time <= {end} AND {tableFilter} {PgSecondaryReplicaScope.Marker} ORDER BY first_execution_time DESC LIMIT 1) IS NOT NULL";
 
     /// <summary>
     /// #13435: <see cref="LateRowsExist"/> where raw reaches the end. Only an interval begun before raw's floor (plus the clock slack) stands
@@ -194,6 +194,7 @@ late AS MATERIALIZED
     AND   first_execution_time >= {end} - {QueryStoreIntervalWide.PurgeEdgeMarginSql} - {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
     AND   first_execution_time < {QueryStoreIntervalWide.AsOfRawFloorSql(rawRelation, server, end)} + {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
     AND   {tableFilter}
+    {PgSecondaryReplicaScope.Marker}
     AND   NOT EXISTS
     (
         SELECT 1

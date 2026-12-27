@@ -30,7 +30,7 @@ public sealed partial class ViewerDataService
         LIMIT 1
         """;
 
-    /// <summary>A SQL Server target's audit rows. A failed fact read is logged by the analysis service and gives no rows.</summary>
+    /// <summary>A SQL Server target's audit rows. A failed settings read throws.</summary>
     internal async Task<List<ConfigAuditGridRow>> GetConfigAuditAsync(int serverId, string serverName, CancellationToken cancellationToken = default)
     {
         var token = ViewerReadScope.Effective(cancellationToken);

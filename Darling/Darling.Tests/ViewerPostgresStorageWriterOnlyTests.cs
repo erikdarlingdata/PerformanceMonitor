@@ -74,12 +74,16 @@ public sealed class ViewerPostgresStorageWriterOnlyTests
     }
 
     [Fact]
-    public void AnOfflineServer_MakesNoWriterOnlyClaim()
+    public void AnOfflineServer_MakesNoWriterOnlyClaim_AndGetsNoHealthyAnswer()
     {
         /* Nothing arrives from an offline server, so "no run" says nothing about replicas. */
         var (table, index) = ViewerServerTab.StorageEmptyTexts(new List<ViewerDataService.PostgresCollectorLogFacts>(), offline: true);
 
         Assert.DoesNotContain("writer only", table, StringComparison.Ordinal);
         Assert.DoesNotContain("writer only", index, StringComparison.Ordinal);
+        Assert.Equal((ViewerServerTab.OfflineNotMeasuredText, ViewerServerTab.OfflineNotMeasuredText), (table, index));
+
+        var ranBefore = new List<ViewerDataService.PostgresCollectorLogFacts> { Ran("pg_table_bloat_stats", 6) };
+        Assert.Equal((ViewerServerTab.OfflineEmptyText, ViewerServerTab.OfflineNotMeasuredText), ViewerServerTab.StorageEmptyTexts(ranBefore, offline: true));
     }
 }

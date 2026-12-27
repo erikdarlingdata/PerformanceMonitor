@@ -129,6 +129,7 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
             var ingestor = Ingestor(store, handler);
 
             Assert.Equal(5, (await RunAsync(ingestor, ct)).Rows);
+            await LogRunAsync(store, "pg_instance_events", Now, ct);
             Assert.Equal(0, (await RunAsync(ingestor, ct)).Rows);
 
             var stored = await StoredAsync(store, ct);
@@ -145,36 +146,45 @@ public sealed class GoogleOperationsIngestorTests : IDisposable
         });
     }
 
+    private static async Task LogRunAsync(NpgsqlDataSource store, string collector, DateTime at, CancellationToken ct)
+    {
+        await using var command = store.CreateCommand(
+            @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+              VALUES ($1, $2, 'g-events', $3, $4, 'SUCCESS')");
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(collector);
+        command.Parameters.AddWithValue(DarlingMcpTestData.Naive(at));
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     [Fact]
     public async Task ASqlServer_StoresItsOperationsInItsOwnTable_FromItsOwnLastRun()
     {
         await WithStoreAsync(MonitoredEngineKind.SqlServer, async (store, ct) =>
         {
-            async Task LogAsync(string collector)
-            {
-                await using var command = store.CreateCommand(
-                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
-                      VALUES ($1, $2, 'g-events', $3, $4, 'SUCCESS')");
-                command.Parameters.AddWithValue(CollectionIdGenerator.Next());
-                command.Parameters.AddWithValue(ServerId);
-                command.Parameters.AddWithValue(collector);
-                command.Parameters.AddWithValue(DarlingMcpTestData.Naive(Now.AddDays(-3)));
-                await command.ExecuteNonQueryAsync(ct);
-            }
-
-            var answers = new List<string> { Sql("RESTART", "2026-12-25T15:44:00Z"), Sql("CREATE", "2026-12-25T15:43:00Z"), Sql("FAILOVER", "2026-12-23T15:42:30Z", start: "2026-12-23T15:42:00Z") };
+            var answers = new List<string> { Sql("RESTART", "2026-12-25T15:44:00Z"), Sql("CREATE", "2026-12-25T15:43:00Z"), Sql("FAILOVER", "2026-12-23T15:42:30Z", start: "2026-12-23T15:42:00Z"), Sql("UPDATE", "2026-12-15T15:42:30Z", start: "2026-12-15T15:42:00Z") };
             var ingestor = Ingestor(store, new Fakes.FakeHandler(_ => SqlAnswer([.. answers])));
             Task<RdsIngestOutcome> Run() => ingestor.IngestAsync(ServerId, ServerName, Fakes.CloudSql, false, ct, InstanceCloudEventsCollector.Instance);
 
             /* A run of the PostgreSQL collector three days ago does not widen the first look-back of a day. */
-            await LogAsync("pg_instance_events");
+            await LogRunAsync(store, "pg_instance_events", Now.AddDays(-3), ct);
             Assert.Equal(2, (await Run()).Rows);
-            Assert.Equal(0, (await Run()).Rows);
             Assert.Equal([("other", "CREATE"), ("restart", "RESTART")], (await StoredAsync(store, ct, "instance_cloud_events")).Select(r => (r.Kind, r.Categories)));
             Assert.Empty(await StoredAsync(store, ct));
 
             /* A run of its own does, so the operation of two days ago is read. */
-            await LogAsync("instance_cloud_events");
+            await LogRunAsync(store, "instance_cloud_events", Now.AddDays(-3), ct);
+            Assert.Equal(1, (await Run()).Rows);
+            Assert.Equal(0, (await Run()).Rows);
+
+            /* #13524: with events stored and no run left in the log, the read goes back as far as a catching-up run, to the operation of ten days ago. */
+            await using (var purge = store.CreateCommand("DELETE FROM collect.collection_log WHERE server_id = $1"))
+            {
+                purge.Parameters.AddWithValue(ServerId);
+                await purge.ExecuteNonQueryAsync(ct);
+            }
+
             Assert.Equal(1, (await Run()).Rows);
             Assert.Equal(0, (await Run()).Rows);
         });

@@ -78,10 +78,11 @@ internal sealed class QueryStoreKeptAnswer
     /// <summary>
     /// The grid's rows for <paramref name="key"/>: the kept answer when every condition above holds, otherwise <paramref name="read"/>'s,
     /// which is kept for the next call. <paramref name="read"/> is handed the instant a preset window ends (null for a custom window), so
-    /// the window it reads is the one probed. A kept answer is a copy of the list, and the load line names it
+    /// the window it reads is the one probed. The range is the one the rows were read over, so a kept answer comes with its own older range
+    /// (#13618). A kept answer is a copy of the list, and the load line names it
     /// (<see cref="TabFirstLoad.AnswerKeptPart"/>).
     /// </summary>
-    internal async Task<List<QueryStoreRow>> ReadAsync(
+    internal async Task<(List<QueryStoreRow> Rows, DateTime StartUtc, DateTime EndUtc)> ReadAsync(
         LocalDataService data, QueryStoreGridKey key, Func<DateTime?, Task<List<QueryStoreRow>>> read, CancellationToken ct)
     {
         DateTime? asOf = key.IsCustomWindow ? null : _utcNow();
@@ -103,7 +104,7 @@ internal sealed class QueryStoreKeptAnswer
         if (kept is not null && CanServe(kept, key, probe, start, end))
         {
             ReadLockWaitTally.Current?.RecordAnswerKept();
-            return new List<QueryStoreRow>(kept.Rows);
+            return (new List<QueryStoreRow>(kept.Rows), kept.Start, kept.End);
         }
 
         var rows = await read(asOf);
@@ -128,7 +129,7 @@ internal sealed class QueryStoreKeptAnswer
         }
 
         Volatile.Write(ref _kept, next);
-        return rows;
+        return (rows, start, end);
     }
 
     /// <summary>
