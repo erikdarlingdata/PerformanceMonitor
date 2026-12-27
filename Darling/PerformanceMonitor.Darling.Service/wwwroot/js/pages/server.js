@@ -265,12 +265,12 @@ function takeAddressRange(server) {
   }
 }
 
-/** Puts the range on screen in the address, without a new history entry. The default is left out. */
+/** Puts the range on screen in the address, without a new history entry. The default is written too, so Back and a copied link restore it. */
 function writeAddressRange() {
   if (typeof history === "undefined" || !history.replaceState || !routeHash().startsWith("#/server/")) return;
   const custom = customRanges.get(current.server);
   const base = location.hash.split("?")[0];
-  const next = !custom && pageHours === 24 ? base : base + "?range=" + specId(custom ? custom.spec : relativeSpec(pageHours * HOUR_MS));
+  const next = base + "?range=" + specId(custom ? custom.spec : relativeSpec(pageHours * HOUR_MS));
   if (next !== location.hash) history.replaceState(null, "", next);
 }
 
@@ -318,7 +318,7 @@ export function rangeContext(nowMs = Date.now()) {
          a tab switch would drop the narrowing (the held window is clamped to each tab's reach instead). */
       const pickedRange = resolved.range;
       const pickedKey = "custom:" + (pickedRange.live ? "live:" + (pickedRange.endMs - pickedRange.startMs) : pickedRange.startMs + "-" + pickedRange.endMs);
-      return { hours: w.hours, label: named + ": " + times + rounded, custom: true, startMs: range.startMs, endMs, rangeKey: pickedKey, note };
+      return { hours: w.hours, label: named + ": " + times + rounded, custom: true, startMs: range.startMs, endMs, rangeKey: pickedKey, rangeId: specId(custom.spec), note };
     }
   }
   setActiveRange(null);
@@ -334,7 +334,7 @@ export function rangeContext(nowMs = Date.now()) {
       return { hours: opt.hours, label, note: label };
     }
   }
-  return { hours: opt.hours, label: opt.label, startMs: nowMs - opt.hours * HOUR_MS, endMs: nowMs, rangeKey: "preset:" + held.hours };
+  return { hours: opt.hours, label: opt.label, startMs: nowMs - opt.hours * HOUR_MS, endMs: nowMs, rangeKey: "preset:" + held.hours, rangeId: specId(relativeSpec(held.hours * HOUR_MS)) };
 }
 
 /** The sentence for a range the reader picked that is longer than the tab on screen reads, or null when the tab takes all of it. The

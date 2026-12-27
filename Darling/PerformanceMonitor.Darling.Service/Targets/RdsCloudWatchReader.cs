@@ -205,6 +205,9 @@ public static class RdsCloudWatchReader
             var limit = nowUtc - BackfillLimit;
             var from = volumeStoredUntilUtc is { } until && until > limit ? until : limit;
             start = from < recent ? from : recent;
+            /* CloudWatch counts periods from the start asked for. On a period boundary, two reads get the same periods, so a late
+               volume point meets its place in the store (#13409). */
+            start = OnPeriodBoundary(start);
         }
 
         try
@@ -339,7 +342,7 @@ public static class RdsCloudWatchReader
         }).ToList();
 
         var start = fromUtc ?? nowUtc - Window;
-        start = start.AddTicks(-(start.Ticks % TimeSpan.FromSeconds(PeriodSeconds).Ticks));
+        start = OnPeriodBoundary(start);
         var points = new List<RdsMetricPoint>();
 
         try
@@ -396,6 +399,8 @@ public static class RdsCloudWatchReader
 
         return points.OrderBy(p => p.TimestampUtc).ToList();
     }
+
+    private static DateTime OnPeriodBoundary(DateTime at) => at.AddTicks(-(at.Ticks % TimeSpan.FromSeconds(PeriodSeconds).Ticks));
 
     /// <summary>
     /// An instance is asked by its identifier. A cluster writer endpoint names the cluster, so an instance-scoped signal is asked of the

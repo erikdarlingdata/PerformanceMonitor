@@ -225,4 +225,45 @@ public sealed class WebPageRangeTests
         Assert.Equal(2, r.GetProperty("sweeps").GetProperty("all").GetInt32());
         Assert.Equal(2, r.GetProperty("jobs").GetProperty("kept").GetInt32());
     }
+
+    /// <summary>#13394: the PostgreSQL log page reads the range its picker names, both reads alike. A live range moves with the clock.</summary>
+    [Fact]
+    public void TheLogPage_ReadsExactlyThePickedRange()
+    {
+        if (!TryRunNode(out var r)) return;
+        var logs = r.GetProperty("logs");
+
+        static void Reads(JsonElement page, double minutes, string end, bool live)
+        {
+            var windows = page.GetProperty("windows").EnumerateArray().ToArray();
+            Assert.Equal(2, windows.Length);
+            Assert.All(windows, w =>
+            {
+                Assert.Equal(minutes, w.GetProperty("minutes").GetDouble());
+                Assert.Equal(end, w.GetProperty("end").GetString());
+                Assert.Equal(live, w.GetProperty("live").GetBoolean());
+            });
+        }
+
+        foreach (var (name, minutes) in new[] { ("five", 5), ("fifteen", 15), ("thirty", 30), ("wholeHours", 240) })
+        {
+            var pick = logs.GetProperty(name);
+            Assert.True(pick.GetProperty("moved").GetBoolean(), name + " left the address as it was, so nothing reads again");
+            Assert.Equal(pick.GetProperty("named").GetString(), pick.GetProperty("drawn").GetProperty("picker").GetString());
+            Reads(pick.GetProperty("drawn"), minutes, "2026-10-08T12:00:00.000Z", live: true);
+            Reads(pick.GetProperty("later"), minutes, "2026-10-08T12:07:00.000Z", live: true);
+        }
+
+        var custom = logs.GetProperty("custom");
+        Assert.Equal(custom.GetProperty("named").GetString(), custom.GetProperty("drawn").GetProperty("picker").GetString());
+        Reads(custom.GetProperty("drawn"), 30, "2026-10-08T10:30:00.000Z", live: false);
+        Reads(custom.GetProperty("later"), 30, "2026-10-08T10:30:00.000Z", live: false);
+
+        // A clicked bar narrows the picked range, and an address without a range id still reads its hours and end.
+        Reads(logs.GetProperty("step"), 5, "2026-10-08T11:45:00.000Z", live: false);
+        Reads(logs.GetProperty("oldLink"), 120, "2026-10-08T09:00:00.000Z", live: false);
+        Reads(logs.GetProperty("bare"), 1440, "2026-10-08T12:00:00.000Z", live: true);
+        Reads(logs.GetProperty("unreadable"), 1440, "2026-10-08T12:00:00.000Z", live: true);
+        Reads(logs.GetProperty("tooLong"), 10080, "2026-10-08T12:00:00.000Z", live: true);
+    }
 }

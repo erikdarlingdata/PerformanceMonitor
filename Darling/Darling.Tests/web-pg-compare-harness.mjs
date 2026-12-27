@@ -257,7 +257,7 @@ if (scenario === "periods") {
       if (Number(p.get("hours")) > 168) body = { status: "invalid", message: "hours_back value of " + p.get("hours") + " exceeds maximum of 168 hours." };
       else if (scenario === "lastweekFailed" && !later) body = { status: "error", message: "config read broke" };
       else body = { truncated: later, changes };
-    } else if (tool === "get_pg_server_config_changes") body = { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "4MB", new_value: "8MB" }] };
+    } else if (tool === "get_pg_server_config_changes") body = { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "16384", new_value: "32768", unit: "8kB" }] };
     const sent = served && served[tool] ? served[tool][later ? "later" : "earlier"] : JSON.stringify(body);
     return { ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => sent };
   };
