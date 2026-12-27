@@ -156,7 +156,18 @@
 
             <Style x:Key="TrimmedCell" TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
                 <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                <Setter Property="ToolTip">
+                    <Setter.Value>
+                        <ToolTip MaxWidth="600">
+                            <TextBlock Text="{Binding PlacementTarget.Text, RelativeSource={RelativeSource AncestorType=ToolTip}}" TextWrapping="Wrap"/>
+                        </ToolTip>
+                    </Setter.Value>
+                </Setter>
+                <Style.Triggers>
+                    <Trigger Property="Text" Value="">
+                        <Setter Property="ToolTip" Value="{x:Null}"/>
+                    </Trigger>
+                </Style.Triggers>
             </Style>
 
             <!-- Row style for the query grids that actually have plans (see DataGridPlanContextMenu). -->
@@ -1718,8 +1729,17 @@
                                       CanUserSortColumns="False" Margin="0,8,0,0">
                                 <DataGrid.RowStyle>
                                     <Style TargetType="DataGridRow" BasedOn="{StaticResource GridRowStyle}">
-                                        <Setter Property="ToolTip" Value="{Binding Hint}"/>
+                                        <Setter Property="ToolTip">
+                                            <Setter.Value>
+                                                <ToolTip MaxWidth="600">
+                                                    <TextBlock Text="{Binding PlacementTarget.DataContext.Hint, RelativeSource={RelativeSource AncestorType=ToolTip}}" TextWrapping="Wrap"/>
+                                                </ToolTip>
+                                            </Setter.Value>
+                                        </Setter>
                                         <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Hint}" Value="{x:Null}">
+                                                <Setter Property="ToolTip" Value="{x:Null}"/>
+                                            </DataTrigger>
                                             <DataTrigger Binding="{Binding IsWarning}" Value="True">
                                                 <Setter Property="Background" Value="#33FF6B6B"/>
                                             </DataTrigger>
@@ -3821,7 +3841,7 @@
                                         <DataGridTextColumn Binding="{Binding GrowthMb, StringFormat=N1}" Width="100" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="GrowthMb" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Growth MB" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                         <DataGridTextColumn Binding="{Binding Severity, StringFormat=N0}" Width="80" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Severity" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Severity" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                         <DataGridTextColumn Binding="{Binding ErrorNumber, StringFormat=N0}" Width="90" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ErrorNumber" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Error #" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
-                                        <DataGridTextColumn Binding="{Binding TextData, Converter={StaticResource OneLine}}" Width="400"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="ToolTip" Value="{Binding TextData}"/></Style></DataGridTextColumn.ElementStyle><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TextData" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Details" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
+                                        <DataGridTextColumn Binding="{Binding TextData, Converter={StaticResource OneLine}}" Width="400"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="ToolTip"><Setter.Value><ToolTip MaxWidth="600"><TextBlock Text="{Binding PlacementTarget.DataContext.TextData, RelativeSource={RelativeSource AncestorType=ToolTip}}" TextWrapping="Wrap"/></ToolTip></Setter.Value></Setter><Style.Triggers><DataTrigger Binding="{Binding TextData}" Value="{x:Null}"><Setter Property="ToolTip" Value="{x:Null}"/></DataTrigger><DataTrigger Binding="{Binding TextData}" Value=""><Setter Property="ToolTip" Value="{x:Null}"/></DataTrigger></Style.Triggers></Style></DataGridTextColumn.ElementStyle><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TextData" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Details" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <TextBlock Style="{DynamicResource EmptyHint}" x:Name="DefaultTraceNoDataMessage" Visibility="Collapsed" Text="No significant Default Trace events in this window."/>
