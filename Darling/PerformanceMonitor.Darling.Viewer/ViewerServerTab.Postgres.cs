@@ -197,6 +197,18 @@ public partial class ViewerServerTab
         PerformanceMonitor.Ui.EmptyState.SetShortened(block, note.Text + suffix, note.Detail);
     }
 
+    /// <summary>The note with the failed read beside it (#13452), unless it already gives that reason.</summary>
+    internal static PanelNoteText WithFailedRun(PanelNoteText note, CollectorWatchReader.FailedRun? run, Func<DateTime, string> formatTime)
+    {
+        if (run is null || (run.Reason is { } said && $"{note.Text} {note.Detail}".Contains(said, StringComparison.Ordinal)))
+        {
+            return note;
+        }
+
+        var why = run.Reason ?? $"The run ended as {(run.Status.Length == 0 ? "an unknown status" : run.Status)}. The collection log names the failure.";
+        return new PanelNoteText($"{note.Text} A read failed at {formatTime(run.AtUtc)}, so events can be missing.".TrimStart(), $"{note.Detail} {why}".TrimStart());
+    }
+
     /// <summary>The words a panel with no rows shows when the shared Overview card calls this server Offline (#6155).</summary>
     internal const string OfflineEmptyText =
         "This server is offline, so an empty panel may be missing data, not a healthy answer.";
@@ -230,8 +242,8 @@ public partial class ViewerServerTab
     /// </summary>
     private System.Collections.Generic.IReadOnlyCollection<string>? _extensionsNotOffered;
 
-    /// <summary>#12296: the Aurora or RDS only collectors that have a run for this server in the two days before the window end. Null until read.</summary>
-    private System.Collections.Generic.IReadOnlyCollection<string>? _rdsEndpointRan;
+    /// <summary>#12296: the Aurora or RDS only collectors that have a run on record for this server, each with its newest run. Null until read.</summary>
+    private System.Collections.Generic.Dictionary<string, DateTime>? _rdsEndpointRan;
 
     private async Task RefreshPgOfflineAsync(ViewerLoadTimer? timer = null)
     {
@@ -248,8 +260,7 @@ public partial class ViewerServerTab
            with each tab load. A failed read leaves it null, which makes no claim. */
         try
         {
-            var (_, windowEndUtc) = GetWindowUtc();
-            _rdsEndpointRan = await Timed(timer, "PostgreSQL RDS endpoint collector runs read", _dataService.GetPostgresRdsEndpointRunsAsync(_server.ServerId, _server.EngineKind, windowEndUtc));
+            _rdsEndpointRan = await Timed(timer, "PostgreSQL RDS endpoint collector runs read", _dataService.GetPostgresRdsEndpointRunsAsync(_server.ServerId, _server.EngineKind));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -282,14 +293,14 @@ public partial class ViewerServerTab
         ?? (_server.IsHorizonDb ? CollectorEngineCapability.HorizonDbServerLogGapMessage(_server.DisplayName, collectorName) : null)
         ?? CollectorEngineCapability.NotCollectedMessage(
             _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, _server.AwsRdsKind, _extensionsNotOffered)
-        ?? ViewerDataService.RdsEndpointGap(_server, collectorName, _rdsEndpointRan)
         ?? ViewerDataService.PostgresVersionGap(_server, collectorName);
 
     /// <summary>#12033: the sentence for a collector only the stored role gates off (a read replica), or null when the role does not, or when an
-    /// engine or version gap already speaks (<see cref="PgCollectorEngineGap"/>).</summary>
+    /// engine or version gap already speaks (<see cref="PgCollectorEngineGap"/>). #13526: an Aurora or RDS only collector with no run on record is
+    /// here too, because the log can be shorter than the stored rows.</summary>
     private string? PgCollectorReplicaGap(string collectorName) =>
         PgCollectorEngineGap(collectorName) is null
-            ? CollectorEngineCapability.NotCollectedMessage(
+            ? ViewerDataService.RdsEndpointGap(_server, collectorName, _rdsEndpointRan?.Keys) ?? CollectorEngineCapability.NotCollectedMessage(
                 _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, _server.AwsRdsKind, _extensionsNotOffered,
                 postgresIsInRecovery: _postgresIsInRecovery)
             : null;
@@ -346,7 +357,8 @@ public partial class ViewerServerTab
             _server.ServerId, startUtc, endUtc, collectors.Select(c => c.Name).ToList()));
 
         PgCollectorHealthGrid.ItemsSource =
-            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery, _rdsEndpointRan, _collectorAddresses);
+            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery, _rdsEndpointRan?.Keys, _collectorAddresses,
+                _rdsEndpointRan?.Where(r => r.Value < endUtc - CollectorEngineCapability.RdsEndpointRunLookback).ToDictionary(r => r.Key, r => r.Value));
     }
 
     private async Task LoadPgCollectionCaveatsAsync(ViewerLoadTimer? timer)
@@ -607,13 +619,25 @@ public partial class ViewerServerTab
         if (rows.Count > 0)
         {
             var notRead = await Timed(timer, "PostgreSQL security checks databases read", _dataService.GetPgSecurityNotReadAsync(_server.ServerId));
-            ShowNote(PgSecurityChecksNote, new PanelNoteText(PgSecurityCheckText.NotReadShort(notRead), notRead.Count == 0 ? null : PgSecurityCheckText.NotReadFull(notRead)));
+            var (lastStatus, lastError, lastAt) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
+            var note = SecurityChecksNote(notRead, PgSecurityCheckText.LastRunFailedNote(lastStatus, lastError, lastAt, rows.Max(r => r.CapturedAt)));
+            ShowNote(PgSecurityChecksNote, new PanelNoteText(note.Short, note.Full));
             return;
         }
 
         var (status, error, at) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
         var (shortText, fullText) = SecurityChecksEmptyText(_server.DisplayName, status, error, at);
         ShowNote(PgSecurityChecksNote, PanelNoteParts("pg_security_checks", 0, shortText, fullText));
+    }
+
+    /// <summary>What a Security grid with rows says: a failed last run first, then the databases the newest run did not read.</summary>
+    internal static (string Short, string? Full) SecurityChecksNote(IReadOnlyList<string> notRead, (string Short, string Full)? lastRunFailed)
+    {
+        var names = PgSecurityCheckText.NotReadShort(notRead);
+        var allNames = PgSecurityCheckText.NotReadFull(notRead);
+        return lastRunFailed is { } failed
+            ? ((failed.Short + " " + names).TrimEnd(), (failed.Full + " " + allNames).TrimEnd())
+            : (names, notRead.Count == 0 ? null : allNames);
     }
 
     /// <summary>#12816: what an empty Security grid says, from the last logged run. A null status is no run.</summary>
@@ -1087,10 +1111,14 @@ public partial class ViewerServerTab
                       + "It needs roles/cloudsql.viewer for Cloud SQL or roles/alloydb.viewer for AlloyDB."
                     : "No control-plane event was stored in this window. AWS recorded none, which is the healthy answer, or the collector has not "
                 + "read the window yet. A role without rds:DescribeEvents shows as a refused read on the Overview tab, not as an empty list.");
-            ShowNote(PgInstanceEventsNote, AzureEventsIdNote(_server, page.Rows.Count) ?? GoogleResourceNameNote(_server, page.Rows.Count, events: true) ?? PanelNoteParts("pg_instance_events", page.Rows.Count, eventsShort, eventsFull),
+            var partRead = page.Rows.Count > 0
+                ? await _dataService.GetEventsPartReadNoteAsync(_server.ServerId, "pg_instance_events", startUtc, endUtc, BannerTime) : null;
+            var failedRun = await _dataService.GetEventsFailedRunAsync(_server.ServerId, "pg_instance_events", startUtc, endUtc);
+            ShowNote(PgInstanceEventsNote, AzureEventsIdNote(_server, page.Rows.Count) ?? GoogleResourceNameNote(_server, page.Rows.Count, events: true)
+                    ?? WithFailedRun(PanelNoteParts("pg_instance_events", page.Rows.Count, eventsShort, eventsFull), failedRun, BannerTime),
                 page.Rows.Count == 0
                     ? string.Empty
-                    : $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time {(_server.IsAzurePostgres ? "Azure" : _server.IsGooglePostgres ? "Google" : "AWS")} stamped on the event.");
+                    : (partRead is null ? "" : "  " + partRead) + $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time {(_server.IsAzurePostgres ? "Azure" : _server.IsGooglePostgres ? "Google" : "AWS")} stamped on the event.");
         }
 
         if (PgCollectorIsGatedOff("pg_instance_metrics"))
@@ -2103,6 +2131,7 @@ public partial class ViewerServerTab
         [
             Section("I/O statistics", PgIoNote, () => LoadPgIoStatsAsync(startUtc, endUtc, timer), PgIoStatsGrid),
             Section("write statistics", PgWriteStatsNote, () => LoadPgWriteStatsAsync(startUtc, endUtc, timer), PgWriteStatsGrid),
+            Section("SLRU caches", PgSlruNote, () => LoadPgSlruAsync(startUtc, endUtc, timer), PgSlruGrid),
             Section("buffer usage", PgBufferUsageNote, () => LoadPgBufferUsageAsync(startUtc, endUtc, timer), PgBufferUsageGrid),
             Section("I/O trend", PgIoTrendNote, () => LoadPgIoTrendAsync(startUtc, endUtc, timer)),
         ]);
@@ -2203,6 +2232,20 @@ public partial class ViewerServerTab
 
         PerformanceMonitor.Ui.EmptyState.SetShortened(PgWriteStatsNote,
             PgDisplay.WriteStatsShortNote(row, _server.EngineKind), PgDisplay.WriteStatsNote(row, _server.EngineKind));
+    }
+
+    /// <summary>The SLRU caches over the window (#13379), from the reads and the sentences get_pg_write_stats uses.</summary>
+    private async Task LoadPgSlruAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        var (status, rows) = await Timed(timer, "PostgreSQL SLRU caches read",
+            _dataService.GetPgSlruAsync(_server.ServerId, _server.PostgresMajorVersion, startUtc, endUtc));
+
+        var shown = PgDisplay.SlruRows(status, rows);
+        ClientStep(timer, "PostgreSQL SLRU caches grid build", () => PgSlruGrid.ItemsSource = shown);
+        PgSlruGridHost.Visibility = shown.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var (line, full) = PgDisplay.SlruNote(status, rows, _server.EngineKind, _server.PostgresMajorVersion, BannerTime);
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgSlruNote, line, full);
+        PgSlruNote.Visibility = line.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Replication — slot WAL retention and the xmin each slot pins.</summary>

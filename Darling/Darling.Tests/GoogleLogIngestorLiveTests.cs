@@ -38,6 +38,9 @@ public sealed class GoogleLogIngestorLiveTests : IDisposable
     private readonly GoogleProjectAllowlist _saved = GoogleProjectAllowlist.Current;
     private readonly DateTime _now = DateTime.UtcNow;
 
+    /// <summary>The zone of the log's times, and how far it is from UTC.</summary>
+    private (string Abbreviation, int Hours) _logZone = ("UTC", 0);
+
     public GoogleLogIngestorLiveTests() => Fakes.Allow();
 
     public void Dispose() => GoogleProjectAllowlist.Current = _saved;
@@ -69,7 +72,7 @@ public sealed class GoogleLogIngestorLiveTests : IDisposable
         {
             insertId = "i" + line.ToString(CultureInfo.InvariantCulture),
             timestamp = at.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
-            textPayload = $"{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} UTC [4242]: [{line}-1] db=orders,user=app,host=10.0.0.1 {text}",
+            textPayload = $"{at.AddHours(_logZone.Hours).ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} {_logZone.Abbreviation} [4242]: [{line}-1] db=orders,user=app,host=10.0.0.1 {text}",
         });
     }
 
@@ -140,6 +143,31 @@ public sealed class GoogleLogIngestorLiveTests : IDisposable
             /* Another resource name takes no position from this one. */
             Assert.Equal(1, (await RunAsync(Runner(store, handler), collector, ct, OtherName)).Rows);
             Assert.StartsWith("gcl|1|" + OtherName + "|", await PositionsAsync(store, ct), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13383: the server proves the UTC time of a line in a named zone, as on the self-hosted and RDS routes.</summary>
+    [Theory]
+    [InlineData("pg_deadlocks")]
+    [InlineData("pg_log_events")]
+    [InlineData("pg_plan_capture")]
+    public async Task ANamedLogTimeZone_StoresTheRow(string collector)
+    {
+        _logZone = ("EST", -5);
+        await WithStoreAsync(async (store, ct) =>
+        {
+            var runner = Runner(store, new Fakes.FakeHandler(_ => Fakes.Json(Log(collector))));
+            runner.TargetLogSettingsForTests = (false, false);
+            runner.LogZoneCheckForTests = new PgLogZoneCheck("America/New_York", (_, pairs, _) => Task.FromResult<PgLogZoneMap?>(
+                PgLogZoneMap.FromMatches(pairs.Select(pair => (pair.Stamp, pair.Zone, 1, DateTime.Parse(pair.Stamp, CultureInfo.InvariantCulture).AddHours(5))))));
+
+            Assert.Equal(1, (await RunAsync(runner, collector, ct)).Rows);
+            Assert.Equal(1, await CountAsync(store, collector, ct));
+            if (collector == "pg_log_events")
+            {
+                var stored = await ScalarAsync<DateTime>(store, $"SELECT occurred_at FROM collect.pg_log_events WHERE server_id = {ServerId}", ct);
+                Assert.True((stored - _now.AddMinutes(-5)).Duration() < TimeSpan.FromSeconds(1));
+            }
         });
     }
 

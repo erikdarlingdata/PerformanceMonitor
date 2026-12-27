@@ -364,7 +364,7 @@ export function plainText(text) {
 
   /* The health sentence's collector and field names, said as the page's own words (#5492). Not in the named path: a Last
      Error can quote a real relation or column called the same thing. */
-  t = t.replace(/\bpg_wraparound_stats\b/g, "the freeze-headroom collector");
+  t = t.replace(/(?:\b([Tt])he )?\bpg_wraparound_stats\b(?: collector\b)?/g, (_m, article) => (article || "t") + "he freeze-headroom collector");
   /* #8929: a field name with a prefix has no word boundary before `hours_back` (the underscore is a word character), so namedTokenText's two hours_back rules
      miss it. These are field and table names, which a Last Error can quote as real objects, so they live in plainText and not in namedTokenText. The Query Store clutter strip draws the span from the reply's own value (util.js, windowFloorStrip); these are the fallbacks for
      a text with no value beside it. `raw query_store_stats` is the store table the raw statistics sit in, which the page calls the raw query statistics. */

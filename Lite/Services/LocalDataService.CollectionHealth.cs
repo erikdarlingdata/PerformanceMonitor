@@ -904,8 +904,8 @@ LIMIT 1";
            unmeasured run reaches it. Written anyway because DESC sorts NULLs first, so decoupling the filter
            from the ordering later would otherwise lead the page with the runs that have no duration at all. */
         var ordering = minDurationMs is null
-            ? "ORDER BY collection_time DESC, duration_ms DESC NULLS LAST"
-            : "ORDER BY duration_ms DESC NULLS LAST, collection_time DESC";
+            ? "ORDER BY collection_time DESC, duration_ms DESC NULLS LAST, log_id DESC"
+            : "ORDER BY duration_ms DESC NULLS LAST, collection_time DESC, log_id DESC";
 
         /* #5731: no collection_cycle exclusion predicate, on purpose. This is the log as ROWS (the grid and
            get_collection_log), where a late cycle's collection_cycle/SKIPPED row belongs; status = SKIPPED finds it.
@@ -1063,8 +1063,8 @@ LIMIT 1";
         var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
 
         var ordering = minDurationMs is null
-            ? "ORDER BY collection_time DESC, duration_ms DESC NULLS LAST"
-            : "ORDER BY duration_ms DESC NULLS LAST, collection_time DESC";
+            ? "ORDER BY collection_time DESC, duration_ms DESC NULLS LAST, log_id DESC"
+            : "ORDER BY duration_ms DESC NULLS LAST, collection_time DESC, log_id DESC";
 
         /* #5731: no collection_cycle exclusion predicate here either, on purpose: the fleet form of the log as rows. */
         command.CommandText = $@"

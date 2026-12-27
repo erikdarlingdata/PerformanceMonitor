@@ -126,6 +126,30 @@ public static class CollectorWatchReader
         AND   (server_id = $1 OR server_id IS NULL)
         """;
 
+    /// <summary>The newest partly read run of $1 server_id, $2 collector in the range $3 to $4, or in the first good run after it, which
+    /// read the range's last minutes. $5 is how far back that run reads at most.</summary>
+    private const string PartReadSql = $$"""
+        SELECT MAX(collection_time)
+        FROM collect.collection_log
+        WHERE server_id = $1
+        AND   collector_name = $2
+        AND   collection_time > $3
+        AND   collection_time <= COALESCE((
+            SELECT later.collection_time
+            FROM (
+                SELECT collection_time
+                FROM collect.collection_log
+                WHERE server_id = $1
+                AND   collector_name = $2
+                AND   collection_time > $4
+                AND   collection_time <= $4 + $5
+                AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+                ORDER BY collection_time
+                LIMIT 1
+            ) AS later), $4)
+        AND   {{CollectorWatchRules.PartReadRunPredicateSql}}
+        """;
+
     private sealed record Layer(int? ServerId, string CollectorName, int? FrequencyMinutes, int? RunAtMinute) : IScheduleFrequencyOverride;
 
     /// <summary>
@@ -163,6 +187,92 @@ public static class CollectorWatchReader
             onFailure?.Invoke(ex);
             return WatchVerdict.Unknown;
         }
+    }
+
+    /// <summary>The sentence for rows of a cloud events collector when a run that covers the range left a part unread (#13386), else null.
+    /// A failed read is null too: the rows stand. An empty answer has it in its <see cref="JudgeAsync"/> verdict.</summary>
+    public static async Task<string?> PartReadNoteAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc,
+        Func<DateTime, string>? formatTime = null, Action<Exception>? onFailure = null, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await PartReadAtAsync(postgres, serverId, collectorName, startUtc, endUtc, cancellationToken) is { } at
+                ? WatchedRange.PartReadSentence((formatTime ?? WatchedRange.DefaultTime)(at))
+                : null;
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            onFailure?.Invoke(ex);
+            return null;
+        }
+    }
+
+    /// <summary>The newest run of a collector in a range that did not read well. <see cref="AnyGood"/> is about the range, <see cref="GoodAfter"/> about any
+    /// time after this run.</summary>
+    public sealed record FailedRun(string Status, string? StoredMessage, DateTime AtUtc, bool AnyGood, bool GoodAfter)
+    {
+        /// <summary>Why a run that did not look read nothing, else null.</summary>
+        public string? NotLooked => CollectorHealthClassifier.DidNotLookReason(StoredMessage);
+
+        /// <summary>The stored sentence that says what to grant or set, or null for an error, whose text is not shown.</summary>
+        public string? Reason => NotLooked
+            ?? (Status == CollectorRuntimePrecondition.DegradedStatus && !string.IsNullOrWhiteSpace(StoredMessage) ? StoredMessage : null);
+
+        /// <summary>Whether later reads cover the whole range, so the failure left nothing out.</summary>
+        public bool MadeUpFor(WatchVerdict verdict) => verdict.IsAllClear && GoodAfter;
+    }
+
+    private const string NewestFailedRunSql = $$"""
+        SELECT status, error_message, collection_time, any_good,
+               EXISTS (
+                   SELECT 1
+                   FROM collect.collection_log
+                   WHERE server_id = $1 AND collector_name = $2 AND collection_time > runs.collection_time AND {{CollectorWatchRules.GoodRunPredicateSql}}
+               )
+        FROM (
+            SELECT status, error_message, collection_time, log_id, {{CollectorWatchRules.GoodRunPredicateSql}} AS good,
+                   bool_or({{CollectorWatchRules.GoodRunPredicateSql}}) OVER () AS any_good
+            FROM collect.collection_log
+            WHERE server_id = $1 AND collector_name = $2 AND collection_time > $3 AND collection_time <= $4
+        ) AS runs
+        WHERE NOT good
+        ORDER BY collection_time DESC, log_id DESC
+        LIMIT 1
+        """;
+
+    /// <summary>The newest failed run in the range, or null when none failed.</summary>
+    public static async Task<FailedRun?> NewestFailedRunAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = Command(postgres, NewestFailedRunSql);
+        AddServerAndCollector(command, serverId, collectorName);
+        AddTimestamp(command, startUtc);
+        AddTimestamp(command, endUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new FailedRun(
+                reader.IsDBNull(0) ? string.Empty : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
+                DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc), !reader.IsDBNull(3) && reader.GetBoolean(3), reader.GetBoolean(4))
+            : null;
+    }
+
+    private static async Task<DateTime?> PartReadAtAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        if (!CloudEventsFirstLook.Serves(collectorName) || CollectorWatchRules.MaxCatchup(collectorName) is not { } reach)
+        {
+            return null;
+        }
+
+        await using var command = Command(postgres, PartReadSql);
+        AddServerAndCollector(command, serverId, collectorName);
+        AddTimestamp(command, startUtc);
+        AddTimestamp(command, endUtc);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = reach });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? Utc(reader, 0) : null;
     }
 
     /// <summary>The facts behind <see cref="JudgeAsync"/>. Null for a server or a collector nobody knows.</summary>
@@ -277,7 +387,7 @@ public static class CollectorWatchReader
             }
         }
 
-        return range;
+        return range with { PartReadUtc = await PartReadAtAsync(postgres, id, collectorName, start, end, cancellationToken) };
     }
 
     /// <summary>Where the collector's rows start, asked from <paramref name="from"/>, before the range, so a daily collector's last rows count. A table

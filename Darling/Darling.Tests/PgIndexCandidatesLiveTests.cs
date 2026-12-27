@@ -270,6 +270,36 @@ VALUES ($1, 7, 'SELECT 1', $2, $2, '[{""u"":10,""d"":1}]'::jsonb)", ServerId, Da
         Assert.Equal(1, doc.RootElement.GetProperty("summary").GetProperty("already_served").GetInt32());
     }
 
+    /// <summary>#13392: the newest usage capture of the database decides, so a table's last index that was dropped covers nothing.
+    /// A newer run that left the database out says nothing about its indexes.</summary>
+    [Fact]
+    public async Task TheLastIndexOfATable_CountsUntilANewerCaptureOfItsDatabaseLacksIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "customer_id");
+        await IndexAsync(connection, ct, now.AddHours(-30), "orders", "ix_orders_cust", "customer_id");
+        await IndexAsync(connection, ct, now.AddHours(-2), "elsewhere", "ix_elsewhere", "id");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE pg_index_usage_stats SET database_name = 'other' WHERE server_id = $1 AND table_name = 'elsewhere'", ServerId);
+
+        async Task<string?> OverlapAsync()
+        {
+            using var doc = await ReadAsync(source, ct);
+            return Assert.Single(doc.RootElement.GetProperty("candidates").EnumerateArray()).GetProperty("overlap").GetProperty("kind").GetString();
+        }
+
+        Assert.Equal("same", await OverlapAsync());
+
+        await IndexAsync(connection, ct, now.AddHours(-1), "customers", "ix_customers", "id");
+        Assert.Equal("unknown", await OverlapAsync());
+    }
+
     [Fact]
     public async Task ATargetWithNoQualstats_GivesForeignKeyCandidatesOnly_AndSaysQualstatsIsNotCollected()
     {

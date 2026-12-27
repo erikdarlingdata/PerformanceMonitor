@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -107,6 +108,26 @@ public sealed class DarlingMcpPgBouncerToolsLiveTests
 
         /* Last, because it skips the test on a machine without Node. */
         Assert.Empty(AlertNotebookTableCatalogTests.TableKeysNotOn("get_pg_bouncer", JsonDocument.Parse(json).RootElement.GetProperty("pools")[0]));
+    });
+
+    /// <summary>#13399: the row that sums the rest comes last although it is the largest, and a row limit still keeps it.</summary>
+    [Fact]
+    public Task TheRowOfAllOtherClientGroupsComesLast() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var at = DateTime.UtcNow.AddMinutes(-2);
+        await TotalAsync(c, at, A);
+        await ClientAsync(c, at, "small", 1);
+        await ClientAsync(c, at, "large", 5);
+        await ClientAsync(c, at, "rest", 50);
+        await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
+            "UPDATE collect.pg_pgbouncer_clients SET is_other = TRUE WHERE server_id = $1 AND application_name = 'rest'", ServerId);
+
+        async Task<long[]> CountsAsync(int limit) =>
+            (await DarlingPgBouncerReader.GetClientsAsync(
+                postgres, ServerId, at.AddMinutes(-30), at.AddMinutes(1), limit, TestContext.Current.CancellationToken)).Rows.Select(r => r.Clients).ToArray();
+
+        Assert.Equal(new long[] { 5, 1, 50 }, await CountsAsync(25));
+        Assert.Equal(new long[] { 5, 50 }, await CountsAsync(2));
     });
 
     [Fact]
@@ -262,6 +283,24 @@ public sealed class DarlingMcpPgBouncerToolsLiveTests
         Assert.Equal(new[] { B }, Each(answer, "traffic", "address"));
         Assert.Equal(new[] { A }, answer.GetProperty("traffic_omitted").GetProperty("addresses").EnumerateArray().Select(e => e.GetString()));
         Assert.Contains("so_reuseport", answer.GetProperty("traffic_omitted").GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.Equal(new[] { A }, answer.GetProperty("one_process_only").GetProperty("addresses").EnumerateArray().Select(e => e.GetString()));
+    });
+
+    [Fact]
+    public Task AnAddressNoLongerSetIsNotListedAndSharesNoPort() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var last = DateTime.UtcNow.AddMinutes(-1);
+        await TotalAsync(c, last.AddMinutes(-10), A);
+        await TotalAsync(c, last.AddMinutes(-10), B);
+        await TotalAsync(c, last, A, "unreachable");
+        await DarlingMcpTestData.ExecAsync(
+            c, TestContext.Current.CancellationToken, "UPDATE collect.pg_pgbouncer_pools SET so_reuseport = TRUE WHERE pgbouncer_address = $1", B);
+
+        var consoles = await DarlingPgBouncerReader.GetConsolesAsync(
+            postgres, ServerId, last.AddHours(-1), last.AddMinutes(1), TestContext.Current.CancellationToken);
+
+        Assert.Equal((A, "unreachable"), Assert.Single(consoles.Select(r => (r.Address, r.Status))));
+        Assert.Null(DarlingPgBouncerReader.SharedPorts(consoles));
     });
 
     [Theory]

@@ -290,6 +290,26 @@ public class PgBouncerConsoleTests
         Assert.True(reading.Message.Length <= 300, reading.Message.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    [Theory]
+    [InlineData("08P01", "no more connections allowed (max_client_conn)", (int)PgBouncerStatus.Unreachable)]
+    [InlineData("08P01", "server login has been failing, cached error: connect failed (server_login_retry)", (int)PgBouncerStatus.Unreachable)]
+    [InlineData("08P01", "server shutting down", (int)PgBouncerStatus.Unreachable)]
+    [InlineData("53300", "sorry, too many clients already", (int)PgBouncerStatus.Unreachable)]
+    [InlineData("57P03", "the database system is starting up", (int)PgBouncerStatus.Unreachable)]
+    [InlineData("58000", "could not open file", (int)PgBouncerStatus.Unreachable)]
+    [InlineData("08P01", "password authentication failed", (int)PgBouncerStatus.RefusedLogin)]
+    [InlineData("08P01", "SASL authentication failed", (int)PgBouncerStatus.RefusedLogin)]
+    [InlineData("28P01", "password authentication failed", (int)PgBouncerStatus.RefusedLogin)]
+    public async Task ASignInError_IsARefusedLoginOnlyWhenTheLoginIsAtFault(string state, string text, int expected)
+    {
+        using var server = new FakePgBouncer { StartupError = (state, text) }.Start();
+
+        var reading = await ReadAsync(server);
+
+        Assert.Equal((PgBouncerStatus)expected, reading.Status);
+        Assert.Contains(text, reading.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task APlainPostgreSql_HasNoConsole()
     {

@@ -350,6 +350,7 @@ internal static class DarlingMcpAgentActions
             if (body.TryGetPropertyValue("reason", out var sent) && sent is JsonValue v && v.TryGetValue(out string? text))
                 current = text;
             body["reason"] = WithSuffix(current, action!);
+            await DarlingMcpAlertTools.AddServerIdForNewNameAsync(before, body, name => DarlingMcpAlertTools.MonitoredServerIdByNameAsync(postgres, name));
             after = DarlingMcpAlertTools.MuteRuleAfterUpdate(before, body, out var error);
             if (after is null)
                 return DarlingMcpAlertTools.Outcome("invalid", error ?? "changes_json is invalid.");

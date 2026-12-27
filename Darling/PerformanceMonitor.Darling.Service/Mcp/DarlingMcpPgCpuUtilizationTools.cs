@@ -88,17 +88,24 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                     return McpHelpers.Status("precondition", missingSetting);
                 }
 
+                /* #13452: a refused read is stored with the permission it lacks. */
+                if (await DarlingRuntimePrecondition.StatusAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "pg_cpu_utilization", cancellationToken) is { } refused)
+                {
+                    return refused;
+                }
+
                 var stock = await DarlingPgRdsOnlyStatus.StatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, windowEnd, "pg_cpu_utilization",
-                    "That collector reads AWS Performance Insights, which only an Aurora or Amazon RDS instance has",
-                    "the instance CPU AWS Performance Insights reports for an Aurora or RDS instance", cancellationToken);
+                    "That collector reads the cloud provider's own monitoring, which a self-hosted server does not have",
+                    "the instance CPU a cloud provider reports", cancellationToken);
                 if (stock is not null)
                 {
                     return stock;
                 }
 
-                /* #4966: the empty answer carries the window floor under hints. Samples are windowed on collection_time, the
-                   probe's own column. */
+                /* #4966: the empty answer carries the window floor under hints. Samples are windowed on sample_time, and
+                   the probe reads collection_time, which is never earlier. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
                 postgres, "get_pg_cpu_utilization", resolved.ServerName, windowEnd.AddHours(-hours_back), windowEnd, emptyAnswer: true, logger, cancellationToken);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status(

@@ -386,7 +386,8 @@ WITH latest AS (
     AND   sample_interval_seconds > 0
 )
 SELECT counter_name, cntr_value, delta_cntr_value, sample_interval_seconds
-FROM latest WHERE rn = 1";
+FROM latest WHERE rn = 1
+ORDER BY counter_name";
 
             cmd.CommandText = plan.Apply(cmd.CommandText);
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });

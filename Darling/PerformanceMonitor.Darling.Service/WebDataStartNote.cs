@@ -879,7 +879,7 @@ internal static class WebDataStartNote
     /// <summary>Whether an empty answer's hints give a reason that is not the range's place in time: a setup step, runs in the range, or samples in it.</summary>
     private static bool NamesAnotherReason(JsonObject? hints) =>
         TextOf(hints, "reason") is not null
-        || TextOf(hints, "window_state") is "all_clear" or "partly_watched" or "every_run_failed"
+        || TextOf(hints, "window_state") is "all_clear" or "partly_watched" or "partly_read" or "every_run_failed"
         || SampleCounts.Any(key => hints?[key] is JsonValue count && count.ToString() != "0");
 
     private static readonly string[] SampleCounts = ["samples_in_window", "snapshots_in_window"];

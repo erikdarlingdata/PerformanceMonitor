@@ -232,6 +232,7 @@ function panelFor(kind, key, state, hours, onMetric) {
   const procedures = kind === "procedures";
   parts.push(gridTable(procedures ? procedurePoints(rows) : queryPoints(rows), {
     id: "stats-history-" + kind,
+    sortId: "stats-history|" + key,
     title: procedures ? "Procedure history" : "Query history",
     columns: procedures ? PROCEDURE_COLUMNS : QUERY_COLUMNS,
   }));

@@ -36,8 +36,19 @@ public sealed record ServerActionSwitchState(string Action, bool Valid, bool Ena
 /// <summary>One monitored server and its action switches (#6269).</summary>
 public sealed record ServerActionSwitchRow(int ServerId, string ServerName, string Engine, IReadOnlyList<ServerActionSwitchState> Actions)
 {
-    /// <summary>The engine the registry's raw spelling names (pg, aurora and mixed case read as PostgreSQL), through the one shared parser. Both screens label the engine from this (#6269).</summary>
+    /// <summary>The engine the registry's raw spelling names (pg, aurora and mixed case read as PostgreSQL), through the one shared parser (#6269).</summary>
     public CollectorTargetEngine EngineKind => MonitoredEngineKind.ParseConfiguredEngine(Engine);
+
+    /// <summary>The platform the server reported on its last connect (<c>servers.engine_kind</c>), or null before the first one.</summary>
+    public string? CollectedEngineKind { get; init; }
+
+    /// <summary>True when the host is an Azure HorizonDB cluster, which has the same collected kind as a flexible server.</summary>
+    public bool IsHorizonDb { get; init; }
+
+    /// <summary>The platform's name. A collected kind of the other engine is left behind by an engine edit, so the configured engine names the row.</summary>
+    public string EngineName =>
+        MonitoredEngineKind.EngineOf(CollectedEngineKind) == EngineKind ? MonitoredEngineKind.DescribeEngineKind(CollectedEngineKind, IsHorizonDb)
+        : EngineKind == CollectorTargetEngine.PostgreSql ? "PostgreSQL" : "SQL Server";
 }
 
 /// <summary>The answer to one switch change (#6269). <see cref="Code"/> is null on success: <c>set</c> or <c>unchanged</c> (the switch already held that
@@ -88,7 +99,7 @@ WHERE m.server_id = $1
 FOR SHARE OF m";
 
     internal const string ListSql = @"
-SELECT s.server_id, s.name, s.engine, a.action, a.enabled, a.set_by, a.updated_at, c.sql_engine_edition
+SELECT s.server_id, s.name, s.engine, a.action, a.enabled, a.set_by, a.updated_at, c.sql_engine_edition, c.engine_kind, s.host
 FROM config.config_monitored_servers AS s
 LEFT JOIN collect.servers AS c ON c.server_id = s.server_id
 LEFT JOIN config.config_server_actions AS a ON a.server_id = s.server_id
@@ -260,7 +271,7 @@ ON CONFLICT (server_id, action) DO UPDATE SET enabled = EXCLUDED.enabled, set_by
     public static async Task<IReadOnlyList<ServerActionSwitchRow>> ListAsync(NpgsqlDataSource source, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
-        var servers = new List<(int Id, string Name, string Engine, int? Edition, Dictionary<string, (bool Enabled, string? SetBy, DateTime? At)> Rows)>();
+        var servers = new List<(int Id, string Name, string Engine, int? Edition, string? Kind, bool HorizonDb, Dictionary<string, (bool Enabled, string? SetBy, DateTime? At)> Rows)>();
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(ListSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -270,7 +281,8 @@ ON CONFLICT (server_id, action) DO UPDATE SET enabled = EXCLUDED.enabled, set_by
             if (servers.Count == 0 || servers[^1].Id != id)
             {
                 servers.Add((id, reader.GetString(1), reader.IsDBNull(2) ? "sqlserver" : reader.GetString(2),
-                    reader.IsDBNull(7) ? null : reader.GetInt32(7), new(StringComparer.Ordinal)));
+                    reader.IsDBNull(7) ? null : reader.GetInt32(7), reader.IsDBNull(8) ? null : reader.GetString(8),
+                    AzureResourceSettings.IsHorizonDbHost(reader.GetString(9)), new(StringComparer.Ordinal)));
             }
 
             if (!reader.IsDBNull(3))
@@ -287,7 +299,7 @@ ON CONFLICT (server_id, action) DO UPDATE SET enabled = EXCLUDED.enabled, set_by
                 return s.Rows.TryGetValue(a, out var row)
                     ? new ServerActionSwitchState(a, valid, row.Enabled, row.SetBy, row.At)
                     : new ServerActionSwitchState(a, valid, false, null, null);
-            }).ToList())).ToList();
+            }).ToList()) { CollectedEngineKind = s.Kind, IsHorizonDb = s.HorizonDb }).ToList();
     }
 
     private static string Clip(string text) => text.Length <= 40 ? text : text[..40];

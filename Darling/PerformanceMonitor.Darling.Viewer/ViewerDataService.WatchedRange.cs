@@ -34,6 +34,29 @@ public sealed partial class ViewerDataService
             cancellationToken: ViewerReadScope.Effective(default));
     }
 
+    /// <summary>Over the rows of a cloud events grid: what a read that left a part of the events unread says, or null (#13386).</summary>
+    internal Task<string?> GetEventsPartReadNoteAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        CollectorWatchReader.PartReadNoteAsync(
+            _dataSource, serverId, collectorName, startUtc, endUtc, formatTime,
+            onFailure: ex => ViewerLogger.Warn("ViewerDataService", $"The {collectorName} partly read runs could not be read | {ex.GetType().Name}: {ex.Message}"),
+            cancellationToken: ViewerReadScope.Effective(default));
+
+    /// <summary>The newest failed run in the range that no later read made up for, or null (#13452). A failed look is logged and gives null.</summary>
+    internal async Task<CollectorWatchReader.FailedRun?> GetEventsFailedRunAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
+    {
+        try
+        {
+            return await CollectorWatchReader.NewestFailedRunAsync(_dataSource, serverId, collectorName, startUtc, endUtc, ViewerReadScope.Effective(default)) is { } run
+                && !run.MadeUpFor(await JudgeWatchedRangeAsync(serverId, collectorName, null, startUtc, endUtc, WatchedRange.DefaultTime))
+                ? run : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("ViewerDataService", $"The {collectorName} failed runs could not be read | {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>
     /// What an empty surface of a capture-session collector says in place of <paramref name="ownText"/>, or null to keep it (#13066): the
     /// watched-range sentence alone, else <see cref="LossSentenceAsync"/>.

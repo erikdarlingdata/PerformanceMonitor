@@ -141,6 +141,9 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>#12603: when set, the RDS routes take their <c>log_timezone</c> and <c>log_destination</c> answers from here and open no connection to the target, so a test can run a csvlog route with no target to read.</summary>
     internal (bool TimezoneIsUtc, bool UsesCsvlog)? TargetLogSettingsForTests { get; set; }
 
+    /// <summary>The zone check that goes with <see cref="TargetLogSettingsForTests"/>.</summary>
+    internal PgLogZoneCheck? LogZoneCheckForTests { get; set; }
+
     /// <summary>The one CPU ingestor of this runner, built the first time a target needs it.</summary>
     internal RdsCpuIngestor PublishedRdsCpuIngestor()
         => LazyInitializer.EnsureInitialized(ref _rdsCpu, () => new RdsCpuIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, lookups: _rdsLookups, roles: _awsRoles));
@@ -471,7 +474,7 @@ LIMIT 1";
     {
         if (TargetLogSettingsForTests is { } fixedSettings)
         {
-            return (fixedSettings.TimezoneIsUtc, null);
+            return (fixedSettings.TimezoneIsUtc, LogZoneCheckForTests);
         }
 
         try
@@ -995,9 +998,9 @@ LIMIT 1";
 
     private async Task<Targets.GoogleLogFormat> GoogleLogFormatAsync(ServerRuntime server, CancellationToken cancellationToken)
     {
-        var (timezoneIsUtc, _) = await TryReadLogTimezoneAsync(server, cancellationToken);
+        var (timezoneIsUtc, zoneCheck) = await TryReadLogTimezoneAsync(server, cancellationToken);
         var (_, verbosity) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken, readErrorVerbosity: true);
-        return new Targets.GoogleLogFormat(timezoneIsUtc, await StoredLogLinePrefixAsync(server.ServerId, cancellationToken), verbosity);
+        return new Targets.GoogleLogFormat(timezoneIsUtc, await StoredLogLinePrefixAsync(server.ServerId, cancellationToken), verbosity, zoneCheck);
     }
 
     private CollectorRunResult GoogleLogResult(ServerRuntime server, long started, long readinessMs, Targets.GoogleLogOutcome outcome, string nothingNewNote)

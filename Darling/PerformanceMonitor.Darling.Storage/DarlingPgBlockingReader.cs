@@ -397,7 +397,7 @@ public static class DarlingPgBlockingReader
             reader.IsDBNull(3) ? Array.Empty<string>() : reader.GetFieldValue<string[]>(3),
             reader.IsDBNull(4) ? null : reader.GetString(4),
             reader.IsDBNull(5) ? null : reader.GetString(5),
-            reader.IsDBNull(6) ? null : reader.GetString(6),
+            PgBlockingTreeBuilder.BlockerState(reader.IsDBNull(2) ? -1 : reader.GetInt32(2), reader.IsDBNull(6) ? null : reader.GetString(6)),
             reader.IsDBNull(7) ? null : reader.GetString(7),
             !reader.IsDBNull(8) && reader.GetBoolean(8),
             reader.IsDBNull(9) ? -1 : reader.GetInt64(9),

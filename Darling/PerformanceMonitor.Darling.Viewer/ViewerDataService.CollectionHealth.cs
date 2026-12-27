@@ -431,7 +431,7 @@ public sealed partial class ViewerDataService
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
-        ORDER BY collection_time DESC
+        ORDER BY collection_time DESC, log_id DESC
         LIMIT $4
         """;
 

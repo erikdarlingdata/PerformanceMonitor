@@ -82,7 +82,7 @@ public sealed class PgTimelinePageTests
 
         /* Restarts come from both trends' flags, each named for what it says. */
         Assert.Equal(new[] { "Postmaster restart", "Stats reset or crash restart" }, Strings(r.GetProperty("restarts")));
-        Assert.Equal(new[] { "Root PID 77, 3 blocked" }, Strings(r.GetProperty("blocking")));
+        Assert.Equal(new[] { "Root PID 77, 3 blocked", "Prepared transaction, 1 blocked" }, Strings(r.GetProperty("blocking")));
         /* #12904: the runs come from the log events, oldest first, and a cut page says so. */
         Assert.Equal(new[] { "app.public.orders", "Autovacuum run", "app.public.items (analyze)" }, Strings(r.GetProperty("autovacuum")));
         Assert.Equal("newest 100 shown", r.GetProperty("autovacuumCapNote").GetString());
@@ -191,5 +191,16 @@ public sealed class PgTimelinePageTests
         Assert.Equal("2026-12-20T10:00:00Z", brush.GetProperty("clamped").GetProperty("window_start").GetString());
         Assert.Equal("2026-12-20T11:00:00Z", brush.GetProperty("clamped").GetProperty("window_end").GetString());
         Assert.Equal(JsonValueKind.Null, brush.GetProperty("outside").ValueKind);
+    }
+
+    /// <summary>#13399: "none" needs a read that can see a clean restart, and a cloud restart or failover is a mark.</summary>
+    [Fact]
+    public void Restarts_ClaimNoneOnlyFromAReadThatSeesThem_AndMarkTheCloudOnes()
+    {
+        var r = Run();
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsUnmeasured").GetString());
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsQuiet").GetString());
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsOtherEvent").GetString());
+        Assert.Equal(new[] { 120000, 240000 }, r.GetProperty("restartsCloud").EnumerateArray().Select(e => e.GetInt32()).ToArray());
     }
 }

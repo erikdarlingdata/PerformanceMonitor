@@ -114,6 +114,22 @@ public class MuteRule
         return next;
     }
 
+    /// <summary>Whether a repeating rule expires before any of its windows opens, so it would never apply (#13395). An edit passes the
+    /// <paramref name="stored"/> rule: it is judged only when it moves the start, the expiry or the schedule, and an expiry in the past
+    /// ends a rule on purpose. Call it after <see cref="TryNormalizeRecurrence"/>.</summary>
+    public bool ExpiresBeforeAnyWindow(DateTime nowUtc, MuteRule? stored = null)
+    {
+        if (!IsRecurring || ExpiresAtUtc is not { } expires) return false;
+        if (stored is not null
+            && (expires <= nowUtc || (expires == stored.ExpiresAtUtc && StartsAtUtc == stored.StartsAtUtc && HasSameSchedule(stored))))
+        {
+            return false;
+        }
+
+        var from = StartsAtUtc is { } starts && starts > nowUtc ? starts : nowUtc;
+        return !IsInWindowAt(from) && NextWindowStartUtc(nowUtc) is null;
+    }
+
     /// <summary>Whether both rules carry the same schedule: the same days, times and zone (the zone compared ignoring case), or neither has one.</summary>
     public bool HasSameSchedule(MuteRule other) =>
         RecurDays == other.RecurDays

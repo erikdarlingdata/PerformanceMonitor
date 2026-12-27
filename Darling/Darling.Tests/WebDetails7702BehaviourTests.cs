@@ -345,4 +345,14 @@ public sealed class WebDetails7702BehaviourTests
         Assert.Equal(60, unreadable.GetProperty("count").GetInt32());
         Assert.Equal(58, unreadable.GetProperty("zeros").GetInt32());
     }
+
+    /// <summary>#13397: the Identity Capacity line shows the counts of the whole scan from the answer's <c>summary</c>, not of the listed rows.</summary>
+    [Fact]
+    public void TheIdentityCapacityLine_CountsTheWholeScan()
+    {
+        var lines = Run().GetProperty("identitySummary").EnumerateArray().Select(l => l.GetString()!).ToArray();
+        Assert.Equal(2, lines.Length);
+        // The "10" is the column threshold the line names.
+        Assert.Equal(new[] { "3", "12", "4", "10", "240", "5", "2", "1" }, System.Text.RegularExpressions.Regex.Matches(lines[0], "[0-9]+").Select(m => m.Value));
+    }
 }

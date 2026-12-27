@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -74,6 +75,27 @@ public static class DarlingPgInstanceEventsReader
         public bool ReadMaintenance => string.Equals(Status, "SUCCESS", StringComparison.Ordinal) && !CollectorHealthClassifier.IsDidNotLookNote(ErrorMessage);
     }
 
+    /// <summary>How many databases of an Azure SQL logical server one run of the metrics collector reads. The runs take turns (#13407).</summary>
+    public const int AzureSqlDatabasesPerRun = 50;
+
+    /// <summary>Why a database of a large Azure SQL server can have no figures in a window.</summary>
+    public static readonly string DatabaseTurnsNote =
+        $"One run reads the metrics of at most {AzureSqlDatabasesPerRun} databases, and the next run continues with the next names. "
+        + "A database without figures may not have had its turn in this window.";
+
+    /// <summary>How many databases of the newest state list have no figures in the window, or null when all have, or when one run reads the whole server.</summary>
+    public static int? DatabasesWithoutSignals(IReadOnlyList<PgInstanceSignalRow> signals, PgInstanceClusterSnapshot? state)
+    {
+        if (state is null || state.Members.Count <= AzureSqlDatabasesPerRun)
+        {
+            return null;
+        }
+
+        var read = signals.Select(s => s.SourceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var without = state.Members.Count(m => !read.Contains(m.MemberId));
+        return without == 0 ? null : without;
+    }
+
     /// <summary>The rows plus the window's event count under the same kind filter.</summary>
     public readonly record struct PgInstanceEventsPage(IReadOnlyList<PgInstanceEventRow> Rows, int WindowTotal);
 
@@ -93,17 +115,21 @@ public static class DarlingPgInstanceEventsReader
         AND   e.event_time <= $3
         AND   e.collection_time >= $2
         AND   ($4::text IS NULL OR e.event_kind = $4)
-        AND   (NOT $6::boolean OR COALESCE(e.event_kind, 'other') <> 'other' OR e.categories ILIKE '%configuration change%')
+        AND   (NOT $6::boolean OR COALESCE(e.event_kind, 'other') <> 'other' OR e.categories ILIKE '%configuration change%'
+               OR (e.source_type IN ('cloudsql-instance', 'alloydb-instance', 'alloydb-cluster') AND lower(e.categories) = 'update')
+               OR (e.source_type IN ('flexible-server', 'horizondb-cluster')
+                   AND lower(e.categories) IN ('flexibleservers/write', 'flexibleservers/configurations/write', 'clusters/write', 'clusters/pools/write')))
         ORDER BY e.event_time DESC, e.source_id
         LIMIT $5
         """;
 
     /// <summary>
     /// The newest datapoint per signal and source in the window (#12056), from <c>pg_instance_metrics</c>. A signal that stopped publishing
-    /// keeps its last datapoint with its own <c>metric_time</c>, which the tool shows.
+    /// keeps its last datapoint with its own <c>metric_time</c>, which the tool shows. Sources compare without case: stored rows can carry an
+    /// RDS identifier in the case the host name was typed in (#13384).
     /// </summary>
     public const string SignalsSql = """
-        SELECT DISTINCT ON (m.source_id, m.metric_name)
+        SELECT DISTINCT ON (lower(m.source_id), m.metric_name)
             m.source_id,
             m.metric_name,
             m.metric_value,
@@ -114,7 +140,7 @@ public static class DarlingPgInstanceEventsReader
         AND   m.metric_time > $2
         AND   m.metric_time <= $3
         AND   m.collection_time >= $2
-        ORDER BY m.source_id, m.metric_name, m.metric_time DESC
+        ORDER BY lower(m.source_id), m.metric_name, m.metric_time DESC
         """;
 
     /// <summary>
@@ -289,6 +315,7 @@ public static class DarlingPgInstanceEventsReader
     /// The events of the window, newest first. <paramref name="excludeOther"/> leaves out the routine events <c>RdsEventsReader.Classify</c> sorts
     /// into <c>other</c> (the daily automated backup, for one), for the Daily Health Report (#12056). A storage, class or Multi-AZ change is
     /// <c>other</c> too, but RDS files it under "configuration change", so it stays (#13242).
+    /// A settings change at Google or Azure has the operation's own name as its category, so it stays by that name (#13419).
     /// </summary>
     public static async Task<PgInstanceEventsPage> GetEventsAsync(
         NpgsqlDataSource dataSource,

@@ -40,7 +40,7 @@ public static partial class PgTargetAdvice
             "minutes. The same head across three or more captures amplifies; the engine's own log_lock_waits lines " +
             "and the blocked-session anomaly corroborate.",
         Remediation:
-            "The remedy depends on the head's STATE. Idle in transaction: an application finished a statement and " +
+            "The remedy depends on the head's STATE. A prepared transaction: COMMIT PREPARED or ROLLBACK PREPARED. Idle in transaction: an application finished a statement and " +
             "never committed, fix the code path (commit or roll back before the connection returns to its pool); " +
             "idle_in_transaction_session_timeout ends such a session and ROLLS ITS WORK BACK. Active: a statement is " +
             "holding locks while it runs, shorten it, break the batch up, or take locks in a consistent order across " +
@@ -139,10 +139,12 @@ public static partial class PgTargetAdvice
         var deadlockTimeoutFromSnapshot = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingDeadlockTimeoutFromSnapshotKey) > 0;
         var hasPeakAge = fact.Metadata.TryGetValue("peak_age_s", out var peakAgeSeconds);
         var hasLastSeen = fact.Metadata.TryGetValue("head_last_seen_age_s", out var lastSeenSeconds);
-        var head = string.IsNullOrEmpty(fact.ObjectName) ? "an unnamed application" : fact.ObjectName;
+        /* pg_blocking_pids() gives pid 0 for a prepared transaction, which has no session, state or statement (#13449). */
+        var headPrepared = fact.Metadata.TryGetValue(PgTargetScorer.BlockingHeadPidKey, out var storedPid) && storedPid == 0;
+        var head = headPrepared ? "A prepared transaction" : string.IsNullOrEmpty(fact.ObjectName) ? "an unnamed application" : fact.ObjectName;
         var database = string.IsNullOrEmpty(fact.DatabaseName) ? string.Empty : $" in {fact.DatabaseName}";
         var isRecurring = recurring >= PgTargetScorer.BlockingPersistenceCaptures;
-        var state = headIdle ? "idle in transaction" : "running a statement";
+        var state = headPrepared ? "with no session" : headIdle ? "idle in transaction" : "running a statement";
 
         var inv = new StringBuilder();
         inv.Append(CultureInfo.InvariantCulture,
@@ -154,7 +156,11 @@ public static partial class PgTargetAdvice
         if (cycles > 0)
             inv.Append(CultureInfo.InvariantCulture,
                 $" {cycles:0} {(cycles == 1 ? "capture" : "captures")} contained a cycle with no head: a deadlock in flight, which the engine's detector breaks within deadlock_timeout; the deadlock family reports those.");
-        if (headIdle)
+        if (headPrepared)
+        {
+            inv.Append(" The head was a PREPARED TRANSACTION: PREPARE TRANSACTION ran and nobody has finished it, so it keeps every lock it took, across a restart too, and there is no session to end.");
+        }
+        else if (headIdle)
         {
             inv.Append(" The head was IDLE IN TRANSACTION: it had finished its last statement and was waiting on the client, holding every row and relation lock it had taken, the waiters are queued behind work nobody is doing, and the lever is the application, not the query.");
             if (factsByKey.TryGetValue(PgTargetFactKeys.IdleInTransaction, out var parked) && parked.BaseSeverity > 0)
@@ -189,7 +195,11 @@ public static partial class PgTargetAdvice
             $" The bars are {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)} of blocked wait: unmeasured, chosen and not read from the fleet (threshold_lineage = 0); deadlock_timeout on this server is {FormatDuration(deadlockTimeoutMs)}{(deadlockTimeoutFromSnapshot ? " (from the config snapshot)" : " (the engine default, no snapshot named it)")}, so every wait this finding describes outlived it many times over.");
 
         var rem = new StringBuilder();
-        if (headIdle)
+        if (headPrepared)
+        {
+            rem.Append("Find it in pg_prepared_xacts (gid, prepared, owner, database), then run COMMIT PREPARED or ROLLBACK PREPARED with its gid in that database. Check with the owner of the transaction manager which of the two is right.");
+        }
+        else if (headIdle)
         {
             rem.Append(CultureInfo.InvariantCulture,
                 $"The lever is the application behind {head}: commit or roll back before the connection returns to its pool, an ORM session open across a request, a job waiting on another service inside a transaction, autocommit off. idle_in_transaction_session_timeout ends such a session past the interval and ROLLS ITS WORK BACK, so set it above the longest pause the application makes on purpose; pg_terminate_backend({headPid:0}) does the same to this one session now.");
@@ -206,7 +216,7 @@ public static partial class PgTargetAdvice
         {
             Headline = string.Format(CultureInfo.InvariantCulture,
                 "{0} headed a blocking chain {1}: {2:0} {3} queued behind it, the longest blocked for {4}",
-                head, state == "idle in transaction" ? "while idle in transaction" : "while running a statement",
+                head, headPrepared ? "until someone finishes it" : headIdle ? "while idle in transaction" : "while running a statement",
                 headBlocked, headBlocked == 1 ? "session" : "sessions", FormatDuration(blockedMs)),
             Investigation = inv.ToString(),
             Remediation = rem.ToString(),

@@ -36,13 +36,21 @@ internal static class PgBouncerSignIn
         return addresses.Select(a => new PgBouncerConsoleOptions(a.Host, a.Port, username, password, tls)).ToList();
     }
 
-    /// <summary>The PgBouncer mode, or the entry's when that is blank, read as a PostgreSQL target's is.</summary>
-    private static PgBouncerTlsMode TlsMode(MonitoredServer server) =>
-        MonitoredServerConnection.PostgresSslMode(
-            PgBouncerSettings.Normalize(server.PgBouncerEncryptMode) ?? server.EncryptMode, server.TrustServerCertificate) switch
+    /// <summary>An explicit Strict always checks the certificate. Any other mode, or the entry's when PgBouncer's is blank, is read as a
+    /// PostgreSQL target's is.</summary>
+    private static PgBouncerTlsMode TlsMode(MonitoredServer server)
+    {
+        var mode = PgBouncerSettings.Normalize(server.PgBouncerEncryptMode);
+        if (string.Equals(mode, "Strict", StringComparison.OrdinalIgnoreCase))
+        {
+            return PgBouncerTlsMode.VerifyFull;
+        }
+
+        return MonitoredServerConnection.PostgresSslMode(mode ?? server.EncryptMode, server.TrustServerCertificate) switch
         {
             SslMode.Prefer => PgBouncerTlsMode.Optional,
             SslMode.Require => PgBouncerTlsMode.Require,
             _ => PgBouncerTlsMode.VerifyFull,
         };
+    }
 }

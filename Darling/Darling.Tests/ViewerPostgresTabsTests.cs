@@ -238,6 +238,35 @@ public sealed class ViewerPostgresTabsTests
 
     /// <summary>On AURORA the same two collectors are not a gap at all — proving the row's state is derived
     /// from the engine rather than from the collector's name.</summary>
+    [Theory]
+    [InlineData(MonitoredEngineKind.CloudSqlPostgres)]
+    [InlineData(MonitoredEngineKind.AlloyDbPostgres)]
+    [InlineData(MonitoredEngineKind.AzurePostgres)]
+    public void TheOverviewGrid_CallsACloudCollectorWithoutItsResourceAGap_NotAFault(string engineKind)
+    {
+        string[] cloud = ["pg_cpu_utilization", "pg_instance_events", "pg_instance_metrics"];
+        List<ViewerDataService.PostgresCollectorHealthRow> Build(CollectorAddresses addresses) =>
+            ViewerDataService.BuildPostgresCollectorHealth(Server(engineKind), ViewerPostgresTabs.PostgresCollectors(), [], addresses: addresses)
+                .Where(r => cloud.Contains(r.Collector)).ToList();
+
+        Assert.All(Build(new CollectorAddresses(null, null)), r => Assert.True(r is { IsPermanentGap: true, IsFault: false }, r.Collector));
+        Assert.All(Build(new CollectorAddresses(null, null, GoogleResourceName: "n", AzureResourceId: "i")), r => Assert.True(r is { IsPermanentGap: false, IsFault: true }, r.Collector));
+        Assert.Superset(cloud.ToHashSet(), FleetEngineGatedCollectors.For(0, engineKind, default, addresses: new CollectorAddresses(null, null)));
+    }
+
+    [Fact]
+    public void TheOverviewGrid_CallsAnRdsCollectorThatStopped_Stopped()
+    {
+        var last = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var row = ViewerDataService.BuildPostgresCollectorHealth(
+            Server(MonitoredEngineKind.Postgres), ViewerPostgresTabs.PostgresCollectors(), [], rdsEndpointRan: ["pg_instance_events"],
+            stoppedAt: new Dictionary<string, DateTime> { ["pg_instance_events"] = last }).Single(r => r.Collector == "pg_instance_events");
+
+        Assert.Equal("Stopped", row.Status);
+        Assert.Equal(last, row.LastRunUtc);
+        Assert.True(row.IsFault);
+    }
+
     [Fact]
     public void TheOverviewGrid_DoesNotCallAnAuroraCollectorAGap_OnAurora()
     {
@@ -328,7 +357,8 @@ public sealed class ViewerPostgresTabsTests
             Assert.True(row.IsPermanentGap, name);
             Assert.False(row.IsFault, name);
             Assert.Equal("Not collected on this engine", row.Status);
-            Assert.Contains("Aurora or RDS endpoint", row.Explanation, StringComparison.Ordinal);
+            Assert.Contains("Amazon RDS", row.Explanation, StringComparison.Ordinal);
+            Assert.Equal(name == "pg_cpu_utilization", row.Explanation.Contains("Google Cloud", StringComparison.Ordinal));
         }
 
         var rds = ViewerDataService.BuildPostgresCollectorHealth(
@@ -1004,6 +1034,42 @@ public sealed class ViewerPostgresTabsTests
     /// Reader row type -> the display class that renders it. Named explicitly rather than matched by
     /// convention, because a naming rule would silently pass a projection that was never wired up.
     /// </summary>
+    private static DarlingPgWriteStatsReader.PgSlruRow Slru(string name, long hit, long read, bool leftOut = false) =>
+        new(name, hit, read, 3, 4, 5, 6, Samples: 2, ResetDuringWindow: false, LeftOut: leftOut, FirstSampleUtc: new DateTime(2026, 1, 5, 14, 30, 0, DateTimeKind.Utc));
+
+    [Fact]
+    public void SlruRows_ListEachCache_AndDoNotJudgeAQuietOne()
+    {
+        var rows = PgDisplay.SlruRows("ok", [Slru("Subtrans", 15_000, 5_000), Slru("Notify", 1, 9), Slru("Serial", 0, 0)]);
+
+        Assert.Equal(["Subtrans", "Notify", "Serial"], rows.Select(r => r.Name));
+        Assert.Equal((15_000L, 5_000L, 3L, 4L, 5L, 6L),
+            (rows[0].BlksHit, rows[0].BlksRead, rows[0].BlksZeroed, rows[0].BlksWritten, rows[0].Flushes, rows[0].Truncates));
+        Assert.Equal(new double?[] { 25, null, null }, rows.Select(r => r.ReadPctSort));
+        Assert.DoesNotContain("90", rows[1].ReadPct, StringComparison.Ordinal);
+        Assert.Equal("--", rows[2].ReadPct);
+        Assert.NotEqual(rows[1].ReadPct, rows[2].ReadPct);
+    }
+
+    /// <summary>Zeros of a cache that did not move, or was sampled once, are not listed: the panel's line says which it is.</summary>
+    [Fact]
+    public void SlruNote_KeepsTheStatusesApart_AndNamesTheObservedTime()
+    {
+        var idle = new[] { new DarlingPgWriteStatsReader.PgSlruRow("Subtrans", 0, 0, 0, 0, 0, 0, 1, false, FirstSampleUtc: new DateTime(2026, 1, 5, 14, 30, 0, DateTimeKind.Utc)) };
+        var notes = new[] { "not_collected", "no_sample_yet", "no_change" }
+            .ToDictionary(s => s, s => PgDisplay.SlruNote(s, idle, MonitoredEngineKind.Postgres, 12, _ => "OBSERVED-TIME"));
+
+        Assert.All(notes.Keys, s => Assert.Empty(PgDisplay.SlruRows(s, idle)));
+        Assert.Equal(3, notes.Values.Select(n => n.Short).Distinct(StringComparer.Ordinal).Count());
+        Assert.All(notes.Values, n => Assert.InRange(n.Short.Length, 1, 110));
+        Assert.Contains("OBSERVED-TIME", notes["no_change"].Full, StringComparison.Ordinal);
+        Assert.DoesNotContain("slru_observed_from", notes["no_change"].Full, StringComparison.Ordinal);
+
+        Assert.Equal("", PgDisplay.SlruNote("ok", [Slru("Subtrans", 9, 1)], MonitoredEngineKind.Postgres, 16, _ => "").Short);
+        Assert.NotEqual("", PgDisplay.SlruNote("ok", [Slru("Subtrans", 9, 1, leftOut: true)], MonitoredEngineKind.Postgres, 16, _ => "").Short);
+        Assert.Contains("Aurora", PgDisplay.SlruNote("ok", [Slru("Subtrans", 9, 1)], MonitoredEngineKind.AuroraPostgres, 16, _ => "").Short, StringComparison.Ordinal);
+    }
+
     private static IReadOnlyList<(Type Reader, Type Display)> ProjectionPairs() => new[]
     {
         (typeof(DarlingPgXminReader.PgXminRow), typeof(PgDisplay.XminRow)),
@@ -1011,6 +1077,7 @@ public sealed class ViewerPostgresTabsTests
         (typeof(DarlingPgWraparoundReader.PgWraparoundRow), typeof(PgDisplay.WraparoundRow)),
         (typeof(DarlingPgWaitReader.PgWaitRow), typeof(PgDisplay.WaitRow)),
         (typeof(DarlingPgIoReader.PgIoRow), typeof(PgDisplay.IoRow)),
+        (typeof(DarlingPgWriteStatsReader.PgSlruRow), typeof(PgDisplay.SlruRow)),
         (typeof(DarlingPgSlotReader.PgSlotRow), typeof(PgDisplay.SlotRow)),
         (typeof(DarlingPgBlockingReader.PgBlockingChainRow), typeof(PgDisplay.ChainRow)),
         (typeof(DarlingPgBlockingReader.PgBlockingCycleRow), typeof(PgDisplay.CycleRow)),
@@ -1030,6 +1097,12 @@ public sealed class ViewerPostgresTabsTests
             ["PgStatementRow.JitMeasuredExecTimeMs"] = "not shown: it is only the denominator of the JIT share (the execution time of the intervals whose JIT time could be differenced), and the grid shows the JIT time itself (#12054)",
             ["PgStatementRow.MeanExecTimeMs"] = "not shown: it is only the basis StddevExecTimeMs is read against (the mean of the calls whose deviation could be differenced), and the Avg column already shows the window's mean (#12054)",
             ["PgWaitRow.IsIdleExtensionWait"] = "not shown: it only leaves the idle wait out of the totals the web shares divide by, and the grid names the wait itself (#13286)",
+            ["PgSlruRow.Samples"] = "the panel's line: it is part of what makes the status no_sample_yet",
+            ["PgSlruRow.HasBase"] = "the panel's line: it is part of what makes the status no_sample_yet",
+            ["PgSlruRow.Moved"] = "the panel's line: it is what makes the status ok",
+            ["PgSlruRow.ResetDuringWindow"] = "the panel's line, which says the figures can be low",
+            ["PgSlruRow.LeftOut"] = "the panel's line, which says the figures can be low",
+            ["PgSlruRow.FirstSampleUtc"] = "the panel line's tooltip: the time a no_change window is observed from",
             ["PgXminRow.IsWinner"] = "IsWinnerText — rendered as a word rather than True/False",
             ["PgXminRow.SamplesAsWinner"] = "WinnerShare — '58 of 60 captures' says more than either half alone",
             ["PgXminRow.Samples"] = "not shown: it is only the captures in which this source recorded a holder, not the window's capture count that WinnerShare divides by (#8014)",
