@@ -449,6 +449,7 @@ public static class CollectorRuntimePrecondition
     /// <param name="observedUtc">When that run happened.</param>
     /// <param name="watched">The verdict on the range the read asked for (#12948), or null for a read with no range. One clean run is
     /// no all-clear for a range that was not watched to its ends.</param>
+    /// <param name="quoteRun">False for a past range that the run given here is outside of: its time is then left out (#13447).</param>
     public static string? HealthyEmptyMessage(
         string serverName,
         string collectorName,
@@ -456,13 +457,25 @@ public static class CollectorRuntimePrecondition
         string? status,
         string? errorMessage,
         DateTime? observedUtc,
-        WatchVerdict? watched = null)
+        WatchVerdict? watched = null,
+        bool quoteRun = true)
     {
         if (observedUtc is not DateTime at
             || !string.Equals(status, "SUCCESS", StringComparison.OrdinalIgnoreCase)
             || (!string.IsNullOrWhiteSpace(errorMessage) && !CollectorMeasurementNote.IsMeasurementsOnly(errorMessage)))
         {
             return null;
+        }
+
+        if (!quoteRun)
+        {
+            return watched is { IsAllClear: false }
+                ? string.Format(CultureInfo.InvariantCulture, "No {0} are stored for {1}. {2}", what, serverName, watched.Sentence)
+                : string.Format(
+                    CultureInfo.InvariantCulture,
+                    "No {0} are stored for {1}, and that is a true negative rather than missing data: the {2} collector watched this range. "
+                    + "get_collection_health shows the run history.",
+                    what, serverName, collectorName);
         }
 
         if (watched is { IsAllClear: false })

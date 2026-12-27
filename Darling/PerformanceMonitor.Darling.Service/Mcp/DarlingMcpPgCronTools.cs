@@ -107,7 +107,8 @@ public sealed class DarlingMcpPgCronTools
                 if (reported > 0 && installed == 0 && !refused && past)
                 {
                     return McpHelpers.Status(CollectorRuntimePrecondition.StatusWord,
-                        $"At the end of this range pg_cron was not installed on {resolved.DisplayName}: no database reported the extension then, so there were no pg_cron jobs to read.");
+                        $"At the end of this range pg_cron was not installed on {resolved.DisplayName}: no database reported the extension then, so there were no pg_cron jobs to read.",
+                        new { past_range = true });
                 }
 
                 if (reported > 0 && installed == 0 && !refused)

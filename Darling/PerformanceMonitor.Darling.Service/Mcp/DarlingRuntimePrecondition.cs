@@ -354,14 +354,17 @@ ORDER BY lower(database_name), database_name";
         string? status;
         string? errorMessage;
         DateTime? observedUtc;
+        var quoteRun = true;
 
         try
         {
             (status, errorMessage, observedUtc) =
                 await ReadOutcomeForAsync(postgres, serverId, collectorName, range, cancellationToken);
-            /* #13447: with no run inside a past range the judge below says that nothing watched it. */
+            /* #13447: no run in the range answers (there is none, or its refusal was outweighed), so the newest run of all says whether
+               the collector is healthy. For a past range its time is not quoted. */
             if (status is null && range is not null)
             {
+                quoteRun = !WatchedRange.IsPast(range);
                 (status, errorMessage, observedUtc) = await ReadLatestOutcomeAsync(postgres, serverId, collectorName, cancellationToken);
             }
         }
@@ -370,7 +373,7 @@ ORDER BY lower(database_name), database_name";
             return null;
         }
 
-        var message = CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        var message = CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, quoteRun: quoteRun);
         if (message is null || range is not { } asked)
         {
             return message is null ? null : new HealthyEmpty(message, null);
@@ -380,7 +383,7 @@ ORDER BY lower(database_name), database_name";
         var watched = await CollectorWatchReader.JudgeAsync(
             postgres, serverId, null, collectorName, asked.StartUtc, asked.EndUtc, cancellationToken: cancellationToken);
         return new HealthyEmpty(
-            CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, watched)!,
+            CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, watched, quoteRun)!,
             watched.IsAllClear ? null : watched.State);
     }
 
@@ -509,9 +512,11 @@ ORDER BY lower(database_name), database_name";
             return null;
         }
 
+        var past = endUtc is { } end && WatchedRange.EndsInThePast(end, DateTime.UtcNow);
         var message = CollectorRuntimePrecondition.QueryStoreDisabledMessage(
-            serverName, states, observedUtc, endUtc is { } end && WatchedRange.EndsInThePast(end, DateTime.UtcNow));
-        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.QueryStoreDisabledStatusWord(states), message);
+            serverName, states, observedUtc, past);
+        return message is null ? null : McpHelpers.Status(
+            CollectorRuntimePrecondition.QueryStoreDisabledStatusWord(states), message, past ? new { past_range = true } : null);
     }
 
     /// <summary>

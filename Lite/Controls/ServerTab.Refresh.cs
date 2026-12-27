@@ -42,7 +42,30 @@ public partial class ServerTab : UserControl
     }
 
     private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
-        ShowWatchedGridNoteAsync(BlockedProcessReportGrid, "blocked_process_report", rowCount, "No blocked process reports in this window.", range);
+        ShowGridNoteAsync(BlockedProcessReportGrid, rowCount, "No blocked process reports in this window.", () =>
+            BlockedProcessGridNoteAsync(_dataService, _serverId, () => GridNoteAsync("blocked_process_report", range),
+                range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion));
+
+    /// <summary>
+    /// The note of the empty Blocked Process Reports grid, or null. The grid also lists DMV snapshot rows, so either collector watches
+    /// it, and <paramref name="reportNote"/>, about the report collector alone, gives way to a snapshot collector that watched the
+    /// range (#13447).
+    /// </summary>
+    internal static async System.Threading.Tasks.Task<string?> BlockedProcessGridNoteAsync(
+        LocalDataService dataService, int serverId, Func<System.Threading.Tasks.Task<string?>> reportNote, DateTime startUtc, DateTime endUtc,
+        TimeZoneInfo zone, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind, int sqlMajorVersion)
+    {
+        var note = await reportNote();
+        if (note is not null
+            && !(await System.Threading.Tasks.Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, "dmv_blocking_snapshot", startUtc, endUtc,
+                t => PerformanceMonitor.Ui.DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")))).OutweighsRefusal)
+        {
+            return note;
+        }
+
+        return (await JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone,
+            awsRdsKind: awsRdsKind, sqlMajorVersion: sqlMajorVersion, overRows: false))?.Sentence;
+    }
 
     private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
         ShowWatchedGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, "No active queries in this window.", range);

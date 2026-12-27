@@ -133,11 +133,12 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     [InlineData("health", "SUCCESS", "SUCCESS", 3, "empty", "PERMISSIONS", true)]
     [InlineData("query_store_trend", "SUCCESS", "PERMISSIONS", 3, "empty", "PERMISSIONS", true, 2, 40)]
     [InlineData("query_store_trend", "SUCCESS", "PERMISSIONS", 3, "empty", "PERMISSIONS", true, 24, 240)]
+    [InlineData("query_store_trend", "SUCCESS", "SUCCESS", 3, "empty", "PERMISSIONS", true, 2, 40)]
     public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays_AgainstDevPostgres(
         string read, string? then, string today, int endedDaysAgo, string status, string? atItsEnd = null, bool readBackAfterIt = false, int hours = 24, int refusedMinutes = 240)
     {
         var collector = read switch { "health" => "system_health_events", "analyze_window" => "tempdb_stats", _ => "query_store" };
-        var name = $"darling-mcp-past-{read}-{then}-{endedDaysAgo}-{atItsEnd}-{readBackAfterIt}-{hours}";
+        var name = $"darling-mcp-past-{read}-{then}-{today}-{endedDaysAgo}-{atItsEnd}-{readBackAfterIt}-{hours}";
         await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
         {
             var ct = TestContext.Current.CancellationToken;
@@ -190,6 +191,8 @@ VALUES ($1, $2, $3, $4, $5, 1, 1, 'Regular', $2, 10, 1000, 1000, 1)",
                 var readBack = readBackAfterIt && !(TimeSpan.FromMinutes(refusedMinutes) > CollectorWatchRules.MaxCatchup(collector));
                 Assert.Equal(!readBack, json.Contains(" was watched, and nothing was found in it.", StringComparison.Ordinal));
                 Assert.DoesNotContain("refused then", json, StringComparison.Ordinal);
+                /* The run that says the collector is healthy is today's, so a past range does not quote its time. */
+                Assert.DoesNotContain(now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC", json, StringComparison.Ordinal);
             }
 
             if (status == "precondition" && endedDaysAgo != 0)
@@ -241,6 +244,10 @@ VALUES ($1, $2, $3, $4, $5, 1, 1, 'Regular', $2, 10, 1000, 1000, 1)",
 
             Assert.True(named == (DarlingMcpTestData.StatusOf(json) == "precondition"), json);
             Assert.Equal(named, json.Contains("At the end of this range Query Store was not recording", StringComparison.Ordinal));
+            if (named)
+            {
+                Assert.True(JsonDocument.Parse(json).RootElement.GetProperty("hints").GetProperty("past_range").GetBoolean());
+            }
         });
     }
 

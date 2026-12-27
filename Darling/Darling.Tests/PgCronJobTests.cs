@@ -506,6 +506,7 @@ public sealed class PgCronJobLiveTests
             }, DateTime.UtcNow.AddDays(-3).AddMinutes(5).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture));
             Assert.Equal("precondition", DarlingMcpTestData.StatusOf(json));
             Assert.Contains(says, json, StringComparison.Ordinal);
+            Assert.True(System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("hints").GetProperty("past_range").GetBoolean(), json);
             Assert.DoesNotContain("GRANT ", json, StringComparison.Ordinal);
             Assert.DoesNotContain("CREATE ", json, StringComparison.Ordinal);
         }

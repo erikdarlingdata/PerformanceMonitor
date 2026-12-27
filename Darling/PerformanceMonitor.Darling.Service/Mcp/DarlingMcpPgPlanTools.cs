@@ -390,7 +390,7 @@ public sealed class DarlingMcpPgPlanTools
             {
                 /* #12340: the engine and capture readiness answers analyze_pg_plan gives come first. plan_expired says a plan was held and aged out,
                    which is false for a SQL Server target and for a server whose capture was never set up. */
-                var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
+                var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, null, cancellationToken);
                 if (notReady != null) return notReady;
 
                 return PlanExpiredStatus(wantedQueryId, expired.Select(s => (s.Side, s.Prefix)).ToList());
@@ -732,7 +732,7 @@ public sealed class DarlingMcpPgPlanTools
     /// Internal and called by qualified name so the payload contract source check reads it as a status producer.
     /// </summary>
     internal static async Task<string?> CaptureNotSetUpStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string displayName, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string displayName, (DateTime StartUtc, DateTime EndUtc)? range, CancellationToken cancellationToken)
     {
         var gated = await DarlingEngineCapability.NotCollectedStatusAsync(
             postgres, serverId, displayName, "pg_plan_capture", cancellationToken)
@@ -743,7 +743,7 @@ public sealed class DarlingMcpPgPlanTools
         }
 
         var precondition = await DarlingRuntimePrecondition.StatusAsync(
-            postgres, serverId, displayName, "pg_plan_capture", cancellationToken);
+            postgres, serverId, displayName, "pg_plan_capture", range, cancellationToken);
 
         /* #8982: pg_plan_capture declares no extension, so its EXTENSION_MISSING run is the stand-down it records when readiness says
            auto_explain is not loaded. The readiness answer below names every unmet facet, which says more than that one run, so it
@@ -752,7 +752,7 @@ public sealed class DarlingMcpPgPlanTools
            generic missing-extension text. */
         var stoodDownOnReadiness = precondition != null
             && string.Equals(
-                await DarlingRuntimePrecondition.LatestStatusAsync(postgres, serverId, "pg_plan_capture", cancellationToken),
+                await DarlingRuntimePrecondition.LatestStatusAsync(postgres, serverId, "pg_plan_capture", range, cancellationToken),
                 PerformanceMonitor.Collectors.CollectorRuntimePrecondition.ExtensionMissingStatus,
                 StringComparison.OrdinalIgnoreCase);
 
@@ -788,7 +788,7 @@ public sealed class DarlingMcpPgPlanTools
         NpgsqlDataSource postgres, int serverId, string serverName, string displayName, long? wantedQueryId, int hoursBack,
         DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken = default)
     {
-        var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, serverId, displayName, cancellationToken);
+        var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, serverId, displayName, (start, end), cancellationToken);
         if (notReady != null)
         {
             return notReady;
