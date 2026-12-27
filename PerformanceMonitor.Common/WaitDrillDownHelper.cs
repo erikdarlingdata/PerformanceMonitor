@@ -99,7 +99,7 @@ public static class WaitDrillDownHelper
         {
             var parts = new List<string>(2);
             if (SnapshotCount > ChainSnapshotCap)
-                parts.Add(string.Create(CultureInfo.InvariantCulture, $"blocking chains read from the {ChainSnapshotCap:N0} snapshots with the most waiting requests of {SnapshotCount:N0}"));
+                parts.Add(string.Create(CultureInfo.InvariantCulture, $"blocking chains read from the {ChainSnapshotCap:N0} snapshots with the most waiting requests of {SnapshotCount:N0}, so {SnapshotCount - ChainSnapshotCap:N0} {CountText.WasOrWere(SnapshotCount - ChainSnapshotCap)} left out"));
             if (Heads.Count > HeadBlockerCap)
                 parts.Add(string.Create(CultureInfo.InvariantCulture, $"{lead} the {HeadBlockerCap:N0} head blockers with the most blocked sessions of {Heads.Count:N0}"));
             return string.Join(", ", parts);
@@ -236,6 +236,13 @@ public static class WaitDrillDownHelper
                 new(WaitCategory.Filtered, "WaitTimeMs", "Filtered by wait type")
         };
     }
+
+    /// <summary>
+    /// #13662: the wait type when a drill-down on it lists the requests that wait on it, else null. The other kinds list every query of the
+    /// window or the head blockers, so naming them as a filter does not reach a row of that wait.
+    /// </summary>
+    public static string? ListedByItsWait(string? waitType) =>
+        !string.IsNullOrEmpty(waitType) && Classify(waitType.ToUpperInvariant()).Category == WaitCategory.Filtered ? waitType : null;
 
     /// <summary>
     /// Walks blocking chains to find head blockers. Returns lightweight HeadBlockerInfo records, so callers look up the

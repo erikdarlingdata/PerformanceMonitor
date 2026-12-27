@@ -261,7 +261,8 @@ public sealed partial class McpSessionTools
             McpResponseBudget.ReadOnFilter[] splitFilters =
             [
                 new("database_name", i => shown[i].DatabaseName),
-                new("wait_type", i => shown[i].WaitType),
+                /* #13662: with related set, only some wait types open a page of their own. */
+                new("wait_type", i => view == null ? shown[i].WaitType : WaitDrillDownHelper.ListedByItsWait(shown[i].WaitType)),
                 /* blocking_only keeps the waiting rows and their blockers. */
                 new("blocking_only", _ => null, (left, row) => shown[left].BlockingSessionId > 0 && shown[row].BlockingSessionId <= 0 && !shown[row].IsHeadBlocker),
             ];
