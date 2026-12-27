@@ -61,12 +61,12 @@ public sealed class ActiveQueriesHeadBlockerTests : IClassFixture<SharedDuckDbFi
         await InsertAsync(at.AddMinutes(-1), Head, "WAITFOR DELAY '00:10:00'", blockedBy: 0);
     }
 
-    private Task InsertAsync(DateTime at, int session, string text, int blockedBy, string database = "TestDb") => ExecAsync(@"
+    private Task InsertAsync(DateTime at, int session, string text, int blockedBy, string database = "TestDb", string? wait = null, string program = "Orders.Api") => ExecAsync(@"
 INSERT INTO query_snapshots
     (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status,
      blocking_session_id, wait_type, cpu_time_ms, total_elapsed_time_ms, program_name, request_id)
-VALUES ($1, $2, $3, $4, $5, $9, $6, 'suspended', $7, $8, 10, 300000, 'Orders.Api', 0)",
-        _nextId--, DateTime.SpecifyKind(at, DateTimeKind.Unspecified), _serverId, ServerName, session, text, blockedBy, blockedBy > 0 ? "LCK_M_S" : null, database);
+VALUES ($1, $2, $3, $4, $5, $9, $6, 'suspended', $7, $8, 10, 300000, $10, 0)",
+        _nextId--, DateTime.SpecifyKind(at, DateTimeKind.Unspecified), _serverId, ServerName, session, text, blockedBy, wait ?? (blockedBy > 0 ? "LCK_M_S" : null), database, program);
 
     [Fact]
     public async Task TheGridRead_KeepsTheWaitforHeadBlocker_AndDropsTheIdleShell()
@@ -111,6 +111,42 @@ VALUES ($1, $2, $3, $4, $5, $9, $6, 'suspended', $7, $8, 10, 300000, 'Orders.Api
 
         Assert.Equal(new[] { Head, Victim, Reader }, grid.Select(r => r.SessionId).Order());
         Assert.Equal(new[] { Head, Victim, Reader }, page.Select(r => r.SessionId).Order());
+    }
+
+    /// <summary>#13804: the strip's sums are the list's rows, whatever the picked databases and the monitor switch, and the wait drill-down takes those sessions too.</summary>
+    [Fact]
+    public async Task TheStripAndTheWaitDrillDown_TakeTheListsSessions()
+    {
+        var at = DateTime.UtcNow.AddMinutes(-5);
+        await InsertAsync(at, Head, "waitfor delay '00:10:00'", blockedBy: 0, wait: "WAITFOR");
+        await InsertAsync(at, Victim, "SELECT 1", blockedBy: Head, "OtherDb");
+        await InsertAsync(at, IdleShell, "WAITFOR DELAY '00:10:00'", blockedBy: 0, wait: "WAITFOR");
+        await InsertAsync(at, Reader, "SELECT 2", blockedBy: 0);
+        await InsertAsync(at, Reader + 1, "waitfor delay '00:10:00'", blockedBy: 0, "OtherDb", wait: "WAITFOR");
+        await InsertAsync(at, Reader + 2, "SELECT 3", blockedBy: 0, program: PerformanceMonitor.Common.MonitorApplicationNames.Darling);
+        await InsertAsync(at, Reader + 3, null!, blockedBy: 0);
+        await InsertAsync(at.AddMinutes(-1), Head, "WAITFOR DELAY '00:10:00'", blockedBy: 0, wait: "WAITFOR");
+
+        foreach (var (databases, includeMonitor, expected) in new (string[]?, bool, int[])[]
+        {
+            (null, false, [Head, Victim, Reader, Reader + 3]),
+            (null, true, [Head, Victim, Reader, Reader + 2, Reader + 3]),
+            (["TestDb"], false, [Head, Reader, Reader + 3]),
+        })
+        {
+            var list = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, hoursBack: 1, databaseNames: databases, includeMonitor: includeMonitor);
+            var strip = await _dataService.GetActiveQuerySlicerDataAsync(_serverId, 1, databaseNames: databases, includeMonitor: includeMonitor);
+            Assert.Equal(expected, list.Select(r => r.SessionId).Order());
+            Assert.Equal(list.Count, strip.Sum(b => b.SessionCount));
+            Assert.Equal(list.Sum(r => r.TotalElapsedTimeMs), strip.Sum(b => b.TotalElapsed));
+            Assert.Equal(list.Sum(r => r.CpuTimeMs), strip.Sum(b => b.TotalCpu));
+        }
+
+        var byWait = Assert.Single(await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, "WAITFOR", hoursBack: 1));
+        Assert.Equal((Head, 1L, 1), (byWait.SessionId, byWait.MatchedRowCount, byWait.BlockedSessionCount));
+        var inRange = await _dataService.GetAllQuerySnapshotsInRangeAsync(_serverId, hoursBack: 1);
+        Assert.Equal(new[] { Head, Victim, Reader, Reader + 3 }, inRange.Select(r => r.SessionId).Order());
+        Assert.All(inRange, r => Assert.Equal(4, r.MatchedRowCount));
     }
 
     [Fact]
