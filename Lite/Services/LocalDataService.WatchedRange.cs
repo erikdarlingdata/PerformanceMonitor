@@ -87,6 +87,27 @@ SELECT prior.t, (SELECT COUNT(*) FROM runs WHERE lost AND runs.t > (SELECT t FRO
 FROM prior";
 
     /// <summary>
+    /// The first good run after the end, whether it is fresh, and the lost runs before it: $1 server_id, $2 collector, $3 end,
+    /// $4 <see cref="WatchedRange.LaterRunUntil"/> (#13645). Twin of <c>CollectorWatchReader.LaterRunSql</c>.
+    /// </summary>
+    internal const string CollectorLaterRunSql = @"
+WITH runs AS (
+    SELECT collection_time AS t, " + CollectorWatchRules.GoodRunPredicateSql + @" AS good, " + CollectorWatchRules.LostRunPredicateSql + @" AS lost,
+           " + CollectorWatchRules.RestartedRunPredicateSql + @" AS fresh
+    FROM v_collection_log
+    WHERE server_id = $1
+    AND   collector_name = $2
+    AND   collection_time > $3
+    AND   collection_time <= $4
+), later AS (
+    SELECT MIN(t) AS t, arg_min(fresh, t) AS fresh
+    FROM runs
+    WHERE good
+)
+SELECT later.t, COALESCE(later.fresh, false), (SELECT COUNT(*) FROM runs WHERE lost AND runs.t < (SELECT t FROM later))
+FROM later";
+
+    /// <summary>
     /// The verdict for one collector, or a failed read's <see cref="WatchVerdict.Unknown"/>. For two collectors combine two calls with
     /// <see cref="WatchVerdict.Either"/> or <see cref="WatchVerdict.Both"/>. <paramref name="formatTime"/> writes a UTC instant in the
     /// screen's display time zone (null: UTC, as the MCP texts do). <paramref name="overRows"/> is for a banner above rows.
@@ -126,7 +147,8 @@ FROM prior";
         var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
             CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, CollectorFrequencyMinutes?.Invoke(serverId, collectorName), fleetOverride: null));
         var start = DateTime.SpecifyKind(startUtc, DateTimeKind.Utc);
-        var end = WatchedRange.ClipEnd(DateTime.SpecifyKind(endUtc, DateTimeKind.Utc), DateTime.UtcNow);
+        var now = DateTime.UtcNow;
+        var end = WatchedRange.ClipEnd(DateTime.SpecifyKind(endUtc, DateTimeKind.Utc), now);
         var gap = WatchedRange.Gap(start, end, interval);
         var range = new WatchedRange(
             collectorName, start, end, interval, CollectorWatchRules.CatchesUp(collectorName),
@@ -147,6 +169,24 @@ FROM prior";
         if (archive?.Oldest is { } archivedFrom && !(range.LogFromUtc <= archivedFrom))
         {
             range = range with { LogFromUtc = DateTime.SpecifyKind(archivedFrom, DateTimeKind.Utc) };
+        }
+
+        if (range.LaterRunUntil(now) is { } until)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = ArchiveHoldsNothingFrom(archive, reach)
+                ? CollectorLaterRunSql.Replace("v_collection_log", "collection_log", StringComparison.Ordinal)
+                : CollectorLaterRunSql;
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = collectorName });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(until, DateTimeKind.Unspecified) });
+            using var reader = await command.ExecuteReaderAsync();
+            if (await reader.ReadAsync() && !reader.IsDBNull(0) && Convert.ToInt64(reader.GetValue(2)) == 0)
+            {
+                range = range with { NextOkUtc = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), NextOkFresh = reader.GetBoolean(1) };
+            }
         }
 
         if (range.NeedsPriorRun)

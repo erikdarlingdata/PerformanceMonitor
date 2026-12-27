@@ -97,6 +97,33 @@ public static class CollectorWatchReader
         ) AS prior
         """;
 
+    /// <summary>The first good run after the end, whether it is fresh, and whether a lost run comes before it: $1 server_id, $2 collector,
+    /// $3 end, $4 <see cref="WatchedRange.LaterRunUntil"/>, which decides whether it is asked (#13645).</summary>
+    public const string LaterRunSql = $$"""
+        SELECT later.t,
+               later.fresh,
+               EXISTS (
+                   SELECT 1
+                   FROM collect.collection_log
+                   WHERE server_id = $1
+                   AND   collector_name = $2
+                   AND   collection_time > $3
+                   AND   collection_time < later.t
+                   AND   {{CollectorWatchRules.LostRunPredicateSql}}
+               )
+        FROM (
+            SELECT collection_time AS t, {{CollectorWatchRules.RestartedRunPredicateSql}} AS fresh
+            FROM collect.collection_log
+            WHERE server_id = $1
+            AND   collector_name = $2
+            AND   collection_time > $3
+            AND   collection_time <= $4
+            AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+            ORDER BY collection_time
+            LIMIT 1
+        ) AS later
+        """;
+
     private const string ServerSql = """
         SELECT server_id, server_name, created_date
         FROM collect.servers
@@ -437,6 +464,19 @@ public static class CollectorWatchReader
                 HoleTotal = reader.GetTimeSpan(19),
                 FreshHoleTotal = reader.GetTimeSpan(20),
             };
+        }
+
+        if (range.LaterRunUntil(now) is { } until)
+        {
+            await using var command = Command(postgres, LaterRunSql);
+            AddServerAndCollector(command, id, collectorName);
+            AddTimestamp(command, end);
+            AddTimestamp(command, until);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken) && !reader.GetBoolean(2))
+            {
+                range = range with { NextOkUtc = Utc(reader, 0), NextOkFresh = reader.GetBoolean(1) };
+            }
         }
 
         if (range.NeedsPriorRun)
