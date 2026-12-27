@@ -255,6 +255,7 @@
   ],
   "options": {
     "DedupeOnly": false,
+    "SecondaryDatabases": [],
     "MinSizeGb": 0.01,
     "MinReads": 0,
     "MinWrites": 0,
@@ -273,6 +274,7 @@
   },
   "optionsNoProperties": {
     "DedupeOnly": false,
+    "SecondaryDatabases": [],
     "MinSizeGb": 0.01,
     "MinReads": 0,
     "MinWrites": 0,
@@ -319,6 +321,7 @@
     "DatabaseRollups": [
       {
         "DatabaseName": "OpsDb",
+        "ReadableSecondary": false,
         "DatabaseId": 2,
         "TablesAnalyzed": 1,
         "IndexCount": 2,
@@ -345,6 +348,7 @@
       },
       {
         "DatabaseName": "SalesDb",
+        "ReadableSecondary": false,
         "DatabaseId": 1,
         "TablesAnalyzed": 1,
         "IndexCount": 4,
@@ -372,6 +376,7 @@
     ],
     "OverallRollup": {
       "DatabaseName": null,
+      "ReadableSecondary": false,
       "DatabaseId": null,
       "TablesAnalyzed": 2,
       "IndexCount": 6,
@@ -399,6 +404,7 @@
     "UptimeWarning": true,
     "DedupeOnlyApplied": true,
     "ShowUptimeCaveat": false,
+    "ReadableSecondaryNote": null,
     "Notes": [
       "Reverse Duplicate and Equal Except For Filter indexes are listed as REVIEW rows only and are never disabled for you. An index with the same columns in a different order, or with a different filter, can serve different queries or rows, so check each one by hand.",
       "Not covered: sp_IndexCleanup also reports a Same Keys Different Order review case. The Reverse Duplicate review rows above cover most of it."
@@ -811,6 +817,7 @@
     ],
     "options": {
       "DedupeOnly": false,
+      "SecondaryDatabases": [],
       "MinSizeGb": 0.01,
       "MinReads": 0,
       "MinWrites": 0,
@@ -905,6 +912,7 @@
       "DatabaseRollups": [
         {
           "DatabaseName": "OpsDb",
+          "ReadableSecondary": false,
           "DatabaseId": 2,
           "TablesAnalyzed": 1,
           "IndexCount": 2,
@@ -931,6 +939,7 @@
         },
         {
           "DatabaseName": "SalesDb",
+          "ReadableSecondary": false,
           "DatabaseId": 1,
           "TablesAnalyzed": 1,
           "IndexCount": 4,
@@ -958,6 +967,7 @@
       ],
       "OverallRollup": {
         "DatabaseName": null,
+        "ReadableSecondary": false,
         "DatabaseId": null,
         "TablesAnalyzed": 2,
         "IndexCount": 6,
@@ -985,6 +995,7 @@
       "UptimeWarning": false,
       "DedupeOnlyApplied": false,
       "ShowUptimeCaveat": false,
+      "ReadableSecondaryNote": null,
       "Notes": [
         "Reverse Duplicate and Equal Except For Filter indexes are listed as REVIEW rows only and are never disabled for you. An index with the same columns in a different order, or with a different filter, can serve different queries or rows, so check each one by hand.",
         "Not covered: sp_IndexCleanup also reports a Same Keys Different Order review case. The Reverse Duplicate review rows above cover most of it."
