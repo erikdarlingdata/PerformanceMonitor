@@ -509,6 +509,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, 0, 0, 8192, $10, 0, $11)",
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(new DateTime(2020, 1, 1)));
             await body(connection, postgres, ct);
             bodySucceeded = true;
         }

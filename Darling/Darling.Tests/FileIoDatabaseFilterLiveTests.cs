@@ -341,6 +341,7 @@ public sealed class FileIoDatabaseFilterLiveTests
         await DeleteRowsAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, EmptyServerId, EmptyServerName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(new DateTime(2020, 1, 1)));
 
         var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
         foreach (var minutesBack in new[] { 30, 20 })

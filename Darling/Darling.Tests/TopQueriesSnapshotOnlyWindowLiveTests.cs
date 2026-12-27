@@ -112,6 +112,7 @@ public sealed class TopQueriesSnapshotOnlyWindowLiveTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(new DateTime(2020, 1, 1)));
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2);
             await PlantAsync(connection, ct, now.AddHours(-10), "0xBUSY", interval: 60, executions: 40, cpu: 8_000_000, elapsed: 9_000_000);
 

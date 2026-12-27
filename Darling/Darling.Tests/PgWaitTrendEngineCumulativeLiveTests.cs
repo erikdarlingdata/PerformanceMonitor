@@ -94,6 +94,7 @@ public sealed class PgWaitTrendEngineCumulativeLiveTests
     {
         await RunAsync(MonitoredEngineKind.AuroraPostgres, async (connection, postgres, ct) =>
         {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(new DateTime(2020, 1, 1)));
             var root = Root(await DarlingMcpPgTrendTools.GetPgWaitTrend(postgres, ServerName, "DataFileRead", Hours, AsOfText, cancellationToken: ct));
 
             /* The engine supplies the signal, but no run of its collector is logged, so nothing was watched (#12948). */
