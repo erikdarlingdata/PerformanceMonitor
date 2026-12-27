@@ -280,13 +280,15 @@ public partial class ViewerDataService
             .ToList();
 
         var clerkLine = clerk.Captures == 0
-            ? clerkNote ?? "No memory_clerks sample in this window, so MEMORYCLERK_QUERYDISKSTORE is unknown."
+            ? clerkNote ?? "No memory_clerks sample in this window, so Query Store's memory clerks are unknown."
             : clerk.ClerkSamples == 0
-                ? "MEMORYCLERK_QUERYDISKSTORE was never among the top 25 clerks over 1 MB in this window, which does not mean it used no memory."
-                : string.Create(CultureInfo.CurrentCulture, $"MEMORYCLERK_QUERYDISKSTORE: {clerk.LatestMemoryMb:N1} MB latest, {clerk.MaxMemoryMb:N1} MB window max, in {clerk.ClerkSamples:N0} of {clerk.Captures:N0} samples.")
+                ? "No Query Store memory clerk was among the top 25 clerks over 1 MB in this window, which does not mean Query Store used no memory."
+                : string.Create(CultureInfo.CurrentCulture, $"Query Store memory clerks: {clerk.LatestMemoryMb:N1} MB latest, {clerk.MaxMemoryMb:N1} MB window max, in {clerk.ClerkSamples:N0} of {clerk.Captures:N0} samples.")
                   + (clerk.LatestClerkCapture == clerk.LatestCapture
-                      ? " It is in the newest sample's top 25."
-                      : " It has since left the top 25, so the latest figure is its last one seen and may be out of date.");
+                      ? " The latest figure is from the newest sample."
+                      : " They have since left the top 25, so the latest figure is the last one seen and may be out of date.")
+                  + " Stored: " + string.Join(", ", clerk.Parts.Select(p => string.Create(CultureInfo.CurrentCulture, $"{p.ClerkType} {p.MemoryMb:N1} MB"))) + "."
+                  + (clerk.NotStored.Count == 0 ? "" : " Not stored, so not in the sum, which is a floor: " + string.Join(", ", clerk.NotStored) + ".");
 
         return new QueryStoreOverheadSummary
         {
@@ -295,7 +297,7 @@ public partial class ViewerDataService
             MemoryClerk = clerkLine,
             MemoryClerkShort = clerk.Captures == 0 || clerk.ClerkSamples == 0
                 ? "Query Store memory use is not known in this window."
-                : string.Create(CultureInfo.CurrentCulture, $"Query Store memory: {clerk.LatestMemoryMb:N1} MB latest{(clerk.LatestClerkCapture == clerk.LatestCapture ? "" : " (out of date)")}, {clerk.MaxMemoryMb:N1} MB window max."),
+                : string.Create(CultureInfo.CurrentCulture, $"Query Store memory: {(clerk.NotStored.Count == 0 ? "" : "at least ")}{clerk.LatestMemoryMb:N1} MB latest{(clerk.LatestClerkCapture == clerk.LatestCapture ? "" : " (out of date)")}, {clerk.MaxMemoryMb:N1} MB window max."),
             WaitsNote = waitsNote,
             ServerNote = QueryStoreClutter.IsReplicaServer(config)
                 ? "Every database with Query Store here is a readable secondary, so no per-database verdict is given. The overhead below is real. Check the primary for clutter."

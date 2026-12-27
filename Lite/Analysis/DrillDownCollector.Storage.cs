@@ -60,8 +60,8 @@ LIMIT 10";
             {
                 database = reader.IsDBNull(0) ? "" : reader.GetString(0),
                 file_type = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                avg_read_latency_ms = reader.IsDBNull(2) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(2)), 2),
-                avg_write_latency_ms = reader.IsDBNull(3) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(3)), 2),
+                avg_read_latency_ms = reader.IsDBNull(2) ? (double?)null : Math.Round(Convert.ToDouble(reader.GetValue(2)), 2),
+                avg_write_latency_ms = reader.IsDBNull(3) ? (double?)null : Math.Round(Convert.ToDouble(reader.GetValue(3)), 2),
                 total_reads = reader.IsDBNull(4) ? 0L : Convert.ToInt64(reader.GetValue(4)),
                 total_writes = reader.IsDBNull(5) ? 0L : Convert.ToInt64(reader.GetValue(5))
             });
