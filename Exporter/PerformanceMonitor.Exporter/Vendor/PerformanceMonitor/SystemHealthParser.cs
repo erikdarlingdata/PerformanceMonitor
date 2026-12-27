@@ -286,7 +286,7 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
 
         /// <summary>
         /// Shreds the IO_SUBSYSTEM component of an <c>sp_server_diagnostics_component_result</c> event into zero or more
-        /// <see cref="IoIssuesRecord"/>, one per distinct pending-request file with its <c>@duration</c> values summed.
+        /// <see cref="IoIssuesRecord"/>, one per distinct pending-request file with its longest <c>@duration</c>.
         /// Returns an empty list for null, blank or unparseable XML, a missing <c>&lt;ioSubsystem&gt;</c> node, or no pending
         /// request carrying a duration. Never throws.
         /// </summary>
@@ -306,7 +306,7 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
             var totalLongIos = ParseLong((string?)io.Attribute("totalLongIos"));
 
             // One row per pendingRequest with a duration, grouped by filePath (ISNULL -> "N/A") with the
-            // durations summed — sp_HealthParser's WHERE duration IS NOT NULL + GROUP BY filePath, within one event.
+            // longest duration kept. sp_HealthParser sums them, but the pending requests overlap in time (#13488).
             var groups = io.Descendants("pendingRequest")
                 .Select(pr => (Duration: ParseLong((string?)pr.Attribute("duration")), FilePath: (string?)pr.Attribute("filePath")))
                 .Where(pr => pr.Duration.HasValue)
@@ -321,7 +321,7 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
                     IoLatchTimeouts = ioLatchTimeouts,
                     IntervalLongIos = intervalLongIos,
                     TotalLongIos = totalLongIos,
-                    LongestPendingRequestsDurationMs = group.Sum(pr => pr.Duration!.Value),
+                    LongestPendingRequestsDurationMs = group.Max(pr => pr.Duration!.Value),
                     LongestPendingRequestsFilePath = group.Key,
                 });
             }

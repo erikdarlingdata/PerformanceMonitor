@@ -1693,7 +1693,8 @@ public sealed partial class DarlingWorker
     internal static bool ServerDefinitionEquals(MonitoredServer a, MonitoredServer b)
         => string.Equals(a.Name, b.Name, StringComparison.Ordinal)
         && string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(a.Database, b.Database, StringComparison.OrdinalIgnoreCase)
+        /* #13444: two databases can differ by case alone, as in ServerConnectionIdentity.Differ. */
+        && string.Equals(a.Database, b.Database, StringComparison.Ordinal)
         && string.Equals(a.Auth, b.Auth, StringComparison.OrdinalIgnoreCase)
         && string.Equals(a.Username, b.Username, StringComparison.Ordinal)
         && string.Equals(a.EncryptedPassword, b.EncryptedPassword, StringComparison.Ordinal)

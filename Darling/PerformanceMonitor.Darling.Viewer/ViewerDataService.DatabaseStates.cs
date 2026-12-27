@@ -93,6 +93,4 @@ public sealed class DatabaseStateExpectedRow
     public string? LogReuseWaitDesc { get; set; }
 
     public bool IsIgnored => ExpectedState == DatabaseStateTokens.Ignore;
-
-    public bool IsDeviating => !IsIgnored && !string.Equals(CurrentState, ExpectedState, System.StringComparison.Ordinal);
 }
