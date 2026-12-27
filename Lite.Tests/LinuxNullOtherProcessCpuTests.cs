@@ -157,8 +157,8 @@ public sealed class LinuxNullOtherProcessCpuTests : IClassFixture<SharedDuckDbFi
 
     /// <summary>
     /// #11218: a 168-hour window that opens at 06:00 with 1-day buckets stamps its first point at 06:00, not the midnight six
-    /// hours before it, as the other trend reads do. Both kinds of row get it: a sample with a UTC instant, and a pre-v63 one
-    /// that has only its server-local stamp. The 05:30 sample is before the window and stays out of both.
+    /// hours before it, as the other trend reads do. A sample with a UTC instant and a
+    /// pre-v63 one that has only its server-local stamp share the point. The 05:30 sample is before the window and stays out.
     /// </summary>
     [Fact]
     public async Task McpBucketRead_AWindowOpeningInsideADayBucket_StampsItsFirstPointAtTheWindowStart()
@@ -175,14 +175,11 @@ public sealed class LinuxNullOtherProcessCpuTests : IClassFixture<SharedDuckDbFi
             ServerId, 168, new DateTime(2026, 4, 12, 6, 0, 0, DateTimeKind.Unspecified), ServerClock.Utc, bucketMinutes: 1440);
 
         var windowStart = day.AddHours(6);
-        Assert.Equal(3, points.Count);
+        Assert.Equal(2, points.Count);
         Assert.Equal(windowStart, points[0].BucketStart);
-        Assert.Equal(2L, points[0].Samples);
-        Assert.Equal(30, points[0].SqlServerCpu);
-        Assert.Equal(windowStart, points[1].BucketStart);
-        Assert.Equal(2L, points[1].Samples);
-        Assert.Equal(70, points[1].SqlServerCpu);
-        Assert.Equal(day.AddDays(1), points[2].BucketStart);
+        Assert.Equal(4L, points[0].Samples);
+        Assert.Equal(50, points[0].SqlServerCpu);
+        Assert.Equal(day.AddDays(1), points[1].BucketStart);
     }
 
     [Fact]
@@ -221,7 +218,7 @@ public sealed class LinuxNullOtherProcessCpuTests : IClassFixture<SharedDuckDbFi
             (collection_id, collection_time, server_id, server_name, sample_time,
              sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time_utc)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
-        foreach (var v in new object?[] { _nextId--, DateTime.UtcNow, ServerId, ServerName, sampleTime, sqlCpu, otherCpu, withUtcInstant ? sampleTime : null })
+        foreach (var v in new object?[] { _nextId--, sampleTime, ServerId, ServerName, sampleTime, sqlCpu, otherCpu, withUtcInstant ? sampleTime : null })
         {
             cmd.Parameters.Add(new DuckDBParameter { Value = v ?? DBNull.Value });
         }

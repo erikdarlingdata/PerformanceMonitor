@@ -414,7 +414,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         "is_forced_plan true with forced_state null: when forced_plans_status is ok, no force is in the capture at all; when it is no_capture_in_window or unavailable, the force state is unknown. " +
         "truncation_note says when the interval that was open at as_of ran on after it. " +
         "Each forced_plans entry also lists variant_plans (plans SQL Server compiled to run the force, which count as the forced plan running) and plan_guide (a plan guide that covers the query), as get_forced_plans does. " +
+        "forced_plans_note says when an entry's runs include a mixed_interval, one that began before first_seen and ran after it. " +
         "detail=snapshots returns snapshots instead of plans and points: one row per stored snapshot, newest first, with every figure the desktop history grid has, paged by limit and offset. " +
+        "On SQL Server 2016 the physical I/O read (num_physical_reads), log and tempdb figures are null: that version does not report them. " +
         "Snapshots are not folded per interval: an interval that was still open appears again with a higher execution_count, told apart by first_execution_time, so never sum execution_count across rows. They are read from the raw tier only, and take the same intervals as the totals, so with a past as_of the list can hold rows collected after as_of.")]
     public static Task<string> GetQueryStoreQueryHistory(
         NpgsqlDataSource postgres,
@@ -549,6 +551,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 plans_truncated = plansTruncated,
                 forced_plans = forced.Facts.Select(DarlingMcpForcedPlanTools.ForceNode),
                 forced_plans_status = forced.Status,
+                forced_plans_note = DarlingMcpForcedPlanTools.MixedNote(forced.Facts),
                 points,
                 points_truncated = pointsTruncated
             }, McpHelpers.JsonOptions);
@@ -581,15 +584,15 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             execution_type_desc,
             first_execution_time,
             module_name,
-            CAST(avg_num_physical_io_reads AS double precision) AS avg_num_physical_reads,
-            CAST(min_num_physical_io_reads AS double precision) AS min_num_physical_reads,
-            CAST(max_num_physical_io_reads AS double precision) AS max_num_physical_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(avg_num_physical_io_reads AS double precision){{QueryStoreVersionFigures.End}} AS avg_num_physical_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(min_num_physical_io_reads AS double precision){{QueryStoreVersionFigures.End}} AS min_num_physical_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(max_num_physical_io_reads AS double precision){{QueryStoreVersionFigures.End}} AS max_num_physical_reads,
             CAST(avg_clr_time_us AS double precision) / 1000.0 AS avg_clr_time_ms,
             CAST(min_clr_time_us AS double precision) / 1000.0 AS min_clr_time_ms,
             CAST(max_clr_time_us AS double precision) / 1000.0 AS max_clr_time_ms,
-            CAST(avg_log_bytes_used AS double precision) / 1048576.0 AS avg_log_mb,
-            CAST(min_log_bytes_used AS double precision) / 1048576.0 AS min_log_mb,
-            CAST(max_log_bytes_used AS double precision) / 1048576.0 AS max_log_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(avg_log_bytes_used AS double precision) / 1048576.0{{QueryStoreVersionFigures.End}} AS avg_log_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(min_log_bytes_used AS double precision) / 1048576.0{{QueryStoreVersionFigures.End}} AS min_log_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(max_log_bytes_used AS double precision) / 1048576.0{{QueryStoreVersionFigures.End}} AS max_log_mb,
             plan_id,
             CAST(min_duration_us AS double precision) / 1000.0 AS min_duration_ms,
             CAST(max_duration_us AS double precision) / 1000.0 AS max_duration_ms,
@@ -606,9 +609,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             CAST(avg_query_max_used_memory AS double precision) * 8.0 / 1024.0 AS avg_memory_mb,
             CAST(min_query_max_used_memory AS double precision) * 8.0 / 1024.0 AS min_memory_mb,
             CAST(max_query_max_used_memory AS double precision) * 8.0 / 1024.0 AS max_memory_mb,
-            CAST(avg_tempdb_space_used AS double precision) * 8.0 / 1024.0 AS avg_tempdb_mb,
-            CAST(min_tempdb_space_used AS double precision) * 8.0 / 1024.0 AS min_tempdb_mb,
-            CAST(max_tempdb_space_used AS double precision) * 8.0 / 1024.0 AS max_tempdb_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(avg_tempdb_space_used AS double precision) * 8.0 / 1024.0{{QueryStoreVersionFigures.End}} AS avg_tempdb_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(min_tempdb_space_used AS double precision) * 8.0 / 1024.0{{QueryStoreVersionFigures.End}} AS min_tempdb_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(max_tempdb_space_used AS double precision) * 8.0 / 1024.0{{QueryStoreVersionFigures.End}} AS max_tempdb_mb,
             plan_type,
             is_forced_plan,
             force_failure_count,

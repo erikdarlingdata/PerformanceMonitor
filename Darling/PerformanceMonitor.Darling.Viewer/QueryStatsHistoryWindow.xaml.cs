@@ -185,13 +185,13 @@ public partial class QueryStatsHistoryWindow : Window
         if (string.IsNullOrEmpty(_queryHash)) return;
 
         /* #7175: the clicked row's own plan, not the newest plan for the query hash. */
-        var requestedHash = HistoryRowPlanTarget.Resolve<ViewerQueryStatsHistoryRow>(sender, HistoryDataGrid)?.QueryPlanHash;
+        var row = HistoryRowPlanTarget.Resolve<ViewerQueryStatsHistoryRow>(sender, HistoryDataGrid);
 
         btn.IsEnabled = false;
         btn.Content = "...";
         try
         {
-            var read = await _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, requestedHash);
+            var read = await _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, row?.QueryPlanHash, row?.PlanHandle);
             var plan = read?.PlanXml;
             /* The file is named for the plan inside it, which on a fallback is not the clicked row's plan. */
             var planHash = read?.PlanId;
@@ -207,7 +207,7 @@ public partial class QueryStatsHistoryWindow : Window
 
             if (read!.IsFallback)
             {
-                MessageBox.Show(this, StoredPlanNotice.Text, "Showing The Newest Plan", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, StoredPlanNotice.Text, "Showing Another Plan", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             var saveName = string.IsNullOrEmpty(planHash) ? $"query_plan_{_queryHash}" : $"query_plan_{_queryHash}_{planHash}";
@@ -231,16 +231,21 @@ public partial class QueryStatsHistoryWindow : Window
     private async void ViewPlan_Click(object sender, RoutedEventArgs e)
     {
         string? planXml;
-        var requestedHash = HistoryRowPlanTarget.Resolve<ViewerQueryStatsHistoryRow>(sender, HistoryDataGrid)?.QueryPlanHash;
+        var row = HistoryRowPlanTarget.Resolve<ViewerQueryStatsHistoryRow>(sender, HistoryDataGrid);
         StoredPlanRead? read;
         try
         {
-            read = await _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, requestedHash);
+            read = await _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, row?.QueryPlanHash, row?.PlanHandle);
             planXml = read?.PlanXml;
         }
         catch (Exception ex)
         {
             MessageBox.Show(this, $"Could not read the plan for this query from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (this.IsGone())
+        {
             return;
         }
 
@@ -251,7 +256,7 @@ public partial class QueryStatsHistoryWindow : Window
             return;
         }
 
-        /* #7175: name the plan that was read. On a fallback, say the clicked row's plan was not stored. */
+        /* #7175: name the plan that was read. On a fallback, say the clicked row's plan is not stored. */
         var planHash = read!.PlanId;
         var label = string.IsNullOrEmpty(planHash) ? $"Est Plan - {_queryHash}" : $"Est Plan - {_queryHash} ({planHash})";
         if (read.IsFallback) label += " - " + StoredPlanNotice.Text;
@@ -270,7 +275,12 @@ public partial class QueryStatsHistoryWindow : Window
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 
@@ -347,6 +357,11 @@ public partial class QueryStatsHistoryWindow : Window
             return;
         }
 
+        if (this.IsGone())
+        {
+            return;
+        }
+
         if (result.Status != LivePlanFetchStatus.Fetched || string.IsNullOrEmpty(result.PlanXml))
         {
             MessageBox.Show(this, result.Message ?? "The live plan could not be fetched.",
@@ -369,7 +384,12 @@ public partial class QueryStatsHistoryWindow : Window
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 

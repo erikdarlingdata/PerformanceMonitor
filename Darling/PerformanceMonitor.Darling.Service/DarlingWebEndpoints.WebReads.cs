@@ -40,8 +40,8 @@ public static partial class DarlingWebEndpoints
     internal delegate Task<string> ReadToolHandler(HttpContext context, NpgsqlDataSource postgres, DarlingAnalysisService analysis);
 
     /// <summary>The <c>get_query_store_top</c> read of a request, over the window that ends at <paramref name="asOf"/>.</summary>
-    private static Task<string> QueryStoreTopRead(HttpContext c, NpgsqlDataSource pg, DatabaseFilter databases, TopKeyFilter? keys, string? asOf) =>
-        DarlingMcpDataTools.GetQueryStoreTop(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, as_of: asOf, execution_type: Str(c, "execution_type"), module_name: Str(c, "module_name"), full_text: QueryBool(c, "full_text", false), previewLength: 2000, cancellationToken: c.RequestAborted, tag: Str(c, "tag"), responseByteBudget: null, roundAverages: false, byQuery: QueryBool(c, "by_query", false), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false));
+    private static Task<string> QueryStoreTopRead(HttpContext c, NpgsqlDataSource pg, DatabaseFilter databases, TopKeyFilter? keys, string? asOf, int? hours = null, bool listWhenEmpty = false) =>
+        DarlingMcpDataTools.GetQueryStoreTop(pg, Server(c), hours ?? Hours(c, 24), Rows(c, "top", 20), databases, as_of: asOf, execution_type: Str(c, "execution_type"), module_name: Str(c, "module_name"), full_text: QueryBool(c, "full_text", false), previewLength: 2000, cancellationToken: c.RequestAborted, tag: Str(c, "tag"), responseByteBudget: null, roundAverages: false, byQuery: QueryBool(c, "by_query", false), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false), listWhenEmpty: listWhenEmpty);
 
     /// <summary>
     /// The endpoint-name to tool-call table for <c>/api/read/*</c> (no reflection). The parity test asserts the keys equal the
@@ -261,7 +261,8 @@ public static partial class DarlingWebEndpoints
                 : !TopKeyFilter.TryBind(c.Request.Query[TopKeyFilter.QueryKey], out var keys, out var keysRefusal) ? Task.FromResult(keysRefusal!)
                 : QueryNullableInt(c, "finished_shift_days") is { } shiftDays
                     /* #13342: one half of a Compare, over finished intervals only, this many days before the current half. */
-                    ? DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(pg, Server(c), Hours(c, 24), databases, AsOf(c), shiftDays, end => QueryStoreTopRead(c, pg, databases, keys, end), c.RequestAborted)
+                    ? DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(pg, Server(c), Hours(c, 24), databases, AsOf(c), shiftDays, QueryNullableInt(c, "compare_shift_days") ?? shiftDays, (compared, hours, end) => QueryStoreTopRead(c, pg, compared, keys, end, hours),
+                        (compared, hours, end) => QueryStoreTopRead(c, pg, compared, keys, end, hours, listWhenEmpty: true), keys is null ? Rows(c, "top", 20) : null, c.RequestAborted)
                     : QueryStoreTopRead(c, pg, databases, keys, AsOf(c)),
             ["get_long_query_completions"] = (c, pg, an) => DatabaseNames(c) is { } databases
                 ? DarlingMcpLongQueryTools.GetLongQueryCompletions(pg, Server(c), Hours(c, 24), Rows(c, "limit", 30), AsOf(c), databases, logger, c.RequestAborted, tag: Str(c, "tag"), include_monitor: QueryBool(c, "include_monitor", false), responseByteBudget: null)
@@ -300,7 +301,7 @@ public static partial class DarlingWebEndpoints
             ["get_pg_cron_jobs"] = (c, pg, an) => DarlingMcpPgCronTools.GetPgCronJobs(pg, Server(c), Hours(c, 24), QueryBool(c, "failed_only", false), Rows(c, "limit", 100), AsOf(c), c.RequestAborted),
             ["get_pg_index_gaps"] = (c, pg, an) => DarlingMcpPgIndexGapsTools.GetPgIndexGaps(pg, Server(c), Hours(c, 48), Str(c, "database_name"), Str(c, "kind"), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_top_functions"] = (c, pg, an) => DarlingMcpPgFunctionTools.GetPgTopFunctions(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), Str(c, "order"), Str(c, "database_name"), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_patroni"] = (c, pg, an) => DarlingMcpPgPatroniTools.GetPgPatroni(pg, Server(c), Rows(c, "limit", 20), c.RequestAborted),
+            ["get_pg_patroni"] = (c, pg, an) => DarlingMcpPgPatroniTools.GetPgPatroni(pg, Server(c), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_bouncer"] = (c, pg, an) => DarlingMcpPgBouncerTools.GetPgBouncer(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_security_checks"] = (c, pg, an) => DarlingMcpPgSecurityTools.GetPgSecurityChecks(pg, Server(c), c.RequestAborted),
             ["get_pg_index_candidates"] = (c, pg, an) => DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(pg, Server(c), Hours(c, DarlingMcpPgIndexCandidateTools.DefaultHoursBack), Str(c, "database_name"), Rows(c, "limit", DarlingMcpPgIndexCandidateTools.DefaultListed), AsOf(c), DarlingPgIndexCandidateReader.MaxPredicates, c.RequestAborted),
@@ -353,7 +354,7 @@ public static partial class DarlingWebEndpoints
                 : UnparseableParam("bucket_minutes"),
             ["get_pg_standby_stats"] = (c, pg, an) => DarlingMcpPgStandbyStatsTools.GetPgStandbyStats(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_replication_stats"] = (c, pg, an) => DarlingMcpPgReplicationStatsTools.GetPgReplicationStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_blocking"] = (c, pg, an) => DarlingMcpPgBlockingTools.GetPgBlocking(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_pg_blocking"] = (c, pg, an) => DarlingMcpPgBlockingTools.GetPgBlocking(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), QueryBool(c, "one_per_root", false), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             /* #12276: the web-only PostgreSQL blocking tree of one capture. A captured_at that is missing or unreadable is refused, never defaulted. */
             ["get_pg_blocking_tree"] = (c, pg, an) => !RequireText(c, "captured_at", out var pgTreeCapturedAt)
                 ? MissingParam("captured_at")

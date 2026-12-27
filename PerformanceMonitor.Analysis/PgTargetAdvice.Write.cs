@@ -43,11 +43,14 @@ public static partial class PgTargetAdvice
         };
     }
 
+    /// <summary>Under this many timed syncs one slow sync can carry the average, so it says nothing about the WAL disk.</summary>
+    private const double MinimumWalSyncsForDisk = 100;
+
     /// <summary>
     /// <c>PG_WAL_BUFFERS_FULL</c> (#12136): backends wrote WAL themselves because <c>wal_buffers</c> filled. The text
     /// separates it from checkpoint pressure (requested checkpoints against <c>max_wal_size</c>). The remedy needs a
-    /// restart and the block says so. The sync-time sentence states a measured average, or says
-    /// <c>track_wal_io_timing</c> is off, or that PostgreSQL 18 moved the times to <c>pg_stat_io</c>.
+    /// restart and the block says so. The sync-time sentence states a measured average, or says that a recorded time belongs to no
+    /// known interval, that <c>track_wal_io_timing</c> is off, or that PostgreSQL 18 moved the times to <c>pg_stat_io</c>.
     /// </summary>
     private static AdviceBlock ComposeWalBuffersFull(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -83,11 +86,21 @@ public static partial class PgTargetAdvice
 
         if ((KnobMeta(full, "wal_io_timing_in_pg_stat_io") ?? 0) > 0)
             sb.Append("PostgreSQL 18 moved the WAL write and sync times from pg_stat_wal to pg_stat_io, so no sync time per WAL sync is stated here. ");
+        else if ((KnobMeta(full, PgTargetScorer.IoUncountedTimeMsKey) ?? 0) > 0)
+            sb.Append("The server recorded a WAL sync time, but ").Append(PgIoTimingText.NoWholeInterval("track_wal_io_timing"))
+              .Append(", so it is not known which syncs the time belongs to, and no sync time per WAL sync can be stated.")
+              .Append(IoTimingChange(full, "track_wal_io_timing")).Append(' ');
         else if ((KnobMeta(full, "wal_io_timing_off") ?? 0) > 0)
             sb.Append("track_wal_io_timing is off, so the server did not time its WAL syncs and no sync time per WAL sync can be stated. ");
         else if (KnobMeta(full, "avg_wal_sync_ms") is { } avgSync)
-            sb.Append("WAL syncs averaged ").Append(KnobNum(avgSync)).Append(" ms each over ").Append(KnobNum(KnobMeta(full, "wal_sync_count") ?? 0))
-              .Append(" syncs. A slow sync holds the WAL buffers full while it runs, so a large figure here points at the WAL disk and not at wal_buffers. ");
+        {
+            var syncs = KnobMeta(full, "wal_sync_count") ?? 0;
+            var timedSyncs = KnobMeta(full, "timed_wal_sync_count") ?? syncs;
+            sb.Append("WAL syncs averaged ").Append(KnobNum(avgSync)).Append(" ms each over ").Append(KnobNum(timedSyncs)).Append(" syncs.")
+              .Append(IoTimingPartSentence(full, timedSyncs, syncs, "WAL syncs", "track_wal_io_timing"))
+              .Append(timedSyncs >= MinimumWalSyncsForDisk
+                  ? " A slow sync holds the WAL buffers full while it runs, so a large figure here points at the WAL disk and not at wal_buffers. " : " ");
+        }
 
         return new AdviceBlock(
             Headline: $"Backends are writing WAL themselves: wal_buffers filled {KnobNum(perHour)} times an hour",
@@ -106,6 +119,7 @@ public static partial class PgTargetAdvice
         double? automatic = sharedBuffers is { } shared
             ? Math.Clamp(shared / 32, 64.0 * 1024, PgTargetScorer.WalBuffersAutoTuneCapBytes) : null;
         var automaticIsLarger = automatic > current;
+        sb.Append("On a managed service, change wal_buffers " + ManagedSettings + " instead, where ALTER SYSTEM is not available. ");
         if (current is not null)
         {
             sb.Append("wal_buffers is ").Append(KnobBytes(current.Value)).Append(" now").Append(full is null ? string.Empty : SnapshotClause(full).Replace(" taken", ", per the configuration snapshot taken"))
@@ -123,8 +137,7 @@ public static partial class PgTargetAdvice
                       "A first step is ALTER SYSTEM SET wal_buffers = '16MB'. ");
         }
 
-        sb.Append("On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available. " +
-                  "Then restart PostgreSQL. wal_buffers can only change at server start, so this costs a restart and a pending_restart flag until then. " +
+        sb.Append("Then restart PostgreSQL. wal_buffers can only change at server start, so this costs a restart and a pending_restart flag until then. " +
                   "It takes shared memory from the same pool as shared_buffers, and the cost is small. Confirm wal_buffers_full stops rising on the next pass. " +
                   "If it keeps rising well past 16 MB, look at the WAL disk's sync latency instead.");
         return sb.ToString();
@@ -705,9 +718,8 @@ public static partial class PgTargetAdvice
         foreach (var o in over)
             if (o.Cause.Length > 0 && (o.Prefix != "multixact_offset" || over.All(x => x.Prefix != "multixact_member")))
                 sb.Append(o.Cause).Append(' ');
-        if (facts.Any(kv => kv.Key.StartsWith(PgTargetFactKeys.WaitKeyPrefix, StringComparison.Ordinal) && kv.Value.BaseSeverity > 0
-                && (kv.Key.Contains("SUBTRANS", StringComparison.Ordinal) || kv.Key.Contains("MULTIXACT", StringComparison.Ordinal))))
-            sb.Append("The LWLock waits on the same cache fired in the wait samples, so sessions are paying for these misses in time. ");
+        if (PgTargetScorer.SlruWaitFired(facts))
+            sb.Append("The LWLock waits on the same cache are heavy in this window, so sessions are paying for these misses in time. ");
         else
             sb.Append("get_pg_wait_stats shows whether sessions are waiting on the same cache. ");
 

@@ -457,11 +457,25 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
-    /// The listed reads whose tool takes any window length (<see cref="McpHelpers.ValidateUncappedWindow"/>) rather than the
-    /// 168-hour ceiling: the collection log keeps 60 days, so a note that checked the shared ceiling would stay silent on
-    /// exactly the windows its tool exists for.
+    /// #13455: the reads whose figures come only from the samples inside the window, so what ran before the first of them is not in
+    /// the figures. A run stores a row, so a late first sample is a gap in collection. Only <c>get_pg_wait_sampling</c> has no row before the
+    /// first wait it ever counted: there the date is that wait's, although the collector ran before it. An autovacuum run without a worker stores a row too.
     /// </summary>
-    private static readonly HashSet<string> UncappedWindowReads = new(StringComparer.Ordinal) { "get_collection_log" };
+    internal static readonly IReadOnlySet<string> FirstSampleReads = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "get_pg_autovacuum_workers",
+        "get_pg_database_stats",
+        "get_pg_io_stats",
+        "get_pg_wait_sampling",
+        "get_pg_write_stats",
+    };
+
+    /// <summary>#13455: the reads of sparse rows, where no row means that nothing was seen, so the collector's good runs show a gap. The statement and
+    /// wait reads add up stored differences. A plan capture reads the log written since the run before it, so its first run covers a short gap too.</summary>
+    internal static readonly IReadOnlySet<string> FirstRunReads = new HashSet<string>(StringComparer.Ordinal) { "get_pg_plans", "get_pg_top_queries", "get_pg_wait_stats" };
+
+    /// <summary>#13455: the reads that take a window by its two ends (<c>window_start</c>, <c>window_end</c>) in place of <c>hours</c>.</summary>
+    internal static readonly IReadOnlySet<string> RangeReads = new HashSet<string>(StringComparer.Ordinal) { "get_pg_top_queries" };
 
     /// <summary>
     /// A window end as an <c>as_of</c> anchor the tools parse back to the same instant (to the millisecond): the web route
@@ -470,10 +484,10 @@ internal static class WebDataStartNote
     internal static string FormatWindowEnd(DateTime endUtc) =>
         endUtc.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
 
-    private static string? ValidateWindowFor(string tool, int hours, string? asOf, out DateTime endUtc) =>
-        UncappedWindowReads.Contains(tool)
-            ? DarlingReadWindow.ValidateUncapped(hours, asOf, out endUtc)
-            : DarlingReadWindow.Validate(hours, asOf, out endUtc);
+    /* The read's own validator has refused a window past its reach (168, 720 or no limit) and noted the window for the slow-read row, so this
+       only resolves the end (#13455). */
+    private static string? ResolveWindowEnd(double hours, string? asOf, out DateTime endUtc) =>
+        McpHelpers.ValidateUncappedWindow((int)Math.Ceiling(hours), asOf, out endUtc);
 
     /// <summary>
     /// Listed reads that list newest first under a row cap, reading <c>collection_time</c> (cap read as <c>truncated</c>,
@@ -623,15 +637,27 @@ internal static class WebDataStartNote
     /// <summary>
     /// <paramref name="result"/> with the notice fields added when <paramref name="tool"/> is a listed grid read whose
     /// window starts before coverage, or a capped list (<see cref="CappedByRead"/>) that hit its cap. Else
-    /// <paramref name="result"/> itself. <paramref name="hoursBack"/> is the page's window (null or below 1: none) and
+    /// <paramref name="result"/> itself. <paramref name="hoursBack"/> is the page's window (null or 0: none) and
     /// <paramref name="asOf"/> its anchor.
-    /// <para>A tool may write the same three keys itself (#4966). They are stripped first, note added or not, so the page
-    /// sees only this method's note.</para>
+    /// <para>A tool may write the same three keys itself (#4966). This method's note replaces them. Without one, a tool that says its range was
+    /// cut keeps that, with the page's fields added, unless the store or the rows show the whole range (#13455).</para>
     /// </summary>
     internal static async Task<string> AddAsync(
-        NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
+        NpgsqlDataSource postgres, string tool, string? server, double? hoursBack, string? asOf, string result,
         ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc = null) =>
         MarkEndsNow(asOf, await AddReasonAsync(postgres, tool, server, hoursBack, asOf, result, logger, serverAddedUtc, cancellationToken));
+
+    /// <summary>#13455: <see cref="AddAsync"/> for a window named by its two ends. A read outside <see cref="RangeReads"/>, or an end that is
+    /// missing or unreadable, gets no window.</summary>
+    internal static Task<string> AddForRangeAsync(
+        NpgsqlDataSource postgres, string tool, string? server, string? windowStart, string? windowEnd, string result,
+        ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc = null)
+    {
+        var named = RangeReads.Contains(tool)
+            & TryParseUtc(windowStart ?? "", out var start) & TryParseUtc(windowEnd ?? "", out var end) && end > start;
+        return AddAsync(
+            postgres, tool, server, named ? (end - start).TotalHours : null, named ? Instant(end) : null, result, logger, cancellationToken, serverAddedUtc);
+    }
 
     /// <summary>The hint of a range nobody watched that ends now (#13245): the collector may be stopped, or its next run is not due yet.</summary>
     internal const string EndsNowHint = "range_ends_now";
@@ -651,7 +677,7 @@ internal static class WebDataStartNote
     }
 
     private static async Task<string> AddReasonAsync(
-        NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
+        NpgsqlDataSource postgres, string tool, string? server, double? hoursBack, string? asOf, string result,
         ILogger? logger, DateTime? serverAddedUtc, CancellationToken cancellationToken)
     {
         if (AddServerAddedLater(asOf, serverAddedUtc, result) is { } early)
@@ -670,8 +696,8 @@ internal static class WebDataStartNote
             return answered;
         }
 
-        /* No note was added, and the answer is still the tool's own: its three window-floor keys (in UTC, the MCP dialect) are not
-           the page's, so a covered range reaches the page without them, as a tool that never wrote them would send it. */
+        /* No note was added. A tool that says its range was cut keeps that, in the page's fields when its start can be read (#13455).
+           The keys of a covered range, or of a panel that shows only the newest capture, are removed. */
         try
         {
             if (JsonNode.Parse(result) is JsonObject own && ToolWindowFloorKeys.Any(own.ContainsKey))
@@ -679,6 +705,19 @@ internal static class WebDataStartNote
                 if (SaysRangeWasNotWatched(own))
                 {
                     return result;
+                }
+
+                if (!StripOnlyReads.Contains(tool) && SaysCut(own))
+                {
+                    if (hoursBack is not double hours || hours <= 0
+                        || TextOf(own, "effective_start") is not { } from || !TryParseUtc(from, out var start)
+                        || ResolveWindowEnd(hours, asOf, out var end) is not null)
+                    {
+                        return result;
+                    }
+
+                    AddDataStart(own, start, end.AddHours(-hours), end);
+                    return own.ToJsonString(McpHelpers.JsonOptions);
                 }
 
                 StripToolWindowFloor(own);
@@ -691,6 +730,9 @@ internal static class WebDataStartNote
 
         return result;
     }
+
+    private static bool SaysCut(JsonObject payload) =>
+        payload["window_truncated"] is JsonValue own && own.TryGetValue<bool>(out var cut) && cut;
 
     /// <summary>The hint that holds the one sentence a panel shows for a range outside its data (#13185). The whole reason stays in the message.</summary>
     internal const string RangeLineHint = "range_line";
@@ -753,15 +795,15 @@ internal static class WebDataStartNote
     /// store only for an empty answer.
     /// </summary>
     private static async Task<string?> AddRunsAsync(
-        NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result, ILogger? logger, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string tool, string? server, double? hoursBack, string? asOf, string result, ILogger? logger, CancellationToken cancellationToken)
     {
         if (!CollectorOfUnexplainedRead.TryGetValue(tool, out var collector)
-            || string.IsNullOrWhiteSpace(server) || hoursBack is not int hours || hours < 1
+            || string.IsNullOrWhiteSpace(server) || hoursBack is not double hours || hours <= 0
             || ParseNothingFound(result) is not { } payload
             || (TextOf(payload, "status") == "empty" && tool != "get_pg_write_stats")
             || payload.ContainsKey("collected_through")
             || payload["hints"] is JsonObject own && (NamesAnotherReason(own) || own.ContainsKey("server_offline"))
-            || DarlingReadWindow.ValidateUncapped(hours, asOf, out var end) is not null)
+            || ResolveWindowEnd(hours, asOf, out var end) is not null)
         {
             return null;
         }
@@ -895,12 +937,12 @@ internal static class WebDataStartNote
     }
 
     private static async Task<string> AddNoteAsync(
-        NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
+        NpgsqlDataSource postgres, string tool, string? server, double? hoursBack, string? asOf, string result,
         ILogger? logger, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(server)
-            || hoursBack is not int hours
-            || hours < 1
+            || hoursBack is not double hours
+            || hours <= 0
             || !(TryGetReadSources(tool, out var sources) || TryGetNotStartedSource(tool, out sources)))
         {
             return result;
@@ -943,9 +985,9 @@ internal static class WebDataStartNote
             return result;
         }
 
-        /* Strips the parsed copy: a note goes out on it. The early returns below send `result` itself, and AddAsync strips the
-           tool's keys from that. */
-        var toolSaysCut = payload?["window_truncated"] is JsonValue own && own.TryGetValue<bool>(out var ownCut) && ownCut;
+        /* Strips the parsed copy: a note goes out on it. The early returns below that send `result` itself have no answer about the range,
+           and AddReasonAsync then decides on the tool's keys. */
+        var toolSaysCut = payload is not null && SaysCut(payload);
         StripToolWindowFloor(payload);
 
         /* Rows, or the answer that says the read looked and found nothing (#4966, NothingFoundStatusByRead): an empty span
@@ -967,7 +1009,7 @@ internal static class WebDataStartNote
            earlier one the grid does not show. */
         if (CappedByRead.TryGetValue(tool, out var cappedSpec) && TryReadCappedStart(cappedSpec, payload, out var oldestShown, out var oldestText))
         {
-            if (ValidateWindowFor(tool, hours, asOf, out var cappedEnd) is not null)
+            if (ResolveWindowEnd(hours, asOf, out var cappedEnd) is not null)
             {
                 return result;
             }
@@ -979,7 +1021,7 @@ internal static class WebDataStartNote
             var cappedStart = cappedEnd.AddHours(-hours);
             if (oldestShown <= cappedStart)
             {
-                return result;
+                return toolSaysCut ? payload.ToJsonString(McpHelpers.JsonOptions) : result;
             }
 
             payload["window_truncated"] = true;
@@ -992,8 +1034,11 @@ internal static class WebDataStartNote
         /* A window no longer than the slack can never be called cut by the store: the coverage rule needs a start more
            than RawWindowFloor's 90 minutes after the window's own, and the probe reports none at or after the window's
            end, so a window of an hour or less always comes back covered. Skip the registry read and the floor read that
-           would say so (the capped list above does not use the probe and keeps its note at any length). */
-        if (TimeSpan.FromHours(hours) <= DurationTrendRouting.TruncationSlack)
+           would say so (the capped list above does not use the probe and keeps its note at any length). Only the first sample
+           or run of a DatesLateStart answer is looked up then. */
+        var withinSlack = TimeSpan.FromHours(hours) <= DurationTrendRouting.TruncationSlack;
+        var datesLateStart = DatesLateStart(tool, payload);
+        if (withinSlack && !datesLateStart)
         {
             return result;
         }
@@ -1008,6 +1053,8 @@ internal static class WebDataStartNote
 
             var windowEnd = probe.WindowEnd;
             var windowStart = windowEnd.AddHours(-hours);
+            var lateSample = datesLateStart ? await LateStartAsync(postgres, tool, probe, windowStart, cancellationToken) : null;
+            var earlyEnd = datesLateStart ? await EarlyEndAsync(postgres, tool, probe, windowStart, logger, cancellationToken) : null;
             DateTime? dataStart;
             var unnoted = result;
             if (CloudDataStart.Serves(tool))
@@ -1018,6 +1065,10 @@ internal static class WebDataStartNote
                 {
                     unnoted = payload.ToJsonString(McpHelpers.JsonOptions);
                 }
+            }
+            else if (withinSlack)
+            {
+                dataStart = null;
             }
             else
             {
@@ -1039,27 +1090,106 @@ internal static class WebDataStartNote
                     : ViewerEventDataStart.Of(dataStart, ReadEarliestEvent(payload, eventTime.Field, eventTime.RowsKey, eventTime.TimeField));
             }
 
+            /* The table can start long before a gap at the window's start (#13455). */
+            if (lateSample is { } late && (start is null || late > start))
+            {
+                start = late;
+            }
+
             if (!RawWindowFloor.IsTruncated(start, windowStart))
             {
+                if (lateSample is { } sample)
+                {
+                    AddInstants(payload, FirstSampleField, sample, windowStart, windowEnd);
+                    return WithLastSample(payload.ToJsonString(McpHelpers.JsonOptions), earlyEnd, windowEnd);
+                }
+
+                /* An event on the page from before the coverage start shows that the range is not cut, whatever the tool says. */
+                if (toolSaysCut && EventTimeByRead.ContainsKey(tool))
+                {
+                    return payload.ToJsonString(McpHelpers.JsonOptions);
+                }
+
                 /* #13244: a null start is no proof, and an event's own time can reach before the collection, so only the store's start counts,
                    without the 90-minute slack, which keeps the note quiet and proves nothing. A tool that
                    dates its own first sample sees a gap over the start, which the store's start does not. */
                 if (toolSaysCut || dataStart is null || dataStart > windowStart || IsNothingFoundStatus(tool, payload))
                 {
-                    return unnoted;
+                    return WithLastSample(unnoted, earlyEnd, windowEnd);
+                }
+
+                /* #13625: estimated plans are stored by failed log reads too, so rows alone do not say that plans were captured. */
+                if (tool == "get_pg_plans"
+                    && !await DataWindowFloor.HoldsGoodRunAsync(postgres, probe.Sources[0], probe.ServerId, windowStart, windowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
+                {
+                    return WithLastSample(unnoted, earlyEnd, windowEnd);
                 }
 
                 payload[RangeStartHeldField] = true;
-                return payload.ToJsonString(McpHelpers.JsonOptions);
+                return WithLastSample(payload.ToJsonString(McpHelpers.JsonOptions), earlyEnd, windowEnd);
             }
 
             AddDataStart(payload, start!.Value, windowStart, windowEnd);
-            return payload.ToJsonString();
+            return WithLastSample(payload.ToJsonString(), earlyEnd, windowEnd);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return ProbeFailed(result, ex, tool, logger, cancellationToken);
         }
+    }
+
+    /* #13455: whether a late first sample or run would change what the answer's figures cover. Performance Insights rows come from another table. */
+    private static bool DatesLateStart(string tool, JsonObject payload) =>
+        !IsNothingFoundStatus(tool, payload)
+        && (FirstRunReads.Contains(tool) || (FirstSampleReads.Contains(tool) && TextOf(payload, "source") != "performance_insights"));
+
+    /// <summary>#13455: the first sample in the window (<see cref="FirstSampleReads"/>) or the first run (<see cref="FirstRunReads"/>) when it comes
+    /// late, else null. Up to a twentieth of the window, a gap is too small to move an hourly rate.</summary>
+    private static async Task<DateTime?> LateStartAsync(NpgsqlDataSource postgres, string tool, Probe probe, DateTime windowStart, CancellationToken cancellationToken)
+    {
+        var minimumGap = MinimumGap(windowStart, probe.WindowEnd);
+        return FirstRunReads.Contains(tool)
+            ? await DataWindowFloor.FirstRunAfterGapAsync(
+                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, minimumGap, StorageCommandDeadlines.McpReadSeconds, cancellationToken)
+            : await DataWindowFloor.FirstSampleAfterGapAsync(
+                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, minimumGap, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+    }
+
+    private static TimeSpan MinimumGap(DateTime windowStart, DateTime windowEnd)
+    {
+        var twentieth = (windowEnd - windowStart) / 20;
+        return twentieth < DurationTrendRouting.TruncationSlack ? twentieth : DurationTrendRouting.TruncationSlack;
+    }
+
+    /// <summary>#13575: the last sample or run in the window when it comes long before the end, else null. The limits are those of <see cref="LateStartAsync"/>.</summary>
+    /// <remarks>A failure here leaves the end unnamed and keeps what the start of the window says.</remarks>
+    private static async Task<DateTime?> EarlyEndAsync(
+        NpgsqlDataSource postgres, string tool, Probe probe, DateTime windowStart, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await DataWindowFloor.LastSampleBeforeGapAsync(
+                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, MinimumGap(windowStart, probe.WindowEnd),
+                FirstRunReads.Contains(tool), StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            logger?.LogDebug(ex, "The data-end probe for {Tool} failed; the answer does not say where its data ends.", tool);
+            return null;
+        }
+    }
+
+    private static string WithLastSample(string answer, DateTime? lastSample, DateTime windowEnd)
+    {
+        if (lastSample is not { } last || JsonNode.Parse(answer) is not JsonObject payload)
+        {
+            return answer;
+        }
+
+        payload[LastSampleField] = Instant(last);
+        payload[WindowEndField] = Instant(windowEnd);
+        return payload.ToJsonString(McpHelpers.JsonOptions);
     }
 
     private static void AddDataStart(JsonObject into, DateTime start, DateTime windowStart, DateTime windowEnd)
@@ -1147,10 +1277,10 @@ internal static class WebDataStartNote
 
     /// <summary>The probe for a read, or null for a server or a window it cannot use. An Aurora wait trend is served by the engine's counters (#13022).</summary>
     private static async Task<Probe?> ResolveProbeAsync(
-        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string tool, string server, double hours, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
-        if (error is not null || ValidateWindowFor(tool, hours, asOf, out var windowEnd) is not null)
+        if (error is not null || ResolveWindowEnd(hours, asOf, out var windowEnd) is not null)
         {
             return null;
         }
@@ -1168,7 +1298,7 @@ internal static class WebDataStartNote
     /* The answer, and the probe when the data reaches into the window, so a partial-window note can still apply. No probe: the answer is
        final. runsCount: a good run without rows starts the data too (NotStartedReads and the sparse reads), any other read needs a stored row. */
     private static async Task<(string Answer, Probe? Next)> AddNotStartedAsync(
-        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, bool runsCount,
+        NpgsqlDataSource postgres, string tool, string server, double hours, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, bool runsCount,
         JsonObject payload, string result, ILogger? logger, CancellationToken cancellationToken)
     {
         try
@@ -1245,6 +1375,14 @@ internal static class WebDataStartNote
     /// check was skipped (90 minutes or less), failed, or found no start or a later one, and when the tool said that its range was cut. It says nothing of the window's end.
     /// </summary>
     internal const string RangeStartHeldField = "range_start_held";
+
+    /// <summary>#13455: the first sample or run in the window, as a UTC instant, when it comes late enough to matter
+    /// (<see cref="LateStartAsync"/>) and too early for a note. The compare page takes its hourly rates from it.</summary>
+    internal const string FirstSampleField = "first_sample_utc";
+
+    /// <summary>#13575: the last sample or run in the window, as a UTC instant, when it comes long before the window's end
+    /// (<see cref="EarlyEndAsync"/>). The compare page ends the held time there.</summary>
+    internal const string LastSampleField = "last_sample_utc";
 
     /// <summary>Where the data starts, as a UTC instant: the coverage note's first field (<see cref="AddAsync"/>).</summary>
     internal const string DataStartField = "data_start_utc";

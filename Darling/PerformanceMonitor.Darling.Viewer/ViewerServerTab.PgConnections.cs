@@ -27,7 +27,7 @@ public partial class ViewerServerTab
         var ticket = _pgConnectionGroupReads.Begin();
         return
         [
-            Section("connection trend", PgConnectionTrendNote, 2, () => LoadPgConnectionTrendAsync(startUtc, endUtc, timer)),
+            TrendSection("connection trend", PgConnectionTrendNote, PgConnectionTrendHost, 2, () => LoadPgConnectionTrendAsync(startUtc, endUtc, timer)),
             Section("connections", PgConnectionsNote, () => LoadPgConnectionGroupsAtAsync(ticket, startUtc, endUtc, timer), PgConnectionsGrid),
             Section("session endings", PgSessionEndingsNote, 2, () => LoadPgSessionEndingsAsync(startUtc, endUtc, timer), PgSessionEndingsGrid),
         ];
@@ -116,7 +116,11 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL connections grid build", () => PgConnectionsGrid.ItemsSource = PgDisplay.ConnectionRows(groups));
         var note = groups.Count == 0
             ? await WatchedPanelNoteAsync("pg_connection_stats", 0, "No connections were captured in this window.", startUtc, endUtc, timer)
-            : totals?.StateIsRedacted == true ? PgDisplay.ConnectionRedactedNote : "";
+            : string.Join(" ", new[]
+            {
+                groups[0].GroupsTotal > groups.Count ? $"Showing {groups.Count} of {groups[0].GroupsTotal:N0} groups." : "",
+                totals?.StateIsRedacted == true ? PgDisplay.ConnectionRedactedNote : "",
+            }.Where(s => s.Length > 0));
         if (_pgConnectionGroupReads.IsLatest(ticket))
         {
             PerformanceMonitor.Ui.EmptyState.SetMessage(PgConnectionsNote, note);
@@ -140,7 +144,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL session endings grid build", () => PgSessionEndingsGrid.ItemsSource = rows);
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgSessionEndingsNote, rows.Count == 0
             ? await WatchedPanelNoteAsync("pg_database_stats", 0, "No databases to list.", startUtc, endUtc, timer)
-            : "PostgreSQL 14 and later count these.");
+            : PgDisplay.SessionEndingsNote(rows));
         UpdateTruncationBanner(PgSessionEndingsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Session Endings"), startUtc);
     }
 

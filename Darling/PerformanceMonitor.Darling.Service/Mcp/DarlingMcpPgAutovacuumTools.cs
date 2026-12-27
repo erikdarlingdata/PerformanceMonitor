@@ -42,32 +42,8 @@ public sealed class DarlingMcpPgAutovacuumTools
     /// <para>The ratio is the WORSE of the dead-tuple and insert-only ratios, the same GREATEST the read ranks by (#3534).</para>
     /// <para>Growth is nullable because a one-sample window cannot measure it: null never escalates and never reads as flat.</para>
     /// </summary>
-    internal static string Classify(bool autovacuumDisabled, double? thresholdRatio, bool? deadTuplesGrowing)
-    {
-        /* A configuration finding, and the one case where the count is beside the point: this table will
-           never be vacuumed by autovacuum no matter how bad it gets, and it holds back the whole
-           database's freeze horizon while it sits there. */
-        if (autovacuumDisabled)
-        {
-            return "critical_autovacuum_disabled_on_table";
-        }
-
-        if (thresholdRatio is null)
-        {
-            return "unknown_no_threshold";
-        }
-
-        return thresholdRatio switch
-        {
-            /* Ten times past the line is not a busy table, it is a stuck one — most often autovacuum
-               being cancelled repeatedly by conflicting locks, or starved of workers. */
-            >= 10 => "critical_far_past_threshold",
-            >= 2 when deadTuplesGrowing == true => "warning_past_threshold_and_growing",
-            >= 2 => "warning_past_threshold",
-            >= 1 => "info_at_threshold",
-            _ => "ok",
-        };
-    }
+    internal static string Classify(bool autovacuumDisabled, double? thresholdRatio, bool? deadTuplesGrowing) =>
+        PgSeverityGrades.Autovacuum(autovacuumDisabled, thresholdRatio, deadTuplesGrowing);
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_autovacuum_health"), Description("Gets PostgreSQL per-table autovacuum health, ranked by how far past EACH TABLE'S OWN threshold it is, honoring per-table reloptions overrides. Flags autovacuum-disabled tables and the analyze backlog. recent_runs carries what each run COST, from log_autovacuum_min_duration; null means no run event in the window, and a null field inside a run means that version never printed the clause, never zero. autovacuum_disabled_count/past_threshold_count/growing_count count only the page, not the whole server. Empty is a genuine all-clear: only tables with pending work are recorded at all. <<GUIDE>> A null insert_vacuum_threshold beside an inserts_since_vacuum figure means insert-triggered vacuums are off (-1). recommendations is advice with the statement to run, never run by the product: per-table ALTER TABLE ... SET (autovacuum_*) for a table of 10,000 live rows or more that was over its own trigger in 3 samples, VACUUM (FREEZE, VERBOSE) for a table past 80% of autovacuum_freeze_max_age, autovacuum_max_workers and cost limit when every worker slot stayed busy for 10 samples in a row, and an index phase flag from the worker progress samples. Each item names its basis and numbers, and the section says the thresholds are not yet checked on very large tables. Gets PostgreSQL per-table autovacuum health: which tables are behind on vacuum or analyze, ranked by how far past each table's OWN trigger threshold it is. This ratio is the point of the tool - a dead-tuple count alone is not actionable, because autovacuum fires at autovacuum_vacuum_threshold + scale_factor * reltuples, so 500,000 dead tuples is routine on a 50-million-row table and urgent on a 10,000-row one. Thresholds honour per-table reloptions overrides, not just the server settings, since ALTER TABLE SET (autovacuum_*) is common on exactly the big hot tables where the global default is wrong. Also reports tables with autovacuum switched off entirely, whether dead tuples are still growing (autovacuum losing a race) or flat (autovacuum blocked or not running), and the analyze backlog that drives bad row estimates. Each table also carries recent_runs - what its automatic vacuums and analyzes COST, from the completion reports the log-event pipeline stores (log_autovacuum_min_duration writes the vacuum reports, and on PostgreSQL 19 and later log_autoanalyze_min_duration writes the analyze reports; below 19 log_autovacuum_min_duration writes both) (pg_log_events, family autovacuum): per run the duration_ms, pages_removed / pages_remaining, tuples_removed / tuples_remaining, buffer_hits / buffer_misses / buffer_dirtied (read_mb / written_mb at the default 8 kB block), wal_records / wal_bytes, plus window aggregates (runs_counted, vacuum_runs, analyze_runs, total_duration_ms, max_duration_ms, total_read_mb, total_wal_bytes) over the newest 25 runs in the window with the newest 5 shown - so 'is it keeping up' (the catalog half) and 'what does each run cost' (the log half) answer from one place, and a table that is green here but takes forty minutes of I/O per run in the business peak is visible. recent_runs is null for a table with no run event in the window: the target's log_autovacuum_min_duration (or, for analyze runs on PostgreSQL 19 and later, log_autoanalyze_min_duration) is -1 (off) or above the runs' durations, the log is not being read (get_pg_plan_capture_readiness judges readability), or the table simply did not run - run_history_note says which of those this read can tell. A null figure INSIDE a run means that PostgreSQL version did not print the clause on that line (an analyze has no pages or tuples; 16/17 print no WAL clause on an analyze), never zero. Works on any PostgreSQL target; collected per database. This is what bounds the page - read truncated to know whether the server held more tables with pending work than were returned; it is observed by fetching one row past this cap, never inferred from a full page.")]
@@ -192,23 +168,17 @@ public sealed class DarlingMcpPgAutovacuumTools
                    has never been analyzed. Neither can produce a ratio, and inventing one would rank a
                    table we know nothing about above tables we have measured. */
                 double? ratio = r.VacuumThreshold > 0
-                    ? Math.Round((double)r.DeadTuples / r.VacuumThreshold, 2)
+                    ? DarlingPgAutovacuumReader.RoundRatio((double)r.DeadTuples / r.VacuumThreshold, 2)
                     : null;
                 double? analyzeRatio = r.AnalyzeThreshold > 0
-                    ? Math.Round((double)r.ModsSinceAnalyze / r.AnalyzeThreshold, 2)
+                    ? DarlingPgAutovacuumReader.RoundRatio((double)r.ModsSinceAnalyze / r.AnalyzeThreshold, 2)
                     : null;
                 /* The insert-side twin, mirroring the read's ORDER BY CASE: the -1 sentinel (insert vacuums
                    turned off, a major without the rule, or an unreadable inserts figure) produces no ratio
                    rather than a negative one. */
                 double? insertRatio = r.InsertVacuumThreshold > 0 && r.InsertsSinceVacuum >= 0
-                    ? Math.Round((double)r.InsertsSinceVacuum / r.InsertVacuumThreshold, 2)
+                    ? DarlingPgAutovacuumReader.RoundRatio((double)r.InsertsSinceVacuum / r.InsertVacuumThreshold, 2)
                     : null;
-                /* Severity comes from the axis the ranking already uses — GREATEST(dead, insert), NULLs
-                   ignored, exactly as the read orders. Classifying from the dead ratio alone let an
-                   append-only worst_table read "ok" (#3534). */
-                double? worstRatio = ratio is null ? insertRatio
-                    : insertRatio is null ? ratio
-                    : Math.Max(ratio.Value, insertRatio.Value);
                 /* One sample cannot measure growth: first == latest is the same reading, and a false
                    there converts into "autovacuum blocked or not running" territory the window cannot
                    support. Null, not false — and the change figure goes with it. */
@@ -218,7 +188,7 @@ public sealed class DarlingMcpPgAutovacuumTools
                 {
                     database_name = r.DatabaseName,
                     table_name = $"{r.SchemaName}.{r.TableName}",
-                    severity = Classify(r.AutovacuumDisabled, worstRatio, growing),
+                    severity = PgSeverityGrades.Autovacuum(r),
                     dead_tuples = r.DeadTuples,
                     vacuum_threshold = r.VacuumThreshold >= 0 ? r.VacuumThreshold : (long?)null,
                     /* The headline number: 1.0 means autovacuum should be triggering right now. */

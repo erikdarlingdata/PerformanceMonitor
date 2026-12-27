@@ -28,18 +28,23 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public partial class ViewerServerTab
 {
-    private readonly Dictionary<string, (WpfPlot Chart, ChartHoverHelper Hover)> _pgTrendCharts = new();
+    private readonly Dictionary<string, (WpfPlot Chart, ChartHoverHelper Hover, Panel Host, string Unit, string Title)> _pgTrendCharts = new();
+
+    /// <summary>Test seams: answer a trend read, given the range's start, in place of the store.</summary>
+    internal Func<DateTime, Task<ViewerDataService.PgTrend<DarlingPgTrendReader.PgDatabaseTrendPoint>>>? PgDatabaseTrendReadOverride { get; set; }
+
+    internal Func<DateTime, Task<ViewerDataService.PgTrend<DarlingPgTrendReader.PgQueryDurationTrendPoint>>>? PgQueryDurationTrendReadOverride { get; set; }
 
     private sealed record PgTrendLine(string Label, double[] Times, double[] Values);
 
     /// <summary>One chart of a trend: its key, card title (<c>YLabel</c>), hover unit (also the Y axis title), and the lines it draws.</summary>
-    private sealed record PgTrendPanel(string Key, string YLabel, string Unit, IReadOnlyList<PgTrendLine> Lines, Func<double, string>? Tick = null);
+    private sealed record PgTrendPanel(string Key, string YLabel, string Unit, IReadOnlyList<PgTrendLine> Lines, Func<double, string>? ByteTick = null);
 
     private (WpfPlot Chart, ChartHoverHelper Hover) PgTrendChart(Panel host, string key, string unit, string title)
     {
         if (_pgTrendCharts.TryGetValue(key, out var existing))
         {
-            return existing;
+            return (existing.Chart, existing.Hover);
         }
 
         var chart = new WpfPlot();
@@ -51,8 +56,19 @@ public partial class ViewerServerTab
         var card = new PerformanceMonitor.Ui.ChartPanel { Title = title, Content = chart };
         host.Children.Add(card);
         ViewerChartCards.Attach(card);
-        _pgTrendCharts[key] = (chart, hover);
-        return _pgTrendCharts[key];
+        _pgTrendCharts[key] = (chart, hover, host, unit, title);
+        return (chart, hover);
+    }
+
+    private void ClearPgTrendCharts(Panel host)
+    {
+        foreach (var (chart, hover, _, unit, title) in _pgTrendCharts.Values.Where(c => c.Host == host))
+        {
+            ClearChart(chart);
+            hover.Clear();
+            ApplyTheme(chart);
+            RefreshEmptyChart(chart, title, unit);
+        }
     }
 
     private static double[] Times<T>(IReadOnlyList<T> points, Func<T, DateTime> time) =>
@@ -104,10 +120,11 @@ public partial class ViewerServerTab
 
             chart.Plot.Axes.SetLimitsX(ChartXStart(chart.Plot, startUtc, endUtc), endUtc.ToOADate());
             ReapplyAxisColors(chart);
-            chart.Plot.YLabel(panel.Unit);
-            if (panel.Tick is { } tick)
+            /* A byte panel's ticks carry the unit, so the axis has no title. */
+            chart.Plot.YLabel(panel.ByteTick is null ? panel.Unit : string.Empty);
+            if (panel.ByteTick is { } tick)
             {
-                chart.Plot.Axes.Left.TickGenerator = new ScottPlot.TickGenerators.NumericAutomatic { LabelFormatter = tick };
+                chart.Plot.Axes.Left.TickGenerator = new ByteTickGenerator(tick);
             }
             SetChartYLimitsWithLegendPadding(chart, 0, max > 0 ? max : 1);
             ShowChartLegend(chart);
@@ -118,20 +135,16 @@ public partial class ViewerServerTab
     private static string BucketSentence(int bucketMinutes) =>
         $"one point per {TrendBuckets.Word(bucketMinutes)}";
 
-    /// <summary>The Trends sub-tab of Activity: database and query-duration trends, both over the toolbar's window.</summary>
-    private async Task LoadPgActivityTrendsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    /// <summary>The database trend of Activity's Trends sub-tab.</summary>
+    private async Task LoadPgDatabaseTrendAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         var dbGated = PgCollectorIsGatedOff("pg_database_stats");
-        var qGated = PgCollectorIsGatedOff("pg_statement_stats");
-        var dbTask = dbGated
-            ? Task.FromResult(ViewerDataService.NoPgTrend<DarlingPgTrendReader.PgDatabaseTrendPoint>(0))
-            : Timed(timer, "PostgreSQL database trend read", _dataService.GetPgDatabaseTrendAsync(_server.ServerId, startUtc, endUtc));
-        var qTask = qGated
-            ? Task.FromResult(ViewerDataService.NoPgTrend<DarlingPgTrendReader.PgQueryDurationTrendPoint>(0))
-            : Timed(timer, "PostgreSQL query duration trend read", _dataService.GetPgQueryDurationTrendAsync(_server.ServerId, startUtc, endUtc));
-        await Task.WhenAll(dbTask, qTask);
+        var db = dbGated
+            ? ViewerDataService.NoPgTrend<DarlingPgTrendReader.PgDatabaseTrendPoint>(0)
+            : await Timed(timer, "PostgreSQL database trend read",
+                PgDatabaseTrendReadOverride?.Invoke(startUtc) ?? _dataService.GetPgDatabaseTrendAsync(_server.ServerId, startUtc, endUtc));
+        ViewerReadScope.Current.ThrowIfCancellationRequested();
 
-        var db = dbTask.Result;
         var d = db.Points;
         RenderPgTrendPanels(PgDatabaseTrendHost, new[]
         {
@@ -152,7 +165,23 @@ public partial class ViewerServerTab
             }),
         }, startUtc, endUtc);
 
-        var q = qTask.Result;
+        /* #12948: the note comes after the charts, so the read behind an empty one holds no chart up. */
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgDatabaseTrendNote, d.Count == 0
+            ? await WatchedPanelNoteAsync("pg_database_stats", 0,
+                "No differenced intervals for the busiest database in this window. A trend needs at least two snapshots, so a short window is legitimately empty here.", startUtc, endUtc, timer)
+            : $"Database Trend: {db.Subject}, {(d.Any(p => p.TempBytes > 0) ? "the biggest temp-file spiller in this window" : "the busiest by block access in this window (nothing spilled)")}, {BucketSentence(db.BucketMinutes)}. "
+              + "Hit % is per interval, and Worst Hit % is the worst interval in a bucket.");
+    }
+
+    /// <summary>The query duration trend of Activity's Trends sub-tab.</summary>
+    private async Task LoadPgQueryDurationTrendAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        var q = PgCollectorIsGatedOff("pg_statement_stats")
+            ? ViewerDataService.NoPgTrend<DarlingPgTrendReader.PgQueryDurationTrendPoint>(0)
+            : await Timed(timer, "PostgreSQL query duration trend read",
+                PgQueryDurationTrendReadOverride?.Invoke(startUtc) ?? _dataService.GetPgQueryDurationTrendAsync(_server.ServerId, startUtc, endUtc));
+        ViewerReadScope.Current.ThrowIfCancellationRequested();
+
         var qp = q.Points;
         RenderPgTrendPanels(PgQueryDurationTrendHost, new[]
         {
@@ -165,18 +194,18 @@ public partial class ViewerServerTab
             }),
         }, startUtc, endUtc);
 
-        /* #12948: the notes come after the charts, so the read behind an empty one holds no chart up. */
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgDatabaseTrendNote, d.Count == 0
-            ? await WatchedPanelNoteAsync("pg_database_stats", 0,
-                "No differenced intervals for the busiest database in this window. A trend needs at least two snapshots, so a short window is legitimately empty here.", startUtc, endUtc, timer)
-            : $"Database Trend: {db.Subject}, {(d.Any(p => p.TempBytes > 0) ? "the biggest temp-file spiller in this window" : "the busiest by block access in this window (nothing spilled)")}, {BucketSentence(db.BucketMinutes)}. "
-              + "Hit % is per interval, and Worst Hit % is the worst interval in a bucket.");
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgQueryDurationTrendNote, qp.Count == 0
             ? await WatchedPanelNoteAsync("pg_statement_stats", 0,
                 "No statement recorded execution time in this window, so there is nothing to follow.", startUtc, endUtc, timer)
             : $"Query Duration Trend: query id {q.Subject}, the statement with the most execution time in this window, {BucketSentence(q.BucketMinutes)}. "
               + "A step that persists is a plan or index change.");
     }
+
+    /// <summary>#13412: the two samplers count differently, so sampled wait figures start at the last switch in the window. Empty with no switch.</summary>
+    private static string SamplerSwitchText(DarlingPgWaitSamplingReader.WaitInstrumentState? instrument) =>
+        instrument?.ChangedAtUtc is { } changedAt
+            ? $"The sampler changed at {BannerTime(changedAt)}, so the figures start there. "
+            : string.Empty;
 
     /// <summary>The Waits tab's Wait Trend: the window's dominant wait event over time, from the arm this server's wait history
     /// is on (#8074): the engine's cumulative counters (pg_wait_stats) on an Aurora target, the sampler (pg_wait_sampling)
@@ -190,6 +219,9 @@ public partial class ViewerServerTab
             ? ViewerDataService.NoPgTrend<DarlingPgTrendReader.PgWaitTrendPoint>(0)
             : await Timed(timer, "PostgreSQL wait trend read", _dataService.GetPgWaitTrendAsync(_server.ServerId, startUtc, endUtc));
         var p = trend.Points;
+        var switched = engineCounters || gated
+            ? string.Empty
+            : SamplerSwitchText(await Timed(timer, "PostgreSQL wait instrument read", _dataService.GetPgWaitInstrumentAsync(_server.ServerId, startUtc, endUtc)));
 
         ShowNote(PgWaitTrendNote, p.Count == 0
             ? engineCounters
@@ -197,11 +229,11 @@ public partial class ViewerServerTab
                     "There is no wait time to chart in this window.",
                     "No wait time for a wait event in this window on the engine's cumulative counters. A point needs a collection with a measured interval, so a window holding only an event's first collection is legitimately empty here even while the event is being counted.", startUtc, endUtc, timer)
                 : PanelNoteParts(collector, 0,
-                    "There are no wait samples to chart in this window.",
-                    "No samples for a wait event in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here even while the event is being sampled.")
+                    switched + "There are no wait samples to chart in this window.",
+                    switched + "No samples for a wait event in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here even while the event is being sampled.")
             : new PanelNoteText(engineCounters
                 ? $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Measured wait time from the engine's cumulative counters, per second of each collection interval."
-                : $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Estimated from samples, so read the shape.", null));
+                : switched + $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Estimated from samples, so read the shape.", null));
         RenderPgTrendPanels(PgWaitTrendHost, new[]
         {
             new PgTrendPanel("PgWait_Trend", "Wait ms/sec", "ms/sec", p.Count == 0 ? Array.Empty<PgTrendLine>() : new[]
@@ -216,7 +248,7 @@ public partial class ViewerServerTab
     {
         var gated = PgCollectorIsGatedOff("pg_io_stats");
         var trend = gated
-            ? new ViewerDataService.PgIoTrend(null, 0, Array.Empty<DarlingPgTrendReader.PgIoTrendPoint>(), false, false)
+            ? new ViewerDataService.PgIoTrend(null, 0, Array.Empty<DarlingPgTrendReader.PgIoTrendPoint>(), DarlingPgIoTiming.Summary.Unknown, false)
             : await Timed(timer, "PostgreSQL I/O trend read", _dataService.GetPgIoTrendAsync(_server.ServerId, startUtc, endUtc));
         var p = trend.Points;
 
@@ -230,7 +262,7 @@ public partial class ViewerServerTab
             new PgTrendPanel("PgIo_Hit", "Hit %", "%", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
                 new PgTrendLine("Hit %", Times(p, x => x.CollectionTimeUtc), Values(p, x => x.CacheHitPct))).ToList()),
             new PgTrendPanel("PgIo_ReadMs", "Avg Read (ms)", "ms", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
-                new PgTrendLine("Avg Read (ms)", Times(p, x => x.CollectionTimeUtc), Values(p, x => trend.TimingTracked ? x.AvgReadMs : null))).ToList()),
+                new PgTrendLine("Avg Read (ms)", Times(p, x => x.CollectionTimeUtc), Values(p, x => x.AvgReadMs))).ToList()),
             new PgTrendPanel("PgIo_Bytes", "Read Bytes/sec", "bytes/s", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
                 new PgTrendLine("Read Bytes/sec", Times(p, x => x.CollectionTimeUtc), Values(p, x => trend.BytesShown ? x.ReadBytesPerSecond : null))).ToList(), v => PgDisplay.Bytes((long)v)),
         }, startUtc, endUtc);
@@ -240,7 +272,7 @@ public partial class ViewerServerTab
             ? await WatchedPanelNoteAsync("pg_io_stats", 0,
                 "No I/O samples for the busiest backend and context in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here.", startUtc, endUtc, timer)
             : $"I/O Trend: {trend.Subject}, the busiest backend and context in this window, per second, {BucketSentence(trend.BucketMinutes)}. "
-              + "Avg read ms is blank unless track_io_timing is on."
+              + trend.LatencyNote(t => PgDisplay.Timestamp(t))
               + (trend.WriteCountersTracked ? "" : " This server has no write counters (Amazon Aurora does not write data files), so writes are not plotted."));
     }
 }

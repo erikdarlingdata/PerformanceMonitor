@@ -26,14 +26,15 @@ public partial class FinOpsTab
     /// <summary>#8549: the read and the grid bind are booked on the load's clock by name.</summary>
     private async Task LoadFinOpsRecommendationsAsync(ViewerLoadTimer? timer)
     {
+        var server = _server;
         /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
         FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
-        FinOpsRecommendationsNoCostNote.Visibility = _server.MonthlyCostUsd > 0 || _server.IsPostgres ? Visibility.Collapsed : Visibility.Visible;
+        FinOpsRecommendationsNoCostNote.Visibility = server.MonthlyCostUsd > 0 || server.IsPostgres ? Visibility.Collapsed : Visibility.Visible;
         FinOpsRecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
         try
         {
             await _finopsRecommendationsLoads.RunAsync(
-                () => ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsViewAsync(_server)),
+                () => ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsViewAsync(server)),
                 view => ViewerServerTab.ClientStep(timer, "recommendations bind", () =>
             {
                 /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
@@ -43,7 +44,8 @@ public partial class FinOpsTab
                 _finopsRecommendationsFilterMgr!.UpdateData(view.Rows);
                 PerformanceMonitor.Ui.EmptyState.SetMessage(FinOpsRecommendationsNoDataMessage, view.EmptyText);
                 FinOpsRecommendationsNoDataMessage.Visibility = view.Rows.Count == 0 && view.EmptyText is not null ? Visibility.Visible : Visibility.Collapsed;
-                FinOpsRecommendationsCountIndicator.Text = view.NotCollected ? "" : FinOpsRecommendationsCountText.For(view.Rows.Count);
+                FinOpsRecommendationsCountIndicator.Text = view.NotCollected || (view.ChecksFailed && view.Rows.Count == 0) ? "" : FinOpsRecommendationsCountText.For(view.Rows.Count);
+                MarkShown(FinOpsRecommendationsDataGrid, server);
             }));
         }
         catch

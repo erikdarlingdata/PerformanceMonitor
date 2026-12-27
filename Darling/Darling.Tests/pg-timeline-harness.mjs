@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 const jsDir = process.argv[process.argv.length - 1];
 const mod = await import(pathToFileURL(path.join(jsDir, "pages", "server-tabs", "pg-timeline-model.js")).href);
 
+const util = await import(pathToFileURL(path.join(jsDir, "util.js")).href);
+
 const data = (body) => ({ kind: "data", data: body });
 const envelope = (status, message) => ({ kind: "empty", status, message, data: { status, message } });
 const T = (min) => new Date(Date.UTC(2026, 11, 20, 10, min, 0)).toISOString();
@@ -65,12 +67,35 @@ const cutModel = mod.buildTimeline({ ...answers, alerts: data({ alerts: [
   { alert_time: T(10), metric_name: "High CPU", severity: "critical" },
   { alert_time: T(-5), metric_name: "Too Early", severity: "critical" },
 ], truncated: true }) }, window);
+/* #13525: the replies of the three capped lists that say they were cut, and the same rows from replies that say they were not. */
+const cappedRows = (truncated) => {
+  const rows = mod.buildTimeline({ ...answers,
+    blocking: data({ chains: [{ captured_at: T(2), root_pid: 77, root_backend_id: "11", total_victims: 3 }], truncated }),
+    deadlocks: data({ deadlocks: [{ occurred_at: T(2) }], truncated }),
+    config: data({ changes: [{ changed_at: T(2), name: "work_mem", new_value: "64" }], truncated }),
+  }, window).rows;
+  return ["blocking", "deadlocks", "config"].map((key) => rows.find((r) => r.key === key).capNote);
+};
+/* #13525: a one_per_root reply, worst first. PID 77 was used by two backends, and a root with backend id 0 is known by its PID. */
+const sampledRoots = mod.buildTimeline({ ...answers, blocking: data({ one_per_root: true, chains: [
+  { captured_at: T(9), root_pid: 77, root_backend_id: "11", total_victims: 5 },
+  { captured_at: T(4), root_pid: 77, root_backend_id: "12", total_victims: 3 },
+  { captured_at: T(6), root_pid: 0, root_backend_id: "0", total_victims: 2 },
+  { captured_at: T(7), root_pid: 88, root_backend_id: "0", total_victims: 1 },
+] }) }, window).rows.find((r) => r.key === "blocking").markers;
 /* #12904: a page whose only runs fell before a picked start is a data answer with no events. */
 const noRuns = mod.buildTimeline({ ...answers, vacuum: data({ events: [] }) }, window).rows.find((r) => r.key === "autovacuum");
 /* #13135: the full payload with no event, for a range nobody watched and for a quiet one. */
 const eventsRow = (body) => mod.buildTimeline({ ...answers, events: data({ events: [], events_returned: 0, truncated: false, window_truncated: false, instance_signals: [], ...body }) }, window)
   .rows.find((r) => r.key === "events").note;
 const eventsUnwatched = eventsRow({ events_status: "unavailable", events_note: "The collector did not run in this range." });
+/* #13399: the server trend answered without a mark, the checkpoint read did not. */
+const restartsOf = (events) => mod.buildTimeline({ ...answers, server: data({ points: [{ collection_time: T(0), transactions_per_second: 1, counter_reset: false }] }),
+  checkpoints: envelope("unavailable", "Checkpoints were not read."), events }, window).rows.find((r) => r.key === "restarts");
+const restartsUnmeasured = restartsOf(envelope("not_collected", "No cloud.")).note;
+const restartsQuiet = restartsOf(data({ events: [], events_status: null })).note;
+const restartsOtherEvent = restartsOf(data({ events: [{ event_time: T(3), event_kind: "low_storage" }] })).note;
+const restartsCloud = restartsOf(data({ events: [{ event_time: T(4), event_kind: "failover" }, { event_time: T(3), event_kind: "low_storage" }, { event_time: T(2), event_kind: "restart" }] })).markers.map((m) => m.t - Date.parse(T(0)));
 const eventsQuiet = eventsRow({ events_status: null, events_note: "No control-plane event was stored." });
 /* #13326: quiet by the rule, with failed runs at the window's end, in both shapes of the reply. */
 const eventsFailed = [
@@ -93,6 +118,8 @@ const sparse = mod.buildTimeline({
     { collection_time: T(5), checkpoints_timed: 0, checkpoints_requested: 0, restartpoints: 2, restart: false },
   ] }),
 }, window);
+const switchedAt = (instrument_changed_at) => mod.buildTimeline({ ...answers, waits: data({ ...answers.waits.data, instrument_changed_at }) }, window)
+  .strips.find((s) => s.key === "waits").capNote;
 const lines = (m, k) => m.strips.find((s) => s.key === k).series.map((s) => ({ label: s.label, values: s.points.map((p) => p.v) }));
 const strip = (k) => model.strips.find((s) => s.key === k);
 const row = (k) => model.rows.find((r) => r.key === k);
@@ -110,6 +137,7 @@ console.log(JSON.stringify({
   stripKeys: model.strips.map((s) => s.key),
   rowKeys: model.rows.map((r) => r.key),
   wait: { labels: strip("waits").series.map((s) => s.label), points: strip("waits").series[0].points.length, note: strip("waits").note },
+  switched: { note: switchedAt(T(5)), time: util.axisTime(new Date(T(5)), true), none: switchedAt(null) },
   sparseWaits: lines(sparse, "waits"), standby: lines(sparse, "checkpoints"), primary: lines(model, "checkpoints").map((s) => s.label),
   cpu: { points: strip("cpu").series[0].points.length, note: strip("cpu").note, status: strip("cpu").status },
   tps: strip("tps").series[0].points.map((p) => p.v),
@@ -117,13 +145,16 @@ console.log(JSON.stringify({
   checkpoints: { timed: strip("checkpoints").series[0].points.length, requested: strip("checkpoints").series[1].points.length },
   restarts: row("restarts").markers.map((m) => m.text),
   blocking: row("blocking").markers.map((m) => m.text),
+  cappedLists: { cut: cappedRows(true), whole: cappedRows(false), limits: ["blocking", "deadlocks", "config"].map((key) => mod.TIMELINE_READ_PARAMS[key].limit ?? null) },
+  asksOnePerRoot: mod.TIMELINE_READ_PARAMS.blocking.one_per_root ?? false,
+  sampledRoots: sampledRoots.map((m) => new Date(m.t).getUTCMinutes() + ": " + m.text),
   deadlocks: { n: row("deadlocks").markers.length, note: row("deadlocks").note, status: row("deadlocks").status },
   config: { n: row("config").markers.length, note: row("config").note },
   logs: { n: row("logs").markers.length, capNote: row("logs").capNote },
   autovacuum: row("autovacuum").markers.map((m) => m.text),
   autovacuumCapNote: row("autovacuum").capNote,
   autovacuumNone: noRuns.note,
-  eventsUnwatched, eventsQuiet, eventsFailed, eventsFailedPart,
+  restartsUnmeasured, restartsQuiet, restartsOtherEvent, restartsCloud, eventsUnwatched, eventsQuiet, eventsFailed, eventsFailedPart,
   events: { n: row("events").markers.length, note: row("events").note },
   alerts: row("alerts").markers.map((m) => m.text),
   schema: row("schema").markers.map((m) => m.text),

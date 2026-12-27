@@ -259,10 +259,6 @@ public partial class FinOpsTab : UserControl
         {
             var databases = await Task.Run(() => _dataService.GetIndexAnalysisDatabaseListAsync(serverId));
             if (_loads.Superseded(nameof(PopulateIndexAnalysisDatabasesAsync), gen)) return;
-            var typed = IndexAnalysisDatabaseInput.Text;
-            IndexAnalysisDatabaseInput.ItemsSource = databases.Names;
-            IndexAnalysisDatabaseInput.Text = typed;
-
             /* #8645: the note names the snapshot's time on the PICKED server's clock, never the last-opened tab's. A current list
                carries no time, so it reads no clock. */
             string? note = null;
@@ -273,6 +269,9 @@ public partial class FinOpsTab : UserControl
                 note = IndexAnalysisListNote(databases.AsOfUtc, zone);
             }
 
+            var typed = IndexAnalysisDatabaseInput.Text;
+            IndexAnalysisDatabaseInput.ItemsSource = databases.Names;
+            IndexAnalysisDatabaseInput.Text = typed;
             IndexAnalysisDatabaseInput.ToolTip = note;
             if (note is null)
             {
@@ -284,10 +283,12 @@ public partial class FinOpsTab : UserControl
                 entryStyle.Setters.Add(new Setter(ToolTipProperty, note));
                 IndexAnalysisDatabaseInput.ItemContainerStyle = entryStyle;
             }
+            MarkShown(IndexAnalysisDatabaseInput, serverId, gen);
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to list databases for index analysis: {ex.Message}", ex);
+            ShowFailedRead(nameof(PopulateIndexAnalysisDatabasesAsync), gen, serverId, IndexAnalysisDatabaseInput);
         }
     }
 
@@ -341,11 +342,12 @@ public partial class FinOpsTab : UserControl
             : null;
 
     /// <summary>
-    /// Reads the stored plan for a High Impact row. Server and connection string are captured at click time so a server
-    /// switch cannot change the read. An empty or all-zero hash looks up no plan (#5639).
+    /// Reads the stored plan for a High Impact row. The server is captured at click time so a server switch cannot
+    /// change the read. An empty or all-zero hash looks up no plan (#5639). The live read uses the row's database (#13640).
     /// </summary>
-    private async System.Threading.Tasks.Task<string?> FetchFinOpsHighImpactPlanAsync(string queryHash, int serverId, string? connStr)
+    private async System.Threading.Tasks.Task<string?> FetchFinOpsHighImpactPlanAsync(HighImpactQueryRow row, int serverId, ServerConnection? server)
     {
+        var queryHash = row.QueryHash;
         if (!QueryModificationDetector.IsUsableQueryHash(queryHash)) return null;
         string? plan = null;
         if (serverId != 0 && _dataService != null)
@@ -355,8 +357,15 @@ public partial class FinOpsTab : UserControl
         }
         if (string.IsNullOrEmpty(plan))
         {
-            if (!string.IsNullOrEmpty(connStr))
+            if (server != null && _credentialResolver is { } resolver)
+            {
+                var dataService = _dataService;
+                var edition = dataService == null
+                    ? CollectorEngineCapability.UnknownEngineEdition
+                    : await Task.Run(() => Mcp.McpEngineCapability.EngineEditionAsync(dataService, serverId));
+                var connStr = resolver.GetLivePlanConnectionString(server, edition, row.DatabaseName);
                 plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, queryHash));
+            }
         }
         return plan;
     }
@@ -365,7 +374,7 @@ public partial class FinOpsTab : UserControl
     {
         if (GetFinOpsRow(sender) is HighImpactQueryRow row)
             await PlanActions.ViewPlanAsync(
-                () => FetchFinOpsHighImpactPlanAsync(row.QueryHash, GetSelectedServerId(), GetSelectedConnectionString()),
+                () => FetchFinOpsHighImpactPlanAsync(row, GetSelectedServerId(), ServerSelector.SelectedItem as ServerConnection),
                 $"Est Plan - {row.QueryHash}", row.FullQueryText);
     }
 
@@ -396,7 +405,7 @@ public partial class FinOpsTab : UserControl
                    several) is the database the prompt names and the run uses. Since #7695 that is the database with the most CPU for the hash, and the
                    prompt says when the figures also cover other databases. */
                 await PlanActions.GetActualPlanAsync(hi.FullQueryText, hi.DatabaseName, $"Actual Plan - {hi.QueryHash}",
-                    fetchPlanXml: () => FetchFinOpsHighImpactPlanAsync(hi.QueryHash, serverId, connStr),
+                    fetchPlanXml: () => FetchFinOpsHighImpactPlanAsync(hi, serverId, server),
                     target: target, databaseCount: hi.DatabaseCount);
                 break;
             case ExpensiveQueryRow ex:
@@ -490,7 +499,7 @@ public partial class FinOpsTab : UserControl
 
             /* The utility credential is resolved inside the guarded read: it can refuse (a host that is no longer the one confirmed for the
                server), and a refusal after the loading text is painted must end the same way a failed read does. */
-            (System.Collections.Generic.List<PerformanceMonitorLite.Services.RecommendationRow> Rows, string? SkippedNote)? read = null;
+            (System.Collections.Generic.List<PerformanceMonitorLite.Services.RecommendationRow> Rows, string? SkippedNote, FinOpsCheckFailures Failures)? read = null;
             Exception? failure = null;
             try
             {
@@ -508,15 +517,17 @@ public partial class FinOpsTab : UserControl
                 RecommendationsCountIndicator.Text = RecommendationsFailedText;
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             }
-            var (data, skippedNote) = read!.Value;
+            var (data, skippedNote, failures) = read!.Value;
+            var note = failures.NoteWith(skippedNote);
             /* #12805: this grid has no time window, and the panel's own sentence is the one empty message. */
             PerformanceMonitor.Ui.EmptyState.SetText(RecommendationsDataGrid, "");
             _recommendationsFilterMgr!.UpdateData(data);
             /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
-            RecommendationsSecondaryNoteText.Text = skippedNote ?? "";
-            RecommendationsSecondaryNoteText.Visibility = skippedNote is null ? Visibility.Collapsed : Visibility.Visible;
-            RecommendationsNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            RecommendationsSecondaryNoteText.Text = note ?? "";
+            RecommendationsSecondaryNoteText.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+            RecommendationsNoDataMessage.Visibility = data.Count == 0 && failures.Names.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             RecommendationsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "recommendation") + ", High severity first." : "";
+            MarkShown(RecommendationsDataGrid, serverId, gen);
         }
         catch (Exception ex)
         {
@@ -529,6 +540,7 @@ public partial class FinOpsTab : UserControl
             {
                 RecommendationsCountIndicator.Text = RecommendationsFailedText;
             }
+            ShowFailedRead(nameof(LoadRecommendationsAsync), gen, serverId, RecommendationsDataGrid);
         }
     }
 
@@ -562,11 +574,7 @@ public partial class FinOpsTab : UserControl
                 data.FreeSpacePct = FinOpsHealthCalculator.FreeSpacePct(totalStorageMb, totalFreeMb);
             }
 
-            UpdateUtilizationSummary(data);
-            NoUtilizationMessage.Visibility = data == null ? Visibility.Visible : Visibility.Collapsed;
-            SummaryContent.Visibility = data == null ? Visibility.Collapsed : Visibility.Visible;
-
-            /* Read into locals and paint all four together at the end, rather than assigning each ItemsSource
+            /* Read into locals and paint the summary and all four together at the end, rather than assigning each ItemsSource
                straight from its own await. An assignment that IS the await statement paints the moment that
                read completes, so a check placed after the fourth one guarded nothing: three of the four could
                already have landed for a load a server switch had superseded. Painting together also removes
@@ -593,6 +601,9 @@ public partial class FinOpsTab : UserControl
                 if (_loads.Superseded(nameof(LoadUtilizationAsync), gen)) return;
             }
 
+            UpdateUtilizationSummary(data);
+            NoUtilizationMessage.Visibility = data == null ? Visibility.Visible : Visibility.Collapsed;
+            SummaryContent.Visibility = data == null ? Visibility.Collapsed : Visibility.Visible;
             TopTotalGrid.ItemsSource = topTotal;
             TopAvgGrid.ItemsSource = topAvg;
             DbSizeChart.ItemsSource = dbSizeSummary;
@@ -604,6 +615,7 @@ public partial class FinOpsTab : UserControl
             DbSizeChartCaption.Text = chartCaption ?? "";
             DbSizeChartCaption.Visibility = chartCaption is null ? Visibility.Collapsed : Visibility.Visible;
             ProvisioningTrendGrid.ItemsSource = provisioningTrend;
+            MarkShown(SummaryContent, serverId, gen);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -612,6 +624,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load utilization: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadUtilizationAsync), gen, serverId, SummaryContent);
         }
     }
 
@@ -633,6 +646,9 @@ public partial class FinOpsTab : UserControl
             PhysicalMemoryText.Text = TargetMemoryText.Text = TotalMemoryText.Text = BufferPoolText.Text = "-";
             ClassificationExplanation.Text = "";
             UtilizationContent.Visibility = Visibility.Collapsed;
+            HealthScoreBorder.Visibility = Visibility.Collapsed;
+            ComputeCostCard.Visibility = Visibility.Collapsed;
+            TotalCostCard.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -794,6 +810,7 @@ public partial class FinOpsTab : UserControl
             _dbResourcesFilterMgr!.UpdateData(data);
             NoDatabaseResourcesMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             DbResourcesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "database") : "";
+            MarkShown(DatabaseResourcesDataGrid, serverId, gen);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -802,6 +819,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load database resources: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadDatabaseResourcesAsync), gen, serverId, DatabaseResourcesDataGrid);
         }
     }
 
@@ -840,6 +858,7 @@ public partial class FinOpsTab : UserControl
             _appConnectionsFilterMgr!.UpdateData(data);
             NoAppConnectionsMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             AppConnectionsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "application") : "";
+            MarkShown(ApplicationConnectionsDataGrid, serverId, gen);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -848,6 +867,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load application connections: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadApplicationConnectionsAsync), gen, serverId, ApplicationConnectionsDataGrid);
         }
     }
 
@@ -942,6 +962,10 @@ public partial class FinOpsTab : UserControl
             NoDbSizesMessage.Text = ServerTab.EmptyPanelText(
                 sizesServerName, isAzureSqlDatabase: false, "database_size_stats", data.Count, sizesAwsRdsKind, sizesMajorVersion, NoDbSizesOwnText);
             NoDbSizesMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            /* The Note column holds words only for a row that has a note, so a server with none gets no empty column. */
+            DatabaseSizesNoteColumn.Visibility = data.Any(r => r.Note != null) ? Visibility.Visible : Visibility.Collapsed;
+            DbSizeCountIndicator.Text = DatabaseSizeRow.Caption(data, "");
+            MarkShown(DatabaseSizesDataGrid, serverId, gen);
 
             /* #2640: on Azure SQL DB this grid can only ever show ONE database, and saying so is the whole
                fix. The collector reads sys.database_files on the connected database — deliberately, because
@@ -975,13 +999,11 @@ public partial class FinOpsTab : UserControl
 
             /* A grid that holds a row for another database says so here and drops the scope note: see Caption. */
             DbSizeCountIndicator.Text = DatabaseSizeRow.Caption(data, scopeNote);
-
-            /* The Note column holds words only for a row that has a note, so a server with none gets no empty column. */
-            DatabaseSizesNoteColumn.Visibility = data.Any(r => r.Note != null) ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load database sizes: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadDatabaseSizesAsync), gen, serverId, DatabaseSizesDataGrid);
         }
     }
 
@@ -1007,6 +1029,7 @@ public partial class FinOpsTab : UserControl
             /* The grid has nothing to show under the message, so it does not hold a tall empty frame the page would scroll to. */
             PvsStatsDataGrid.Visibility = data.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             PvsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "database") : "";
+            MarkShown(PvsStatsDataGrid, serverId, gen);
 
             /* #1984 stage 2: the trend beside the grid — "when did it start growing" on the same
                time axis family as Storage Growth. Top-5 databases by current PVS size, 7 days.
@@ -1026,10 +1049,12 @@ public partial class FinOpsTab : UserControl
 
             var clock = ServerTimeHelper.ClockForServer(collected, openTab);
             RenderPvsTrendChart(trend, () => ServerTimeHelper.DisplayZoneFor(ServerTimeHelper.CurrentDisplayMode, clock));
+            MarkShown(PvsTrendChart, serverId, gen);
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load PVS stats: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadPvsStatsAsync), gen, serverId, PvsStatsDataGrid, PvsTrendChart);
         }
     }
 
@@ -1223,10 +1248,12 @@ public partial class FinOpsTab : UserControl
             /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets
                no empty column. */
             StorageGrowthNoteColumn.Visibility = data.Any(r => r.Note != null) ? Visibility.Visible : Visibility.Collapsed;
+            MarkShown(StorageGrowthDataGrid, serverId, gen);
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load storage growth: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadStorageGrowthAsync), gen, serverId, StorageGrowthDataGrid);
         }
     }
 
@@ -1261,10 +1288,12 @@ public partial class FinOpsTab : UserControl
             IdleDatabasesNoDataMessage.Text = LocalDataService.IdleDatabasesEmptyText(covered);
             IdleDatabasesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             IdleDatabasesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "idle database") : "";
+            MarkShown(IdleDatabasesDataGrid, serverId, gen);
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load idle databases: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadIdleDatabasesAsync), gen, serverId, IdleDatabasesDataGrid);
         }
     }
 
@@ -1279,10 +1308,12 @@ public partial class FinOpsTab : UserControl
             if (_loads.Superseded(nameof(LoadTempdbSummaryAsync), gen)) return;
             _tempdbFilterMgr!.UpdateData(data);
             TempdbPressureNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            MarkShown(TempdbPressureDataGrid, serverId, gen);
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load tempdb summary: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadTempdbSummaryAsync), gen, serverId, TempdbPressureDataGrid);
         }
     }
 
@@ -1317,6 +1348,7 @@ public partial class FinOpsTab : UserControl
             _highImpactFilterMgr!.UpdateData(data);
             HighImpactNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             HighImpactCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "high-impact query", "high-impact queries") : "";
+            MarkShown(HighImpactDataGrid, serverId, gen);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1325,6 +1357,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load high-impact queries: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadHighImpactQueriesAsync), gen, serverId, HighImpactDataGrid);
         }
     }
 
@@ -1357,6 +1390,7 @@ public partial class FinOpsTab : UserControl
 
             _waitCategoryFilterMgr!.UpdateData(data);
             WaitCategorySummaryNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            MarkShown(WaitCategorySummaryDataGrid, serverId, gen);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1365,6 +1399,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load wait category summary: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadWaitCategorySummaryAsync), gen, serverId, WaitCategorySummaryDataGrid);
         }
     }
 
@@ -1389,6 +1424,7 @@ public partial class FinOpsTab : UserControl
             _expensiveQueriesFilterMgr!.UpdateData(data);
             ExpensiveQueriesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             ExpensiveQueriesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "query", "queries") : "";
+            MarkShown(ExpensiveQueriesDataGrid, serverId, gen);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1397,6 +1433,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load expensive queries: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadExpensiveQueriesAsync), gen, serverId, ExpensiveQueriesDataGrid);
         }
     }
 
@@ -1413,6 +1450,7 @@ public partial class FinOpsTab : UserControl
             if (_loads.Superseded(nameof(LoadMemoryGrantEfficiencyAsync), gen)) return;
             _memoryGrantFilterMgr!.UpdateData(data);
             MemoryGrantEfficiencyNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            MarkShown(MemoryGrantEfficiencyDataGrid, serverId, gen);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1421,6 +1459,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load memory grant efficiency: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadMemoryGrantEfficiencyAsync), gen, serverId, MemoryGrantEfficiencyDataGrid);
         }
     }
 
@@ -1484,6 +1523,7 @@ public partial class FinOpsTab : UserControl
         _memoryGrantFilterMgr?.UpdateData(new List<MemoryGrantEfficiencyRow>());
         _highImpactFilterMgr?.UpdateData(new List<HighImpactQueryRow>());
         _recommendationsFilterMgr?.UpdateData(new List<RecommendationRow>());
+        ForgetClearedGrids();
     }
 
     private async void RefreshRecommendations_Click(object sender, RoutedEventArgs e)
@@ -1600,6 +1640,7 @@ public partial class FinOpsTab : UserControl
         if (server == null) return;
 
         var gen = _loads.Claim(nameof(RunIndexAnalysis_Click));
+        var serverId = GetSelectedServerId();
 
         try
         {
@@ -1616,12 +1657,11 @@ public partial class FinOpsTab : UserControl
                So on Azure the connection targets the database being ANALYSED, not the utility database: the
                proc has to be installed in each database anyway (which is what the reporter found by
                experiment), and pointing at the target is the only shape that can work. */
-            /* #5457: the combo is read here, on the UI thread, and the read itself runs off it. */
+            /* #5457: the read runs off the UI thread. */
             var propertiesDataService = _dataService;
-            var propertiesServerId = GetSelectedServerId();
             var properties = propertiesDataService == null
                 ? null
-                : await Task.Run(() => propertiesDataService.GetLatestServerPropertiesAsync(propertiesServerId));
+                : await Task.Run(() => propertiesDataService.GetLatestServerPropertiesAsync(serverId));
             if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
             var isAzureSqlDb = properties?.EngineEdition == 5;
 
@@ -1683,12 +1723,14 @@ public partial class FinOpsTab : UserControl
             IndexAnalysisStatusText.Text = details.Count > 0
                 ? CountText.Plural(details.Count, "index", "indexes") + " found"
                 : "Analysis complete: no index issues found";
+            MarkShown(IndexAnalysisDetailGrid, serverId, gen);
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to run index analysis: {ex.Message}", ex);
             if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
             IndexAnalysisStatusText.Text = $"Error: {DuckDbMemoryLimitSetting.Describe(ex)}";
+            ShowFailedRead(nameof(RunIndexAnalysis_Click), gen, serverId, IndexAnalysisDetailGrid);
         }
         finally
         {

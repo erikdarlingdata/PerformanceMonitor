@@ -98,7 +98,7 @@ public sealed class DarlingMcpPgTrendTools
                               + ", so there is nothing to follow: none was sampled, or the window holds a "
                               + "single collection (a trend needs at least two to difference)."
                               + DarlingMcpPgWaitSamplingTools.DescribeInstrumentForEmpty(
-                                  await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, cancellationToken))
+                                  await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken))
                               + " get_pg_extensions reports whether the pg_wait_sampling extension is loaded."), cancellationToken, start);
             }
 
@@ -118,21 +118,22 @@ public sealed class DarlingMcpPgTrendTools
                             : $"No samples for wait event '{chosen}' on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
                               + "A trend needs at least TWO snapshots to difference, so a "
                               + "window holding one collection is legitimately empty here even when the event is "
-                              + "being sampled. get_pg_wait_sampling lists the events this server does record."), cancellationToken, start);
+                              + "being sampled. get_pg_wait_sampling lists the events this server does record."
+                              + DarlingMcpPgWaitSamplingTools.DescribeSwitch(
+                                  await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken))), cancellationToken, start);
             }
 
             /* Counted from the buckets' own reset counts (#8319): the figure is intervals, as it always was. */
             var resets = points.Sum(p => p.CounterResets);
 
-            /* #7876: the instrument the NEWEST cycle recorded, on the data path as well as the empty one. The same recorded token
-               get_pg_wait_sampling echoes. It is not derived from the rows: a NULL sampled_ms means either the extension arm or a
-               row from before V133, so the rows cannot name the arm, and a window from before a switch can hold the other one's.
+            /* #7876, #13454: the instrument that wrote the window's newest rows, on the data path as well as the empty one, the token
+               get_pg_wait_sampling echoes. The points start after the last switch inside the window (#13412).
                #8074: on the engine_cumulative arm the arm itself is the instrument (the sampler's token on Aurora, #12055, describes the
                by-statement read and not this trend). */
-            var instrument = engineCounters
-                ? PgWaitInstrument.EngineCumulative
-                : DarlingMcpPgWaitSamplingTools.InstrumentToken(
-                    await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, cancellationToken));
+            var samplerState = engineCounters
+                ? null
+                : await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
+            var instrument = engineCounters ? PgWaitInstrument.EngineCumulative : DarlingMcpPgWaitSamplingTools.InstrumentToken(samplerState);
 
             /* #7010: where the store's coverage of the window starts, probed on the web's own source for this read (WebDataStartNote). A window of
                90 minutes or less starts no probe; a failed probe costs the notice, never the series. */
@@ -161,6 +162,7 @@ public sealed class DarlingMcpPgTrendTools
                 aggregate_note = TrendBuckets.AggregateNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
                 status = "wait_trend",
                 instrument,
+                instrument_changed_at = samplerState?.ChangedAtUtc,
                 point_count = points.Count,
                 /* The rated intervals the points summarize (#8319): one per collection, what point_count counted before bucketing. */
                 interval_count = points.Sum(p => p.Intervals),
@@ -182,10 +184,7 @@ public sealed class DarlingMcpPgTrendTools
                       + "the service_sampled instrument the seconds each collection actually sampled (30 of every "
                       + "300), the same denominator analyze_server uses. An estimate from a sampling profiler, not "
                       + "a measured duration, so the shape over time is the finding rather than the absolute value. "
-                      + "The instrument key is the instrument the newest collection cycle recorded for this server "
-                      + "(unknown when no collection has recorded it). Each point's rate is worked out from what that "
-                      + "point's own cycle observed, so the rates stay right across a switch of instrument, but a window "
-                      + "from before a switch can hold the other instrument's rows. Per SECOND because "
+                      + "The instrument key is the instrument that wrote the rows behind these points. Per SECOND because "
                       + "collection intervals are not uniform: a restart or a slow cycle stretches one, and a "
                       + "per-interval total would render that as a spike. backend_count is null on a point with no samples, "
                       + "because no backend waited on the event in that interval. On a point with samples it is the number of "
@@ -197,7 +196,8 @@ public sealed class DarlingMcpPgTrendTools
                           ? $"  {CountText.Plural(resets, "interval")} {(resets == 1 ? "spans" : "span")} a profile RESET - pg_wait_sampling_reset_profile() "
                             + "or a server restart - and report everything since the reset rather than a "
                             + "quiet interval, which is what clamping the difference at zero would have shown."
-                          : string.Empty),
+                          : string.Empty)
+                      + DarlingMcpPgWaitSamplingTools.DescribeSwitch(samplerState),
                 points = points.Select(p => new
                 {
                     collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),
@@ -278,14 +278,17 @@ public sealed class DarlingMcpPgTrendTools
                             ? "on the engine's cumulative wait counters (the pg_wait_stats collector). A bucket needs a collection after the "
                               + "first, so a window holding one is legitimately empty. get_pg_wait_stats lists the events this server does record."
                             : "of the wait sampler (the pg_wait_sampling collector). A bucket needs a capture after the window's first, so a "
-                              + "window holding one is legitimately empty. get_pg_wait_sampling lists the events this server does record.")), cancellationToken, start);
+                              + "window holding one is legitimately empty. get_pg_wait_sampling lists the events this server does record."
+                              + DarlingMcpPgWaitSamplingTools.DescribeSwitch(
+                                  await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken)))), cancellationToken, start);
             }
 
-            /* The sampler token the newest cycle recorded (extension_sampled or service_sampled), echoed beside the estimated word so the
+            /* The sampler token of the window's newest rows (extension_sampled or service_sampled), echoed beside the estimated word so the
                two arms of the sampled instrument stay tellable. Not asked on the engine arm, whose figures are measured. */
-            var sampler = engineCounters
+            var samplerState = engineCounters
                 ? null
-                : DarlingMcpPgWaitSamplingTools.InstrumentToken(await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, cancellationToken));
+                : await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
+            var sampler = engineCounters ? null : DarlingMcpPgWaitSamplingTools.InstrumentToken(samplerState);
 
             var notice = await WindowNoticeAsync(emptyAnswer: false);
 
@@ -299,6 +302,7 @@ public sealed class DarlingMcpPgTrendTools
                 status = "ok",
                 instrument = engineCounters ? "measured" : "estimated",
                 sampler,
+                instrument_changed_at = samplerState?.ChangedAtUtc,
                 point_count = buckets.Count,
                 interval_count = buckets.Sum(b => b.Intervals),
                 counter_reset_count = buckets.Sum(b => b.CounterResets),
@@ -309,7 +313,8 @@ public sealed class DarlingMcpPgTrendTools
                     : "estimated: samples x the profiler's period per class, over the seconds the profiler watched in the bucket's captures, "
                       + "from a sampling profiler and not a measured duration, so the shape over time is the finding. event_count is samples "
                       + "gained. CPU (the backend was not waiting) and the generic Extension wait are left out. A capture that spans a profile "
-                      + "reset reports everything since the reset and sets counter_reset on its bucket.",
+                      + "reset reports everything since the reset and sets counter_reset on its bucket."
+                      + DarlingMcpPgWaitSamplingTools.DescribeSwitch(samplerState),
                 points = buckets.Select(b => new
                 {
                     collection_time = McpHelpers.FormatUtcInstant(b.BucketStartUtc),
@@ -490,8 +495,38 @@ public sealed class DarlingMcpPgTrendTools
         }
     }
 
+    /// <summary>What the trend's latencies rest on. A change and an unknown stretch are named with their times, and only when there is one.</summary>
+    internal static string IoTrendTimingNote(DarlingPgIoTiming.Summary timing)
+    {
+        static string Time(DateTime utc) => McpHelpers.FormatUtcInstant(utc);
+        const string wal = " WAL I/O follows track_wal_io_timing instead, and operations without a recorded time are never in a latency.";
+        var unknown = timing.UnknownSentence(Time);
+        if (!timing.Known)
+        {
+            return unknown + " avg_read_ms and avg_write_ms come only from the intervals with a recorded time, and are NULL in the others. "
+                + "get_collection_health shows whether pg_server_config runs." + wal;
+        }
+
+        var there = unknown is null ? "" : " " + unknown + " There they come only from the intervals with a recorded time.";
+        if (timing.ChangeSentence(Time) is { } change)
+        {
+            return change + " avg_read_ms and avg_write_ms come only from the intervals with the setting on, and are NULL where it was off or "
+                + "where the change falls between two settings snapshots." + there + wal;
+        }
+
+        return (timing.On
+            ? "avg_read_ms and avg_write_ms are measured per-operation latencies: this server has "
+              + "track_io_timing on."
+            : "avg_read_ms and avg_write_ms are NULL for data files because this server does not "
+              + "measure their I/O time. track_io_timing is off by DEFAULT in PostgreSQL, so this is the "
+              + "ordinary configuration rather than a fault - but it means the volume figures below "
+              + "are the only evidence of data file I/O here, and they cannot say whether the "
+              + "storage is slow. Turning it on costs a clock read per operation; measure that on "
+              + "the platform before enabling it fleet-wide.") + there + wal;
+    }
+
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_io_trend"), Description("Gets a time series for ONE PostgreSQL (backend_type, context) pair from pg_stat_io: read/write/extend rates per second, cache-hit ratio, per-op latency, bucketed to as_of. Requires PostgreSQL 16+. avg_read_ms/avg_write_ms are null, never 0.000, when track_io_timing is off. Write fields are null, not 0, on Amazon Aurora (no write counters). Byte rates: measured (18+), estimated (earlier), or null. Empty: no pair was active, or the window holds one snapshot (a trend needs two to difference). A point spanning a stats reset reports everything since the reset, not a quiet interval. <<GUIDE>> Gets a time series for ONE PostgreSQL (backend_type, context) pair from pg_stat_io, in time buckets: read, write and extend rates per second, the buffer-cache hit ratio for each point, and per-operation latency where the server measures it. hours_back reaches 720 (30 days). Use get_pg_io_stats first to see which combinations are busy, then this to see whether one is growing or slowing. The subject is a PAIR because a hit ratio summed across contexts is meaningless - bulkread is a sequential scan deliberately bypassing the buffer pool with a ring buffer, so averaging its misses with the normal context's understates both and they have opposite remedies. Object types are summed together, which cannot distort the ratio because WAL rows report no buffer hits. Reports whether the server tracks I/O TIMING at all: track_io_timing is OFF by default in PostgreSQL, and its zero read_time would otherwise divide out to a latency of 0.000 ms that reads as an impossibly fast disk rather than an unmeasured one. Also reports whether byte volumes are MEASURED (PostgreSQL 18's read_bytes/write_bytes) or ESTIMATED as operations x block size (pre-18) - the two are different quantities and 18 moves several blocks per operation, so the older estimate undercounts there. Write counters are null rather than zero on Amazon Aurora, where backends do not write data files and the engine reports the write side as NULL on some majors and as 0 on others; write_counters_tracked carries the answer, so a zero never reads as idle there. A point holding an interval that spans a pg_stat_reset_shared('io') or a restart is flagged and reports everything since the reset, rather than the quiet interval that clamping the difference at zero would show. A counter that fell while stats_reset stood still came back from a saved copy (AlloyDB does this at a restart): it counts nothing for that interval and still sets counter_reset. Requires PostgreSQL 16 or later; valid on a standby. On backend_type: Naming this alone follows the busiest CONTEXT for that backend; omit both to follow whichever pair moved the most I/O." + McpHelpers.UtcCollectionTimeDescription)]
+    [McpServerTool(Name = "get_pg_io_trend"), Description("Gets a time series for ONE PostgreSQL (backend_type, context) pair from pg_stat_io: read/write/extend rates per second, cache-hit ratio, per-op latency, bucketed to as_of. Requires PostgreSQL 16+. avg_read_ms/avg_write_ms are null, never 0.000, when track_io_timing is off. Write fields are null, not 0, on Amazon Aurora (no write counters). Byte rates: measured (18+), estimated (earlier), or null. Empty: no pair was active, or the window holds one snapshot (a trend needs two to difference). A point spanning a stats reset reports everything since the reset, not a quiet interval. <<GUIDE>> Gets a time series for ONE PostgreSQL (backend_type, context) pair from pg_stat_io, in time buckets: read, write and extend rates per second, the buffer-cache hit ratio for each point, and per-operation latency where the server measures it. hours_back reaches 720 (30 days). Use get_pg_io_stats first to see which combinations are busy, then this to see whether one is growing or slowing. The subject is a PAIR because a hit ratio summed across contexts is meaningless - bulkread is a sequential scan deliberately bypassing the buffer pool with a ring buffer, so averaging its misses with the normal context's understates both and they have opposite remedies. Object types are summed together, which cannot distort the ratio because WAL rows report no buffer hits. Reports whether the server tracks I/O TIMING at all: track_io_timing is OFF by default in PostgreSQL, and its zero read_time would otherwise divide out to a latency of 0.000 ms that reads as an impossibly fast disk rather than an unmeasured one. Each point follows the setting at its own time, from the settings history: io_timing_changes lists each change in the window (switched_on, and the two settings snapshots it happened between), io_timing_unknown_before and io_timing_unknown_after bound the part with no settings snapshot, and a latency is null in every interval that was not wholly timed. Where the setting is not known, a recorded time above zero counts. WAL I/O follows track_wal_io_timing instead. Operations without a recorded time stay out of the latency, so untimed WAL writes do not lower it. Also reports whether byte volumes are MEASURED (PostgreSQL 18's read_bytes/write_bytes) or ESTIMATED as operations x block size (pre-18) - the two are different quantities and 18 moves several blocks per operation, so the older estimate undercounts there. Write counters are null rather than zero on Amazon Aurora, where backends do not write data files and the engine reports the write side as NULL on some majors and as 0 on others; write_counters_tracked carries the answer, so a zero never reads as idle there. A point holding an interval that spans a pg_stat_reset_shared('io') or a restart is flagged and reports everything since the reset, rather than the quiet interval that clamping the difference at zero would show. A counter that fell while stats_reset stood still came back from a saved copy (AlloyDB does this at a restart): it counts nothing for that interval and still sets counter_reset. Requires PostgreSQL 16 or later; valid on a standby. On backend_type: Naming this alone follows the busiest CONTEXT for that backend; omit both to follow whichever pair moved the most I/O." + McpHelpers.UtcCollectionTimeDescription)]
     public static Task<string> GetPgIoTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -586,8 +621,11 @@ public sealed class DarlingMcpPgTrendTools
                 chosenContext = dominant.Value.Context;
             }
 
+            /* Asked of the server's OWN configuration rather than inferred from the zeros: the counters cannot tell an instant disk from
+               one nobody timed. The reader leaves a latency null where the setting was off or changed, and where nothing recorded a time (#13450). */
+            var ioTiming = await DarlingPgIoTiming.ReadAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
             var points = await DarlingPgTrendReader.GetIoTrendAsync(
-                postgres, resolved.ServerId, chosenBackend, chosenContext, start, windowEnd, bucketMinutes, cancellationToken);
+                postgres, resolved.ServerId, chosenBackend, chosenContext, start, windowEnd, bucketMinutes, ioTiming, cancellationToken);
 
             if (points.Count == 0)
             {
@@ -603,17 +641,15 @@ public sealed class DarlingMcpPgTrendTools
                         + "the combinations this server actually reports."), cancellationToken, start);
             }
 
-            /* Asked of the server's OWN configuration rather than inferred from the zeros, because the two
-               readings a zero latency permits - "the disk is instant" and "nobody is timing it" - are not
-               distinguishable in the counters and only one of them is ever true. */
-            var timingSetting = await DarlingPgTrendReader.GetIoTimingTrackedAsync(
-                postgres, resolved.ServerId, windowEnd, cancellationToken);
-            var timingObserved = points.Any(p => p.ReadTimeMs > 0 || p.WriteTimeMs > 0);
-            var timingTracked = timingSetting ?? timingObserved;
+            var timing = ioTiming.Over(points[0].CoveredFromUtc ?? start, points[^1].CoveredToUtc ?? windowEnd);
 
             var writesTracked = points.Any(p => p.WriteCountersTracked);
-            var bytesMeasured = points.Any(p => p.BytesMeasured);
-            var bytesEstimated = !bytesMeasured && points.Any(p => p.BytesEstimable);
+            var bytesMeasured = points.Any(p => p.BytesMeasured || p.WriteBytesMeasured);
+            var bytesEstimable = points.Any(p => p.BytesEstimable);
+            var bytesEstimated = !bytesMeasured && bytesEstimable;
+            /* Each volume by its own column: a checkpointer has write bytes and no read bytes (#13527). */
+            var readBytesKnown = bytesEstimable || points.Any(p => p.BytesMeasured);
+            var writeBytesKnown = writesTracked && (bytesEstimable || points.Any(p => p.WriteBytesMeasured));
             /* Counted from the buckets' own reset counts (#3897): a bucket can hold several reset intervals, and
                the figure is intervals, as it always was. */
             var resets = points.Sum(p => p.CounterResets);
@@ -657,8 +693,8 @@ public sealed class DarlingMcpPgTrendTools
                 total_writes = writesTracked ? points.Sum(p => p.Writes) : (long?)null,
                 total_extends = points.Sum(p => p.Extends),
                 total_hits = points.Sum(p => p.Hits),
-                total_read_bytes = bytesMeasured || bytesEstimated ? points.Sum(p => p.ReadBytes) : (decimal?)null,
-                total_write_bytes = (bytesMeasured || bytesEstimated) && writesTracked
+                total_read_bytes = readBytesKnown ? points.Sum(p => p.ReadBytes) : (decimal?)null,
+                total_write_bytes = writeBytesKnown
                     ? points.Sum(p => p.WriteBytes)
                     : (decimal?)null,
                 /* Max over the RATED intervals — each bucket's own peak, so a bucket's pooled rate cannot hide its
@@ -668,12 +704,14 @@ public sealed class DarlingMcpPgTrendTools
                 /* Named at the top rather than only per point: a caller has to know which of these are
                    measured before it draws any conclusion from a number below. */
                 write_counters_tracked = writesTracked,
-                io_timing_tracked = timingTracked,
-                io_timing_source = timingSetting is null
-                    ? "inferred from the data - this server's configuration has not been collected, so "
-                      + "track_io_timing is unknown and the answer here is simply whether any non-zero I/O "
-                      + "time appears in the window"
-                    : "the target's own track_io_timing, as collected into pg_server_config",
+                io_timing_tracked = timing.EverOn || points.Any(p => p.DataFilesTimed),
+                io_timing_source = timing.Known
+                    ? "the target's own track_io_timing, as collected into pg_server_config"
+                    : "inferred from the data - no settings snapshot of this server covers the window, so io_timing_tracked "
+                      + "says only whether any data file I/O time was recorded in it",
+                io_timing_changes = DarlingMcpPgIoTools.TimingChanges(timing),
+                io_timing_unknown_before = McpHelpers.FormatUtcInstant(timing.UnknownBeforeUtc),
+                io_timing_unknown_after = McpHelpers.FormatUtcInstant(timing.UnknownAfterUtc),
                 bytes_source = bytesMeasured
                     ? "measured"
                     : (bytesEstimated ? "estimated_from_block_size" : "unavailable"),
@@ -694,15 +732,7 @@ public sealed class DarlingMcpPgTrendTools
                            + "interval that clamping the difference at zero would have shown. A counter that fell while "
                            + "stats_reset stood still came back from a saved copy and adds nothing there."
                          : string.Empty),
-                timing_note = timingTracked
-                    ? "avg_read_ms and avg_write_ms are measured per-operation latencies: this server has "
-                      + "track_io_timing on."
-                    : "avg_read_ms and avg_write_ms are NULL throughout because this server does not "
-                      + "measure I/O time. track_io_timing is off by DEFAULT in PostgreSQL, so this is the "
-                      + "ordinary configuration rather than a fault - but it means the volume figures below "
-                      + "are the only I/O evidence here, and nothing in this store can say whether the "
-                      + "storage is slow. Turning it on costs a clock read per operation; measure that on "
-                      + "the platform before enabling it fleet-wide.",
+                timing_note = IoTrendTimingNote(timing),
                 bytes_note = bytesMeasured
                     ? "Byte rates are MEASURED, from PostgreSQL 18's read_bytes / write_bytes. They are not "
                       + "comparable with the figures a pre-18 server reports, which are operations x block "
@@ -744,21 +774,19 @@ public sealed class DarlingMcpPgTrendTools
                         ? Math.Round(p.Evictions / p.IntervalSeconds, 3)
                         : (double?)null,
                     cache_hit_pct = p.CacheHitPct is { } hit ? Math.Round(hit, 2) : (double?)null,
-                    /* Nulled when the server does not time I/O, rather than passing the 0.000 the
-                       arithmetic produces: that value is a statement about the configuration, not about
-                       the disk, and printed as a latency it is the most reassuring wrong number here. */
-                    avg_read_ms = timingTracked && p.AvgReadMs is { } read ? Math.Round(read, 3) : (double?)null,
-                    avg_write_ms = timingTracked && p.WriteCountersTracked && p.AvgWriteMs is { } write
+                    /* From the timed intervals of the point only, and null without one (IoTrendSql). */
+                    avg_read_ms = p.AvgReadMs is { } read ? Math.Round(read, 3) : (double?)null,
+                    avg_write_ms = p.WriteCountersTracked && p.AvgWriteMs is { } write
                         ? Math.Round(write, 3)
                         : (double?)null,
                     /* #3897: the bucket's busiest and slowest single intervals, so a one-minute burst or stall
                        survives the bucket. The latency peak is nulled on the same rule as avg_read_ms. */
                     peak_reads_per_second = p.PeakReadsPerSecond is { } peak ? Math.Round(peak, 3) : (double?)null,
-                    peak_read_ms = timingTracked && p.PeakReadMs is { } peakRead ? Math.Round(peakRead, 3) : (double?)null,
-                    read_bytes_per_second = (bytesMeasured || bytesEstimated) && p.ReadBytesPerSecond is { } readBytes
+                    peak_read_ms = p.PeakReadMs is { } peakRead ? Math.Round(peakRead, 3) : (double?)null,
+                    read_bytes_per_second = readBytesKnown && p.ReadBytesPerSecond is { } readBytes
                         ? Math.Round(readBytes, 1)
                         : (double?)null,
-                    write_bytes_per_second = (bytesMeasured || bytesEstimated) && p.WriteCountersTracked && p.WriteBytesPerSecond is { } writeBytes
+                    write_bytes_per_second = writeBytesKnown && p.WriteCountersTracked && p.WriteBytesPerSecond is { } writeBytes
                         ? Math.Round(writeBytes, 1)
                         : (double?)null,
                     counter_reset = p.CounterReset,

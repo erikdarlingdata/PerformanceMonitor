@@ -447,6 +447,118 @@ public sealed class SqlServerRdsCloudLiveTests
         Assert.DoesNotContain("Throttling", (await ToolAsync(store, ct)).ToString(), StringComparison.Ordinal);
     });
 
+    /// <summary>#13524: reads stopped 40 days ago and worked again 10 days ago, so AWS no longer had the events of the first 16 days of the stop.</summary>
+    [Fact]
+    public Task AStopLongerThanAwsKeepsEvents_IsNamedForARangeThatTouchesTheLostTime_AndForNoOther() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await SeedStopAsync(connection, ct);
+        var (from, to) = (await LoggedAsync(connection, 40, TimeSpan.Zero, ct), await LoggedAsync(connection, 10, CollectorWatchRules.MaxCatchup(CloudEvents)!.Value, ct));
+
+        var (overStart, overEnd, inside) = (await RangeAsync(store, 42, 37, ct), await RangeAsync(store, 27, 21, ct), await RangeAsync(store, 29, 28, ct));
+        Assert.Single(overStart.GetProperty("events").EnumerateArray());
+        Assert.Single(overEnd.GetProperty("events").EnumerateArray());
+        Assert.All([overStart, overEnd, inside], answer =>
+        {
+            var note = answer.GetProperty(answer.TryGetProperty("events_note", out _) ? "events_note" : "message").GetString();
+            Assert.Contains(from, note, StringComparison.Ordinal);
+            Assert.Contains(to, note, StringComparison.Ordinal);
+        });
+
+        foreach (var outside in new[] { await RangeAsync(store, 42, 40.5, ct), await RangeAsync(store, 23, 21, ct) })
+        {
+            Assert.Single(outside.GetProperty("events").EnumerateArray());
+            Assert.Null(outside.GetProperty("events_note").GetString());
+        }
+
+        /* The Viewer writes the times in its own zone. */
+        var now = DateTime.UtcNow;
+        var viewer = await CollectorWatchReader.PartReadNoteAsync(store, ServerId, CloudEvents, now.AddDays(-42), now.AddDays(-20), at => $"<{at:yyyy-MM-dd}>", cancellationToken: ct);
+        Assert.Contains($"<{from[..10]}>", viewer, StringComparison.Ordinal);
+        Assert.DoesNotContain("UTC", viewer, StringComparison.Ordinal);
+
+        /* Each stop is now shorter than what AWS keeps, so the next run read all of it. */
+        await InsertRunAsync(connection, CloudEvents, 30 * 24, rows: 0, null, ct);
+        await InsertRunAsync(connection, CloudEvents, 20 * 24, rows: 0, null, ct);
+        Assert.Null((await RangeAsync(store, 42, 37, ct)).GetProperty("events_note").GetString());
+        Assert.Null((await RangeAsync(store, 27, 21, ct)).GetProperty("events_note").GetString());
+    });
+
+    /// <summary>#13524: the last clean run, 65 days ago, is purged from the log, so only the end of the lost time is known: with refused runs in the log,
+    /// and with none, as a disabled server leaves it.</summary>
+    [Fact]
+    public Task AStopThatIsOlderThanTheRunLog_SaysThatEventsMayBeMissing_AndNamesNoStart() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await SeedEventsAsync(connection, ct, (65, 65), (30, 42));
+        await SeedRunsAsync(connection, 59, 30, day => day == 30, ct);
+        var to = await LoggedAsync(connection, 30, CollectorWatchRules.MaxCatchup(CloudEvents)!.Value, ct);
+
+        foreach (var disabled in new[] { false, true })
+        {
+            if (disabled)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1 AND status <> 'SUCCESS'", ServerId);
+            }
+
+            var note = (await RangeAsync(store, 47, 41, ct)).GetProperty("events_note").GetString();
+            Assert.Contains(to, note, StringComparison.Ordinal);
+            Assert.Equal(2, note!.Split(" UTC").Length);
+        }
+    });
+
+    /// <summary>#13524: one failed run at the edge of the purged log is no stop, because the next run read what it missed.</summary>
+    [Fact]
+    public Task AFailedRunAtTheEdgeOfTheRunLog_GivesNoNote() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await SeedEventsAsync(connection, ct, (77, 77));
+        await SeedRunsAsync(connection, 59, 0, day => day != 59, ct);
+
+        var answer = await RangeAsync(store, 80, 74, ct);
+        Assert.Single(answer.GetProperty("events").EnumerateArray());
+        Assert.Null(answer.GetProperty("events_note").GetString());
+    });
+
+    private const string CloudEvents = "instance_cloud_events";
+
+    private static Task<JsonElement> RangeAsync(NpgsqlDataSource store, double fromDaysAgo, double toDaysAgo, CancellationToken ct) =>
+        ToolAsync(store, ct, (int)((fromDaysAgo - toDaysAgo) * 24), DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddDays(-toDaysAgo)));
+
+    /// <summary>The logged time of the run <paramref name="daysAgo"/>, less <paramref name="back"/>, as the tool writes it.</summary>
+    private static async Task<string> LoggedAsync(NpgsqlConnection connection, int daysAgo, TimeSpan back, CancellationToken ct) =>
+        Assert.Single(await RowsAsync(connection, $"""
+            SELECT to_char(collection_time - make_interval(hours => {(int)back.TotalHours}), 'YYYY-MM-DD HH24:MI:SS') || ' UTC'
+            FROM collect.collection_log
+            WHERE server_id = {ServerId} AND collector_name = '{CloudEvents}' AND status = 'SUCCESS'
+            AND   abs(extract(epoch FROM (now() AT TIME ZONE 'UTC') - collection_time) - {daysAgo * 86400}) < 3600
+            """, ct));
+
+    /// <summary>Clean runs 42 to 40 days ago, refused runs until the clean one 10 days ago, and an event 41 and one 22 days ago.</summary>
+    private static async Task SeedStopAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await SeedRunsAsync(connection, 42, 10, day => day is >= 40 or 10, ct);
+        await SeedEventsAsync(connection, ct, (41, 41), (10, 22));
+    }
+
+    /// <summary>One run a day on a server added 90 days ago, refused where it is not clean.</summary>
+    private static async Task SeedRunsAsync(NpgsqlConnection connection, int fromDaysAgo, int toDaysAgo, Func<int, bool> clean, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-90)));
+        for (var day = fromDaysAgo; day >= toDaysAgo; day--)
+        {
+            await InsertRunAsync(connection, CloudEvents, day * 24, rows: 0, clean(day) ? null : "Grant rds:DescribeEvents to the role.", ct, clean(day) ? "SUCCESS" : "PERMISSIONS");
+        }
+    }
+
+    private static async Task SeedEventsAsync(NpgsqlConnection connection, CancellationToken ct, params (int StoredDaysAgo, int HappenedDaysAgo)[] events)
+    {
+        foreach (var (stored, happened) in events)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO collect.instance_cloud_events (collection_id, collection_time, server_id, server_name, event_time, source_type, source_id, event_kind, categories, message)
+                VALUES ($1, $2, $3, $4, $5, 'db-instance', 'solo', 'restart', 'test', 'restarted')
+                """, CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-stored)), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-happened)));
+        }
+    }
+
     /// <summary>#13326: a window of refused runs gives the Viewer's verdict, and says what AWS answered for the part that no read reached.</summary>
     [Theory]
     [InlineData("PERMISSIONS", 2, 24, true, WatchKind.AllClear)]
@@ -550,6 +662,29 @@ public sealed class SqlServerRdsCloudLiveTests
             Enumerable.Range(-6, 11).Select(i => $"ReadIOPS {s_noon.AddMinutes(5 * i):HH:mm} 1")
                 .Concat(Enumerable.Range(-6, 7).Select(i => $"WriteIOPS {s_noon.AddMinutes(5 * i):HH:mm} 2")),
             await RowsAsync(connection, PointsSql, ct));
+    });
+
+    /// <summary>#13409: CloudWatch can publish a point after a newer one of the same metric.</summary>
+    [Fact]
+    public Task APointThatArrivesAfterANewerOne_IsStoredOnce() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        var aws = new FakeAws();
+        aws.CloudWatch.KeepsToTheWindow = true;
+        var now = s_noon;
+        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), clock: () => now);
+
+        aws.CloudWatch.Series["ReadIOPS"] = [(s_noon.AddMinutes(-20), 1), (s_noon.AddMinutes(-10), 1)];
+        await run("instance_cloud_metrics", Host, null, ct);
+
+        aws.CloudWatch.Series["ReadIOPS"] = [(s_noon.AddMinutes(-20), 1), (s_noon.AddMinutes(-15), 3), (s_noon.AddMinutes(-10), 1)];
+        for (var i = 0; i < 2; i++)
+        {
+            now = now.AddMinutes(15);
+            await run("instance_cloud_metrics", Host, null, ct);
+        }
+
+        Assert.Equal(3, aws.CloudWatch.Requests.Count);
+        Assert.Equal(["ReadIOPS 11:40 1", "ReadIOPS 11:45 3", "ReadIOPS 11:50 1"], (await RowsAsync(connection, PointsSql, ct)).Order(StringComparer.Ordinal));
     });
 
     /// <summary>Three runs without a row read as a collector that stopped, so a shorter schedule leaves out two runs as well.</summary>

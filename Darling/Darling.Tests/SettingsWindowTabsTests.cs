@@ -59,12 +59,54 @@ public sealed class SettingsWindowTabsTests : IDisposable
                 .Where(x => SettingsWindow.TabOf(x.Element) is null)
                 .Select(x => x.Name)
                 .OrderBy(n => n, StringComparer.Ordinal);
-            Assert.Equal(new[] { "SettingsReadOnlyBanner", "SettingsScopeText", "SettingsTabs" }, offTab);
+            Assert.Equal(new[] { "SaveButton", "SettingsReadOnlyBanner", "SettingsScopeText", "SettingsTabs" }, offTab);
 
             /* And every tab a control sits on is one the tab strip shows. */
             var tabs = window.SettingsTabs.Items.OfType<TabItem>().ToList();
             Assert.All(named.Select(x => SettingsWindow.TabOf(x.Element)).OfType<TabItem>(),
                 tab => Assert.Contains(tab, tabs));
+        });
+    }
+
+    [Fact]
+    public void ASaveWithAWrongSmtpPort_NamesTheBox_ButNotWhileEmailIsOff()
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            window.SmtpEnabledCheckBox.IsChecked = true;
+            window.SmtpPortBox.Text = "25255555";
+            var errors = new SettingsValidationErrors();
+            window.BuildNotificationRowFromControls(errors);
+            Assert.Same(window.SmtpPortBox, Assert.Single(errors.Sources));
+
+            window.SmtpEnabledCheckBox.IsChecked = false;
+            var whileOff = new SettingsValidationErrors();
+            window.BuildNotificationRowFromControls(whileOff);
+            Assert.Empty(whileOff.Messages);
+        });
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("")]
+    [InlineData("0")]
+    public void ATestEmailWithAPortThatIsNone_IsNotSent_AndTheWindowSaysSo(string port)
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            window.SmtpEnabledCheckBox.IsChecked = true;
+            window.SmtpPortBox.Text = port;
+            var sends = 0;
+            _ = window.SendTestEmailFromBoxesAsync(_ =>
+            {
+                sends++;
+                return System.Threading.Tasks.Task.FromResult<string?>(null);
+            });
+
+            Assert.Equal(0, sends);
+            Assert.NotEqual("", window.SmtpStatusText.Text);
         });
     }
 

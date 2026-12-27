@@ -121,6 +121,16 @@ public sealed class WebPgTrendChartsBehaviourTests
         Assert.Contains("Profile reset", Assert.Single(Strings(r.GetProperty("keys"))));
     }
 
+    /// <summary>#13553: both sampled wait charts name the time the sampler changed, which is where their figures start.</summary>
+    [Fact]
+    public void TheWaitCharts_NameWhereTheSamplerChanged()
+    {
+        var r = Run("waitSwitched");
+
+        var time = r.GetProperty("time").GetString()!;
+        Assert.Equal(2, Strings(r.GetProperty("subtitles")).Count(s => s.Contains(time, StringComparison.Ordinal)));
+    }
+
     /// <summary>#8074: an Aurora answer names engine_cumulative, and the chart's caption says its figures are measured on the
     /// engine's counters rather than estimates from a sampling profiler, which no sampler produced.</summary>
     [Fact]
@@ -179,6 +189,31 @@ public sealed class WebPgTrendChartsBehaviourTests
         Assert.DoesNotContain(empties, e => e.Contains("track_io_timing", StringComparison.Ordinal));
         Assert.Contains(empties, e => e.StartsWith("No read bytes", StringComparison.Ordinal) && e.Contains("did no reads", StringComparison.Ordinal));
         Assert.DoesNotContain(empties, e => e.Contains("no byte counters", StringComparison.Ordinal));
+    }
+
+    /* The reads are in the chart above, so "no reads" would be false. */
+    [Fact]
+    public void WithTrackIoTimingOn_AndUntimedWalReads_TheLatencyStripNamesTheWalSetting()
+    {
+        var latency = Strings(Run("ioWalReadsUntimed").GetProperty("empties")).Single(e => e.StartsWith("No read latency", StringComparison.Ordinal));
+        Assert.DoesNotContain("did no reads", latency, StringComparison.Ordinal);
+        Assert.Contains("track_wal_io_timing", latency, StringComparison.Ordinal);
+    }
+
+    /* #13450: the note says when the setting changed or is not known, and nothing when it held. */
+    [Fact]
+    public void AChangeOfTrackIoTiming_IsNamedOnThePage_AndASteadySettingIsNot()
+    {
+        var r = Run("ioTimingChanged");
+
+        Assert.Contains("track_io_timing was switched on between", r.GetProperty("changed").GetString(), StringComparison.Ordinal);
+        Assert.Contains("setting is not known before", r.GetProperty("unknown").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("switched", r.GetProperty("steady").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("not known", r.GetProperty("steady").GetString(), StringComparison.Ordinal);
+
+        /* A new server stores its first I/O snapshot before its first settings snapshot, and with timing off the reason is still the setting. */
+        var latency = Strings(Run("ioTimingOffUnknownBefore").GetProperty("empties")).Single(e => e.StartsWith("No read latency", StringComparison.Ordinal));
+        Assert.Contains("has track_io_timing off", latency, StringComparison.Ordinal);
     }
 
     /* The setting was never collected: io_timing_tracked false is only what the data showed, so the page names both causes and asserts neither. */

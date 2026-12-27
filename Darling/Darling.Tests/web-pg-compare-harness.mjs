@@ -74,6 +74,26 @@ if (scenario === "periods") {
   out.laterPart = show("queries", top(24, query("2", 5, 5)), { ...top(6), window_truncated: true, effective_start: new Date(end - 6 * 3600000).toISOString() });
   const plan = (plan_hash) => ({ plans: [{ queryid: "1", plan_hash, query_text: "q" }] });
   out.plans = both("plans", plan("h1"), plan("h2"));
+} else if (scenario === "endGap") {
+  /* #13575: periods of 6 hours. A reply with a gap holds 3 hours of the same rate, at its end, its start or both (1.5 hours each). */
+  const p = model.periods(Date.parse("2026-03-10T12:00:00Z"), 6, "previous");
+  const at = (period, hours) => new Date(period.startMs + hours * 3600000).toISOString();
+  const reply = (period, gap) => {
+    const hours = gap === "none" ? 6 : 3;
+    const marks = {
+      none: { range_start_held: true },
+      end: { range_start_held: true, last_sample_utc: at(period, 3), window_end_utc: at(period, 6) },
+      start: { first_sample_utc: at(period, 3), window_end_utc: at(period, 6) },
+      both: { first_sample_utc: at(period, 1.5), last_sample_utc: at(period, 4.5), window_end_utc: at(period, 6) },
+      oneSample: { window_truncated: true, effective_start: at(period, 3), last_sample_utc: at(period, 3) },
+      cutBoth: { window_truncated: true, effective_start: at(period, 1.5), last_sample_utc: at(period, 4.5) },
+    };
+    return model.sideOf({ kind: "data", data: { databases: [{ xact_commit: 100 * hours }], ...marks[gap] } }, period);
+  };
+  for (const [name, earlier, later] of [["end", "end", "none"], ["start", "start", "none"], ["both", "both", "none"], ["cutBoth", "cutBoth", "none"], ["laterEnd", "none", "end"], ["mixed", "start", "end"], ["none", "none", "none"], ["oneSample", "oneSample", "none"]]) {
+    const s = model.buildSection(def("activity"), reply(p.earlier, earlier), reply(p.later, later));
+    out[name] = { notes: s.notes.map((n) => n.text || n), rows: s.rows };
+  }
 } else if (scenario === "cut") {
   const lists = (truncated) => model.buildSection(def("queries"), good({ truncated, queries: [] }), good({ queries: [query("1", 2, 8)] })).rows;
   out.whole = lists(false);
@@ -196,7 +216,7 @@ if (scenario === "periods") {
   out.reads = [...model.SECTIONS, model.CONFIG_SECTION, model.SAMPLED_WAITS].map((s) => s.read);
 } else if (scenario === "editorKeys") {
   const derive = await import(pathToFileURL(root + "/derive.js").href);
-  out.keys = derive.deriveStats({ total: 1, range_start_held: true }).map((s) => s.key);
+  out.keys = derive.deriveStats({ total: 1, range_start_held: true, window_start_utc: "2026-03-10T10:00:00Z", window_end_utc: "2026-03-10T12:00:00Z" }).map((s) => s.key);
 } else if (scenario === "endBox") {
   globalThis.fetch = async (path) => ({ ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => "{}" });
   const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);
@@ -257,7 +277,7 @@ if (scenario === "periods") {
       if (Number(p.get("hours")) > 168) body = { status: "invalid", message: "hours_back value of " + p.get("hours") + " exceeds maximum of 168 hours." };
       else if (scenario === "lastweekFailed" && !later) body = { status: "error", message: "config read broke" };
       else body = { truncated: later, changes };
-    } else if (tool === "get_pg_server_config_changes") body = { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "4MB", new_value: "8MB" }] };
+    } else if (tool === "get_pg_server_config_changes") body = { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "16384", new_value: "32768", unit: "8kB" }] };
     const sent = served && served[tool] ? served[tool][later ? "later" : "earlier"] : JSON.stringify(body);
     return { ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => sent };
   };

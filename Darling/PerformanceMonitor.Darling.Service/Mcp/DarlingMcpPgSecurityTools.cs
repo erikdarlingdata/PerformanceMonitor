@@ -35,7 +35,7 @@ public sealed class DarlingMcpPgSecurityTools
         "Reads the newest captures of the pg_security_checks collector (every 6 hours, per database), never a monitored server. " +
         "state is warning, review, not_visible, ok or not_applicable, listed in that order. not_visible means the check could not be read and is never an all clear: reason says why, such as a missing grant. " +
         "Server checks appear once, database checks once per database. item_count counts everything found. items holds at most 50, worst first. " +
-        "what_it_means explains the check, and how_to_fix (warning and review only) is text to read, never run by this product. " +
+        "what_it_means explains the check, when_ok says what an ok leaves open, and how_to_fix (warning and review only) is text to read, never run by this product. " +
         "old true means the row is not current: more than a day old, or a newer run did not read its database. databases_not_read names the databases that the newest run did not read. " +
         "last_run_failed true means the latest run gave no complete result: the checks are from results_at, and not_read_note has the error. " +
         "Status words: unavailable (the collector has stored nothing: hints.reason is no_run or last_run_failed), precondition (the collector's latest run was refused), not_collected (the engine has no such data).")]
@@ -96,6 +96,7 @@ public sealed class DarlingMcpPgSecurityTools
                     reason = r.Reason,
                     captured_at = DateTime.SpecifyKind(r.CapturedAt, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture),
                     what_it_means = PgSecurityCheckText.WhatItMeans(r.CheckName),
+                    when_ok = r.State == "ok" && PgSecurityCheckText.WhenOk(r.CheckName) is { Length: > 0 } open ? open : null,
                     how_to_fix = r.State is "warning" or "review" ? PgSecurityCheckText.HowToFix(r.CheckName) : null,
                 }),
             }, McpHelpers.JsonOptions);

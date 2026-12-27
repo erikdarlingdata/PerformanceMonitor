@@ -59,7 +59,8 @@ public static class PgTargetInvalidIndexFinding
                     [PgTargetAdvice.InvalidIndexFigureNotReady] = r.IsReady ? 0 : 1,
                     [PgTargetAdvice.InvalidIndexFigureBytes] = r.IndexBytes,
                     [PgTargetAdvice.InvalidIndexFigureAttached] = r.IsAttached == true ? 1 : 0,
-                }));
+                },
+                PgRelationName.From(r.SchemaName, r.IndexName)));
         }
 
         return fact;
@@ -79,6 +80,31 @@ FROM config_collector_schedules
 WHERE collector_name = $1
 AND   (server_id = $2 OR server_id IS NULL)";
 
+    /// <summary>A collector's effective interval on this server: the server's override, else the fleet's, else the default.</summary>
+    private async Task<int> ReadCollectorIntervalMinutesAsync(string collectorName, AnalysisContext context)
+    {
+        int? perServer = null;
+        int? fleet = null;
+        await using (var schedule = _postgres.CreateCommand(InvalidIndexScheduleSql))
+        {
+            schedule.CommandTimeout = PgFactCollector.FactCommandTimeoutSeconds;
+            schedule.Parameters.AddWithValue(collectorName);
+            schedule.Parameters.AddWithValue(context.ServerId);
+            await using var reader = await schedule.ExecuteReaderAsync(context.CancellationToken);
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                int? frequency = reader.IsDBNull(1) ? null : reader.GetInt32(1);
+                if (reader.IsDBNull(0))
+                    fleet = frequency;
+                else
+                    perServer = frequency;
+            }
+        }
+
+        return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+            CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, perServer, fleet));
+    }
+
     /// <summary>
     /// #12131: <c>PG_INVALID_INDEX</c>. An index must be invalid in the newest stored sample of its database and in an older sample at least
     /// half a collection interval before it. A running <c>CREATE INDEX CONCURRENTLY</c> also leaves an invalid index and one sample cannot tell
@@ -90,26 +116,7 @@ AND   (server_id = $2 OR server_id IS NULL)";
     {
         try
         {
-            int? perServer = null;
-            int? fleet = null;
-            await using (var schedule = _postgres.CreateCommand(InvalidIndexScheduleSql))
-            {
-                schedule.CommandTimeout = PgFactCollector.FactCommandTimeoutSeconds;
-                schedule.Parameters.AddWithValue(PgTargetInvalidIndexFinding.CollectorName);
-                schedule.Parameters.AddWithValue(context.ServerId);
-                await using var reader = await schedule.ExecuteReaderAsync(context.CancellationToken);
-                while (await reader.ReadAsync(context.CancellationToken))
-                {
-                    int? frequency = reader.IsDBNull(1) ? null : reader.GetInt32(1);
-                    if (reader.IsDBNull(0))
-                        fleet = frequency;
-                    else
-                        perServer = frequency;
-                }
-            }
-
-            var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
-                CollectorScheduleDefaults.ResolveFrequencyMinutes(PgTargetInvalidIndexFinding.CollectorName, perServer, fleet));
+            var interval = await ReadCollectorIntervalMinutesAsync(PgTargetInvalidIndexFinding.CollectorName, context);
             var end = context.TimeRangeEnd;
             var lookback = AnalysisContext.LatestValueLookbackFor(interval)!.Value;
             var rows = await DarlingPgIndexUsageReader.GetInvalidIndexesAsync(

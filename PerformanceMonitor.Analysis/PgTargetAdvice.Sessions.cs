@@ -180,14 +180,17 @@ public static partial class PgTargetAdvice
     /// <summary>Who held the slots in the connection capture nearest the peak (#12769). Nothing when that collector stored no rows.</summary>
     private static void AppendHolders(StringBuilder text, Fact fact)
     {
+        var unnamed = fact.Metadata.GetValueOrDefault(PgTargetConnectionNames.HoldersUnnamed);
         foreach (var (prefix, idlePrefix, label) in new[]
         {
             (PgTargetConnectionNames.UserHolder, PgTargetConnectionNames.UserHolderIdle, "users"),
             (PgTargetConnectionNames.ApplicationHolder, PgTargetConnectionNames.ApplicationHolderIdle, "applications"),
         })
         {
-            var top = fact.Metadata.Where(m => m.Key.StartsWith(prefix, StringComparison.Ordinal))
+            var held = fact.Metadata.Where(m => m.Key.StartsWith(prefix, StringComparison.Ordinal))
                 .OrderByDescending(m => m.Value).ThenBy(m => m.Key, StringComparer.Ordinal)
+                .ToList();
+            var top = held
                 .Select(m =>
                 {
                     var name = m.Key[prefix.Length..];
@@ -195,13 +198,22 @@ public static partial class PgTargetAdvice
                     return string.Format(CultureInfo.InvariantCulture, "`{0}` ({1:N0}, {2:N0} idle 10 minutes or more)", name, m.Value, idle);
                 })
                 .ToList();
-            if (top.Count > 0)
+            if (top.Count == 0) continue;
+            if (unnamed <= 0)
                 text.Append(CultureInfo.InvariantCulture, $" Largest {label} in the connection capture nearest the peak: {string.Join(", ", top)}.");
+            else if (PgTargetConnectionNames.LargestIsCertain(held.ConvertAll(m => m.Value), unnamed))
+                text.Append(CultureInfo.InvariantCulture, $" Largest of the {label} in the connection capture nearest the peak: {top[0]}.")
+                    .Append(top.Count > 1 ? $" Also named: {string.Join(", ", top.Skip(1))}." : string.Empty);
+            else
+                text.Append(CultureInfo.InvariantCulture, $" Some {label} named in the connection capture nearest the peak: {string.Join(", ", top)}. One with more connections can be missing from this list.");
         }
 
         if (fact.Metadata.TryGetValue(PgTargetConnectionNames.HoldersTotal, out var total))
             text.Append(CultureInfo.InvariantCulture,
                 $" Of its {total:N0} connections, {fact.Metadata.GetValueOrDefault(PgTargetConnectionNames.HoldersLongIdle):N0} were idle 10 minutes or more.");
+        if (unnamed > 0)
+            text.Append(CultureInfo.InvariantCulture,
+                $" {unnamed:N0} connections have no user or application name in the capture, which names only the largest groups, so the counts by name can be too low.");
     }
 
     private static AdviceBlock ComposeSaturation(Fact fact, IReadOnlyDictionary<string, Fact> factsByKey)

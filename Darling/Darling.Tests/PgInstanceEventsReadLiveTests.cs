@@ -323,6 +323,82 @@ public sealed class PgInstanceEventsReadLiveTests
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow), ServerId, ServerName,
             DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-minutesAgo)), kind, message);
 
+    /// <summary>#13524: runs 40 and 10 days ago leave a time that AWS no longer had, and the rows of the range do not show it.</summary>
+    [Fact]
+    public async Task RowsOverAStopLongerThanAwsKeepsEvents_NameTheTimeThatWasNeverRead()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await InsertRunAtAsync(connection, ct, now.AddDays(-40));
+            await InsertRunAtAsync(connection, ct, now.AddDays(-10));
+            await InsertEventAsync(connection, ct, minutesAgo: 41 * 1440, "restart", "restarted");
+
+            var asOf = now.AddDays(-37).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            var answer = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 5 * 24, as_of: asOf, cancellationToken: ct));
+
+            Assert.Single(answer.GetProperty("events").EnumerateArray());
+            var note = answer.GetProperty("events_note").GetString();
+            Assert.Contains(WatchedRange.DefaultTime(now.AddDays(-40)), note, StringComparison.Ordinal);
+            Assert.Contains(WatchedRange.DefaultTime(now.AddDays(-10) - CollectorWatchRules.MaxCatchup(Collector)!.Value), note, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13524: the oldest run left in an Azure server's log, 30 days ago, is not its first one, because an event was stored before it. It caught up as far as a
+    /// run looks back, and never further than a day before the oldest stored event.</summary>
+    [Fact]
+    public async Task TheFirstAzureRunAfterAStop_StartsTheEventsWhereItCaughtUpFrom()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var run = now.AddDays(-30);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET engine_kind = 'azure-postgres', created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(now.AddDays(-90)));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO config.config_monitored_servers (server_id, name, host, is_enabled, azure_resource_id) VALUES ($1, $2, 'events.example.com', TRUE, $3)",
+                ServerId, ServerName, "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/group/providers/Microsoft.DBforPostgreSQL/flexibleServers/events");
+            await InsertRunAtAsync(connection, ct, run);
+            await StoreAsync(storedAt: now.AddDays(-65), minutesAgo: 65 * 1440);
+            await StoreAsync(storedAt: run, minutesAgo: 35 * 1440);
+
+            var empty = await AskAsync(fromDaysAgo: 46, toDaysAgo: 42);
+            Assert.Empty(empty.GetProperty("events").EnumerateArray());
+            var start = empty.GetProperty("effective_start").GetDateTime().ToUniversalTime();
+            Assert.InRange((run - CollectorWatchRules.MaxCatchup(Collector)!.Value - start).TotalMinutes, -1, 1);
+
+            /* The five quiet days before the event were read. */
+            var quiet = await AskAsync(fromDaysAgo: 40, toDaysAgo: 34);
+            Assert.Single(quiet.GetProperty("events").EnumerateArray());
+            Assert.False(quiet.GetProperty("window_truncated").GetBoolean());
+
+            /* With the oldest event stored three days before the run, nothing shows a read from more than a day before that. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE collect.pg_instance_events SET collection_time = $2, event_time = $2 WHERE server_id = $1 AND collection_time < $3",
+                ServerId, DarlingMcpTestData.Naive(run.AddDays(-3)), DarlingMcpTestData.Naive(run.AddDays(-1)));
+            var look = await CloudEventsFirstLook.ReadAsync(postgres, ServerId, Collector, isAws: false, commandTimeoutSeconds: 30, ct);
+            Assert.InRange((run.AddDays(-4) - look!.Value.ReachedUtc).TotalMinutes, -1, 1);
+
+            async Task StoreAsync(DateTime storedAt, int minutesAgo)
+            {
+                await InsertEventAsync(connection, ct, minutesAgo, "restart", "restarted");
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "UPDATE collect.pg_instance_events SET collection_time = $2 WHERE server_id = $1 AND collection_time > $3",
+                    ServerId, DarlingMcpTestData.Naive(storedAt), DarlingMcpTestData.Naive(now.AddDays(-1)));
+            }
+
+            async Task<JsonElement> AskAsync(int fromDaysAgo, int toDaysAgo) => Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(
+                postgres, ServerName, hours_back: (fromDaysAgo - toDaysAgo) * 24,
+                as_of: now.AddDays(-toDaysAgo).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture), cancellationToken: ct));
+        });
+    }
+
     [Fact]
     public async Task AStockTargetCheck_ReadsOnlyTheLastTwoDaysOfTheLog_ARunFiveDaysOldDoesNotMakeItAnRdsTarget()
     {
@@ -547,6 +623,46 @@ public sealed class PgInstanceEventsReadLiveTests
                 Assert.Equal(expected != WatchKind.AllClear, text.Contains(Reason, StringComparison.Ordinal));
                 Assert.Equal(expected == WatchKind.PartlyWatched, text.Contains(verdict.Sentence ?? "no sentence", StringComparison.Ordinal));
             }
+        });
+    }
+
+    [Fact]
+    public async Task AFailedRunAfterAStoredEvent_IsNamedBesideTheEvent()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+            await InsertRunAtAsync(connection, ct, DateTime.UtcNow.AddMinutes(-40));
+            await InsertEventAsync(connection, ct, 45, "failover", "A failover is complete.");
+            var before = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal(JsonValueKind.Null, before.GetProperty("failed_run_note").ValueKind);
+
+            await InsertRunAsync(connection, ct, CollectorRuntimePrecondition.DegradedStatus, "The role is not authorized to perform rds:DescribeEvents.");
+            var after = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal(1, after.GetProperty("events_returned").GetInt32());
+            Assert.Contains("rds:DescribeEvents", after.GetProperty("failed_run_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task ARefusedCpuRead_IsThePrecondition()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+            await InsertRunAsync(connection, ct, CollectorRuntimePrecondition.DegradedStatus, "The role is not authorized to perform pi:GetResourceMetrics.");
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.collection_log SET collector_name = 'pg_cpu_utilization' WHERE server_id = $1", ServerId);
+
+            var answer = Parse(await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, ServerName, cancellationToken: ct));
+
+            Assert.Equal(CollectorRuntimePrecondition.StatusWord, answer.GetProperty("status").GetString());
+            Assert.Contains("pi:GetResourceMetrics", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
         });
     }
 

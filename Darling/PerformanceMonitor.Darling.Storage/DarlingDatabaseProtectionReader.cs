@@ -18,7 +18,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// One database in the newest capture (#6873), as the collector stored it. Times are UTC. No overdue judgment is stored:
+/// One database in the newest capture (#6873), as the collector stored it. Times are UTC. A renamed database carries the create date and backups
+/// the store holds under its earlier name (#13430). No overdue judgment is stored:
 /// <see cref="DatabaseProtectionBands"/> makes it.
 /// </summary>
 public sealed record DatabaseProtectionFact(
@@ -65,17 +66,101 @@ public static class DarlingDatabaseProtectionReader
     /// #10163: the columns after <c>collection_time</c> that both protection reads select from a relation aliased <c>r</c> carrying
     /// <c>group_full_time</c> and <c>group_log_time</c>, the newest backup on ANY monitored replica of the same AG database. A backup is
     /// recorded only in the msdb of the replica that took it, so each time is the newer of the replica's and the group's, and
-    /// <c>none_in_window</c> with a group time reads <c>recorded</c>. Other states stay as stored.
+    /// <c>none_in_window</c> with a group time reads <c>recorded</c>. Other states stay as stored. The <c>prior_*</c> columns come from
+    /// <see cref="PriorNameJoinSql"/> and roll in the same way.
     /// </summary>
     public const string RolledColumnsSql = @"
-       r.database_name, r.state_desc, r.recovery_model_desc, r.create_date, r.replica_role, r.platform,
+       r.database_name, r.state_desc, r.recovery_model_desc,
+       LEAST(r.create_date, r.prior_create_date) AS create_date, r.replica_role, r.platform,
        r.last_good_checkdb_time, r.checkdb_state,
-       GREATEST(r.last_full_backup_time, r.group_full_time) AS last_full_backup_time,
-       CASE WHEN r.full_backup_state = 'none_in_window' AND r.group_full_time IS NOT NULL THEN 'recorded' ELSE r.full_backup_state END AS full_backup_state,
-       GREATEST(r.last_log_backup_time, r.group_log_time) AS last_log_backup_time,
-       CASE WHEN r.log_backup_state = 'none_in_window' AND r.group_log_time IS NOT NULL THEN 'recorded' ELSE r.log_backup_state END AS log_backup_state,
+       GREATEST(r.last_full_backup_time, r.group_full_time, r.prior_full_time) AS last_full_backup_time,
+       CASE WHEN r.full_backup_state = 'none_in_window' AND COALESCE(r.group_full_time, r.prior_full_time) IS NOT NULL THEN 'recorded' ELSE r.full_backup_state END AS full_backup_state,
+       GREATEST(r.last_log_backup_time, r.group_log_time, r.prior_log_time) AS last_log_backup_time,
+       CASE WHEN r.log_backup_state = 'none_in_window' AND COALESCE(r.group_log_time, r.prior_log_time) IS NOT NULL THEN 'recorded' ELSE r.log_backup_state END AS log_backup_state,
        r.errorlog_state, r.errorlog_message, r.errorlog_grant, r.errorlog_backfill_complete, r.errorlog_skipped_archives, r.errorlog_unparsed_lines,
        r.errorlog_checkdb_time, r.errorlog_checkdb_options, r.errorlog_checkdb_errors, r.replica_readable";
+
+    /// <summary>The text two stored paths of one file share (#13610). Windows ignores case, and an attach can store another case. On Linux and in
+    /// blob storage (a path that starts with a slash or http), two cases are two files.</summary>
+    private const string FilePathKeySql = "CASE WHEN x.physical_name ~* '^(/|https?:)' THEN x.physical_name ELSE lower(x.physical_name) END";
+
+    /// <summary>
+    /// #13430: <c>sys.databases.create_date</c> moves on a rename, and msdb keeps a backup under the name it was taken with. For a row
+    /// aliased <c>d</c>, finds the database under its earlier name in the newest protection capture before <c>create_date</c>. The database id
+    /// must be in every <c>database_states</c> capture from there to <c>create_date</c>, because an id is reused after a drop.
+    /// Its new name comes from the first capture after <c>create_date</c>, where the earlier name must be gone: a listener failover puts another
+    /// instance, with its own ids, behind the same <c>server_id</c>.
+    /// Both names must share a file path in <c>database_size_stats</c>, on each side of <c>create_date</c> (#13587): a rename keeps the paths, and
+    /// a database created within a minute of a drop can take the dropped one's id. With no size row on one side the database counts as new.
+    /// Each time and row is its own LATERAL, so it is an index seek. A time subquery as a join condition runs once per stored row.
+    /// </summary>
+    public const string PriorNameJoinSql = @"
+LEFT JOIN LATERAL
+(
+    SELECT p.create_date AS prior_create_date, p.last_full_backup_time AS prior_full_time, p.last_log_backup_time AS prior_log_time
+    FROM (SELECT MAX(x.collection_time) AS collection_time
+          FROM collect.database_protection AS x
+          WHERE x.server_id = d.server_id
+          AND   x.collection_time > d.create_date - interval '1 day' AND x.collection_time <= d.create_date) AS seen
+    CROSS JOIN LATERAL
+         (SELECT MAX(x.collection_time) AS collection_time
+          FROM collect.database_states AS x
+          WHERE x.server_id = d.server_id
+          AND   x.collection_time > seen.collection_time - interval '1 day' AND x.collection_time <= seen.collection_time) AS before
+    CROSS JOIN LATERAL
+         (SELECT MIN(x.collection_time) AS collection_time
+          FROM collect.database_states AS x
+          WHERE x.server_id = d.server_id
+          AND   x.collection_time > d.create_date AND x.collection_time <= d.collection_time
+          AND   before.collection_time IS NOT NULL) AS since
+    CROSS JOIN LATERAL
+         (SELECT x.database_id
+          FROM collect.database_states AS x
+          WHERE x.server_id = d.server_id AND x.collection_time = since.collection_time AND x.database_name = d.database_name
+          LIMIT 1) AS cur
+    CROSS JOIN LATERAL
+         (SELECT x.database_name
+          FROM collect.database_states AS x
+          WHERE x.server_id = d.server_id AND x.collection_time = before.collection_time AND x.database_id = cur.database_id
+          AND   x.database_name <> d.database_name
+          LIMIT 1) AS known
+    CROSS JOIN LATERAL
+         (SELECT x.create_date, x.last_full_backup_time, x.last_log_backup_time
+          FROM collect.database_protection AS x
+          WHERE x.server_id = d.server_id AND x.collection_time = seen.collection_time AND x.database_name = known.database_name
+          LIMIT 1) AS p
+    CROSS JOIN LATERAL
+         (SELECT MAX(x.collection_time) AS collection_time
+          FROM collect.database_size_stats AS x
+          WHERE x.server_id = d.server_id
+          AND   x.collection_time > d.create_date - interval '1 day' AND x.collection_time <= d.create_date
+          AND   known.database_name IS NOT NULL) AS sized_before
+    CROSS JOIN LATERAL
+         (SELECT MAX(x.collection_time) AS collection_time
+          FROM collect.database_size_stats AS x
+          WHERE x.server_id = d.server_id
+          AND   x.collection_time > d.create_date AND x.collection_time <= d.collection_time
+          AND   sized_before.collection_time IS NOT NULL) AS sized_since
+    CROSS JOIN LATERAL
+         (SELECT array_agg(" + FilePathKeySql + @") AS paths
+          FROM collect.database_size_stats AS x
+          WHERE x.server_id = d.server_id AND x.collection_time = sized_before.collection_time AND x.database_name = known.database_name) AS files
+    CROSS JOIN LATERAL
+         (SELECT 1 AS found
+          FROM collect.database_size_stats AS x
+          WHERE x.server_id = d.server_id AND x.collection_time = sized_since.collection_time AND x.database_name = d.database_name
+          AND   " + FilePathKeySql + @" = ANY (files.paths)
+          LIMIT 1) AS same_file
+    WHERE NOT EXISTS (
+            SELECT 1 FROM collect.database_states AS x
+            WHERE x.server_id = d.server_id
+            AND   x.collection_time > before.collection_time AND x.collection_time <= d.create_date
+            GROUP BY x.collection_time
+            HAVING COUNT(*) FILTER (WHERE x.database_id = cur.database_id) = 0)
+    AND   NOT EXISTS (
+            SELECT 1 FROM collect.database_states AS x
+            WHERE x.server_id = d.server_id AND x.collection_time = since.collection_time AND x.database_name = known.database_name)
+) AS o ON d.create_date > d.collection_time - interval '30 days'";
 
     /// <summary>The newest capture's rows, backups rolled up across the group's replicas (#10163). $1 server, $2 window start, $3 window end.
     /// <c>peers</c> reads the newest sample inside the same window of each enabled server (one index seek each, as the fleet read does), keeps
@@ -83,7 +168,7 @@ public static class DarlingDatabaseProtectionReader
     /// not contribute. It runs only when the capture holds a database in a group.</summary>
     public const string NewestCaptureSql = @"
 WITH mine AS (
-    SELECT collection_time, database_name, state_desc, recovery_model_desc, create_date, replica_role, platform,
+    SELECT server_id, collection_time, database_name, state_desc, recovery_model_desc, create_date, replica_role, platform,
            last_good_checkdb_time, checkdb_state, last_full_backup_time, full_backup_state, last_log_backup_time, log_backup_state,
            errorlog_state, errorlog_message, errorlog_grant, errorlog_backfill_complete, errorlog_skipped_archives, errorlog_unparsed_lines,
            errorlog_checkdb_time, errorlog_checkdb_options, errorlog_checkdb_errors, replica_readable, group_database_id
@@ -110,9 +195,9 @@ peers AS (
     GROUP BY p.group_database_id
 )
 SELECT r.collection_time," + RolledColumnsSql + @"
-FROM (SELECT m.*, g.group_full_time, g.group_log_time
-      FROM mine AS m
-      LEFT JOIN peers AS g ON g.group_database_id = m.group_database_id) AS r
+FROM (SELECT d.*, g.group_full_time, g.group_log_time, o.prior_create_date, o.prior_full_time, o.prior_log_time
+      FROM mine AS d
+      LEFT JOIN peers AS g ON g.group_database_id = d.group_database_id" + PriorNameJoinSql + @") AS r
 ORDER BY lower(r.database_name), r.database_name";
 
     /// <summary>One server's Excluded Databases list (#10465). $1 server.</summary>

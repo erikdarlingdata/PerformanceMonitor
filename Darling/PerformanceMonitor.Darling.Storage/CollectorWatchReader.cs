@@ -126,6 +126,22 @@ public static class CollectorWatchReader
         AND   (server_id = $1 OR server_id IS NULL)
         """;
 
+    /// <summary>The frequency rows of the collector $2 for the servers $1, and the fleet's.</summary>
+    private const string FleetScheduleSql = """
+        SELECT server_id, frequency_minutes
+        FROM config.config_collector_schedules
+        WHERE LOWER(collector_name) = LOWER($2)
+        AND   (server_id = ANY($1) OR server_id IS NULL)
+        """;
+
+    /// <summary>The run-time rows of the collector $2 for the servers $1, and the fleet's.</summary>
+    private const string FleetRunTimeSql = """
+        SELECT server_id, run_at_minute
+        FROM config.config_collector_run_times
+        WHERE LOWER(collector_name) = LOWER($2)
+        AND   (server_id = ANY($1) OR server_id IS NULL)
+        """;
+
     /// <summary>The newest partly read run of $1 server_id, $2 collector in the range $3 to $4, or in the first good run after it, which
     /// read the range's last minutes. $5 is how far back that run reads at most.</summary>
     private const string PartReadSql = $$"""
@@ -148,6 +164,48 @@ public static class CollectorWatchReader
                 LIMIT 1
             ) AS later), $4)
         AND   {{CollectorWatchRules.PartReadRunPredicateSql}}
+        """;
+
+    /// <summary>The gaps between good runs that are longer than $5, how far back a run reads, and whose unread part touches the range $3 to $4 (#13524):
+    /// $1 server_id, $2 collector. No start means that the log, which is kept from $6 on, has no good run for longer than $5, while an event is stored from before it.</summary>
+    private static string LostSql(string eventsTable) => $$"""
+        WITH good AS (
+            (SELECT collection_time AS t
+             FROM collect.collection_log
+             WHERE server_id = $1
+             AND   collector_name = $2
+             AND   collection_time <= $3
+             AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+             ORDER BY collection_time DESC
+             LIMIT 1)
+            UNION ALL
+            SELECT collection_time
+            FROM collect.collection_log
+            WHERE server_id = $1
+            AND   collector_name = $2
+            AND   collection_time > $3
+            AND   collection_time <= $4
+            AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+            UNION ALL
+            (SELECT collection_time
+             FROM collect.collection_log
+             WHERE server_id = $1
+             AND   collector_name = $2
+             AND   collection_time > $4
+             AND   {{CollectorWatchRules.GoodRunPredicateSql}}
+             ORDER BY collection_time
+             LIMIT 1)
+        ), gaps AS (
+            SELECT LAG(t) OVER (ORDER BY t) AS p, t
+            FROM good
+        )
+        SELECT p, t - $5
+        FROM gaps
+        WHERE t - $5 > $3
+        AND   ((p < $4 AND t - p > $5)
+            OR (p IS NULL AND t - $5 > $6
+                AND EXISTS (SELECT 1 FROM collect.{{eventsTable}} AS e WHERE e.server_id = $1 AND e.collection_time < $6)))
+        ORDER BY t
         """;
 
     private sealed record Layer(int? ServerId, string CollectorName, int? FrequencyMinutes, int? RunAtMinute) : IScheduleFrequencyOverride;
@@ -189,7 +247,8 @@ public static class CollectorWatchReader
         }
     }
 
-    /// <summary>The sentence for rows of a cloud events collector when a run that covers the range left a part unread (#13386), else null.
+    /// <summary>What rows of a cloud events collector do not show: the times of the range that no run can read any more (#13524), then a run that covers the range
+    /// and left a part unread (#13386). Null when neither is so.
     /// A failed read is null too: the rows stand. An empty answer has it in its <see cref="JudgeAsync"/> verdict.</summary>
     public static async Task<string?> PartReadNoteAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc,
@@ -197,15 +256,68 @@ public static class CollectorWatchReader
     {
         try
         {
-            return await PartReadAtAsync(postgres, serverId, collectorName, startUtc, endUtc, cancellationToken) is { } at
-                ? WatchedRange.PartReadSentence((formatTime ?? WatchedRange.DefaultTime)(at))
+            var time = formatTime ?? WatchedRange.DefaultTime;
+            var lost = WatchedRange.LostSentence(await LostAsync(postgres, serverId, collectorName, startUtc, endUtc, cancellationToken), time);
+            var part = await PartReadAtAsync(postgres, serverId, collectorName, startUtc, endUtc, cancellationToken) is { } at
+                ? WatchedRange.PartReadSentence(time(at))
                 : null;
+            return lost is null ? part : part is null ? lost : $"{lost} {part}";
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             onFailure?.Invoke(ex);
             return null;
         }
+    }
+
+    /// <summary>The newest run of a collector in a range that did not read well. <see cref="AnyGood"/> is about the range, <see cref="GoodAfter"/> about any
+    /// time after this run.</summary>
+    public sealed record FailedRun(string Status, string? StoredMessage, DateTime AtUtc, bool AnyGood, bool GoodAfter)
+    {
+        /// <summary>Why a run that did not look read nothing, else null.</summary>
+        public string? NotLooked => CollectorHealthClassifier.DidNotLookReason(StoredMessage);
+
+        /// <summary>The stored sentence that says what to grant or set, or null for an error, whose text is not shown.</summary>
+        public string? Reason => NotLooked
+            ?? (Status == CollectorRuntimePrecondition.DegradedStatus && !string.IsNullOrWhiteSpace(StoredMessage) ? StoredMessage : null);
+
+        /// <summary>Whether later reads cover the whole range, so the failure left nothing out.</summary>
+        public bool MadeUpFor(WatchVerdict verdict) => verdict.IsAllClear && GoodAfter;
+    }
+
+    private const string NewestFailedRunSql = $$"""
+        SELECT status, error_message, collection_time, any_good,
+               EXISTS (
+                   SELECT 1
+                   FROM collect.collection_log
+                   WHERE server_id = $1 AND collector_name = $2 AND collection_time > runs.collection_time AND {{CollectorWatchRules.GoodRunPredicateSql}}
+               )
+        FROM (
+            SELECT status, error_message, collection_time, log_id, {{CollectorWatchRules.GoodRunPredicateSql}} AS good,
+                   bool_or({{CollectorWatchRules.GoodRunPredicateSql}}) OVER () AS any_good
+            FROM collect.collection_log
+            WHERE server_id = $1 AND collector_name = $2 AND collection_time > $3 AND collection_time <= $4
+        ) AS runs
+        WHERE NOT good
+        ORDER BY collection_time DESC, log_id DESC
+        LIMIT 1
+        """;
+
+    /// <summary>The newest failed run in the range, or null when none failed.</summary>
+    public static async Task<FailedRun?> NewestFailedRunAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = Command(postgres, NewestFailedRunSql);
+        AddServerAndCollector(command, serverId, collectorName);
+        AddTimestamp(command, startUtc);
+        AddTimestamp(command, endUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new FailedRun(
+                reader.IsDBNull(0) ? string.Empty : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
+                DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc), !reader.IsDBNull(3) && reader.GetBoolean(3), reader.GetBoolean(4))
+            : null;
     }
 
     private static async Task<DateTime?> PartReadAtAsync(
@@ -223,6 +335,33 @@ public static class CollectorWatchReader
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = reach });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? Utc(reader, 0) : null;
+    }
+
+    private static async Task<IReadOnlyList<LostSpan>?> LostAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        /* A run up to now reaches back over a range that starts within its look back, so nothing in it can be lost. */
+        if (!CloudEventsFirstLook.Serves(collectorName) || CollectorWatchRules.MaxCatchup(collectorName) is not { } reach
+            || startUtc + reach >= now || CollectorCatalog.Find(collectorName) is not { } schema)
+        {
+            return null;
+        }
+
+        await using var command = Command(postgres, LostSql(schema.TargetTable));
+        AddServerAndCollector(command, serverId, collectorName);
+        AddTimestamp(command, startUtc);
+        AddTimestamp(command, endUtc);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = reach });
+        AddTimestamp(command, now.AddDays(-DarlingRetentionHorizons.CollectionLogRetentionDays));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var lost = new List<LostSpan>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            lost.Add(new(Utc(reader, 0), Utc(reader, 1)!.Value));
+        }
+
+        return lost;
     }
 
     /// <summary>The facts behind <see cref="JudgeAsync"/>. Null for a server or a collector nobody knows.</summary>
@@ -253,8 +392,7 @@ public static class CollectorWatchReader
             (id, name, added) = (reader.GetInt32(0), reader.GetString(1), Utc(reader, 2));
         }
 
-        if (CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(
-                collectorName, id, await ReadLayersAsync(postgres, id, collectorName, cancellationToken)) is not int interval)
+        if (await EffectiveIntervalMinutesAsync(postgres, id, collectorName, cancellationToken) is not int interval)
         {
             return null;
         }
@@ -337,7 +475,11 @@ public static class CollectorWatchReader
             }
         }
 
-        return range with { PartReadUtc = await PartReadAtAsync(postgres, id, collectorName, start, end, cancellationToken) };
+        return range with
+        {
+            PartReadUtc = await PartReadAtAsync(postgres, id, collectorName, start, end, cancellationToken),
+            Lost = await LostAsync(postgres, id, collectorName, start, end, cancellationToken),
+        };
     }
 
     /// <summary>Where the collector's rows start, asked from <paramref name="from"/>, before the range, so a daily collector's last rows count. A table
@@ -382,6 +524,49 @@ public static class CollectorWatchReader
             ?? (!CollectorScheduleDefaults.All.TryGetValue(collectorName, out var schedule) || schedule.DefaultEnabled);
     }
 
+    /// <summary>The minutes between two runs on this server: its own row, the fleet's, then the default. Null for a collector nobody knows.</summary>
+    internal static async Task<int?> EffectiveIntervalMinutesAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken) =>
+        CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(
+            collectorName, serverId, await ReadLayersAsync(postgres, serverId, collectorName, cancellationToken));
+
+    /// <summary>
+    /// The minutes between two runs of one collector on each of <paramref name="serverIds"/>, from one read of each schedule table for all of
+    /// them (#13441): the server's own row, the fleet's, then the default.
+    /// </summary>
+    internal static async Task<Dictionary<int, int?>> EffectiveIntervalMinutesByServerAsync(
+        NpgsqlConnection connection, IReadOnlyCollection<int> serverIds, string collectorName, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        async Task<List<(int? ServerId, int? Value)>> ReadAsync(string sql)
+        {
+            await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = commandTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = new List<int>(serverIds) });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = collectorName });
+            return await ReadPairsAsync(command, cancellationToken);
+        }
+
+        var frequencies = await ReadAsync(FleetScheduleSql);
+        List<(int? ServerId, int? Value)> runTimes;
+        try
+        {
+            runTimes = await ReadAsync(FleetRunTimeSql);
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InsufficientPrivilege)
+        {
+            /* A store the service has not migrated yet has no run times. */
+            runTimes = [];
+        }
+
+        var intervals = new Dictionary<int, int?>();
+        foreach (var serverId in serverIds)
+        {
+            intervals[serverId] = CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(
+                collectorName, serverId, LayersOf(serverId, collectorName, frequencies, runTimes));
+        }
+
+        return intervals;
+    }
+
     private static async Task<List<Layer>> ReadLayersAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken)
     {
@@ -397,6 +582,12 @@ public static class CollectorWatchReader
             runTimes = [];
         }
 
+        return LayersOf(serverId, collectorName, frequencies, runTimes);
+    }
+
+    private static List<Layer> LayersOf(
+        int serverId, string collectorName, List<(int? ServerId, int? Value)> frequencies, List<(int? ServerId, int? Value)> runTimes)
+    {
         var layers = new List<Layer>();
         foreach (var scope in new int?[] { null, serverId })
         {
@@ -412,9 +603,14 @@ public static class CollectorWatchReader
     private static async Task<List<(int? ServerId, int? Value)>> ReadPairsAsync(
         NpgsqlDataSource postgres, string sql, int serverId, string collectorName, CancellationToken cancellationToken)
     {
-        var rows = new List<(int?, int?)>();
         await using var command = Command(postgres, sql);
         AddServerAndCollector(command, serverId, collectorName);
+        return await ReadPairsAsync(command, cancellationToken);
+    }
+
+    private static async Task<List<(int? ServerId, int? Value)>> ReadPairsAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        var rows = new List<(int?, int?)>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

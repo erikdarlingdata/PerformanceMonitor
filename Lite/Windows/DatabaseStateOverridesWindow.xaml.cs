@@ -46,12 +46,36 @@ public partial class DatabaseStateOverridesWindow : Window
         public string OriginalExpected { get; set; } = "";
         public bool IsUserOverride { get; set; }
 
+        /// <summary>The states of the server's list, set by the load.</summary>
+        public IReadOnlyList<string> States { get; set; } = [];
+
+        /// <summary>What the row's list offers. "Not set" is a choice only while no state is stored, because a save cannot remove one.</summary>
+        public IReadOnlyList<string> Choices => IsNotSet(OriginalExpected) ? [DatabaseStateTokens.NotSetText, .. States] : States;
+
+        public bool IsDeviating => DatabaseStateTokens.Deviates(CurrentState, ExpectedState);
+
         public string SourceLabel =>
-            string.IsNullOrEmpty(ExpectedState) ? "Pending"
+            IsNotSet(ExpectedState) ? "Pending"
             : string.Equals(ExpectedState, DatabaseStateTokens.Ignore, StringComparison.Ordinal) ? "Ignored"
             : IsUserOverride ? "Override"
             : "Baseline";
     }
+
+    internal static EditRow ToEditRow(DatabaseStateExpectedRow row)
+    {
+        var expected = string.IsNullOrEmpty(row.ExpectedState) ? DatabaseStateTokens.NotSetText : row.ExpectedState;
+        return new EditRow
+        {
+            DatabaseName = row.DatabaseName,
+            CurrentState = row.CurrentState,
+            ExpectedState = expected,
+            OriginalExpected = expected,
+            IsUserOverride = row.IsUserOverride
+        };
+    }
+
+    private static bool IsNotSet(string state) =>
+        string.IsNullOrEmpty(state) || string.Equals(state, DatabaseStateTokens.NotSetText, StringComparison.Ordinal);
 
     internal List<EditRow> _rows = new();
 
@@ -276,14 +300,7 @@ public partial class DatabaseStateOverridesWindow : Window
                 return;
             }
 
-            _rows = rows.Select(r => new EditRow
-            {
-                DatabaseName = r.DatabaseName,
-                CurrentState = r.CurrentState,
-                ExpectedState = string.IsNullOrEmpty(r.ExpectedState) ? r.CurrentState : r.ExpectedState,
-                OriginalExpected = string.IsNullOrEmpty(r.ExpectedState) ? r.CurrentState : r.ExpectedState,
-                IsUserOverride = r.IsUserOverride
-            }).ToList();
+            _rows = rows.Select(ToEditRow).ToList();
 
             /* The dropdown offers the standard state tokens plus (ignore), unioned with any state value
                actually present (a baseline or current state the token list doesn't enumerate, e.g. COPYING). */
@@ -294,15 +311,17 @@ public partial class DatabaseStateOverridesWindow : Window
                 DatabaseStateTokens.Emergency, DatabaseStateTokens.Standby, DatabaseStateTokens.Ignore
             };
             foreach (var extra in _rows.SelectMany(r => new[] { r.ExpectedState, r.CurrentState })
-                         .Where(s => !string.IsNullOrEmpty(s) && !options.Contains(s)))
+                         .Where(s => !IsNotSet(s) && !options.Contains(s)))
             {
                 options.Add(extra);
             }
-            ExpectedColumn.ItemsSource = options;
+            foreach (var row in _rows)
+            {
+                row.States = options;
+            }
 
             StatesGrid.ItemsSource = _rows;
-            var deviating = _rows.Count(r => !string.Equals(r.ExpectedState, DatabaseStateTokens.Ignore, StringComparison.Ordinal)
-                && !string.Equals(r.CurrentState, r.ExpectedState, StringComparison.Ordinal));
+            var deviating = _rows.Count(r => r.IsDeviating);
             var serverName = ServerCombo.Items.OfType<ServerPick>().FirstOrDefault(p => p.ServerId == serverId)?.DisplayName ?? "";
             /* With no rows the line says why when the collector does not collect for this server. On an Azure SQL Database that is
                the sentence the MCP tools return as not_collected. Elsewhere it is the tabs' sentence for a collector with no run:

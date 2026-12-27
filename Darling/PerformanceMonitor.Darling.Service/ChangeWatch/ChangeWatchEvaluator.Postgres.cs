@@ -108,12 +108,15 @@ FROM e";
        value it held at the window's first collection, so the figure covers the span between the window's first and last collection. The time the
        profile was OBSERVED over that span is each later collection's sampled_ms (the service-sampled arm watches only part of each cycle), or the gap
        since the previous collection where sampled_ms is NULL (the extension arm samples in-engine the whole time, and any row before V133). Columns:
-       seconds observed, span seconds, collections. */
-    internal const string PgWaitSamplingCoverageSql = @"
-WITH c AS (
+       seconds observed, seconds covered, collections. The service sampler saw nothing in a gap of more than three collection intervals, so such a gap
+       is not covered (#13410). The span starts after the last switch of instrument, as the reader's does (#13412). */
+    internal static readonly string PgWaitSamplingCoverageSql = @"
+WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
+c AS (
     SELECT collection_time, max(sampled_ms) AS sampled_ms
     FROM pg_wait_sampling
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
+    AND   collection_time >= (SELECT first_at FROM first_snapshot)
     GROUP BY collection_time
 ), d AS (
     SELECT collection_time, sampled_ms,
@@ -121,7 +124,14 @@ WITH c AS (
     FROM c
 )
 SELECT coalesce(sum(coalesce(sampled_ms / 1000.0, gap_seconds)) FILTER (WHERE gap_seconds IS NOT NULL), 0)::double precision,
-       coalesce(extract(epoch FROM max(collection_time) - min(collection_time)), 0)::double precision,
+       coalesce(sum(gap_seconds) FILTER (WHERE sampled_ms IS NULL OR gap_seconds <= 3 * 60 * coalesce(
+           (SELECT s.frequency_minutes
+            FROM config.config_collector_schedules AS s
+            WHERE lower(s.collector_name) = 'pg_wait_sampling'
+            AND   (s.server_id = $1 OR s.server_id IS NULL)
+            AND   s.frequency_minutes > 0
+            ORDER BY s.server_id NULLS LAST
+            LIMIT 1), " + CollectorScheduleDefaults.All["pg_wait_sampling"].FrequencyMinutes.ToString(CultureInfo.InvariantCulture) + @")), 0)::double precision,
        count(*)::bigint
 FROM d";
 

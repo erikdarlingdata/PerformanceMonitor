@@ -654,9 +654,11 @@ public sealed class DarlingMcpTools
                (#9140). The cut comes after the window notice so the notice's keys count against the budget. The facts are worst first, so the
                cut drops the mildest, and budget_truncated and budget_note say so. total_facts, shown and coverage count what was scored, not
                what fit. */
+            var sources = filtered.OrderByDescending(f => f.Severity).Select(f => f.Source).ToList();
             return McpResponseBudget.CapArrayInReply(
                 factsReply, "facts", "highest severity first", "facts",
-                _ => "Narrow the read with source or min_severity, or use a shorter hours_back, to see the rest. total_facts and shown count every fact that was scored.",
+                kept => McpResponseBudget.RestRemedy(kept, sources.Count, null, new McpResponseBudget.ReadOnFilter("source", i => sources[i]))
+                    + " total_facts and shown count every fact that was scored.",
                 "budget_truncated", "budget_note");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -980,10 +982,12 @@ public sealed class DarlingMcpTools
                         /* not_applicable rows are counted on their own line and EXCLUDED here (rider 1): a
                            knob the engine does not consult was not checked, and folding it into the checked
                            count would inflate the audit's own idea of how much it looked at. */
-                        settings_checked = pgRecommendations.Count(r => r.Status != "not_applicable"),
+                        settings_checked = pgRecommendations.Count(r => r.Status is not ("not_applicable" or "unknown")),
                         warnings = pgRecommendations.Count(r => r.Status == "warning"),
                         needs_review = pgRecommendations.Count(r => r.Status == "review"),
-                        not_applicable = pgRecommendations.Count(r => r.Status == "not_applicable")
+                        not_applicable = pgRecommendations.Count(r => r.Status == "not_applicable"),
+                        /* The monitoring login or its database overrides the setting, so the server value is not known. */
+                        unknown = pgRecommendations.Count(r => r.Status == "unknown")
                     },
                     recommendations = pgRecommendations.Select(r => r.ToPayload()).ToList()
                 }, McpHelpers.JsonOptions);
@@ -1989,8 +1993,8 @@ internal static class ToolRecommendations
         ],
         ["PAGELATCH_UP"] =
         [
-            new("get_tempdb_trend", "Check tempdb allocation pressure behind the UP-mode waits"),
-            new("get_active_queries", "See the allocation page the waits sit on", new() { ["wait_type"] = "PAGELATCH_UP" }),
+            new("get_active_queries", "See the database and page the waits sit on: wait_resource starts with the database id, 2 is tempdb", new() { ["wait_type"] = "PAGELATCH_UP" }),
+            new("get_tempdb_trend", "Check tempdb allocation pressure when the pages are in tempdb"),
             new("get_wait_trend", "Track the PAGELATCH_UP wait over time", new() { ["wait_type"] = "PAGELATCH_UP" })
         ],
         ["MISSING_INDEX"] =

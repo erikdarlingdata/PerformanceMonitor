@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -60,7 +61,7 @@ public sealed record HypotheticalIndexRequest(
     /// <summary>
     /// Identifier acceptance, deliberately narrow. These names are spliced into the DDL string <c>hypopg_create_index</c> parses, the one place
     /// caller-supplied text reaches SQL text, and the function takes a whole CREATE INDEX statement so they cannot be parameters.
-    /// Only an unqualified, unquoted identifier is accepted. A name needing quoting is refused, not escaped.
+    /// Only letters, digits and underscore are accepted. Any other character is refused, not escaped.
     /// </summary>
     public static bool IsSafeIdentifier(string? value)
         => !string.IsNullOrWhiteSpace(value)
@@ -117,6 +118,7 @@ public sealed record HypotheticalIndexRequest(
             throw new InvalidOperationException("An incomplete hypothetical-index request cannot compose DDL.");
         }
 
-        return $"CREATE INDEX ON {SchemaName}.{TableName} ({string.Join(", ", Columns!)})";
+        /* #13643: quoted, or PostgreSQL folds the stored names to lower case. */
+        return $"CREATE INDEX ON {PgIdentifier.Quote(SchemaName)}.{PgIdentifier.Quote(TableName)} ({string.Join(", ", Columns!.Select(PgIdentifier.Quote))})";
     }
 }

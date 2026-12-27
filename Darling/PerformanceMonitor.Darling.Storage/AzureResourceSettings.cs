@@ -101,6 +101,9 @@ public static class AzureResourceSettings
         return match is { Success: true } ? match.Groups["sub"].Value.ToLowerInvariant() : null;
     }
 
+    /// <summary>The resource group in a valid id, or null when the id is not valid.</summary>
+    public static string? ResourceGroupOf(string? resourceId) => MatchOf(resourceId) is { Success: true } match ? match.Groups["group"].Value : null;
+
     /// <summary>True when a valid id names an Azure HorizonDB cluster.</summary>
     public static bool IsHorizonDbId(string? resourceId) => MatchOf(resourceId) is { Success: true } match && match.Groups["horizon"].Success;
 

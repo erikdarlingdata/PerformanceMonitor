@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -31,6 +32,11 @@ public partial class MuteRulesWindow : Window
     public MuteRulesWindow(ViewerDataService dataService)
     {
         InitializeComponent();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _rulesLoad++;
+        };
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         /* V8 security hardening: a read-only connection views rules but can't Add/Edit/Toggle/Delete/
            Purge them — replace the action buttons with an explaining banner. The reactive 42501 catch
@@ -46,28 +52,57 @@ public partial class MuteRulesWindow : Window
         Loaded += async (_, _) => await LoadRulesAsync();
     }
 
+    private int _rulesLoad;
+    private bool _closed;
+
     private async System.Threading.Tasks.Task LoadRulesAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
+        var load = ++_rulesLoad;
         try
         {
             var rules = await _dataService.GetMuteRulesAsync();
+            /* #13606: a reload that began later owns the list. */
+            if (load != _rulesLoad)
+            {
+                return;
+            }
+
+            var picked = (RulesGrid.SelectedItem as MuteRule)?.Id;
             _rules.Clear();
             foreach (var rule in rules)
             {
                 _rules.Add(rule);
             }
 
+            /* The rule picked now stays picked, so Pause offers the way back and Delete keeps its rule. */
+            RulesGrid.SelectedItem = picked is null ? null : _rules.FirstOrDefault(r => r.Id == picked);
+
             NoRulesMessage.Visibility = _rules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception ex)
         {
-            ShowError("Could not read mute rules", ex);
+            if (load == _rulesLoad)
+            {
+                ShowError("Could not read mute rules", ex);
+            }
         }
     }
 
     private async void AddRule_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new MuteRuleEditDialog((MuteRule?)null, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = this };
+        var recurrence = await _dataService.SupportsMuteRecurrenceAsync();
+        if (this.IsGone())
+        {
+            return;
+        }
+
+        var dialog = new MuteRuleEditDialog((MuteRule?)null, recurrence) { Owner = this };
         dialog.Save = async () =>
             await _dataService.InsertMuteRuleUnlessDuplicateAsync(dialog.Rule) is null ? null : MuteRuleDuplicates.Notice;
         if (dialog.ShowDialog() == true)
@@ -83,7 +118,13 @@ public partial class MuteRulesWindow : Window
             return;
         }
 
-        var dialog = new MuteRuleEditDialog(selected, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = this };
+        var recurrence = await _dataService.SupportsMuteRecurrenceAsync();
+        if (this.IsGone())
+        {
+            return;
+        }
+
+        var dialog = new MuteRuleEditDialog(selected, recurrence) { Owner = this };
         dialog.Save = async () =>
         {
             await _dataService.UpdateMuteRuleAsync(dialog.Rule);
@@ -102,17 +143,10 @@ public partial class MuteRulesWindow : Window
             return;
         }
 
-        var index = RulesGrid.SelectedIndex;
         try
         {
             await _dataService.SetMuteRuleEnabledAsync(selected.Id, !selected.Enabled);
             await LoadRulesAsync();
-            /* The rule stays selected, so the button now offers the way back. */
-            if (index < _rules.Count)
-            {
-                RulesGrid.SelectedIndex = index;
-            }
-
             RulesGrid.Focus();
         }
         catch (Exception ex)

@@ -51,19 +51,23 @@ public partial class FinOpsTab : UserControl
             var lockingFilter = SelectedDatabaseFilter();
             var dbs = await Task.Run(() => _dataService.GetIndexLockingDatabasesAsync(serverId, lockingFilter));
             if (_loads.Superseded(nameof(PopulateLockingDbSelectorAsync), gen)) return;
-            var items = new List<string> { "All databases" };
-            items.AddRange(dbs);
-
-            _suppressLockingDbChange = true;
-            LockingDbSelector.ItemsSource = items;
-            LockingDbSelector.SelectedIndex = 0;
-            _suppressLockingDbChange = false;
+            BindLockingDbSelector(dbs);
+            MarkShown(LockingDbSelector, serverId, gen);
         }
         catch (Exception ex)
         {
             _suppressLockingDbChange = false;
             AppLogger.Error("FinOps", $"Failed to load locking databases: {ex.Message}", ex);
+            ShowFailedRead(nameof(PopulateLockingDbSelectorAsync), gen, serverId, LockingDbSelector);
         }
+    }
+
+    private void BindLockingDbSelector(List<string> databases)
+    {
+        _suppressLockingDbChange = true;
+        LockingDbSelector.ItemsSource = new List<string> { "All databases" }.Concat(databases).ToList();
+        LockingDbSelector.SelectedIndex = 0;
+        _suppressLockingDbChange = false;
     }
 
     private string? SelectedLockingDb()
@@ -89,6 +93,7 @@ public partial class FinOpsTab : UserControl
             IndexLockingDataGrid.HorizontalScrollBarVisibility = data.Count > 0 ? System.Windows.Controls.ScrollBarVisibility.Auto : System.Windows.Controls.ScrollBarVisibility.Hidden;
             NoIndexLockingMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             IndexLockingCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") : "";
+            MarkShown(IndexLockingDataGrid, serverId, gen);
 
             /* Writers on an optimized-locking database wait on transaction-ID locks the grid's counters do not count. */
             string? optimizedLockingNote = null;
@@ -107,10 +112,12 @@ public partial class FinOpsTab : UserControl
             LockingSeparatelyMonitoredNoteText.Visibility = separatelyMonitoredNote is null ? Visibility.Collapsed : Visibility.Visible;
             OptimizedLockingNoteText.Text = optimizedLockingNote ?? "";
             OptimizedLockingNoteText.Visibility = optimizedLockingNote is null ? Visibility.Collapsed : Visibility.Visible;
+            MarkShown(OptimizedLockingNoteText, serverId, gen);
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load index locking: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadIndexLockingGridAsync), gen, serverId, IndexLockingDataGrid, OptimizedLockingNoteText);
         }
     }
 

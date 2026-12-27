@@ -56,10 +56,10 @@ public sealed class WebPgXminGridTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.AuroraPostgres);
 
-            /* Six captures in the window, two of which recorded pid 104 holding the horizon. */
+            /* Six captures in the window, two of which recorded a session holding the horizon: pid 77 with the older snapshot, then pid 104. */
             for (var i = 1; i <= 6; i++)
                 await SeedLogAsync(connection, ct, MinutesAgo(i * 10), "SUCCESS");
-            await SeedHolderAsync(connection, ct, MinutesAgo(20), "session", 80_000_000, "104", "state=idle in transaction", isWinner: true);
+            await SeedHolderAsync(connection, ct, MinutesAgo(20), "session", 90_000_000, "77", "state=idle in transaction", isWinner: true);
             await SeedHolderAsync(connection, ct, MinutesAgo(10), "session", 81_000_000, "104", "state=idle in transaction", isWinner: true);
 
             var answer = await DarlingMcpPgXminTools.GetPgXminHorizon(postgres, ServerName, hours_back: 4);
@@ -89,6 +89,9 @@ public sealed class WebPgXminGridTests
             Assert.Equal("2", row.GetProperty("Samples Winning").GetString());
             Assert.Equal("33.3", row.GetProperty("% of Window").GetString());
             Assert.Equal("104", row.GetProperty("Holder").GetString());
+            Assert.Equal("90,000,000", row.GetProperty("Peak Age").GetString());
+            Assert.Equal("77", row.GetProperty("Peak Holder").GetString());
+            Assert.Equal("Session", row.GetProperty("Source").GetString());
 
             bodySucceeded = true;
         }

@@ -198,6 +198,15 @@ const scenarios = {
     return { wait: describe(byTitle("Wait Trend")), keys: texts(root, "annotation-legend") };
   },
   /* #8074: an Aurora answer names engine_cumulative and carries no backend counts; the caption must say what those figures are. */
+  waitSwitched: async () => {
+    const instrument_changed_at = times[1] + "Z";
+    bodies = {
+      get_pg_wait_trend: { wait_event: "DataFileRead", wait_event_source: "as requested", instrument: "service_sampled", instrument_changed_at, points: waitPoints(false) },
+      get_pg_wait_load_trend: { instrument: "estimated", instrument_changed_at, points: times.map((t) => ({ collection_time: t, total_wait_ms_per_second: 3, classes: [] })) },
+    };
+    const root = await build("waits");
+    return { time: new Date(instrument_changed_at).toLocaleString(), subtitles: texts(root, "panel-sub") };
+  },
   waitAurora: async () => {
     bodies = { get_pg_wait_trend: { wait_event: "DataFileRead", wait_event_source: "as requested", instrument: "engine_cumulative", points: waitPoints(false).map((p) => ({ ...p, backend_count: null })) } };
     const root = await build("waits");
@@ -225,13 +234,39 @@ const scenarios = {
   },
   /* Timing is on but the followed pair did no reads (a write-only backend, or a checkpointer): avg_read_ms and read bytes are null on every point. */
   ioNoReads: async () => {
-    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: true, io_timing_source: "the target's own track_io_timing, as collected into pg_server_config", bytes_source: "measured" } };
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false).map((p) => ({ ...p, reads_per_second: 0 })), total_reads: 0, io_timing_tracked: true, io_timing_source: "the target's own track_io_timing, as collected into pg_server_config", bytes_source: "measured" } };
     const root = await build("io");
     return { titles: titles(), empties: texts(root, "strip empty") };
   },
-  /* The setting was never collected, so io_timing_tracked is only the data's answer and cannot say the setting is off. */
+  /* Timing is on, and the pair's reads are of WAL, which track_wal_io_timing would time. */
+  ioWalReadsUntimed: async () => {
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false), total_reads: 300, io_timing_tracked: true, io_timing_source: "the target's own track_io_timing, as collected into pg_server_config", bytes_source: "measured" } };
+    const root = await build("io");
+    return { empties: texts(root, "strip empty") };
+  },
+  /* #13450: switched on inside the range, and not known before the first settings snapshot. */
+  ioTimingChanged: async () => {
+    const points = ioPoints(true, true).map((p, i) => (i === 0 ? { ...p, avg_read_ms: null } : p));
+    const source = "the target's own track_io_timing, as collected into pg_server_config";
+    const note = async (extra) => {
+      bodies = { get_pg_io_trend: { points, io_timing_tracked: true, io_timing_source: source, ...extra } };
+      return (await build("io")).textContent;
+    };
+    return {
+      changed: await note({ io_timing_changes: [{ switched_on: true, after: "2026-03-05T10:00:00Z", seen_at: "2026-03-05T11:00:00Z" }] }),
+      unknown: await note({ io_timing_changes: null, io_timing_unknown_before: "2026-03-05T10:00:00Z" }),
+      steady: await note({ io_timing_changes: null }),
+    };
+  },
+  /* A new server with timing off, whose first I/O snapshot is older than its first settings snapshot. */
+  ioTimingOffUnknownBefore: async () => {
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "the target's own track_io_timing, as collected into pg_server_config", io_timing_unknown_before: "2026-03-05T10:00:00Z", bytes_source: "measured" } };
+    const root = await build("io");
+    return { empties: texts(root, "strip empty") };
+  },
+  /* The setting was never collected, so io_timing_tracked false cannot say the setting is off. */
   ioTimingInferred: async () => {
-    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "inferred from the data - this server's configuration has not been collected, so track_io_timing is unknown", bytes_source: "estimated_from_block_size" } };
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "inferred from the data - no settings snapshot of this server covers the window", bytes_source: "estimated_from_block_size" } };
     const root = await build("io");
     return { titles: titles(), empties: texts(root, "strip empty") };
   },

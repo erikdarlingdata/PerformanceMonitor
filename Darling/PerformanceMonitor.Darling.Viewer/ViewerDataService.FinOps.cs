@@ -858,6 +858,9 @@ public sealed class ExpensiveQueryRow
 /// <summary>High-impact query row (High Impact sub-tab) — 80/20 impact score across six dimensions.</summary>
 public sealed class HighImpactQueryRow
 {
+    /// <summary>The server the row was read from: the picker can name another one while the row is on screen.</summary>
+    internal DarlingServer? Server { get; set; }
+
     public string QueryHash { get; set; } = "";
     public string DatabaseName { get; set; } = "";
 

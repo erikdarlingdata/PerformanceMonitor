@@ -57,14 +57,29 @@ internal static class SchemaHistoryKeyResolver
             && databaseStates.All(s => s.SessionCreateTime is null);
         if (database is not null)
         {
-            var row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.OrdinalIgnoreCase));
+            /* #13608: the exact name on either source wins over a name that matches by letter case alone. */
+            var row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.Ordinal));
+            IReadOnlyList<SchemaAgMembership> memberships = [];
+            if (row is null)
+            {
+                memberships = await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, database, nowUtc, cancellationToken);
+                var exact = memberships.Where(m => string.Equals(m.DatabaseName, database, StringComparison.Ordinal)).ToList();
+                if (exact.Count > 0)
+                {
+                    memberships = exact;
+                }
+                else
+                {
+                    row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+
             if (row is not null)
             {
                 var key = KeyOf(serverId, row);
                 return new SchemaHistoryResolution(true, [key], row.DatabaseName, key.AgGroupId is not null) { SessionNotRunning = sessionNotRunning };
             }
 
-            var memberships = await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, database, nowUtc, cancellationToken);
             if (memberships.Count > 0)
             {
                 return new SchemaHistoryResolution(true, [new SchemaHistoryKey(null, memberships[0].GroupId, memberships[0].AgName)], memberships[0].DatabaseName, true)

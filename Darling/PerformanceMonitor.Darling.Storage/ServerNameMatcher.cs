@@ -128,6 +128,22 @@ internal static class ServerNameMatcher
     }
 
     /// <summary>
+    /// The stored name of the server a saved scope entry means: the entry itself when it is a stored name in any case, else the one
+    /// server that has it as display name. Null when no server or several answer to it. A partial name is never taken.
+    /// </summary>
+    internal static string? StoredNameOf(IReadOnlyList<RegisteredServer> servers, string entry)
+    {
+        var stored = servers.Where(s => string.Equals(s.ServerName, entry, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (stored.Count > 0)
+        {
+            return (stored.Find(s => string.Equals(s.ServerName, entry, StringComparison.Ordinal)) ?? stored[0]).ServerName;
+        }
+
+        var match = Match(servers, entry, storageNameIgnoresCase: true, nameClash: NameClash.StoredNameWins);
+        return match.MatchedBy == "exact" && match.Candidates.Count == 1 ? match.Candidates[0].ServerName : null;
+    }
+
+    /// <summary>
     /// The sentence a read answers when a name matches more than one server: how many, whether they share the name exactly or
     /// only as part of their names, and the candidates listed (<see cref="ListCandidates"/>) so the caller can pass one back.
     /// <paramref name="match"/> must hold two or more candidates.

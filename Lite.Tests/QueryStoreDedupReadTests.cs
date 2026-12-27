@@ -281,6 +281,43 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(0.3, b.AvgCpuTimeMs, precision: 6);
     }
 
+    /// <summary>#13415: the store holds 0 for three Query Store figures that SQL Server 2016 does not have. The grid and the history give null
+    /// for them there, and the stored 0 for a newer or an unknown version.</summary>
+    [Theory]
+    [InlineData("13.0.5026.0", null)]
+    [InlineData("14.0.3456.2", 0.0)]
+    [InlineData(null, 0.0)]
+    public async Task TheFigures2016DoesNotHave_AreNullOnlyThere(string? productVersion, double? expected)
+    {
+        await SeedBothIntervalShapesAsync();
+        using (_duckDb.AcquireReadLock())
+        {
+            var connection = await SeedConnectionAsync();
+            using var setup = connection.CreateCommand();
+            setup.CommandText = "UPDATE query_store_stats SET avg_num_physical_io_reads = 0, min_num_physical_io_reads = 0, max_num_physical_io_reads = 0, avg_log_bytes_used = 0, min_log_bytes_used = 0, max_log_bytes_used = 0, avg_tempdb_space_used = 0, min_tempdb_space_used = 0, max_tempdb_space_used = 0";
+            await setup.ExecuteNonQueryAsync();
+            if (productVersion is not null)
+            {
+                setup.CommandText = $"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition) VALUES (1, TIMESTAMP '2026-01-01', {ServerId}, 's', 'Enterprise Edition', '{productVersion}', 'RTM', 3)";
+                await setup.ExecuteNonQueryAsync();
+            }
+        }
+
+        var service = new LocalDataService(_duckDb);
+        var grid = Assert.Single(await service.GetQueryStoreTopQueriesAsync(ServerId, hoursBack: 24), r => r.QueryId == 1);
+        var history = (await service.GetQueryStoreHistoryAsync(ServerId, Db, 1, hoursBack: 24))[0];
+
+        double?[] figures =
+        [
+            history.AvgNumPhysicalReads, history.MinNumPhysicalReads, history.MaxNumPhysicalReads, history.AvgLogMb, history.MinLogMb, history.MaxLogMb,
+            history.AvgTempdbMb, history.MinTempdbMb, history.MaxTempdbMb,
+            grid.AvgNumPhysicalIoReads, grid.MinNumPhysicalIoReads, grid.MaxNumPhysicalIoReads, grid.AvgLogBytesUsed, grid.MinLogBytesUsed, grid.MaxLogBytesUsed,
+            grid.AvgTempdbSpaceUsed, grid.MinTempdbSpaceUsed, grid.MaxTempdbSpaceUsed,
+        ];
+        Assert.All(figures, figure => Assert.Equal(expected, figure));
+        Assert.Equal(2.0, grid.AvgDurationMs, precision: 6);
+    }
+
     [Fact]
     public async Task TopQueries_ExecutionTypeFilterSeparatesOutcomesBeforeRanking()
     {
@@ -1186,7 +1223,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         {
             var day = open.Date.AddDays(-daysBack);
             var collected = daysBack == 0 ? open.AddMinutes(intervalMinutes * 0.4) : day.AddDays(1).AddMinutes(3);
-            await SeedAsync(collected, 502, 5002, day.AddMinutes(1), daysBack == 0 ? 88 : 176, 100, 300, 5, "0xDAY", day.Ticks, day, day.AddDays(1), databaseName: "DayDb");
+            /* #13437: as many queries as each period ranks, all of them run more often than the first database's. */
+            for (var query = 0; query < 100; query++)
+            {
+                await SeedAsync(collected, 502 + query, 5002 + query, day.AddMinutes(1), daysBack == 0 ? 88_000 : 176_000, 100, 300, 5, "0xDAY" + query, day.Ticks, day, day.AddDays(1), databaseName: "DayDb");
+            }
         }
 
         var service = new LocalDataService(_duckDb);
@@ -1196,7 +1237,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             {
                 var window = await service.ResolveFinishedQueryStoreWindowAsync(ServerId, pickedEnd.AddHours(-hours), pickedEnd);
                 var baseline = PerformanceMonitorLite.Controls.ServerTab.ShiftComparisonRange(pick, window.Start, window.End)!.Value;
-                var row = Assert.Single(window.Compared(await service.GetQueryStoreComparisonAsync(ServerId, window.Start, window.End, baseline.From, baseline.To), r => r.DatabaseName));
+                var row = Assert.Single(await service.GetFinishedQueryStoreComparisonAsync(
+                    ServerId, window, (s, e) => PerformanceMonitorLite.Controls.ServerTab.ShiftComparisonRange(pick, s, e)!.Value));
                 Assert.Equal(dayLong ? ["DayDb"] : [], window.LeftOut);
                 var expected = 88L * hours * 60 / intervalMinutes;
                 Assert.Equal((expected, expected), (row.ExecutionCount, row.BaselineExecutionCount));
@@ -1238,5 +1280,103 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         var running = await LaterAsync(later.AddMinutes(-1));
         Assert.Equal((later.AddMinutes(-intervalMinutes), true), (running.End, running.HasInterval));
         Assert.Equal(later, (await LaterAsync(later.AddMinutes(1))).End);
+    }
+
+    /// <summary>
+    /// #13437: the compared window of a steady query when the interval length changed after the range or between the periods, when the newest run failed to
+    /// read its database, and when collection began inside the baseline.
+    /// </summary>
+    [Theory]
+    [InlineData("changed after the range", 16)]
+    [InlineData("changed between the periods", 16)]
+    [InlineData("failed read", 16)]
+    [InlineData("failed ever since", 16)]
+    [InlineData("began in the baseline", 16)]
+    [InlineData("quiet start", 16)]
+    public async Task Comparison_OfASteadyQuery_ShowsNoChange_WhenTheIntervalLengthOrTheReadsChanged(string change, int expectedEndHour)
+    {
+        var minutes = change == "changed between the periods" ? 15 : 60;
+        var hour = new DateTime(2026, 9, 20, 16, 0, 0);
+        var pickedEnd = hour.AddMinutes(54);
+        var quiet = change == "quiet start";
+        var began = quiet || change == "began in the baseline";
+        foreach (var daysBack in new[] { 1, 0 })
+        {
+            /* The first run, at 14:03 the day before, stores the interval that began at 13:00. */
+            for (var start = hour.AddDays(-daysBack).AddHours(began && daysBack == 1 ? -3 : -6); start < hour.AddDays(-daysBack).AddHours(daysBack); start = start.AddMinutes(minutes))
+            {
+                var half = change == "failed read" && start == hour.AddHours(-1);
+                await SeedAsync(half ? start.AddMinutes(24) : start.AddMinutes(minutes + 3), 501, 5001, start.AddMinutes(1), half ? 44 : 88, 100, 300, 5, "0xSTEADY", start.Ticks, start, start.AddMinutes(minutes));
+            }
+        }
+
+        async Task ExecAsync(string sql, params object[] values)
+        {
+            using var readLock = _duckDb.AcquireReadLock();
+            using var command = (await SeedConnectionAsync()).CreateCommand();
+            command.CommandText = sql;
+            foreach (var value in values)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = value });
+            }
+
+            await command.ExecuteNonQueryAsync();
+        }
+
+        Task RanAsync(DateTime at, string? note) => ExecAsync(
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) VALUES ($1, $2, 'S', 'query_store', $3, 1000, 'SUCCESS', $4)",
+            _nextId++, ServerId, at, (object?)note ?? DBNull.Value);
+        Task HealthAsync(DateTime at, long length, string database = Db) => ExecAsync(
+            "INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, interval_length_minutes) VALUES ($1, $2, $3, 'S', $4, 'READ_WRITE', $5)",
+            _nextId++, at, ServerId, database, length);
+
+        await HealthAsync(hour.AddDays(-1).AddHours(-6), 60);
+        await HealthAsync(hour.AddHours(-6), minutes);
+        if (change == "changed after the range")
+        {
+            await HealthAsync(pickedEnd.AddHours(1), 1440);
+        }
+
+        var failed = change == "failed read";
+        await RanAsync(hour.AddMinutes(-36), null);
+        await RanAsync(hour.AddMinutes(50), failed ? PerformanceMonitor.Collectors.EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, [Db], "timeout") : null);
+
+        if (change == "failed ever since")
+        {
+            /* The run at 16:58 is the last that read it, more than two days of runs ago. */
+            await RanAsync(pickedEnd.AddMinutes(4), null);
+            await ExecAsync(
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) SELECT $1 + i, $2, 'S', 'query_store', $3 + to_minutes(5 * i), 1000, 'SUCCESS', $4 FROM range(800) AS runs(i)",
+                1_000_000L, ServerId, pickedEnd.AddMinutes(9), PerformanceMonitor.Collectors.EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, [Db], "timeout")!);
+        }
+
+        if (quiet)
+        {
+            /* A run before the baseline: the server was watched. */
+            await RanAsync(hour.AddDays(-1).AddHours(-4).AddMinutes(-5), null);
+        }
+        else if (began)
+        {
+            /* The first run stored the open interval of a database with one-day intervals too. */
+            var day = hour.AddDays(-1).Date;
+            await SeedAsync(hour.AddDays(-1).AddMinutes(-117), 502, 5002, day.AddMinutes(1), 1000, 100, 300, 5, "0xDAY", day.Ticks, day, day.AddDays(1), databaseName: "DayDb");
+            await HealthAsync(hour.AddDays(-1).AddHours(-6), 1440, "DayDb");
+            await HealthAsync(hour.AddHours(-6), 1440, "DayDb");
+        }
+
+        var hours = began ? 4 : 1;
+        var service = new LocalDataService(_duckDb);
+        foreach (var databases in new string[]?[] { null, [Db] })
+        {
+            var window = await service.ResolveFinishedQueryStoreWindowAsync(ServerId, pickedEnd.AddHours(-hours), pickedEnd, databases, shiftDays: 1);
+            Assert.Equal(failed && databases is not null ? expectedEndHour - 1 : expectedEndHour, window.End.TimeOfDay.TotalHours);
+            var row = Assert.Single(await service.GetFinishedQueryStoreComparisonAsync(ServerId, window, (s, e) => (s.AddDays(-1), e.AddDays(-1)), databases));
+            var expected = 88L * hours * 60 / minutes;
+            Assert.Equal((expected, began ? expected * 3 / 4 : expected), (row.ExecutionCount, row.BaselineExecutionCount));
+
+            var baselineStart = window.Start.AddDays(-1);
+            var countedFrom = await service.GetQueryStoreCountedFromAsync(ServerId, began ? hour.AddDays(-1).AddMinutes(-117) : null, baselineStart, window, databases);
+            Assert.Equal(quiet ? baselineStart.AddMinutes(123) : began ? baselineStart.AddHours(1) : null, countedFrom);
+        }
     }
 }

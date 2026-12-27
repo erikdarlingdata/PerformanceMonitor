@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -268,8 +269,9 @@ public static partial class PgTargetAdvice
                 settingText + check,
             Remediation:
                 "Bring the named standby back: check its log, the network path and its primary_conninfo. " +
-                "To release the waiting commits now, make the standby asynchronous: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +
+                "You can release the waiting commits now by making the standby asynchronous. " +
                 "Counter-objective: until the standby is named again, a commit is no longer confirmed on it, so a failover can lose transactions that the application was told were committed. " +
+                "If that is acceptable: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +
                 "To spare only some sessions, `SET synchronous_commit = local` for them instead, which keeps the guarantee for the rest.");
     }
 
@@ -416,7 +418,7 @@ public static partial class PgTargetAdvice
                 if (o.Figures is not null && o.Figures.TryGetValue(InvalidIndexFigureAttached, out var attached) && attached >= 1)
                     dropTargets.Add($"{o.ObjectName} is attached to a partitioned index, so it cannot be dropped on its own: rebuild it with REINDEX INDEX CONCURRENTLY.");
                 else
-                    dropTargets.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {(cut > 0 ? o.ObjectName[..cut] : o.ObjectName)};");
+                    dropTargets.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {CommandName(cut > 0 ? o.ObjectName[..cut] : o.ObjectName, o.Relation) ?? "<schema>.<index>"};");
             }
         }
 
@@ -504,8 +506,8 @@ public static partial class PgTargetAdvice
                 "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + keepLine + backupLine + figuresNote,
             Remediation:
                 "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
-                "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot rather than deleting files from pg_wal, which corrupts " +
-                "recovery. Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
+                "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot. " + PgWalFileText.NeverDelete +
+                " Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
     }
 
     /// <summary>The metadata and ranked figure keys of the index gap facts (#12137). A figure the store did not have is absent, never zero.</summary>
@@ -529,20 +531,6 @@ public static partial class PgTargetAdvice
     /// <summary>What a ranked foreign key's name puts between its table, its columns and the referenced table (#12137): <c>schema.table (a, b) -&gt; schema.parent</c>.</summary>
     public const string IndexGapColumnsOpen = " (";
     public const string IndexGapReferenceSeparator = ") -> ";
-
-    /// <summary>A name as a PostgreSQL identifier, quoted when it is not plain lowercase, so a suggested statement runs as written.</summary>
-    private static string QuoteIdentifier(string name)
-    {
-        var plain = name.Length > 0 && (name[0] is (>= 'a' and <= 'z') or '_') && name.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_');
-        return plain ? name : "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
-    }
-
-    /// <summary><c>schema.name</c> as two quoted identifiers.</summary>
-    private static string QuoteQualified(string qualified)
-    {
-        var dot = qualified.IndexOf('.', StringComparison.Ordinal);
-        return dot < 0 ? QuoteIdentifier(qualified) : QuoteIdentifier(qualified[..dot]) + "." + QuoteIdentifier(qualified[(dot + 1)..]);
-    }
 
     private static double? Figure(RankedObject o, string key) =>
         o.Figures is not null && o.Figures.TryGetValue(key, out var v) ? v : null;
@@ -583,13 +571,13 @@ public static partial class PgTargetAdvice
                     $"{db}: {index} ON {table} ({(bytes is { } b ? FmtBytes(b) : "size unknown")}, {Scans(scans)}{write}) - {kind} {covering} " +
                     $"({(coverBytes is { } cb ? FmtBytes(cb) : "size unknown")}, {Scans(coverScans)})");
 
-                var target = QuoteQualified(index);
+                var target = CommandName(index, o.Relation) ?? "<schema>.<index>";
                 if (scans is 0)
                 {
-                    var young = age is { } ya && ya < 7 ? $" The statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero." : string.Empty;
+                    var young = age is { } ya && ya < 7 ? $"{index}: the statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero and run this. " : string.Empty;
                     var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
                     anyPartitioned |= partitioned;
-                    actions.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}{target};{young}");
+                    actions.Add($"{young}{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}{target};");
                 }
                 else if (scans is > 0)
                 {
@@ -674,11 +662,12 @@ public static partial class PgTargetAdvice
                 described.Add($"{db}: {o.ObjectName} ({string.Join(", ", parts)})");
 
                 var (table, columns) = SplitForeignKey(o.ObjectName);
+                columns = o.Relation?.Columns ?? columns;
                 if (columns.Length > 0)
                 {
                     var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
                     anyPartitioned |= partitioned;
-                    creates.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}CREATE INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}ON {QuoteQualified(table)} ({columns});");
+                    creates.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}CREATE INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}ON {CommandName(table, o.Relation) ?? "<schema>.<table>"} ({columns});");
                 }
             }
         }
@@ -834,8 +823,8 @@ public static partial class PgTargetAdvice
         var raised = raisedFrom > 0 ? Math.Max(raisedFrom * 2, 2) : 20;
         var change = aurora
             ? $"On Aurora this is a DB cluster parameter group setting: raise {setting} in the parameter group the cluster uses (it is a static parameter, so it applies at the next reboot of the instance)."
-            : $"Raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
-              "On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available.";
+            : "On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available. " +
+              $"Otherwise raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it.";
         var pendingLine = pending ? $" A change to {setting} is already waiting for a restart (pending_restart), so check that value before changing it again." : string.Empty;
         var lockTable = key == PgTargetFactKeys.LockTableHeadroom;
 

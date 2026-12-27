@@ -99,6 +99,7 @@ public sealed class DarlingMcpPgBlockingTools
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to analyze. Default 24.")] int hours_back = 24,
         [Description("Maximum chains to return, worst-first by victim count. Default 50. Also caps cycles. Read truncated and cycles_truncated to know whether the window held more than were returned.")] int limit = 50,
+        [Description("True: one chain per root blocker, its worst sample. Default false: every sample.")] bool one_per_root = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
@@ -120,8 +121,11 @@ public sealed class DarlingMcpPgBlockingTools
             /* #7455 (the #3653 dialect): limit + 1 as the fetch for chains and for cycles, so the reply says
                whether the window held more of either than the page. The chain page is the worst chains by
                victim count, and a reader of 50 chains could not tell a quiet window from a cut one. */
-            var fetchedChains = await DarlingPgBlockingReader.GetPgBlockingChainsAsync(
-                postgres, resolved.ServerId, startUtc, now, limit + 1, cancellationToken);
+            var fetchedChains = one_per_root
+                ? await DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(
+                    postgres, resolved.ServerId, startUtc, now, limit + 1, cancellationToken)
+                : await DarlingPgBlockingReader.GetPgBlockingChainsAsync(
+                    postgres, resolved.ServerId, startUtc, now, limit + 1, cancellationToken);
             var (chains, chainsTruncated) = McpHelpers.BoundPage(fetchedChains, limit);
 
             /* The denominator comes first because it is what makes an empty answer honest. */
@@ -198,7 +202,7 @@ public sealed class DarlingMcpPgBlockingTools
                     return await DarlingServerOfflineNote.WithLeadAsync(
                         McpHelpers.Status(
                             "unavailable",
-                            "No pg_blocking captures exist for this server in this window, so nothing is known "
+                            "The blocking collector has no captures for this server in this window, so nothing is known "
                             + "about whether blocking occurred. Check that the collector is enabled and that "
                             + "collection is succeeding (get_collection_health) before concluding anything.",
                             new
@@ -269,7 +273,7 @@ public sealed class DarlingMcpPgBlockingTools
 
             return BuildBlockingChainsJson(
                 resolved.DisplayName, hours_back, chains, cycleEntries, kept, notice,
-                chainsTruncated, cyclesTruncated);
+                chainsTruncated, cyclesTruncated, one_per_root);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -321,7 +325,8 @@ public sealed class DarlingMcpPgBlockingTools
         DarlingPgBlockingReader.PgBlockingCaptureCounts captures,
         McpWindowNotice? windowNotice = null,
         bool truncated = false,
-        bool cyclesTruncated = false)
+        bool cyclesTruncated = false,
+        bool onePerRoot = false)
     {
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
         var entries = chains.Select(c => new
@@ -375,7 +380,7 @@ public sealed class DarlingMcpPgBlockingTools
 
         var worst = entries[0];
 
-        return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
+        var reply = JsonSerializer.SerializeToNode(new
         {
             server = serverName,
             hours_back = hoursBack,
@@ -397,6 +402,8 @@ public sealed class DarlingMcpPgBlockingTools
                 "These are periodic samples of pg_stat_activity, not an event log. PostgreSQL records "
                 + "no blocking on its own, so any episode shorter than the collection interval is "
                 + "invisible here and the counts below are a floor, not a total.",
+            /* True: each chain is one root's worst sample, and truncated counts roots. Left out when every sample is listed. */
+            one_per_root = true,
             /* #7455: the chain page was cut at limit, so the worst chains are here and others are not. */
             truncated,
             chains = entries,
@@ -404,6 +411,12 @@ public sealed class DarlingMcpPgBlockingTools
             cycles_sampled = cycleEntries.Count,
             cycles_truncated = cyclesTruncated,
             cycles = cycleEntries,
-        }, McpHelpers.JsonOptions), notice);
+        }, McpHelpers.JsonOptions)!.AsObject();
+        if (!onePerRoot)
+        {
+            reply.Remove("one_per_root");
+        }
+
+        return DarlingMcpWindowNotice.Finish(reply.ToJsonString(McpHelpers.JsonOptions), notice);
     }
 }

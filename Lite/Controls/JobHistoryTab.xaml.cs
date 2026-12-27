@@ -42,6 +42,10 @@ public partial class JobHistoryTab : UserControl
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
     private DateTime? _lastRefreshed;
+
+    /// <summary>The server (null is All Servers) whose job runs are on screen (#13501).</summary>
+    internal PerformanceMonitor.Ui.ShownServer Shown { get; } = new();
+    private bool _refreshFailed;
     private readonly DispatcherTimer _staleDataTimer;
 
     public JobHistoryTab()
@@ -178,7 +182,7 @@ public partial class JobHistoryTab : UserControl
             JobHistoryDataGrid.ItemsSource = all;
     }
 
-    private async System.Threading.Tasks.Task LoadJobsAsync()
+    internal async System.Threading.Tasks.Task LoadJobsAsync()
     {
         if (_dataService == null) return;
 
@@ -189,9 +193,10 @@ public partial class JobHistoryTab : UserControl
         NoJobsMessage.Visibility = Visibility.Collapsed;
         LoadingMessage.Visibility = Visibility.Visible;
 
+        int? serverId = GetSelectedServerId();
+        var bound = false;
         try
         {
-            int? serverId = GetSelectedServerId();
 
             /* #4966: the window's start is worked out ONCE, and the read and the data-start probe both take that instant: the note is
                worded against the window the rows were read over. The open tabs' clocks are taken here, on the UI thread (they are
@@ -238,19 +243,29 @@ public partial class JobHistoryTab : UserControl
                this method, the collapse sits behind this load's own supersession check. */
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
             LoadingMessage.Visibility = Visibility.Collapsed;
+            bound = true;
+            Shown.Read(serverId);
+            _refreshFailed = false;
 
             var choicesApplied = ApplyKnownCategoriesAsync(categoriesTask, choicesKey, gen, all);
 
             var displayCount = JobHistoryDataGrid.ItemsSource is ICollection<JobHistoryRow> coll ? coll.Count : all.Count;
             /* #12948: one server's empty range is worded once its verdict is there, not called quiet first. */
-            PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, all.Count == 0 && serverId is not null ? "" : NoJobsText);
+            var filtered = statusFilter is not null || categoryFilter is not null;
+            _lastReadRowCount = all.Count;
+            _sharedCompleteFromUtc = serverId is null
+                ? JobHistoryCap.SharedCompleteFrom(all.Select(r => (r.ServerId, r.RunDateTimeUtc)), RowCap)
+                : null;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, all.Count == 0 && serverId is not null ? "" : JobHistoryFilterChoices.NoRunsText(filtered || all.Count > 0));
             NoJobsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
             RunTimeHeaderText.Text = TimeColumnTitle.For("Run Time", ServerTimeHelper.CurrentDisplayMode, all.Any(r => r.MixedServers)); // D5: the column names its clock
             DataGridHeaderFit.Apply(JobHistoryDataGrid); // #6136: the longer title widens its column
 
             /* The cap applies to the read (all.Count), not the column-filtered display count: a column filter narrowing the
                grid must not make the "newest 2,000" label disappear when the underlying read still hit the cap. */
-            JobCountIndicator.Text = JobHistoryCap.CountText(displayCount, all.Count, RowCap);
+            JobCountIndicator.Text = _sharedCompleteFromUtc is null
+                ? JobHistoryCap.CountText(displayCount, all.Count, RowCap)
+                : JobHistoryCap.SharedCountText(displayCount, RowCap);
             AppLogger.Debug("JobHistory", $"Loaded {displayCount} job run(s) (query returned {all.Count}, since={startUtc:O}, until={(rangeEndUtc.HasValue ? rangeEndUtc.Value.ToString("O") : "now")}, serverId={serverId?.ToString() ?? "all"})");
 
             _lastRefreshed = DateTime.UtcNow;
@@ -264,7 +279,12 @@ public partial class JobHistoryTab : UserControl
                counts the same rows. A probe that fails costs the note and never the grid. */
             var watched = await ShowDataStartNoteAsync(serverId, readClocks, startUtc, rangeEndUtc ?? nowUtc, all, gen);
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
-            ShowNoJobsWatched(NoJobsMessage, JobHistoryWindowTruncatedBanner, all.Count, watched);
+            ShowNoJobsWatched(NoJobsMessage, JobHistoryWindowTruncatedBanner, all.Count, watched, filtered || all.Count > 0);
+            if (_sharedCompleteFromUtc is { } completeFrom && completeFrom > startUtc)
+            {
+                var mode = ServerTimeHelper.CurrentDisplayMode;
+                ShowSharedCutNote(JobHistoryWindowTruncatedBanner, completeFrom, JobHistoryZone(null, mode, readClocks, null), MultiServerTime.MixedZoneWord(mode));
+            }
             await RefreshPickerDataStartAsync(oldestRead, gen);
             await choicesApplied;
         }
@@ -274,18 +294,60 @@ public partial class JobHistoryTab : UserControl
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
 
             LoadingMessage.Visibility = Visibility.Collapsed;
+            if (!bound && ShowFailedRead(serverId)) return;
             if (NoJobsMessage.Text.Length == 0)
                 PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, WatchVerdict.Unknown.Sentence);
         }
     }
 
-    internal const string NoJobsText = "No job runs recorded in this window.";
+    /// <summary>
+    /// Another server's runs, count, Agent status and note are emptied: true. This server's own stay, with a note beside the refresh time: false.
+    /// </summary>
+    private bool ShowFailedRead(int? serverId)
+    {
+        if (!Shown.MustEmpty(serverId))
+        {
+            _refreshFailed = true;
+            UpdateStaleDataIndicator();
+            return false;
+        }
+
+        /* An Agent status read of the previous server that is still running must not fill the indicator again. */
+        _loads.Claim(nameof(UpdateAgentStatusAsync));
+        BindRows([], new Dictionary<int, ServerClock>());
+        JobCountIndicator.Text = "";
+        AgentStatusIndicator.Text = "";
+        JobHistoryWindowTruncatedBanner.Text = "";
+        JobHistoryWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+        _refreshFailed = false;
+        _lastRefreshed = null;
+        LastRefreshedIndicator.Text = "";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, PerformanceMonitor.Ui.ShownServer.EmptiedText);
+        NoJobsMessage.Visibility = Visibility.Visible;
+        return true;
+    }
+
+    internal static readonly string NoJobsText = JobHistoryFilterChoices.NoRunsText(false);
+
+    /// <summary>How many runs the last read returned, before the column filters.</summary>
+    private int _lastReadRowCount;
+
+    /// <summary>The time from which the cut All Servers page on screen is complete (#13514), else null.</summary>
+    private DateTime? _sharedCompleteFromUtc;
+
+    /// <summary>#13514: a cut All Servers page is not complete from its oldest row, so this replaces that banner.</summary>
+    internal static void ShowSharedCutNote(TextBlock banner, DateTime completeFromUtc, TimeZoneInfo zone, string? zoneWord)
+    {
+        var from = PerformanceMonitor.Ui.DisplayZone.Format(completeFromUtc, zone, "yyyy-MM-dd HH:mm:ss");
+        banner.Text = JobHistoryCap.SharedCutNote(zoneWord is null ? from : from + " " + zoneWord);
+        banner.Visibility = Visibility.Visible;
+    }
 
     /// <summary>An empty grid says how much of its range was watched (#12948), and the banner does not repeat it.</summary>
-    internal static void ShowNoJobsWatched(TextBlock message, TextBlock banner, int rows, WatchVerdict? watched)
+    internal static void ShowNoJobsWatched(TextBlock message, TextBlock banner, int rows, WatchVerdict? watched, bool filtered = false)
     {
         var sentence = rows == 0 ? watched?.Sentence : null;
-        PerformanceMonitor.Ui.EmptyState.SetMessage(message, sentence ?? NoJobsText);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, sentence ?? JobHistoryFilterChoices.NoRunsText(filtered));
         if (sentence is not null)
         {
             banner.Visibility = Visibility.Collapsed;
@@ -406,6 +468,9 @@ public partial class JobHistoryTab : UserControl
         return watched;
     }
 
+    internal static List<AgentStatusRow> MonitoredOnly(List<AgentStatusRow> statuses, IReadOnlyDictionary<int, string> monitored) =>
+        statuses.Where(s => monitored.ContainsKey(s.ServerId)).ToList();
+
     /// <summary>
     /// Populates the header Agent indicator (#1433). One server shows its Agent status and next run, all servers a running or
     /// stopped roll-up. A stopped Agent is red. A failed agent_status read just clears the indicator.
@@ -419,6 +484,12 @@ public partial class JobHistoryTab : UserControl
         try
         {
             var statuses = await System.Threading.Tasks.Task.Run(() => _dataService.GetAgentStatusAsync(serverId));
+            /* #13514: the roll-up counts only monitored servers, not the stored status of a removed or disabled one. */
+            if (serverId is null && OfferedServers?.Invoke() is { } monitored)
+            {
+                statuses = MonitoredOnly(statuses, monitored);
+            }
+
             if (_loads.Superseded(nameof(UpdateAgentStatusAsync), gen)) return;
 
             var okBrush = TryFindResource("ForegroundMutedBrush") as System.Windows.Media.Brush
@@ -690,12 +761,26 @@ public partial class JobHistoryTab : UserControl
         _filterPopup.IsOpen = true;
     }
 
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
     {
         if (_filterPopup != null)
             _filterPopup.IsOpen = false;
 
         _filterManager?.SetFilter(e.FilterState);
+
+        /* A grid that a failed read emptied has no count, and its message says that the read failed. */
+        if (_lastRefreshed is null) return;
+
+        /* The count and the empty sentence follow the column filter. */
+        var shown = JobHistoryDataGrid.Items.Count;
+        JobCountIndicator.Text = _sharedCompleteFromUtc is null
+            ? JobHistoryCap.CountText(shown, _lastReadRowCount, RowCap)
+            : JobHistoryCap.SharedCountText(shown, RowCap);
+        if (_lastReadRowCount > 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, JobHistoryFilterChoices.NoRunsText(true));
+            NoJobsMessage.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void FilterPopup_FilterCleared(object? sender, EventArgs e)
@@ -713,8 +798,14 @@ public partial class JobHistoryTab : UserControl
         UpdateStaleDataIndicator();
     }
 
-    private void UpdateStaleDataIndicator() =>
+    private void UpdateStaleDataIndicator()
+    {
         StaleDataIndicator.Update(LastRefreshedIndicator, ArchivalWarning, _lastRefreshed);
+        if (_refreshFailed)
+        {
+            LastRefreshedIndicator.Text = PerformanceMonitor.Ui.ShownServer.WithKeptNote(LastRefreshedIndicator.Text);
+        }
+    }
 
     #endregion
 

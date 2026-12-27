@@ -39,7 +39,7 @@
  * touches innerHTML.
  */
 
-import { el, makeActivatable, captionStrip, daysText, activeRangeEnd, parseUtc } from "../util.js";
+import { el, makeActivatable, captionStrip, daysText, activeRangeEnd, parseUtc, fmtInt } from "../util.js";
 import { worstFirst, emptyShare, VIZ } from "../panels.js";
 import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, noCandidateText, indexCandidatesRender } from "./pg-index-candidates.js";
 import { lazyPanel, lazyPanels } from "../lazy-panels.js";
@@ -56,12 +56,12 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, eventsEmptyText, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, cloudEventsNoteShort, cloudMetricsNoteShort, cloudInstancesNoteShort, cloudMaintenanceNoteShort, cloudMetricsNoteQuiet, cloudInstancesNoteQuiet, cloudMaintenanceNoteQuiet, pgAutovacuumOffText, pgAutovacuumRanEarlierText, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, eventsEmptyText, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, cloudEventsNote, pgEventsNoteShort, cloudEventsNoteShort, cloudMetricsNoteShort, cloudInstancesNoteShort, cloudMaintenanceNoteShort, cloudMetricsNoteQuiet, cloudInstancesNoteQuiet, cloudMaintenanceNoteQuiet, pgAutovacuumOffText, pgAutovacuumRanEarlierText, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS, pgClusterNote } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgOnlyCyclesText } from "../pg-grid-text.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { pgSecurityNotReadShort, PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
-import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_SLRU_PANEL, pgBufferScanSkippedText, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
+import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_SLRU_PANEL, pgBufferScanSkippedText, pgIoTimingNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
 import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_PATRONI_PANELS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
 import { pgBouncerSpecs, pgBouncerIntro } from "./server-tabs/pg-bouncer.js";
@@ -990,6 +990,7 @@ export const SERVER_TABS = [
           emptyLine: true,
           statusKey: "events_status",
           noteKey: "events_note",
+          noteFrom: cloudEventsNote,
           noteShort: cloudEventsNoteShort,
           hideWhenNotCollected: true,
         },
@@ -1019,6 +1020,7 @@ export const SERVER_TABS = [
           noteQuiet: cloudInstancesNoteQuiet,
           statusKey: "cluster_status",
           noteKey: "cluster_note",
+          noteFrom: (d) => pgClusterNote(d, cloudInstancesNoteShort),
           noteShort: cloudInstancesNoteShort,
           hideWhenNotCollected: true,
         },
@@ -1497,12 +1499,12 @@ export const POSTGRES_TABS = [
           columns: PG_EXTENSION_COLUMNS,
           emptyText:
             "No extension inventory in this window. It is collected once a day, so a short window can be empty.",
-          noteKey: "note",
-          noteShort: "Each row is one extension in one database, so a server with many databases can have more rows than the limit shows. The Extension Install Census below counts every extension on the server whatever the limit.",
+          noteFrom: (d) => (d && d.truncated === true ? d.note : null),
+          noteShort: (d) => "Shows " + fmtInt(d.extension_count) + (d.census && d.census.rows_available != null ? " of " + fmtInt(d.census.rows_available) : "") + " rows. The census below counts every created extension.",
         },
         {
           title: "Extension Install Census",
-          subtitle: "One row per extension on this server",
+          subtitle: "One row per created extension on this server",
           viz: "table",
           rowsKey: "install_census",
           columns: PG_EXTENSION_CENSUS_COLUMNS,
@@ -1738,7 +1740,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "jobs",
         PG_CRON_JOB_COLUMNS,
-        "failing jobs first, every 5 minutes",
+        "failing jobs first, collected every 5 minutes",
         "No pg_cron job or finished run in this window.",
         2, "jobs_hidden_note", null, null, null, null, null, false, null, false,
         { noteShort: "Jobs of other logins may be hidden." }
@@ -1793,6 +1795,8 @@ export const POSTGRES_TABS = [
           emptyText: "No control-plane event to show in this window.",
           emptyTextFrom: eventsEmptyText("No control-plane event to show in this window."),
           noteKey: "events_note",
+          noteFrom: cloudEventsNote,
+          noteShort: pgEventsNoteShort,
           statusKey: "events_status",
         },
         {
@@ -1821,6 +1825,7 @@ export const POSTGRES_TABS = [
           emptyText: "No cluster snapshot to show in this window.",
           ownCollector: true,
           noteKey: "cluster_note",
+          noteFrom: (d) => pgClusterNote(d, pgClusterMembersNoteShort),
           noteShort: pgClusterMembersNoteShort,
           noteQuiet: "short",
           statusKey: "cluster_status",
@@ -2042,7 +2047,7 @@ export const POSTGRES_TABS = [
        were. Hiding it would buy a tidier stock-PostgreSQL page at the price of a tab set that changes shape
        between two PostgreSQL servers in one fleet, and of making the one Aurora-specific capability we have
        invisible to the operator best placed to want it. */
-    note: "Wait Events needs Amazon Aurora.",
+    note: (_hours, aurora) => (aurora === true ? null : "Wait Events needs Amazon Aurora."),
     noteInfo: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on every PostgreSQL target, from the pg_wait_sampling extension when it is installed and loaded, and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. On Amazon Aurora it is the only panel that names a statement, and it comes from AWS Performance Insights when that collector has rows in the window and from the sampler otherwise. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere. Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora Wait Events is server-level only and Sampled Waits adds the by-statement view, from AWS Performance Insights when that collector has rows in the window (its own columns, source performance_insights) and from the service sampler otherwise, a separate source whose counts are not added to Wait Events. Wait Trend is drawn there from the engine's cumulative counters.",
     build: (server, ctx) => [
       tablePanel(
@@ -2126,6 +2131,9 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "combinations",
           columns: PG_IO_COLUMNS,
+          subtitleFrom: (data) => (data && data.order === "reads_desc" ? "most reads first" : null),
+          noteFrom: pgIoTimingNote,
+          noteQuiet: true,
           emptyText:
             "No I/O in this window. pg_stat_io needs PostgreSQL 16 or newer; on an older major the collector does not run at all, and the Collection Health panels on the Overview tab are where that shows.",
         },
@@ -2173,7 +2181,7 @@ export const POSTGRES_TABS = [
     id: "replication",
     label: "Replication",
     build: (server, ctx) => [
-      ...fanout("get_pg_patroni", { server }, PG_PATRONI_PANELS),
+      ...fanout("get_pg_patroni", { server, as_of: activeRangeEnd(server) }, PG_PATRONI_PANELS),
       ...fanout("get_pg_replication_slots", { server, hours: ctx.hours }, [
         {
           title: "Slot Summary",
@@ -2494,11 +2502,12 @@ export function serverTabsFor(card) {
 
 /** #11930: whether every tab with this id, in the SQL Server and the PostgreSQL registries, carries a note. The server page reserves the note's line under
  *  the tab bar from this, before the card says which registry applies. An id no registry has, or one that is noteless in either, reserves nothing.
- *  #12568: `postgres` is true for a server this browser has seen as PostgreSQL, whose card will choose that registry, so it alone decides. */
-export function tabAlwaysHasNote(id, postgres = false) {
+ *  #12568: `postgres` is true for a server this browser has seen as PostgreSQL, whose card will choose that registry, so it alone decides.
+ *  A known `aurora` also asks a note that depends on it. */
+export function tabAlwaysHasNote(id, postgres = false, aurora = null) {
   const registries = postgres ? [POSTGRES_TABS] : [SERVER_TABS, POSTGRES_TABS];
   const found = registries.map((registry) => registry.find((t) => t.id === id)).filter(Boolean);
-  return found.length > 0 && found.every((t) => !!t.note);
+  return found.length > 0 && found.every((t) => (aurora !== null && typeof t.note === "function" ? !!t.note(1, aurora) : !!t.note));
 }
 
 /** True only for a POSITIVE PostgreSQL claim on the card, the same test serverTabsFor makes (#5245: the server page's database
@@ -2549,8 +2558,8 @@ export function queryStoreSeamCaption(seam, data) {
 /** The tab's note as a rendered strip, or null. Kept here so the shell has no opinion about its wording. A note can be
  *  a function of `widestHours`, the widest window the page's Range offers, so a sentence that names it stays true
  *  when the presets change. */
-export function tabNote(tab, widestHours) {
-  const note = typeof tab.note === "function" ? tab.note(widestHours) : tab.note;
+export function tabNote(tab, widestHours, aurora) {
+  const note = typeof tab.note === "function" ? tab.note(widestHours, aurora) : tab.note;
   if (!note) return null;
   /* #7416: every tab note describes the page (what it reads, what it leaves to the desktop viewer), and warns about nothing. */
   const strip = captionStrip(note);

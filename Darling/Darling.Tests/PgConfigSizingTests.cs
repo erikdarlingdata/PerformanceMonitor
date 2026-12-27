@@ -307,6 +307,16 @@ public sealed class PgConfigSizingTests
     }
 
     [Theory]
+    [InlineData(10000, "1.1")]
+    [InlineData(9999, null)]
+    public void RandomPageCost_CountsOnlyTheReadsTheLatencyRestsOn(double timedReads, string? expected)
+    {
+        var latency = F(PgTargetFactKeys.IoReadLatencyMs, 1.9,
+            (PgTargetScorer.IoLatencyMeasuredKey, 1), (PgTargetScorer.IoOpsKey, 20000), ("timed_ops", timedReads));
+        Assert.Equal(expected, Suggest(PgTargetFactKeys.ConfigRandomPageCost, F(PgTargetFactKeys.ConfigRandomPageCost, 4), latency)!.Text);
+    }
+
+    [Theory]
     [InlineData(2.0, "1.1")]
     [InlineData(1.9, null)]
     public void RandomPageCost_OnAuroraNeedsNoLatency(double current, string? expected)
@@ -350,5 +360,30 @@ public sealed class PgConfigSizingTests
         spill.BaseSeverity = spillSeverity;
         var got = Suggest(PgTargetFactKeys.ConfigWorkMem, F(PgTargetFactKeys.ConfigWorkMem, 4), spill, Memory(64), Overcommit(0.5, peak: peak));
         Assert.Equal(expected, got!.Text);
+    }
+
+    /// <summary>16 GB with 4 GB shared_buffers, four autovacuum workers at 2 GB each and 200 connections (#13476).</summary>
+    [Theory]
+    [InlineData(PgTargetScorer.MemoryAutovacuumWorkMemBytesKey, 4, 2)]
+    [InlineData(PgTargetScorer.MemoryMaintWorkMemBytesKey, 4, 2)]
+    [InlineData(PgTargetScorer.MemoryMaintWorkMemBytesKey, 3, 1)]
+    public void WorkMem_NeverPassesTheMemoryCheck(string perWorkerKey, double workers, double perWorkerGb)
+    {
+        var spill = F(PgTargetFactKeys.TempSpill, 1);
+        spill.BaseSeverity = 1;
+        var terms = Overcommit(0.5, gb: 16, peak: 200);
+        terms.Metadata[PgTargetScorer.MemorySharedBuffersBytesKey] = 4 * GbBytes;
+        terms.Metadata[PgTargetScorer.MemoryParallelWorkersPerGatherKey] = 0;
+        terms.Metadata[PgTargetScorer.MemoryAutovacuumMaxWorkersKey] = workers;
+        terms.Metadata[perWorkerKey] = perWorkerGb * GbBytes;
+        terms.Metadata[PgTargetScorer.MemoryWalBuffersBytesKey] = GbBytes / 64;
+
+        var got = Suggest(PgTargetFactKeys.ConfigWorkMem, F(PgTargetFactKeys.ConfigWorkMem, 16), spill, Memory(16), terms)!;
+
+        var workMemMb = got.Text is { } text ? double.Parse(text.Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture) : 16;
+        var total = 4 + workers * perWorkerGb + 1 / 64.0 + 200 * workMemMb / 1024;
+        Assert.True(total < 16, $"{got.Text}: {total} GB");
+        /* The smaller case still has room, so the value goes up. */
+        Assert.Equal(workers == 3, got.Text is not null);
     }
 }

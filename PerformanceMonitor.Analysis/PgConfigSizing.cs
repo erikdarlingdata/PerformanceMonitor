@@ -197,7 +197,7 @@ public static class PgConfigSizing
             return new("1.1", 1.1, "Set random_page_cost to 1.1, because this service runs on SSD storage.", true);
 
         var latency = host.Find(PgTargetFactKeys.IoReadLatencyMs);
-        var reads = Meta(latency, PgTargetScorer.IoOpsKey) ?? 0;
+        var reads = latency is null ? 0 : PgTargetScorer.IoTimedOps(latency);
         if (latency is null || Meta(latency, PgTargetScorer.IoLatencyMeasuredKey) is not > 0 || reads < MinLatencyReads)
             return Missing("a measured read latency over at least 10,000 reads (needs track_io_timing and PostgreSQL 16)");
         if (latency.Value >= SsdReadLatencyMs)
@@ -261,7 +261,13 @@ public static class PgConfigSizing
             || Meta(host.Overcommit, PgTargetScorer.MemorySharedBuffersBytesKey) is not { } buffers)
             return Missing("the peak connection count");
 
-        var cap = (memory * 0.75 - buffers / Mb) / (peak * (1 + parallel));
+        /* The fixed terms of the overcommit check. An absent term counts as 0 there too. */
+        var workers = Meta(host.Overcommit, PgTargetScorer.MemoryAutovacuumMaxWorkersKey) ?? 0;
+        var perWorker = Meta(host.Overcommit, PgTargetScorer.MemoryAutovacuumWorkMemBytesKey)
+            ?? Meta(host.Overcommit, PgTargetScorer.MemoryMaintWorkMemBytesKey) ?? 0;
+        var wal = Meta(host.Overcommit, PgTargetScorer.MemoryWalBuffersBytesKey) ?? 0;
+        var taken = (buffers + Math.Max(0, workers) * perWorker + Math.Max(0, wal)) / Mb;
+        var cap = (memory * 0.75 - taken) / (peak * (1 + parallel));
         var target = Math.Floor(Math.Min(fact.Value * 2, cap));
         if (target >= 1024) target = RoundDown(target);
         if (target <= fact.Value)

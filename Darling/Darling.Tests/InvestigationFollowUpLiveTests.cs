@@ -13,10 +13,12 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Investigations;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Notifications;
 using Xunit;
 
 namespace Darling.Tests;
@@ -154,19 +156,7 @@ public sealed class InvestigationFollowUpLiveTests
         await RunAsync(async (store, dataSource, connection, ct) =>
         {
             var placed = await ClaimedAsync(store, "blocking", ct);
-            await using (var journal = new NpgsqlCommand(@"
-WITH called AS (
-    INSERT INTO config.investigation_journal (event_time, request_id, server_id, event, actor, detail)
-    VALUES ($1, $2, 7, 'action_called', 'agent:agent-a',
-            '{""kind"":""plan_force"",""target"":{""database"":""Sales"",""id"":""9""},""before"":{""database"":""Sales"",""query_id"":""5"",""plan_id"":""9""}}'::jsonb)
-    RETURNING journal_id)
-INSERT INTO config.investigation_journal (event_time, request_id, server_id, event, actor, detail)
-SELECT $1, $2, 7, 'action_done', 'agent:agent-a', jsonb_build_object('called_id', journal_id) FROM called", connection))
-            {
-                journal.Parameters.AddWithValue(_now.AddMinutes(-90));
-                journal.Parameters.AddWithValue(placed.Id);
-                await journal.ExecuteNonQueryAsync(ct);
-            }
+            await PlaceForceAsync(connection, placed.Id, 5, 9, _now.AddMinutes(-90), ct);
 
             await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_scratchConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
             Assert.Equal(1, (await new InvestigationRequestStore(one, 30, () => _now).SweepAsync(ct)).FollowUps);
@@ -178,6 +168,182 @@ JOIN config.investigation_evidence AS e ON e.request_id = r.request_id AND e.sec
 WHERE r.force_check_of IS NOT NULL", ct));
         });
     }
+
+    /// <summary>#13433: query 5's rows add up past a bigint, so the read of its check fails on every sweep. Query 6's check, the change window and
+    /// the log line still come, and query 5's check opens once its rows can be read.</summary>
+    [Fact]
+    public async Task AForceCheckThatCannotBeRead_IsLoggedAndStaysDue_AndTheOtherStepsRun()
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var placed = await ClaimedAsync(store, "blocking", ct);
+            await PlaceForceAsync(connection, placed.Id, 5, 9, _now.AddMinutes(-90), ct);
+            await PlaceForceAsync(connection, placed.Id, 6, 12, _now.AddMinutes(-80), ct);
+            await UnreadableRowsAsync(connection, 5, 9, ct);
+            await using (var window = new NpgsqlCommand(@"INSERT INTO config.investigation_change_windows (server_ids, starts_at, ends_at, reason, declared_by)
+VALUES (ARRAY[7], $1, $2, 'script', 'test')", connection))
+            {
+                window.Parameters.AddWithValue(_now.AddHours(-9));
+                window.Parameters.AddWithValue(_now.AddHours(-8));
+                await window.ExecuteNonQueryAsync(ct);
+            }
+
+            var log = new CapturingTestLogger();
+            var swept = await InvestigationDispatchCore.SweepOnceAsync(store, log, ct);
+            Assert.Equal((1, 1), (swept.FollowUps, swept.ChangeWindowsClosed));
+            Assert.Equal("6", await CheckedQueriesAsync(connection, ct));
+            Assert.Contains("query 5 on server 7", log.Joined, StringComparison.Ordinal);
+
+            await ScalarAsync(connection, "DELETE FROM collect.query_store_stats WHERE query_id = 5", ct);
+            Assert.Equal(1, (await store.SweepAsync(ct)).FollowUps);
+            Assert.Equal("5,6", await CheckedQueriesAsync(connection, ct));
+        });
+    }
+
+    /// <summary>#13433: a sweep that has time for one check takes the oldest force, and after that one failed, the other force first.</summary>
+    [Fact]
+    public async Task AForceCheckThatFailed_GoesAfterTheOthers_OnTheNextSweep()
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var placed = await ClaimedAsync(store, "blocking", ct);
+            await PlaceForceAsync(connection, placed.Id, 5, 9, _now.AddMinutes(-90), ct);
+            await PlaceForceAsync(connection, placed.Id, 6, 12, _now.AddMinutes(-80), ct);
+            await UnreadableRowsAsync(connection, 5, 9, ct);
+
+            var one = new InvestigationRequestStore(dataSource, 30, () => _now) { ForceChecksStartWithin = TimeSpan.Zero };
+            Assert.Equal(0, (await one.SweepAsync(ct)).FollowUps);
+            Assert.Equal(1, (await one.SweepAsync(ct)).FollowUps);
+            Assert.Equal("6", await CheckedQueriesAsync(connection, ct));
+
+            /* Only query 5 is left. Its second failure is on the next pass, and then it sits out one pass. */
+            Assert.Single((await one.SweepAsync(ct)).Failures);
+            Assert.Empty((await one.SweepAsync(ct)).Failures);
+            Assert.Single((await one.SweepAsync(ct)).Failures);
+        });
+    }
+
+    /// <summary>#13433: a held lock keeps the reads of a check from answering. Its limit ends them and the sweep, and the check opens once the lock is
+    /// gone. A service stop during the reads ends the sweep instead.</summary>
+    [Fact]
+    public async Task AForceCheckWhoseReadsHang_IsLeftForTheNextSweep_AndAServiceStopEndsTheSweep()
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var placed = await ClaimedAsync(store, "blocking", ct);
+            await PlaceForceAsync(connection, placed.Id, 5, 9, _now.AddMinutes(-90), ct);
+
+            await using (var holder = await dataSource.OpenConnectionAsync(ct))
+            await using (var held = await holder.BeginTransactionAsync(ct))
+            {
+                await ScalarAsync(holder, "LOCK TABLE collect.query_store_stats IN ACCESS EXCLUSIVE MODE", ct);
+                var limited = new InvestigationRequestStore(dataSource, 5, () => _now) { ForceCheckReadLimit = TimeSpan.FromMilliseconds(200) };
+                var swept = await limited.SweepAsync(ct);
+                Assert.Equal(0, swept.FollowUps);
+                Assert.IsType<TimeoutException>(Assert.Single(swept.Failures).Error);
+
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var patient = new InvestigationRequestStore(dataSource, 0, () => _now) { ForceCheckReadLimit = Timeout.InfiniteTimeSpan };
+                var stopped = patient.SweepAsync(stop.Token);
+                while (!stopped.IsCompleted && await ScalarAsync(connection, "SELECT count(*)::text FROM pg_locks WHERE relation = 'collect.query_store_stats'::regclass AND NOT granted", ct) == "0")
+                    await Task.Delay(20, ct);
+                await stop.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped);
+            }
+
+            Assert.Equal(1, (await store.SweepAsync(ct)).FollowUps);
+        });
+    }
+
+    /// <summary>#13434: of an interval that ended before the force, one the force falls in and one after it, all collected after the force, only the
+    /// last counts, and the middle one is named as mixed. The same holds once the collector has captured the force.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AForceCheck_CountsOnlyIntervalsAfterTheForce_AndNamesTheMixedOne(bool captured)
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var placed = await ClaimedAsync(store, "blocking", ct);
+            var forced = _now.AddMinutes(-90);
+            await PlaceForceAsync(connection, placed.Id, 5, 9, forced, ct);
+            await PlaceForceAsync(connection, placed.Id, 6, 12, forced, ct);
+            await IntervalAsync(connection, 5, 9, 1, forced.AddMinutes(-70), forced.AddMinutes(-15), forced.AddMinutes(5), 1000, 90_000, ct);
+            await IntervalAsync(connection, 5, 9, 2, forced.AddMinutes(-10), forced.AddMinutes(20), forced.AddMinutes(25), 100, 50_000, ct);
+            await IntervalAsync(connection, 5, 9, 3, forced.AddMinutes(50), forced.AddMinutes(80), forced.AddMinutes(85), 7, 2_000, ct);
+            /* #13642: plan 7 was busy in the mixed interval only, plan 8 ran twice after the force. */
+            await IntervalAsync(connection, 5, 7, 2, forced.AddMinutes(-10), forced.AddMinutes(20), forced.AddMinutes(25), 900, 50_000, ct);
+            await IntervalAsync(connection, 5, 8, 3, forced.AddMinutes(50), forced.AddMinutes(80), forced.AddMinutes(85), 2, 2_000, ct);
+            /* Query 6 has only the interval the force falls in. */
+            await IntervalAsync(connection, 6, 12, 2, forced.AddMinutes(-10), forced.AddMinutes(20), forced.AddMinutes(25), 100, 50_000, ct);
+            if (captured)
+            {
+                foreach (var (query, plan) in new (long?, long?)[] { (null, null), (5, 9), (6, 12) })
+                    await DarlingMcpTestData.ExecAsync(connection, ct, @"INSERT INTO collect.query_store_forced_plans
+(collection_id, collection_time, server_id, server_name, database_name, plan_id, query_id, plan_forcing_type, force_failure_count)
+VALUES ($1, $2, 7, 'srv-7', 'Sales', $3, $4, 'MANUAL', 0)", CollectionIdGenerator.Next(), Naive(forced.AddMinutes(30)), (object?)plan ?? DBNull.Value, (object?)query ?? DBNull.Value);
+            }
+
+            Assert.Equal(2, (await store.SweepAsync(ct)).FollowUps);
+
+            var five = await SinceForceAsync(connection, 5, ct);
+            var plan5 = five.GetProperty("forced_plan");
+            Assert.Equal(7, plan5.GetProperty("executions").GetInt64());
+            Assert.Equal(2.0, plan5.GetProperty("max_duration_ms").GetDouble());
+            Assert.Equal(100, plan5.GetProperty("mixed_interval").GetProperty("executions").GetInt64());
+            Assert.Equal(JsonValueKind.Null, five.GetProperty("note").ValueKind);
+            Assert.Equal(new long[] { 9, 8, 7 }, five.GetProperty("plans").EnumerateArray().Select(p => p.GetProperty("plan_id").GetInt64()).ToArray());
+
+            var six = await SinceForceAsync(connection, 6, ct);
+            Assert.Equal(JsonValueKind.Null, six.GetProperty("forced_plan").GetProperty("executions").ValueKind);
+            Assert.Equal(100, six.GetProperty("forced_plan").GetProperty("mixed_interval").GetProperty("executions").GetInt64());
+            Assert.Equal(JsonValueKind.String, six.GetProperty("note").ValueKind);
+        });
+    }
+
+    private static DateTime Naive(DateTime at) => DateTime.SpecifyKind(at, DateTimeKind.Unspecified);
+
+    /// <summary>Journals a done plan force of an agent in database Sales on server 7, whose check is due an hour later.</summary>
+    private static async Task PlaceForceAsync(NpgsqlConnection connection, Guid requestId, long queryId, long planId, DateTime at, CancellationToken ct)
+    {
+        await using var journal = new NpgsqlCommand(@"
+WITH called AS (
+    INSERT INTO config.investigation_journal (event_time, request_id, server_id, event, actor, detail)
+    VALUES ($1, $2, 7, 'action_called', 'agent:agent-a',
+            jsonb_build_object('kind', 'plan_force', 'target', jsonb_build_object('database', 'Sales', 'id', $4),
+                               'before', jsonb_build_object('database', 'Sales', 'query_id', $3, 'plan_id', $4)))
+    RETURNING journal_id)
+INSERT INTO config.investigation_journal (event_time, request_id, server_id, event, actor, detail)
+SELECT $1, $2, 7, 'action_done', 'agent:agent-a', jsonb_build_object('called_id', journal_id) FROM called", connection);
+        journal.Parameters.AddWithValue(at);
+        journal.Parameters.AddWithValue(requestId);
+        journal.Parameters.AddWithValue(queryId.ToString(CultureInfo.InvariantCulture));
+        journal.Parameters.AddWithValue(planId.ToString(CultureInfo.InvariantCulture));
+        await journal.ExecuteNonQueryAsync(ct);
+    }
+
+    private static Task IntervalAsync(NpgsqlConnection connection, long queryId, long planId, long interval, DateTime first, DateTime last, DateTime collected,
+        long executions, long durationUs, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, @"INSERT INTO collect.query_store_stats
+(collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, runtime_stats_interval_id,
+ first_execution_time, last_execution_time, execution_count, avg_cpu_time_us, avg_duration_us, max_duration_us)
+VALUES ($1, $2, 7, 'srv-7', 'Sales', $3, $4, 'Regular', $5, $6, $7, $8, $9, $9, $9)",
+            CollectionIdGenerator.Next(), Naive(collected), queryId, planId, interval, Naive(first), Naive(last), executions, durationUs);
+
+    /// <summary>Two intervals before the force whose executions add up to more than a bigint holds, which no read of them can return.</summary>
+    private async Task UnreadableRowsAsync(NpgsqlConnection connection, long queryId, long planId, CancellationToken ct)
+    {
+        foreach (var hours in new[] { 5, 4 })
+            await IntervalAsync(connection, queryId, planId, hours, _now.AddHours(-hours), _now.AddHours(-hours).AddMinutes(20), _now.AddHours(-hours).AddMinutes(30), long.MaxValue, 1, ct);
+    }
+
+    private static Task<string?> CheckedQueriesAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        ScalarAsync(connection, @"SELECT string_agg(content->'force'->>'query_id', ',' ORDER BY content->'force'->>'query_id')
+FROM config.investigation_evidence WHERE section = 'plan_force_check'", ct);
+
+    private static async Task<JsonElement> SinceForceAsync(NpgsqlConnection connection, long queryId, CancellationToken ct) =>
+        Root((await ScalarAsync(connection, $@"SELECT (content->'since_force')::text FROM config.investigation_evidence
+WHERE section = 'plan_force_check' AND content->'force'->>'query_id' = '{queryId}'", ct))!);
 
     private string _scratchConnectionString = string.Empty;
 

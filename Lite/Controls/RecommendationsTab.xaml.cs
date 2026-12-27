@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -56,6 +57,9 @@ public partial class RecommendationsTab : UserControl
        that arrives mid-load is remembered instead of discarded, and the holder re-runs once it is free,
        re-reading the selected server at the re-entered load's own entry. */
     private bool _reloadRequested;
+
+    /// <summary>A test's stand-in for the read of the stored recommendations; null in the product.</summary>
+    internal Func<int, Task<List<LiteRecommendationItem>>>? ReadOverride { get; set; }
 
     public RecommendationsTab()
     {
@@ -171,7 +175,7 @@ public partial class RecommendationsTab : UserControl
                 var serverId = GetSelectedServerId();
                 var serverName = server.DisplayNameWithIntent;
 
-                var items = await Task.Run(() => _reader.GetRecommendationsAsync(serverId, serverName, _hoursBack));
+                var items = await Task.Run(() => ReadOverride?.Invoke(serverId) ?? _reader.GetRecommendationsAsync(serverId, serverName, _hoursBack));
 
                 /* A server with no stored findings and not enough collected history is still collecting, not
                    clear: ask the same history rule the analysis pass applies and show its message. A probe
@@ -207,6 +211,12 @@ public partial class RecommendationsTab : UserControl
         finally
         {
             _isBusy = false;
+
+            /* #13606: a failed read ends the loop, and a server picked while it ran is still to be read. */
+            if (_reloadRequested)
+            {
+                await RefreshDataAsync();
+            }
         }
     }
 

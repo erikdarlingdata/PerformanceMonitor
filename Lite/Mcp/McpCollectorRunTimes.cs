@@ -85,6 +85,43 @@ public sealed class McpCollectorRunTimes
         return Compute(storageServerId, settings, rows, clock, nowUtc);
     }
 
+    /// <summary>
+    /// #13491: a row for every enabled collector with a run time that <paramref name="rows"/> does not hold, with its last
+    /// run of any age. The caller drops the ones this server's engine does not run.
+    /// </summary>
+    internal async Task<List<CollectorHealthRow>> MissingRowsAsync(
+        LocalDataService dataService, int storageServerId, IReadOnlyCollection<CollectorHealthRow> rows,
+        CancellationToken cancellationToken = default)
+    {
+        if (_schedules is null)
+        {
+            return [];
+        }
+
+        var listed = rows.Select(r => r.CollectorName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var missing = _schedules.GetRunTimeSettingsForStorageServer(_servers, storageServerId, CollectorScheduleDefaults.All.Keys)
+            .Where(s => s.Enabled && !listed.Contains(s.Collector))
+            .OrderBy(s => s.Collector, StringComparer.Ordinal)
+            .ToList();
+        if (missing.Count == 0)
+        {
+            return [];
+        }
+
+        var lastRuns = await dataService.GetCollectorLastRunsAsync(storageServerId, missing.Select(s => s.Collector).ToList(), cancellationToken);
+        return missing.Select(s =>
+        {
+            var row = new CollectorHealthRow { CollectorName = s.Collector, NoRunInWindow = true, EffectiveFrequencyMinutes = s.IntervalMinutes };
+            if (lastRuns.TryGetValue(s.Collector, out var last))
+            {
+                row.LastRunTime = last.LastRun;
+                row.LastSuccessTime = last.LastSuccess;
+            }
+
+            return row;
+        }).ToList();
+    }
+
     /// <summary>#12805: puts each collector's reading on its Collection Health row. A row with no reading is left blank.</summary>
     internal static void Apply(
         IEnumerable<CollectorHealthRow> rows, IReadOnlyDictionary<string, CollectorRunTimeReading> readings)
@@ -120,9 +157,9 @@ public sealed class McpCollectorRunTimes
             {
                 byCollector.TryGetValue(setting.Collector, out var row);
 
-                /* The health row's stamp is naive UTC. A run older than the collector's floor (its interval plus a day) reads
-                   as never run, the floor the sweep's start-up read applies, so the tool names the sweep's next run. */
-                DateTime? last = ScheduleManager.LastRunWithinFloor(
+                /* The run the sweep holds wins. With none, the health row's naive UTC stamp is floored (interval plus a day),
+                   as the sweep's start-up read floors it, so both name the same next run. */
+                DateTime? last = setting.ScheduledLastRun ?? ScheduleManager.LastRunWithinFloor(
                     row?.LastRunTime is { } ran ? DateTime.SpecifyKind(ran, DateTimeKind.Utc) : null, nowUtc, setting.IntervalMinutes);
                 next = CollectorRunTime.NextDue(nowUtc, last, setting.RunAtMinute, setting.IntervalMinutes, storageServerId, localToUtc);
                 if (row is not null)

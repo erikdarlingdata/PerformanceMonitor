@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 using PerformanceMonitor.Darling.Storage;
 
@@ -21,8 +22,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 internal static class PgTimelineModel
 {
     /// <summary>One read's answer. <paramref name="Status"/> is the sentence that stands in for it (null when the read has rows, or has
-    /// nothing to say beyond the row's own quiet line). <paramref name="Truncated"/> means older rows were cut by the read's cap.</summary>
-    internal sealed record Read<T>(IReadOnlyList<T> Rows, string? Status = null, bool Truncated = false);
+    /// nothing to say beyond the row's own quiet line). <paramref name="Truncated"/> means rows were cut by the read's cap.
+    /// <paramref name="SamplerChangedAtUtc"/> is where the wait sampler changed inside the window, which is where the wait load starts.</summary>
+    internal sealed record Read<T>(IReadOnlyList<T> Rows, string? Status = null, bool Truncated = false, DateTime? SamplerChangedAtUtc = null);
 
     internal sealed record Reads(
         Read<DarlingPgTrendReader.PgWaitLoadBucket> Waits,
@@ -43,7 +45,8 @@ internal static class PgTimelineModel
     internal sealed record Series(string Label, string Color, IReadOnlyList<Point> Points);
 
     /// <summary><paramref name="Note"/> replaces the chart when no series has a point.</summary>
-    internal sealed record Strip(string Key, string Title, string Unit, IReadOnlyList<Series> Series, double? Max, bool Bytes, string? Note);
+    internal sealed record Strip(string Key, string Title, string Unit, IReadOnlyList<Series> Series, double? Max, bool Bytes, string? Note,
+        DateTime? SamplerChangedAtUtc = null);
 
     internal sealed record Mark(DateTime TimeUtc, string Text);
 
@@ -52,6 +55,9 @@ internal static class PgTimelineModel
 
     internal sealed record Model(IReadOnlyList<Strip> Strips, IReadOnlyList<Row> Rows);
 
+    internal const int BlockingLimit = 50;
+    internal const int DeadlockLimit = 25;
+    internal const int ConfigLimit = ViewerDataService.PgConfigChangesRowCap;
     internal const int SchemaLimit = 50;
     internal const int LogsLimit = 50;
     internal const int VacuumLimit = 100;
@@ -86,14 +92,15 @@ internal static class PgTimelineModel
         var checkpoints = reads.Checkpoints.Rows;
         var strips = new List<Strip>
         {
-            MakeStrip("waits", "Sampled wait load by class", "ms/sec", reads.Waits.Status, "wait load", waits),
+            MakeStrip("waits", "Sampled wait load by class", "ms/sec", reads.Waits.Status, "wait load", waits)
+                with { SamplerChangedAtUtc = reads.Waits.SamplerChangedAtUtc },
             MakeStrip("cpu", "CPU", "%", reads.Cpu.Status, "instance CPU",
                 [new("CPU", "#2eaef1", Timed(reads.Cpu.Rows, r => r.SampleTimeUtc, r => r.CpuPercent))], max: 100),
             MakeStrip("tps", "Transactions per second", "tx/sec", reads.Server.Status, "server transactions",
                 [new("Transactions", "#81c784", Timed(server, p => p.CollectionTimeUtc, p => p.TransactionsPerSecond))]),
             MakeStrip("temp", "Temp spill", "per second", reads.Server.Status, "temp-file spill",
                 [new("Temp bytes", "#ffb74d", Timed(server, p => p.CollectionTimeUtc, p => p.TempBytesPerSecond))], bytes: true),
-            MakeStrip("checkpoints", "Checkpoints", "per bucket", reads.Checkpoints.Status, "checkpoints",
+            MakeStrip("checkpoints", "Checkpoints", $"per {CountText.Plural(ViewerDataService.PgTrendBucketMinutes(startUtc, endUtc), "minute")}", reads.Checkpoints.Status, "checkpoints",
             [
                 new("Timed", "#9aa5b1", Timed(checkpoints, p => p.CollectionTimeUtc, p => p.CheckpointsTimed)),
                 new("Requested", "#ef5350", Timed(checkpoints, p => p.CollectionTimeUtc, p => p.CheckpointsRequested)),
@@ -103,20 +110,24 @@ internal static class PgTimelineModel
             ]),
         };
 
-        /* A restart is read from either trend, so a status speaks only when neither read brought a row. */
+        /* Only the checkpoint read can say "None". A clean restart resets no statistics, and a cloud's event list leaves out crashes. */
         var restarts = checkpoints.Where(p => p.Restart).Select(p => new Mark(p.CollectionTimeUtc, "Postmaster restart"))
             .Concat(server.Where(p => p.CounterReset).Select(p => new Mark(p.CollectionTimeUtc, "Stats reset or crash restart")))
+            .Concat(reads.Events.Rows.Where(e => e.EventKind is "restart" or "failover").Select(e => new Mark(e.EventTimeUtc, PgDisplay.EventWords(e.EventKind) + " (instance event)")))
             .ToList();
-        var restartStatus = checkpoints.Count == 0 && server.Count == 0 && reads.Server.Status is not null ? reads.Checkpoints.Status : null;
+        var restartStatus = checkpoints.Count == 0 ? reads.Checkpoints.Status ?? "Restarts were not measured in this window." : null;
 
         var rows = new List<Row>
         {
             MakeRow("blocking", "Blocking roots", "#ef5350", reads.Blocking.Status, NoneReported,
-                reads.Blocking.Rows.Select(r => new Mark(r.CapturedAt, (r.RootPid == 0 ? "Prepared transaction" : $"Root PID {r.RootPid}") + $", {r.TotalVictims} blocked"))),
+                reads.Blocking.Rows.Select(r => new Mark(r.CapturedAt, (r.RootPid == 0 ? "Prepared transaction" : $"Root PID {r.RootPid}") + $", {r.TotalVictims} blocked")),
+                reads.Blocking.Truncated ? BlockingLimit : 0, capOrder: "worst"),
             MakeRow("deadlocks", "Deadlocks", "#ab47bc", reads.Deadlocks.Status, NoneReported,
-                reads.Deadlocks.Rows.Select(r => new Mark(r.OccurredAtUtc, "Deadlock"))),
+                reads.Deadlocks.Rows.Select(r => new Mark(r.OccurredAtUtc, "Deadlock")),
+                reads.Deadlocks.Truncated ? DeadlockLimit : 0),
             MakeRow("config", "Config changes", "#ffb74d", reads.Config.Status, NoneReported,
-                reads.Config.Rows.Select(r => new Mark(r.ChangedAtUtc, r.Name + (r.NewValue is null ? "" : " = " + r.NewValue)))),
+                reads.Config.Rows.Select(r => new Mark(r.ChangedAtUtc, r.Name + (r.NewValue is null ? "" : " = " + r.NewValue))),
+                reads.Config.Truncated ? ConfigLimit : 0),
             MakeRow("schema", "Schema changes", "#64b5f6", reads.Schema.Status, NoneReported,
                 reads.Schema.Rows.Select(r => new Mark(r.DetectedAt, $"{PgDisplay.SchemaChangeKind(r.ChangeKind)} {PgDisplay.SchemaChangeObject(r)}".Trim())),
                 reads.Schema.Truncated ? SchemaLimit : 0),
@@ -128,7 +139,7 @@ internal static class PgTimelineModel
                 reads.Vacuum.Rows.Select(r => new Mark(r.OccurredAtUtc, AutovacuumText(r))),
                 reads.Vacuum.Truncated ? VacuumLimit : 0),
             MakeRow("events", "Instance events", "#ce93d8", reads.Events.Status, NoneReported,
-                reads.Events.Rows.Select(r => new Mark(r.EventTimeUtc, r.EventKind)),
+                reads.Events.Rows.Select(r => new Mark(r.EventTimeUtc, PgDisplay.EventWords(r.EventKind))),
                 reads.Events.Truncated ? EventsLimit : 0),
             MakeRow("alerts", "Alerts", "#ff7043", reads.Alerts.Status, NoneReported,
                 reads.Alerts.Rows.Where(a => a.AlertTime > startUtc && a.AlertTime <= endUtc)
@@ -155,9 +166,10 @@ internal static class PgTimelineModel
         double? max = null, bool bytes = false) =>
         new(key, title, unit, series, max, bytes, series.Any(s => s.Points.Count > 0) ? null : status ?? Quiet(label));
 
-    private static Row MakeRow(string key, string title, string color, string? status, string quiet, IEnumerable<Mark> marks, int cappedAt = 0)
+    private static Row MakeRow(string key, string title, string color, string? status, string quiet, IEnumerable<Mark> marks, int cappedAt = 0,
+        string capOrder = "newest")
     {
         var ordered = marks.OrderBy(m => m.TimeUtc).ToList();
-        return new(key, title, color, ordered, ordered.Count > 0 ? null : status ?? quiet, cappedAt > 0 ? $"newest {cappedAt} shown" : null);
+        return new(key, title, color, ordered, ordered.Count > 0 ? null : status ?? quiet, cappedAt > 0 ? $"{capOrder} {cappedAt} shown" : null);
     }
 }

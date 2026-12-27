@@ -271,6 +271,81 @@ public static class McpResponseBudget
             $"TRUNCATED: {rowsInScope:#,0} {noun} {CountText.WasOrWere(rowsInScope)} read; only {rowsReturned:#,0} fit the {DefaultBytes:#,0}-byte response budget ({order}), so {rowsInScope - rowsReturned:#,0} {CountText.WasOrWere(rowsInScope - rowsReturned)} left out. {remedy}");
 
     /// <summary>
+    /// #13456: the remedy of a newest-first page the budget cut. The window end is inclusive, so <c>as_of</c> at the oldest row
+    /// returned moves on only when the page holds a newer row too. For a page of one time it names the instant just before.
+    /// </summary>
+    /// <param name="times">The page's row times, newest first, before the budget cut.</param>
+    /// <param name="kept">How many of them the reply holds.</param>
+    /// <param name="oldestField">The reply's field with the oldest time returned.</param>
+    /// <param name="noun">The rows, plural.</param>
+    /// <param name="otherRead">Another call that lists every row, as a clause that starts with a verb, or null.</param>
+    /// <param name="filters">The read's filters.</param>
+    public static string ReadOnRemedy(
+        IReadOnlyList<DateTime?> times, int kept, string oldestField, string noun, string? otherRead, params ReadOnFilter[] filters)
+    {
+        ArgumentNullException.ThrowIfNull(times);
+        var shown = times.Take(kept).ToList();
+        if (shown.Min() is not DateTime oldest)
+        {
+            return $"The {noun} returned have no time to move as_of to. {RestRemedy(kept, Enumerable.Range(kept, times.Count - kept), otherRead, filters)}";
+        }
+
+        if (shown.Max() > oldest)
+        {
+            return $"Pass as_of at {oldestField} to read on from there.";
+        }
+
+        var skipped = Enumerable.Range(kept, times.Count - kept).Where(i => times[i] == oldest).ToList();
+        return $"The {noun} returned all have one time, so a window that ends there returns them again. "
+            + $"Pass as_of {JustBefore(oldest)} to read the older {noun}"
+            + (skipped.Count > 0 ? $", which skips the rest at that time. {RestRemedy(kept, skipped, otherRead, filters)}" : ".");
+    }
+
+    /// <summary>
+    /// How to read the rows <paramref name="leftOut"/> (indexes into the page) that <c>as_of</c> cannot reach: the filters that
+    /// split them from the rows shown, else <paramref name="otherRead"/>, else that no call of this read lists them.
+    /// </summary>
+    public static string RestRemedy(int kept, IEnumerable<int> leftOut, string? otherRead, params ReadOnFilter[] filters)
+    {
+        ArgumentNullException.ThrowIfNull(filters);
+        var rows = leftOut.ToList();
+        var names = filters.Where(Splits).Select(f => f.Name).ToList();
+        return names.Count > 0
+            ? $"To read more of those, narrow the page with {(names.Count == 1 ? names[0] : string.Join(", ", names.Take(names.Count - 1)) + " or " + names[^1])}."
+            : otherRead is null ? "This read cannot list those." : $"To read those, {otherRead}.";
+
+        /* A filter helps when its value on a row left out drops a row shown, which leaves room for the row left out. */
+        bool Splits(ReadOnFilter filter)
+        {
+            if (filter.Drops is { } drops)
+            {
+                return rows.Any(left => Enumerable.Range(0, kept).Any(shown => drops(left, shown)));
+            }
+
+            var shownValues = Enumerable.Range(0, kept).Select(i => filter.ValueOf(i) ?? string.Empty).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+            return shownValues.Count > 0 && rows.Select(filter.ValueOf).Any(v => !string.IsNullOrEmpty(v)
+                && (shownValues.Count > 1 || !string.Equals(shownValues[0], v, StringComparison.OrdinalIgnoreCase)));
+        }
+    }
+
+    /// <summary><see cref="RestRemedy(int, IEnumerable{int}, string?, ReadOnFilter[])"/> for a page of <paramref name="total"/> rows whose whole tail was left out.</summary>
+    public static string RestRemedy(int kept, int total, string? otherRead, params ReadOnFilter[] filters) =>
+        RestRemedy(kept, Enumerable.Range(kept, total - kept), otherRead, filters);
+
+    /// <summary>The other read of a page ranked by cost, where <c>as_of</c> at a returned time would skip rows.</summary>
+    public const string ShorterWindows = "read the window in shorter parts with hours_back and as_of";
+
+    /// <summary>
+    /// One filter of a read: its argument and its value on the page's row at an index. <paramref name="Drops"/> is for a filter that
+    /// does not keep equal values only: whether the filter set for the row left out (first index) drops the row shown (second index).
+    /// </summary>
+    public readonly record struct ReadOnFilter(string Name, Func<int, string?> ValueOf, Func<int, int, bool>? Drops = null);
+
+    /// <summary>#13456: the last <c>as_of</c> before <paramref name="instant"/>. Both stores keep microseconds.</summary>
+    public static string JustBefore(DateTime instant) =>
+        instant.AddTicks(-TimeSpan.TicksPerMicrosecond).ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
     /// A long text field cut to a preview for the response budget (#8568): the text, whether it was cut, and the whole text's
     /// length in characters. The cut lands on a whole text element (<see cref="McpHelpers.Truncate"/>'s rule) and carries no
     /// marker, because the row's <c>*_truncated</c> flag and <c>*_length</c> are the marker. <paramref name="whole"/> keeps the text.

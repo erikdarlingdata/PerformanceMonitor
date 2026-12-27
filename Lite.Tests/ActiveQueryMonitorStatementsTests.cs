@@ -122,13 +122,31 @@ VALUES ($1, $2, $3, $4, $5, 'TestDb', $6, 'running', 0, 1000, 1500, $7, 0)",
 
         object[][] Rows() => new[] { Live(61, "PerformanceMonitorLite"), Live(62, "Orders.Api"), Live(63, null) };
 
-        using var def = new Lite.Tests.Helpers.FakeCollectorDataReader(Rows());
-        var kept = await PerformanceMonitorLite.Controls.ServerTab.ReadLiveSnapshotRowsAsync(def, new DateTime(2026, 11, 4, 12, 0, 0));
+        using var reader = new Lite.Tests.Helpers.FakeCollectorDataReader(Rows());
+        var live = await PerformanceMonitorLite.Controls.ServerTab.ReadLiveSnapshotRowsAsync(reader, new DateTime(2026, 11, 4, 12, 0, 0));
+        var kept = PerformanceMonitorLite.Controls.ServerTab.LiveSnapshotRowsFor(live, includeMonitor: false, databaseNames: null);
         Assert.Equal(new[] { 62, 63 }, kept.Select(r => r.SessionId).ToArray());
 
-        using var asked = new Lite.Tests.Helpers.FakeCollectorDataReader(Rows());
-        var all = await PerformanceMonitorLite.Controls.ServerTab.ReadLiveSnapshotRowsAsync(asked, new DateTime(2026, 11, 4, 12, 0, 0), includeMonitor: true);
+        var all = PerformanceMonitorLite.Controls.ServerTab.LiveSnapshotRowsFor(live, includeMonitor: true, databaseNames: null);
         Assert.Equal(3, all.Count);
+    }
+
+    /* #13507: the live bar keeps the databases picked in the toolbar, and so does its count. Database name is column 1 of the snapshot query. */
+    [Fact]
+    public async Task TheLiveBar_KeepsThePickedDatabasesOnly()
+    {
+        static object[] Live(int session, string database)
+        {
+            var row = new object[36];
+            Array.Fill(row, DBNull.Value);
+            (row[0], row[1]) = (session, database);
+            return row;
+        }
+
+        using var reader = new Lite.Tests.Helpers.FakeCollectorDataReader(new[] { Live(61, "db_a"), Live(62, "db_b"), Live(63, "db_c") });
+        var live = await PerformanceMonitorLite.Controls.ServerTab.ReadLiveSnapshotRowsAsync(reader, new DateTime(2026, 11, 4, 12, 0, 0));
+        var kept = PerformanceMonitorLite.Controls.ServerTab.LiveSnapshotRowsFor(live, includeMonitor: false, databaseNames: ["db_a", "db_c"]);
+        Assert.Equal(new[] { 61, 63 }, kept.Select(r => r.SessionId).ToArray());
     }
 
     private async Task ExecAsync(string sql, params object?[] values)

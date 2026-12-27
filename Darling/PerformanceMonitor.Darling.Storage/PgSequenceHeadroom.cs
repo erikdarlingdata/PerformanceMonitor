@@ -42,8 +42,8 @@ public static class PgSequenceHeadroom
     public const double WarningDays = 30;
     public const double CriticalDays = 7;
 
-    /// <summary>The smallest span between two samples a rate is taken over, so two reads minutes apart never project.</summary>
-    private static readonly TimeSpan MinRateSpan = TimeSpan.FromHours(12);
+    /// <summary>The shortest time between the oldest and newest sample that gives a rate.</summary>
+    public static readonly TimeSpan MinRateSpan = TimeSpan.FromHours(12);
 
     /// <summary>The inclusive range of a column type as <c>format_type</c> prints it, or null for a type with no fixed limit here (numeric, or anything else).</summary>
     public static (long Min, long Max)? ColumnTypeRange(string? columnType) => columnType switch

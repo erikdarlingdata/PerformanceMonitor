@@ -188,7 +188,7 @@ public sealed class McpLongQueryTools
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "slowest first", "completions",
-                            "Narrow the page with database_name, tag or a smaller hours_back to read the completions left out.")
+                            McpResponseBudget.RestRemedy(kept, page.Count, McpResponseBudget.ShorterWindows, new McpResponseBudget.ReadOnFilter("database_name", i => page[i].DatabaseName)))
                         : null,
                     oldest_returned_event_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.EventTime)),
                     newest_returned_event_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Max(r => r.EventTime)),

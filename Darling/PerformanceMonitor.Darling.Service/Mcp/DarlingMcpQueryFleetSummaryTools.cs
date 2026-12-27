@@ -431,16 +431,20 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
     /// <paramref name="byServerIndex"/> the arm runs once per server through <see cref="PgTableTuning.QueryStoreServerHashIndexName"/>, giving one index
     /// range per server without relying on PostgreSQL 18's skip scan. The rows are the same. Without the index the arm keeps its one-filter shape.</para>
     /// <para>#13108: with <paramref name="straddlers"/>, $6 names the servers whose last rollup bucket below $4 is read from the exact tables. Those keep an interval
-    /// in the hour of its last collection only, so for them the last collection alone decides what is this arm's.</para></summary>
+    /// in the hour of its last collection only, so for them the last collection alone decides what is this arm's.</para>
+    /// <para>#13458: an interval that started below $4 is this arm's only when no row of it was collected below $4: the rollup holds every other one. The scan shows
+    /// the last hour below $4, and an interval that started before that hour is probed on its identity.</para></summary>
     private static string QueryStoreTailCtes(bool byServerIndex, bool straddlers = false)
     {
         var open = byServerIndex ? "servers AS sv CROSS JOIN LATERAL (" : "(";
         var serverBound = byServerIndex ? "server_id = sv.server_id AND " : "";
         var startsInTail = straddlers
-            ? "((server_id <> ALL($6::integer[]) AND interval_start_time_utc >= $2 AND interval_start_time_utc >= $4) OR (server_id = ANY($6::integer[]) AND collection_time >= $4))"
-            : "interval_start_time_utc >= $2\n                AND   interval_start_time_utc >= $4";
+            ? "((server_id <> ALL($6::integer[]) AND interval_start_time_utc >= $2) OR (server_id = ANY($6::integer[]) AND collection_time >= $4))"
+            : "interval_start_time_utc >= $2";
+        var exactServer = straddlers ? "OR identified.server_id = ANY($6::integer[]) " : "";
         /* An interval that began before the window is placed at the window's start. */
         var pointTime = straddlers ? "GREATEST(identified.interval_start_time_utc, $2)" : "identified.interval_start_time_utc";
+        const string identity = "PARTITION BY server_id, database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role";
         return $"""
         placed AS
         (
@@ -448,9 +452,11 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
                    identified.execution_count, identified.avg_duration_us, identified.avg_cpu_time_us
             FROM {open}
                 SELECT server_id, database_name, interval_start_time_utc, execution_count, avg_duration_us, avg_cpu_time_us,
+                       query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role,
+                       MIN(collection_time) OVER ({identity}) AS first_collected,
                        ROW_NUMBER() OVER
                        (
-                           PARTITION BY server_id, database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+                           {identity}
                            ORDER BY collection_time DESC, execution_count DESC
                        ) AS rn
                 FROM query_store_stats
@@ -462,6 +468,36 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
                 AND   interval_start_time_utc IS NOT NULL
             ) AS identified
             WHERE identified.rn = 1
+            AND
+            (
+                identified.interval_start_time_utc >= $4 {exactServer}
+                OR
+                (
+                    identified.first_collected >= $4
+                    AND
+                    (
+                        identified.interval_start_time_utc >= $4 - interval '1 hour'
+                        OR NOT EXISTS
+                        (
+                            SELECT 1
+                            FROM query_store_stats AS held
+                            WHERE held.query_hash = $1
+                            AND   held.server_id = identified.server_id
+                            AND   held.collection_time >= $2
+                            AND   held.collection_time >= identified.interval_start_time_utc
+                            AND   held.collection_time < $4 - interval '1 hour'
+                            AND   held.interval_start_time_utc IS NOT NULL
+                            AND   held.database_name IS NOT DISTINCT FROM identified.database_name
+                            AND   held.query_id IS NOT DISTINCT FROM identified.query_id
+                            AND   held.plan_id IS NOT DISTINCT FROM identified.plan_id
+                            AND   held.runtime_stats_interval_id IS NOT DISTINCT FROM identified.runtime_stats_interval_id
+                            AND   held.first_execution_time IS NOT DISTINCT FROM identified.first_execution_time
+                            AND   held.execution_type_desc IS NOT DISTINCT FROM identified.execution_type_desc
+                            AND   held.replica_role IS NOT DISTINCT FROM identified.replica_role
+                        )
+                    )
+                )
+            )
 
             UNION ALL
 

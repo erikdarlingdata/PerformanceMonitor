@@ -459,6 +459,20 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
+    /// When a collector looked at a server in the window: the runs <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good (#13614).
+    /// $1 server_id, $2 collector_name, $3 window start, $4 window end (naive UTC).
+    /// </summary>
+    public const string GoodRunTimesSql = $"""
+        SELECT collection_time
+        FROM v_collection_log
+        WHERE server_id = $1
+        AND   collector_name = $2
+        AND   collection_time > $3
+        AND   collection_time <= $4
+        AND   {CollectorWatchRules.GoodRunPredicateSql}
+        """;
+
+    /// <summary>
     /// Lite's per-collector drill read (<c>GetCollectionLogByCollectorAsync</c>), bounded on both sides like
     /// <see cref="RecentCollectionLogSql"/> (#4966): every collection_log row for one collector on one server between
     /// the window's start and end, newest first. $1 server_id, $2 collector_name, $3 window start, $4 window end (naive UTC).
@@ -575,9 +589,8 @@ public sealed partial class ViewerDataService
         {
             var readings = await CollectorRunTimeReads.ReadAsync(
                 _dataSource, serverId, rows.Select(r => new CollectorLastRunRow(r.CollectorName, r.LastRunTime, r.FrequencyMinutes)).ToList(),
-                DateTime.UtcNow, CollectorRunTimeReads.LastRunLookback, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
-                async token => DarlingServerClocksReader.ClockFor(
-                    await DarlingServerClocksReader.GetAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, token), serverId).ToUtc,
+                DateTime.UtcNow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+                async token => (await GetRunTimeClockAsync(serverId, token) ?? PerformanceMonitor.Analysis.Baselines.ServerClock.Utc).ToUtc,
                 () => System.Diagnostics.Trace.TraceWarning("#12805 the viewer role cannot read config.config_collector_run_times (42501), so collector run times are not shown."),
                 ViewerReadScope.Effective(cancellationToken));
             ApplyRunTimes(rows, readings);
@@ -658,9 +671,10 @@ public sealed partial class ViewerDataService
         List<(CollectorHealthRow Row, double Avg, double P95, double Max)> costs, int serverId,
         IReadOnlyList<CollectorScheduleRow> scheduleOverrides, IReadOnlySet<string>? engineGated)
     {
-        var running = engineGated is null || engineGated.Count == 0
-            ? costs
-            : costs.Where(c => !engineGated.Contains(c.Row.CollectorName)).ToList();
+        /* #13511: a collector switched off on this server keeps its old runs in the window and costs the next sweep nothing. */
+        var running = costs
+            .Where(c => engineGated?.Contains(c.Row.CollectorName) != true && !IsSwitchedOff(c.Row.CollectorName, serverId, scheduleOverrides))
+            .ToList();
 
         /* A name the catalog does not know is left unstamped (frequency 0), which the ranking and the roll-up both skip: the service's rule. */
         ApplyScheduledFrequencies(
@@ -669,6 +683,17 @@ public sealed partial class ViewerDataService
         /* The statement's p95 is always the upper bound of a duration bucket (P95Bucketed), as the service's reader marks it. */
         return SweepPressureReport.Build(running.Select(c =>
             new SweepCollectorCost(c.Row.CollectorName, c.Avg, c.P95, P95Bucketed: true, c.Max, c.Row.FrequencyMinutes)));
+    }
+
+    private static bool IsSwitchedOff(string collectorName, int serverId, IReadOnlyList<CollectorScheduleRow> overrides)
+    {
+        if (!CollectorScheduleDefaults.All.TryGetValue(collectorName, out var shipped))
+        {
+            return false;
+        }
+
+        var (perServer, fleet) = CollectorScheduleDefaults.SelectScheduleOverrides(collectorName, serverId, overrides);
+        return !(perServer?.Enabled ?? fleet?.Enabled ?? shipped.DefaultEnabled);
     }
 
     /// <summary>
@@ -1167,6 +1192,26 @@ LIMIT 1";
         });
 
         return await ReadCollectionLogAsync(command, cancellationToken);
+    }
+
+    /// <summary>The times <see cref="GoodRunTimesSql"/> reads.</summary>
+    public async Task<List<DateTime>> GetGoodRunTimesAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = _dataSource.CreateCommand(GoodRunTimesSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collectorName });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+
+        var times = new List<DateTime>();
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            times.Add(reader.GetDateTime(0));
+        }
+
+        return times;
     }
 
     /// <summary>

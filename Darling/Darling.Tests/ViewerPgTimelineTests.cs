@@ -41,9 +41,9 @@ public class ViewerPgTimelineTests
             None<DarlingPgCpuUtilizationReader.CpuSample>(),
             new([new(Start.AddHours(1), 1, 0, 5, 0, 0, CounterReset: true, 1)]),
             new([new(Start.AddHours(2), 3, 1, 1, false, Restart: true, 1)]),
-            None<DarlingPgBlockingReader.PgBlockingChainRow>(),
-            None<DarlingPgDeadlockReader.PgDeadlockRow>(),
-            None<DarlingPgServerConfigReader.PgConfigChangeRow>(),
+            new([], Truncated: true),
+            new([], Truncated: true),
+            new([], Truncated: true),
             new([
                 new("app", "table", "public", "orders", null, "altered", null, null, Start.AddHours(5)),
                 new("app", "index", "public", "orders_pkey", "public.orders", "size_jump", null, null, Start.AddHours(4)),
@@ -66,6 +66,9 @@ public class ViewerPgTimelineTests
         Assert.Contains("Lock wait", Assert.Single(rows["logs"].Marks).Text, StringComparison.Ordinal);
         Assert.Equal(new[] { "Size jump index public.orders_pkey on public.orders", "Altered table public.orders" }, rows["schema"].Marks.Select(m => m.Text));
         Assert.Contains("50", rows["schema"].CapNote);
+        Assert.Contains("50", rows["blocking"].CapNote);
+        Assert.Contains("25", rows["deadlocks"].CapNote);
+        Assert.Contains("100", rows["config"].CapNote);
         Assert.Equal(new[] { "Stats reset or crash restart", "Postmaster restart" }, rows["restarts"].Marks.Select(m => m.Text));
     }
 
@@ -93,6 +96,27 @@ public class ViewerPgTimelineTests
         Assert.Equal(new[] { 1.0, 0.0 }, standby["waits"].Series.Single(s => s.Label == "Lock").Points.Select(p => p.Value));
         Assert.Equal(2.0, Assert.Single(standby["checkpoints"].Series.Single(s => s.Label == "Restart points").Points).Value);
         Assert.Equal(2, Build(0).Strips.Single(s => s.Key == "checkpoints").Series.Count);
+    }
+
+    /// <summary>#13399: a quiet server trend cannot say "none", and a cloud restart is a mark.</summary>
+    [Fact]
+    public void Model_RestartsClaimNoneOnlyFromAReadThatSeesThem()
+    {
+        PgTimelineModel.Row Restarts(PgTimelineModel.Read<DarlingPgInstanceEventsReader.PgInstanceEventRow> events) => PgTimelineModel.Build(new(
+            None<DarlingPgTrendReader.PgWaitLoadBucket>(), None<DarlingPgCpuUtilizationReader.CpuSample>(),
+            new([new(Start.AddHours(1), 1, 0, 5, 0, 0, CounterReset: false, 1)]),
+            None<DarlingPgWriteStatsReader.PgCheckpointTrendPoint>("Checkpoints were not read."),
+            None<DarlingPgBlockingReader.PgBlockingChainRow>(), None<DarlingPgDeadlockReader.PgDeadlockRow>(),
+            None<DarlingPgServerConfigReader.PgConfigChangeRow>(), new([]),
+            None<DarlingPgLogEventReader.PgLogEventRow>(), None<DarlingPgLogEventReader.PgLogEventRow>(),
+            events, None<ViewerAlertRow>()), Start, End).Rows.Single(r => r.Key == "restarts");
+
+        Assert.Equal("Checkpoints were not read.", Restarts(new([], "Not collected.")).Note);
+        Assert.Equal("Checkpoints were not read.", Restarts(new([])).Note);
+        Assert.Equal("Checkpoints were not read.", Restarts(new([new(Start.AddHours(3), "db-instance", "db1", "low_storage", "low storage", "m")])).Note);
+        Assert.Equal(Start.AddHours(2), Assert.Single(Restarts(new([
+            new(Start.AddHours(2), "db-instance", "db1", "failover", "failover", "m"),
+            new(Start.AddHours(3), "db-instance", "db1", "low_storage", "low storage", "m")])).Marks).TimeUtc);
     }
 
     [Fact]

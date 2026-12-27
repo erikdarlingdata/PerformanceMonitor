@@ -44,7 +44,15 @@ public sealed record AlertRuleForm(
     AlertRuleScopeKind Scope,
     IReadOnlyList<string> Servers,
     int? TagId,
-    string IntervalSeconds = "");
+    string IntervalSeconds = "")
+{
+    /// <summary>The saved rule's scope entries as the form shows them, null when it shows them as saved. A grouped rule compares its
+    /// scope with these, so a display name shown as its stored name is not read as a change (#13492).</summary>
+    public IReadOnlyList<string>? LoadedServers { get; init; }
+}
+
+/// <summary>One line of the form's server list: the stored name a rule saves and the text shown for it.</summary>
+public sealed record AlertRuleServerChoice(string StoredName, string Label);
 
 /// <summary>
 /// The rule edit form's logic, kept out of the dialog so a test can drive it. It hands the definition JSON the web editor
@@ -55,6 +63,39 @@ public static class AlertRuleEditorModel
 {
     /// <summary>The operators the form offers, as the definition's wire names.</summary>
     public static readonly IReadOnlyList<string> Ops = new[] { "gt", "ge", "lt", "le", "between", "outside" };
+
+    /// <summary>The form's server list: every server under its display name, with the stored name beside a display name that several
+    /// servers share, then each scope entry that names no server (#13492).</summary>
+    internal static IReadOnlyList<AlertRuleServerChoice> ServerChoices(IReadOnlyList<RegisteredServer> servers, IReadOnlyList<string> scope)
+    {
+        var known = servers
+            .Select(s => new AlertRuleServerChoice(s.ServerName, ServerLabel(servers, s)))
+            .OrderBy(c => c.Label, StringComparer.OrdinalIgnoreCase);
+        var unknown = scope
+            .Where(entry => ServerNameMatcher.StoredNameOf(servers, entry) is null)
+            .Distinct(StringComparer.Ordinal)
+            .Select(entry => new AlertRuleServerChoice(entry, UnknownServerLabel(entry)));
+        return known.Concat(unknown).ToList();
+    }
+
+    /// <summary>The scope entries as stored names. One that names no server, or several, stays as saved.</summary>
+    internal static IReadOnlyList<string> StoredServers(IReadOnlyList<RegisteredServer> servers, IReadOnlyList<string> scope) =>
+        scope.Select(entry => ServerNameMatcher.StoredNameOf(servers, entry) ?? entry).Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>The rule list's Scope text for a servers scope: display names, and a mark on each entry that names no server.</summary>
+    internal static string DescribeServers(IReadOnlyList<RegisteredServer> servers, IReadOnlyList<string> scope) =>
+        string.Join(", ", StoredServers(servers, scope).Select(name =>
+            servers.FirstOrDefault(s => string.Equals(s.ServerName, name, StringComparison.Ordinal)) is { } server
+                ? ServerLabel(servers, server)
+                : UnknownServerLabel(name)));
+
+    private static string UnknownServerLabel(string entry) => $"{entry} (unknown server)";
+
+    private static string ServerLabel(IReadOnlyList<RegisteredServer> servers, RegisteredServer server) =>
+        string.IsNullOrWhiteSpace(server.DisplayName) ? server.ServerName
+        : servers.Count(s => string.Equals(s.DisplayName, server.DisplayName, StringComparison.OrdinalIgnoreCase)) > 1
+            ? $"{server.DisplayName} ({server.ServerName})"
+            : server.DisplayName;
 
     /// <summary>True for the two band operators, which take lower and upper bounds instead of a warning and critical bar.</summary>
     public static bool IsRangeOp(string op) => op is "between" or "outside";
@@ -147,7 +188,12 @@ public static class AlertRuleEditorModel
         if (HasGroups(existingJson) && Load(existingJson!) is { } stored && MeasureCatalog.Measure(stored.MeasureKey) is { } measure)
         {
             var aggregate = ShownAggregate(measure, stored.Aggregate);
-            var untouched = stored with { Aggregate = aggregate, Unit = ShownUnit(measure, aggregate, stored.Unit) };
+            var untouched = stored with
+            {
+                Aggregate = aggregate,
+                Unit = ShownUnit(measure, aggregate, stored.Unit),
+                Servers = form.LoadedServers ?? stored.Servers,
+            };
             if (Build(existingJson, untouched, out var asStored) is null && JsonNode.DeepEquals(JsonNode.Parse(asStored), JsonNode.Parse(definitionJson)))
             {
                 definitionJson = existingJson!;
@@ -353,7 +399,7 @@ public static class AlertRuleEditorModel
             Text(metric?["aggregate"]),
             Text(metric?["unit"]),
             Text(metric?["hours"]),
-            Text(predicate?["op"]),
+            CustomAlertRuleDefinition.OpWireName(Text(predicate?["op"])) ?? Text(predicate?["op"]),
             Text(predicate?["warnThreshold"]),
             Text(predicate?["criticalThreshold"]),
             Text(predicate?["lowerBound"]),

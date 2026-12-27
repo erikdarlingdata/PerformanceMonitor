@@ -96,7 +96,7 @@ internal static class PgLogSummaryRows
         }
 
         Add(rows, "Lock wait", summary.LockWaits, l => new PgLogSummaryRow("Lock wait", l.Describe(), l.Mode is null ? l.Relation : l.Describe(), l.Count,
-            null, null, l.Mode is null && l.Relation is null ? null : new PgLogFilterChoice(Family: "lock_wait")));
+            null, l.Last, l.Mode is null && l.Relation is null ? null : new PgLogFilterChoice(Family: "lock_wait")));
         Add(rows, "Temp files", summary.TempFiles, t =>
         {
             var name = $"Statement in {t.Database ?? DarlingPgLogSummaryReader.NotRecorded}, {PgDisplay.Bytes(t.Bytes)}";
@@ -109,7 +109,7 @@ internal static class PgLogSummaryRows
 
     private static PgLogSummaryRow Named(
         string group, DarlingPgLogSummaryReader.Named named, Func<string, PgLogFilterChoice> filter) =>
-        new(group, named.Name ?? DarlingPgLogSummaryReader.NotRecorded, named.Name, named.Count, named.Errors == 0 ? null : named.Errors, null,
+        new(group, named.Name ?? DarlingPgLogSummaryReader.NotRecorded, named.Name, named.Count, named.Errors == 0 ? null : named.Errors, named.Last,
             named.Name is null ? null : filter(named.Name));
 
     /// <summary>A cut list gives its last of <see cref="GroupRows"/> rows to the count of the groups not shown.</summary>

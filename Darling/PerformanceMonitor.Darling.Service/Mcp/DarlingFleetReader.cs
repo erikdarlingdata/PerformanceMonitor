@@ -50,7 +50,8 @@ internal static class DarlingFleetReader
     /// <summary>The enabled fleet from the registry. <c>sql_engine_edition</c> is null until a server connects, and a
     /// PostgreSQL target reads edition 0, so <c>engine_kind</c> tells the engines apart (#2530).
     /// <para><c>is_silenced</c> (#2031) mirrors <c>ViewerDataService.IsWholeServerSilence</c>: an enabled, unexpired,
-    /// server-scoped mute rule with no narrowing pattern and no external source (#5654). No parameters.</para></summary>
+    /// server-scoped mute rule with no narrowing pattern and no external source (#5654), not repeating and not a digest rule.
+    /// <c>repeating_mute_active</c> (#13439) is a repeating one whose window is open. No parameters.</para></summary>
     public static readonly string FleetServersSql = $@"
 SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.server_name, s.sql_engine_edition, s.engine_kind,
        EXISTS
@@ -61,6 +62,28 @@ SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.s
            AND   m.enabled
            AND   (m.expires_at_utc IS NULL OR m.expires_at_utc > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
            AND   (m.starts_at_utc IS NULL OR m.starts_at_utc <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
+           AND   m.recur_start_time IS NULL
+           AND   m.metric_name IS NULL
+           AND   m.external_source IS NULL
+           AND   m.database_pattern IS NULL
+           AND   m.query_text_pattern IS NULL
+           AND   m.wait_type_pattern IS NULL
+           AND   m.job_name_pattern IS NULL
+           AND   m.client_app_pattern IS NULL
+           AND   m.action <> 'digest'
+       ) AS is_silenced,
+       {ConnectDownSinceSql.Healed} AS connect_down_since, s.last_connect_error,
+       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.azure_resource_id IS NOT NULL) AS has_azure_resource_id,
+       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.google_resource_name IS NOT NULL) AS has_google_resource_name,
+       EXISTS
+       (
+           SELECT 1
+           FROM config_mute_rules m
+           WHERE (m.server_id = s.server_id OR (m.server_id IS NULL AND lower(m.server_name) = lower(COALESCE(s.display_name, s.server_name))))
+           AND   m.enabled
+           AND   (m.expires_at_utc IS NULL OR m.expires_at_utc > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
+           AND   (m.starts_at_utc IS NULL OR m.starts_at_utc <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
+           AND   m.recur_start_time IS NOT NULL
            AND   {MuteRuleRecurrenceSql.InWindow()}
            AND   m.metric_name IS NULL
            AND   m.external_source IS NULL
@@ -69,10 +92,8 @@ SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.s
            AND   m.wait_type_pattern IS NULL
            AND   m.job_name_pattern IS NULL
            AND   m.client_app_pattern IS NULL
-       ) AS is_silenced,
-       {ConnectDownSinceSql.Healed} AS connect_down_since, s.last_connect_error,
-       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.azure_resource_id IS NOT NULL) AS has_azure_resource_id,
-       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.google_resource_name IS NOT NULL) AS has_google_resource_name
+           AND   m.action <> 'digest'
+       ) AS repeating_mute_active
 FROM servers s
 WHERE s.is_enabled
 ORDER BY s.server_name";
@@ -138,7 +159,7 @@ SELECT DISTINCT ON (server_id)
     cpu_percent,
     acu_utilization_percent,
     max_configured_acu,
-    " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn + @"
+    " + DarlingPgCpuUtilizationReader.CapacityHistoryColumns + @"
 FROM pg_cpu_utilization c
 WHERE collection_time >= $1
 AND   sample_time >= $1
@@ -340,7 +361,8 @@ GROUP BY server_id";
     /// database and must agree with <c>DarlingPgDatabaseReader.PgDatabaseSql</c> (#3368).</para>
     /// <para><c>intervals</c> counts the differences taken: with none, a zero is not an observation.</para>
     /// <para>Flat pairs skip the ordered <c>LAG</c> (#5526). The NULL-named series needs <c>IS NULL</c> because
-    /// <c>= ANY</c> never matches NULL.</para></summary>
+    /// <c>= ANY</c> never matches NULL.</para>
+    /// <para>A step to another node is no difference at all (#13421), so a pair whose stamp moved is never flat.</para></summary>
     public const string FleetPgDeadlockSql = @"
 WITH pairs AS
 (
@@ -348,7 +370,8 @@ WITH pairs AS
         server_id,
         database_name,
         count(*) AS n,
-        (count(deadlocks) = count(*) AND min(deadlocks) = max(deadlocks)) AS flat
+        (count(deadlocks) = count(*) AND min(deadlocks) = max(deadlocks)
+         AND min(stats_reset) IS NOT DISTINCT FROM max(stats_reset)) AS flat
     FROM pg_database_stats
     WHERE collection_time >= $1
     AND   collection_time <= $2
@@ -380,13 +403,14 @@ CROSS JOIN LATERAL
     (
         SELECT
             collection_time,
-            deadlocks - LAG(deadlocks) OVER (PARTITION BY database_name ORDER BY collection_time) AS raw_delta
+            CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
         FROM pg_database_stats
         WHERE (cardinality(s.ordered_names) > 0 OR s.ordered_null_name)
         AND   server_id = s.server_id
         AND   collection_time >= $1
         AND   collection_time <= $2
         AND   (database_name = ANY (s.ordered_names) OR (s.ordered_null_name AND database_name IS NULL))
+        WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
     ) AS sampled
 ) AS d";
 
@@ -923,8 +947,8 @@ AND   c.column_name IS NOT NULL";
     }
 
     /// <summary>#7647: each SQL Server target's database states, through the Database State alert's own statement
-    /// (<see cref="DarlingDatabaseStateDeviations.ReadAsync"/>), one bounded probe per server on one connection. A PostgreSQL target has no such snapshot and is
-    /// left out of the map. A server whose read finds no snapshot inside <see cref="DarlingDatabaseStateDeviations.Freshness"/> maps to "not collected".</summary>
+    /// (<see cref="DarlingDatabaseStateDeviations.ReadWithinAsync"/>), one bounded probe per server on one connection. A PostgreSQL target has no such snapshot and is
+    /// left out of the map. A server without two snapshots inside its limit (<see cref="DarlingDatabaseStateDeviations.ReadFreshnessAsync"/>, read once for all) maps to "not collected".</summary>
     internal static Task<Dictionary<int, FleetDatabaseStates>> ReadDatabaseStatesAsync(
         NpgsqlDataSource postgres, IReadOnlyList<FleetServerRow> servers, DateTime nowUtc, CancellationToken cancellationToken) =>
         ReadDatabaseStatesAsync(postgres, servers.Where(s => !MonitoredEngineKind.IsPostgres(s.EngineKind)).Select(s => s.ServerId), nowUtc, cancellationToken);
@@ -940,9 +964,11 @@ AND   c.column_name IS NOT NULL";
     {
         var map = new Dictionary<int, FleetDatabaseStates>();
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        foreach (var serverId in serverIds)
+        var ids = serverIds.Distinct().ToArray();
+        var limits = await DarlingDatabaseStateDeviations.ReadFreshnessAsync(connection, ids, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        foreach (var serverId in ids)
         {
-            var read = await DarlingDatabaseStateDeviations.ReadAsync(connection, serverId, nowUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            var read = await DarlingDatabaseStateDeviations.ReadWithinAsync(connection, serverId, nowUtc, limits[serverId], McpCommandDeadlines.ReadSeconds, cancellationToken);
             map[serverId] = FleetDatabaseStates.Of(read);
         }
 
@@ -1040,8 +1066,9 @@ AND   c.column_name IS NOT NULL";
             MonitoredEngineKind.IsAzurePostgres(server.EngineKind), server.HasAzureResourceId, collectors.CpuBand,
             MonitoredEngineKind.IsGooglePostgres(server.EngineKind), server.HasGoogleResourceName);
         var cpuForAlert = totalCpu ?? cpuPercent;
-        /* #12274: a plain RDS target has a Performance Insights reading and no ACU figure, and bands on the reading itself. */
-        var bandCapacityPercent = FleetCpuProvenance.CapacityInputPercent(pgCpu.AcuUtilizationPercent, cpuForAlert, cpuSource, isAurora || pgCpu.HasCapacityHistory);
+        /* #12274, #13481: a target known to be provisioned has a Performance Insights reading and no ACU figure, and bands on the reading itself. */
+        var bandCapacityPercent = FleetCpuProvenance.CapacityInputPercent(pgCpu.AcuUtilizationPercent, cpuForAlert, cpuSource,
+            FleetCpuProvenance.IsKnownProvisioned(isAurora, pgCpu.HasCapacityHistory, pgCpu.HasHourOfHistory));
 
         /* Never below 0: current workers include idle pooled workers and the workers of system tasks, which the
            ceiling leaves out, so the count can pass it on a server where nothing waits (#8778). */
@@ -1161,9 +1188,11 @@ AND   c.column_name IS NOT NULL";
             IsPostgres = isPostgres,
             IsAurora = isAurora,
             HasCapacityHistory = pgCpu.HasCapacityHistory,
+            HasHourOfHistory = pgCpu.HasHourOfHistory,
             IsAzureSqlDb = isAzureSqlDb,
             IsAzureManagedInstance = isAzureManagedInstance,
             IsSilenced = server.IsSilenced,
+            RepeatingMuteActive = server.RepeatingMuteActive,
             Tags = tags ?? (IReadOnlyList<FleetTag>)Array.Empty<FleetTag>(),
             Band = band,
             Status = StatusLabel(isOnline, awaitingFirstCollection, collectionStale),
@@ -1654,7 +1683,8 @@ AND   c.column_name IS NOT NULL";
                 reader.IsDBNull(6) ? null : DateTime.SpecifyKind(reader.GetDateTime(6), DateTimeKind.Unspecified),
                 reader.IsDBNull(7) ? null : reader.GetString(7),
                 !reader.IsDBNull(8) && reader.GetBoolean(8),
-                !reader.IsDBNull(9) && reader.GetBoolean(9)));
+                !reader.IsDBNull(9) && reader.GetBoolean(9),
+                !reader.IsDBNull(10) && reader.GetBoolean(10)));
         }
 
         return rows;
@@ -1783,7 +1813,8 @@ SELECT r.server_id, r.collection_time,{DarlingDatabaseProtectionReader.RolledCol
 FROM (
     SELECT d.*,
            CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_full_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_full_time,
-           CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_log_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_log_time
+           CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_log_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_log_time,
+           o.prior_create_date, o.prior_full_time, o.prior_log_time
     FROM servers AS s
     CROSS JOIN LATERAL
     (
@@ -1792,7 +1823,7 @@ FROM (
         WHERE x.server_id = s.server_id
         AND   x.collection_time >= $1
     ) AS n
-    JOIN collect.database_protection AS d ON d.server_id = s.server_id AND d.collection_time = n.collection_time
+    JOIN collect.database_protection AS d ON d.server_id = s.server_id AND d.collection_time = n.collection_time{DarlingDatabaseProtectionReader.PriorNameJoinSql}
     WHERE s.is_enabled
     AND   {SqlServerCollectedTargetSql}
 ) AS r";
@@ -1915,7 +1946,8 @@ FROM (
                     reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1)),
                     reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2)),
                     reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3)),
-                    HasCapacityHistory: reader.GetBoolean(4));
+                    HasCapacityHistory: reader.GetBoolean(4),
+                    HasHourOfHistory: reader.GetBoolean(5));
             }
         }
 
@@ -2568,7 +2600,7 @@ FROM (
     /* ─────────────────────────── raw-read carriers (internal) ─────────────────────────── */
 
     internal readonly record struct FleetServerRow(int ServerId, string DisplayName, string ServerName, int? EngineEdition, string? EngineKind, bool IsSilenced,
-        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false, bool HasGoogleResourceName = false);
+        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false, bool HasGoogleResourceName = false, bool RepeatingMuteActive = false);
     internal readonly record struct CpuRow(double? SqlCpu, double? OtherCpu);
 
     /// <summary>A PostgreSQL target's newest CPU row (#3281), one struct so capacity cannot be dropped from CPU.</summary>
@@ -2579,7 +2611,7 @@ FROM (
     /// <param name="HostMemoryMb">Total host memory in MB, or null.</param>
     internal readonly record struct PgCpuRow(
         double? InstanceCpuPercent, double? AcuUtilizationPercent, double? MaxConfiguredAcu,
-        double? HostCpuPercent = null, double? HostMemoryMb = null, bool HasCapacityHistory = false);
+        double? HostCpuPercent = null, double? HostMemoryMb = null, bool HasCapacityHistory = false, bool HasHourOfHistory = false);
     internal readonly record struct MemoryRow(double? MemoryMb, double? BufferPoolMb);
     internal readonly record struct MemoryPressureRow(long WaiterCount, long TimeoutCount, long ForcedCount, double? GrantedMemoryMb, DateTime? ReadAt);
     internal readonly record struct ThreadsRow(int? TotalThreads, int? CurrentWorkers, int RunnableTasks, long WorkQueue);
@@ -2802,9 +2834,12 @@ public sealed class FleetServerCard
     [JsonPropertyName("is_aurora")] public bool IsAurora { get; init; }
 
     /// <summary>True when this target's stored Performance Insights rows of the last 7 days carry an ACU figure (#12274). A target with no
-    /// ACU figure on its newest row is banded on instance CPU as plain RDS only when this is false and <see cref="IsAurora"/> is false.
+    /// ACU figure on its newest row is banded on instance CPU only when <see cref="FleetCpuProvenance.IsKnownProvisioned"/>.
     /// Not published: it only lets the roll-up re-derive the same band input.</summary>
     [JsonIgnore] internal bool HasCapacityHistory { get; init; }
+
+    /// <summary>True when the target's stored CPU rows go back at least an hour (#13481). Not published, as <see cref="HasCapacityHistory"/>.</summary>
+    [JsonIgnore] internal bool HasHourOfHistory { get; init; }
 
     /// <summary>True when this server is Azure SQL Database (engine edition 5) — reliable, derived from
     /// <see cref="EngineEdition"/>.</summary>
@@ -2818,6 +2853,10 @@ public sealed class FleetServerCard
     /// with no narrowing pattern) is active (#2031) — so a silenced server stops looking like a
     /// healthy-quiet one. The fleet page's Silence / Unsilence button writes the rule.</summary>
     [JsonPropertyName("is_silenced")] public bool IsSilenced { get; init; }
+
+    /// <summary>True while a repeating mute rule for the whole server is inside its window (#13439). It is not a silence:
+    /// Unsilence does not end it.</summary>
+    [JsonPropertyName("repeating_mute_active")] public bool RepeatingMuteActive { get; init; }
 
     /// <summary>The server's tags for the read-only fleet pills (#2020) — id, name, and stored <c>#RRGGBB</c>
     /// colour (null = neutral pill). Empty when the server has none. Tagging stays with the Viewer / Lite; the
@@ -3111,7 +3150,8 @@ public sealed class FleetServerCard
            Insights arm and the source is what decides which. Omitting them here would leave the CPU DOT
            banded on the ceiling while the overall band and the fleet score fell back to
            percent-of-allocated — a card contradicting itself, and a routine scale-up ranked as maxed out. */
-        CapacityUtilizationPercent = FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, TotalCpuPercent ?? CpuPercent, CpuSource, IsAurora || HasCapacityHistory),
+        CapacityUtilizationPercent = FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, TotalCpuPercent ?? CpuPercent, CpuSource,
+            FleetCpuProvenance.IsKnownProvisioned(IsAurora, HasCapacityHistory, HasHourOfHistory)),
         CpuSource = CpuSource,
         /* Re-derived from IsPostgres rather than read back off the published fields. On PostgreSQL the four
            memory fields are published as null (#7560) and HasMemoryPressure is already null on the card, so this

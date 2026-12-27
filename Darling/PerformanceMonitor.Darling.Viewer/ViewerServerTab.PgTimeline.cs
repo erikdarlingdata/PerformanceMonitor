@@ -19,9 +19,6 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>The PostgreSQL Timeline tab's reads (#12805), the storage reads the web's Timeline asks through the MCP tools.</summary>
 public partial class ViewerServerTab
 {
-    private const int PgTimelineBlockingLimit = 50;
-    private const int PgTimelineDeadlockLimit = 25;
-
     private async Task LoadPgTimelineAsync()
     {
         var (startUtc, endUtc) = GetWindowUtc();
@@ -51,22 +48,42 @@ public partial class ViewerServerTab
             async () =>
             {
                 var (arm, rows) = await data.GetPgTimelineWaitLoadAsync(serverId, startUtc, endUtc);
-                return await Answer(rows, arm == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative ? "pg_wait_stats" : "pg_wait_sampling",
-                    PgTimelineModel.Quiet("wait load"));
+                if (arm == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative)
+                {
+                    return await Answer(rows, "pg_wait_stats", PgTimelineModel.Quiet("wait load"));
+                }
+
+                var instrument = await data.GetPgWaitInstrumentAsync(serverId, startUtc, endUtc);
+                return await Answer(rows, "pg_wait_sampling", PgTimelineModel.Quiet("wait load")) with { SamplerChangedAtUtc = instrument?.ChangedAtUtc };
             },
             async () => await Answer(await data.GetPgCpuUtilizationAsync(serverId, startUtc, endUtc), "pg_cpu_utilization", PgTimelineModel.Quiet("instance CPU")),
             async () => await Answer(await data.GetPgTimelineServerTrendAsync(serverId, startUtc, endUtc), "pg_database_stats", PgTimelineModel.Quiet("server transactions")),
             async () => await Answer(await data.GetPgTimelineCheckpointTrendAsync(serverId, startUtc, endUtc), "pg_write_stats", PgTimelineModel.Quiet("checkpoints")),
-            async () => await Answer(await data.GetPgBlockingChainsAsync(serverId, startUtc, endUtc, PgTimelineBlockingLimit), "pg_blocking"),
-            async () => await Answer(await data.GetPgDeadlocksAsync(serverId, startUtc, endUtc, PgTimelineDeadlockLimit), "pg_deadlocks"),
-            async () => await Answer(await data.GetPgServerConfigChangesAsync(serverId, startUtc, endUtc, ViewerDataService.PgConfigChangesRowCap), "pg_server_config"),
+            async () =>
+            {
+                var (rows, truncated) = Cap(
+                    await data.GetPgTimelineBlockingRootsAsync(serverId, startUtc, endUtc, PgTimelineModel.BlockingLimit + 1), PgTimelineModel.BlockingLimit);
+                return await Answer(rows, "pg_blocking", truncated: truncated);
+            },
+            async () =>
+            {
+                var (rows, truncated) = Cap(
+                    await data.GetPgDeadlocksAsync(serverId, startUtc, endUtc, PgTimelineModel.DeadlockLimit + 1), PgTimelineModel.DeadlockLimit);
+                return await Answer(rows, "pg_deadlocks", truncated: truncated);
+            },
+            async () =>
+            {
+                var (rows, truncated) = Cap(
+                    await data.GetPgServerConfigChangesAsync(serverId, startUtc, endUtc, PgTimelineModel.ConfigLimit + 1), PgTimelineModel.ConfigLimit);
+                return await Answer(rows, "pg_server_config", truncated: truncated);
+            },
             async () =>
             {
                 var (rows, truncated) = Cap(
                     await data.GetPgSchemaChangesAsync(serverId, startUtc, endUtc, PgTimelineModel.SchemaLimit + 1), PgTimelineModel.SchemaLimit);
                 if (rows.Count == 0 && !PgCollectorIsGatedOff("pg_schema_changes"))
                 {
-                    var coverage = await data.GetPgSchemaChangesCoverageAsync(serverId, startUtc);
+                    var coverage = await data.GetPgSchemaChangesCoverageAsync(serverId, startUtc, endUtc);
                     if (!coverage.Captured || coverage.Unread.Count > 0)
                     {
                         return new(rows, SchemaChangesEmptyText(coverage, _server.DisplayName).Text);

@@ -121,7 +121,7 @@ public sealed partial class ViewerDataService
         string edition,
         int majorVersion,
         int cpuCount,
-        IReadOnlyList<string> tdeDbNames,
+        IReadOnlyList<string>? tdeDbNames,
         decimal monthlyCost,
         string agReplicaRole,
         bool isHadrEnabled,
@@ -167,14 +167,18 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The recommendations with databases this node holds only as an AG secondary copy left to the primary's findings (#5558), plus the
-    /// tab's note. The set comes from stored AG snapshots and fails open: stale or missing data, a standalone server and Azure SQL Database skip nothing.
+    /// tab's note and the checks that failed. It throws when every check failed (#13501). The set comes from stored AG snapshots and fails open: stale or missing data, a standalone server and Azure SQL Database skip nothing.
     /// </summary>
-    public async Task<(List<RecommendationRow> Rows, string? SkippedNote)> GetRecommendationsWithNoteAsync(
+    public async Task<(List<RecommendationRow> Rows, string? SkippedNote, FinOpsCheckFailures Failures)> GetRecommendationsWithNoteAsync(
         int serverId, decimal monthlyCost, CancellationToken cancellationToken = default)
     {
         var secondary = await PgSecondaryReplicaScope.ReadAsync(_dataSource, serverId, DateTime.UtcNow, logger: null, cancellationToken);
-        var rows = await GetRecommendationsAsync(serverId, monthlyCost, secondary, cancellationToken);
-        return (rows, AgReplicaScope.SkippedNote(secondary));
+        var failures = new FinOpsCheckFailures();
+        var rows = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(_dataSource, serverId, monthlyCost,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, failures.Add, secondary, cancellationToken: cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        failures.ThrowIfAllFailed(DarlingFinOpsRecommendationsReader.CheckLabels, rows.Count);
+        return (rows.Select(RecommendationRow.From).ToList(), AgReplicaScope.SkippedNote(secondary), failures);
     }
 
     /// <summary>
@@ -185,8 +189,9 @@ public sealed partial class ViewerDataService
     {
         if (!server.IsPostgres)
         {
-            var (sqlRows, note) = await GetRecommendationsWithNoteAsync(server.ServerId, server.MonthlyCostUsd, cancellationToken);
-            return new(sqlRows, note, "No recommendations, or not enough data yet.");
+            var (sqlRows, note, failures) = await GetRecommendationsWithNoteAsync(server.ServerId, server.MonthlyCostUsd, cancellationToken);
+            var checksFailed = failures.Names.Count > 0;
+            return new(sqlRows, failures.NoteWith(note), checksFailed ? null : "No recommendations, or not enough data yet.", ChecksFailed: checksFailed);
         }
 
         var aws = await DarlingPgAwsCostReader.ReadIfAwsAsync(_dataSource, server.ServerId, server.DisplayName, server.EngineKind,
@@ -206,7 +211,7 @@ public sealed partial class ViewerDataService
 
 /// <summary>The Recommendations sub-tab's content. A null <c>EmptyText</c> shows nothing under an empty grid: the note says why.</summary>
 public sealed record RecommendationsView(List<RecommendationRow> Rows, string? Note, string? EmptyText,
-    string NoEstimateText = RecommendationsView.NoCostEstimateText, bool NotCollected = false)
+    string NoEstimateText = RecommendationsView.NoCostEstimateText, bool NotCollected = false, bool ChecksFailed = false)
 {
     public const string NoCostEstimateText = "No estimate: set this server's Monthly Cost ($) to see savings.";
 }
