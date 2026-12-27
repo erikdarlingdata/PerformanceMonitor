@@ -85,11 +85,11 @@
                                 <TextBox x:Name="ObjNameBox" Width="140" Margin="0,0,6,0" ToolTip="Name"/>
                                 <Button Content="Tag this _object" Click="AddObject_Click"/>
                             </WrapPanel>
-                            <StackPanel Orientation="Horizontal">
+                            <WrapPanel>
                                 <TextBlock Text="Applies to:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <ComboBox x:Name="AssignServerBox" Width="220" DisplayMemberPath="Name" Margin="0,0,12,0"/>
                                 <Button Content="Re_move selected" Click="RemoveAssignment_Click"/>
-                            </StackPanel>
+                            </WrapPanel>
                         </StackPanel>
                         <Grid>
                         <DataGrid x:Name="AssignGrid" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"

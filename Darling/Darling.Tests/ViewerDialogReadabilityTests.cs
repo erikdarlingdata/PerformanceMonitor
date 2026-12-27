@@ -113,7 +113,7 @@ public sealed class ViewerDialogReadabilityTests
         var cut = ClippedTextProbe.Descendants(content).OfType<Control>()
             .Where(c => c.IsVisible && c is TextBox or PasswordBox or CheckBox or ComboBox or Button)
             .Where(c => c.TransformToAncestor(content).TransformBounds(new Rect(c.RenderSize)).Right > content.ActualWidth + 0.5)
-            .Select(c => $"{c.GetType().Name} {c.Name}");
+            .Select(c => $"{c.GetType().Name} {c.Name}{(c as Button)?.Content}");
         Assert.Empty(cut);
     }
 
