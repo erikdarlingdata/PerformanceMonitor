@@ -17,6 +17,7 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Storage.FinOps;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -183,26 +184,39 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
         }
     }
 
-    /// <summary>#13381: the daily rollup gets no raw rows, so the reply and the Viewer name the day its figures end.</summary>
+    /// <summary>#13381: the daily rollup gets no raw rows, so the Viewer and the tool's edge fields name the day its figures end. The tool takes at
+    /// most 168 hours and reaches the daily rollup only when the hourly one lacks the window, so its fields are built here from the shared edges.</summary>
     [Fact]
     public async Task ADailyWindow_NamesWhereTheCpuFiguresEnd()
     {
         var ct = TestContext.Current.CancellationToken;
         const int hours = 95 * 24;
         DatabaseResourcesNote? note = null;
+        Dictionary<string, object?>? fields = null;
+        var tier = RetentionTier.Raw;
         var built = DateTime.UtcNow.Date.AddDays(-1);
-        var (finops, _, _, _) = await ReadAsync(statementsFromHoursBack: hours + 48, ioFromHoursBack: 100, ct, toNow: true, hours: hours, inspect: async (connection, connectionString) =>
+        var (finops, cpu, _, _) = await ReadAsync(statementsFromHoursBack: hours + 48, ioFromHoursBack: 100, ct, toNow: true, inspect: async (connection, connectionString) =>
         {
             await RefreshAsync(connection, [TimescaleSupport.QueryStatsDbDailyView, TimescaleSupport.QueryStatsDailyView],
                 DarlingMcpTestData.Naive(built.AddDays(-110)), DarlingMcpTestData.Naive(built), ct);
             await using var viewer = new ViewerDataService(connectionString);
             (_, note) = await viewer.GetDatabaseResourceUsageWithNoteAsync(ServerId, hours, ct);
+
+            await using var source = NpgsqlDataSource.Create(connectionString);
+            var now = DateTime.UtcNow;
+            var cutoff = now.AddHours(-hours);
+            var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(source, ct);
+            var route = await DarlingFinOpsDatabaseResourcesReader.ResolveCpuReadRouteAsync(
+                rollups, coverage, cutoff, DarlingFinOpsDatabaseResourcesReader.SharedRoute(source, ServerId, rollups, coverage, cutoff, ct));
+            tier = route.RowsTier;
+            fields = DarlingMcpFinOpsTools.CpuEdgeFields(await DarlingFinOpsDatabaseResourcesReader.ReadCpuEdgesAsync(
+                source, ServerId, coverage, route, includeTop: true, cutoff, now, 30, ct));
         });
         using (finops)
+        using (cpu)
         {
-            var root = finops.RootElement;
-            Assert.Contains("daily rollup", root.GetProperty("cpu_source").GetString(), StringComparison.Ordinal);
-            var end = DateTimeOffset.Parse(root.GetProperty("materialized_to").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime;
+            Assert.Equal(RetentionTier.Daily, tier);
+            var end = DateTimeOffset.Parse((string)fields!["materialized_to"]!, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime;
             Assert.Equal(built, end);
             Assert.False(string.IsNullOrEmpty(note?.Text));
         }
