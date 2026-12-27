@@ -249,6 +249,58 @@ public sealed class QueryStoreIntervalPartitionsLiveTests
             (await QueryStoreIntervalPartitions.ArmAsync(connection, Wide, s1.AddHours(-1), logger, ct)).Outcome);
     }
 
+    /// <summary>#13436: PostgreSQL prints a bound in the session's date format, so each step here starts from a session that is not ISO.</summary>
+    [Fact]
+    public async Task WithADateFormatThatIsNotIso_TheBoundIsMoved_AndTheOldPartitionIsDropped()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13436 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        var logger = new ListLogger();
+        Task GermanAsync() => ExecAsync(connection, "SET DateStyle TO 'German'", ct);
+
+        var armedAt = new DateTime(2026, 10, 8, 3, 0, 0, DateTimeKind.Utc);
+        await QueryStoreIntervalPartitions.ArmAsync(connection, Wide, armedAt, logger, ct);
+
+        /* Six hours before the bound of 10-10 it moves a day on. */
+        var near = new DateTime(2026, 10, 9, 18, 0, 0, DateTimeKind.Utc);
+        await GermanAsync();
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ArmAsync(connection, Wide, near, logger, ct)).Outcome);
+        await GermanAsync();
+        Assert.Equal(new DateTime(2026, 10, 11), (await QueryStoreIntervalPartitions.ReadStateAsync(connection, Wide, ct)).CheckBound);
+
+        await GermanAsync();
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await PromoteWholeAsync(connection, Wide, near, logger, ct)).Outcome);
+        await GermanAsync();
+        var legacy = Assert.Single(await QueryStoreIntervalPartitions.ReadPartitionsAsync(connection, Wide, ct), p => p.Name == Wide.Legacy);
+        Assert.Equal(new DateTime(2026, 10, 11), legacy.Upper);
+
+        await GermanAsync();
+        await QueryStoreIntervalPartitions.DropExpiredAsync(connection, Wide, legacy.Upper!.Value.AddDays(Wide.HorizonDays), logger, ct);
+        Assert.Null(await ScalarAsync(connection, $"SELECT 1 WHERE to_regclass('{Wide.Legacy}') IS NOT NULL", ct));
+        Assert.Equal(0, logger.CountWarningsForTable(Wide.Parent));
+    }
+
+    /// <summary>#13436: a CHECK whose date cannot be read is not "already armed". Nothing moves it, so each step says so in the log.</summary>
+    [Fact]
+    public async Task ACheckWhoseBoundCannotBeRead_IsRefusedWithAWarning()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13436 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        var logger = new ListLogger();
+        await ExecAsync(connection, $"ALTER TABLE {Wide.Legacy} ADD CONSTRAINT {Wide.CheckName} CHECK (first_execution_time < 'infinity'::timestamp) NOT VALID", ct);
+
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Refused, (await QueryStoreIntervalPartitions.ArmAsync(connection, Wide, Now, logger, ct)).Outcome);
+        Assert.Equal(1, logger.CountWarningsForTable(Wide.Parent));
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Refused, (await QueryStoreIntervalPartitions.ConvergeUnpromotedAsync(connection, Wide, Now, logger, ct)).Outcome);
+        Assert.Equal(2, logger.CountWarningsForTable(Wide.Parent));
+    }
+
     [Fact]
     public async Task AnUpsertDuringValidate_Succeeds()
     {

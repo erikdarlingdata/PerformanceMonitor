@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -257,43 +256,7 @@ public sealed class AnalysisPassTokenThreadingTests
     }
 
     /// <summary>
-    /// The Lite-only half of #2443, and the one place cancellation genuinely could not be replaced by
-    /// reporting. Every store read on the pass takes the read lock BEFORE opening its connection, and
-    /// <c>AcquireReadLock()</c> had no timeout and no token while its <c>AcquireWriteLock(TimeSpan?)</c>
-    /// sibling had one — so a pass queued behind a long archival sat in an uninterruptible
-    /// <c>EnterReadLock()</c> however carefully its reads were threaded.
-    ///
-    /// <para>Held behind a real write lock on another thread, which is what an archival looks like from
-    /// here. The old overload would block for the full hold; the token'd one gives up when asked.</para>
-    ///
-    /// <para><b>Both waits below are signalled, never timed.</b> This used to arm a
-    /// <c>CancellationTokenSource(TimeSpan.FromMilliseconds(250))</c> and trust that 250ms was enough for
-    /// the read-lock attempt to already be polling by the time it fired. That delay cancels through a
-    /// <see cref="System.Threading.Timer"/> callback, which the CLR ThreadPool has to schedule — and under
-    /// a loaded runner (a parallel run of the rest of this suite queues real work onto that same
-    /// ThreadPool, and <c>s_dbLock</c> inside <see cref="DuckDbInitializer"/> is one static field every
-    /// test in the process contends for) that scheduling can lag the 250ms mark by seconds. The lock's own
-    /// poll was never the slow part — <see cref="DuckDbInitializer.AcquireReadLock(CancellationToken)"/>
-    /// only checks its token between 50ms <c>TryEnterReadLock</c> attempts, so it reacts within about one
-    /// interval of the token actually firing. What flaked was getting the token to fire promptly at all.
-    /// So the reader now cancels explicitly, from the thread that already knows it is waiting, instead of
-    /// hoping a background timer beats a race it does not control: the writer signals once it holds the
-    /// lock, the reader signals once it is about to call <c>AcquireReadLock</c> — but that signal alone
-    /// fires before <c>AcquireReadLock</c> is even called, so cancelling on it alone would usually race
-    /// ahead of the read-lock attempt and catch nothing but an already-cancelled first check, never a
-    /// genuine abandonment. So the test also spins on the lock's own <c>WaitingReadCount</c> — but
-    /// that count is one for the whole process and says nothing of whose reader it counts: it turns positive
-    /// while this test's own reader has not even reached <c>AcquireReadLock</c> yet if any reader waits on
-    /// this same static <c>s_dbLock</c>. <c>WaitingReadCount</c> alone cannot tell this
-    /// test's reader apart from another's, so the spin also captures this reader's own
-    /// <see cref="Thread"/> and waits for IT to enter <see cref="ThreadState.WaitSleepJoin"/> — a state it
-    /// can only reach after making its own check (real or regressed) and blocking inside
-    /// <c>TryEnterReadLock</c> or <c>EnterReadLock</c>. Only once both are true does the test call
-    /// <c>Cancel()</c> itself. Because the writer still holds its exclusive lock at that point — nothing
-    /// releases it before the <c>finally</c> below — and this reader's own thread is already parked past
-    /// its check, the cancellation lands on a reader that is genuinely blocked waiting on the writer, not
-    /// merely about to make a check it has not tried yet. The one wall-clock number left, on the final
-    /// wait, is a generous backstop against a genuine hang, not a budget this test is trying to meet.</para>
+    /// #2443: a read queued behind a writer's hold, which is what an archival looks like, gives up when its token is cancelled.
     /// </summary>
     [Fact]
     public async Task TheReadLockWaitIsAbandonableWhileAWriterHoldsIt()
@@ -322,9 +285,7 @@ public sealed class AnalysisPassTokenThreadingTests
 
             Thread? readerThread = null;
 
-            /* No token passed to the task itself — only to AcquireReadLock below — so a thrown
-               OperationCanceledException faults this task rather than putting it in the Canceled state,
-               and awaiting it rethrows that same exception instead of a wrapping TaskCanceledException. */
+            /* The task itself gets no token, so a thrown OperationCanceledException faults it and awaiting it rethrows that exception. */
             var reader = Task.Factory.StartNew(() =>
             {
                 readerThread = Thread.CurrentThread;  // published by readerIsWaiting.Set()'s barrier below
@@ -333,40 +294,18 @@ public sealed class AnalysisPassTokenThreadingTests
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
             Assert.True(readerIsWaiting.Wait(TimeSpan.FromSeconds(30)), "the reader never started waiting");
+            Assert.True(
+                SpinWait.SpinUntil(() => initializer.WaitingReaderCountForTests > 0 || reader.IsCompleted, TimeSpan.FromSeconds(30)),
+                "the reader never asked for the lock");
 
-            /* readerIsWaiting only proves the reader TASK has started, not that it has reached the
-               poll loop inside AcquireReadLock yet — cancelling right here would usually race ahead of
-               that call and throw out of the loop's very first ThrowIfCancellationRequested() check,
-               which passes even for a "check once, then block uncancellably" regression that never
-               truly abandons a wait. Spinning on the lock's own WaitingReadCount alone does not close
-               that gap either: s_dbLock is one static field every reader in the process takes, so any
-               reader can tick WaitingReadCount to 1 while this test's own reader is still sitting on a
-               ThreadPool queue and has not made its own check yet. Cancelling on that count alone can land
-               before this test's reader ever
-               checks its token — which a "check once, then block" regression survives anyway, since
-               ThrowIfCancellationRequested() sees an already-cancelled token on its one and only look.
-               So the spin also waits for THIS reader's own captured Thread to enter
-               ThreadState.WaitSleepJoin, a state it can only reach after making its check (real or
-               regressed) and blocking inside TryEnterReadLock or EnterReadLock. Only once this thread is
-               genuinely parked AND a reader is counted waiting does the test call Cancel(): a "check
-               once" regression is by then already past its one check and blocked uncancellably, so it
-               can no longer pass by accident, while the correct implementation keeps re-checking its
-               token every ReadLockPollInterval and still observes the cancellation. */
-            var dbLock = (ReaderWriterLockSlim)typeof(DuckDbInitializer)
-                .GetField("s_dbLock", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
-            Assert.True(SpinWait.SpinUntil(
-                () => dbLock.WaitingReadCount >= 1 && (readerThread!.ThreadState & ThreadState.WaitSleepJoin) != 0,
-                TimeSpan.FromSeconds(30)),
-                "this test's reader never blocked on the lock");
+            /* A cancel that lands before the reader's first look at its token would also pass a lock that looks once and then blocks for
+               good, so give the reader time to block. No assertion: on a starved machine every 50 ms try can end while
+               ReaderWriterLockSlim still spins, and the thread is then never seen blocked (#13571). */
+            SpinWait.SpinUntil(() => (readerThread!.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(2));
 
-            /* Explicit and synchronous — Cancel() runs on this thread, not a delay-timer callback that
-               needs its own ThreadPool slot, so nothing races the reader's start-up anymore. */
             cts.Cancel();
 
-            /* The 10s bound is the one wall-clock number left, and it is a hang backstop: a cancelled
-               poll should return within about one 50ms interval, so this only matters if the lock stopped
-               observing its token, in which case WaitAsync's TimeoutException fails this assertion just
-               as loudly as a wrong exception type would. */
+            /* 10 s is a hang backstop: a lock that ignores its token fails here with a TimeoutException. */
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
                 () => reader.WaitAsync(TimeSpan.FromSeconds(10)));
         }

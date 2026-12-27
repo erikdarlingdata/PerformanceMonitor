@@ -177,7 +177,8 @@ SELECT
     MAX(total_elapsed_time_ms) AS max_elapsed_ms,
     COUNT(CASE WHEN dop > 1 THEN 1 END) AS parallel_count,
     MAX(dop) AS max_dop,
-    COUNT(DISTINCT session_id) AS distinct_sessions
+    COUNT(DISTINCT session_id) AS distinct_sessions,
+    {FactCollectorHelpers.PageLatchUpDatabaseColumns}
 FROM query_snapshots
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -211,7 +212,7 @@ AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramN
             var maxDop = reader.IsDBNull(5) ? 0L : ToInt64(reader.GetValue(5));
             var distinctSessions = reader.IsDBNull(6) ? 0L : ToInt64(reader.GetValue(6));
 
-            facts.Add(new Fact
+            var activeFact = new Fact
             {
                 Source = "queries",
                 Key = "ACTIVE_QUERIES",
@@ -227,7 +228,9 @@ AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramN
                     ["max_dop"] = maxDop,
                     ["distinct_sessions"] = distinctSessions
                 }
-            });
+            };
+            FactCollectorHelpers.AddPageLatchUpDatabases(activeFact.Metadata, reader, 7);
+            facts.Add(activeFact);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {

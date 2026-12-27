@@ -3583,7 +3583,7 @@ internal static class PgDisplay
 
     /// <summary>The line above the Patroni grids, empty when there is nothing to say.</summary>
     internal static string PatroniNote(
-        DarlingPgPatroniReader.PgPatroniSnapshot? snapshot, DarlingPgPatroniReader.PgPatroniRun? run, DateTime nowUtc)
+        DarlingPgPatroniReader.PgPatroniSnapshot? snapshot, DarlingPgPatroniReader.PgPatroniRun? run, DateTime endUtc)
     {
         var lines = new List<string>();
         if (snapshot?.Paused == true)
@@ -3591,7 +3591,10 @@ internal static class PgDisplay
             lines.Add("Failover is paused.");
         }
 
-        if (snapshot is not null && nowUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter)
+        /* A range can end later today, and the age of a snapshot is never measured from a time that has not come yet. */
+        var nowUtc = DateTime.UtcNow;
+        var asOfUtc = endUtc < nowUtc ? endUtc : nowUtc;
+        if (snapshot is not null && asOfUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter)
         {
             lines.Add($"Last read {SnapshotTime(snapshot.CollectionTimeUtc)}, more than 5 minutes ago.");
         }
@@ -3603,7 +3606,7 @@ internal static class PgDisplay
 
         if (snapshot is null && lines.Count == 0)
         {
-            lines.Add("No Patroni snapshot is stored yet.");
+            lines.Add("No Patroni snapshot is stored up to this time.");
         }
 
         return string.Join(" ", lines);

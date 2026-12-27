@@ -589,6 +589,8 @@ export const READ_FIELDS = {
   get_pg_patroni: {
     table: {
       rowsKey: "members",
+      stampKey: "collected_at",
+      noteQuiet: true,
       emptyText: "No Patroni member is stored for this server.",
       columns: [
         { key: "name", label: "Member" },

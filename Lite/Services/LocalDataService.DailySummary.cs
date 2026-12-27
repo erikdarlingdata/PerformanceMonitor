@@ -180,8 +180,9 @@ SELECT
       + (CASE WHEN m.d IS NULL THEN 0 ELSE 1 END) AS signal_sources_present,
     /* #5644: the day's blocked-process REPORT rows (DMV snapshot rows on the fallback), from the SAME source and day
        bucket as blocking_events, which counts WAITS. The health band's count tiers were measured in reports per
-       server-hour, so the band reads this column; every displayed count stays blocking_events. Appended LAST. */
-    CASE WHEN COALESCE(b.c, 0) > 0 THEN b.reports ELSE COALESCE(dm.reports, 0) END AS blocking_reports
+       server-hour, so the band reads this column; every displayed count stays blocking_events. */
+    CASE WHEN COALESCE(b.c, 0) > 0 THEN b.reports ELSE COALESCE(dm.reports, 0) END AS blocking_reports,
+    COALESCE(b.c, 0) > 0 AS blocking_from_reports
 FROM day_spine s
 LEFT JOIN waits w ON w.d = s.d
 LEFT JOIN queries q ON q.d = s.d
@@ -295,7 +296,7 @@ ORDER BY s.d";
             var watches = await JudgeWatchedDaysAsync(serverId, judged.ConvertAll(r => r.SummaryDate.Date), referenceUtc, formatTime);
             foreach (var row in judged)
             {
-                row.Watch = watches.GetValueOrDefault(row.SummaryDate.Date);
+                row.Watch = watches.GetValueOrDefault(row.SummaryDate.Date)?.CountedFrom(row.BlockingFromReports, !row.BlockingFromReports);
                 row.DataState = DailySummaryRetention.WithWatch(row.DataState, row.Watch);
                 row.HealthBand = DailyHealthBandCalculator.Classify(row.ToSignals());
             }
@@ -392,6 +393,7 @@ ORDER BY s.d";
             SignalSourcesPresent = reader.IsDBNull(13) ? 0 : Convert.ToInt32(reader.GetValue(13)),
             /* #5644: the report count the band reads (blocking_events counts WAITS), after signal_sources_present. */
             BlockingReports = reader.IsDBNull(14) ? 0L : Convert.ToInt64(reader.GetValue(14)),
+            BlockingFromReports = !reader.IsDBNull(15) && reader.GetBoolean(15),
             HasData = true,
         };
         if (scopedDeadlocks != null)
@@ -426,6 +428,9 @@ public class DailySummaryRow
     /// <see cref="BlockingEvents"/>, the count of WAITS. <c>null</c> on a hand-built row, which bands its
     /// <see cref="BlockingEvents"/>.</summary>
     public long? BlockingReports { get; set; }
+
+    /// <summary>True when the blocking count comes from blocked process reports, false when it comes from the DMV snapshots (#13486).</summary>
+    public bool BlockingFromReports { get; set; }
     public long HighCpuEvents { get; set; }
     public long MemoryPressureEvents { get; set; }
     public long MemoryCriticalEvents { get; set; }

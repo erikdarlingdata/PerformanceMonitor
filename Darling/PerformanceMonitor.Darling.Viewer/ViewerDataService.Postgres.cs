@@ -792,12 +792,12 @@ LIMIT 1";
             CreatePgQueryDetailGate(server, startUtc, endUtc), null, cancellationToken);
     }
 
-    /// <summary>Which instrument is feeding this server's sampled waits (#3604) — the collector's own recorded
-    /// arm, so the panel note can say whether the grid is the extension's 10 ms profile or the service's
+    /// <summary>Which instrument wrote the range's sampled waits (#3604, #13454), or the collector's own recorded
+    /// arm when the range holds none, so the panel note can say whether the grid is the extension's 10 ms profile or the service's
     /// one-second floor. Null when no cycle has recorded one.</summary>
     public Task<DarlingPgWaitSamplingReader.WaitInstrumentState?> GetPgWaitInstrumentAsync(
-        int serverId, CancellationToken cancellationToken = default) =>
-        DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(_dataSource, serverId, cancellationToken);
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
 
     /// <summary>
     /// #8913: the optional extensions this server's newest census shows as absent, the fact that turns an Aurora server's kernel and
@@ -924,19 +924,19 @@ LIMIT 1";
 
     private const int PatroniPromotionsShown = 20;
 
-    /// <summary>The newest Patroni snapshot, the timeline history and the newest run of each collector (#12875), or null for a server with no Patroni address.</summary>
+    /// <summary>The newest Patroni snapshot at or before <paramref name="endUtc"/>, the timeline history and the newest run of each collector (#12875), or null for a server with no Patroni address.</summary>
     public async Task<PgPatroniPanelRead?> GetPgPatroniAsync(
-        int serverId, CancellationToken cancellationToken = default)
+        int serverId, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         if (!await DarlingPgPatroniReader.HasAddressAsync(_dataSource, serverId, cancellationToken))
         {
             return null;
         }
 
-        var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, cancellationToken);
-        var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, cancellationToken);
-        var historyRun = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, cancellationToken);
-        var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, PatroniPromotionsShown + 1, cancellationToken);
+        var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, endUtc, cancellationToken);
+        var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, endUtc, cancellationToken);
+        var historyRun = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, endUtc, cancellationToken);
+        var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, PatroniPromotionsShown + 1, endUtc, cancellationToken);
         await Task.WhenAll(snapshot, run, history, historyRun);
         var (promotions, truncated) = McpHelpers.BoundPage(await history, PatroniPromotionsShown);
         return new PgPatroniPanelRead(await snapshot, await run, promotions, await historyRun, truncated);
