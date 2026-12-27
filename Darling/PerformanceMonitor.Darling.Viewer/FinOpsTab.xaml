@@ -561,6 +561,7 @@
                             <ui:TimeRangePicker x:Name="FinOpsResourceUsageTimeRangeCombo" Compact="True" VerticalAlignment="Center" RangeChanged="FinOpsResourceUsageTimeRange_Changed"/>
                             <Button Content="Refresh" Click="FinOpsRefreshDatabaseResources_Click" Margin="4,0,0,0" Padding="10,4" MinWidth="70"/>
                             <TextBlock x:Name="FinOpsDbResourcesCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
+                            <TextBlock x:Name="FinOpsDbResourcesNote" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                         </StackPanel>
                         <Grid Grid.Row="1" Margin="10,0,10,10">
                             <DataGrid x:Name="FinOpsDatabaseResourcesDataGrid" Style="{StaticResource DarkGrid}" RowStyle="{StaticResource FinOpsRowStyle}" HorizontalScrollBarVisibility="Auto">
