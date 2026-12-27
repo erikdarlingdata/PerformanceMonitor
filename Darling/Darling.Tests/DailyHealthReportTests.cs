@@ -265,6 +265,27 @@ public sealed class DailyHealthReportTests
         Assert.True(quiet.IsQuiet);
     }
 
+    /// <summary>#13309: a fixed drive that holds no database files has no known size, so neither form shows a total or a percent for it.</summary>
+    [Fact]
+    public void ADriveWithoutASize_ShowsItsFreeSpaceOnly_InBothForms()
+    {
+        var card = new FleetServerCard { ServerId = 10, DisplayName = "sql-3", ServerName = "sql-3", Band = FleetHealthBand.Healthy, IsOnline = true };
+        var section = DailyHealthReportBuilder.AssembleServer(
+            card, null, null, [new() { MountPoint = "C:\\", FreeMb = 3_072, SizeUnknown = true }], lowDiskPercent: 10, lowDiskGb: 5);
+        var data = Data(section);
+
+        var textLine = Assert.Single(DailyHealthReportRenderer.Text(data).Split('\n'), l => l.Contains("C:\\", StringComparison.Ordinal));
+        Assert.Contains("3 GB", textLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("%", textLine, StringComparison.Ordinal);
+
+        var html = DailyHealthReportRenderer.Html(data);
+        var cell = html[html.IndexOf("C:\\", StringComparison.Ordinal)..];
+        cell = cell[..cell.IndexOf('<', StringComparison.Ordinal)];
+        Assert.Contains("3 GB", cell, StringComparison.Ordinal);
+        Assert.DoesNotContain("%", cell, StringComparison.Ordinal);
+        Assert.DoesNotContain("0 GB", cell, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheEmail_ListsOverdueProtectionOnce_InItsOwnSection_NotInTheReasonLine()
     {
