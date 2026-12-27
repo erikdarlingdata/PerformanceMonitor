@@ -416,10 +416,10 @@ ORDER BY p.sessions DESC NULLS LAST, p.collection_time DESC NULLS LAST, p.query_
         }
     }
 
-    /// <summary>One blocked/blocking pair of a DMV blocking snapshot.</summary>
+    /// <summary>One blocked/blocking pair of a DMV blocking snapshot. <c>Scope</c> is what its session ids are unique in (#13667).</summary>
     public sealed record BlockingPair(
         DateTime CollectionTime, int BlockedSpid, int BlockingSpid, long WaitTimeMs, string? BlockingLogin, string? BlockingHost, string? BlockingApp,
-        string? BlockingSql, string? Database);
+        string? BlockingSql, string? Database, string Scope);
 
     /// <summary>
     /// For each time asked, the nearest <c>dmv_blocking_snapshots</c> row (written only while something is blocked) within
@@ -496,11 +496,12 @@ ORDER BY collection_time";
         }
 
         using var _q = TimeQuery("GetBlockingPairsAsync", "v_dmv_blocking_snapshots pairs (MCP)");
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         var sql = new StringBuilder(@"
 SELECT collection_time, blocked_spid, blocking_spid, COALESCE(wait_time_ms, 0), blocking_login_name, blocking_host_name,
-       blocking_client_app, blocking_sql_text, database_name
+       blocking_client_app, blocking_sql_text, database_name, /*SCOPE:*/ AS session_scope
 FROM v_dmv_blocking_snapshots
 WHERE server_id = $1
 AND   collection_time IN (");
@@ -513,7 +514,7 @@ AND   collection_time IN (");
             ordinal++;
         }
 
-        command.CommandText = sql.Append(')').ToString();
+        command.CommandText = ApplySessionScope(sql.Append(')').ToString(), perDatabase);
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
@@ -523,7 +524,7 @@ AND   collection_time IN (");
                 Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
                 reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5),
                 reader.IsDBNull(6) ? null : reader.GetString(6), reader.IsDBNull(7) ? null : reader.GetString(7),
-                reader.IsDBNull(8) ? null : reader.GetString(8)));
+                reader.IsDBNull(8) ? null : reader.GetString(8), reader.GetString(9)));
         }
 
         return pairs;

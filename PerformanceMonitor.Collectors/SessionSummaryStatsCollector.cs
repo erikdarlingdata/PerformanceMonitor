@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -18,8 +19,8 @@ namespace PerformanceMonitor.Collectors;
 /// A server-wide session summary from sys.dm_exec_sessions and sys.dm_exec_requests (port of install/36_collect_session_stats.sql),
 /// the connection-leak and idle-session signal: one aggregate row per collection, no deltas.
 /// <see cref="SessionStatsCollector"/> is one row per program_name.
-/// <para>Runs on every edition. On Azure SQL Database, sys.dm_exec_sessions with VIEW DATABASE STATE sees only the current database,
-/// and sys.dm_exec_requests only the current connection.</para>
+/// <para>Runs on every edition. On Azure SQL Database sys.dm_exec_sessions shows only the connected database, so one run reads every
+/// database and stores one row over all of them (#13667). The monitor's own sessions are not counted there.</para>
 /// </summary>
 public sealed class SessionSummaryStatsCollector : CollectorDefinitionBase<SessionSummaryStatsCollector.Row>
 {
@@ -41,7 +42,17 @@ public sealed class SessionSummaryStatsCollector : CollectorDefinitionBase<Sessi
         string? TopApplicationName,
         int? TopApplicationConnections,
         string? TopHostName,
-        int? TopHostConnections);
+        int? TopHostConnections)
+    {
+        /// <summary>Connections per program in one Azure SQL Database, for <see cref="MergePassRows"/>. Never stored.</summary>
+        public IReadOnlyList<NameCount> Programs { get; init; } = [];
+
+        /// <summary>Connections per host in one Azure SQL Database, for <see cref="MergePassRows"/>. Never stored.</summary>
+        public IReadOnlyList<NameCount> Hosts { get; init; } = [];
+    }
+
+    /// <summary>The connections of one program or one host.</summary>
+    public readonly record struct NameCount(string Name, int Connections);
 
     /* Ported verbatim from install/36_collect_session_stats.sql's SELECT (the point-in-time
        aggregate — one row, no GROUP BY). The only additions over the proc body are explicit
@@ -150,21 +161,185 @@ OUTER APPLY
 WHERE des.session_id > 50
 OPTION(RECOMPILE);";
 
+    /* One database of an Azure SQL Database server. The monitor's own sessions are left out: it connects to every database, so
+       each would count as a database with connections. The second and third result sets are every program and every host,
+       because the top one of the server need not be the top one of any database. */
+    private const string AzureQueryText = $@"
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+SELECT /* PerformanceMonitorLite */
+    total_sessions = CONVERT(integer, COUNT_BIG(*)),
+    running_sessions =
+        ISNULL
+        (
+            SUM
+            (
+                CASE
+                    WHEN des.status = N'running'
+                    THEN 1
+                    ELSE 0
+                END
+            ),
+            0
+        ),
+    sleeping_sessions =
+        ISNULL
+        (
+            SUM
+            (
+                CASE
+                    WHEN des.status = N'sleeping'
+                    THEN 1
+                    ELSE 0
+                END
+            ),
+            0
+        ),
+    background_sessions =
+        ISNULL
+        (
+            SUM
+            (
+                CASE
+                    WHEN des.is_user_process = 0
+                    THEN 1
+                    ELSE 0
+                END
+            ),
+            0
+        ),
+    dormant_sessions =
+        ISNULL
+        (
+            SUM
+            (
+                CASE
+                    WHEN des.status = N'dormant'
+                    THEN 1
+                    ELSE 0
+                END
+            ),
+            0
+        ),
+    idle_sessions_over_30min =
+        ISNULL
+        (
+            SUM
+            (
+                CASE
+                    WHEN des.status = N'sleeping'
+                    AND  des.last_request_end_time < DATEADD(MINUTE, -30, SYSDATETIME())
+                    AND  des.is_user_process = 1
+                    THEN 1
+                    ELSE 0
+                END
+            ),
+            0
+        ),
+    sessions_waiting_for_memory =
+        ISNULL
+        (
+            SUM
+            (
+                CASE
+                    WHEN der.wait_type LIKE N'%MEMORY%'
+                    THEN 1
+                    ELSE 0
+                END
+            ),
+            0
+        )
+FROM sys.dm_exec_sessions AS des
+LEFT JOIN sys.dm_exec_requests AS der
+  ON der.session_id = des.session_id
+WHERE des.session_id > 50
+AND   (des.program_name IS NULL OR des.program_name NOT LIKE N'{PerformanceMonitor.Common.MonitorApplicationNames.SqlProgramNameLikePattern}')
+OPTION(RECOMPILE);
+
+SELECT /* PerformanceMonitorLite */
+    program_name = des.program_name,
+    connection_count = CONVERT(integer, COUNT_BIG(*))
+FROM sys.dm_exec_sessions AS des
+WHERE des.session_id > 50
+AND   des.is_user_process = 1
+AND   des.program_name IS NOT NULL
+AND   (des.program_name IS NULL OR des.program_name NOT LIKE N'{PerformanceMonitor.Common.MonitorApplicationNames.SqlProgramNameLikePattern}')
+GROUP BY
+    des.program_name
+OPTION(RECOMPILE);
+
+SELECT /* PerformanceMonitorLite */
+    host_name = des.host_name,
+    connection_count = CONVERT(integer, COUNT_BIG(*))
+FROM sys.dm_exec_sessions AS des
+WHERE des.session_id > 50
+AND   des.is_user_process = 1
+AND   des.host_name IS NOT NULL
+AND   (des.program_name IS NULL OR des.program_name NOT LIKE N'{PerformanceMonitor.Common.MonitorApplicationNames.SqlProgramNameLikePattern}')
+GROUP BY
+    des.host_name
+OPTION(RECOMPILE);";
+
     public override string Name => "session_summary_stats";
 
     public override string TargetTable => "session_summary_stats";
 
     public override string? WatermarkColumn => null;
 
-    /// <summary>
-    /// Collects everywhere. On Azure SQL DB the counts are scoped (sessions to the current database, the memory-wait count to the
-    /// current connection).
-    /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
-    public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
+    /// <summary>
+    /// Azure SQL Database shows only the connected database's sessions, so the statement runs once in each database (#13667).
+    /// A server added with a database name has a list of that one database.
+    /// </summary>
+    public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    /// <summary>A pass over many databases stops starting new ones here, and its note says so. The first database is always read.</summary>
+    public override TimeSpan? PassWallClockBudget => TimeSpan.FromSeconds(40);
+
+    /// <summary>The databases of one pass are added up, so they are one write.</summary>
+    public override bool StoresPassAsOneBatch => true;
+
+    /// <summary>A database monitored as its own server is counted there.</summary>
+    public override bool SkipsSeparatelyMonitoredDatabases => true;
+
+    /// <summary>
+    /// One row over all databases. The top program and host are picked after the counts are added up, and a database counts as
+    /// one with connections when it had a session: its rows can name another database_id than its own.
+    /// </summary>
+    public override List<Row> MergePassRows(List<Row> rows)
+    {
+        var program = Top(rows.SelectMany(r => r.Programs));
+        var host = Top(rows.SelectMany(r => r.Hosts));
+
+        return
+        [
+            new Row(
+                TotalSessions: rows.Sum(r => r.TotalSessions),
+                RunningSessions: rows.Sum(r => r.RunningSessions),
+                SleepingSessions: rows.Sum(r => r.SleepingSessions),
+                BackgroundSessions: rows.Sum(r => r.BackgroundSessions),
+                DormantSessions: rows.Sum(r => r.DormantSessions),
+                IdleSessionsOver30Min: rows.Sum(r => r.IdleSessionsOver30Min),
+                SessionsWaitingForMemory: rows.Sum(r => r.SessionsWaitingForMemory),
+                DatabasesWithConnections: rows.Count(r => r.TotalSessions > 0),
+                TopApplicationName: program?.Name,
+                TopApplicationConnections: program?.Connections,
+                TopHostName: host?.Name,
+                TopHostConnections: host?.Connections),
+        ];
+    }
+
+    /* Names compare without case, as the server collation of Azure SQL Database does. Equal counts go by name, so the answer is stable. */
+    private static NameCount? Top(IEnumerable<NameCount> counts) =>
+        counts.GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (NameCount?)new NameCount(g.Key, g.Sum(c => c.Connections)))
+            .OrderByDescending(c => c!.Value.Connections)
+            .ThenBy(c => c!.Value.Name, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault();
+
+    public override CollectorQuery BuildQuery(CollectorContext context) =>
+        new(context.Target.IsAzureSqlDb ? AzureQueryText : QueryText);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -184,6 +359,11 @@ OPTION(RECOMPILE);";
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
+        if (context.Target.IsAzureSqlDb)
+        {
+            return await ReadAzureDatabaseAsync(reader, cancellationToken);
+        }
+
         var rows = new List<Row>();
 
         while (await reader.ReadAsync(cancellationToken))
@@ -206,6 +386,51 @@ OPTION(RECOMPILE);";
         }
 
         return rows;
+    }
+
+    private static async ValueTask<List<Row>> ReadAzureDatabaseAsync(DbDataReader reader, CancellationToken cancellationToken)
+    {
+        var rows = new List<Row>();
+
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return rows;
+        }
+
+        var row = new Row(
+            TotalSessions: reader.GetInt32(0),
+            RunningSessions: reader.GetInt32(1),
+            SleepingSessions: reader.GetInt32(2),
+            BackgroundSessions: reader.GetInt32(3),
+            DormantSessions: reader.GetInt32(4),
+            IdleSessionsOver30Min: reader.GetInt32(5),
+            SessionsWaitingForMemory: reader.GetInt32(6),
+            DatabasesWithConnections: 0,
+            TopApplicationName: null,
+            TopApplicationConnections: null,
+            TopHostName: null,
+            TopHostConnections: null);
+
+        var programs = await ReadCountsAsync(reader, cancellationToken);
+        var hosts = await ReadCountsAsync(reader, cancellationToken);
+
+        rows.Add(row with { Programs = programs, Hosts = hosts });
+        return rows;
+    }
+
+    private static async Task<List<NameCount>> ReadCountsAsync(DbDataReader reader, CancellationToken cancellationToken)
+    {
+        var counts = new List<NameCount>();
+
+        if (await reader.NextResultAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                counts.Add(new NameCount(reader.GetString(0), reader.GetInt32(1)));
+            }
+        }
+
+        return counts;
     }
 
     public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)

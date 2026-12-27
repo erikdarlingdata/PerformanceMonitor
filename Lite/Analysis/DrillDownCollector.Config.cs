@@ -35,6 +35,7 @@ ORDER BY database_name";
 
     private async Task CollectConfigIssues(AnalysisFinding finding, AnalysisContext context)
     {
+        var sessionScope = await new LocalDataService(_duckDb).SessionScopeAsync(context.ServerId);
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -66,7 +67,7 @@ ORDER BY database_name";
 
         var rcsiOff = rows.Where(r => !r.Rcsi && r.Database.Length > 0).Select(r => r.Database).ToList();
         var figures = rcsiOff.Count > 0
-            ? await CollectRcsiInactionFigures(connection, rcsiOff, context)
+            ? await CollectRcsiInactionFigures(connection, rcsiOff, context, sessionScope)
             : new RcsiFigureAccumulator();
 
         var items = new List<object>();
@@ -134,7 +135,7 @@ ORDER BY database_name";
        attributed by the victim process's database (deadlocks.database_name); a row with no database counts for
        none. */
     private async Task<RcsiFigureAccumulator> CollectRcsiInactionFigures(
-        DuckDBConnection connection, List<string> databases, AnalysisContext context)
+        DuckDBConnection connection, List<string> databases, AnalysisContext context, Func<string, string> sessionScope)
     {
         var figures = new RcsiFigureAccumulator();
         foreach (var d in databases)
@@ -144,15 +145,15 @@ ORDER BY database_name";
 
         using (var cmd = connection.CreateCommand())
         {
-            cmd.CommandText = @"
+            cmd.CommandText = sessionScope(@"
 WITH " + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "waits",
-                @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, database_name, lock_mode
+                @"SELECT /*SCOPE:ev.*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms, database_name, lock_mode
     FROM " + StoredEventCopies.BlockedProcessReports(
-                    "server_id = $1 AND event_time >= $2 AND event_time <= $3 AND lower(database_name) IN (" + names + ")") + @" AS ev") + @"
+                    "server_id = $1 AND event_time >= $2 AND event_time <= $3 AND lower(database_name) IN (" + names + ")") + @" AS ev", new[] { "session_scope" }) + @"
 SELECT lower(database_name) AS database_name, lock_mode, COUNT(*) AS wait_count
 FROM waits
-GROUP BY lower(database_name), lock_mode";
+GROUP BY lower(database_name), lock_mode");
             AddWindow(cmd, context, lowered);
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             while (await reader.ReadAsync(context.CancellationToken))

@@ -2188,6 +2188,66 @@ public sealed class AlertEngineTests
         }
     }
 
+    /// <summary>
+    /// #13667: on Azure SQL Database one run can miss the database that was blocked, and a quiet snapshot of another database, or a stale one,
+    /// says nothing about it. The alert clears once that database was read. An engine whose run reads the whole server clears at once.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task BlockingWait_StaysOpenUntilTheBlockedDatabaseWasReadAgain(bool azure, bool stale)
+    {
+        var h = new Harness();
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingWaitSecondsThreshold = 60;
+        var blockedAt = h.Now.AddSeconds(-5);
+        var newestRun = blockedAt;
+        var shopRead = blockedAt;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, newestRun, 1,
+            azure ? new Dictionary<string, DateTime?> { ["shop"] = shopRead, ["ledger"] = newestRun } : null);
+        h.Adapter.BlockingWait = new CurrentBlockingWaitResult(blockedAt, 600_000, 2, true, 1) { BlockedDatabases = azure ? ["shop"] : [] };
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal("Blocking Wait Time", Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        h.Now = h.Now.AddMinutes(5);
+        newestRun = h.Now.AddSeconds(-5);
+        h.Adapter.BlockingWait = stale
+            ? h.Adapter.BlockingWait with { SnapshotIsFresh = false }
+            : new CurrentBlockingWaitResult(newestRun, 1_000, 1, true, 1) { BlockedDatabases = azure ? ["ledger"] : [] };
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal(azure ? 0 : 1, h.Resolutions.Count);
+
+        shopRead = newestRun;
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Single(h.Resolutions);
+    }
+
+    /// <summary>#13667: session 82 blocked in one database and session 82 blocking in another are two waits of one session each, not a chain.</summary>
+    [Theory]
+    [InlineData("shop", "ledger", 1)]
+    [InlineData("", "", 2)]
+    public async Task Blocking_TheLongestChain_StaysInsideOneSessionScope(string first, string second, int chain)
+    {
+        var h = NewDefaultsHarness();
+        h.Settings.BlockingCountThreshold = 2;
+        BlockedProcessAlertRow Row(int blocked, int blocking, string scope)
+        {
+            var row = TimedBlockingRow(blocked, 2_000);
+            row.BlockingSpid = blocking;
+            row.SessionScope = scope;
+            return row;
+        }
+
+        h.Adapter.Blocking.Add(Row(82, 60, first));
+        h.Adapter.Blocking.Add(Row(90, 82, second));
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var held = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Contains($"longest chain {chain}", held.Hold!.Reason, StringComparison.Ordinal);
+    }
+
     /* ---------------- blocking ---------------- */
 
     [Fact]
