@@ -2516,7 +2516,7 @@
                                 <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,4">
                                     <Button Content="Top Clerks" Click="MemoryClerkSelectTop_Click" Padding="6,2" Margin="0,0,4,0" FontSize="11"/>
                                     <Button Content="Clear All" Click="MemoryClerkClearAll_Click" Padding="6,2" FontSize="11"/>
-                                    <TextBlock x:Name="MemoryClerkCountText" Text="0 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                    <TextBlock x:Name="MemoryClerkCountText" Text="0 / 20 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                 </StackPanel>
                                 <Grid Grid.Row="1" Margin="0,0,0,4">
                                     <TextBox x:Name="MemoryClerkSearchBox" TextChanged="MemoryClerkSearch_TextChanged" Padding="4,2"/>
@@ -3291,6 +3291,7 @@
                         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,4">
                             <Button Content="Select All" Click="PerfmonSelectAll_Click" Padding="6,2" Margin="0,0,4,0" FontSize="11"/>
                             <Button Content="Clear All" Click="PerfmonClearAll_Click" Padding="6,2" FontSize="11"/>
+                            <TextBlock x:Name="PerfmonCountText" Text="0 / 12 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap" MaxWidth="120"/>
                         </StackPanel>
                         <Grid Grid.Row="2" Margin="0,0,0,4">
                             <TextBox x:Name="PerfmonSearchBox" TextChanged="PerfmonSearch_TextChanged" Padding="4,2"/>
