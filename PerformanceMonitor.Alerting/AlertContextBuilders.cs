@@ -1170,12 +1170,14 @@ public static class AlertContextBuilders
     public const int CapacityCardItems = 5;
 
     private const string VolumeHeadingEnd = "% Free";
+    private const string SizeUnknownHeadingEnd = " GB Free";
     private const string PvsHeadingEnd = "% of database";
 
     /// <summary>True when the card listed as many volumes or databases as it can, so more may have been breached. The
     /// per-incident items a card also carries are not counted.</summary>
     public static bool CapacityCardWasFull(IReadOnlyList<string> headings) =>
-        headings.Count(h => h.EndsWith(VolumeHeadingEnd, StringComparison.Ordinal) || h.EndsWith(PvsHeadingEnd, StringComparison.Ordinal))
+        headings.Count(h => h.EndsWith(VolumeHeadingEnd, StringComparison.Ordinal) || h.EndsWith(PvsHeadingEnd, StringComparison.Ordinal)
+                || h.EndsWith(SizeUnknownHeadingEnd, StringComparison.Ordinal))
             >= CapacityCardItems;
 
     /// <summary>The percent a capacity card's heading shows for <paramref name="name"/> (<c>"E:\: 6% Free"</c>,
@@ -1186,7 +1188,7 @@ public static class AlertContextBuilders
         var lead = name + ": ";
         foreach (var heading in headings)
         {
-            if (!heading.StartsWith(lead, StringComparison.Ordinal))
+            if (!heading.StartsWith(lead, StringComparison.Ordinal) || heading.EndsWith(SizeUnknownHeadingEnd, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -1198,16 +1200,39 @@ public static class AlertContextBuilders
         return false;
     }
 
+    /// <summary>The free GB a card's heading shows for a drive without a known size (<c>"C:\: 3.0 GB Free"</c>).</summary>
+    public static bool TryReadHeadingFreeGb(IReadOnlyList<string> headings, string name, out double freeGb)
+    {
+        freeGb = 0;
+        var lead = name + ": ";
+        foreach (var heading in headings)
+        {
+            if (heading.StartsWith(lead, StringComparison.Ordinal) && heading.EndsWith(SizeUnknownHeadingEnd, StringComparison.Ordinal)
+                && heading.Length > lead.Length + SizeUnknownHeadingEnd.Length)
+            {
+                return double.TryParse(heading[lead.Length..^SizeUnknownHeadingEnd.Length], NumberStyles.Float, CultureInfo.InvariantCulture, out freeGb);
+            }
+        }
+
+        return false;
+    }
+
     /* Returns the volumes whose free space is under the configured % or GB threshold (a 0 threshold
-       disables that dimension), worst (lowest free %) first, so the alert names the tightest volume. */
+       disables that dimension), worst (lowest free %) first, so the alert names the tightest volume.
+       #13309: a drive without a known size has no percent, so it goes before the first volume with more free GB. */
     public static List<VolumeFreeSpaceInfo> GetBreachedVolumes(List<VolumeFreeSpaceInfo> volumes, double thresholdPercent, double thresholdGb)
     {
         double pct = thresholdPercent;
         double gb = thresholdGb;
-        return volumes
-            .Where(v => (pct > 0 && v.FreePercent < pct) || (gb > 0 && v.FreeGb < gb))
-            .OrderBy(v => v.FreePercent)
-            .ToList();
+        var low = volumes.Where(v => (pct > 0 && v.FreePercent < pct) || (gb > 0 && v.FreeGb < gb)).ToList();
+        var breached = low.Where(v => !v.SizeUnknown).OrderBy(v => v.FreePercent).ToList();
+        foreach (var drive in low.Where(v => v.SizeUnknown).OrderBy(v => v.FreeGb))
+        {
+            var before = breached.FindIndex(v => v.FreeGb > drive.FreeGb);
+            breached.Insert(before < 0 ? breached.Count : before, drive);
+        }
+
+        return breached;
     }
 
     public static string FormatLowDiskThreshold(double thresholdPercent, double thresholdGb)
@@ -1231,8 +1256,10 @@ public static class AlertContextBuilders
             context.Details.Add(new AlertDetailItem
             {
                 OwnerDedupKey = VolumeFreeSpaceIncident(serverName, v)?.DedupKey, /* #10433 */
-                Heading = $"{v.MountPoint}: {v.FreePercent:F0}{VolumeHeadingEnd}",
-                Fields = new()
+                Heading = v.SizeUnknown
+                    ? string.Create(CultureInfo.InvariantCulture, $"{v.MountPoint}: {v.FreeGb:F1}{SizeUnknownHeadingEnd}")
+                    : $"{v.MountPoint}: {v.FreePercent:F0}{VolumeHeadingEnd}",
+                Fields = v.SizeUnknown ? new() { ("Free Space", $"{v.FreeGb:F1} GB") } : new()
                 {
                     ("Free Space", $"{v.FreeGb:F1} GB"),
                     ("Total Size", $"{v.TotalMb / 1024.0:F1} GB"),
