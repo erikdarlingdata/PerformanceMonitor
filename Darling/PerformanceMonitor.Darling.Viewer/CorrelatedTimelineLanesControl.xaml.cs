@@ -21,11 +21,8 @@
  *     mode-aware Server/Local/UTC zone (ViewerTimeHelper.CurrentDisplayZone) only draws the tick labels and
  *     the crosshair label (Server mode uses the collected server time zone or
  *     server_properties.utc_offset_minutes, matching Lite's per-server ServerTimeHelper shift).
- *     The CPU lane's sample_time is the monitored server's LOCAL wall clock, so GetCpuUtilizationAsync
- *     de-skews it to naive UTC in SQL before it is plotted too (#1262: per-batch offset =
- *     round(MAX(sample_time) over the batch - collection_time) to 15 min, recovered from the batch — a
- *     data correction independent of the display mode). The CPU lane therefore aligns with the
- *     collection_time lanes on any server timezone; a UTC server is unchanged.
+ *     The CPU lane plots the UTC time each sample was measured, which GetCpuUtilizationAsync works out in SQL
+ *     (CpuSampleTimeSql), so it aligns with the collection_time lanes whatever the server's clock and zone.
  * Deliberately dropped for v1 (noted in the PR): Lite's comparison-range ghost-line overlay (the whole
  * comparisonRange block, AddGhostLine, ComparisonLabel). The "Show Active Queries at This Time"
  * drill-down event is wired by the host ServerTab — ViewerServerTab.xaml.cs subscribes

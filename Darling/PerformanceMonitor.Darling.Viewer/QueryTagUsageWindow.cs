@@ -36,6 +36,8 @@ public sealed class QueryTagUsageWindow : Window
     internal StackPanel TablesPanel => _tables;
     internal string MessageText => _message.Text;
     private IReadOnlyList<Storage.QueryTagNode> _tags = [];
+    private int? _pickedTag;
+    private bool _fillingTags;
     private bool _loading;
     private readonly Dictionary<int, DateTime?> _dataStarts = [];
     private readonly PerformanceMonitor.Ui.NewestChoiceRead _reads = new();
@@ -77,7 +79,14 @@ public sealed class QueryTagUsageWindow : Window
 
         _scope.SelectionChanged += async (_, _) => await LoadAsync();
         _range.RangeChanged += async (_, _) => await LoadAsync();
-        _tag.SelectionChanged += async (_, _) => await LoadAsync();
+        _tag.SelectionChanged += async (_, _) =>
+        {
+            if (!_fillingTags)
+            {
+                _pickedTag = QueryTagUsageView.FilterFor(_tags, _tag.SelectedItem as string);
+                await LoadAsync();
+            }
+        };
         Loaded += async (_, _) => await LoadAsync();
     }
 
@@ -172,16 +181,44 @@ public sealed class QueryTagUsageWindow : Window
         return new Answer(data, scope, allServers, rangeHours, notCollected, await _data.GetQueryStoreNotCollectedAsync(data, servers, notCollected), null);
     }
 
-    private void Draw(Answer answer)
+    /// <summary>
+    /// #13505: fills the picker with the tags of the newest read and keeps the picked tag by its id, under the path it has now.
+    /// Starts no read. Returns the sentence for a picked tag that is gone (every tag is then picked), else null.
+    /// </summary>
+    internal string? FillTags(IReadOnlyList<Storage.QueryTagNode> tags)
     {
-        if (_tag.Items.Count <= 1)
+        string? path = null;
+        string? gone = null;
+        if (_pickedTag is int id && !QueryTagUsageView.Paths(tags).TryGetValue(id, out path))
         {
-            _tags = answer.Data.Tags;
-            var choices = QueryTagUsageView.Choices(_tags);
-            _tag.ItemsSource = choices;
-            _tag.SelectedItem = QueryTagUsageView.AllChoice;
+            gone = PerformanceMonitor.Common.QueryTagUsageLabels.PickedTagGone(_tag.SelectedItem as string);
+            _pickedTag = null;
         }
 
+        _fillingTags = true;
+        try
+        {
+            _tags = tags;
+            _tag.ItemsSource = QueryTagUsageView.Choices(tags);
+            _tag.SelectedItem = path ?? QueryTagUsageView.AllChoice;
+        }
+        finally
+        {
+            _fillingTags = false;
+        }
+
+        return gone;
+    }
+
+    private void Draw(Answer answer)
+    {
+        var gone = FillTags(answer.Data.Tags);
+        DrawTables(answer);
+        _message.Text = PerformanceMonitor.Common.QueryTagUsageLabels.JoinNotes(gone, _message.Text) ?? string.Empty;
+    }
+
+    private void DrawTables(Answer answer)
+    {
         if (answer.Sentence is not null)
         {
             _message.Text = answer.Sentence;
@@ -189,7 +226,7 @@ public sealed class QueryTagUsageWindow : Window
             return;
         }
 
-        var filter = QueryTagUsageView.FilterFor(answer.Data.Tags, _tag.SelectedItem as string);
+        var filter = _pickedTag;
         Render(QueryTagUsageView.Build(answer.Data, answer.Scope, answer.AllServers, filter, notCollected: answer.NotCollected, queryStoreNotCollected: answer.QueryStoreNotCollected, rangeHours: answer.RangeHours));
     }
 
@@ -253,7 +290,7 @@ public sealed class QueryTagUsageWindow : Window
             var untaggedOnly = table.Status == "ok" && table.Rows is [{ Kind: "untagged" }, { Kind: "total" }];
             if (untaggedOnly)
             {
-                var line = new TextBlock { Text = PerformanceMonitor.Common.QueryTagUsageLabels.UntaggedLine(table.Columns, table.Rows[0].Cells), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) };
+                var line = new TextBlock { Text = PerformanceMonitor.Common.QueryTagUsageLabels.UntaggedLine(table.Columns, table.Rows[0].Cells, table.Rows[1].Cells), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) };
                 line.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundMutedBrush");
                 _tables.Children.Add(line);
             }

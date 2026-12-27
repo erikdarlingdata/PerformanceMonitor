@@ -199,6 +199,34 @@ public sealed class WebUnsavedEditsBehaviourTests
     }
 
     [Theory]
+    [InlineData("states", "OFFLINE")]
+    [InlineData("schedules", "5")]
+    public void AdminReset_ActsOnlyOnTheServerPicked_AndKeepsAnEditMadeWhileItRuns(string kind, string typed)
+    {
+        var run = Run(kind, "adminReset");
+        Assert.Empty(run.GetProperty("duringRead").EnumerateArray());
+        Assert.Equal("SRV1", Assert.Single(run.GetProperty("after").EnumerateArray()).GetString());
+        Assert.Equal(typed, run.GetProperty("typed").GetString());
+        Assert.True(run.GetProperty("unsaved").GetBoolean());
+    }
+
+    [Fact]
+    public void ResetToDefaults_KeepsOnlyTheFieldEditedWhileItRuns()
+    {
+        var run = Run("schedules", "adminResetOtherField");
+        Assert.Equal("1", run.GetProperty("every").GetString());
+        Assert.Equal("9", run.GetProperty("keep").GetString());
+    }
+
+    [Fact]
+    public void ARefusedStateReset_KeepsTheUnsavedEdit()
+    {
+        var run = Run("states", "adminResetRefused");
+        Assert.Equal("OFFLINE", run.GetProperty("typed").GetString());
+        Assert.True(run.GetProperty("unsaved").GetBoolean());
+    }
+
+    [Theory]
     [InlineData("settings", "#/admin/settings", "20")]
     [InlineData("daily", "#/admin/settings", "First")]
     [InlineData("protection", "#/admin/settings", "200")]
