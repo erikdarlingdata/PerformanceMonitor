@@ -46,29 +46,29 @@ ORDER BY measured.sqlserver_cpu_utilization DESC
 LIMIT 1";
 
     /// <summary>#7896: each request once, at its longest sample, before ranking and cutting to five, since snapshots
-    /// repeat a live request. A request is (session_id, request_id, request_no), request_no counting gaps over
+    /// repeat a live request. A request is (session_id, session_scope, request_id, request_no), request_no counting gaps over
     /// <see cref="PerformanceMonitor.Analysis.QueriesAtSpikeRequestKey.StartGapSeconds"/> between computed starts.
     /// NULLs group as one key. Lite's twin is DrillDownCollector.CollectQueriesAtSpike.</summary>
-    public const string QueriesAtSpikeSql = $@"
+    public static string QueriesAtSpikeSql => $@"
 SELECT collection_time, session_id, database_name, status,
        cpu_time_ms, total_elapsed_time_ms, logical_reads,
        wait_type, dop, parallel_worker_count,
        query_text
 FROM (
-    SELECT DISTINCT ON (session_id, request_id, request_no)
+    SELECT DISTINCT ON (session_id, session_scope, request_id, request_no)
            collection_time, session_id, database_name, status,
            cpu_time_ms, total_elapsed_time_ms, logical_reads,
            wait_type, dop, parallel_worker_count,
            query_text
     FROM (
         SELECT *,
-               SUM(new_request) OVER (PARTITION BY session_id, request_id, (request_start IS NULL)
+               SUM(new_request) OVER (PARTITION BY session_id, session_scope, request_id, (request_start IS NULL)
                                       ORDER BY request_start, collection_time
                                       ROWS UNBOUNDED PRECEDING) AS request_no
         FROM (
             SELECT *,
                    CASE WHEN request_start IS NULL THEN 0
-                        WHEN request_start - LAG(request_start) OVER (PARTITION BY session_id, request_id, (request_start IS NULL)
+                        WHEN request_start - LAG(request_start) OVER (PARTITION BY session_id, session_scope, request_id, (request_start IS NULL)
                                                                       ORDER BY request_start, collection_time)
                              <= INTERVAL '{PerformanceMonitor.Analysis.QueriesAtSpikeRequestKey.StartGapSeconds} seconds' THEN 0
                         ELSE 1
@@ -77,7 +77,7 @@ FROM (
                 SELECT collection_time, session_id, database_name, status,
                        cpu_time_ms, total_elapsed_time_ms, logical_reads,
                        wait_type, dop, parallel_worker_count,
-                       query_text, request_id,
+                       query_text, request_id, {SnapshotSessionScope.Of("")} AS session_scope,
                        collection_time - total_elapsed_time_ms * INTERVAL '1 millisecond' AS request_start
                 FROM v_query_snapshots
                 WHERE server_id = $1
@@ -88,7 +88,7 @@ FROM (
             ) AS spanned
         ) AS marked
     ) AS keyed
-    ORDER BY session_id, request_id, request_no, cpu_time_ms DESC, collection_time DESC
+    ORDER BY session_id, session_scope, request_id, request_no, cpu_time_ms DESC, collection_time DESC
 ) AS per_request
 ORDER BY cpu_time_ms DESC
 LIMIT 5";

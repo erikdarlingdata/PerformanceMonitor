@@ -5148,6 +5148,25 @@ function Get-CimInstance {
         Assert.Contains("underParent=False", answers);
     }
 
+    /// <summary>#13690: the install and the upgrade read sc.exe's own exit code, 0 for a service that exists and 1060 for one that does not.</summary>
+    [Trait("Platform", "Windows")]
+    [Theory]
+    [InlineData("powershell.exe")]
+    [InlineData("pwsh")]
+    public void ScLine_ReturnsTheExitCodeOfScExe(string shell)
+    {
+        foreach (var script in new[] { InstallScript, UpgradeScript })
+        {
+            var answers = RunProbeInShell(shell, ExtractFunction(script, "Invoke-ScLine") + """
+
+                1..10 | ForEach-Object { 'known=' + @(Invoke-ScLine 'query "EventLog"')[-1] }
+                'unknown=' + @(Invoke-ScLine 'query "pm13690 no such service"')[-1]
+                """);
+            Assert.Equal(10, answers.Count(a => a == "known=0"));
+            Assert.Contains("unknown=1060", answers);
+        }
+    }
+
     /// <summary>
     /// #5673: the upgrade's self-overwrite and source-is-install refusals also ask whether the two folders are the same
     /// folder on disk (volume serial number and file index), so a junction to the install folder reads as the install

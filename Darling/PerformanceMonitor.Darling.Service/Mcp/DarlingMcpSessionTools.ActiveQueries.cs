@@ -19,7 +19,7 @@ public sealed partial class DarlingMcpSessionTools
     private sealed record WaitView(
         string Kind, string Description, string? SortedBy, string Order, long Total,
         List<DarlingSessionReader.ActiveQueryRow> Rows,
-        Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo> Heads);
+        Dictionary<(DateTime, int, string), WaitDrillDownHelper.HeadBlockerInfo> Heads);
 
     /// <summary>The classification's sentence, without the dash the apps' windows show.</summary>
     private static string WaitDescription(WaitDrillDownHelper.WaitClassification waitClass) =>
@@ -46,14 +46,14 @@ public sealed partial class DarlingMcpSessionTools
 
         var heads = chains.ShownHeads;
         var byKey = (await DarlingSessionReader.GetHeadBlockerRowsAsync(postgres, serverId, chains, cancellationToken))
-            .GroupBy(r => (r.CollectionTime, r.SessionId)).ToDictionary(g => g.Key, g => g.First());
-        var rows = heads.Select(h => byKey.TryGetValue((h.CollectionTime, h.SessionId), out var row) ? row : HeadWithoutRequest(h)).ToList();
+            .GroupBy(r => chains.Key(r.CollectionTime, r.SessionId, r.DatabaseName)).ToDictionary(g => g.Key, g => g.First());
+        var rows = heads.Select(h => byKey.TryGetValue(chains.Key(h.CollectionTime, h.SessionId, h.DatabaseName), out var row) ? row : HeadWithoutRequest(h)).ToList();
         return (new WaitView("head_blockers", WaitDescription(waitClass) + cut, null, "blocked_session_count_desc", chains.Heads.Count, rows,
-            heads.ToDictionary(h => (h.CollectionTime, h.SessionId))), cut);
+            heads.Zip(rows).ToDictionary(p => (p.Second.CollectionTime, p.Second.SessionId, p.Second.DatabaseName ?? ""), p => p.First)), cut);
     }
 
     private static DarlingSessionReader.ActiveQueryRow HeadWithoutRequest(WaitDrillDownHelper.HeadBlockerInfo head) =>
-        new(head.CollectionTime, head.SessionId, null, head.StatusWithoutRequest, 0, 0, null, 0, 0, 0, null, 0, 0, 0, 0, 0, null, 0, null, null, null, null)
+        new(head.CollectionTime, head.SessionId, head.DatabaseName.Length == 0 ? null : head.DatabaseName, head.StatusWithoutRequest, 0, 0, null, 0, 0, 0, null, 0, 0, 0, 0, 0, null, 0, null, null, null, null)
         {
             IsHeadBlocker = true,
         };
@@ -65,7 +65,7 @@ public sealed partial class DarlingMcpSessionTools
     private static WaitView PageView(WaitDrillDownHelper.WaitClassification waitClass, DarlingSessionReader.ActiveQueriesPage page, string chainCut)
     {
         var description = WaitDescription(waitClass);
-        var noHeads = new Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo>();
+        var noHeads = new Dictionary<(DateTime, int, string), WaitDrillDownHelper.HeadBlockerInfo>();
         if (waitClass.Category == WaitDrillDownHelper.WaitCategory.Chain)
         {
             var newest = page.Rows.Count < page.PopulationCount

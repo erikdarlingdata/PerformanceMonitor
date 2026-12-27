@@ -630,6 +630,11 @@ public partial class ServerTab : UserControl
         await RefreshVisibleTabOnlyAsync();
     }
 
+    /// <summary>The window's collector service, which reads each database of an Azure SQL Database server for the live snapshot (#13661).</summary>
+    internal Func<RemoteCollectorService?>? CollectorService { get; set; }
+
+    private static readonly TimeSpan LiveSnapshotLimit = TimeSpan.FromSeconds(30);
+
     private LiveSnapshotLine? _liveSnapshotLine;
 
     /// <summary>#13614: the line beside the Live Snapshot button.</summary>
@@ -643,7 +648,12 @@ public partial class ServerTab : UserControl
 
         try
         {
-            var live = await StripReadAsync("LiveSnapshot", null, ReadLiveSnapshotAsync);
+            string? notRead = null;
+            var live = await StripReadAsync("LiveSnapshot", null, async () =>
+            {
+                (var rows, notRead) = await ReadLiveSnapshotAsync();
+                return rows;
+            });
             /* #13614: a time range picked after the click is the newer choice, so the live rows do not draw over it. */
             if (!LiveLine.IsStillWanted(RangePicker.Value))
             {
@@ -666,7 +676,7 @@ public partial class ServerTab : UserControl
             SetWindowTruncatedBanner(ActiveQueriesWindowTruncatedBanner, truncated: false, DateTime.UtcNow, GetPickerZone());
             /* #4766: the refresh instant is UTC now, worded in the tab's own display zone; the machine clock is
                neither the server's nor the mode's. */
-            LiveLine.LiveRows($"LIVE at {DisplayZone.Format(DateTime.UtcNow, GetPickerZone(), "HH:mm:ss")} ({results.Count} queries)");
+            LiveLine.LiveRows($"LIVE at {DisplayZone.Format(DateTime.UtcNow, GetPickerZone(), "HH:mm:ss")} ({results.Count} queries)" + (notRead is null ? "" : ". " + notRead));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -680,11 +690,33 @@ public partial class ServerTab : UserControl
         }
     }
 
-    /// <summary>Every session the server runs now.</summary>
-    private async Task<List<QuerySnapshotRow>> ReadLiveSnapshotAsync()
+    /// <summary>
+    /// Every session the server runs now, and what to say about databases that were not read. On Azure SQL Database each database is asked,
+    /// since the statement sees only the connected one (#13661). Everywhere else one statement sees the whole server.
+    /// </summary>
+    private async Task<(List<QuerySnapshotRow> Rows, string? NotRead)> ReadLiveSnapshotAsync()
     {
-        var connectionString = _credentialResolver.GetConnectionString(_server);
-        var builder = new SqlConnectionStringBuilder(connectionString)
+        var takenAt = DateTime.UtcNow;
+        if (_isAzureSqlDatabase && CollectorService?.Invoke() is { } collector)
+        {
+            var answer = await Task.Run(() => collector.ReadLiveSnapshotPerDatabaseAsync(
+                _server, LiveSnapshotLimit,
+                (perDatabase, name) => ReadLiveSnapshotRowsAsync(perDatabase, takenAt, name),
+                System.Threading.CancellationToken.None));
+            var rows = answer.Rows.OrderByDescending(r => r.CpuTimeMs).ToList();
+            AzureLiveRead.LimitPlans(
+                rows,
+                r => r.QueryPlan?.Length ?? 0,
+                r =>
+                {
+                    r.QueryPlan = null;
+                    r.HasQueryPlan = false;
+                },
+                QuerySnapshotsCollector.MaxPlanCharsPerPass);
+            return (rows, answer.Note);
+        }
+
+        var builder = new SqlConnectionStringBuilder(_credentialResolver.GetConnectionString(_server))
         {
             ConnectTimeout = 15
         };
@@ -700,21 +732,28 @@ public partial class ServerTab : UserControl
         command.CommandTimeout = 30;
 
         using var reader = await command.ExecuteReaderAsync();
-        return await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow);
+        return (await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow), null);
     }
 
     /// <summary>
     /// The whole live snapshot read, on a thread-pool thread (#5554). The statement text and both plans are judged here (#4348)
     /// in one session with one shared budget, and the judge can spend that whole budget, so the loop never runs on the dispatcher.
     /// </summary>
-    internal static Task<List<QuerySnapshotRow>> ReadLiveSnapshotRowsAsync(DbDataReader reader, DateTime snapshotTime)
+    internal static Task<List<QuerySnapshotRow>> ReadLiveSnapshotRowsAsync(DbDataReader reader, DateTime snapshotTime, string? connectedDatabase = null)
         => Task.Run(async () =>
         {
             var results = new List<QuerySnapshotRow>();
             var scrub = new SensitiveStatements.Session();
             while (await reader.ReadAsync().ConfigureAwait(false))
             {
-                results.Add(ReadLiveSnapshotRow(reader, snapshotTime, scrub));
+                var row = ReadLiveSnapshotRow(reader, snapshotTime, scrub);
+                /* #13661: the server's own spelling of the name comes first, as in the collector's read. */
+                if (string.IsNullOrEmpty(row.DatabaseName) && connectedDatabase is not null)
+                {
+                    row.DatabaseName = connectedDatabase;
+                }
+
+                results.Add(row);
             }
 
             return results;

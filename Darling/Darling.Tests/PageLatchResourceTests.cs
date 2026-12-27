@@ -19,6 +19,14 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PageLatchResourceTests
 {
+    /// <summary>A get_active_queries row's database, match kind and listed indexes, the last two empty when it lists none.</summary>
+    internal static string IndexesOf(System.Text.Json.JsonElement row)
+    {
+        var latch = row.GetProperty("page_latch");
+        var listed = latch.TryGetProperty("indexes", out var indexes) ? indexes.EnumerateArray().Select(i => i.GetProperty("index_name").GetString()) : [];
+        return $"{row.GetProperty("database_name").GetString()} {(latch.TryGetProperty("match", out var match) ? match.GetString() : "")} {string.Join(",", listed)}";
+    }
+
     [Theory]
     [InlineData(1, 1L, "PFS")]
     [InlineData(1, 8088L, "PFS")]

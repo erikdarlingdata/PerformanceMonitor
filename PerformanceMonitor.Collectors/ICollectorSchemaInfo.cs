@@ -103,6 +103,13 @@ public interface ICollectorSchemaInfo
     TimeSpan? PassWallClockBudget => null;
 
     /// <summary>
+    /// True when the rows of a whole per-database pass are written in one store write after the last database (#13661). For a
+    /// point-in-time snapshot, whose readers take the newest <c>collection_time</c> as one complete capture. False writes each
+    /// database before the next is read. Declared on <see cref="CollectorDefinitionBase{TRow}"/> too.
+    /// </summary>
+    bool StoresPassAsOneBatch => false;
+
+    /// <summary>
     /// Per-server collector state the host loads before the query is built (<see cref="CollectorContext.State"/>) and persists
     /// after the cycle (<see cref="CollectorContext.PendingState"/>). Not derivable from the collected rows.
     ///
