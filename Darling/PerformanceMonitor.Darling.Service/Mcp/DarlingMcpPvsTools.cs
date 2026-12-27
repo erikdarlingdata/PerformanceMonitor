@@ -90,7 +90,7 @@ public sealed class DarlingMcpPvsTools
     /// </summary>
     internal static async Task<string> GetPvsStats(
         NpgsqlDataSource postgres, string? server_name, int trend_hours_back, DatabaseFilter databaseFilter, int? responseByteBudget,
-        string? as_of, CancellationToken cancellationToken)
+        string? as_of = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;

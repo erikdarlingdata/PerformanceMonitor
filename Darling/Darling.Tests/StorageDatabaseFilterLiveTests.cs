@@ -180,26 +180,26 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             await InsertFileAsync(connection, ct, serverId, serverName, now.AddHours(-1), B, 200m);
             await InsertFileAsync(connection, ct, serverId, serverName, now.AddHours(-1), C, 300m);
 
-            var all = Parse(await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.All, ct));
+            var all = Parse(await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.All, cancellationToken: ct));
             Assert.Equal(new[] { A, B, C }, Names(all, "databases"));
 
-            var chosen = Parse(await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, Of(A, B), ct));
+            var chosen = Parse(await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, Of(A, B), cancellationToken: ct));
             Assert.Equal(new[] { A, B }, Names(chosen, "databases"));
             Assert.Equal(2, chosen.GetProperty("file_count").GetInt32());
             Assert.Equal(all.GetProperty("captured_at").GetString(), chosen.GetProperty("captured_at").GetString());
 
             /* The exact spelling: a differently cased name is not the database (the SQL arm compares with =). */
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(
-                await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.One(A.ToUpperInvariant()), ct)));
+                await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.One(A.ToUpperInvariant()), cancellationToken: ct)));
 
             Assert.Equal(all.GetRawText(), Parse(await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, cancellationToken: ct)).GetRawText());
-            Assert.Equal(all.GetRawText(), Parse(await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.One(""), ct)).GetRawText());
+            Assert.Equal(all.GetRawText(), Parse(await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.One(""), cancellationToken: ct)).GetRawText());
 
-            var older = await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.One("OnlyOlder"), ct);
+            var older = await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.One("OnlyOlder"), cancellationToken: ct);
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(older));
             Assert.Contains("database 'OnlyOlder'", Message(older), StringComparison.Ordinal);
 
-            var olderMany = await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, Of("OnlyOlder", "Nope"), ct);
+            var olderMany = await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, Of("OnlyOlder", "Nope"), cancellationToken: ct);
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(olderMany));
             Assert.Contains("the chosen databases", Message(olderMany), StringComparison.Ordinal);
         }, Cleanup);
@@ -211,13 +211,13 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         DurationTrendDatabaseFilterLiveTests.WithSharedStoreAsync("a5244p5r1-sizes-empty", async (connection, postgres, serverId, serverName, now, ct) =>
         {
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(
-                await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, Of("Nope1", "Nope2"), ct)));
+                await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, Of("Nope1", "Nope2"), cancellationToken: ct)));
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(
-                await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.All, ct)));
+                await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.All, cancellationToken: ct)));
 
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", serverId, MonitoredEngineKind.Postgres);
             Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(
-                await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.One("Nope1"), ct)));
+                await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, DatabaseFilter.One("Nope1"), cancellationToken: ct)));
         }, Cleanup);
 
     /* ───────────────────────────── get_pvs_stats ───────────────────────────── */
@@ -237,20 +237,20 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             await InsertPvsAsync(connection, ct, serverId, serverName, now.AddHours(-2), B, 8m);
             await InsertPvsAsync(connection, ct, serverId, serverName, now.AddHours(-2), C, 800m);
 
-            var all = Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, DatabaseFilter.All, ct));
+            var all = Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, DatabaseFilter.All, cancellationToken: ct));
             Assert.Equal(new[] { C, A, B }, Names(all, "databases"));
             Assert.Equal(new[] { A, B, C }, Names(all, "trend"));
 
-            var chosen = Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, Of(A, B), ct));
+            var chosen = Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, Of(A, B), cancellationToken: ct));
             Assert.Equal(new[] { A, B }, Names(chosen, "databases"));
             Assert.Equal(new[] { A, B }, Names(chosen, "trend"));
             Assert.Equal(all.GetProperty("as_of").GetString(), chosen.GetProperty("as_of").GetString());
 
-            var one = Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, DatabaseFilter.One(B), ct));
+            var one = Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, DatabaseFilter.One(B), cancellationToken: ct));
             Assert.Equal(new[] { B }, Names(one, "databases"));
 
             Assert.Equal(all.GetRawText(), Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, cancellationToken: ct)).GetRawText());
-            Assert.Equal(all.GetRawText(), Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, DatabaseFilter.One(" "), ct)).GetRawText());
+            Assert.Equal(all.GetRawText(), Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, DatabaseFilter.One(" "), cancellationToken: ct)).GetRawText());
         }, Cleanup);
 
     /// <summary>
@@ -272,11 +272,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             await InsertPvsAsync(connection, ct, serverId, serverName, now.AddHours(-2), A, 3m);
             await InsertPvsAsync(connection, ct, serverId, serverName, now.AddHours(-2), B, 2m);
 
-            var all = Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, DatabaseFilter.All, ct));
+            var all = Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, DatabaseFilter.All, cancellationToken: ct));
             Assert.Equal(5, Names(all, "trend").Length);
             Assert.DoesNotContain(A, Names(all, "trend"));
 
-            var chosen = Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, Of(A, B), ct));
+            var chosen = Parse(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 24, Of(A, B), cancellationToken: ct));
             Assert.Equal(new[] { A, B }, Names(chosen, "trend"));
             Assert.All(chosen.GetProperty("trend").EnumerateArray(), t => Assert.Equal(2, t.GetProperty("points").GetArrayLength()));
 
@@ -297,20 +297,20 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     public Task PvsStats_EmptyPaths_SayWhichKindOfNothing() =>
         DurationTrendDatabaseFilterLiveTests.WithSharedStoreAsync("a5244p5r1-pvs-empty", async (connection, postgres, serverId, serverName, now, ct) =>
         {
-            var noData = await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, Of("Nope1", "Nope2"), ct);
+            var noData = await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, Of("Nope1", "Nope2"), cancellationToken: ct);
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(noData));
             Assert.Contains("No PVS data collected for this server", Message(noData), StringComparison.Ordinal);
-            Assert.Equal(Message(noData), Message(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, DatabaseFilter.All, ct)));
+            Assert.Equal(Message(noData), Message(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, DatabaseFilter.All, cancellationToken: ct)));
 
             await InsertPvsAsync(connection, ct, serverId, serverName, now.AddHours(-1), A, 50m);
             await InsertPvsAsync(connection, ct, serverId, serverName, now.AddHours(-1), B, 10m);
 
-            var one = await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, DatabaseFilter.One("Nope1"), ct);
+            var one = await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, DatabaseFilter.One("Nope1"), cancellationToken: ct);
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(one));
             Assert.Contains("database 'Nope1'", Message(one), StringComparison.Ordinal);
             Assert.DoesNotContain("No PVS data collected for this server", Message(one), StringComparison.Ordinal);
 
-            var many = await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, Of("Nope1", "Nope2"), ct);
+            var many = await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, Of("Nope1", "Nope2"), cancellationToken: ct);
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(many));
             Assert.Contains("the chosen databases", Message(many), StringComparison.Ordinal);
             Assert.Contains("2 other databases", Message(many), StringComparison.Ordinal);
@@ -322,13 +322,13 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
                 @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
                   VALUES ($1, $2, $3, 'pvs_stats', $4, 12, 'SUCCESS', 0)",
                 CollectionIdGenerator.Next(), serverId, serverName, now.AddMinutes(-2));
-            var ran = await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, Of("Nope1", "Nope2"), ct);
+            var ran = await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, Of("Nope1", "Nope2"), cancellationToken: ct);
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(ran));
             Assert.Contains("No PVS data collected for this server", Message(ran), StringComparison.Ordinal);
 
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", serverId, MonitoredEngineKind.Postgres);
             Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(
-                await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, DatabaseFilter.One("Nope1"), ct)));
+                await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, DatabaseFilter.One("Nope1"), cancellationToken: ct)));
         }, Cleanup);
 
     /* ───────────────────────────── the statements ───────────────────────────── */

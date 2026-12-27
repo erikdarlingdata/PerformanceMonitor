@@ -208,6 +208,41 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL)",
         });
     }
 
+    /// <summary>#13582: the page of an old alert reads the jobs that ran at the alert, not the ones running since.</summary>
+    [Fact]
+    public async Task LongRunningJob_ReadsTheJobsOfTheAlertsOwnTime()
+    {
+        await WithStoreAsync(async (connection, server, alertTime, ct) =>
+        {
+            await SeedServerAsync(connection, alertTime, MonitoredEngineKind.SqlServer, SqlServerId, SqlServerName, ct);
+            await SeedAlertAsync(connection, alertTime, SqlServerId, SqlServerName, "Long-Running Job", ct);
+            try
+            {
+                foreach (var (job, time) in new[] { ("Before", alertTime.AddMinutes(-2)), ("After", alertTime.AddMinutes(3)) })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO running_jobs (collection_time, server_id, server_name, job_name, job_id, job_enabled, start_time, current_duration_seconds, avg_duration_seconds, p95_duration_seconds, successful_run_count, is_running_long, percent_of_average)
+VALUES ($1,$2,$3,$4,$4,TRUE,$1,1800,600,900,42,TRUE,300)", DarlingMcpTestData.Naive(time), SqlServerId, SqlServerName, job);
+                }
+
+                var notebook = await NotebookAsync(server, SqlServerName, "Long-Running Job", alertTime, ct);
+                var cell = notebook.GetProperty("definition").GetProperty("cells").EnumerateArray()
+                    .Single(c => c.TryGetProperty("read", out var read) && read.GetString() == "get_running_jobs");
+                var asOf = cell.GetProperty("params").TryGetProperty("as_of", out var end) ? end.GetString() : null;
+                await using var postgres = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("DARLING_TEST_PG")!);
+                var reply = await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpJobTools.GetRunningJobs(
+                    postgres, SqlServerName, asOf, ct);
+                var jobs = System.Text.Json.Nodes.JsonNode.Parse(reply)!["jobs"]!.AsArray();
+                Assert.Equal("Before", (string?)Assert.Single(jobs)!["job_name"]);
+            }
+            finally
+            {
+                await using var cleanup = new NpgsqlCommand($"DELETE FROM running_jobs WHERE server_id = {SqlServerId}", connection);
+                await cleanup.ExecuteNonQueryAsync(CancellationToken.None);
+            }
+        });
+    }
+
     [Fact]
     public async Task CpuResolved_OnASqlServerTarget_HasNoPerformanceInsightsCell_AndOnAPostgresTargetHasNoSqlServerRead()
     {
