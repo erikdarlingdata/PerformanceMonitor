@@ -119,9 +119,10 @@ public static class EventAlertStanding
             return new Verdict(true, null);
         }
 
-        /* A database is to blame only when the collector that lists it ran without it. */
-        var missed = unread
-            .Where(u => reads.Any(r => r.DatabaseReads?.ContainsKey(u.Database) == true && r.NewestRun > u.Source.SeenAt))
+        /* Databases are to blame only when a run went past one of them. Otherwise the collector itself stands still. */
+        var listed = unread.Where(u => reads.Any(r => r.DatabaseReads?.ContainsKey(u.Database) == true)).ToList();
+        var passedBy = listed.Any(u => reads.Any(r => r.DatabaseReads?.ContainsKey(u.Database) == true && r.NewestRun > u.Source.SeenAt));
+        var missed = (passedBy ? listed : [])
             .Select(u => u.Database)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(d => d, StringComparer.OrdinalIgnoreCase)
