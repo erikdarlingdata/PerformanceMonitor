@@ -1000,7 +1000,7 @@ ORDER BY {order}
             ? "ORDER BY r.cpu_time_ms DESC NULLS LAST, r.total_elapsed_time_ms DESC, r.session_id"
             : "ORDER BY r.total_elapsed_time_ms DESC";
 
-        /* #13661: while the newest capture is a stopped pass of an Azure SQL Database server, each database is read at its own last capture.
+        /* #13661: while the newest capture lacks a database of an Azure SQL Database server, each database is read at its own last capture.
            One found quiet has no rows then, and one with no known capture is read at its newest past the floor. As in Darling. */
         var lastCaptures = SnapshotPassReach.Shared.WhenNewestIsPartial(serverId);
         var captureRule = lastCaptures is null

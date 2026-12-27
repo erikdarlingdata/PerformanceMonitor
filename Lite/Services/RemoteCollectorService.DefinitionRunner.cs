@@ -789,7 +789,7 @@ public partial class RemoteCollectorService
 
             context.CurrentDatabaseName = null;
 
-            if (passRows is not null && passNote is not null)
+            if (passRows is not null && passReached.Count < databases.Count)
             {
                 SnapshotPassReach.Shared.PartialPassWrites(serverId);
             }
@@ -804,7 +804,7 @@ public partial class RemoteCollectorService
             if (passRows is not null)
             {
                 SnapshotPassReach.Shared.PassEnded(
-                    serverId, databases, passReached, collectionTime, stopped: passNote is not null, storedRows: passRows.Count > 0);
+                    serverId, databases, passReached, collectionTime, storedRows: passRows.Count > 0);
             }
 
             if (passNote is null)

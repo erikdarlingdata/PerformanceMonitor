@@ -792,7 +792,7 @@ LIMIT $3";
         "r.collection_time = (SELECT MAX(vqs.collection_time) FROM query_snapshots AS vqs WHERE vqs.server_id = $1)";
 
     /// <summary>
-    /// #13661: the capture rule while the newest capture is a stopped pass of an Azure SQL Database server. A database with a known last
+    /// #13661: the capture rule while the newest capture lacks a database of an Azure SQL Database server. A database with a known last
     /// capture is read at that time, so one found quiet has no rows. Any other one is read at its newest capture past the floor.
     /// The names bind at <paramref name="names"/> and their times at the next ordinal.
     /// </summary>

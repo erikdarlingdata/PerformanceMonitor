@@ -1355,7 +1355,7 @@ public sealed partial class DarlingCollectorRunner
 
             context.CurrentDatabaseName = null;
 
-            if (passRows is not null && azureStoppedAfter is not null)
+            if (passRows is not null && passReached.Count < databases.Count)
             {
                 SnapshotPassReach.Shared.PartialPassWrites(server.ServerId);
             }
@@ -1370,7 +1370,7 @@ public sealed partial class DarlingCollectorRunner
             if (passRows is not null)
             {
                 SnapshotPassReach.Shared.PassEnded(
-                    server.ServerId, databases, passReached, collectionTime, stopped: azureStoppedAfter is not null, storedRows: passRows.Count > 0);
+                    server.ServerId, databases, passReached, collectionTime, storedRows: passRows.Count > 0);
             }
 
             await PersistQueryStoreLandedAsync(server.ServerId, azureLandedChanges, cancellationToken, pgConnection);
