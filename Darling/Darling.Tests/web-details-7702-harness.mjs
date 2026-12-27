@@ -251,6 +251,7 @@ try {
   };
   step("zeroFillPanel", () => drawn({ source: "blocked-process-report", bucket_minutes: 5, trend: fiveApart }, trendDesc));
   step("zeroFillPanelSnapshot", () => drawn({ source: "DMV snapshot", bucket_minutes: 5, trend: fiveApart }, trendDesc));
+  step("zeroFillPanelMixed", () => drawn({ source: "blocked-process-report and DMV snapshot", bucket_minutes: 5, trend: fiveApart }, trendDesc));
   step("zeroFillPanelNoSource", () => drawn({ bucket_minutes: 5, trend: fiveApart }, { ...trendDesc, sourceKey: undefined }));
 
   /* #7850: the fill is 0 only inside the reply's `covered` ranges. One hour ending 10:05 in minute buckets, an event at 09:10 and one at 09:50.

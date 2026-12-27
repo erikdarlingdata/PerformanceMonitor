@@ -650,11 +650,12 @@ export function localizeAlertDetail(text, sample) {
  * The two collectors the blocking reads draw from (#5244): the blocked-process-report XE session when it holds a row in the window
  * for the chosen databases, and the DMV snapshot only when it holds none. On Azure SQL Database each database chooses for itself, so an
  * answer can hold both (#13667). The MCP answers name it in `source`; these are the same three tags. The DMV snapshot is a sample taken on the collector's schedule, not a record of every event, so a trend drawn
- * from it has a row only where a sample saw blocking (SAMPLED_BLOCKING_SOURCE, which vizLine's zero fill leaves alone).
+ * from it has a row only where a sample saw blocking (SAMPLED_BLOCKING_SOURCES, which vizLine's zero fill leaves alone).
  */
 export const SAMPLED_BLOCKING_SOURCE = "DMV snapshot";
 export const MIXED_BLOCKING_SOURCE = "blocked-process-report and DMV snapshot";
-export const BLOCKING_SOURCES = ["blocked-process-report", SAMPLED_BLOCKING_SOURCE, MIXED_BLOCKING_SOURCE];
+export const SAMPLED_BLOCKING_SOURCES = [SAMPLED_BLOCKING_SOURCE, MIXED_BLOCKING_SOURCE];
+export const BLOCKING_SOURCES = ["blocked-process-report", ...SAMPLED_BLOCKING_SOURCES];
 
 /**
  * Which collector answered a blocking read, as text in the panel's subtitle (#5244, moved from a row above the chart by #7543 so it

@@ -78,7 +78,7 @@ import {
   localizeAlertDetail,
   cutWithoutWidthText,
   noValuesText,
-  SAMPLED_BLOCKING_SOURCE,
+  SAMPLED_BLOCKING_SOURCES,
   isStateZero,
 } from "./util.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "./charts.js";
@@ -1927,9 +1927,9 @@ function vizLine(data, desc) {
      (get_cpu_utilization's host_cpu_note: this server cannot report host CPU, so Other and Total are not drawn). */
   const footNote = desc.footNoteKey && seriesCfg.length < allSeriesCfg.length ? getPath(data, desc.footNoteKey) : null;
   /* `zeroFill` draws the buckets an event-count read left out at 0 (zeroFilledPoints): the read records every event, so a bucket with no row is a
-     count of 0. Not when the answer's source (`sourceKey`) is the DMV snapshot, a sample taken on a schedule: a bucket it has no row for is time
+     count of 0. Not when the answer's source (`sourceKey`) holds the DMV snapshot, a sample taken on a schedule: a bucket it has no row for is time
      nobody observed, so those points reach the chart as they came. */
-  const fill = desc.zeroFill && !(desc.sourceKey && getPath(data, desc.sourceKey) === SAMPLED_BLOCKING_SOURCE);
+  const fill = desc.zeroFill && !(desc.sourceKey && SAMPLED_BLOCKING_SOURCES.includes(getPath(data, desc.sourceKey)));
   /* #7850: the reply's `covered` ranges are the time the collector's successful runs read; the fill is 0 only inside them. A reply without the field (an
      older service) fills the whole window, as #7839 did. */
   const covered = fill ? coveredRanges(getPath(data, "covered")) : null;

@@ -286,10 +286,12 @@ public sealed class WebDetails7702BehaviourTests
     /// The DMV snapshot samples blocking on a schedule, so a bucket it has no row for is time nobody observed: its trend reaches the chart
     /// as the read returned it, two points and no 0.
     /// </summary>
-    [Fact]
-    public void ADmvSnapshotTrend_IsHandedToTheChartAsItCame_WithNoFill()
+    [Theory]
+    [InlineData("zeroFillPanelSnapshot")]
+    [InlineData("zeroFillPanelMixed")]
+    public void ATrendWithDmvSnapshotRows_IsHandedToTheChartAsItCame_WithNoFill(string step)
     {
-        var snapshot = Run().GetProperty("zeroFillPanelSnapshot");
+        var snapshot = Run().GetProperty(step);
         Assert.Equal(2, snapshot.GetProperty("count").GetInt32());
         Assert.Equal(0, snapshot.GetProperty("zeros").GetInt32());
         Assert.Equal(2, snapshot.GetProperty("kept").GetInt32());
