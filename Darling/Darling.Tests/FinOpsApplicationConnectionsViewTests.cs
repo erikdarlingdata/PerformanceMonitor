@@ -51,7 +51,7 @@ public sealed class FinOpsApplicationConnectionsViewTests
         Assert.Contains("truncated", tail, StringComparison.Ordinal);
         Assert.Contains("read 0 until the session collector has filled them", tail, StringComparison.Ordinal);
         Assert.Contains("A program with no name is listed with an empty application_name", tail, StringComparison.Ordinal);
-        Assert.Contains("Averages are whole numbers, except avg_reads and avg_logical_reads (2 decimals, and below 1 two significant digits).", tail, StringComparison.Ordinal);
+        Assert.Contains("The connection, running, sleeping and dormant averages have 1 decimal, avg_reads and avg_logical_reads 2 (below 1 two significant digits), and the other averages are whole numbers.", tail, StringComparison.Ordinal);
         Assert.Contains("hours_back is honoured and defaults to 24", tail, StringComparison.Ordinal);
         Assert.Contains("a limit other than 10 is refused", tail, StringComparison.Ordinal);
         Assert.Contains("Times are UTC and end in Z", tail, StringComparison.Ordinal);
@@ -111,16 +111,16 @@ public sealed class FinOpsApplicationConnectionsViewLiveTests
         var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
         now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, now.Kind);
         seedNow = now;
-        /* Zulu and Alpha tie on peak (12): Zulu's average (8) is higher, so it leads although its name sorts last. */
+        /* Zulu and Alpha tie on peak (12): Zulu's average (4) is higher, so it leads although its name sorts last. */
         await Row(c, ct, now.AddHours(-2), "Zulu", 12, 3, 5, 4, 10, 20, 30, 40);
-        await Row(c, ct, now.AddHours(-3), "Zulu", 4, 0, 4, 0, 12, 22, 32, 42);
+        await Row(c, ct, now.AddHours(-3), "Zulu", 9, 0, 9, 0, 12, 22, 32, 42);
         await Row(c, ct, now.AddHours(-2), "Alpha", 12, 3, 5, 4, null, null, null, null);
         await Row(c, ct, now.AddHours(-3), "Alpha", 1, 0, 1, 0, null, null, null, null);
         await Row(c, ct, now.AddHours(-4), "Alpha", 2, 0, 2, 0, null, null, null, null);
         /* Lima and Mike tie on peak and average: the name decides. */
         await Row(c, ct, now.AddHours(-2), "Mike", 9, 1, 1, 1, 5, 6, 7, 8);
         await Row(c, ct, now.AddHours(-2), "Lima", 9, 1, 1, 1, 5, 6, 7, 8);
-        /* Quebec: two samples whose sixteen average and peak figures are all different, for the field-by-field fact.
+        /* Quebec: in two of the five captures, and its sixteen average and peak figures are all different, for the field-by-field fact.
            Peak 11 ranks it below Zulu and Alpha (12) and above Lima and Mike (9). */
         await Row(c, ct, now.AddHours(-5), "Quebec", 11, 9, 8, 5, 1000, 5000, 400, 70000);
         await Row(c, ct, now.AddHours(-4), "Quebec", 3, 3, 12, 1, 3000, 9000, 800, 100000);
@@ -223,23 +223,82 @@ public sealed class FinOpsApplicationConnectionsViewLiveTests
         using var tool = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(ds, "application_connections", ServerName, 24, 10, cancellationToken: ct));
         var q = tool.RootElement.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("application_name").GetString() == "Quebec");
         Assert.Equal("Quebec", q.GetProperty("application_name").GetString());
-        Assert.Equal(7, q.GetProperty("avg_connections").GetInt64());
+        Assert.Equal(2.8m, q.GetProperty("avg_connections").GetDecimal());
         Assert.Equal(11, q.GetProperty("max_connections").GetInt64());
-        Assert.Equal(6, q.GetProperty("avg_running").GetInt64());
+        Assert.Equal(2.4m, q.GetProperty("avg_running").GetDecimal());
         Assert.Equal(9, q.GetProperty("max_running").GetInt64());
-        Assert.Equal(10, q.GetProperty("avg_sleeping").GetInt64());
+        Assert.Equal(4m, q.GetProperty("avg_sleeping").GetDecimal());
         Assert.Equal(12, q.GetProperty("max_sleeping").GetInt64());
-        Assert.Equal(3, q.GetProperty("avg_dormant").GetInt64());
+        Assert.Equal(1.2m, q.GetProperty("avg_dormant").GetDecimal());
         Assert.Equal(5, q.GetProperty("max_dormant").GetInt64());
-        Assert.Equal(2000, q.GetProperty("avg_cpu_time_ms").GetInt64());
+        Assert.Equal(800, q.GetProperty("avg_cpu_time_ms").GetInt64());
         Assert.Equal(3000, q.GetProperty("max_cpu_time_ms").GetInt64());
-        Assert.Equal(7000, q.GetProperty("avg_reads").GetInt64());
+        Assert.Equal(2800, q.GetProperty("avg_reads").GetInt64());
         Assert.Equal(9000, q.GetProperty("max_reads").GetInt64());
-        Assert.Equal(600, q.GetProperty("avg_writes").GetInt64());
+        Assert.Equal(240, q.GetProperty("avg_writes").GetInt64());
         Assert.Equal(800, q.GetProperty("max_writes").GetInt64());
-        Assert.Equal(85000, q.GetProperty("avg_logical_reads").GetInt64());
+        Assert.Equal(34000, q.GetProperty("avg_logical_reads").GetInt64());
         Assert.Equal(100000, q.GetProperty("max_logical_reads").GetInt64());
         Assert.Equal(2, q.GetProperty("sample_count").GetInt64());
+    }
+
+    /// <summary>#13431: a capture with no user session stores no row and logs a run with zero rows. It counts, a failed run and another collector do not.</summary>
+    [Fact]
+    public async Task ACaptureWithNoSessionAtAll_CountsInTheAverage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(Cs()!, ct);
+        await using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count)
+                  VALUES ($1, $2, $3, $4, 'Burst', 100, 6, 84, 10)", CollectionIdGenerator.Next(), seedNow.AddMinutes(-60), EmptyServerId, EmptyServerName);
+            async Task Run(int minutesBack, string collector, string status, int rows) => await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, $3, $4, $5, 5, $6, $7)",
+                CollectionIdGenerator.Next(), EmptyServerId, EmptyServerName, collector, seedNow.AddMinutes(-minutesBack), status, rows);
+            for (var i = 1; i <= 24; i++)
+                await Run(i * 5, "session_stats", "SUCCESS", i == 12 ? 1 : 0);
+            await Run(3, "session_stats", "ERROR", 0);
+            await Run(4, "wait_stats", "SUCCESS", 9);
+        }
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        using var tool = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(ds, "application_connections", EmptyServerName, 24, 10, cancellationToken: ct));
+        var row = Assert.Single(tool.RootElement.GetProperty("rows").EnumerateArray());
+        /* 100, 6, 84 and 10 over 24 captures. */
+        Assert.Equal([4.2m, 0.3m, 3.5m, 0.4m],
+            new[] { "avg_connections", "avg_running", "avg_sleeping", "avg_dormant" }.Select(n => row.GetProperty(n).GetDecimal()));
+        Assert.Equal((100L, 1L), (row.GetProperty("max_connections").GetInt64(), row.GetProperty("sample_count").GetInt64()));
+    }
+
+    /// <summary>#13431: the run log outlives a purge of session_stats. A run that had rows and has none now is out of the average, a run that found no session is in it.</summary>
+    [Fact]
+    public async Task ACaptureWhoseRowsWerePurged_IsOutOfTheAverage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(Cs()!, ct);
+        await using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            for (var hour = 1; hour <= 12; hour++)
+            {
+                /* Hours 1 to 3 are stored, hour 4 found nothing, the rows of hours 5 to 12 were purged. */
+                if (hour <= 3)
+                    await DarlingMcpTestData.ExecAsync(c, ct,
+                        @"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count)
+                          VALUES ($1, $2, $3, $4, 'Steady', 10, 2, 8, 0)", CollectionIdGenerator.Next(), seedNow.AddHours(-hour), EmptyServerId, EmptyServerName);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, $3, 'session_stats', $4, 5, 'SUCCESS', $5)",
+                    CollectionIdGenerator.Next(), EmptyServerId, EmptyServerName, seedNow.AddHours(-hour), hour == 4 ? 0 : 1);
+            }
+        }
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        using var tool = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(ds, "application_connections", EmptyServerName, 24, 10, cancellationToken: ct));
+        var row = Assert.Single(tool.RootElement.GetProperty("rows").EnumerateArray());
+        /* 30 connections over 3 stored captures and 1 empty one. */
+        Assert.Equal((7.5m, 3L), (row.GetProperty("avg_connections").GetDecimal(), row.GetProperty("sample_count").GetInt64()));
     }
 
     [Fact]
