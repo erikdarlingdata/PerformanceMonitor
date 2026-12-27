@@ -740,6 +740,7 @@
                             <TextBlock x:Name="FinOpsDbSizeCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                         </StackPanel>
                         <Grid Grid.Row="1" Margin="10,0,10,10">
+                            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                             <DataGrid x:Name="FinOpsDatabaseSizesDataGrid" Style="{StaticResource DarkGrid}" RowStyle="{StaticResource FinOpsRowStyle}" HorizontalScrollBarVisibility="Auto">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Binding="{Binding DatabaseName}" Width="160" ElementStyle="{StaticResource TrimmedCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DatabaseName" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Database" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
@@ -766,6 +767,20 @@
                                 </DataGrid.Columns>
                             </DataGrid>
                             <TextBlock x:Name="FinOpsNoDbSizesMessage" Style="{StaticResource EmptyHint}" Text="No database size data collected yet"/>
+                            <!-- #13309: SQL Server reports only the free space of these drives. -->
+                            <StackPanel x:Name="FinOpsFixedDrivesPanel" Grid.Row="1" Margin="0,8,0,0" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                    <TextBlock Text="Other Fixed Drives" VerticalAlignment="Center" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBlock x:Name="FinOpsFixedDrivesNote" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                </StackPanel>
+                                <DataGrid x:Name="FinOpsFixedDrivesDataGrid" Style="{StaticResource DarkGrid}" RowStyle="{StaticResource FinOpsRowStyle}" MaxHeight="130">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Drive" Binding="{Binding DrivePath}" Width="160"/>
+                                        <DataGridTextColumn Header="Free Space (MB)" Binding="{Binding FreeMb, StringFormat=N0}" Width="130" ElementStyle="{StaticResource NumericCell}"/>
+                                        <DataGridTextColumn Header="Total Size" Binding="{Binding TotalSize}" Width="110"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
                         </Grid>
                         <!-- #6388 Table & Index Sizes, under the database files because the web shows the pair together: the largest
                              tables at the newest daily index snapshot, indexes rolled up per table, with 7-day and 30-day growth.

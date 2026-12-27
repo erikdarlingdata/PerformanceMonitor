@@ -579,20 +579,19 @@ public static class FinOpsRecommendationFigures
         return null;
     }
 
-    /// <summary>The dev/test advice for the database names that match a dev or test pattern, or null when none do.</summary>
-    public static FinOpsRecommendation? DevTest(IReadOnlyList<string> devDbs)
+    /// <summary>The dev/test advice for the database names that match a dev or test pattern, or null when none do
+    /// or the edition has nothing to save (#13799).</summary>
+    public static FinOpsRecommendation? DevTest(IReadOnlyList<string> devDbs, string? edition = null)
     {
-        if (devDbs.Count > 0)
+        if (devDbs.Count > 0 && DevTestDatabaseAdvice.Applies(edition))
         {
             return new FinOpsRecommendation
             {
                 Category = "Environment",
                 Severity = "Medium",
                 Confidence = "Low",
-                Finding = $"{CountText.Plural(devDbs.Count, "possible dev/test database")} on production server",
-                Detail = $"Databases matching dev/test patterns: {string.Join(", ", devDbs.Take(10))}" +
-                         (devDbs.Count > 10 ? $" and {devDbs.Count - 10} more" : "") +
-                         ". If these are non-production workloads, consider moving to a lower-cost tier or separate server."
+                Finding = DevTestDatabaseAdvice.Finding(devDbs.Count),
+                Detail = DevTestDatabaseAdvice.Detail(devDbs)
             };
         }
         return null;

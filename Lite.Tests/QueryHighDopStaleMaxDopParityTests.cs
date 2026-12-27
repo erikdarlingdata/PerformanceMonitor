@@ -55,7 +55,7 @@ public sealed class QueryHighDopStaleMaxDopParityTests
     /// </summary>
     internal const string CanonicalStaleMaxDopGuard =
         "COUNT(DISTINCT CASE WHEN v.max_dop > 8 " +
-        "AND (m.value_in_use IS NULL OR m.value_in_use = 0 OR v.max_dop <= m.value_in_use) " +
+        "AND (m.value_in_use IS NULL OR (m.value_in_use = 0 AND (s.scheduler_limit IS NULL OR v.max_dop <= s.scheduler_limit)) OR v.max_dop <= m.value_in_use) " +
         "THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS high_dop_queries";
 
     /// <summary>
@@ -100,7 +100,7 @@ public sealed class QueryHighDopStaleMaxDopParityTests
     private static readonly Regex StaleMaxDopGuard = new(
         @"COUNT\([ \t]*DISTINCT[ \t]+CASE[ \t]+WHEN[ \t]+v\.max_dop[ \t]*(?<floorOp>>=?)[ \t]*(?<floor>\d+)[ \t]*\r?\n"
         + @"[ \t]*AND[ \t]+\([ \t]*m\.value_in_use[ \t]+IS[ \t]+NULL[ \t]+OR[ \t]+"
-        + @"m\.value_in_use[ \t]*=[ \t]*(?<unlimited>\d+)[ \t]+OR[ \t]+"
+        + @"\(m\.value_in_use[ \t]*=[ \t]*(?<unlimited>\d+)[ \t]+AND[ \t]+\(s\.scheduler_limit[ \t]+IS[ \t]+NULL[ \t]+OR[ \t]+v\.max_dop[ \t]*<=[ \t]*s\.scheduler_limit\)\)[ \t]+OR[ \t]+"
         + @"v\.max_dop[ \t]*<=[ \t]*m\.value_in_use[ \t]*\)[ \t]*\r?\n"
         + @"[ \t]*THEN[ \t]+COALESCE\(v\.database_name,[ \t]*''\)[ \t]*\|\|[ \t]*'/'[ \t]*\|\|[ \t]*COALESCE\(v\.query_hash,[ \t]*''\)"
         + @"[ \t]+END\)[ \t]+AS[ \t]+high_dop_queries",
@@ -337,11 +337,11 @@ public sealed class QueryHighDopStaleMaxDopParityTests
         string[] shipped =
         [
             "    COUNT(DISTINCT CASE WHEN v.max_dop > 8\r\n"
-            + "                AND (m.value_in_use IS NULL OR m.value_in_use = 0 OR v.max_dop <= m.value_in_use)\r\n"
+            + "                AND (m.value_in_use IS NULL OR (m.value_in_use = 0 AND (s.scheduler_limit IS NULL OR v.max_dop <= s.scheduler_limit)) OR v.max_dop <= m.value_in_use)\r\n"
             + "               THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS high_dop_queries,\r\n",
 
             "    COUNT(DISTINCT CASE WHEN v.max_dop > 8\n"
-            + "                AND (m.value_in_use IS NULL OR m.value_in_use = 0 OR v.max_dop <= m.value_in_use)\n"
+            + "                AND (m.value_in_use IS NULL OR (m.value_in_use = 0 AND (s.scheduler_limit IS NULL OR v.max_dop <= s.scheduler_limit)) OR v.max_dop <= m.value_in_use)\n"
             + "               THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS high_dop_queries,\n",
         ];
 
@@ -387,7 +387,7 @@ public sealed class QueryHighDopStaleMaxDopParityTests
         (string Sql, string What)[] mutilated =
         [
             (shipped[0].Replace("m.value_in_use IS NULL OR ", "", StringComparison.Ordinal), "NULL carve-out dropped"),
-            (shipped[0].Replace("m.value_in_use = 0 OR ", "", StringComparison.Ordinal), "unlimited carve-out dropped"),
+            (shipped[0].Replace("(m.value_in_use = 0 AND (s.scheduler_limit IS NULL OR v.max_dop <= s.scheduler_limit)) OR ", "", StringComparison.Ordinal), "unlimited carve-out dropped"),
             (shipped[0].Replace(" OR v.max_dop <= m.value_in_use", "", StringComparison.Ordinal), "ceiling test dropped"),
         ];
 

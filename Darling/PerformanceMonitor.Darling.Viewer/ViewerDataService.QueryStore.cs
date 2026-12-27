@@ -637,7 +637,7 @@ public sealed partial class ViewerDataService
             /* #6665: the monitor's own statement is left out here too, before the LIMIT, by the shared read-side predicate
                (QueryStoreSelfStatement): on Darling its row is stored, because the collector's drop tests an inline text column
                that the separate text fetch leaves empty, and the marker is only in the text resolved above. */
-            WHERE (t.query_text IS NULL OR t.query_text NOT LIKE 'WAITFOR%')
+            WHERE (t.query_text IS NULL OR {{PerformanceMonitor.Common.WaitForText.Before}}t.query_text{{PerformanceMonitor.Common.WaitForText.After}})
             AND   {{QueryStoreSelfStatement.NotSelfOfLateralText}}
             ORDER BY r.sort_cost DESC, r.database_name, r.query_id, r.plan_id, r.query_hash, r.execution_type_desc, r.replica_role
             LIMIT $4

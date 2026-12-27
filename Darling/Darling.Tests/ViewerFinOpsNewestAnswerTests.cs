@@ -44,7 +44,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
             (2, 1, "FinOpsObjectGrowthDetailGrid"),
             (2, 2, "FinOpsObjectIndexDetailGrid"),
             (3, 0, "FinOpsIndexLockingDataGrid,FinOpsLockingDbSelector"),
-            (4, 0, "FinOpsDatabaseSizesDataGrid,FinOpsTableSizesDataGrid"),
+            (4, 0, "FinOpsDatabaseSizesDataGrid,FinOpsTableSizesDataGrid,FinOpsFixedDrivesDataGrid"),
             (5, 0, "FinOpsPvsStatsDataGrid"),
             (6, 0, "FinOpsIdleDatabasesDataGrid,FinOpsTempdbPressureDataGrid,FinOpsWaitCategorySummaryDataGrid,FinOpsExpensiveQueriesDataGrid,FinOpsMemoryGrantEfficiencyDataGrid"),
             (7, 0, "FinOpsHighImpactDataGrid"),
@@ -475,6 +475,28 @@ public sealed class ViewerFinOpsNewestAnswerTests
 
     private static Task Drill(FinOpsTab tab, string method, params object[] arguments) =>
         (Task)typeof(FinOpsTab).GetMethod(method, Hidden)!.Invoke(tab, arguments)!;
+
+    /// <summary>#13309: the drives with no database files show under the files, and a server with none shows no section.</summary>
+    [Fact]
+    public void TheFixedDrivesSection_ShowsOnlyForAServerThatHasSuchDrives()
+    {
+        StaTestThread.Run(() =>
+        {
+            using var store = new HeldStore();
+            var tab = NewTab(store, 4);
+            var panel = (FrameworkElement)tab.FindName("FinOpsFixedDrivesPanel");
+            var grid = (DataGrid)tab.FindName("FinOpsFixedDrivesDataGrid");
+            var bind = typeof(FinOpsTab).GetMethod("BindFinOpsFixedDrives", Hidden)!;
+
+            bind.Invoke(tab, [new List<FixedDriveRow> { new("E:\\", 1234.5m, new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc)) }]);
+            Assert.Equal(Visibility.Visible, panel.Visibility);
+            Assert.Equal("E:\\", Assert.IsType<FixedDriveRow>(Assert.Single(grid.Items)).DrivePath);
+
+            bind.Invoke(tab, [new List<FixedDriveRow>()]);
+            Assert.Equal(Visibility.Collapsed, panel.Visibility);
+            return Task.CompletedTask;
+        });
+    }
 
     private static Task Load(FinOpsTab tab) => tab.LoadActiveSubTabGuardedAsync(new ViewerLoadTimer(), logSlowLoad: false);
 

@@ -298,7 +298,7 @@ LEFT JOIN texts t
        AND t.query_hash = r.query_hash
        AND t.host_object_name IS NOT DISTINCT FROM r.host_object_name
 LEFT JOIN module m ON m.sql_handle = r.sql_handle
-WHERE t.query_text IS NULL OR t.query_text NOT LIKE 'WAITFOR%'
+WHERE t.query_text IS NULL OR " + PerformanceMonitor.Common.WaitForText.Before + "t.query_text" + PerformanceMonitor.Common.WaitForText.After + @"
 ORDER BY r.total_cpu_us DESC, r.database_name, r.query_hash, r.host_object_name
 LIMIT $4
 )

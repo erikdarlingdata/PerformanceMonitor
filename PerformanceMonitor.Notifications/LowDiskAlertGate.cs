@@ -66,4 +66,14 @@ public static class LowDiskAlertGate
            level — i.e. the breach got meaningfully worse. */
         return currentWorstFreePercent <= lastAlertedFreePercent.Value - worseningMarginPercent;
     }
+
+    /// <summary>The part of the last-alerted free GB that a drive without a known size must lose before it alerts again (#13309).</summary>
+    public const double WorseningShareOfFreeGb = 0.1;
+
+    /// <summary>The worsening test for a drive without a known size, which has no free percentage (#13309).</summary>
+    /// <param name="currentFreeGb">Free GB this cycle.</param>
+    /// <param name="lastAlertedFreeGb">Free GB when the alert last fired, or <c>null</c> with no active alert.</param>
+    public static bool ShouldAlertOnFreeGb(double currentFreeGb, double? lastAlertedFreeGb) =>
+        lastAlertedFreeGb is not { } last
+        || (currentFreeGb < last && currentFreeGb <= last * (1 - WorseningShareOfFreeGb));
 }
