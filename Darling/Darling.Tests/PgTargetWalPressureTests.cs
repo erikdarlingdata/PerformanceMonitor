@@ -193,6 +193,16 @@ public sealed class PgTargetWalPressureTests
         var timedBlock = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = timed })!;
         Assert.Contains("averaged 4 ms", timedBlock.Investigation, StringComparison.Ordinal);
 
+        /* Few timed syncs: the average and its count stay, the conclusion about the disk goes. */
+        foreach (var (timedSyncs, pointsAtTheDisk) in new[] { (99, false), (100, true) })
+        {
+            timed.Metadata["timed_wal_sync_count"] = timedSyncs;
+            var few = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = timed })!.Investigation;
+            Assert.Contains("averaged 4 ms", few, StringComparison.Ordinal);
+            Assert.Contains($"{timedSyncs} of the 12,000", few, StringComparison.Ordinal);
+            Assert.Equal(pointsAtTheDisk, few.Contains("WAL disk", StringComparison.Ordinal));
+        }
+
         var fsync = new Fact
         {
             Source = PgTargetSources.WriteSource, Key = PgTargetFactKeys.BackendFsync, Value = 12,
@@ -242,6 +252,20 @@ public sealed class PgTargetWalPressureTests
 
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = full })!;
         Assert.Contains("wal_buffers is 8 MB now", block.Remediation, StringComparison.Ordinal);
+
+        /* The times were recorded, so the text cannot say that the server took none. */
+        Assert.Equal(200 * 240, full.Metadata["uncounted_op_time_ms"], precision: 6);
+        Assert.DoesNotContain("did not time its WAL syncs", block.Investigation, StringComparison.Ordinal);
+
+        /* Switched on, with no whole interval after the first snapshot that says so: no average, and the text names the switch. */
+        var late = Assert.Single(await CollectAsync(ConfigId, ConfigName, major: 16, fullPerMinute: 2, fsyncPerMinute: 0, syncPerMinute: 50, syncMsPerMinute: 200, eventAtMinute: int.MaxValue,
+            walTimingHistory: "-60 off,239 off,240 on"), f => f.Key == PgTargetFactKeys.WalBuffersFull);
+        Assert.False(late.Metadata.ContainsKey("avg_wal_sync_ms"));
+        Assert.False(late.Metadata.ContainsKey("wal_io_timing_off"));
+        Assert.Equal(200 * 240, late.Metadata["uncounted_op_time_ms"], precision: 6);
+        var lateText = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = late })!.Investigation;
+        var seen = DateTimeOffset.FromUnixTimeSeconds((long)late.Metadata["io_timing_change_1_seen_unix"]);
+        Assert.Contains(seen.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), lateText, StringComparison.Ordinal);
         Assert.Contains("wal_buffers = '16MB'", block.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("wal_buffers = -1, or", block.Remediation, StringComparison.Ordinal);   // shared_buffers is not known
         Assert.Contains("72.0 hours", block.Remediation, StringComparison.Ordinal);

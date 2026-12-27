@@ -40,6 +40,10 @@ public static class PgIoTimingText
             + (earlier > 0 ? $" It also changed {(earlier == 1 ? "once" : earlier + " times")} before that." : "");
     }
 
+    /// <summary>The clause for a recorded time that belongs to no interval with the setting known to be on.</summary>
+    public static string NoWholeInterval(string setting) =>
+        $"no settings snapshots show {setting} on over a whole interval";
+
     /// <summary>No settings snapshot speaks for any part of the time.</summary>
     public static string UnknownSentence(string setting) =>
         $"No settings snapshot covers this time, so it is not known whether {setting} was on.";

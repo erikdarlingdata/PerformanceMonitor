@@ -43,11 +43,14 @@ public static partial class PgTargetAdvice
         };
     }
 
+    /// <summary>Under this many timed syncs one slow sync can carry the average, so it says nothing about the WAL disk.</summary>
+    private const double MinimumWalSyncsForDisk = 100;
+
     /// <summary>
     /// <c>PG_WAL_BUFFERS_FULL</c> (#12136): backends wrote WAL themselves because <c>wal_buffers</c> filled. The text
     /// separates it from checkpoint pressure (requested checkpoints against <c>max_wal_size</c>). The remedy needs a
-    /// restart and the block says so. The sync-time sentence states a measured average, or says
-    /// <c>track_wal_io_timing</c> is off, or that PostgreSQL 18 moved the times to <c>pg_stat_io</c>.
+    /// restart and the block says so. The sync-time sentence states a measured average, or says that a recorded time belongs to no
+    /// known interval, that <c>track_wal_io_timing</c> is off, or that PostgreSQL 18 moved the times to <c>pg_stat_io</c>.
     /// </summary>
     private static AdviceBlock ComposeWalBuffersFull(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -83,6 +86,10 @@ public static partial class PgTargetAdvice
 
         if ((KnobMeta(full, "wal_io_timing_in_pg_stat_io") ?? 0) > 0)
             sb.Append("PostgreSQL 18 moved the WAL write and sync times from pg_stat_wal to pg_stat_io, so no sync time per WAL sync is stated here. ");
+        else if ((KnobMeta(full, PgTargetScorer.IoUncountedTimeMsKey) ?? 0) > 0)
+            sb.Append("The server recorded a WAL sync time, but ").Append(PgIoTimingText.NoWholeInterval("track_wal_io_timing"))
+              .Append(", so it is not known which syncs the time belongs to, and no sync time per WAL sync can be stated.")
+              .Append(IoTimingChange(full, "track_wal_io_timing")).Append(' ');
         else if ((KnobMeta(full, "wal_io_timing_off") ?? 0) > 0)
             sb.Append("track_wal_io_timing is off, so the server did not time its WAL syncs and no sync time per WAL sync can be stated. ");
         else if (KnobMeta(full, "avg_wal_sync_ms") is { } avgSync)
@@ -91,7 +98,8 @@ public static partial class PgTargetAdvice
             var timedSyncs = KnobMeta(full, "timed_wal_sync_count") ?? syncs;
             sb.Append("WAL syncs averaged ").Append(KnobNum(avgSync)).Append(" ms each over ").Append(KnobNum(timedSyncs)).Append(" syncs.")
               .Append(IoTimingPartSentence(full, timedSyncs, syncs, "WAL syncs", "track_wal_io_timing"))
-              .Append(" A slow sync holds the WAL buffers full while it runs, so a large figure here points at the WAL disk and not at wal_buffers. ");
+              .Append(timedSyncs >= MinimumWalSyncsForDisk
+                  ? " A slow sync holds the WAL buffers full while it runs, so a large figure here points at the WAL disk and not at wal_buffers. " : " ");
         }
 
         return new AdviceBlock(

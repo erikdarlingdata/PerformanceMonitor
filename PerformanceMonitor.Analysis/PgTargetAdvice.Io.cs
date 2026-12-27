@@ -119,7 +119,7 @@ public static partial class PgTargetAdvice
                 Investigation =
                     $"pg_stat_io counted {IoCount(ops)} data-file reads{windowClause} ({IoRate(opsPerSec)}/sec of observed time) and " +
                     (uncounted
-                        ? "recorded a read time for some of them, but no settings snapshots show track_io_timing on over a whole interval, so " +
+                        ? $"recorded a read time for some of them, but {PgIoTimingText.NoWholeInterval("track_io_timing")}, so " +
                           "it is not known which reads the time belongs to, and this pass makes no latency claim." + IoTimingChange(fact, "track_io_timing")
                         : "reported 0 " +
                           "read time for all of them: the engine only records I/O time under track_io_timing = on, so the quotient is " +
@@ -220,7 +220,7 @@ public static partial class PgTargetAdvice
                 Investigation =
                     $"pg_stat_io counted {IoCount(ops)} data-file writes{windowClause} ({IoRate(opsPerSec)}/sec of observed time) and " +
                     (uncounted
-                        ? "recorded a write time for some of them, but no settings snapshots show track_io_timing on over a whole interval, so " +
+                        ? $"recorded a write time for some of them, but {PgIoTimingText.NoWholeInterval("track_io_timing")}, so " +
                           "it is not known which writes the time belongs to." + IoTimingChange(fact, "track_io_timing")
                         : "reported 0 write " +
                           "time for all of them: the engine records I/O time only under track_io_timing = on, so the quotient is undefined, " +

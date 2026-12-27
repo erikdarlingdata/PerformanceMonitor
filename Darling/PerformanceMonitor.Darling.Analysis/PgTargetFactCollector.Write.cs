@@ -153,7 +153,7 @@ SELECT
             var checkpointBuffers = await ReadCheckpointPressureAsync(context, facts, connection, isAurora, major);
             if (checkpointOnly) return;
             await ReadWalVolumeAsync(context, facts, connection, isAurora, major, checkpointBuffers);
-            await ReadWalPressureAsync(context, facts, connection, major);
+            await ReadWalPressureAsync(context, facts, connection, isAurora, major);
             await ReadSlruMissAsync(context, facts, connection, major);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -258,10 +258,10 @@ AND   c.name IN ('wal_buffers', 'shared_buffers', 'track_wal_io_timing', 'checkp
     /// WAL buffers also needs <c>wal_buffers</c> below the 16 MB auto-tune cap: at the cap healthy servers fill it routinely.
     /// Sync time is stated over the timed syncs only, and only when measured: <c>wal_io_timing_off</c>, or <c>wal_io_timing_in_pg_stat_io</c> on PG 18+.
     /// </summary>
-    private async Task ReadWalPressureAsync(AnalysisContext context, List<Fact> facts, NpgsqlConnection connection, int major)
+    private async Task ReadWalPressureAsync(AnalysisContext context, List<Fact> facts, NpgsqlConnection connection, bool isAurora, int major)
     {
-        /* 18+ states no sync time from this table, so it needs no settings history. */
-        var history = major >= 18
+        /* 18+ and Aurora have no sync time in this table, so they need no settings history. */
+        var history = isAurora || major >= 18
             ? new DarlingPgIoTiming([], DarlingPgIoTiming.TrackWalIoTiming)
             : await DarlingPgIoTiming.ReadAsync(
                 connection, FactCommandTimeoutSeconds, DarlingPgIoTiming.TrackWalIoTiming, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
@@ -354,10 +354,12 @@ AND   c.name IN ('wal_buffers', 'shared_buffers', 'track_wal_io_timing', 'checkp
                     fact.Metadata["timed_wal_sync_count"] = timedSyncs;
                     fact.Metadata["wal_sync_time_ms"] = timedSyncMs;
                     fact.Metadata["avg_wal_sync_ms"] = timedSyncMs / timedSyncs;
-                    StampTimingHistory(fact, history.Over(AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd)));
                 }
                 else if (timingOn == false || (timingOn is null && syncMs <= 0 && writeMs <= 0))
                     fact.Metadata["wal_io_timing_off"] = 1;
+
+                if (timedSyncs == 0 && syncMs > 0) fact.Metadata[PgTargetScorer.IoUncountedTimeMsKey] = syncMs;
+                if (syncMs > 0) StampTimingHistory(fact, history.Over(AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd)));
             }
             else if (timingReported && timingOn == false)
                 fact.Metadata["wal_io_timing_off"] = 1;
