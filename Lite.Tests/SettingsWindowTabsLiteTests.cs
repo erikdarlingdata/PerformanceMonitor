@@ -686,6 +686,57 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         });
     }
 
+    /// <summary>A password the credential store refuses leaves the saved server, login and password in use together.</summary>
+    [Fact]
+    public void ASaveWhosePasswordIsNotStored_KeepsTheWholeMailAccount()
+    {
+        WithLiveSmtp(window =>
+        {
+            Assert.Null(App.SaveSmtpPassword("saved-value"));
+            App.SmtpUsername = "ops";
+            window = NewWindow();
+            window.SmtpServerBox.Text = "other.example.invalid";
+            window.SmtpPasswordBox.Password = new string('x', PerformanceMonitor.Common.CredentialStore.MaxSecretLength + 1);
+
+            var root = new JsonObject();
+            window.ApplySmtpSettings(root, new SettingsValidationErrors());
+
+            Assert.Equal("live.example.invalid", App.SmtpServer);
+            Assert.Equal("live.example.invalid", root["smtp_server"]!.GetValue<string>());
+            Assert.Equal("saved-value", App.GetSmtpPassword());
+
+            window.SmtpPasswordBox.Password = "typed-value";
+            window.ApplySmtpSettings(root, new SettingsValidationErrors());
+            Assert.Equal("other.example.invalid", root["smtp_server"]!.GetValue<string>());
+            Assert.Equal("typed-value", App.GetSmtpPassword());
+        });
+    }
+
+    /// <summary>A save that does not reach the settings file puts the server, login and password back, and the typed password still counts for the next one.</summary>
+    [Fact]
+    public void ASaveThatIsNotWritten_PutsTheWholeMailAccountBack()
+    {
+        WithLiveSmtp(window =>
+        {
+            Assert.Null(App.SaveSmtpPassword("saved-value"));
+            App.SmtpUsername = "ops";
+            window = NewWindow();
+            window.SmtpServerBox.Text = "other.example.invalid";
+            window.SmtpUsernameBox.Text = "other";
+            window.SmtpPasswordBox.Password = "typed-value";
+            window.ApplySmtpSettings(new JsonObject(), new SettingsValidationErrors());
+            Assert.Equal(("other.example.invalid", "other", "typed-value"), (App.SmtpServer, App.SmtpUsername, App.GetSmtpPassword()));
+
+            window.RestoreSmtpAccount();
+            Assert.Equal(("live.example.invalid", "ops", "saved-value"), (App.SmtpServer, App.SmtpUsername, App.GetSmtpPassword()));
+
+            var errors = new SettingsValidationErrors();
+            window.ApplySmtpSettings(new JsonObject(), errors);
+            Assert.Empty(errors.Messages);
+            Assert.Equal(("other.example.invalid", "other", "typed-value"), (App.SmtpServer, App.SmtpUsername, App.GetSmtpPassword()));
+        });
+    }
+
     [Fact]
     public void ASaveWithAWrongSmtpPort_NamesTheBox_AndKeepsTheStoredPort_ButNotWhileEmailIsOff()
     {

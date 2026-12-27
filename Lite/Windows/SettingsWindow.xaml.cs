@@ -447,6 +447,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
+            RestoreSmtpAccount();
             AppLogger.Error("Settings", "Failed to save settings", ex);
             MessageBox.Show(
                 $"Nothing was saved.\n\n{ex.Message}",
@@ -458,6 +459,10 @@ public partial class SettingsWindow : Window
         if (written)
         {
             ListTextsSaved();
+        }
+        else
+        {
+            RestoreSmtpAccount();
         }
 
         /* _saved is what stops OnClosing reverting the live theme preview, so it has to
@@ -1591,6 +1596,27 @@ public partial class SettingsWindow : Window
     /* False while the box holds what the window filled in, or nothing. */
     private bool _smtpPasswordTyped;
 
+    /* The mail account as it was before the last save changed it. Null when that save kept it. */
+    private (string Server, int Port, bool UseSsl, string Login, string? Password, bool PasswordTyped)? _smtpAccountBeforeSave;
+
+    /// <summary>Puts the mail account and its password back after a save that did not reach settings.json, so the next start does not pair
+    /// the stored server with another server's password.</summary>
+    internal void RestoreSmtpAccount()
+    {
+        if (_smtpAccountBeforeSave is not { } before)
+        {
+            return;
+        }
+
+        _smtpAccountBeforeSave = null;
+        (App.SmtpServer, App.SmtpPort, App.SmtpUseSsl, App.SmtpUsername) = (before.Server, before.Port, before.UseSsl, before.Login);
+        _smtpPasswordTyped = before.PasswordTyped;
+        if (App.SaveSmtpPassword(before.Password ?? "", before.Login) is { } failure)
+        {
+            _credentialFailures.Add(failure);
+        }
+    }
+
     /// <summary>True when the server, port, SSL flag or login in the boxes differs from the live one and only the saved password is there to use.
     /// A login needs its password typed again then, as in the Viewer.</summary>
     private bool SmtpPasswordMustBeTyped(int port)
@@ -1634,9 +1660,10 @@ public partial class SettingsWindow : Window
 
     /// <summary>Applies the SMTP controls to <see cref="App"/> and <paramref name="root"/>. While email is on, a refused port or
     /// recipient list is added to <paramref name="validationErrors"/> and keeps its stored value. So do the server, port, SSL flag and login
-    /// when their password has to be typed again.</summary>
+    /// when their password has to be typed again or could not be stored.</summary>
     internal void ApplySmtpSettings(JsonNode root, SettingsValidationErrors validationErrors)
     {
+        _smtpAccountBeforeSave = null;
         App.SmtpEnabled = SmtpEnabledCheckBox.IsChecked == true;
         var portRefusal = EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port);
         if (portRefusal is not null && App.SmtpEnabled)
@@ -1647,12 +1674,23 @@ public partial class SettingsWindow : Window
         }
         else
         {
-            App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
-            if (portRefusal is null)
-                App.SmtpPort = port;
-            App.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
-            App.SmtpUsername = SmtpUsernameBox.Text?.Trim() ?? "";
-            _smtpPasswordTyped = false;
+            var login = SmtpUsernameBox.Text?.Trim() ?? "";
+            var before = (App.SmtpServer, App.SmtpPort, App.SmtpUseSsl, App.SmtpUsername, App.GetSmtpPassword(), _smtpPasswordTyped);
+            /* The password first: a server it could not be stored for never becomes the live one. */
+            if (!string.IsNullOrEmpty(SmtpPasswordBox.Password) && App.SaveSmtpPassword(SmtpPasswordBox.Password, login) is { } smtpFailure)
+            {
+                _credentialFailures.Add(smtpFailure);
+            }
+            else
+            {
+                _smtpAccountBeforeSave = before;
+                App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
+                if (portRefusal is null)
+                    App.SmtpPort = port;
+                App.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
+                App.SmtpUsername = login;
+                _smtpPasswordTyped = false;
+            }
         }
 
         App.SmtpFromAddress = SmtpFromBox.Text?.Trim() ?? "";
@@ -1667,15 +1705,6 @@ public partial class SettingsWindow : Window
         else
         {
             App.SmtpRecipients = typedRecipients;
-        }
-
-        /* Save password securely */
-        if (!string.IsNullOrEmpty(SmtpPasswordBox.Password))
-        {
-            if (App.SaveSmtpPassword(SmtpPasswordBox.Password) is { } smtpFailure)
-            {
-                _credentialFailures.Add(smtpFailure);
-            }
         }
 
         root["smtp_enabled"] = App.SmtpEnabled;
