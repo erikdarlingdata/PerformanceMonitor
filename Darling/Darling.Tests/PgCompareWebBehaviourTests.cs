@@ -226,6 +226,9 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Contains("the data of the earlier period starts at ", Note("mixed"));
         Assert.Contains("the data of the later period ends at ", Note("mixed"));
         Assert.Empty(Strings(r.GetProperty("none").GetProperty("notes")));
+        /* One sample only, after the period's start: no held hours, and the late start is still named. */
+        Assert.Contains("its data starts at ", Note("oneSample"));
+        Assert.Contains(" and ends at ", Note("oneSample"));
     }
 
     [Fact]

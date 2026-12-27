@@ -1052,7 +1052,7 @@ internal static class WebDataStartNote
             var windowEnd = probe.WindowEnd;
             var windowStart = windowEnd.AddHours(-hours);
             var lateSample = datesLateStart ? await LateStartAsync(postgres, tool, probe, windowStart, cancellationToken) : null;
-            var earlyEnd = datesLateStart ? await EarlyEndAsync(postgres, tool, probe, windowStart, cancellationToken) : null;
+            var earlyEnd = datesLateStart ? await EarlyEndAsync(postgres, tool, probe, windowStart, logger, cancellationToken) : null;
             DateTime? dataStart;
             var unnoted = result;
             if (CloudDataStart.Serves(tool))
@@ -1153,10 +1153,23 @@ internal static class WebDataStartNote
     }
 
     /// <summary>#13575: the last sample or run in the window when it comes long before the end, else null. The limits are those of <see cref="LateStartAsync"/>.</summary>
-    private static Task<DateTime?> EarlyEndAsync(NpgsqlDataSource postgres, string tool, Probe probe, DateTime windowStart, CancellationToken cancellationToken) =>
-        DataWindowFloor.LastSampleBeforeGapAsync(
-            postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, MinimumGap(windowStart, probe.WindowEnd),
-            FirstRunReads.Contains(tool), StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+    /// <remarks>A failure here leaves the end unnamed and keeps what the start of the window says.</remarks>
+    private static async Task<DateTime?> EarlyEndAsync(
+        NpgsqlDataSource postgres, string tool, Probe probe, DateTime windowStart, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await DataWindowFloor.LastSampleBeforeGapAsync(
+                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, MinimumGap(windowStart, probe.WindowEnd),
+                FirstRunReads.Contains(tool), StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            logger?.LogDebug(ex, "The data-end probe for {Tool} failed; the answer does not say where its data ends.", tool);
+            return null;
+        }
+    }
 
     private static string WithLastSample(string answer, DateTime? lastSample, DateTime windowEnd)
     {

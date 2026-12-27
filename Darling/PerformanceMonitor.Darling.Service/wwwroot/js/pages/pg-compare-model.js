@@ -104,7 +104,7 @@ function heldOf(res, period) {
   const end = last || parseUtc(d.effective_end || d.window_end || d.window_end_utc);
   const endMs = end ? end.getTime() : period ? period.endMs : null;
   const hours = start && endMs != null ? (endMs - start.getTime()) / HOUR : 0;
-  return hours > 0 ? { partial: true, from: start.toISOString(), until, hours } : { partial: true, from: null, until, hours: null };
+  return hours > 0 ? { partial: true, from: start.toISOString(), until, hours } : { partial: true, from: start ? start.toISOString() : null, until, hours: null };
 }
 
 /* One side of a section: the read's result as ok / partly / why not. `period` is the one it was asked for. */
@@ -609,16 +609,11 @@ function partNote(earlier, later, rows, compares) {
     const early = side.until ? "ends at " + localTime(side.until) : null;
     return (two ? "the data of " + name : "its data") + " " + [late, early].filter(Boolean).join(" and ");
   });
-  const covered = (side) => (!side.until ? "after its start" : side.from ? "between its start and its end" : "before its end");
-  const [a, b] = parts.map(([, side]) => covered(side));
-  const cover = two
-    ? (a === b ? "each period's figures cover only the part " + a : "the figures of " + parts[0][0] + " cover only the part " + a + " and those of " + parts[1][0] + " the part " + b)
-    : "its figures cover only the part " + (a === "after its start" ? "after it" : a === "before its end" ? "before it" : "between the two");
   const fromZero = earlier.partial && (rows || []).some((r) => r.length === 4 && r[3] === dash && r[1] !== dash && r[2] !== dash);
   const change = !compares ? "" : ", and the change of a total " +
     (heldHoursKnown(earlier, later) ? "compares hourly rates" + (fromZero ? " (" + dash + " from 0, which may not be new)" : "") : "shows " + dash + ", because the held hours are not known");
   return "The store holds only part of " + (two ? "each period" : parts[0][0]) + ": " + spans.join(parts.some(([, side]) => side.from && side.until) ? ", and " : " and ") +
-    ", so " + cover + change + ".";
+    ", so " + (two ? "each period's" : "its") + " figures cover only that part" + change + ".";
 }
 const heldHoursKnown = (e, l) => !!(e.hours && l.hours);
 

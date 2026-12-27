@@ -85,11 +85,12 @@ if (scenario === "periods") {
       end: { range_start_held: true, last_sample_utc: at(period, 3), window_end_utc: at(period, 6) },
       start: { first_sample_utc: at(period, 3), window_end_utc: at(period, 6) },
       both: { first_sample_utc: at(period, 1.5), last_sample_utc: at(period, 4.5), window_end_utc: at(period, 6) },
+      oneSample: { window_truncated: true, effective_start: at(period, 3), last_sample_utc: at(period, 3) },
       cutBoth: { window_truncated: true, effective_start: at(period, 1.5), last_sample_utc: at(period, 4.5) },
     };
     return model.sideOf({ kind: "data", data: { databases: [{ xact_commit: 100 * hours }], ...marks[gap] } }, period);
   };
-  for (const [name, earlier, later] of [["end", "end", "none"], ["start", "start", "none"], ["both", "both", "none"], ["cutBoth", "cutBoth", "none"], ["laterEnd", "none", "end"], ["mixed", "start", "end"], ["none", "none", "none"]]) {
+  for (const [name, earlier, later] of [["end", "end", "none"], ["start", "start", "none"], ["both", "both", "none"], ["cutBoth", "cutBoth", "none"], ["laterEnd", "none", "end"], ["mixed", "start", "end"], ["none", "none", "none"], ["oneSample", "oneSample", "none"]]) {
     const s = model.buildSection(def("activity"), reply(p.earlier, earlier), reply(p.later, later));
     out[name] = { notes: s.notes.map((n) => n.text || n), rows: s.rows };
   }
@@ -215,7 +216,7 @@ if (scenario === "periods") {
   out.reads = [...model.SECTIONS, model.CONFIG_SECTION, model.SAMPLED_WAITS].map((s) => s.read);
 } else if (scenario === "editorKeys") {
   const derive = await import(pathToFileURL(root + "/derive.js").href);
-  out.keys = derive.deriveStats({ total: 1, range_start_held: true }).map((s) => s.key);
+  out.keys = derive.deriveStats({ total: 1, range_start_held: true, window_start_utc: "2026-03-10T10:00:00Z", window_end_utc: "2026-03-10T12:00:00Z" }).map((s) => s.key);
 } else if (scenario === "endBox") {
   globalThis.fetch = async (path) => ({ ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => "{}" });
   const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);

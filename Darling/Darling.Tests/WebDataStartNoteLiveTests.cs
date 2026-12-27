@@ -494,6 +494,37 @@ public sealed class WebDataStartNoteLiveTests
         Assert.Equal(named, answer.ContainsKey("last_sample_utc"));
     }
 
+    /// <summary>#13575: the read of the window's end fails by itself, over a view that refuses a newest-first read, and the late start stays named.</summary>
+    [Fact]
+    public async Task AFailedReadOfTheEnd_KeepsTheStartNote_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496775;
+        const string name = "web-data-start-failed-end";
+        await store.SeedTableAsync("pg_database_stats", id, name, store.End.AddDays(-3), store.End.AddHours(-3), ct);
+        await using (var load = store.DataSource.CreateCommand(
+            "UPDATE collect.pg_database_stats SET xact_commit = extract(epoch FROM collection_time)::bigint WHERE server_id = $1"))
+        {
+            load.Parameters.AddWithValue(id);
+            await load.ExecuteNonQueryAsync(ct);
+        }
+
+        var answer = (await store.AskWebAsync("get_pg_database_stats", name, 6, store.End, ct, async () =>
+        {
+            await using var refuse = store.DataSource.CreateCommand(@"
+ALTER TABLE collect.pg_database_stats RENAME TO pg_database_stats_kept;
+CREATE FUNCTION collect.refuse_newest_first() RETURNS boolean LANGUAGE plpgsql VOLATILE AS
+$$ BEGIN IF current_query() LIKE '%DESC LIMIT 1%' THEN RAISE EXCEPTION 'refused'; END IF; RETURN true; END $$;
+CREATE VIEW collect.pg_database_stats AS SELECT * FROM collect.pg_database_stats_kept WHERE collect.refuse_newest_first();");
+            await refuse.ExecuteNonQueryAsync(ct);
+        })).AsObject();
+
+        Assert.True(answer["window_truncated"]?.GetValue<bool>());
+        Assert.NotNull(answer["data_start_utc"]);
+        Assert.Null(answer["last_sample_utc"]);
+    }
+
     /// <summary>#13455: a month asked of a server added three days ago, over each listed read that takes one: the note names that start.</summary>
     [Fact]
     public async Task AMonthOverAFewDaysOfData_GetsANote_AgainstDevPostgres()
@@ -1556,7 +1587,7 @@ VALUES ($1::bigint * 2000000, $1, $2, $3, $4, 12, $5, $6::bigint)");
         }
 
         /// <summary>What the page's request answers: the web dispatch's own read, then the data-start note with the server's registration time.</summary>
-        public async Task<JsonNode> AskWebAsync(string read, string server, int hours, DateTime? end, CancellationToken ct)
+        public async Task<JsonNode> AskWebAsync(string read, string server, int hours, DateTime? end, CancellationToken ct, Func<Task>? beforeTheNote = null)
         {
             var asOf = end is { } at ? WebDataStartNote.FormatWindowEnd(at) : null;
             var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestAborted = ct };
@@ -1564,6 +1595,11 @@ VALUES ($1::bigint * 2000000, $1, $2, $3, $4, 12, $5, $6::bigint)");
                 "?server=" + Uri.EscapeDataString(server) + "&hours=" + hours.ToString(CultureInfo.InvariantCulture) + (asOf is null ? "" : "&as_of=" + Uri.EscapeDataString(asOf)));
             using var scope = ReadScope.Open(null);
             var own = await DarlingWebEndpoints.BuildReadDispatch()[read](context, DataSource, null!);
+            if (beforeTheNote is not null)
+            {
+                await beforeTheNote();
+            }
+
             return JsonNode.Parse(await WebDataStartNote.AddAsync(DataSource, read, server, hours, asOf, own, null, ct, scope.Scope.ServerAddedUtc))!;
         }
 
