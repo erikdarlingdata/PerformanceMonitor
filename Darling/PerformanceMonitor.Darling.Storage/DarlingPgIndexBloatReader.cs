@@ -51,7 +51,7 @@ public static class DarlingPgIndexBloatReader
         double? LeafFragmentation,
         long? EstimatedReclaimableBytes,
         string? SkippedReason,
-        /// <summary><c>estimated</c> or <c>measured</c> — this row's PROVENANCE, not its outcome.</summary>
+        /// <summary><c>estimated</c>, <c>measured</c>, or <c>skipped</c> for a row with neither figure, an estimate the gate withheld included.</summary>
         string? MeasurementKind,
         double? EstBloatPct,
         long? IndexPages,
@@ -204,12 +204,11 @@ public static class DarlingPgIndexBloatReader
                                0,
                                (index_bytes * (90.0 - avg_leaf_density) / NULLIF(90.0, 0))::bigint)
                        END) AS estimated_reclaimable_bytes,
-                   /* The discriminator, and it is not cosmetic: a NULL avg_leaf_density means this row was
-                      ESTIMATED, not that an exact measurement came back empty, and those two readings lead
-                      an operator to opposite conclusions. Keyed on est_tuple_bytes rather than on the
-                      density, because the estimate populates it even when the gate suppresses the answer -
-                      so it distinguishes the row's PROVENANCE rather than its outcome. */
-                   CASE WHEN est_tuple_bytes IS NOT NULL THEN 'estimated' ELSE 'measured' END
+                   /* A NULL density is an estimated row or an empty index, so the kind is keyed on est_tuple_bytes.
+                      The gate can withhold an estimate that has one: its reason comes first. */
+                   CASE WHEN skipped_reason IS NOT NULL AND avg_leaf_density IS NULL THEN 'skipped'
+                        WHEN est_tuple_bytes IS NOT NULL THEN 'estimated'
+                        ELSE 'measured' END
                        AS measurement_kind,
                    est_bloat_pct, index_pages, table_rows, fillfactor, est_tuple_bytes, est_leaf_pages,
                    pgstattuple_available,

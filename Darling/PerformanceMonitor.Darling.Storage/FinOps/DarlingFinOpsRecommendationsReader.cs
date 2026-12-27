@@ -324,6 +324,21 @@ AND   p.create_date > (SELECT capture_time FROM config)";
         return facts;
     }
 
+    /// <summary>The label of every check, as the failure callback names it.</summary>
+    public static readonly IReadOnlyList<string> CheckLabels =
+    [
+        "Enterprise features",
+        "CPU right-sizing",
+        "Memory right-sizing",
+        "Compression",
+        "Dormant databases",
+        "Dev/test detection",
+        "Maintenance window",
+        "VM right-sizing",
+        "Storage tier",
+        "Reserved capacity",
+    ];
+
     /// <summary>Reads <see cref="DatabasesCreatedSinceConfigSql"/>. A database with no stored create time is not in the set.</summary>
     public static async Task<HashSet<string>> GetDatabasesCreatedSinceConfigAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
@@ -430,6 +445,7 @@ AND   p.create_date > (SELECT capture_time FROM config)";
         catch (Exception ex)
         {
             Debug.WriteLine($"Recommendation check failed (CPU sample span): {ex.Message}");
+            onCheckFailed?.Invoke("CPU right-sizing", ex); // with no span that check gives no advice
         }
 
         FinOpsRecommendation? computeCpuRow = null;

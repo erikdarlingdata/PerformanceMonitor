@@ -12,7 +12,7 @@
  * parameters a brushed span gives get_pg_top_queries.
  */
 import { pgSchemaChangeKind, pgSchemaObject } from "./pg-config.js";
-import { parseUtc, fmtBytes } from "../../util.js";
+import { parseUtc, fmtBytes, axisTime } from "../../util.js";
 import { plainText } from "../../plain-text.js";
 import { eventWords, logFamilyWord } from "../../pg-grid-text.js";
 
@@ -168,8 +168,11 @@ export function buildTimeline(reads, window) {
 
   const checkpointRows = rowsOf(reads.checkpoints, "points");
   const serverRows = rowsOf(reads.server, "points");
+  /* The two wait samplers count differently, so the load starts where the sampler changed inside the window. */
+  const samplerChanged = parseUtc(reads.waits && reads.waits.kind === "data" && reads.waits.data ? reads.waits.data.instrument_changed_at : null);
   const strips = [
-    strip("waits", "Sampled wait load by class", "ms/sec", reads.waits, "wait load", waitSeries),
+    strip("waits", "Sampled wait load by class", "ms/sec", reads.waits, "wait load", waitSeries,
+      { capNote: samplerChanged ? "Starts at " + axisTime(samplerChanged, true) + ", when the sampler changed" : null }),
     strip("cpu", "CPU", "%", reads.cpu, "instance CPU", [
       { label: "CPU", color: "#2eaef1", points: toTimed(rowsOf(reads.cpu, "samples"), "sample_time", (r) => r.cpu_percent) },
     ], { max: 100 }),

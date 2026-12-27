@@ -35,6 +35,13 @@ public static class SettingsListText
             .ToList();
     }
 
+    /// <summary>The list a box stands for: <paramref name="opened"/> itself while the text is still what <see cref="Join"/>
+    /// shows for it, else the text split by <paramref name="split"/>. A save that did not edit the box changes no entry.</summary>
+    public static List<string> Read(string? text, IReadOnlyList<string> opened, Func<string?, List<string>> split)
+    {
+        return string.Equals(text ?? "", Join(opened), StringComparison.Ordinal) ? opened.ToList() : split(text);
+    }
+
     /// <summary>Box text as a list for entries that never hold a comma (excluded volumes): split on line breaks
     /// and on commas, so a comma-separated paste from an older build's box still works.</summary>
     public static List<string> SplitLinesAndCommas(string? text)

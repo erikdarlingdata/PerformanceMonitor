@@ -201,6 +201,12 @@ public partial class ViewerServerTab
               + "A step that persists is a plan or index change.");
     }
 
+    /// <summary>#13412: the two samplers count differently, so sampled wait figures start at the last switch in the window. Empty with no switch.</summary>
+    private static string SamplerSwitchText(DarlingPgWaitSamplingReader.WaitInstrumentState? instrument) =>
+        instrument?.ChangedAtUtc is { } changedAt
+            ? $"The sampler changed at {BannerTime(changedAt)}, so the figures start there. "
+            : string.Empty;
+
     /// <summary>The Waits tab's Wait Trend: the window's dominant wait event over time, from the arm this server's wait history
     /// is on (#8074): the engine's cumulative counters (pg_wait_stats) on an Aurora target, the sampler (pg_wait_sampling)
     /// elsewhere. The gate and the note name that arm's collector, so an Aurora target is never told the sampler's gap.</summary>
@@ -213,6 +219,9 @@ public partial class ViewerServerTab
             ? ViewerDataService.NoPgTrend<DarlingPgTrendReader.PgWaitTrendPoint>(0)
             : await Timed(timer, "PostgreSQL wait trend read", _dataService.GetPgWaitTrendAsync(_server.ServerId, startUtc, endUtc));
         var p = trend.Points;
+        var switched = engineCounters || gated
+            ? string.Empty
+            : SamplerSwitchText(await Timed(timer, "PostgreSQL wait instrument read", _dataService.GetPgWaitInstrumentAsync(_server.ServerId, startUtc, endUtc)));
 
         ShowNote(PgWaitTrendNote, p.Count == 0
             ? engineCounters
@@ -220,11 +229,11 @@ public partial class ViewerServerTab
                     "There is no wait time to chart in this window.",
                     "No wait time for a wait event in this window on the engine's cumulative counters. A point needs a collection with a measured interval, so a window holding only an event's first collection is legitimately empty here even while the event is being counted.", startUtc, endUtc, timer)
                 : PanelNoteParts(collector, 0,
-                    "There are no wait samples to chart in this window.",
-                    "No samples for a wait event in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here even while the event is being sampled.")
+                    switched + "There are no wait samples to chart in this window.",
+                    switched + "No samples for a wait event in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here even while the event is being sampled.")
             : new PanelNoteText(engineCounters
                 ? $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Measured wait time from the engine's cumulative counters, per second of each collection interval."
-                : $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Estimated from samples, so read the shape.", null));
+                : switched + $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Estimated from samples, so read the shape.", null));
         RenderPgTrendPanels(PgWaitTrendHost, new[]
         {
             new PgTrendPanel("PgWait_Trend", "Wait ms/sec", "ms/sec", p.Count == 0 ? Array.Empty<PgTrendLine>() : new[]
