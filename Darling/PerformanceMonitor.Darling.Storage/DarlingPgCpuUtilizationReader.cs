@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -93,23 +94,29 @@ public static class DarlingPgCpuUtilizationReader
 
         /* The column is the naive-UTC `timestamp` the writers stamp, so the comparison is in the same clock as nowUtc. */
         var oldest = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
-        return (waiveHistoryFloor || nowUtc - oldest >= MinimumHistoryForProvisioned) && !reader.GetBoolean(1);
+        return FleetCpuProvenance.IsKnownProvisioned(
+            isAurora: !waiveHistoryFloor, hasCapacityHistory: reader.GetBoolean(1), hasHourOfHistory: nowUtc - oldest >= MinimumHistoryForProvisioned);
     }
 
     /// <summary>
-    /// A SELECT-list column for a card read over <c>pg_cpu_utilization c</c> (#12274): whether any row of this server in the
-    /// <see cref="CapacityHistoryLookback"/> before the card's own row carries a capacity figure, the test
-    /// <see cref="CapacityHistorySql"/> makes for the High CPU alert. A card with no ACU figure bands on instance CPU only when this
-    /// is false, so a Serverless v2 target the Aurora probe missed is not banded as plain RDS. The outer table must be aliased <c>c</c>.
+    /// The two SELECT-list columns for a card read over <c>pg_cpu_utilization c</c> (#12274, #13481), the inputs of
+    /// <see cref="FleetCpuProvenance.IsKnownProvisioned"/> before the card's own row: whether a row of this server in the
+    /// <see cref="CapacityHistoryLookback"/> carries a capacity figure, and whether one is at least
+    /// <see cref="MinimumHistoryForProvisioned"/> old. The outer table must be aliased <c>c</c>.
     /// </summary>
-    public const string HasCapacityHistoryColumn = """
+    public const string CapacityHistoryColumns = """
         EXISTS (SELECT 1
                 FROM pg_cpu_utilization h
                 WHERE h.server_id = c.server_id
                 AND   h.collection_time >= c.collection_time - interval '7 days'
                 AND   (h.acu_utilization_percent IS NOT NULL
                        OR h.serverless_capacity_acu IS NOT NULL
-                       OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history
+                       OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history,
+        EXISTS (SELECT 1
+                FROM pg_cpu_utilization o
+                WHERE o.server_id = c.server_id
+                AND   o.collection_time >= c.collection_time - interval '7 days'
+                AND   o.collection_time <= c.collection_time - interval '60 minutes') AS has_hour_of_history
         """;
 
     /// <param name="CpuPercent">Percent of the currently allocated capacity, not saturation on serverless (#3281).</param>

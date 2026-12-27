@@ -8,6 +8,7 @@ using Amazon.PI.Model;
 using Amazon.RDS;
 using Amazon.RDS.Model;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -35,6 +36,35 @@ public sealed class RdsCpuGapLiveTests
             });
     }
 
+    /// <summary>A cluster whose writer is now <c>node-b</c>.</summary>
+    private sealed class FailedOverRds(DateTime? failover, bool oldWriterDeleted) : AmazonRDSClient(
+        new Amazon.Runtime.BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1)
+    {
+        public override Task<DescribeDBClustersResponse> DescribeDBClustersAsync(
+            DescribeDBClustersRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new DescribeDBClustersResponse
+            {
+                DBClusters = new List<DBCluster> { new() { DBClusterMembers = new List<DBClusterMember> { new() { DBInstanceIdentifier = "node-b", IsClusterWriter = true } } } },
+            });
+
+        public override Task<DescribeEventsResponse> DescribeEventsAsync(DescribeEventsRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new DescribeEventsResponse
+            {
+                Events = failover is not { } at
+                    ? new List<Event>()
+                    : new List<Event> { new() { Date = at, SourceIdentifier = request.SourceIdentifier, SourceType = request.SourceType, EventCategories = new List<string> { "failover" }, Message = "failover" } },
+            });
+
+        public override Task<DescribeDBInstancesResponse> DescribeDBInstancesAsync(
+            DescribeDBInstancesRequest request, CancellationToken cancellationToken = default)
+            => oldWriterDeleted && request.DBInstanceIdentifier == "node-a"
+            ? Task.FromException<DescribeDBInstancesResponse>(new DBInstanceNotFoundException("gone"))
+            : Task.FromResult(new DescribeDBInstancesResponse
+            {
+                DBInstances = new List<DBInstance> { new() { DbiResourceId = "db-" + request.DBInstanceIdentifier } },
+            });
+    }
+
     /// <summary>One CPU point a minute from StartTime to EndTime, both ends included, twenty to a page.</summary>
     private sealed class PagedPi : AmazonPIClient
     {
@@ -58,7 +88,7 @@ public sealed class RdsCpuGapLiveTests
             var at = minute.AddMinutes(offset);
             for (; at <= request.EndTime!.Value && points.Count < 20; at = at.AddMinutes(1))
             {
-                points.Add(new DataPoint { Timestamp = at, Value = 10 });
+                points.Add(new DataPoint { Timestamp = at, Value = request.Identifier == "db-node-b" ? 90 : 10 });
             }
 
             return Task.FromResult(new GetResourceMetricsResponse
@@ -127,5 +157,61 @@ public sealed class RdsCpuGapLiveTests
 
         Assert.InRange(await ScalarAsync<long>(Rows, 2), 1430, 1443);
         Assert.Contains("24 hours", cut.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>#13408: after a failover the minutes before it are the old writer's, and the new writer's CPU as a reader is not stored.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task AFailover_StoresEachWritersCpuForItsOwnTimeOnly(bool timeKnown, bool oldWriterDeleted)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the CPU failover test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        var now = DateTime.UtcNow;
+        var whole = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Utc);
+        var seen = whole.AddMinutes(-20);
+        var failover = whole.AddMinutes(-10);
+
+        await using (var seed = store.CreateCommand(
+            "INSERT INTO collect.pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent) VALUES (1, $1, 1, 's', $1, 10)"))
+        {
+            seed.Parameters.AddWithValue(DateTime.SpecifyKind(whole.AddMinutes(-25), DateTimeKind.Unspecified));
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var seed = store.CreateCommand(
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (1, $1, 'writer', $2, now())"))
+        {
+            seed.Parameters.AddWithValue(PgCpuUtilizationCollector.Instance.Name);
+            seed.Parameters.AddWithValue(System.Text.Json.JsonSerializer.Serialize(new RdsWaitInsightsIngestor.WriterSpan("node-a", DateTime.MinValue, seen)));
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        var ingestor = new RdsCpuIngestor(
+            store, rdsClientFactory: _ => new FailedOverRds(timeKnown ? failover : null, oldWriterDeleted), piClientFactory: _ => new PagedPi(),
+            verifier: RdsEndpointVerifier.ForTests(enforce: false));
+        var outcome = await ingestor.IngestAsync(1, "s", "duo.cluster-abc123.us-east-1.rds.amazonaws.com", cancellationToken: ct);
+        await ingestor.IngestAsync(1, "s", "duo.cluster-abc123.us-east-1.rds.amazonaws.com", cancellationToken: ct);
+
+        async Task<long> MinutesAsync(string where, DateTime at)
+        {
+            await using var command = store.CreateCommand("SELECT count(*) FROM collect.pg_cpu_utilization WHERE server_id = 1 AND " + where);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(at, DateTimeKind.Unspecified));
+            return (long)(await command.ExecuteScalarAsync(ct))!;
+        }
+
+        Assert.Equal(0, await MinutesAsync("cpu_percent = 90 AND sample_time < $1", timeKnown ? failover : now));
+        Assert.Equal(oldWriterDeleted ? 1 : timeKnown ? 15 : 5, await MinutesAsync("cpu_percent = 10 AND sample_time < $1", now));
+        Assert.Equal(timeKnown, await MinutesAsync("cpu_percent = 90 AND sample_time >= $1", failover) >= 10);
+        Assert.Equal(!timeKnown || oldWriterDeleted, outcome.ReadGapNote is not null);
     }
 }

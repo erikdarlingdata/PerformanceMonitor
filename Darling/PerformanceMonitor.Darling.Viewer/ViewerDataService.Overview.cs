@@ -53,7 +53,7 @@ LIMIT 1";
 SELECT cpu_percent,
        acu_utilization_percent,
        max_configured_acu,
-       " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn + @"
+       " + DarlingPgCpuUtilizationReader.CapacityHistoryColumns + @"
 FROM pg_cpu_utilization c
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -288,6 +288,7 @@ LIMIT 1";
         double? acuUtilizationPercent = null;
         double? maxConfiguredAcu = null;
         var hasCapacityHistory = false;
+        var hasHourOfHistory = false;
         double? memoryMb = null;
         double? bufferPoolMb = null;
         var blockingCount = 0;
@@ -349,6 +350,7 @@ LIMIT 1";
                 acuUtilizationPercent = reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1));
                 maxConfiguredAcu = reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2));
                 hasCapacityHistory = reader.GetBoolean(3);
+                hasHourOfHistory = reader.GetBoolean(4);
             }
         }
 
@@ -582,6 +584,7 @@ LIMIT 1";
             AcuUtilizationPercent = acuUtilizationPercent,
             MaxConfiguredAcu = maxConfiguredAcu,
             HasCapacityHistory = hasCapacityHistory,
+            HasHourOfHistory = hasHourOfHistory,
             MemoryMb = memoryMb ?? hostMemoryMb,
             BufferPoolMb = bufferPoolMb,
             GrantedMemoryMb = memoryPressureRead ? grantedMemoryMb : null,
@@ -843,8 +846,13 @@ public sealed class ServerSummaryItem
     public double? AcuUtilizationPercent { get; set; }
 
     /// <summary>True when this target's stored Performance Insights rows of the last 7 days carry an ACU figure (#12274), so a reading with no
-    /// ACU figure is not read as plain RDS. Set with <see cref="AcuUtilizationPercent"/> from the same read.</summary>
+    /// ACU figure is not read as provisioned. Set with <see cref="AcuUtilizationPercent"/> from the same read.</summary>
     public bool HasCapacityHistory { get; set; }
+
+    /// <summary>True when this target's stored CPU rows go back at least an hour (#13481), from the same read.</summary>
+    public bool HasHourOfHistory { get; set; }
+
+    private bool KnownProvisioned => FleetCpuProvenance.IsKnownProvisioned(IsAurora, HasCapacityHistory, HasHourOfHistory);
 
     /// <summary>The configured ACU ceiling at this reading (#3281). Carried so
     /// <see cref="CpuDetail"/> can state the headroom in ACUs beside the percentage, which is what stops a
@@ -1424,7 +1432,7 @@ public sealed class ServerSummaryItem
     /// which figure a server was banded on.</summary>
     public HealthSeverity CpuSeverity =>
         ServerHealthClassifier.CpuSeverity(
-            CpuPercentForAlert, FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, CpuPercentForAlert, CpuSource, IsAurora || HasCapacityHistory), CpuSource);
+            CpuPercentForAlert, FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, CpuPercentForAlert, CpuSource, KnownProvisioned), CpuSource);
 
     /// <summary>True when the resource semaphore shows grant waiters, timeouts, or forced grants. The raw
     /// reading, unqualified by whether there was anything to read — see
@@ -1561,7 +1569,7 @@ public sealed class ServerSummaryItem
         /* #3281: the three travel together. Without them <see cref="OverallMetricSeverity"/> and the
            worst-first score fall back to percent-of-allocated while <see cref="CpuSeverity"/> bands the
            ceiling, so the CPU dot goes green and this card's own border still turns red. */
-        CapacityUtilizationPercent = FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, CpuPercentForAlert, CpuSource, IsAurora || HasCapacityHistory),
+        CapacityUtilizationPercent = FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, CpuPercentForAlert, CpuSource, KnownProvisioned),
         CpuSource = CpuSource,
         HasMemoryPressure = MemoryPressureForBand,
         BlockingCount = BlockingCountForBand,

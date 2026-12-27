@@ -23,11 +23,12 @@ public sealed partial class PgTargetFactCollector
     /// Tables whose latest <see cref="PgTargetScorer.BacklogPersistenceSamples"/> ($4) hourly samples are past the
     /// autovacuum trigger line, worst first. <c>autovacuum_count</c> is cumulative, so the caller differences it and a
     /// negative difference is a stats reset. <c>tables_in_backlog</c> is computed before the LIMIT. $1 server, $2/$3
-    /// window, $5 row limit. An insert-arm sample is past the line only when <c>autovacuum_count</c> did not change since the
-    /// table's previous sample (#13335). The <c>const</c> concatenation lets reflection read the finished SQL.
+    /// window, $5 row limit. An insert-arm sample is past the line only when neither vacuum count changed since the
+    /// table's previous sample (#13335), and a table missing from its database's newest capture is left out (#13467). The <c>const</c> concatenation lets reflection read the finished SQL.
     /// </summary>
     public const string PgTargetAutovacuumBacklogSql = BacklogRunsCte + BacklogProjection + @"
-WHERE l.trailing_samples_past_line >= $4
+WHERE l.collection_time = l.database_newest
+AND   l.trailing_samples_past_line >= $4
 ORDER BY
     l.autovacuum_disabled DESC,
     backlog_ratio DESC NULLS LAST,
@@ -40,6 +41,7 @@ LIMIT $5";
     /// </summary>
     public const string PgTargetAutovacuumDisabledSql = BacklogRunsCte + BacklogProjection + @"
 WHERE l.autovacuum_disabled
+AND   l.collection_time = l.database_newest
 AND   l.trailing_samples_past_line >= $4
 ORDER BY
     backlog_ratio DESC NULLS LAST,
@@ -332,7 +334,8 @@ WITH samples AS (
         (vacuum_threshold > 0 AND dead_tuples > vacuum_threshold) AS dead_past_line,
         /* A finished vacuum resets the insert count, so a busy table that is over the line again is not behind. */
         (insert_vacuum_threshold > 0 AND inserts_since_vacuum > insert_vacuum_threshold
-            AND COALESCE(autovacuum_count = LAG(autovacuum_count) OVER per_table, true)) AS insert_past_line
+            AND COALESCE(autovacuum_count = LAG(autovacuum_count) OVER per_table, true)
+            AND COALESCE(vacuum_count = LAG(vacuum_count) OVER per_table, true)) AS insert_past_line
     FROM pg_autovacuum_stats
     WHERE server_id = $1
     AND   is_partitioned_parent IS NOT TRUE
@@ -345,9 +348,13 @@ marked AS (
         s.*,
         (dead_past_line OR insert_past_line) AS past_line,
         COUNT(*) OVER per_table AS samples_in_window,
-        MAX(CASE WHEN NOT (dead_past_line OR insert_past_line) THEN collection_time END) OVER per_table AS last_clear_time
+        MAX(CASE WHEN NOT (dead_past_line OR insert_past_line) THEN collection_time END) OVER per_table AS last_clear_time,
+        /* The collector stores no row for a table without pending work, so a table missing from its database's newest capture has no backlog. */
+        MAX(collection_time) OVER per_db AS database_newest
     FROM samples AS s
-    WINDOW per_table AS (PARTITION BY database_name, schema_name, table_name)
+    WINDOW
+        per_table AS (PARTITION BY database_name, schema_name, table_name),
+        per_db AS (PARTITION BY database_name)
 ),
 runs AS (
     SELECT

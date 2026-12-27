@@ -53,7 +53,12 @@ SELECT
             AND   h.collection_time <= $3
             AND   (h.acu_utilization_percent IS NOT NULL
                    OR h.serverless_capacity_acu IS NOT NULL
-                   OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history
+                   OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history,
+    EXISTS (SELECT 1
+            FROM pg_cpu_utilization AS o
+            WHERE o.server_id = $1
+            AND   o.collection_time >= $3 - interval '7 days'
+            AND   o.collection_time <= $3 - interval '60 minutes') AS has_hour_of_history
 FROM pg_cpu_utilization AS w
 WHERE w.server_id = $1
 AND   w.collection_time >= $2
@@ -128,20 +133,18 @@ AND   w.collection_time <= $3";
             double? peakMaxAcu = reader.IsDBNull(9) ? null : Convert.ToDouble(reader.GetValue(9));
 
             var hasCapacityHistory = !reader.IsDBNull(10) && reader.GetBoolean(10);
+            var hasHourOfHistory = !reader.IsDBNull(11) && reader.GetBoolean(11);
 
             /* Rows with neither percentage (an ingest that wrote a row and no reading) are not a measurement. */
             if (peakCpu is null && peakCapacity is null) return;
 
             var banded = FleetCpuProvenance.CpuBandInputPercent(peakCpu, peakCapacity, FleetCpuSource.PerformanceInsights);
 
-            /* #12274: plain RDS. The registry says not Aurora, and no row of the target's last 7 days carries a capacity figure (the same
-               test the High CPU alert makes, DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync, whose history floor is waived for plain
-               RDS), so the raw instance CPU is a share of fixed capacity and is the figure the fleet card bands this target on. A registry
-               fact that is absent makes no claim: the fact stays ungraded as before. A serverless target the probe got wrong has an ACU
-               row in the week and is not read as plain. */
+            /* #12274, #13481: a target known to be provisioned, by the rule of the High CPU alert and the fleet card, has a raw instance CPU
+               that is a share of fixed capacity. A registry fact that is absent makes no claim, so the fact stays ungraded. */
             var registry = facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion);
-            var fixedCapacity = banded is null && peakCpu is not null && !hasCapacityHistory
-                && registry is not null && registry.Metadata.GetValueOrDefault("is_aurora") < 1;
+            var fixedCapacity = banded is null && peakCpu is not null && registry is not null
+                && FleetCpuProvenance.IsKnownProvisioned(registry.Metadata.GetValueOrDefault("is_aurora") >= 1, hasCapacityHistory, hasHourOfHistory);
             /* #12299: an Azure or Google server with a stored resource name reads its provider's metrics. Its cpu_percent is a share of fixed compute, graded as plain
                RDS is, and named for its own source. */
             var cloudMonitor = fixedCapacity ? CloudMonitorKeyOf(registry!) : null;

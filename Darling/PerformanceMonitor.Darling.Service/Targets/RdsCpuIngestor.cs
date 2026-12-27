@@ -229,6 +229,7 @@ public sealed class RdsCpuIngestor
 
         List<PgCpuUtilizationCollector.Row> samples;
         string? gapNote;
+        RdsWaitInsightsIngestor.WriterSpan? followed = null;
 
         /* #9523: the watermark read and the COPY are this cycle's store time. The AWS calls around them are not. */
         store ??= new RdsStorePhase(StoreClock);
@@ -261,7 +262,8 @@ public sealed class RdsCpuIngestor
 
             try
             {
-                (samples, gapNote) = await ReadInstanceSamplesAsync(rds, role, parsed.Region, instanceId, serverId, store, described, cancellationToken);
+                (samples, gapNote, followed) = await ReadInstanceSamplesAsync(
+                    rds, role, parsed.Region, isCluster ? parsed.Identifier : null, instanceId, serverId, storageName, store, described, cancellationToken);
             }
             catch (Exception ex) when (_lookups is not null && ex is not (OperationCanceledException or NpgsqlException))
             {
@@ -333,8 +335,19 @@ public sealed class RdsCpuIngestor
                 ex.Message, RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
         }
 
+        async Task SaveFollowedAsync()
+        {
+            if (followed is not null)
+            {
+                await store.TimeAsync(() => RdsWaitInsightsIngestor.SaveWriterSpanAsync(
+                    _postgres, serverId, PgCpuUtilizationCollector.Instance.Name, followed, cancellationToken));
+            }
+        }
+
         if (samples.Count == 0)
         {
+            await SaveFollowedAsync();
+
             /* READ, and it held nothing new. PI answered — the caller's "no new Performance Insights CPU
                samples this cycle" is a true statement here, which is exactly why the not-reached branch
                above must not share it. */
@@ -342,6 +355,8 @@ public sealed class RdsCpuIngestor
         }
 
         var written = await store.TimeAsync(() => WriteAsync(serverId, storageName, samples, cancellationToken));
+        /* After the write: a run whose write failed reads the old writer's minutes again. */
+        await SaveFollowedAsync();
 
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = gapNote };
     }
@@ -440,16 +455,19 @@ public sealed class RdsCpuIngestor
     /// <summary>
     /// The Performance Insights read of one instance: its resource id, the watermark, then the samples newer than
     /// it. The caller drops what is held for the instance when this throws (#9522).
+    /// <para>For a cluster (<paramref name="clusterId"/>) the minutes before a failover come from the old writer, and the new one is never
+    /// read for a time before it was the writer (#13408). The caller stores the returned span once the samples are written.</para>
     /// </summary>
-    private async Task<(List<PgCpuUtilizationCollector.Row> Samples, string? GapNote)> ReadInstanceSamplesAsync(
-        IAmazonRDS rds, AwsRoleKey? role, string region, string instanceId, int serverId, RdsStorePhase store,
-        DescribedPerformanceInsights described, CancellationToken cancellationToken)
+    private async Task<(List<PgCpuUtilizationCollector.Row> Samples, string? GapNote, RdsWaitInsightsIngestor.WriterSpan? Followed)> ReadInstanceSamplesAsync(
+        IAmazonRDS rds, AwsRoleKey? role, string region, string? clusterId, string instanceId, int serverId, string storageName,
+        RdsStorePhase store, DescribedPerformanceInsights described, CancellationToken cancellationToken)
     {
-        var dbiResourceId = _lookups is null
-            ? await ResolveDbiResourceIdAsync(rds, instanceId, described, cancellationToken)
-            : await _lookups.ResourceIdAsync(
-                role, region, instanceId, () => ResolveDbiResourceIdAsync(rds, instanceId, described, cancellationToken),
-                cancellationToken);
+        Task<string> ResourceIdAsync(string id, DescribedPerformanceInsights state) => _lookups is null
+            ? ResolveDbiResourceIdAsync(rds, id, state, cancellationToken)
+            : _lookups.ResourceIdAsync(
+                role, region, id, () => ResolveDbiResourceIdAsync(rds, id, state, cancellationToken), cancellationToken);
+
+        var dbiResourceId = await ResourceIdAsync(instanceId, described);
 
         var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
         var now = DateTime.UtcNow;
@@ -460,11 +478,67 @@ public sealed class RdsCpuIngestor
 
         using var pi = _piClientFactory(region, role);
 
+        if (clusterId is null)
+        {
+            return (BuildSamples(await ReadMetricsAsync(pi, dbiResourceId, startTime, now, cancellationToken), watermark), gapNote, null);
+        }
+
+        var stored = await store.TimeAsync(() => RdsWaitInsightsIngestor.GetWriterSpanAsync(
+            _postgres, serverId, PgCpuUtilizationCollector.Instance.Name, cancellationToken));
+        var span = await RdsWaitInsightsIngestor.FollowWriterAsync(
+            rds, clusterId, instanceId, stored, now, _lookups is not null, _logger, cancellationToken);
+        var samples = new List<PgCpuUtilizationCollector.Row>();
+
+        if (span.Next is { } next)
+        {
+            var unreadFrom = span.UntilUtc;
+
+            if (startTime < span.UntilUtc)
+            {
+                try
+                {
+                    var oldResourceId = await ResourceIdAsync(span.Writer, new DescribedPerformanceInsights());
+                    var old = await ReadMetricsAsync(pi, oldResourceId, startTime, span.UntilUtc, cancellationToken);
+                    samples.AddRange(BuildSamples(old, watermark).Where(row => row.SampleTime < span.UntilUtc));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && !RdsWaitInsightsIngestor.IsPassing(ex))
+                {
+                    _logger?.LogWarning(
+                        "Performance Insights CPU of {Instance}, the writer of {Server} before the failover, could not be read: {Message}",
+                        span.Writer, storageName, ex.Message);
+                    unreadFrom = startTime;
+                }
+            }
+
+            if (span.NextFromUtc > unreadFrom)
+            {
+                var failoverGap = RdsWaitInsightsIngestor.FailoverGapNote("CPU", span.Writer, next, unreadFrom, span.NextFromUtc);
+                gapNote = gapNote is null ? failoverGap : gapNote + ". " + failoverGap;
+            }
+
+            span = new RdsWaitInsightsIngestor.WriterSpan(next, span.NextFromUtc, now);
+        }
+
+        var ownedFrom = startTime > span.FromUtc ? startTime : span.FromUtc;
+
+        if (ownedFrom < now)
+        {
+            var own = await ReadMetricsAsync(pi, dbiResourceId, ownedFrom, now, cancellationToken);
+            samples.AddRange(BuildSamples(own, watermark).Where(row => row.SampleTime >= span.FromUtc));
+        }
+
+        return (samples, gapNote, span);
+    }
+
+    /// <summary>Every page of the CPU, capacity and memory metrics of one instance, one point a minute.</summary>
+    private static Task<List<MetricKeyDataPoints>> ReadMetricsAsync(
+        IAmazonPI pi, string dbiResourceId, DateTime startTime, DateTime endTime, CancellationToken cancellationToken)
+    {
         /* All nine names in one call — see RequestedMetrics for why that is the whole cost of #3281's
            fix, HostMemoryMetrics for V136's five, and for why neither prefix can be paraphrased —
            degrading first to the pre-V136 four and then to the CPU metric alone if the service rejects
            the shape, per WithCapacityFallbackAsync. */
-        var metricList = await WithCapacityFallbackAsync(async metrics =>
+        return WithCapacityFallbackAsync(async metrics =>
         {
             /* A long window comes back in pages. */
             var all = new List<MetricKeyDataPoints>();
@@ -481,7 +555,7 @@ public sealed class RdsCpuIngestor
                             .Select(metric => new Amazon.PI.Model.MetricQuery { Metric = metric })
                             .ToList(),
                         StartTime = startTime,
-                        EndTime = now,
+                        EndTime = endTime,
                         PeriodInSeconds = 60,
                         NextToken = nextToken,
                     },
@@ -494,15 +568,6 @@ public sealed class RdsCpuIngestor
 
             return all;
         });
-
-        /* Absent and empty mean the same thing coming out of PI — no sample in this window — and the
-           caller already names that outcome ("no new Performance Insights CPU samples this cycle"), so
-           an empty sequence is the honest reading of a null here. It is NOT the honest reading of an
-           absent RDS log-file list, where "no file" means nothing was opened at all; see
-           RdsLogSource.NewestLogFileAsync for why that branch raises instead. Both collections are null
-           rather than empty when the service omits them, and LINQ over either raises
-           ArgumentNullException whose whole message is "Value cannot be null. (Parameter 'source')". */
-        return (BuildSamples(metricList, watermark), gapNote);
     }
 
     /// <summary>Identical resolution to <see cref="RdsLogSource"/>'s own, kept as a separate copy because each RDS-API ingestor owns its AWS
