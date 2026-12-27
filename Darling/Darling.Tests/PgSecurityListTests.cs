@@ -181,6 +181,7 @@ public sealed class PgSecurityListTests
 
         Assert.Equal("Grant EXECUTE.", r.GetProperty("hidden").GetString());
         Assert.Equal("", r.GetProperty("ok").GetString());
+        Assert.Equal("open-42", r.GetProperty("okOpen").GetString());
         Assert.Equal("Unknown", r.GetProperty("oldSev").GetString());
         Assert.NotEqual("OK", r.GetProperty("oldState").GetString());
         Assert.Equal("captured_at", r.GetProperty("lastColumn").GetString());

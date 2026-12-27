@@ -303,6 +303,28 @@ public sealed class PgSecurityChecksLiveTests
     }
 
     [Fact]
+    public async Task AnOkRuleCheck_SaysWhatItLeavesOpen_AndNoOtherCheckDoes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await DatabaseAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO servers (server_id, server_name) VALUES (912816, 'sec-srv')");
+        foreach (var (check, state) in new[] { ("hba_md5", "ok"), ("hba_no_password", "warning"), ("password_encryption", "ok") })
+        {
+            await InsertCheckAsync(connection, ct, DateTime.UtcNow, "a", check, "server", state);
+        }
+
+        await using var store = Store(scratch);
+        using var answer = JsonDocument.Parse(await DarlingMcpPgSecurityTools.GetPgSecurityChecks(store, "sec-srv", ct));
+        var said = answer.RootElement.GetProperty("checks").EnumerateArray()
+            .Where(c => c.TryGetProperty("when_ok", out var open) && open.ValueKind == JsonValueKind.String)
+            .Select(c => c.GetProperty("check_name").GetString());
+        Assert.Equal(new[] { "hba_md5" }, said);
+    }
+
+    [Fact]
     public async Task ADatabaseTheNewestRunDidNotRead_IsNamed_AndItsRowIsOld()
     {
         var ct = TestContext.Current.CancellationToken;

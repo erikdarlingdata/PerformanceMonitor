@@ -237,6 +237,42 @@ VALUES (912809, 'appdb', 1, 17, $1, $1)", DarlingMcpTestData.Naive(baseline));
     }
 
     [Fact]
+    public async Task ADatabaseLastReadEarlyInTheWindow_IsNotFullyRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await StoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        var now = DateTime.UtcNow;
+        await DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO pg_schema_capture_state (server_id, database_name, baseline_at, last_complete_read_at)
+            VALUES (912809, 'earlydb', $1, $2), (912809, 'gooddb', $1, $3)
+            """, DarlingMcpTestData.Naive(now.AddDays(-3)), DarlingMcpTestData.Naive(now.AddHours(-20)), DarlingMcpTestData.Naive(now.AddHours(-2)));
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "pg_schema_changes", now.AddDays(-2), now, ct);
+
+        using (var early = await AnswerAsync(dataSource, "earlydb", null, 50, 0, ct))
+        {
+            Assert.Equal("unavailable", early.RootElement.GetProperty("status").GetString());
+        }
+
+        async Task<IReadOnlyList<string>> UnreadAsync(DateTime start, DateTime end) =>
+            (await viewer.GetPgSchemaChangesCoverageAsync(ServerId, start, end, ct)).Unread;
+
+        Assert.Equal(new[] { "earlydb" }, await UnreadAsync(now.AddHours(-24), now));
+        /* The part of a window that has not happened yet cannot be unread, and a read after a past window covers it. */
+        Assert.Equal(new[] { "earlydb" }, await UnreadAsync(now.AddHours(-24), now.AddDays(1)));
+        Assert.Empty(await UnreadAsync(now.AddHours(-30), now.AddHours(-21)));
+
+        /* With a run every 12 hours, a read 20 hours ago is within 3 intervals. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, enabled, frequency_minutes) VALUES (912809, 'pg_schema_changes', TRUE, 720)");
+        Assert.Empty(await UnreadAsync(now.AddHours(-24), now));
+    }
+
+    [Fact]
     public async Task TheViewerRead_ReturnsTheWindowsRows_AndSaysWhetherAPassHasReadTheServer()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -246,13 +282,13 @@ VALUES (912809, 'appdb', 1, 17, $1, $1)", DarlingMcpTestData.Naive(baseline));
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
         var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-        Assert.False((await viewer.GetPgSchemaChangesCoverageAsync(ServerId, end.AddHours(-1), ct)).Captured);
+        Assert.False((await viewer.GetPgSchemaChangesCoverageAsync(ServerId, end.AddHours(-1), end, ct)).Captured);
 
         await CapturedAsync(connection, end.AddDays(-3), ct);
         await ChangeAsync(connection, end.AddHours(-2), "appdb", "outside", "created", null, null, null, ct);
         await ChangeAsync(connection, end.AddMinutes(-10), "appdb", "inside", "altered", null, null, """{"body_changed":true}""", ct);
 
-        var coverage = await viewer.GetPgSchemaChangesCoverageAsync(ServerId, end.AddHours(-1), ct);
+        var coverage = await viewer.GetPgSchemaChangesCoverageAsync(ServerId, end.AddHours(-1), end, ct);
         var row = PgDisplay.SchemaChange(Assert.Single(await viewer.GetPgSchemaChangesAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct)));
 
         Assert.True(coverage.Captured);

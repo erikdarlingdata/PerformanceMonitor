@@ -391,7 +391,7 @@ public sealed class PgSchemaCaptureLiveTests
         await rig.PassAsync();
         Assert.Equal(rig.First, await rig.ScalarAsync<string>(read));
         /* The database that the pass did not reach is known as not read. */
-        Assert.Equal(new[] { rig.Second }, (await DarlingPgSchemaChangesReader.GetCoverageAsync(rig.Store, ServerId, DateTime.UtcNow.AddHours(-1), null, ct)).Unread);
+        Assert.Equal(new[] { rig.Second }, (await DarlingPgSchemaChangesReader.GetCoverageAsync(rig.Store, ServerId, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow, null, ct)).Unread);
         await rig.PassAsync();
         Assert.Equal(rig.First + "," + rig.Second, await rig.ScalarAsync<string>(read));
     }

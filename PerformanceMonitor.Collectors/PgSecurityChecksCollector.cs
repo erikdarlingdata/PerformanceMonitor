@@ -67,6 +67,7 @@ public sealed class PgSecurityChecksCollector : PostgresCollectorDefinitionBase<
             ? "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_gssapi AS g WHERE g.pid = a.pid AND g.encrypted)"
             : "";
 
+        /* server_access_logins: revoking the role from the login changes nothing while a group holds it, so the item names that group. */
         return $@"
 WITH env AS (
     SELECT
@@ -136,7 +137,6 @@ hits (check_name, severity, item, sort_key) AS (
     WHERE r.rolsuper AND r.rolcanlogin AND r.oid <> 10
     AND   r.rolname NOT IN ('rdsadmin', 'azuresu', 'azure_pg_admin', 'cloudsqladmin', 'cloudsqlagent', 'cloudsqlimportexport', 'cloudsqlreplica', 'alloydbadmin')
     UNION ALL
-    /* Revoking the role from the login changes nothing while a group holds it, so the item names that group. */
     SELECT 'server_access_logins', 1,
            jsonb_build_object('role', r.rolname, 'granted', g.rolname::text || CASE
                WHEN held.groups IS NULL THEN ''
