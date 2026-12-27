@@ -89,8 +89,9 @@ public sealed class PgConnectionEventParser : IPgLogFamilyParser
         @"^(?:replication )?(?:connection (?:received|authenticated|authorized|ready)|disconnection):",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private static readonly Regex s_user = new(@"\buser=(?<v>\S+)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex s_database = new(@"\bdatabase=(?<v>\S+)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    /* A role or database name can hold spaces, so each value runs to the next field PostgreSQL writes (#13627). */
+    private static readonly Regex s_user = new(@"\buser=(?<v>.+?)(?= database=| application_name=| SSL enabled| GSS |$)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex s_database = new(@"\bdatabase=(?<v>.+?)(?= application_name=| host=| SSL enabled| GSS |$)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex s_application = new(@"\bapplication_name=(?<v>.+?)(?: SSL enabled| GSS |$)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public string Family => PgLogFamilies.Connection;

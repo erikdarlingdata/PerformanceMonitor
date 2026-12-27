@@ -573,10 +573,10 @@ public static partial class PgTargetAdvice
                 var target = CommandName(index, o.Relation) ?? "<schema>.<index>";
                 if (scans is 0)
                 {
-                    var young = age is { } ya && ya < 7 ? $" The statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero." : string.Empty;
+                    var young = age is { } ya && ya < 7 ? $"{index}: the statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero and run this. " : string.Empty;
                     var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
                     anyPartitioned |= partitioned;
-                    actions.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}{target};{young}");
+                    actions.Add($"{young}{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}{target};");
                 }
                 else if (scans is > 0)
                 {

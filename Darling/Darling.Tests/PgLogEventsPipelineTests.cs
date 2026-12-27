@@ -778,6 +778,17 @@ public sealed class PgLogEventsPipelineTests
     }
 
     [Fact]
+    public void AConnectionLineWithSpacesInTheNames_KeepsTheWholeRoleAndDatabaseName()
+    {
+        var events = Classify(
+            P + "[4102] LOG:  connection authorized: user=report user database=sales by day application_name=psql\n"
+            + P + "[4102] LOG:  disconnection: session time: 0:00:03.412 user=report user database=sales by day host=192.0.2.10 port=52345\n");
+
+        Assert.Equal(2, events.Count);
+        Assert.All(events, e => Assert.Equal(("report user", "sales by day"), (e.UserName, e.DatabaseName)));
+    }
+
+    [Fact]
     public void TheLockWaitFamily_KeepsPidsModesAndDurations_AndFingerprintsTheStatement()
     {
         var waits = Classify(SelfHostedLog).Where(e => e.Family == PgLogFamilies.LockWait).ToList();

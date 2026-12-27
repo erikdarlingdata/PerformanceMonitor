@@ -374,6 +374,12 @@ public sealed class PgLogExhaustionFactLiveTests
             var advice = PgTargetAdvice.Compose(fact.Key, new Dictionary<string, Fact> { [fact.Key] = fact })!;
             Assert.Equal(locks, advice.Remediation.Contains("ALTER SYSTEM SET max_locks_per_transaction = 128;", StringComparison.Ordinal));
             Assert.Equal(memory, advice.Remediation.Contains("Lower work_mem", StringComparison.Ordinal));
+            /* The check that picks the setting comes before the command (#13627). */
+            if (locks)
+            {
+                var check = advice.Remediation.IndexOf("max_pred_locks_per_transaction", StringComparison.Ordinal);
+                Assert.InRange(check, 0, advice.Remediation.IndexOf("ALTER SYSTEM SET max_locks_per_transaction", StringComparison.Ordinal));
+            }
             Assert.Equal(locks && memory, advice.Investigation.Contains("HINT", StringComparison.Ordinal));
             /* The split reads the message, so it does depend on the language. */
             Assert.Equal(locks && memory, !advice.Investigation.Contains("language does not matter", StringComparison.Ordinal));
