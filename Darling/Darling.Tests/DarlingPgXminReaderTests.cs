@@ -37,9 +37,9 @@ public class DarlingPgXminReaderTests
     [Fact]
     public void CarriesPersistenceFiguresAcrossTheWindow()
     {
-        Assert.Contains("COUNT(*) FILTER (WHERE is_winner)", Sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(xmin_age)", Sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY source", Sql, StringComparison.Ordinal);
+        Assert.Contains("COUNT(*) FILTER (WHERE h.is_winner)", Sql, StringComparison.Ordinal);
+        Assert.Contains("MAX(h.xmin_age)", Sql, StringComparison.Ordinal);
+        Assert.Contains("GROUP BY h.source", Sql, StringComparison.Ordinal);
     }
 
     /// <summary>

@@ -198,6 +198,39 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Contains(Strings(r.GetProperty("plans").GetProperty("part").GetProperty("notes")), n => n!.Contains("may not be new", StringComparison.Ordinal));
     }
 
+    /// <summary>#13575: a gap at the end of a period is compared per hour over the watched time, and one note names both ends of a gap.</summary>
+    [Fact]
+    public void APeriodThatEndsEarly_IsComparedPerHour_AndItsOneNoteNamesEachGap()
+    {
+        var r = Run("endGap");
+        string Note(string state) => Assert.Single(Strings(r.GetProperty(state).GetProperty("notes")))!;
+
+        foreach (var state in new[] { "end", "start", "both", "cutBoth", "laterEnd" })
+        {
+            Assert.Equal("about the same", Strings(r.GetProperty(state).GetProperty("rows")[0])[3]);
+        }
+
+        Assert.Equal("same", Strings(r.GetProperty("mixed").GetProperty("rows")[0])[3]);
+
+        Assert.Contains("its data ends at ", Note("end"));
+        Assert.DoesNotContain("starts at", Note("end"));
+        Assert.Contains("its data starts at ", Note("start"));
+        Assert.DoesNotContain("ends at", Note("start"));
+        foreach (var state in new[] { "both", "cutBoth" })
+        {
+            Assert.Contains("its data starts at ", Note(state));
+            Assert.Contains(" and ends at ", Note(state));
+        }
+
+        Assert.Contains("only part of the later period", Note("laterEnd"));
+        Assert.Contains("the data of the earlier period starts at ", Note("mixed"));
+        Assert.Contains("the data of the later period ends at ", Note("mixed"));
+        Assert.Empty(Strings(r.GetProperty("none").GetProperty("notes")));
+        /* One sample only, after the period's start: no held hours, and the late start is still named. */
+        Assert.Contains("its data starts at ", Note("oneSample"));
+        Assert.Contains(" and ends at ", Note("oneSample"));
+    }
+
     [Fact]
     public void TheBiggestDifferencesComeFirst_AndAtMostTwentyRowsShow()
     {

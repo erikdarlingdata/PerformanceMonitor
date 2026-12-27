@@ -71,6 +71,12 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task RefreshSystemHealthChartsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => SafeQueryAsync(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate)));
+        if (data is null)
+        {
+            ShowSystemHealthChartsNote(ReadFailedText("the Corruption and Contention Events charts"));
+            return;
+        }
+
         /* #13043: eight empty charts read as an all-clear, so a range that was not watched to its end says so instead. */
         string? unwatched = null;
         if (data.Count == 0)

@@ -426,6 +426,17 @@ cutList = true;
   const table = modules.page.sectionTable({ section: "plan_cache", total: figures, tag_rows: [{ tag_id: 1, tag: "T", path: "T", subtree: figures }] }, () => {});
   out.smallFigureRows = all(table).filter((n) => n.tag === "tr").map((tr) => tr.children.map((td) => td.textContent));
 }
+/* #13505: one deadlock without a readable graph is in the total and in no untagged figure, and a scan that stopped at its ceiling is said. */
+{
+  const card = (extra) => modules.page.sectionCard({ name: "deadlocks", title: "Deadlocks" }, {
+    section: "deadlocks", status: "ok", tag_rows: [], untagged: { deadlocks: 0, processes: 0 }, total: { deadlocks: 1, processes: 0 }, unparsed_graphs: 1, ...extra,
+  }, () => {}, "the last 24 hours");
+  const texts = (c, name) => all(c).filter((n) => new RegExp("\\b" + name + "\\b").test(n.className || "")).map((n) => n.textContent);
+  out.unreadableLine = texts(card({}), "untagged-only");
+  out.unreadableLimits = texts(card({}), "deadlock-limit");
+  out.cutLimits = texts(card({ unparsed_graphs: 0, scan_truncated: true, scan_ceiling: 1500 }), "deadlock-limit");
+  out.noLimits = texts(card({ unparsed_graphs: 0, scan_truncated: false }), "deadlock-limit");
+}
 /* #12805: a window with nothing to show says why once above the sections; "not served" text stays with its section. */
 {
   const said = (message) => { const n = modules.page.nothingLine({ message }); return n && n.textContent; };

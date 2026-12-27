@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -132,6 +133,29 @@ public sealed class ManageQueryTagsBehaviourTests
         Assert.Equal("DELETE", call.GetProperty("method").GetString());
         Assert.Equal("db<i>", call.GetProperty("body").GetProperty("database_name").GetString());
         Assert.Equal(7, call.GetProperty("body").GetProperty("server_id").GetInt32());
+        Assert.Equal(2, call.GetProperty("body").GetProperty("assignment_id").GetInt32());
+
+        if (!TryRun("unassignMoved", out var moved)) return;
+        Assert.Contains("Moved meanwhile.", moved.GetProperty("text").GetString());
+        Assert.Equal(1, moved.GetProperty("reloads").GetInt32());
+    }
+
+    /// <summary>#13504: a rule test on PostgreSQL servers counts sessions, as the whole answer or beside the SQL Server part.</summary>
+    [Theory]
+    [InlineData("only", true, false)]
+    [InlineData("mixed", true, true)]
+    [InlineData("not_tested", false, true)]
+    public void TheRuleTest_DrawsThePostgresPart(string answer, bool tested, bool besideSqlServer)
+    {
+        if (!TryRun("ruleTestPostgres:" + answer, out var run)) return;
+        var text = run.GetProperty("text").GetString()!;
+        Assert.DoesNotContain("undefined", text, StringComparison.Ordinal);
+        Assert.Equal(besideSqlServer, text.Contains("SQL part.", StringComparison.Ordinal));
+        Assert.Equal(!tested, text.Contains("PG timed out.", StringComparison.Ordinal));
+        foreach (var fact in new[] { "9 sessions", "billing-api", "app<b>", "shop", "/cart", "11 samples" })
+        {
+            Assert.Equal(tested, text.Contains(fact, StringComparison.Ordinal));
+        }
     }
 
     [Fact]
