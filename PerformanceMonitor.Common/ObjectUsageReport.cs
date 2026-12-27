@@ -912,7 +912,7 @@ public static class ObjectUsageReport
     private static JsonObject Coverage(ObjectUsageSide side, int daysBack, DateTime nowUtc)
     {
         var t = side.Tables;
-        /* The time before each clear of the counters is taken off: use in it was wiped before any snapshot read it, so it is not covered. */
+        /* The blind time is taken off: no snapshot read the use in it, because a clear wiped it or its instance stopped answering. */
         var tablesDays = t.CoveredFrom is { } from && t.CoveredTo is { } to ? Math.Round(Math.Max(0, (to - from - t.BlindTime).TotalDays), 1) : 0;
         var executionDays = side.Executions is { CoveredFromUtc: { } ef, CoveredToUtc: { } et } ? Math.Round((et - ef).TotalDays, 1) : 0;
         var evidenceDays = Math.Round(ExecutionDays(side.Executions), 1);
@@ -964,7 +964,11 @@ public static class ObjectUsageReport
         };
     }
 
-    /* #8873: the server pair says which instance took over, so it belongs to a node change or a node baseline only. A plain restart
+    /* The changes of the answering instance. */
+    private const ObjectUsageResetReasons NodeReasons =
+        ObjectUsageResetReasons.NodeChanged | ObjectUsageResetReasons.NodeBaseline | ObjectUsageResetReasons.NodeReturned;
+
+    /* #8873: the server pair says which instance took over, so it belongs to a change of the answering instance only. A plain restart
        can also have a null previous server (a snapshot stored before the column existed) or a different name, and the pair would read
        like a failover. */
     private static JsonNode ResetJson(ObjectUsageReset r)
@@ -976,7 +980,7 @@ public static class ObjectUsageReport
             ["blind_from_utc"] = Iso(r.BlindFrom),
             ["blind_hours"] = r.BlindFrom is null ? null : Math.Round(r.BlindTime.TotalHours, 1),
         };
-        if ((r.Reasons & (ObjectUsageResetReasons.NodeChanged | ObjectUsageResetReasons.NodeBaseline)) != ObjectUsageResetReasons.None)
+        if ((r.Reasons & NodeReasons) != ObjectUsageResetReasons.None)
         {
             json["from_server"] = r.FromServerName;
             json["to_server"] = r.ToServerName;
@@ -1021,6 +1025,14 @@ public static class ObjectUsageReport
                     + "as a table that is not a known table.")
                 : "Views that are not indexed are not covered: their reads land on the base tables.",
         };
+
+        /* Said only where it applies (#13739), so a server that one instance always answered keeps its reply. */
+        if (sides.Any(s => s.Tables.Resets.Any(r => r.BlindFrom is not null && (r.Reasons & NodeReasons) != ObjectUsageResetReasons.None)))
+        {
+            parts.Add("Another instance took over in this window (NodeChanged, or NodeReturned for one seen before): what from_server did after "
+                + "its last snapshot was not read. blind_hours counts the time up to to_server's first snapshot, until from_server answers again "
+                + "on the same start with its counters intact. Use on from_server while another instance answers is not read. Time that two entries of resets cover is counted once in blind_hours.");
+        }
 
         if (sides.Count > 1)
         {

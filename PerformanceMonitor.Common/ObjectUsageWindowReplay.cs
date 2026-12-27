@@ -52,9 +52,9 @@ internal readonly record struct ObjectUsageDeltaTotals(int ObjectId, long Reads,
 /// </summary>
 internal sealed class ObjectUsageWindowReplay
 {
-    private readonly List<ObjectUsageReset> _resets = new();
     private readonly List<ObjectUsageBoundaryStep> _boundaries = new();
     private readonly List<string> _servers = new();
+    private ObjectUsageResetLedger _ledger = new();
     private ObjectUsageFoldPrefix? _prefix;
 
     private ObjectUsageWindowReplay(DateTime coveredFrom, DateTime coveredTo, DateTime chainFrom)
@@ -86,9 +86,9 @@ internal sealed class ObjectUsageWindowReplay
     /// <summary>The sum of the chain steps' own-index resets after the baseline.</summary>
     public int IndexResets { get; private set; }
 
-    /// <summary>Every reset after the baseline, oldest first: the chain steps' (reasons and blind-from as stored) and the boundary steps' (node
-    /// changed, blind-from null).</summary>
-    public IReadOnlyList<ObjectUsageReset> Resets => _resets;
+    /// <summary>Every reset after the baseline, oldest first: the chain steps' (reasons and blind-from as stored) and the changes of the
+    /// answering instance, whose blind time <see cref="ObjectUsageResetLedger"/> works out for this window.</summary>
+    public IReadOnlyList<ObjectUsageReset> Resets => _ledger.Resets();
 
     /// <summary>The boundary steps, oldest first. Their deltas are left out of the stored sum and recomputed from their raw rows.</summary>
     public IReadOnlyList<ObjectUsageBoundaryStep> Boundaries => _boundaries;
@@ -139,7 +139,7 @@ internal sealed class ObjectUsageWindowReplay
             replay.SnapshotCount = prefix.Result.SnapshotCount;
             replay.LargestGap = prefix.Result.LargestGap;
             replay.IndexResets = prefix.Result.IndexResets;
-            replay._resets.AddRange(prefix.Result.Resets);
+            replay._ledger = prefix.Ledger;
             replay._servers.AddRange(prefix.Result.AnsweringServerNames);
         }
 
@@ -153,7 +153,11 @@ internal sealed class ObjectUsageWindowReplay
                 replay._servers.Add(server);
             }
 
-            if (!step.IsBaseline)
+            if (step.IsBaseline)
+            {
+                replay._ledger.Record(step, step.Reasons, null);
+            }
+            else
             {
                 var gap = fact.CollectionTime - step.PreviousTime!.Value;
                 if (replay.LargestGap is not { } largest || gap > largest)
@@ -164,8 +168,8 @@ internal sealed class ObjectUsageWindowReplay
                 if (!step.NodeKnown)
                 {
                     /* The window has not seen this instance: the chain's step was decided against state the window does not have. The step is
-                       recomputed from the snapshot's own rows. A node first seen here counts nothing or everything, and loses nothing. */
-                    replay._resets.Add(new ObjectUsageReset(fact.CollectionTime, step.Reasons, step.PreviousServer, step.Server));
+                       recomputed from the snapshot's own rows. A node first seen here counts nothing or everything. */
+                    replay._ledger.Record(step, step.Reasons, null);
                     replay._boundaries.Add(new ObjectUsageBoundaryStep(fact.CollectionTime, step.Decision == ObjectUsageNodeDecision.AllWhole));
                 }
                 else
@@ -185,10 +189,7 @@ internal sealed class ObjectUsageWindowReplay
                     }
 
                     replay.IndexResets += fact.IndexResets;
-                    if (fact.Reasons != ObjectUsageResetReasons.None)
-                    {
-                        replay._resets.Add(new ObjectUsageReset(fact.CollectionTime, fact.Reasons, step.PreviousServer, step.Server, fact.BlindFrom));
-                    }
+                    replay._ledger.Record(step, fact.Reasons, fact.BlindFrom);
                 }
             }
 
@@ -345,9 +346,10 @@ internal sealed class ObjectUsageWindowReplay
             .ToList();
 
         fallbackReason = null;
+        var resets = _ledger.Resets();
         return new ObjectUsageWindowResult(
-            CoveredFrom, CoveredTo, SnapshotCount, LargestGap, _resets.ToList(), _servers.ToList(), totals, IndexResets,
-            TimeSpan.FromTicks(_resets.Sum(r => r.BlindTime.Ticks)));
+            CoveredFrom, CoveredTo, SnapshotCount, LargestGap, resets, _servers.ToList(), totals, IndexResets,
+            ObjectUsageResetLedger.BlindTime(resets));
     }
 
     private sealed class Accumulator
