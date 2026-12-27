@@ -75,6 +75,8 @@ public sealed class ViewerFinOpsNewestAnswerTests
             var tab = NewTab(store, subTab);
             SetDrill(tab, level);
             var grids = gridNames.Split(',').Select(n => (ItemsControl)tab.FindName(n)).ToList();
+            var status = new List<string>();
+            tab.StatusChanged += status.Add;
             var older = store.Hold();
             var rows = Plant(grids);
 
@@ -103,6 +105,9 @@ public sealed class ViewerFinOpsNewestAnswerTests
             {
                 Assert.True(ReferenceEquals(rows, grid.ItemsSource) == (meanwhile != Meanwhile.Nothing), $"{grid.Name}: {meanwhile}");
             }
+
+            /* Only a load that showed something says that the tab was refreshed. */
+            Assert.Equal(meanwhile == Meanwhile.AnotherServer ? 0 : 1, status.Count);
         });
     }
 
@@ -146,10 +151,10 @@ public sealed class ViewerFinOpsNewestAnswerTests
 
     /// <summary>Of two reads that start together, the one that fails keeps its panel and the other one still binds.</summary>
     [Theory]
-    [InlineData(4, "v_database_size_stats", "FinOpsDatabaseSizesDataGrid", "FinOpsNoTableSizesMessage", Visibility.Visible)]
-    [InlineData(5, "current_aborted_transaction_count", "FinOpsPvsStatsDataGrid", "FinOpsPvsTrendChart", Visibility.Collapsed)]
-    [InlineData(3, "COALESCE(ios.row_lock_count", "FinOpsIndexLockingDataGrid", "FinOpsOptimizedLockingNote", Visibility.Collapsed)]
-    public void AFailedRead_DoesNotHideTheAnswerReadBesideIt(int subTab, string failing, string failedGrid, string other, Visibility afterItsAnswer)
+    [InlineData(4, "v_database_size_stats", "FinOpsDatabaseSizesDataGrid", "FinOpsTableSizesDataGrid", "FinOpsNoTableSizesMessage", Visibility.Visible)]
+    [InlineData(5, "current_aborted_transaction_count", "FinOpsPvsStatsDataGrid", "FinOpsPvsTrendChart", "FinOpsPvsTrendChart", Visibility.Collapsed)]
+    [InlineData(3, "COALESCE(ios.row_lock_count", "FinOpsIndexLockingDataGrid", "FinOpsOptimizedLockingNote", "FinOpsOptimizedLockingNote", Visibility.Collapsed)]
+    public void AFailedRead_DoesNotHideTheAnswerReadBesideIt(int subTab, string failing, string failedGrid, string besidePanel, string other, Visibility afterItsAnswer)
     {
         StaTestThread.Run(async () =>
         {
@@ -159,6 +164,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
             var rows = Plant([grid]);
             tab.MarkShown(grid, First);
             var beside = (FrameworkElement)tab.FindName(other);
+            tab.MarkShown((FrameworkElement)tab.FindName(besidePanel), First);
             beside.Visibility = afterItsAnswer == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
             var status = new List<string>();
             tab.StatusChanged += status.Add;
@@ -168,6 +174,35 @@ public sealed class ViewerFinOpsNewestAnswerTests
             Assert.Same(rows, grid.ItemsSource);
             Assert.Equal(afterItsAnswer, beside.Visibility);
             Assert.DoesNotContain("refreshed", Assert.Single(status), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>A sidebar click during a load drops that load's answer. The shell then asks for the picked server, which is read once.</summary>
+    [Fact]
+    public void ASidebarSwitchDuringALoad_ReadsTheNewServerOnce()
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var store = new HeldStore();
+            var tab = NewTab(store, 8);
+            var grid = (DataGrid)tab.FindName("FinOpsApplicationConnectionsDataGrid");
+            await tab.RefreshActiveSubTabAsync();
+            var oneLoad = store.Statements;
+
+            var held = store.Hold();
+            var refresh = tab.RefreshActiveSubTabAsync();
+            await held.Reached;
+            tab.SelectServer(Second.ServerId);
+            var rows = Plant([grid]);
+            store.LetThrough();
+            held.Open();
+            await refresh;
+            Assert.Same(rows, grid.ItemsSource);
+
+            await tab.RefreshActiveSubTabAsync();
+            Assert.NotSame(rows, grid.ItemsSource);
+            Assert.True(oneLoad > 0);
+            Assert.Equal(3 * oneLoad, store.Statements);
         });
     }
 

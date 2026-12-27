@@ -118,6 +118,37 @@ public sealed class FinOpsFailedReadTests
         Assert.Contains("failed", count.Text, StringComparison.Ordinal);
     });
 
+    /// <summary>Each storage level has its own count and title: Back shows the level it returns to, and a drill is named after the row it began on.</summary>
+    [Fact]
+    public void BackInStorageGrowth_ShowsTheCountAndTitleOfTheLevelItReturnsTo() => WithTab(async tab =>
+    {
+        var servers = (ComboBox)tab.FindName("ServerSelector");
+        servers.ItemsSource = new[] { new ServerConnection { ServerName = "first", DisplayName = "first" } };
+        servers.SelectedIndex = 0;
+        var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
+        var title = (TextBlock)tab.FindName("StorageBreadcrumb");
+        count.Text = "12 databases";
+
+        await CallAsync(tab, "DrillToObjectsAsync", "older");
+        Assert.NotEqual("12 databases", count.Text);
+        count.Text = "3 objects";
+        await CallAsync(tab, "DrillToIndexesAsync", "newer", "dbo", "orders");
+        Assert.Contains("newer", title.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("older", title.Text, StringComparison.Ordinal);
+
+        Back(tab);
+        Assert.Equal("3 objects", count.Text);
+        Back(tab);
+        Assert.Equal("12 databases", count.Text);
+        Assert.Equal("Storage Growth", title.Text);
+    });
+
+    private static Task CallAsync(FinOpsTab tab, string method, params object[] arguments) =>
+        (Task)typeof(FinOpsTab).GetMethod(method, Private)!.Invoke(tab, arguments)!;
+
+    private static void Back(FinOpsTab tab) =>
+        typeof(FinOpsTab).GetMethod("StorageGrowthBack_Click", Private)!.Invoke(tab, [tab, new RoutedEventArgs()]);
+
     /// <summary>A switch empties the grids, so going back to the first server finds no rows of it to keep.</summary>
     [Fact]
     public void AFailedReadAfterTheGridsWereEmptied_SaysSo() => WithTab(async tab =>

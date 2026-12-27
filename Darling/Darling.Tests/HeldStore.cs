@@ -12,6 +12,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -23,6 +24,7 @@ internal sealed class HeldStore : IDisposable
 {
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private volatile HeldStoreGate? _gate;
+    private int _statements;
 
     public HeldStore()
     {
@@ -34,6 +36,9 @@ internal sealed class HeldStore : IDisposable
     public string ConnectionString { get; }
 
     public string? Failing { get; init; }
+
+    /// <summary>How many statements arrived.</summary>
+    public int Statements => Volatile.Read(ref _statements);
 
     /// <summary>The object growth bounds are aggregates with no GROUP BY, which always return a row: two NULL times.</summary>
     private static bool ReturnsANullRow(string message) =>
@@ -93,6 +98,7 @@ internal sealed class HeldStore : IDisposable
 
                 if (type == 'P')
                 {
+                    Interlocked.Increment(ref _statements);
                     if (_gate is { } gate)
                     {
                         await gate.PassAsync();
