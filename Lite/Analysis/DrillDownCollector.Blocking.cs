@@ -166,6 +166,7 @@ LIMIT 5").Replace("{SCOPE}", SeparatelyMonitoredScope.BprFilter(context.Separate
         /* #7256: the snapshot reads (the window fetch and the by-key text fetch, whose keys come from that window) read the
            hot table alone for a window newer than the archive. The blocked-process-report reads stay on the view. */
         var plan = await _duckDb.PlanArchiveReadAsync("dmv_blocking_snapshots", "collection_time", context.TimeRangeStart, context.CancellationToken);
+        var sessionScope = await new LocalDataService(_duckDb).SessionScopeAsync(context.ServerId);
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -177,7 +178,7 @@ LIMIT 5").Replace("{SCOPE}", SeparatelyMonitoredScope.BprFilter(context.Separate
         // #9340: both reads cut a pair whose two sessions are both the monitor's own, before the cap.
         // The pair-rows come back without statement text (#5361, #5320): whole text for up to 5,000 rows is far larger than the 500-character cut.
         // BlockingPairRowQuery.ReadChainLevelTextAsync reads the whole text of only the levels shown, by event key. Column order is unchanged.
-        cmd.CommandText = $@"
+        cmd.CommandText = sessionScope($@"
 SELECT
     {BlockingPairRowQuery.LeadingColumns},
     ''::VARCHAR AS blocked_sql,
@@ -187,7 +188,7 @@ SELECT
     {BlockingPairRowQuery.TrailingIdentityColumns}
 FROM {StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time <= $3 " + BlockingPairRowQuery.SpidFilter + " " + BlockingPairRowQuery.NotMonitorOnlyPairFilter + SeparatelyMonitoredScope.BprFilter(separate, 4))} AS ev
 ORDER BY event_time DESC
-LIMIT 5000";
+LIMIT 5000");
 
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
@@ -207,7 +208,7 @@ LIMIT 5000";
         // (blocked-process-report unavailable, e.g. AWS RDS) still reconstructs.
         await BlockingPairRowQuery.AppendDmvSnapshotRowsAsync(
             connection.CreateCommand, rows, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd,
-            context.CancellationToken, includeText: false, plan, excludeMonitorOnlyPairs: true, separateDatabases: separate);
+            sessionScope, context.CancellationToken, includeText: false, plan, excludeMonitorOnlyPairs: true, separateDatabases: separate);
 
         /* #5361: the merge appends every DMV row after the report
            rows, so every row past the report count is DMV-sourced: the source of each level's text read below. */
@@ -227,10 +228,10 @@ LIMIT 5000";
         var shownKeys = shownChains.SelectMany(c => c.Levels).Select(l => l.Key).Distinct().ToList();
         var bprText = await BlockingPairRowQuery.ReadChainLevelTextAsync(
             connection.CreateCommand, dmvSource: false, context.ServerId,
-            shownKeys.Where(k => !dmvKeys.Contains(k)).ToList(), context.CancellationToken);
+            shownKeys.Where(k => !dmvKeys.Contains(k)).ToList(), sessionScope, context.CancellationToken);
         var dmvText = await BlockingPairRowQuery.ReadChainLevelTextAsync(
             connection.CreateCommand, dmvSource: true, context.ServerId,
-            shownKeys.Where(dmvKeys.Contains).ToList(), context.CancellationToken, plan);
+            shownKeys.Where(dmvKeys.Contains).ToList(), sessionScope, context.CancellationToken, plan);
         (string BlockedSql, string BlockingSql) TextOf(ChainLevel l) =>
             (dmvKeys.Contains(l.Key) ? dmvText : bprText).GetValueOrDefault(l.Key, (string.Empty, string.Empty));
 
