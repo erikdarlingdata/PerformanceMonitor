@@ -312,7 +312,7 @@ try {
 
   // #13397: which sentence an empty answer draws: over a watched range, over a partly watched one, and with a filter set.
   const quietBody = { status: "empty", message: "Server sentence.", hints: { effective_start: "2026-03-01T08:00:00Z", window_truncated: false, window_state: "all_clear" } };
-  const gapBody = { status: "empty", message: "Server sentence about the gap.", hints: { effective_start: null, window_truncated: true, window_state: "partly_watched", truncation_note: "Part of the range was not watched." } };
+  const gapBody = { status: "empty", message: "Server sentence about the gap.", hints: { effective_start: "2026-03-01T08:00:00Z", window_truncated: true, window_state: "partly_watched", truncation_note: "Part of the range was not watched." } };
   const emptyText = async (reply, status) => {
     historyBody = JSON.stringify(reply);
     const root = new FakeNode("div");
