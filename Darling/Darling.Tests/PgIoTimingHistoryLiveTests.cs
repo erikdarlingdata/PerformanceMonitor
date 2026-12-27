@@ -30,7 +30,7 @@ public sealed class PgIoTimingHistoryLiveTests
     /// (2 ms a read or write), <paramref name="walTimed"/> adds a WAL row of 30 writes each and says which took time (4 ms a write), <paramref name="settings"/> is the settings history, in minutes from 10:00.</summary>
     private static async Task<JsonElement> TrendAsync(
         Func<DateTime, bool> timed, (int Minute, string Value)[] settings, int bucketMinutes = 10, bool checkpointer = false, bool stats = false,
-        Func<DateTime, bool>? walTimed = null)
+        Func<DateTime, bool>? walTimed = null, int[]? collectorsOwnAt = null)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O timing history tests.");
@@ -45,6 +45,21 @@ public sealed class PgIoTimingHistoryLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting) VALUES (1, $1, $2, $3, 'track_io_timing', $4)",
                 T0.AddMinutes(minute), ServerId, ServerName, value);
+            if (collectorsOwnAt is not null)
+            {
+                /* An older snapshot held the collector's own value, and ALTER ROLE ALL as a second row. */
+                var own = collectorsOwnAt.Contains(minute);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "UPDATE pg_server_config SET source = $3, vartype = 'bool' WHERE server_id = $1 AND collection_time = $2",
+                    ServerId, T0.AddMinutes(minute), own ? "user" : "global");
+                if (own)
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting, source) VALUES (1, $1, $2, $3, 'track_io_timing', 'on', 'database')",
+                        T0.AddMinutes(minute), ServerId, ServerName);
+                }
+            }
+
             /* One database's own value says nothing about the server's. */
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting, database_name) VALUES (1, $1, $2, $3, 'track_io_timing', $4, 'other')",
@@ -232,6 +247,28 @@ public sealed class PgIoTimingHistoryLiveTests
         Assert.Equal("reads_desc", doc.RootElement.GetProperty("order").GetString());
         Assert.Equal("client backend", doc.RootElement.GetProperty("combinations")[0].GetProperty("backend_type").GetString());
         Assert.Equal("client backend/relation/normal", doc.RootElement.GetProperty("busiest_by_read_time").GetString());
+    }
+
+    [Fact]
+    public async Task ASwitchThatNoSnapshotShows_TheGridAveragesTheTimedReads_LikeTheTrend()
+    {
+        Func<DateTime, bool> timed = at => at > T0.AddMinutes(90);
+        Assert.Equal([.. Enumerable.Repeat<double?>(null, 9), .. Enumerable.Repeat<double?>(2.0, 9)], Latencies(await TrendAsync(timed, [])));
+
+        var stats = await TrendAsync(timed, [], stats: true);
+        var row = stats.GetProperty("combinations")[0];
+        Assert.Equal(2.0, row.GetProperty("avg_read_ms").GetDouble());
+        Assert.Equal(900, row.GetProperty("timed_reads").GetInt64());
+        Assert.Contains("timed_reads", Note(stats), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheCollectorsOwnValueInAnOlderSnapshot_IsNoSwitch()
+    {
+        var root = await TrendAsync(_ => true, [(0, "off"), (60, "off"), (120, "on"), (180, "on")], collectorsOwnAt: [0, 60]);
+
+        Assert.All(Latencies(root), v => Assert.Equal(2.0, v));
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("io_timing_changes").ValueKind);
     }
 
     [Fact]

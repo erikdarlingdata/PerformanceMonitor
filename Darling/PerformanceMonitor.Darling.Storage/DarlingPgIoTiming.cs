@@ -61,6 +61,18 @@ public sealed class DarlingPgIoTiming
             AND   c.database_name IS NULL
             AND   c.role_name IS NULL
             AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
+            /* Beside a second ALTER ROLE ALL row, an older snapshot can hold the collector's own value, which says nothing of the server's. */
+            AND   NOT (coalesce(c.source, '') IN ('database', 'user', 'database user')
+                       AND EXISTS (
+                           SELECT 1
+                           FROM pg_server_config AS second
+                           WHERE second.server_id = $1
+                           AND   second.collection_time = c.collection_time
+                           AND   second.name = 'track_io_timing'
+                           AND   second.database_name IS NULL
+                           AND   second.role_name IS NULL
+                           AND   second.source = 'database'
+                           AND   second.vartype IS NULL))
         ),
         neighbours AS (
             SELECT

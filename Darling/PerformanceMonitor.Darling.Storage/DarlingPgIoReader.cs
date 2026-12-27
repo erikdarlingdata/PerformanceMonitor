@@ -59,7 +59,9 @@ public static class DarlingPgIoReader
         decimal ExtendBytes,
         bool ByteCountersTracked,
         bool WriteBytesTracked = false,
-        bool ExtendBytesTracked = false)
+        bool ExtendBytesTracked = false,
+        /* The reads with a recorded time. Null counts all of them. */
+        long? TimedReads = null)
     {
         /// <summary>The row holds measured bytes for at least one operation, so nothing in it is an estimate from the block size.</summary>
         public bool AnyBytesTracked => ByteCountersTracked || WriteBytesTracked || ExtendBytesTracked;
@@ -93,6 +95,12 @@ public static class DarlingPgIoReader
         }
 
         public double? ReadMs(PgIoRow row) => Measured(row, row.ReadTimeMs, row.Reads);
+
+        /// <summary>The average over the reads that recorded a time, null without one.</summary>
+        public double? AvgReadMs(PgIoRow row) => (row.TimedReads ?? row.Reads) is > 0 and var reads ? ReadMs(row) / reads : null;
+
+        /// <summary>A shown read time covers only some of the row's reads.</summary>
+        public bool ReadsPartlyTimed(PgIoRow row) => ReadMs(row) > 0 && row.TimedReads < row.Reads;
 
         public double? WriteMs(PgIoRow row) => Measured(row, row.WriteTimeMs, row.Writes);
 
@@ -194,7 +202,9 @@ public static class DarlingPgIoReader
             CAST(SUM(coalesce(SUM(d_reads), 0)) OVER () AS bigint) AS window_total_reads,
             SUM(coalesce(SUM(d_read_time_ms), 0)) OVER ()          AS window_total_read_time_ms,
             bool_or(write_bytes_tracked)                   AS write_bytes_tracked,
-            bool_or(extend_bytes_tracked)                  AS extend_bytes_tracked
+            bool_or(extend_bytes_tracked)                  AS extend_bytes_tracked,
+            /* The divisor of an average read time: the reads of the steps that recorded one, as in the trend. */
+            CAST(coalesce(SUM(d_reads) FILTER (WHERE d_read_time_ms > 0), 0) AS bigint) AS timed_reads
         FROM differenced
         GROUP BY backend_type, object_type, context
         /* Anything that moved, ordered by the work that actually costs time. A combination with no
@@ -354,7 +364,8 @@ public static class DarlingPgIoReader
                 reader.GetDecimal(17),
                 !reader.IsDBNull(18) && reader.GetBoolean(18),
                 !reader.IsDBNull(21) && reader.GetBoolean(21),
-                !reader.IsDBNull(22) && reader.GetBoolean(22)));
+                !reader.IsDBNull(22) && reader.GetBoolean(22),
+                reader.GetInt64(23)));
         }
 
         return new PgIoPage(rows, windowTotalReads, windowTotalReadTimeMs);

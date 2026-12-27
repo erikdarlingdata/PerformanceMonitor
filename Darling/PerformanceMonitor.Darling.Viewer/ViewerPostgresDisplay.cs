@@ -583,12 +583,15 @@ internal static class PgDisplay
         var wal = rows.Any(r => r.IsWal && (!times.Timed || (r.Reads > 0 && times.ReadMs(r) is null) || (r.Writes > 0 && times.WriteMs(r) is null)))
             ? "WAL rows follow track_wal_io_timing instead, and show a time only when one was recorded."
             : null;
+        var partly = rows.Any(times.ReadsPartlyTimed)
+            ? "Avg read counts only the reads with a recorded time. An hour in which timing was switched can count all of its reads."
+            : null;
         string?[] parts = times.PartOnly
             ? [timing.ChangeSentence(t => Timestamp(t)) ?? unknown + " It was off in the rest, and times were recorded all the same.",
-                "These rows cover both sides of that, so no time is shown.", wal]
-            : times.Timed ? [unknown, wal]
-            : timing.Known ? ["No read, write or extend time is shown because track_io_timing is off.", unknown, wal]
-            : ["No read, write or extend time was recorded.", unknown, wal];
+                "These rows cover both sides of that, so no time is shown.", wal, partly]
+            : times.Timed ? [unknown, wal, partly]
+            : timing.Known ? ["No read, write or extend time is shown because track_io_timing is off.", unknown, wal, partly]
+            : ["No data file time was recorded.", unknown, wal, partly];
         var note = string.Join(" ", parts.Where(p => p is not null));
         return note.Length == 0 ? null : note;
     }
@@ -602,7 +605,7 @@ internal static class PgDisplay
         times ??= new DarlingPgIoReader.PgIoTimes(Timed: true, PartOnly: false);
         var (readMs, writeMs, extendMs) = (times.ReadMs(row), row.WriteCountersTracked ? times.WriteMs(row) : null, times.ExtendMs(row));
         var share = times.Timed && totalReadTimeMs > 0 ? readMs / totalReadTimeMs * 100 : null;
-        var avgReadMs = row.Reads > 0 ? readMs / row.Reads : null;
+        var avgReadMs = times.AvgReadMs(row);
         return new()
         {
             BackendType = row.BackendType ?? "",

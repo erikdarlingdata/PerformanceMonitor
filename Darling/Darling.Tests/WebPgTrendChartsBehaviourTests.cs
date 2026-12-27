@@ -181,6 +181,15 @@ public sealed class WebPgTrendChartsBehaviourTests
         Assert.DoesNotContain(empties, e => e.Contains("no byte counters", StringComparison.Ordinal));
     }
 
+    /* The reads are in the chart above, so "no reads" would be false. */
+    [Fact]
+    public void WithTrackIoTimingOn_AndUntimedWalReads_TheLatencyStripNamesTheWalSetting()
+    {
+        var latency = Strings(Run("ioWalReadsUntimed").GetProperty("empties")).Single(e => e.StartsWith("No read latency", StringComparison.Ordinal));
+        Assert.DoesNotContain("did no reads", latency, StringComparison.Ordinal);
+        Assert.Contains("track_wal_io_timing", latency, StringComparison.Ordinal);
+    }
+
     /* #13450: the note says when the setting changed or is not known, and nothing when it held. */
     [Fact]
     public void AChangeOfTrackIoTiming_IsNamedOnThePage_AndASteadySettingIsNot()

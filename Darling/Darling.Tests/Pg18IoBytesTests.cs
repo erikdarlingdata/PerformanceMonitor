@@ -124,7 +124,7 @@ public sealed class Pg18IoBytesTests
         /* 15 before this rung, plus read_bytes, write_bytes, extend_bytes and byte_counters_tracked, plus the
            two window totals #3541 A7 appended (window_total_reads, window_total_read_time_ms) - which the
            positional reader lifts onto the PAGE at ordinals 19 and 20 rather than onto the row, plus the write and
-           extend volumes' own flags (#13527). */
-        Assert.Equal(23, items);
+           extend volumes' own flags (#13527) and timed_reads (#13450). */
+        Assert.Equal(24, items);
     }
 }

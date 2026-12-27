@@ -744,6 +744,11 @@ public sealed class ViewerPostgresTabsTests
         Assert.Equal(PgDisplay.NotApplicableText, onlyWal[0].WriteTimeMs);
         Assert.Equal(6.0.ToString("N1", System.Globalization.CultureInfo.CurrentCulture), onlyWal[1].WriteTimeMs);
 
+        /* Timed for a part of the reads: the average is over that part, and the note says so. */
+        DarlingPgIoReader.PgIoRow[] partly = [timed[0] with { TimedReads = 5 }];
+        Assert.Equal(1, PgDisplay.IoRows(partly, Timing(true))[0].AvgReadMsSort);
+        Assert.Contains("only the reads with a recorded time", PgDisplay.IoTimingNote(partly, Timing(true)), StringComparison.Ordinal);
+
         /* No settings snapshot at all: the recorded times are shown, and the note says that the setting is not known. */
         Assert.Equal(5, PgDisplay.IoRows(timed, DarlingPgIoTiming.Summary.Unknown)[0].ReadTimeMs);
         Assert.Contains("not known", PgDisplay.IoTimingNote(timed, DarlingPgIoTiming.Summary.Unknown), StringComparison.Ordinal);
@@ -1172,6 +1177,7 @@ public sealed class ViewerPostgresTabsTests
             ["PgIoRow.ExtendBytes"] = "not shown: Extends carries the count, and extend VOLUME has no reading the other two do not already give",
             ["PgIoRow.WriteBytesTracked"] = "WriteVolume — whether the server measures it for this row (#13527)",
             ["PgIoRow.ExtendBytesTracked"] = "not shown, like ExtendBytes",
+            ["PgIoRow.TimedReads"] = "AvgReadMs — the divisor, and the note says when it is not all reads (#13450)",
             ["PgIoRow.IsWal"] = "ObjectType — the same fact, and the time cells and the note use it (#13450)",
             ["PgIoRow.AnyBytesTracked"] = "OpSize / ReadVolume / WriteVolume — a measured row has no block size and no '(est.)'",
             ["PgIoRow.ByteCountersTracked"] = "ReadVolume / WriteVolume — they read '(est.)' or 'not measured' rather than passing an estimate off as a measurement",

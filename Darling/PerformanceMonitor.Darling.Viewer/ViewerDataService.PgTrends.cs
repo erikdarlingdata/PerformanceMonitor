@@ -86,14 +86,19 @@ public sealed partial class ViewerDataService
         public string LatencyNote(Func<DateTime, string> formatTime)
         {
             var unknown = Timing.UnknownSentence(formatTime);
+            var drawn = Points.Any(p => p.AvgReadMs is not null);
+            var blank = drawn || (Timing.Known && !Timing.EverOn) ? null
+                : Points.Any(p => p.Reads > 0)
+                    ? "No read here has a recorded time that counts. WAL I/O follows track_wal_io_timing, not track_io_timing."
+                    : "There were no reads, so avg read ms is blank.";
             var note = Timing.ChangeSentence(formatTime) is { } change
-                ? change + " Avg read ms is drawn only where it was on."
-                : !Timing.Known ? null
+                ? change + " Data file read latency is drawn only where it was on."
+                : !Timing.Known || (Timing.On && !drawn) ? null
                 : Timing.On ? "Avg read ms is measured, because track_io_timing is on."
-                : !Points.Any(p => p.AvgReadMs is not null) ? "Avg read ms is blank because track_io_timing is off."
+                : !drawn ? "Avg read ms is blank because track_io_timing is off."
                 : unknown is null ? "Avg read ms is of WAL only, which track_wal_io_timing times, because track_io_timing is off."
-                : "Avg read ms is blank where track_io_timing is off.";
-            return string.Join(" ", new[] { note, unknown is null ? null : unknown + " Avg read ms is drawn there only where a time was recorded." }
+                : "Data file read latency is blank where track_io_timing is off.";
+            return string.Join(" ", new[] { note, blank, unknown is null ? null : unknown + " Avg read ms is drawn there only where a time was recorded." }
                 .Where(t => t is not null));
         }
 

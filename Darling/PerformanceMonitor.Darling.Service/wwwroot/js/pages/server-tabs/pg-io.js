@@ -55,7 +55,7 @@ function ioTrendTimingNote(data) {
   const unknown = ioTimingUnknownText(data);
   const walOnly = data && data.io_timing_tracked === false && (data.points || []).some((p) => p.avg_read_ms !== null && p.avg_read_ms !== undefined);
   return [
-    change ? change + " Read latency is drawn only where it was on." : null,
+    change ? change + " Data file read latency is drawn only where it was on." : null,
     unknown ? unknown + " Read latency is drawn there only where a time was recorded." : null,
     walOnly ? "Read latency here is of WAL only, which track_wal_io_timing times." : null,
   ].filter(Boolean).join(" ") || null;
@@ -69,19 +69,23 @@ export function pgIoTimingNote(data) {
   const untimed = (r) => (r.reads > 0 && r.read_time_ms === null) || (r.writes > 0 && r.write_time_ms === null);
   const wal = (data.combinations || []).some((r) => r.object_type === "wal" && (!timed || untimed(r)))
     ? "WAL rows follow track_wal_io_timing instead, and show a time only when one was recorded." : null;
+  const partly = (data.combinations || []).some((r) => r.read_time_ms > 0 && r.timed_reads < r.reads)
+    ? "Avg Read counts only the reads with a recorded time. An hour in which timing was switched can count all of its reads." : null;
   const guessed = String(data.io_timing_source || "").startsWith("inferred");
   const parts = data.io_timing_part_only
-    ? [change || unknown + " It was off in the rest, and times were recorded all the same.", "These rows cover both sides of that, so no time is shown.", wal]
-    : timed ? [unknown, wal]
-    : guessed ? ["No read, write or extend time was recorded.", unknown, wal]
-    : ["No read, write or extend time is shown because track_io_timing is off.", unknown, wal];
+    ? [change || unknown + " It was off in the rest, and times were recorded all the same.", "These rows cover both sides of that, so no time is shown.", wal, partly]
+    : timed ? [unknown, wal, partly]
+    : guessed ? ["No data file time was recorded.", unknown, wal, partly]
+    : ["No read, write or extend time is shown because track_io_timing is off.", unknown, wal, partly];
   return parts.filter(Boolean).join(" ") || null;
 }
 /* #7394: avg_read_ms is null on every point for two different reasons, and the page says only the one the payload proves. The server's
    track_io_timing setting is stated only when get_pg_io_trend reports it as the target's own collected setting (io_timing_tracked false and an
-   io_timing_source that is not "inferred"). With timing on, null means the pair did no reads. Otherwise the page cannot tell which, so it says so. */
+   io_timing_source that is not "inferred"). With timing on, null means that the pair did no reads, or that none
+   was timed (WAL reads have a setting of their own). Otherwise the page cannot tell which, so it says so. */
 function noReadLatencyText(data) {
   const prefix = "No read latency in this window: ";
+  if (data && data.io_timing_tracked === true && data.total_reads > 0) return prefix + "no read here has a recorded time that counts. WAL I/O follows track_wal_io_timing, not track_io_timing.";
   if (data && data.io_timing_tracked === true && ((data.io_timing_changes || []).length || data.io_timing_unknown_before || data.io_timing_unknown_after)) return prefix + "this backend and context did no reads while the server is known to have timed them.";
   if (data && data.io_timing_tracked === true) return prefix + "this backend and context did no reads here, so there is no read time to average.";
   if (data && data.io_timing_tracked === false && !String(data.io_timing_source || "inferred").startsWith("inferred")) {

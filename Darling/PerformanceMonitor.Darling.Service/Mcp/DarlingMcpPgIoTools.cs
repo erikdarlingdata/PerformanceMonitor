@@ -83,7 +83,7 @@ public sealed class DarlingMcpPgIoTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_io_stats"), Description("Gets PostgreSQL I/O attributed to WHO, WHAT and WHY - backend_type/object/context from pg_stat_io, differenced across the window. track_io_timing is OFF by default: when untracked every *_time_ms and avg_read_ms are null, never a false 0.000; busiest_basis names the fallback ranking. Write counters are always null on Aurora, never a true zero. THE PAGE IS BOUNDED BY limit: combinations_returned/truncated. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_reads/pct_of_total_read_time divide by total_reads/total_read_time_ms; returned_reads states the page's own share. <<GUIDE>> Gets PostgreSQL I/O attributed to WHO did it, to WHAT, and WHY - the (backend_type, object, context) breakdown from pg_stat_io, differenced across the requested window. Richer than SQL Server's file-level dm_io_virtual_file_stats: instead of 'this file is busy' you get 'autovacuum workers are reading relations in the vacuum context', which names the cause. The context dimension is the one with no SQL Server equivalent and the one that changes the remedy - it separates ordinary buffer-pool misses (where more shared_buffers or a better index helps) from sequential scans that deliberately bypass the pool via a ring buffer (where it will not help at all), from vacuum's ring buffer, from a standby applying WAL. Reports whether the server tracks I/O TIMING at all: track_io_timing is OFF by default in PostgreSQL, and its zero read_time would otherwise divide out to a latency of 0.000 ms that reads as an impossibly fast disk rather than an unmeasured one - the time fields are null when untracked, and busiest_basis says what the ranking actually used. They are null too when the setting changed inside the window (io_timing_changes says when), because each row sums the whole window, and for an operation that has a count and no recorded time. The wal object follows track_wal_io_timing instead, so its times can stand where the others are null and the other way round. order says what ranked the page. Also reports whether write counters are TRACKED at all (write_counters_tracked per row, write_counters_tracked_anywhere once), because on Amazon Aurora they are not measured - backends there do not write data files, the storage layer does, and the engine reports the write side as NULL on some majors and as 0 on others - so the flag is false there and the write fields are null, where a zero would otherwise read as 'no writes happened'. Requires PostgreSQL 16 or later; valid on a standby. THE PAGE IS BOUNDED BY limit: combinations_returned is how many combinations you got, truncated says the window held more, and the rows are the busiest so the ones past the cap did less. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_reads' denominator is total_reads and pct_of_total_read_time's is total_read_time_ms, each the WHOLE window's figure across every combination that moved, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_reads / returned_read_time_ms (what the page adds up to) and the totals is the I/O the cap left out; returned_pct_of_total_reads and returned_pct_of_total_read_time are those ratios stated once.")]
+    [McpServerTool(Name = "get_pg_io_stats"), Description("Gets PostgreSQL I/O attributed to WHO, WHAT and WHY - backend_type/object/context from pg_stat_io, differenced across the window. track_io_timing is OFF by default: when untracked every *_time_ms and avg_read_ms are null, never a false 0.000; busiest_basis names the fallback ranking. Write counters are always null on Aurora, never a true zero. THE PAGE IS BOUNDED BY limit: combinations_returned/truncated. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_reads/pct_of_total_read_time divide by total_reads/total_read_time_ms; returned_reads states the page's own share. <<GUIDE>> Gets PostgreSQL I/O attributed to WHO did it, to WHAT, and WHY - the (backend_type, object, context) breakdown from pg_stat_io, differenced across the requested window. Richer than SQL Server's file-level dm_io_virtual_file_stats: instead of 'this file is busy' you get 'autovacuum workers are reading relations in the vacuum context', which names the cause. The context dimension is the one with no SQL Server equivalent and the one that changes the remedy - it separates ordinary buffer-pool misses (where more shared_buffers or a better index helps) from sequential scans that deliberately bypass the pool via a ring buffer (where it will not help at all), from vacuum's ring buffer, from a standby applying WAL. Reports whether the server tracks I/O TIMING at all: track_io_timing is OFF by default in PostgreSQL, and its zero read_time would otherwise divide out to a latency of 0.000 ms that reads as an impossibly fast disk rather than an unmeasured one - the time fields are null when untracked, and busiest_basis says what the ranking actually used. They are null too when the setting changed inside the window (io_timing_changes says when), because each row sums the whole window, and for an operation that has a count and no recorded time. The wal object follows track_wal_io_timing instead, so its times can stand where the others are null and the other way round. order says what ranked the page. avg_read_ms divides by timed_reads, the reads with a recorded time. Also reports whether write counters are TRACKED at all (write_counters_tracked per row, write_counters_tracked_anywhere once), because on Amazon Aurora they are not measured - backends there do not write data files, the storage layer does, and the engine reports the write side as NULL on some majors and as 0 on others - so the flag is false there and the write fields are null, where a zero would otherwise read as 'no writes happened'. Requires PostgreSQL 16 or later; valid on a standby. THE PAGE IS BOUNDED BY limit: combinations_returned is how many combinations you got, truncated says the window held more, and the rows are the busiest so the ones past the cap did less. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_reads' denominator is total_reads and pct_of_total_read_time's is total_read_time_ms, each the WHOLE window's figure across every combination that moved, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_reads / returned_read_time_ms (what the page adds up to) and the totals is the I/O the cap left out; returned_pct_of_total_reads and returned_pct_of_total_read_time are those ratios stated once.")]
     public static async Task<string> GetPgIoStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -117,6 +117,14 @@ public sealed class DarlingMcpPgIoTools
             var page = await DarlingPgIoReader.GetPgIoPageAsync(
                 postgres, resolved.ServerId, now.AddHours(-hours_back), now, limit + 1,
                 byReads: timing.OnThroughout == false, cancellationToken);
+
+            /* The setting is not known and nothing on a cut page took data file time: choose the page by what ranks it. */
+            if (timing.OnThroughout is null && page.Rows.Count > limit
+                && !DarlingPgIoReader.PgIoTimes.Of(page.Rows.Take(limit).ToList(), null, timing).Timed)
+            {
+                page = await DarlingPgIoReader.GetPgIoPageAsync(
+                    postgres, resolved.ServerId, now.AddHours(-hours_back), now, limit + 1, byReads: true, cancellationToken);
+            }
 
             if (page.Rows.Count == 0)
             {
@@ -240,7 +248,8 @@ public sealed class DarlingMcpPgIoTools
                 read_time_ms = readTime is { } readMs ? Math.Round(readMs, 1) : (double?)null,
                 /* Per-read latency is the figure that separates "a lot of I/O" from "slow I/O", and
                    they have completely different remedies. */
-                avg_read_ms = readTime is { } timedMs && r.Reads > 0 ? Math.Round(timedMs / r.Reads, 3) : (double?)null,
+                avg_read_ms = times.AvgReadMs(r) is { } avgMs ? Math.Round(avgMs, 3) : (double?)null,
+                timed_reads = readTime > 0 ? r.TimedReads ?? r.Reads : (long?)null,
                 hits = r.Hits,
                 /* A hit ratio scoped to this combination, which is the only scope where it means
                    anything: a server-wide ratio averages bulkread's deliberate misses together with
@@ -370,7 +379,7 @@ public sealed class DarlingMcpPgIoTools
             timing_note = (timingTracked
                 ? "read_time_ms, avg_read_ms, write_time_ms and extend_time_ms are measured I/O times"
                   + (timingSetting is null ? "." : ": this server has track_io_timing on.")
-                  + (timingUnknown is null ? "" : " " + timingUnknown + " A time there counts as recorded, and an average is too low if operations there were not timed.")
+                  + (timingUnknown is null ? "" : " " + timingUnknown + " A time there counts as recorded.")
                 : times.PartOnly
                 ? (timingChange ?? timingUnknown + " It was off in the rest, and times were recorded all the same, so it was on for a part.") + " Each row sums the whole window, so read_time_ms, avg_read_ms, write_time_ms, extend_time_ms and the "
                   + "read-time shares are NULL. get_pg_io_trend gives the latency of the timed part, and a window on one side of the "
@@ -385,6 +394,10 @@ public sealed class DarlingMcpPgIoTools
                   + "store can say whether the storage is slow. Turning it on costs a clock read per "
                   + "operation; measure that on the platform before enabling it fleet-wide."
                   + (timingUnknown is null ? "" : " " + timingUnknown))
+                + (rows.Any(r => times.ReadMs(r) > 0)
+                    ? " avg_read_ms divides by timed_reads, the reads with a recorded time. A range of 6 hours or more can sum whole hours, "
+                      + "so an hour in which timing was switched can count all of its reads."
+                    : "")
                 + (walTimeMissing
                     ? " The wal object follows track_wal_io_timing, not track_io_timing: a wal row with operations and no recorded time has NULL times."
                     : walTimed && !timingTracked

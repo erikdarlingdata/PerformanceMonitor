@@ -617,7 +617,7 @@ public sealed class DarlingMcpPgTrendTools
             }
 
             /* Asked of the server's OWN configuration rather than inferred from the zeros: the counters cannot tell an instant disk from
-               one nobody timed. The reader leaves a latency null wherever the setting was off, changed or is not known (#13450). */
+               one nobody timed. The reader leaves a latency null where the setting was off or changed, and where nothing recorded a time (#13450). */
             var ioTiming = await DarlingPgIoTiming.ReadAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
             var points = await DarlingPgTrendReader.GetIoTrendAsync(
                 postgres, resolved.ServerId, chosenBackend, chosenContext, start, windowEnd, bucketMinutes, ioTiming, cancellationToken);
