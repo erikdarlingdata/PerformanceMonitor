@@ -122,6 +122,7 @@ function verdictLabel(v, samples) {
   if (v == null) return "No Data";
   if (v === "NOT_APPLICABLE") return "N/A";
   if (v === "NOT_JUDGED_SECONDARY") return "Not judged (secondary replica)";
+  if (v === "NOT_JUDGED_ROLE_CHANGED") return "Not judged (replica role changed)";
   if (v === "NOT_ENOUGH_DATA") return samples == null ? "not enough data yet" : "not enough data yet (" + fmtInt(samples) + (samples === 1 ? " sample)" : " samples)");
   const words = String(v).replace(/_/g, " ").toLowerCase();
   return words.charAt(0).toUpperCase() + words.slice(1);

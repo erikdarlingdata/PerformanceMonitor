@@ -107,6 +107,30 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         Assert.Equal(expected == ProvisioningVerdict.UnderProvisioned, hasNote);
     });
 
+    /// <summary>#13432: a primary that failed over three days ago is judged on its days as primary and not on its days as secondary, the day of the
+    /// failover says so, a day with no role row takes the newest one before it, and the day before the first one takes none.</summary>
+    [Fact]
+    public Task AFailover_ChangesTheVerdict_OnlyFromItsOwnDayOn() => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            foreach (var (daysBack, hour, role) in new[] { (5, 1, "Primary"), (3, 1, "Primary"), (3, 20, "Secondary"), (1, 1, "Secondary") })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, ag_replica_role) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, $5)",
+                    CollectionIdGenerator.Next(), today.AddDays(-daysBack).AddHours(hour), ServerId, ServerName, role);
+            }
+        }
+
+        var trend = await DarlingFinOpsUtilizationReader.GetProvisioningTrendAsync(dataSource, ServerId, 30, ct);
+
+        /* One CPU sample a day: a judged day reads NOT_ENOUGH_DATA. */
+        Assert.Equal(
+            ["NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_JUDGED_ROLE_CHANGED", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY"],
+            trend.Select(r => r.Status));
+        Assert.NotNull(trend[3].StatusReason);
+    });
+
     /// <summary>#13443: memory collection stopped 30 hours ago with 80% of the memory stolen, and CPU goes on. The old reading decides neither
     /// today's verdict nor the score, and the answer gives its time.</summary>
     [Fact]

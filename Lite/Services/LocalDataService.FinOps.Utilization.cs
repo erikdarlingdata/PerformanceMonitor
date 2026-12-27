@@ -324,6 +324,27 @@ daily_grants AS (
     AND   COALESCE(resource_semaphore_id, 0) = 0 /* #7676: regular semaphore only, as before the small-query row (id 1) was collected */
     AND   collection_time >= $2
     GROUP BY d.day
+),
+role_rows AS MATERIALIZED (
+    SELECT collection_time, engine_edition, edition, ag_replica_role
+    FROM v_server_properties
+    WHERE server_id = $1
+),
+/* #13432: a day takes the roles of its own server_properties rows, or of the newest row before it when it has none. A day before the first
+   row has no role. */
+role_from AS (
+    SELECT d.day, d.end_utc, COALESCE(MIN(r.collection_time) FILTER (WHERE r.collection_time >= d.start_utc), MAX(r.collection_time)) AS from_utc
+    FROM days d
+    JOIN role_rows r ON r.collection_time < d.end_utc
+    GROUP BY d.day, d.end_utc
+),
+daily_role AS (
+    SELECT f.day, STRING_AGG(DISTINCT r.ag_replica_role, '|') AS roles
+    FROM role_from f
+    JOIN role_rows r
+      ON r.collection_time >= f.from_utc
+     AND r.collection_time < f.end_utc
+    GROUP BY f.day
 )
 SELECT
     c.day,
@@ -342,15 +363,15 @@ SELECT
     c.cpu_samples,
     m.avg_total_mb,
     m.avg_buffer_pool_mb,
-    sp.ag_replica_role,
+    r.roles,
     m.avg_target_mb
 FROM daily_cpu c
 LEFT JOIN daily_mem m ON m.day = c.day
 LEFT JOIN daily_grants g ON g.day = c.day
+LEFT JOIN daily_role r ON r.day = c.day
 LEFT JOIN (
-    SELECT engine_edition, edition, ag_replica_role
-    FROM v_server_properties
-    WHERE server_id = $1
+    SELECT engine_edition, edition
+    FROM role_rows
     ORDER BY collection_time DESC
     LIMIT 1
 ) sp ON true
@@ -380,6 +401,7 @@ ORDER BY c.day";
                     Convert.ToDouble(reader.GetValue(14)),
                     reader.IsDBNull(17) ? null : Convert.ToDouble(reader.GetValue(17)),
                     Convert.ToDouble(reader.GetValue(15)));
+            var (isSecondary, roleChanged) = ProvisioningVerdict.DayRole(reader.IsDBNull(16) ? null : reader.GetString(16));
             var status = ProvisioningVerdict.Evaluate(
                 avgCpu, maxCpu, p95Cpu,
                 maxGrantWaiters: reader.IsDBNull(5) ? 0L : ToInt64(reader.GetValue(5)),
@@ -392,7 +414,8 @@ ORDER BY c.day";
                 edition: reader.IsDBNull(12) ? null : reader.GetString(12),
                 cpuSamples: ToInt64(reader.GetValue(13)),
                 stolenMemory: stolenMemory,
-                isAgSecondary: ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(16) ? null : reader.GetString(16)));
+                isAgSecondary: isSecondary,
+                replicaRoleChanged: roleChanged);
 
             var day = reader.GetDateTime(0);
             items.Add(new ProvisioningTrendRow
@@ -409,7 +432,7 @@ ORDER BY c.day";
                 /* The reason comes from the same place as the verdict, as the badge's does. */
                 StatusReason = status == ProvisioningVerdict.UnderProvisioned
                     ? ProvisioningVerdict.UnderProvisionedReason(p95Cpu, maxGrantWaiters, grantTimeouts, forcedGrants, maxWorkers, currentWorkers, stolenMemory, engineEdition)
-                    : null
+                    : roleChanged ? ProvisioningVerdict.NotJudgedRoleChangedExplanation : null
             });
         }
         return items;

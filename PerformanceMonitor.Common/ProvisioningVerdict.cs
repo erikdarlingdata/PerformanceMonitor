@@ -107,6 +107,7 @@ public static class ProvisioningVerdict
         string.IsNullOrEmpty(status) ? "No Data"
         : status == NotApplicable ? NotApplicableLabel
         : status == NotJudgedSecondary ? NotJudgedSecondaryLabel
+        : status == NotJudgedRoleChanged ? NotJudgedRoleChangedLabel
         : status == NotEnoughData ? (samples is long n ? NotEnoughDataLabel(n) : NotEnoughDataShortLabel)
         : SentenceCase(status);
 
@@ -169,6 +170,28 @@ public static class ProvisioningVerdict
     /// <summary>The headline of the one informational recommendation row a secondary replica gets in place of the CPU and memory right-sizing rows.</summary>
     public const string NotJudgedSecondaryFinding = "Availability Group secondary replica: not right-sized from its own load";
 
+    /// <summary>A trend day that holds the secondary role and another one (#13432): part of its load is a secondary's, so the day sizes nothing.</summary>
+    public const string NotJudgedRoleChanged = "NOT_JUDGED_ROLE_CHANGED";
+
+    /// <summary>What a grid cell shows for <see cref="NotJudgedRoleChanged"/>.</summary>
+    public const string NotJudgedRoleChangedLabel = "Not judged (replica role changed)";
+
+    /// <summary>The sentence shown beside <see cref="NotJudgedRoleChanged"/>.</summary>
+    public const string NotJudgedRoleChangedExplanation =
+        "This server was a secondary replica for only a part of this day, so the day's load does not size it.";
+
+    /// <summary>What separates the roles in a trend read's roles column.</summary>
+    public const char RoleSeparator = '|';
+
+    /// <summary>The replica roles a trend day holds, joined by <see cref="RoleSeparator"/>, as the verdict reads them. No stored role is neither.</summary>
+    public static (bool IsSecondary, bool RoleChanged) DayRole(string? roles)
+    {
+        var all = (roles ?? "").Split(RoleSeparator, StringSplitOptions.RemoveEmptyEntries);
+        var secondary = Array.Exists(all, IsSecondaryReplicaRole);
+        var changed = secondary && !Array.TrueForAll(all, IsSecondaryReplicaRole);
+        return (secondary && !changed, changed);
+    }
+
     /// <summary>The Availability Group replica role the collector stores for a secondary replica.</summary>
     public static bool IsSecondaryReplicaRole(string? agReplicaRole) =>
         string.Equals(agReplicaRole?.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase);
@@ -190,6 +213,7 @@ public static class ProvisioningVerdict
     /// <param name="engineEdition">The target's engine edition, when known.</param>
     /// <param name="edition">The target's stored edition, when known.</param>
     /// <param name="isAgSecondary">An Availability Group secondary (#7705) gets <see cref="NotJudgedSecondary"/>.</param>
+    /// <param name="replicaRoleChanged">A window with the secondary role and another one (#13432) gets <see cref="NotJudgedRoleChanged"/>.</param>
     public static string Evaluate(
         decimal avgCpuPercent,
         decimal maxCpuPercent,
@@ -204,11 +228,17 @@ public static class ProvisioningVerdict
         string? edition = null,
         long? cpuSamples = null,
         StolenMemory? stolenMemory = null,
-        bool isAgSecondary = false)
+        bool isAgSecondary = false,
+        bool replicaRoleChanged = false)
     {
         if (ServerHardwareScope.IsLogicalServerMaster(engineEdition, edition))
         {
             return NotApplicable;
+        }
+
+        if (replicaRoleChanged)
+        {
+            return NotJudgedRoleChanged;
         }
 
         /* #7705: a secondary replica's load is only what it does as a secondary, not what it must carry after a failover, so neither

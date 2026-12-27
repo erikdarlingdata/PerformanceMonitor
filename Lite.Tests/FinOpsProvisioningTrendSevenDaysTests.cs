@@ -66,6 +66,32 @@ public sealed class FinOpsProvisioningTrendSevenDaysTests : IDisposable
         Assert.All(rows.Take(6), r => Assert.DoesNotContain("so far", r.DayDisplay, StringComparison.Ordinal));
     }
 
+    /// <summary>#13432: a failover three days ago leaves the days before it judged, and its own day says that the role changed.</summary>
+    [Fact]
+    public async Task AFailover_ChangesTheVerdict_OnlyFromItsOwnDayOn()
+    {
+        using var duckDb = new DuckDbInitializer(Path.Combine(_dir, "failover.duckdb"));
+        await duckDb.InitializeFromTemplateAsync();
+        var nowUtc = DateTime.UtcNow;
+        for (var daysBack = 0; daysBack <= 6; daysBack++)
+            await SeedCpuAsync(duckDb, nowUtc.AddDays(-daysBack).AddHours(-1));
+        foreach (var (daysBack, hours, role) in new[] { (5, -2, "Primary"), (3, -2, "Primary"), (3, 2, "Secondary"), (1, -2, "Secondary") })
+        {
+            await ExecAsync(duckDb, $@"
+INSERT INTO server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role)
+VALUES ($1, $2, $3, 'trend-seven-days', 'Enterprise Edition', '16.0.4150.1', 'RTM', 3, 8, 1, 16384, '{role}')", nowUtc.AddDays(-daysBack).AddHours(hours));
+        }
+
+        var rows = await new LocalDataService(duckDb).GetProvisioningTrendAsync(ServerId, NoonZone(nowUtc));
+
+        /* One CPU sample a day: a judged day reads NOT_ENOUGH_DATA. */
+        Assert.Equal(
+            ["NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_JUDGED_ROLE_CHANGED", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY"],
+            rows.Select(r => r.Status));
+        Assert.Equal("Not judged (replica role changed)", rows[3].StatusDisplay);
+    }
+
     /// <summary>#13443: a memory reading from before the 24 hours, with 80% of the memory stolen, decides neither the verdict nor the score.</summary>
     [Fact]
     public async Task AMemoryReadingFromBeforeTheWindow_DecidesNeitherTheVerdictNorTheScore()

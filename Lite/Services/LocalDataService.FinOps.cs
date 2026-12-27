@@ -27,7 +27,7 @@ public class ProvisioningTrendRow
     public string Status { get; set; } = "";
     /// <summary>Stolen memory as a share of total server memory over the day; null when the day has no memory sample.</summary>
     public decimal? StolenMemoryPct { get; set; }
-    /// <summary>Why the day read UNDER PROVISIONED, in the badge's words; null for any other verdict.</summary>
+    /// <summary>Why the day read UNDER PROVISIONED, in the badge's words, or that its replica role changed; null for any other verdict.</summary>
     public string? StatusReason { get; set; }
     /// <summary>True for a day that has not ended (today): the row is judged on the hours collected so far.</summary>
     public bool IsPartial { get; set; }
