@@ -41,11 +41,16 @@ public partial class ServerTab
     /// Plan Corrections (<c>v_plan_correction</c>). Coverage comes from the collector's runs, because the table holds a row only
     /// while the engine has a recommendation. The window is <see cref="LocalDataService.GetQueriesTabWindowUtc"/>, as
     /// <see cref="LocalDataService.GetPlanCorrectionsAsync"/> reads. The grid is capped at
-    /// <see cref="LocalDataService.PlanCorrectionGridCap"/> rows, so a read that hit the cap is worded from its oldest row.
+    /// <see cref="LocalDataService.PlanCorrectionGridCap"/> recommendations, and a full grid names that limit (#13802).
     /// </summary>
     private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshPlanCorrectionsBannerAsync(IReadOnlyCollection<PlanCorrectionRow> planCorrections, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+        if (PerformanceMonitor.Ui.PlanCorrectionGridLimit.Show(PlanCorrectionsWindowTruncatedBanner, planCorrections.Count, LocalDataService.PlanCorrectionGridCap))
+        {
+            return System.Threading.Tasks.Task.FromResult<PerformanceMonitor.Common.WatchVerdict?>(null);
+        }
+
         return RefreshCappedGridBannerAsync(QueryWindowRelation.PlanCorrection, PlanCorrectionsWindowTruncatedBanner, windowStart, windowEnd, planCorrections, LocalDataService.PlanCorrectionGridCap, row => row.CollectionTime);
     }
 

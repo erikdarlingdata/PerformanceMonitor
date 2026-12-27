@@ -334,8 +334,8 @@ public class DatabaseSizeRow
         return AzureSiblingDatabaseSize.ChartCaption(bars.Where(siblings.Contains), bars.Where(logService.Contains));
     }
 
-    // FinOps cost — proportional share of server monthly budget
-    public decimal MonthlyCostShare { get; set; }
+    // FinOps cost — proportional share of server monthly budget; null when no cost is set
+    public decimal? MonthlyCostShare { get; set; }
 
     public string GrowthDisplay => IsPercentGrowth switch
     {
@@ -660,8 +660,8 @@ public class WaitCategorySummaryRow
     public string TopWaitType { get; set; } = "";
     public long TopWaitTimeMs { get; set; }
 
-    // FinOps cost — proportional share of server monthly budget based on wait time fraction
-    public decimal MonthlyCostShare { get; set; }
+    // FinOps cost — proportional share of server monthly budget based on wait time fraction; null when no cost is set
+    public decimal? MonthlyCostShare { get; set; }
 }
 
 public class ExpensiveQueryRow
@@ -682,8 +682,8 @@ public class ExpensiveQueryRow
     /// does not start before it.</summary>
     internal DateTime? FirstCollectionUtc { get; set; }
 
-    // FinOps cost — proportional share of server monthly budget based on CPU fraction
-    public decimal MonthlyCostShare { get; set; }
+    // FinOps cost — proportional share of server monthly budget based on CPU fraction; null when no cost is set
+    public decimal? MonthlyCostShare { get; set; }
 
     /// <summary>Sets each row's share of the window's budget, out of the CPU of the whole window (#13509). The budget starts at the first
     /// collection when that is later than the window's start. A gap after it stays inside the budget.</summary>

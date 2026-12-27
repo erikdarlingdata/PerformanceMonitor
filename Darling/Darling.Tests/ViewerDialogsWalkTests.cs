@@ -175,7 +175,7 @@ public sealed class ViewerDialogsWalkTests
             var analysisTab = SelectTab(window, "AnalysisReportsTab");
             var analysisAt = DescriptionPlacement(
                 TextBlocks(analysisTab).Single(t => t.Text == "Automated Analysis"),
-                TextBlocks(analysisTab).Single(t => t.Text.StartsWith("Findings show in the Alerts tab", StringComparison.Ordinal)));
+                TextBlocks(analysisTab).Single(t => t.Text.StartsWith("Findings show on the Recommendations tab", StringComparison.Ordinal)));
             return (analysisAt, mcpAt);
         });
 

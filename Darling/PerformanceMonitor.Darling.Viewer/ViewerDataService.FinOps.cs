@@ -451,8 +451,8 @@ public sealed class DatabaseSizeRow
         return AzureSiblingDatabaseSize.ChartCaption(bars.Where(siblings.Contains), bars.Where(logService.Contains));
     }
 
-    /// <summary>FinOps cost — proportional share of the server monthly budget by size (set by the loader).</summary>
-    public decimal MonthlyCostShare { get; set; }
+    /// <summary>FinOps cost — proportional share of the server monthly budget by size (set by the loader); null when no cost is set.</summary>
+    public decimal? MonthlyCostShare { get; set; }
 
     public string GrowthDisplay => IsPercentGrowth switch
     {
@@ -788,8 +788,8 @@ public sealed class WaitCategorySummaryRow
     public string TopWaitType { get; set; } = "";
     public long TopWaitTimeMs { get; set; }
 
-    /// <summary>FinOps cost — proportional share of the window's budget by wait-time fraction (set by the loader).</summary>
-    public decimal MonthlyCostShare { get; set; }
+    /// <summary>FinOps cost — proportional share of the window's budget by wait-time fraction (set by the loader); null when no cost is set.</summary>
+    public decimal? MonthlyCostShare { get; set; }
 
     /// <summary>Maps the storage read's plain result onto the display row.</summary>
     public static WaitCategorySummaryRow From(WaitCategorySummary d) => new()
@@ -821,8 +821,8 @@ public sealed class ExpensiveQueryRow
     /// <summary>The first collection of query statistics in the window (naive UTC): the budget does not start before it.</summary>
     internal DateTime? FirstCollectionUtc { get; set; }
 
-    /// <summary>FinOps cost — proportional share of the window's budget by CPU fraction (set by the loader).</summary>
-    public decimal MonthlyCostShare { get; set; }
+    /// <summary>FinOps cost — proportional share of the window's budget by CPU fraction (set by the loader); null when no cost is set.</summary>
+    public decimal? MonthlyCostShare { get; set; }
 
     /// <summary>Sets each row's share of the budget of the hours that were read, out of the CPU of the whole window (#13509).</summary>
     internal static void SetCostShares(IEnumerable<ExpensiveQueryRow> rows, decimal monthlyCost, int hoursBack, DateTime nowUtc)

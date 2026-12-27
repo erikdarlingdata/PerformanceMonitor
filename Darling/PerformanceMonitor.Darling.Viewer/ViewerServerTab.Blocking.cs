@@ -276,7 +276,7 @@ public partial class ViewerServerTab
                 var duration = await durationTask;
                 var blocked = await blockedTask;
                 var waitsUnwatched = await Timed(timer, "Current Waits watched range read", _dataService.CurrentWaitsUnwatchedAsync(
-                    _server.ServerId, duration.Count > 0, blocked.Count > 0, startUtc, endUtc, BannerTime));
+                    _server.ServerId, duration.Count > 0, blocked.Count > 0, startUtc, endUtc, BannerTime, SelectedDatabaseFilter is { Count: > 0 }));
                 ClientStep(timer, "Current Waits chart draw", () =>
                 {
                     RenderCurrentWaitsDurationChart(duration);

@@ -26,9 +26,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// The desktop viewer's Plan Corrections grid says where its data starts (#4966). The read windows on <c>collection_time</c> and
-/// shows it, and keeps the newest 200 rows: the collector re-captures every open recommendation on each cycle, so a few
-/// recommendations fill the cap within hours and a wide range is answered from its newest hours. The notice names the earlier
-/// of the coverage start and the earliest row the grid shows, and a full page names its oldest row.
+/// shows it, and lists the 200 recommendations seen last, each once (#13802). The notice names the earlier of the coverage start
+/// and the earliest row the grid shows, and a full grid names its limit.
 /// </summary>
 /* The banner's time text reads the process-wide display mode, which these tests set (restored in Dispose); one shared
    collection serializes it with every other class that flips the viewer's time statics. */
@@ -73,7 +72,7 @@ public sealed class ViewerPlanCorrectionsDataStartTests : IDisposable
 
     /* The banner raised for the probe's answer and the rows the grid shows (their collection times), read off the control; null
        when it is hidden. Seeded visible, so a no-op cannot pass as a hidden banner. */
-    private static string? BannerFor(DateTime? coverageStartUtc, IEnumerable<DateTime> collectionTimes, int? rowCap = ViewerDataService.PlanCorrectionsRowCap)
+    private static string? BannerFor(DateTime? coverageStartUtc, IEnumerable<DateTime> collectionTimes)
     {
         string? text = null;
         StaTestThread.Run(() =>
@@ -83,7 +82,7 @@ public sealed class ViewerPlanCorrectionsDataStartTests : IDisposable
             var rows = collectionTimes.Select(t => new PlanCorrectionRow { CollectionTime = t }).ToList();
 
             ViewerServerTab.ShowEventDataStartAsync(
-                banner, Task.FromResult(coverageStartUtc), "Plan Corrections", RangeStart, rows.Select(r => (DateTime?)r.CollectionTime), rowCap).GetAwaiter().GetResult();
+                banner, Task.FromResult(coverageStartUtc), "Plan Corrections", RangeStart, rows.Select(r => (DateTime?)r.CollectionTime)).GetAwaiter().GetResult();
 
             text = banner.Visibility == Visibility.Visible ? banner.Text : null;
         });
@@ -106,18 +105,19 @@ public sealed class ViewerPlanCorrectionsDataStartTests : IDisposable
         Assert.Null(BannerFor(At(-20), [At(0, 5), At(2)]));
     }
 
-    /* A full page of the newest 200 rows whose oldest came 3 days into the range names that row, though the store covers the whole
-       range (coverage 20 days before it); one row fewer is the whole range and raises none. */
+    /* A full grid left out recommendations and not hours, so the note names the limit (#13802). One row fewer leaves the banner alone. */
     [Fact]
-    public void AFullPage_RaisesTheNotice_AtItsOldestRow_AndOneRowFewerRaisesNone()
+    public void AFullGrid_NamesItsLimit_AndOneRowFewerLeavesTheBanner()
     {
-        var oldest = RangeStart.AddDays(3);
-        IEnumerable<DateTime> Page(int count) => Enumerable.Range(0, count).Select(i => oldest.AddMinutes(i));
-
-        Assert.Equal("Showing since 2026-09-04 00:00:00", BannerFor(At(-20), Page(ViewerDataService.PlanCorrectionsRowCap)));
-        Assert.Null(BannerFor(At(-20), Page(ViewerDataService.PlanCorrectionsRowCap - 1)));
-        /* The notice comes from the rows, so a probe with no answer does not hide it. */
-        Assert.Equal("Showing since 2026-09-04 00:00:00", BannerFor(null, Page(ViewerDataService.PlanCorrectionsRowCap)));
+        const int cap = ViewerDataService.PlanCorrectionsRowCap;
+        StaTestThread.Run(() =>
+        {
+            var banner = new TextBlock { Visibility = Visibility.Collapsed };
+            Assert.False(PlanCorrectionGridLimit.Show(banner, cap - 1, cap));
+            Assert.Equal(Visibility.Collapsed, banner.Visibility);
+            Assert.True(PlanCorrectionGridLimit.Show(banner, cap, cap));
+            Assert.Equal((Visibility.Visible, PlanCorrectionGridLimit.Text(cap)), (banner.Visibility, banner.Text));
+        });
     }
 
     /* WPF objects require STA; same shape as ViewerLongQueriesDataStartTests. */
