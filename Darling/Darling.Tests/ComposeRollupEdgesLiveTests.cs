@@ -19,6 +19,8 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: each test mints its own scratch store database through ScratchPostgres. */
+
 /// <summary>#13400: a panel on the hourly or daily rollup counts the hours the rollup does not hold yet, and says what it leaves out. The rollups end
 /// hours before the anchor, which is the runner's clock.</summary>
 [Trait("Cost", "Slow")]
@@ -52,7 +54,7 @@ public sealed class ComposeRollupEdgesLiveTests
     public async Task ADailyPanel_CountsTheDaysTheDailyDoesNotHold() =>
         await RunAsync(async (source, ct) =>
         {
-            var start = new DateTime(2025, 10, 3, 0, 0, 0, DateTimeKind.Utc);
+            var start = new DateTime(2025, 10, 8, 0, 0, 0, DateTimeKind.Utc);
             var answer = await PanelAsync(source, "sum", start, Anchor, ct);
 
             Assert.Contains("_daily", (string)answer["sql"]!, StringComparison.Ordinal);
@@ -108,7 +110,7 @@ SELECT 1, t, 1, 'EdgeServer', 'AppDb', '0xHASH', '0xHANDLE', 1, 1, 1,
     CASE WHEN t = TIMESTAMP '2026-01-05 11:05:00' THEN 5000 ELSE 10 + EXTRACT(hour FROM t)::integer + EXTRACT(minute FROM t)::integer END, 7, 9, 1200
 FROM (
     SELECT generate_series(TIMESTAMP '2025-12-30 12:05:00', TIMESTAMP '2026-01-05 12:25:00', interval '20 minutes') AS t
-    UNION ALL SELECT TIMESTAMP '2025-10-03 06:05:00'
+    UNION ALL SELECT TIMESTAMP '2025-10-08 06:05:00'
 ) AS s", rig.Connection))
             {
                 await seed.ExecuteNonQueryAsync(ct);
