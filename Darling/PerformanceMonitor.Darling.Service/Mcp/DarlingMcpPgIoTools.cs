@@ -177,7 +177,7 @@ public sealed class DarlingMcpPgIoTools
         }
     }
 
-    /// <summary>Each change of <c>track_io_timing</c> in the window, or null when there is none.</summary>
+    /// <summary>Each change of <c>track_io_timing</c> in the window, or null when there is none. With <c>other_node</c> the two values can be of two nodes.</summary>
     internal static object? TimingChanges(DarlingPgIoTiming.Summary? timing) =>
         timing is not { Changes.Count: > 0 }
             ? null
@@ -186,6 +186,7 @@ public sealed class DarlingMcpPgIoTools
                 switched_on = c.On,
                 after = McpHelpers.FormatUtcInstant(c.AfterUtc),
                 seen_at = McpHelpers.FormatUtcInstant(c.SeenUtc),
+                other_node = c.OtherNode,
             }).ToList();
 
     /// <summary>

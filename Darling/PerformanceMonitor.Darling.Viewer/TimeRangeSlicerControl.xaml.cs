@@ -120,7 +120,7 @@ public partial class TimeRangeSlicerControl : UserControl
     /// <paramref name="collectedUtc"/> holds the collector's runs over the window. A strip of minutes breaks only where it has none.
     /// </summary>
     public void LoadData(List<TimeSliceBucket> data, string metricLabel,
-        DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60, IReadOnlyList<DateTime>? collectedUtc = null)
+        DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60, StripRuns? collectedUtc = null)
     {
         // A narrowed selection is kept across a reload (auto-refresh) as its two instants, re-placed on the new span below.
         DateTime? prevStart = null, prevEnd = null;
@@ -133,7 +133,7 @@ public partial class TimeRangeSlicerControl : UserControl
         _requestedEndUtc = requestedStartUtc is { } from && requestedEndUtc is { } to ? StripSelection.WindowEnd(from, to, DateTime.UtcNow) : requestedEndUtc;
         _bucketMinutes = bucketMinutes;
         _data = FillEmptyBuckets(data, _requestedStartUtc, _requestedEndUtc, _bucketMinutes);
-        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc);
+        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc?.Looked, collectedUtc?.All);
         _emptyText = null;
         ShowSlicer();
         _metricLabel = metricLabel;

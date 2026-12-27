@@ -185,9 +185,10 @@ public sealed class CollectionHealthReadSourceTests : IDisposable
         var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
 
         var log = await service.GetCollectionLogByCollectorAsync(serverId, "blocked_process_report", DateTime.UtcNow.AddHours(-1), DateTime.UtcNow);
-        var runs = await service.GetGoodRunTimesAsync(serverId, "blocked_process_report", DateTime.UtcNow.AddHours(-1), DateTime.UtcNow);
+        var runs = await service.GetStripRunsAsync(serverId, "blocked_process_report", DateTime.UtcNow.AddHours(-1), DateTime.UtcNow);
 
-        Assert.Equal([log[4].CollectionTime, log[0].CollectionTime], runs.Order());
+        Assert.Equal([log[4].CollectionTime, log[0].CollectionTime], runs.Looked.Order());
+        Assert.Equal(5, runs.All.Count);
     }
 
     /// <summary>The log carries the key on the run that has one, per server and fleet-wide, and on no other run.</summary>

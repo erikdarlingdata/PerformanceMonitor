@@ -655,6 +655,7 @@ public partial class MainWindow : Window
             {
                 RegisteredAtUtcLookup = serverId => Mcp.ServerResolver.RegisteredAtUtc(_serverManager, serverId),
                 EngineGatedLookup = (serverId, collector) => Mcp.McpEngineCapability.IsEngineGated(_serverManager, serverId, collector),
+                LiveEngineEditionLookup = serverId => Mcp.McpEngineCapability.LiveEngineEditionOf(_serverManager, serverId),
             };
 
             /* #1812: the adapter's snapshot-freshness bound needs the server's EFFECTIVE running_jobs

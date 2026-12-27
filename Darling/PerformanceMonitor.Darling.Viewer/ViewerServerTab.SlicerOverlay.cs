@@ -28,12 +28,12 @@ public partial class ViewerServerTab
     /// The runs in which a strip's collector looked, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
     /// of hours, and when the read fails: the strip then shows no gap.
     /// </summary>
-    private async Task<List<DateTime>?> StripRunsAsync(string collectorName, DateTime startUtc, DateTime endUtc, int buckets, ViewerLoadTimer? timer)
+    private async Task<StripRuns?> StripRunsAsync(string collectorName, DateTime startUtc, DateTime endUtc, int buckets, ViewerLoadTimer? timer)
     {
         if (buckets == 0 || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
         try
         {
-            return await Timed(timer, "strip collector runs read", _dataService.GetGoodRunTimesAsync(_server.ServerId, collectorName, startUtc, endUtc));
+            return await Timed(timer, "strip collector runs read", _dataService.GetStripRunsAsync(_server.ServerId, collectorName, startUtc, endUtc));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

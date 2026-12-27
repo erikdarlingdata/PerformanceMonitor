@@ -56,7 +56,11 @@ internal sealed record CurrentWaitsBlockedPoint(DateTime BucketStart, string Dat
 /// null for a bucket whose samples all lack an other-process reading (#7682: SQL Server on Linux before 2025 CU1 cannot report host CPU).</summary>
 internal sealed record CpuBucketPoint(
     DateTime BucketStart, double SqlServerCpu, double? OtherProcessCpu, double? TotalCpu, double? IdleCpu,
-    int PeakSqlServerCpu, int? PeakTotalCpu, long Samples);
+    int PeakSqlServerCpu, int? PeakTotalCpu, long Samples)
+{
+    /// <summary><see cref="BucketStart"/> in UTC, for the window notice. Lite's <see cref="BucketStart"/> is on the server's clock.</summary>
+    public DateTime? StartUtc { get; init; }
+}
 
 /// <summary>One bucket of tempdb samples (#3960): each space figure averaged, the fullest collection's reserved and
 /// version-store space, and the most sessions and the single largest consumer any collection in it saw. The two log figures are

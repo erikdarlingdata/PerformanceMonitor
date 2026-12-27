@@ -51,9 +51,13 @@ public sealed class McpCpuTools
                spell it — the ring buffer (RING_BUFFER_SCHEDULER_MONITOR, on-prem / Managed Instance / RDS) writes
                ONE record per minute, the 15-second cadence belongs to Azure SQL DB's sys.dm_db_resource_stats, and
                samples_in_bucket on every bucket is the measured count. */
+            /* #13645: the floor goes by collection_time, and a first run stores samples measured before it. */
+            var requestedStart = windowEnd.AddHours(-hours_back);
             return await McpQueryTools.WithDataWindowNoticeAsync(
                 TrendPayloads.CpuUtilization(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, serverClock: true),
-                dataService, QueryWindowRelation.CpuUtilization, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_utilization_stats");
+                async () => LocalDataService.EarlierCoverageFloor(
+                    await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.CpuUtilization, resolved.ServerId, requestedStart, windowEnd), points[0].StartUtc),
+                requestedStart, windowEnd, "cpu_utilization_stats");
         }
         catch (Exception ex)
         {

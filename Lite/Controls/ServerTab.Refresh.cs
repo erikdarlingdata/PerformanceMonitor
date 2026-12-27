@@ -43,18 +43,23 @@ public partial class ServerTab : UserControl
 
     private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
         ShowGridNoteAsync(BlockedProcessReportGrid, rowCount, "No blocked process reports in this window.", () =>
-            BlockedProcessGridNoteAsync(_dataService, _serverId, () => GridNoteAsync("blocked_process_report", range),
+            BlockedProcessGridNoteAsync(_dataService, _serverId, _server.DisplayName, () => GridNoteAsync("blocked_process_report", range),
                 range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion));
 
     /// <summary>
     /// The note of the empty Blocked Process Reports grid, or null. The grid also lists DMV snapshot rows, so either collector watches
     /// it, and <paramref name="reportNote"/>, about the report collector alone, gives way to a snapshot collector that watched the
-    /// range (#13447).
+    /// range (#13447). A refused report collector is named first all the same (#13645).
     /// </summary>
     internal static async System.Threading.Tasks.Task<string?> BlockedProcessGridNoteAsync(
-        LocalDataService dataService, int serverId, Func<System.Threading.Tasks.Task<string?>> reportNote, DateTime startUtc, DateTime endUtc,
+        LocalDataService dataService, int serverId, string serverName, Func<System.Threading.Tasks.Task<string?>> reportNote, DateTime startUtc, DateTime endUtc,
         TimeZoneInfo zone, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind, int sqlMajorVersion)
     {
+        if (await BlockedProcessRefusalAsync(dataService, serverId, serverName, startUtc, endUtc) is { } refusal)
+        {
+            return refusal;
+        }
+
         var note = await reportNote();
         if (note is not null
             && !(await System.Threading.Tasks.Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, "dmv_blocking_snapshot", startUtc, endUtc,
@@ -65,6 +70,22 @@ public partial class ServerTab : UserControl
 
         return (await JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone,
             awsRdsKind: awsRdsKind, sqlMajorVersion: sqlMajorVersion, overRows: false))?.Sentence;
+    }
+
+    /// <summary>Why the server refused the blocked process report collector over the range, for the grid and its strip, or null. A failed read
+    /// makes no claim.</summary>
+    internal static async System.Threading.Tasks.Task<string?> BlockedProcessRefusalAsync(
+        LocalDataService dataService, int serverId, string serverName, DateTime startUtc, DateTime endUtc)
+    {
+        try
+        {
+            return await System.Threading.Tasks.Task.Run(() => SkippedRunNoteAsync(dataService, serverId, serverName, "blocked_process_report", (startUtc, endUtc)));
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{serverName}] blocked_process_report run history read failed: {ex.Message}");
+            return null;
+        }
     }
 
     private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
@@ -1579,7 +1600,8 @@ public partial class ServerTab : UserControl
             if (data.Count == 0)
             {
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                await ShowEmptyStripWatchedAsync(BlockingSlicer, load, BlockedProcessReportsWindowTruncatedBanner, NoBlockedProcessReportsText, NothingNote,
+                var outranks = NothingNote ?? await BlockedProcessRefusalAsync(_dataService, _serverId, _server.DisplayName, windowStart, windowEnd);
+                await ShowEmptyStripWatchedAsync(BlockingSlicer, load, BlockedProcessReportsWindowTruncatedBanner, NoBlockedProcessReportsText, outranks,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, windowStart, windowEnd, overRows: false),
                     () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd));
             }
