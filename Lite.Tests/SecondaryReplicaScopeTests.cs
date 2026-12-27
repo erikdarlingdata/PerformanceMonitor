@@ -463,6 +463,69 @@ INSERT INTO query_store_stats
 VALUES ($1,$2,$3,'n',$4,101,$5,'Regular',$6,$7,'SELECT 1','0xQH',100,$8,$8,$9,false,0)",
             Interlocked.Decrement(ref s_id), end, ServerId, db, planId, firstExec, lastExec, avgCpu, hash);
 
+    private const string ForwarderNote = "1 database skipped: this server holds a secondary copy of it in a distributed availability group. Check the global primary for its findings.";
+
+    /// <summary>One link snapshot: AG1 is this node's group and has <paramref name="role"/> in the distributed group DAG1.</summary>
+    private static Task SeedLinkAsync(DuckDBConnection c, DateTime at, string role) =>
+        ExecAsync(c, "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,'n','DAG1','AG1',$4,true)",
+            Interlocked.Decrement(ref s_id), at, ServerId, role);
+
+    /// <summary>#13766: a forwarder's own group reads PRIMARY, and its databases are read-only copies of the global primary's. The global
+    /// primary, whose group reads PRIMARY on the link too, keeps everything.</summary>
+    [Fact]
+    public async Task OnAForwarder_TheReplicatedFactsDropItsDatabase_TheNoteNamesTheGlobalPrimary_AndNodeLocalFactsKeepIt()
+    {
+        var end = Now();
+        await SeedAsync(async c =>
+        {
+            await SeedDatabasesAsync(c, end);
+            await SeedAgAsync(c, end.AddMinutes(-2), secondaryRole: "PRIMARY");
+            await SeedLinkAsync(c, end.AddMinutes(-2), "PRIMARY");
+            foreach (var db in new[] { "SecDb", "StandDb" })
+            {
+                await SeedRegressionAsync(c, end, db, planId: 1, hash: "0xGOOD", avgCpu: 100_000, lastExec: end.AddDays(-5), firstExec: end.AddDays(-6));
+                await SeedRegressionAsync(c, end, db, planId: 2, hash: "0xBAD", avgCpu: 1_200_000, lastExec: end, firstExec: end.AddDays(-1));
+            }
+        });
+
+        async Task AssertFactsAsync(double databases, double offenders, string? note)
+        {
+            var (facts, context) = await FactsAsync(end);
+            Assert.Equal(databases, facts["DB_CONFIG"].Metadata["database_count"]);
+            Assert.Equal(databases, facts["FILE_AUTOGROWTH_PERCENT"].Metadata["database_count"]);
+            Assert.Equal(offenders, facts["PLAN_REGRESSION"].Metadata["offender_count"]);
+            Assert.Equal(3000.0, facts["DATABASE_TOTAL_SIZE_MB"].Value, precision: 6);
+            Assert.Equal(note, AgReplicaScope.SkippedNote(context.SecondaryReplicaDatabases));
+            Assert.Equal(note, await SecondaryReplicaScope.NoteAsync(_duckDb, ServerId));
+        }
+
+        await AssertFactsAsync(3, 2, null);
+
+        await SeedAsync(c => SeedLinkAsync(c, end.AddMinutes(-1), "SECONDARY"));
+        await AssertFactsAsync(2, 1, ForwarderNote);
+    }
+
+    /// <summary>#13766: each window of a comparison uses the link snapshot of its own end, not the newest one.</summary>
+    [Fact]
+    public async Task AForwarderThatBecameTheGlobalPrimary_IsJudgedPerWindow()
+    {
+        var end = Now();
+        await SeedAsync(async c =>
+        {
+            await SeedAgAsync(c, end.AddHours(-26).AddMinutes(-1), secondaryRole: "PRIMARY");
+            await SeedLinkAsync(c, end.AddHours(-26).AddMinutes(-1), "SECONDARY");
+            await SeedAgAsync(c, end.AddMinutes(-1), secondaryRole: "PRIMARY");
+            await SeedLinkAsync(c, end.AddMinutes(-1), "PRIMARY");
+        });
+
+        var (_, _, _, _, _, baseline, comparison) = await new AnalysisService(_duckDb).ComparePeriodsAsync(
+            ServerId, "ag-scope", end.AddHours(-30), end.AddHours(-26), end.AddHours(-4), end, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ForwarderNote, AgReplicaScope.SkippedNote(baseline));
+        Assert.Empty(comparison!);
+        Assert.Equal(ForwarderNote, await SecondaryReplicaScope.NoteAsync(_duckDb, ServerId, end.AddHours(-26)));
+    }
+
     private static Task SeedObjectAsync(DuckDBConnection c, DateTime at, string db, decimal reservedMb, long lockWaitMs = 0) =>
         ExecAsync(c, @"
 INSERT INTO index_object_stats

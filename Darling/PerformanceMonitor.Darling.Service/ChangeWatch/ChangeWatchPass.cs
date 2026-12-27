@@ -213,12 +213,12 @@ LEFT JOIN LATERAL (SELECT 1 AS hit FROM collect.query_store_hints AS h
                      AND h.query_id = p.query_id AND h.query_hint_id = p.query_hint_id LIMIT 1) AS after ON true
 WHERE after.hit IS NULL";
 
-    /// <summary>#6551: the databases of <paramref name="serverId"/> that are readable-secondary copies, whose plan-snapshot
-    /// changes are the primary's. It uses the shared rule (<see cref="PgSecondaryReplicaScope"/>): the newest availability-group
+    /// <summary>#6551: the databases of <paramref name="serverId"/> that are readable-secondary copies, a distributed group's
+    /// forwarder included (#13766), whose plan-snapshot changes are the primary's. It uses the shared rule (<see cref="PgSecondaryReplicaScope"/>): the newest availability-group
     /// snapshots at or before <paramref name="end"/>, both within <see cref="AgReplicaScope.SnapshotFreshness"/>, and nothing is
     /// left out when they are stale or unreadable, because a day-old SECONDARY row would drop this node's real plan changes.</summary>
     internal async Task<IReadOnlySet<string>> ReadReplicaDatabasesAsync(int serverId, DateTime end, CancellationToken cancellationToken)
-        => await PgSecondaryReplicaScope.ReadAsync(_readSource, serverId, end, _logger, cancellationToken);
+        => await PgSecondaryReplicaScope.ReadAsync(_readSource, serverId, end, _logger, cancellationToken, withForwarders: true);
 
     private readonly NpgsqlDataSource _readSource;
     private readonly ChangeWatchStore _store;
