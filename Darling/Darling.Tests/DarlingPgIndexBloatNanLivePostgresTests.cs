@@ -227,6 +227,14 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ServerId, ServerName);
             Assert.DoesNotContain("estimated", PerformanceMonitor.Darling.Viewer.PgDisplay.IndexBloatSummary(rows, 0), StringComparison.Ordinal);
             Assert.Equal("aaa_fresh_partition", rows[^1].TableName);
 
+            /* A partial index has a modelled tuple size and no figure: its estimate was withheld. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE pg_index_bloat SET est_tuple_bytes = 24 WHERE server_id = $1 AND table_name = 'mmm_over_ceiling'", ServerId);
+            var withheld = await DarlingPgIndexBloatReader.GetPgIndexBloatAsync(
+                postgres, ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-24)),
+                DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(1)), ReadLimit, cancellationToken: ct);
+            Assert.Equal("skipped", withheld.Single(r => r.TableName == "mmm_over_ceiling").MeasurementKind);
+
             /* NO NaN leaves the read, on any float column of the row type - see the class summary for why
                this is over the type and not over the two columns the issue names. */
             foreach (var row in rows)
