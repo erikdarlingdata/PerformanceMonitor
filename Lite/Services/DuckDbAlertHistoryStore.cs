@@ -455,7 +455,14 @@ LIMIT " + StandingRowCap.ToString(System.Globalization.CultureInfo.InvariantCult
     /// so the exclusion stays one symbol). Lite raises no toast for analysis findings, so alert_sent is the whole
     /// delivery signal. See <see cref="IAlertHistoryStore.GetLastDeliveredPageUtcAsync"/>.
     /// </summary>
-    public async Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName)
+    public Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName) =>
+        ReadLastDeliveredPageUtcAsync(serverId, metricName, dedupKey: null);
+
+    /// <inheritdoc/>
+    public Task<DateTime?> GetLastIncidentPageUtcAsync(string serverId, string metricName, string dedupKey) =>
+        ReadLastDeliveredPageUtcAsync(serverId, metricName, dedupKey);
+
+    private async Task<DateTime?> ReadLastDeliveredPageUtcAsync(string serverId, string metricName, string? dedupKey)
     {
         /* #3456: decline unparseable keys rather than read the collapsed bucket. */
         var sid = AlertHistoryServerIdentity.SeedScope(serverId);
@@ -483,9 +490,13 @@ FROM v_config_alert_log
 WHERE server_id = $1
 AND   metric_name = $2
 AND   alert_sent"
-            + "\nAND   notification_type <> '" + AlertDelivery.ChannelDigest + "'";
+            + "\nAND   notification_type <> '" + AlertDelivery.ChannelDigest + "'"
+            + (dedupKey is null ? ""
+                : "\nAND   (context_json IS NULL OR context_json LIKE $3 ESCAPE '\\' OR context_json NOT LIKE '" + AlertContextSerializer.AnyDedupKeyLikePattern + "')");
             command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = sid.Value });
             command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = metricName });
+            if (dedupKey is not null)
+                command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = AlertContextSerializer.BuildDedupKeyLikePattern(dedupKey) });
 
             var result = await command.ExecuteScalarAsync();
             _failures.Succeeded((sid.Value, nameof(GetLastDeliveredPageUtcAsync)));

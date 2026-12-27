@@ -203,6 +203,9 @@ AND   notification_type IN ('webhook', 'email+webhook')", "WebhookAlert");
            exclusion stays one symbol and pinned. */
         ReadMaxAlertTimeAsync(serverId, metricName, dedupKey: null, DeliveredPageFilter, logScope: "AnalysisNotify");
 
+    public Task<DateTime?> GetLastIncidentPageUtcAsync(string serverId, string metricName, string dedupKey) =>
+        ReadMaxAlertTimeAsync(serverId, metricName, dedupKey, DeliveredPageFilter, logScope: "AnalysisNotify", countRowsWithoutIncident: true);
+
     /// <summary>
     /// #5715 part B: the tier of the newest fire row inside the window, null when a resolution row is as new or newer. See
     /// <see cref="IAlertHistoryStore.GetLastFiredTierAsync"/>. A failed read throws: the engine logs it and retries next sweep, and "could not
@@ -519,7 +522,7 @@ AND   NOT EXISTS (SELECT 1 FROM config_alert_log AS r
     internal const string DeliveredPageFilter = "\nAND   alert_sent" + DigestExclusionFilter;
 
     private async Task<DateTime?> ReadMaxAlertTimeAsync(
-        string serverId, string metricName, string? dedupKey, string extraFilter, string logScope)
+        string serverId, string metricName, string? dedupKey, string extraFilter, string logScope, bool countRowsWithoutIncident = false)
     {
         /* #3456: a key that is not an integer has no per-key rows to read — the write side collapses
            every such key into the server_id 0 bucket, so the old parse-to-0 fallback answered this key's
@@ -546,8 +549,11 @@ AND   metric_name = $2" + extraFilter
                    human-readable name rather than a hash, so the pattern is built (and any LIKE/JSON
                    special characters escaped) by AlertContextSerializer.BuildDedupKeyLikePattern
                    rather than hand-concatenated here — see its doc comment for why. NULL context_json
-                   rows fail the match either way. */
-                + (dedupKey is null ? "" : "\nAND   context_json LIKE $3"), connection) { CommandTimeout = _commandTimeoutSeconds };
+                   rows fail the match, unless the caller counts rows that carry no incident (#13710). */
+                + (dedupKey is null ? ""
+                    : countRowsWithoutIncident
+                        ? "\nAND   (context_json IS NULL OR context_json LIKE $3 OR context_json NOT LIKE '" + AlertContextSerializer.AnyDedupKeyLikePattern + "')"
+                        : "\nAND   context_json LIKE $3"), connection) { CommandTimeout = _commandTimeoutSeconds };
             command.Parameters.AddWithValue(sid.Value);
             command.Parameters.AddWithValue(metricName);
             if (dedupKey is not null)

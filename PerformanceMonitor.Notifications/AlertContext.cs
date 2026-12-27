@@ -635,6 +635,9 @@ public static class AlertContextSerializer
         return "%" + likeSafe + "%";
     }
 
+    /// <summary>The <c>LIKE</c> pattern a <c>ContextJson</c> matches when it carries any incident at all.</summary>
+    public const string AnyDedupKeyLikePattern = "%\"DedupKey\":%";
+
     /// <summary>
     /// The <c>LIKE</c> pattern (<c>%</c> wildcards, no escape character) for the history rows an external alert's queue row wrote
     /// (#5654): the serialized <c>"PendingId":&lt;n&gt;}</c> that closes the nested <c>External</c> object. The closing brace
