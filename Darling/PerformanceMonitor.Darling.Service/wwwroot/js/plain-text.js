@@ -738,7 +738,8 @@ export function shortEmptyLine(res, extensionLine) {
   }
   if (h.reason === "performance_insights_off") return "Performance Insights is off on this server. Turn it on for the instance to fill this panel.";
   if (h.reason === "auto_explain_not_loaded") {
-    return "The auto_explain library is not loaded on this server. Add it to shared_preload_libraries and restart the server to fill this panel.";
+    return "The auto_explain library is not loaded on this server. To fill this panel, add it to shared_preload_libraries, restart the server, and set " +
+      "auto_explain.log_min_duration to a threshold in milliseconds, not to 0, which logs every statement.";
   }
   if (h.reason === "extension_missing") {
     if (extensionLine) return extensionLine;

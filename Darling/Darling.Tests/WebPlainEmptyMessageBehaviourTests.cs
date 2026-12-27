@@ -94,6 +94,15 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal(full, strip.GetProperty("detailBody").GetString());
     }
 
+    /// <summary>#13750: a loaded auto_explain logs no plan until its threshold is set, so the panel names both steps.</summary>
+    [Fact]
+    public void AutoExplainNotLoaded_NamesTheThresholdAsTheSecondStep()
+    {
+        var shown = Run().GetProperty("auto_explain_not_loaded").GetProperty("text").GetString()!.Split("More detail")[0];
+        Assert.Contains("shared_preload_libraries", shown, StringComparison.Ordinal);
+        Assert.Contains("auto_explain.log_min_duration", shown, StringComparison.Ordinal);
+    }
+
     /// <summary>#13750: a panel gives the reason the reply knows. That nothing was collected is said only for a range without a run.</summary>
     [Fact]
     public void EachWindowState_HasItsOwnLine_AndOnlyARangeWithoutARunSaysNothingWasCollected()
