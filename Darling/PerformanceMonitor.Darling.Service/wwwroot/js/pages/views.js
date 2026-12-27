@@ -38,6 +38,7 @@ import { DASHBOARD_TEMPLATES } from "../view-templates.js";
 import { resolveReadTable, withCatalogWords } from "../read-fields.js";
 import * as api from "../views-api.js";
 import { withEmptyText } from "./pg-index-candidates.js";
+import { isPostgresRow } from "./finops/gate.js";
 import { refreshChoiceOf } from "../refresh-policy.js";
 import { buildRefreshControl } from "../refresh-control.js";
 import { viewAccess, folderOf } from "../view-folders.js";
@@ -200,7 +201,7 @@ function editShown(main) {
 
 /* #7925: the poll's fleet answer, put into the pickers on screen: the head's template menu, and over the hero its menu and its starter
    row. A picker that is up keeps its element and its picked server, so an open menu stays open and a pick stays picked; only its
-   options follow the fleet. A menu or starter row drawn while the fleet had no server gains the picker. An empty answer (a fleet with
+   options and the dashboards that fit the pick follow the fleet. A menu or starter row drawn while the fleet had no server gains the picker. An empty answer (a fleet with
    no server, or a failed read) leaves the pickers as they are, as the first paint leaves them. */
 function refreshPickers(main, servers) {
   if (!servers.length) return;
@@ -222,10 +223,15 @@ function refreshPickers(main, servers) {
    options already shown changes nothing. */
 function refreshServerSelect(select, servers) {
   const shown = Array.from(select.children || []);
-  if (shown.length === servers.length && shown.every((o, i) => o.getAttribute("value") === servers[i].value && o.textContent === servers[i].label)) return;
+  if (
+    shown.length === servers.length &&
+    shown.every((o, i) => o.getAttribute("value") === servers[i].value && o.textContent === servers[i].label && o.getAttribute("data-engine") === servers[i].engine)
+  ) return;
   const picked = select.value;
-  mount(select, servers.map((s) => el("option", { value: s.value, text: s.label })));
+  mount(select, servers.map(serverOption));
   select.value = servers.some((s) => s.value === picked) ? picked : servers[0].value;
+  const draw = templateDraws.get(select);
+  if (draw) draw();
 }
 
 function hasClass(n, name) {
@@ -288,18 +294,14 @@ function starterRow(servers) {
   return el("div", { class: "hero-suggest" }, [
     el("span", { class: "hero-suggest-label", text: "Ready-made dashboards" }),
     el("label", { class: "starter-server" }, [el("span", { text: "for" }), select]),
-    el(
-      "div",
-      { class: "hero-suggest-chips" },
-      DASHBOARD_TEMPLATES.map((t) =>
-        el("button", {
-          class: "hero-chip clickable",
-          type: "button",
-          title: t.description,
-          text: t.label,
-          onClick: () => createFromTemplate(t, select.value, status),
-        })
-      )
+    templateButtons(select, "hero-suggest-chips", (t) =>
+      el("button", {
+        class: "hero-chip clickable",
+        type: "button",
+        title: t.description,
+        text: t.label,
+        onClick: () => createFromTemplate(t, select.value, status),
+      })
     ),
     status,
   ]);
@@ -335,14 +337,14 @@ function templateMenu(servers) {
   } else {
     const select = serverSelect(servers);
     list.push(el("label", { class: "template-server" }, [el("span", { text: "Server" }), select]));
-    for (const t of DASHBOARD_TEMPLATES) {
-      list.push(
+    list.push(
+      templateButtons(select, "template-dashboards", (t) =>
         el("button", { class: "template-item", type: "button", title: t.description, onClick: () => createFromTemplate(t, select.value, status) }, [
           el("span", { class: "template-label", text: t.label }),
           el("span", { class: "template-desc", text: t.description }),
         ])
-      );
-    }
+      )
+    );
     list.push(status);
   }
 
@@ -368,10 +370,35 @@ function serverSelect(servers) {
   const sel = el(
     "select",
     { class: "starter-select", "aria-label": "Server for the new dashboard" },
-    servers.map((s) => el("option", { value: s.value, text: s.label }))
+    servers.map(serverOption)
   );
   sel.value = servers[0].value;
   return sel;
+}
+
+function serverOption(s) {
+  return el("option", { value: s.value, text: s.label, "data-engine": s.engine });
+}
+
+/* Each picker's redraw of its dashboard buttons. A pick set from script fires no change event, so the fleet refresh calls it. */
+const templateDraws = new WeakMap();
+
+/* The dashboards that fit the picked server's engine. The buttons are replaced only when the engine changes, so a poll keeps the
+   focus and the hover. */
+function templateButtons(select, cls, button) {
+  const box = el("div", { class: cls });
+  let drawn = null;
+  const draw = () => {
+    const option = Array.from(select.children).find((o) => o.getAttribute("value") === select.value);
+    const engine = option ? option.getAttribute("data-engine") : "sqlserver";
+    if (engine === drawn) return;
+    drawn = engine;
+    mount(box, DASHBOARD_TEMPLATES.filter((t) => t.engine === engine).map(button));
+  };
+  templateDraws.set(select, draw);
+  select.addEventListener("change", draw);
+  draw();
+  return box;
 }
 
 /* Create a template as an ORDINARY view and open it. The backend re-validates the definition as the authority, so
@@ -396,15 +423,15 @@ async function createFromTemplate(template, server, status) {
   mount(status, errorStrip(message));
 }
 
-/* The fleet's server names for the template picker. Deliberately its own tiny read rather than importing the
+/* The fleet's server names and engines for the template picker. Deliberately its own tiny read rather than importing the
    composer's loadFleetOptions: that helper also enriches each option with the D4 platform fields the composed
    measure picker greys on, none of which a v1 read template uses, and importing it would couple this page to the
-   editor module for a name and a label. Returns [] on any failure; every caller handles an empty fleet. */
+   editor module for three small fields. Returns [] on any failure; every caller handles an empty fleet. */
 async function loadServerNames() {
   const res = await apiGetFleet();
   if (res.kind !== "data" || !res.data) return [];
   return orderServers(res.data.cards || [])
-    .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name || c.server_name }))
+    .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name || c.server_name, engine: isPostgresRow(c) ? "postgres" : "sqlserver" }))
     .filter((o) => o.value);
 }
 

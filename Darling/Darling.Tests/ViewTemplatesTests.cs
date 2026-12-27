@@ -223,10 +223,6 @@ public sealed class ViewTemplatesTests
         Assert.DoesNotContain("suggestions.map((s) =>", js, StringComparison.Ordinal);
         Assert.DoesNotContain("class: \"hero-chip\", text: s", js, StringComparison.Ordinal);
 
-        /* Rendered FROM the registry, so a template added to view-templates.js appears in both affordances with
-           no second list to keep in step. */
-        Assert.Contains("DASHBOARD_TEMPLATES.map((t) =>", js, StringComparison.Ordinal);
-        Assert.Contains("for (const t of DASHBOARD_TEMPLATES)", js, StringComparison.Ordinal);
         Assert.Contains("onClick: () => createFromTemplate(t, select.value, status)", js, StringComparison.Ordinal);
         Assert.Contains("const res = await api.createView(template.make(server));", js, StringComparison.Ordinal);
         Assert.Contains("location.hash = storeHash(\"#/view/\") + encodeURIComponent(res.data.id);", js, StringComparison.Ordinal);

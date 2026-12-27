@@ -82,6 +82,7 @@ public sealed class PgWaitLoadTrendLiveTests
             var spiked = Classes(points[1]);
             Assert.Equal((29 * 900.0 + 6300.0) / 1800.0, spiked["IO"].GetProperty("wait_ms_per_second").GetDouble(), 3);
             Assert.Equal(105.0, spiked["IO"].GetProperty("peak_wait_ms_per_second").GetDouble(), 3);
+            ViewsListPollBehaviourTests.AssertReadyMadeLineKeysAreIn("get_pg_wait_load_trend", root);
         });
     }
 

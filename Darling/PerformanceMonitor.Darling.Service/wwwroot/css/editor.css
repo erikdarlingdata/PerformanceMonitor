@@ -480,6 +480,8 @@
   gap: 0.15rem;
   text-align: left;
 }
+/* The buttons that follow the picked server lay out as direct items of the menu's column. */
+.template-dashboards { display: contents; }
 .template-item { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.45rem 0.55rem; border-radius: var(--radius-sm); color: var(--fg); }
 .template-item:hover { background: var(--lighter); text-decoration: none; }
 .template-item .template-label { font-weight: 600; font-size: 0.85rem; }

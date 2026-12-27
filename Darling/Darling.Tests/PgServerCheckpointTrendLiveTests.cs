@@ -69,6 +69,7 @@ public sealed class PgServerCheckpointTrendLiveTests
             var partsPerSecond = app.GetProperty("points")[0].GetProperty("transactions_per_second").GetDouble()
                 + other.GetProperty("points")[0].GetProperty("transactions_per_second").GetDouble();
             Assert.Equal(partsPerSecond, point.GetProperty("transactions_per_second").GetDouble(), 3);
+            ViewsListPollBehaviourTests.AssertReadyMadeLineKeysAreIn("get_pg_server_trend", root);
         });
     }
 
@@ -168,6 +169,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $5, $7, $8, $9)",
             Assert.False(points[1].GetProperty("restart").GetBoolean());
             Assert.True(points[1].GetProperty("counter_reset").GetBoolean());
             Assert.Equal(1, root.GetProperty("restart_count").GetInt32());
+            ViewsListPollBehaviourTests.AssertReadyMadeLineKeysAreIn("get_pg_checkpoint_trend", root);
         });
     }
 
