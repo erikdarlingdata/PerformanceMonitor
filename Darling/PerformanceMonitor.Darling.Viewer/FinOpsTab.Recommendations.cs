@@ -30,7 +30,6 @@ public partial class FinOpsTab
         /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
         FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
         FinOpsRecommendationsNoCostNote.Visibility = server.MonthlyCostUsd > 0 || server.IsPostgres ? Visibility.Collapsed : Visibility.Visible;
-        FinOpsRecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
         return await _finopsRecommendationsLoads.RunAsync(
             () => ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsViewAsync(server, cancellationToken: ViewerReadScope.Current)),
             view => ViewerServerTab.ClientStep(timer, "recommendations bind", () =>
