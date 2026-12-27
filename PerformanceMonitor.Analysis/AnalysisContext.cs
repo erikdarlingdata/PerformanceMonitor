@@ -870,7 +870,7 @@ public sealed class WindowCoverage
         if (!IsObserved || LastSampleTime is not { } last)
             return false;
 
-        var allowedMs = Math.Max(TimeSpan.FromMinutes(15).TotalMilliseconds, 2 * NominalMs / Math.Max(1, SampleCount));
+        var allowedMs = Math.Max(TimeSpan.FromMinutes(15).TotalMilliseconds, 2 * ObservedMs / Math.Max(1, SampleCount - 1));
         return (windowEndUtc - last).TotalMilliseconds <= Math.Min(allowedMs, NominalMs / 2);
     }
 
