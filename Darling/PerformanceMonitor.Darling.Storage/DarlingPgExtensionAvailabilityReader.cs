@@ -27,7 +27,7 @@ public static class DarlingPgExtensionAvailabilityReader
     /// Whether the daily <c>pg_extension_availability</c> runs of a window read other databases of server <c>$1</c> but not <c>$2</c> (#13617).
     /// They fan out over the same Excluded Databases list as the other per-database collectors and store rows for every database they read.
     /// The runs are those in <c>$3</c> to <c>$4</c>, or with none there the newest of the two days before <c>$3</c>. False with no such run,
-    /// for a collector that a schedule limits to named databases, and for a database that the server's database list did not hold yet at the
+    /// for a collector that its schedule limits to named databases (the server's list, an empty one included, wins over the fleet's), and for a database that the server's database list did not hold yet at the
     /// window's start or at that newest run.
     /// </summary>
     public const string DatabaseNotReadInWindowSql = @"
@@ -63,12 +63,11 @@ SELECT EXISTS (
         AND   r.collection_time >= LEAST(n.t, $3::timestamp)
         AND   r.collection_time <= n.t
         AND   r.database_name = $2)
-    AND   NOT EXISTS (
-        SELECT 1
-        FROM config.config_collector_schedules AS c
-        WHERE lower(c.collector_name) = 'pg_extension_availability'
-        AND   (c.server_id = $1 OR c.server_id IS NULL)
-        AND   cardinality(c.databases) > 0))";
+    AND   COALESCE(cardinality(COALESCE(
+        (SELECT databases FROM config.config_collector_schedules
+         WHERE collector_name = 'pg_extension_availability' AND server_id = $1),
+        (SELECT databases FROM config.config_collector_schedules
+         WHERE collector_name = 'pg_extension_availability' AND server_id IS NULL))), 0) = 0)";
 
     /// <summary>
     /// The database filter, normalised (blank becomes null, padding trimmed). The row read, install census and echoed scope

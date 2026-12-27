@@ -497,6 +497,23 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
             "INSERT INTO config.config_collector_schedules (server_id, collector_name, databases) VALUES ($1, 'pg_extension_availability', ARRAY['collected'])", server);
         await ExpectAsync("limited extension collector", ("excluded_then", "empty"));
 
+        /* The server's own list wins over the fleet's, an empty list included. Without one the fleet's list counts. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, databases) VALUES (NULL, 'pg_extension_availability', ARRAY['collected'])");
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config.config_collector_schedules SET databases = NULL WHERE server_id = $1", server);
+        await ExpectAsync("fleet limits the extension collector", ("excluded_then", "empty"));
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config.config_collector_schedules SET databases = ARRAY[]::text[] WHERE server_id = $1", server);
+        await ExpectAsync("server lifts the fleet's limit", ("excluded_then", "unavailable"));
+
+        /* A stored finding of one kind proves that the database was read, so another kind is a clean answer. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO pg_index_gaps (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, kind, index_name, covering_index_name, index_columns, covering_columns, index_bytes, covering_bytes, table_bytes, index_is_unique, index_backs_constraint, droppable)
+              VALUES ($1, $2, $3, $4, 'excluded_then', 'public', 'orders', $5, 'ix_a', 'ix_b', 'customer_id', 'customer_id', 8000000, 8000000, 20000000, false, false, true)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(daily), server, name, PgIndexGapsCollector.KindDuplicate);
+        using var otherKind = JsonDocument.Parse(await DarlingMcpPgIndexGapsTools.GetPgIndexGaps(
+            dataSource, name, hours_back: 48, as_of: Stamp(now.AddHours(-3)), database_name: "excluded_then", kind: PgIndexGapsCollector.KindForeignKey, cancellationToken: ct));
+        Assert.Equal("empty", otherKind.RootElement.GetProperty("status").GetString());
+
         static string Stamp(DateTime at) => at.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
     }
 
