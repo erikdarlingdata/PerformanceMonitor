@@ -69,6 +69,48 @@ public sealed class SettingsWindowTabsTests : IDisposable
     }
 
     [Fact]
+    public void ASaveWithAWrongSmtpPort_NamesTheBox_ButNotWhileEmailIsOff()
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            window.SmtpEnabledCheckBox.IsChecked = true;
+            window.SmtpPortBox.Text = "25255555";
+            var errors = new SettingsValidationErrors();
+            window.BuildNotificationRowFromControls(errors);
+            Assert.Same(window.SmtpPortBox, Assert.Single(errors.Sources));
+
+            window.SmtpEnabledCheckBox.IsChecked = false;
+            var whileOff = new SettingsValidationErrors();
+            window.BuildNotificationRowFromControls(whileOff);
+            Assert.Empty(whileOff.Messages);
+        });
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("")]
+    [InlineData("0")]
+    public void ATestEmailWithAPortThatIsNone_IsNotSent_AndTheWindowSaysSo(string port)
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            window.SmtpEnabledCheckBox.IsChecked = true;
+            window.SmtpPortBox.Text = port;
+            var sends = 0;
+            _ = window.SendTestEmailFromBoxesAsync(_ =>
+            {
+                sends++;
+                return System.Threading.Tasks.Task.FromResult<string?>(null);
+            });
+
+            Assert.Equal(0, sends);
+            Assert.NotEqual("", window.SmtpStatusText.Text);
+        });
+    }
+
+    [Fact]
     public void TheHeaderGivesTheScope_AndTheTabsThatDifferOpenWithTheirOwn()
     {
         StaTestThread.Run(() =>

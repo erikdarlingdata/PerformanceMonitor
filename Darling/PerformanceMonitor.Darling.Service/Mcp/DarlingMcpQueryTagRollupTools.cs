@@ -738,6 +738,7 @@ public sealed class DarlingMcpQueryTagRollupTools
             block = One(facts.ToList());
             block["source"] = "collect.deadlocks";
             block["scan_truncated"] = scanTruncated;
+            block["scan_ceiling"] = DarlingQueryTagRollupReader.DeadlockScanCeiling;
             return block;
         }
 
@@ -764,6 +765,7 @@ public sealed class DarlingMcpQueryTagRollupTools
             ["status"] = status,
             ["message"] = message,
             ["scan_truncated"] = scanTruncated,
+            ["scan_ceiling"] = DarlingQueryTagRollupReader.DeadlockScanCeiling,
             ["unparsed_graphs"] = facts.Count(f => f.Unparsed),
             ["rows_add_up_to_total"] = false,
             ["note"] = "A deadlock is counted once for each tag among its processes, so the deadlock rows do not add up to the total.",

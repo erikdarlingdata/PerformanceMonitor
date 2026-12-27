@@ -41,6 +41,8 @@ public sealed class QueryTagUsageWindow : Window
 
     internal const string NoTagsMessage = PerformanceMonitor.Common.QueryTagUsageLabels.NoTagsWindowMessage;
     private List<QueryTagRow> _tags = [];
+    private QueryTagRow? _pickedTag;
+    private bool _fillingTags;
     private bool _loading;
     private readonly Dictionary<int, DateTime?> _dataStarts = [];
     private readonly PerformanceMonitor.Ui.NewestChoiceRead _reads = new();
@@ -60,7 +62,7 @@ public sealed class QueryTagUsageWindow : Window
 
         _scope.ItemsSource = new[] { "This server", "All servers" };
         _scope.SelectedIndex = 0;
-        _range.ZoneProvider = () => ServerTimeHelper.CurrentDisplayZone;
+        _range.ZoneProvider = ScopeZone;
         _range.Value = TimeRangePresets.Find("1d")!;
         _tag.ItemsSource = new[] { QueryTagGrid.AllChoice };
         _tag.SelectedIndex = 0;
@@ -83,8 +85,25 @@ public sealed class QueryTagUsageWindow : Window
 
         _scope.SelectionChanged += async (_, _) => await LoadAsync();
         _range.RangeChanged += async (_, _) => await LoadAsync();
-        _tag.SelectionChanged += async (_, _) => await LoadAsync();
+        _tag.SelectionChanged += async (_, _) =>
+        {
+            if (!_fillingTags)
+            {
+                var paths = QueryTagGrid.PathsOf(_tags);
+                _pickedTag = _tags.FirstOrDefault(t => paths[t.Id] == _tag.SelectedItem as string);
+                await LoadAsync();
+            }
+        };
         Loaded += async (_, _) => await LoadAsync();
+    }
+
+    /// <summary>The zone the range is read in and the notes are written in: this window's own server, never the active tab's (#13505).
+    /// Several servers share no server clock, so all servers take local time, or UTC (#12948).</summary>
+    private TimeZoneInfo ScopeZone()
+    {
+        var mode = ServerTimeHelper.CurrentDisplayMode;
+        return ServerTimeHelper.DisplayZoneFor(
+            _scope.SelectedIndex == 1 && mode != PerformanceMonitor.Ui.TimeDisplayMode.UTC ? PerformanceMonitor.Ui.TimeDisplayMode.LocalTime : mode, _clock);
     }
 
     /// <summary>Loads the tables, then the picker's note of where the stored data starts. A choice made while a load runs is read by that load.</summary>
@@ -151,25 +170,51 @@ public sealed class QueryTagUsageWindow : Window
         var now = DateTime.UtcNow;
         var (start, until) = LiteTimeRange.BoundsOf(_range, 24, now);
         var rangeHours = _range.Value.Kind == TimeRangeKind.Relative ? _range.Value.Span.TotalHours : 0;
-        /* #12948: several servers share no server clock, so an all-servers sentence takes local time (or UTC). */
-        var mode = ServerTimeHelper.CurrentDisplayMode;
-        var zone = ServerTimeHelper.DisplayZoneFor(allServers && mode != PerformanceMonitor.Ui.TimeDisplayMode.UTC ? PerformanceMonitor.Ui.TimeDisplayMode.LocalTime : mode, _clock);
+        var zone = ScopeZone();
         var data = await Task.Run(() => _data.GetQueryTagRollupDataAsync(
             scope.Select(s => s.Id).ToList(), start, until ?? now, t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm")));
         return (data, scope, allServers, rangeHours);
     }
 
+    /// <summary>
+    /// #13505: fills the picker with the tags of the newest read and keeps the picked tag, under the path it has now. A tag is known
+    /// by its id and creation time, because the store reuses the id of a deleted tag. Starts no read. Returns the sentence for a
+    /// picked tag that is gone (every tag is then picked), else null.
+    /// </summary>
+    internal string? FillTags(IReadOnlyList<QueryTagRow> tags)
+    {
+        string? gone = null;
+        if (_pickedTag is { } picked)
+        {
+            _pickedTag = tags.FirstOrDefault(t => t.Id == picked.Id && t.CreatedAt == picked.CreatedAt);
+            gone = _pickedTag is null ? PerformanceMonitor.Common.QueryTagUsageLabels.PickedTagGone(_tag.SelectedItem as string) : null;
+        }
+
+        _fillingTags = true;
+        try
+        {
+            _tags = tags.ToList();
+            _tag.ItemsSource = QueryTagGrid.FilterChoices(_tags).Where(c => c != QueryTagGrid.UntaggedChoice).ToList();
+            _tag.SelectedItem = _pickedTag is null ? QueryTagGrid.AllChoice : QueryTagGrid.PathsOf(_tags)[_pickedTag.Id];
+        }
+        finally
+        {
+            _fillingTags = false;
+        }
+
+        return gone;
+    }
+
     private void Draw((QueryTagRollupData Data, List<(int Id, string Name)> Scope, bool AllServers, double RangeHours) answer)
     {
+        var gone = FillTags(answer.Data.Tags);
+        DrawTables(answer);
+        _message.Text = PerformanceMonitor.Common.QueryTagUsageLabels.JoinNotes(gone, _message.Text) ?? string.Empty;
+    }
+
+    private void DrawTables((QueryTagRollupData Data, List<(int Id, string Name)> Scope, bool AllServers, double RangeHours) answer)
+    {
         var data = answer.Data;
-        if (_tag.Items.Count <= 1)
-        {
-            _tags = data.Tags.ToList();
-            var choices = QueryTagGrid.FilterChoices(_tags).Where(c => c != QueryTagGrid.UntaggedChoice).ToList();
-            var keep = _tag.SelectedItem as string;
-            _tag.ItemsSource = choices;
-            _tag.SelectedItem = keep is not null && choices.Contains(keep) ? keep : QueryTagGrid.AllChoice;
-        }
 
         /* #8115: with no tag defined every table would be one untagged row equal to its total, so the answer is one sentence, the one
            the Darling Viewer's window gives. */
@@ -180,13 +225,7 @@ public sealed class QueryTagUsageWindow : Window
             return;
         }
 
-        int? filter = null;
-        if (_tag.SelectedItem is string picked && picked != QueryTagGrid.AllChoice)
-        {
-            var paths = QueryTagGrid.PathsOf(data.Tags);
-            filter = paths.Where(p => p.Value == picked).Select(p => (int?)p.Key).FirstOrDefault();
-        }
-
+        var filter = _pickedTag?.Id;
         Render(QueryTagUsageView.Build(data, answer.Scope, answer.AllServers, filter, rangeHours: answer.RangeHours));
     }
 
@@ -250,7 +289,7 @@ public sealed class QueryTagUsageWindow : Window
             var untaggedOnly = table.Status == "ok" && table.Rows is [{ Kind: "untagged" }, { Kind: "total" }];
             if (untaggedOnly)
             {
-                var line = new TextBlock { Text = PerformanceMonitor.Common.QueryTagUsageLabels.UntaggedLine(table.Columns, table.Rows[0].Cells), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) };
+                var line = new TextBlock { Text = PerformanceMonitor.Common.QueryTagUsageLabels.UntaggedLine(table.Columns, table.Rows[0].Cells, table.Rows[1].Cells), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) };
                 line.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundDimBrush");
                 _tables.Children.Add(line);
             }
