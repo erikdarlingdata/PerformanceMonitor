@@ -186,8 +186,11 @@ public sealed class ViewerFinOpsNewestAnswerTests
             using var store = new HeldStore();
             var tab = NewTab(store, 8);
             var grid = (DataGrid)tab.FindName("FinOpsApplicationConnectionsDataGrid");
+            /* The first load can also ask what the store holds, so the second one is counted. */
             await tab.RefreshActiveSubTabAsync();
-            var oneLoad = store.Statements;
+            var opened = store.Statements;
+            await tab.RefreshActiveSubTabAsync();
+            var oneLoad = store.Statements - opened;
 
             var held = store.Hold();
             var refresh = tab.RefreshActiveSubTabAsync();
@@ -202,7 +205,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
             await tab.RefreshActiveSubTabAsync();
             Assert.NotSame(rows, grid.ItemsSource);
             Assert.True(oneLoad > 0);
-            Assert.Equal(3 * oneLoad, store.Statements);
+            Assert.Equal(opened + 3 * oneLoad, store.Statements);
         });
     }
 
