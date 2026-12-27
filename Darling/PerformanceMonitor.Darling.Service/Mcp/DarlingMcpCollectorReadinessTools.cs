@@ -449,7 +449,7 @@ CROSS JOIN LATERAL (
 
     /// <summary>
     /// The newest run of each pair before the start, by one keyed index seek per pair, no further back than
-    /// <see cref="DarlingWorker.WatermarkFloorLookback"/>: the floor the worker seeds its schedule with. A pair with no run in that span has no entry.
+    /// <c>$4</c>. A pair with no run in that span has no entry.
     /// </summary>
     internal const string LastRunBeforeStartSql = @"
 SELECT p.server_id, p.collector_name, l.collection_time
@@ -465,8 +465,42 @@ CROSS JOIN LATERAL (
     LIMIT 1
 ) l";
 
-    private static async Task<Dictionary<(int ServerId, string Collector), DateTime>> ReadLastRunBeforeStartAsync(
+    /// <summary>The last run the worker seeds each pair's schedule with: two days back, then further for a pair whose interval needs it (#13428).</summary>
+    internal static async Task<Dictionary<(int ServerId, string Collector), DateTime>> ReadLastRunBeforeStartAsync(
         NpgsqlDataSource postgres, List<Pair> pairs, DateTime startUtc, CancellationToken cancellationToken)
+    {
+        var rows = await ReadLastRunBeforeStartAsync(postgres, pairs, startUtc, DarlingWorker.WatermarkFloorLookback, cancellationToken);
+        var older = pairs
+            .Where(p => !rows.ContainsKey((p.ServerId, p.Collector))
+                && CollectorRunTimeReads.LastRunLookbackFor(p.IntervalMinutes) > DarlingWorker.WatermarkFloorLookback)
+            .ToList();
+        if (older.Count == 0)
+        {
+            return rows;
+        }
+
+        var logged = await ReadLastRunBeforeStartAsync(
+            postgres, older, startUtc, older.Max(p => CollectorRunTimeReads.LastRunLookbackFor(p.IntervalMinutes)), cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        foreach (var pair in older)
+        {
+            var key = (pair.ServerId, pair.Collector);
+            var lookback = CollectorRunTimeReads.LastRunLookbackFor(pair.IntervalMinutes);
+            DateTime? last = logged.TryGetValue(key, out var run)
+                ? run
+                : await CollectorRunTimeReads.ReadNewestCollectedRowAsync(
+                    connection, pair.ServerId, pair.Collector, lookback, startUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (last is DateTime found && found >= startUtc - lookback)
+            {
+                rows[key] = found;
+            }
+        }
+
+        return rows;
+    }
+
+    private static async Task<Dictionary<(int ServerId, string Collector), DateTime>> ReadLastRunBeforeStartAsync(
+        NpgsqlDataSource postgres, List<Pair> pairs, DateTime startUtc, TimeSpan lookback, CancellationToken cancellationToken)
     {
         var rows = new Dictionary<(int, string), DateTime>();
         if (pairs.Count == 0)
@@ -479,7 +513,7 @@ CROSS JOIN LATERAL (
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = pairs.Select(p => p.ServerId).ToArray() });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = pairs.Select(p => p.Collector).ToArray() });
         DarlingMcpReadParameters.AddTimestamp(command, startUtc);
-        DarlingMcpReadParameters.AddTimestamp(command, startUtc - DarlingWorker.WatermarkFloorLookback);
+        DarlingMcpReadParameters.AddTimestamp(command, startUtc - lookback);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

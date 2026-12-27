@@ -321,7 +321,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
     /// <param name="HttpStatus">200 while nothing is known to be wrong with collection, 503 once something is.</param>
     /// <param name="Status">The machine-readable state: <c>ok</c>, <c>starting</c>, <c>degraded</c> or <c>stopped</c>.</param>
     /// <param name="Collecting">The same answer as one bit.</param>
-    /// <param name="Step">Which startup step failed (<c>configuration</c>, <c>managed_store</c>, <c>store</c>), else omitted.</param>
+    /// <param name="Step">Which startup step failed (<c>configuration</c>, <c>managed_store</c>, <c>store</c>, <c>settings</c>), else omitted.</param>
     /// <param name="Attempt">The retry in flight, omitted outside <c>degraded</c>.</param>
     /// <param name="Attempts">The attempt cap, omitted once retries have no cap (#4508).</param>
     /// <param name="Detail">The failure message as the service logs it, else omitted.</param>
@@ -371,7 +371,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
             CollectorRuntimeState.CollectorPhase.Retrying =>
                 new PingReport(
                     StatusCodes.Status503ServiceUnavailable, "degraded", false, DescribeStartupStep(snapshot.Step),
-                    snapshot.Attempt, snapshot.Sustained ? null : snapshot.Attempts, snapshot.Detail, snapshot.AsOfUtc,
+                    snapshot.Attempt, snapshot.Sustained || snapshot.Attempts == 0 ? null : snapshot.Attempts, snapshot.Detail, snapshot.AsOfUtc,
                     snapshot.Sustained ? true : null,
                     snapshot.Sustained ? (int)StartupFailureTriage.SustainedRetryDelay.TotalSeconds : null),
 
@@ -397,6 +397,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
             CollectorRuntimeState.StartupStep.Configuration => "configuration",
             CollectorRuntimeState.StartupStep.ManagedStore => "managed_store",
             CollectorRuntimeState.StartupStep.Store => "store",
+            CollectorRuntimeState.StartupStep.Settings => "settings",
             _ => null,
         };
 
