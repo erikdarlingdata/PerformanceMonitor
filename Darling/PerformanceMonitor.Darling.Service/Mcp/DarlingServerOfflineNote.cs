@@ -219,6 +219,64 @@ internal static class DarlingServerOfflineNote
     }
 
     /// <summary>
+    /// #13756: <paramref name="answer"/>, or <see cref="AddedAfterRangeAsync"/>'s answer in its place when it says nothing was watched
+    /// (<c>unavailable</c>, or <c>empty</c> with <c>window_state</c> <c>not_watched</c>) and the range ends before the server was added.
+    /// The answer's hints and its other keys stay. Window keys it holds beside <c>status</c> are made to agree with the ones under <c>hints</c>.
+    /// </summary>
+    internal static async Task<string> OrAddedAfterRangeAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string answer, CancellationToken cancellationToken)
+    {
+        JsonObject? node;
+        try
+        {
+            node = JsonNode.Parse(answer) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return answer;
+        }
+
+        if (node is null)
+        {
+            return answer;
+        }
+
+        /* An empty answer without that state can be true: a first run reads back over a range from before the server was added (#13314). */
+        var hints = node["hints"] as JsonObject;
+        var status = WordOf(node, "status");
+        var nothingWatched = status == "unavailable"
+            || (status == "empty" && (WordOf(hints, "window_state") ?? WordOf(node, "window_state")) == "not_watched");
+        if (!nothingWatched
+            || await AddedAfterRangeAsync(postgres, serverId, startUtc, endUtc, hints, cancellationToken) is not { } added
+            || JsonNode.Parse(added) is not JsonObject result)
+        {
+            return answer;
+        }
+
+        var windowKeysOnTop = node.ContainsKey("window_truncated");
+        foreach (var (key, value) in node)
+        {
+            if (key is not ("status" or "message" or "hints"))
+            {
+                result[key] = value?.DeepClone();
+            }
+        }
+
+        if (windowKeysOnTop)
+        {
+            foreach (var key in new[] { "effective_start", "effective_end", "window_truncated", "window_state", "truncation_note" })
+            {
+                result[key] = result["hints"]![key]?.DeepClone();
+            }
+        }
+
+        return result.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    private static string? WordOf(JsonObject? node, string key) =>
+        node?[key] is JsonValue value && value.TryGetValue<string>(out var word) ? word : null;
+
+    /// <summary>
     /// <c>McpHelpers.Status("unavailable", message, hints)</c>, with <see cref="LeadAsync"/>'s sentence in front of the message when
     /// the server is offline.
     /// </summary>
@@ -239,11 +297,17 @@ internal static class DarlingServerOfflineNote
     /// ending at or before the newest collection come back unchanged. But with <paramref name="snapshotCollector"/> and
     /// <paramref name="windowStartUtc"/> (#9339), an <c>empty</c> answer for a server that is not offline gains
     /// <see cref="CollectionGapNote"/> when the window holds skipped slots or that collector's failed runs.
+    /// With <paramref name="windowStartUtc"/>, a range that ends before the server was added gets <see cref="OrAddedAfterRangeAsync"/>'s answer first.
     /// </summary>
     internal static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, string answer, CancellationToken cancellationToken,
         DateTime? windowStartUtc = null, string? snapshotCollector = null)
     {
+        if (windowStartUtc is { } rangeStart)
+        {
+            answer = await OrAddedAfterRangeAsync(postgres, serverId, rangeStart, windowEndUtc, answer, cancellationToken);
+        }
+
         if (!IsEmptyAnswer(answer))
         {
             return answer;

@@ -328,7 +328,7 @@ public sealed class DarlingMcpHealthTools
                     edge table it cannot report a healthy server as uncollected.
                 */
                 var everCollected = await DarlingDataReader.HasAnyCollectionLogAsync(postgres, resolved.ServerId, cancellationToken);
-                return everCollected
+                return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, fromDate, toDate, everCollected
                     ? McpHelpers.Status(
                         "unavailable",
                         $"No collected days for {resolved.DisplayName} between {fromDate:yyyy-MM-dd} and {lastDay:yyyy-MM-dd}. A day with ANY collection appears here even when every signal was quiet, so this range is outside what the store holds for this server rather than a stretch of quiet days: widen days_back, or move as_of.",
@@ -337,7 +337,7 @@ public sealed class DarlingMcpHealthTools
                     : McpHelpers.Status(
                         "unavailable",
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}, so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
-                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") });
+                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") }), cancellationToken);
             }
 
             /* #8682: the newest days that fit the response budget. A year of days is 100 KB and more, so days are left off

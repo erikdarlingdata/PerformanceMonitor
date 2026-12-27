@@ -727,7 +727,8 @@ public sealed class DarlingMcpObjectStatsTools
                            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_size_stats", cancellationToken),
                            databases.Describe())
                     ?? (asOfUtc is DateTime at
-                        ? McpHelpers.StatusForDatabase("unavailable", AsOfSnapshot.NoneMessage("database size", AsOfSnapshot.HourlyLookback, at), databases.Describe())
+                        ? await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, at - AsOfSnapshot.HourlyLookback, at,
+                            McpHelpers.StatusForDatabase("unavailable", AsOfSnapshot.NoneMessage("database size", AsOfSnapshot.HourlyLookback, at), databases.Describe()), cancellationToken)
                         : null)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? McpHelpers.WithDatabase(
