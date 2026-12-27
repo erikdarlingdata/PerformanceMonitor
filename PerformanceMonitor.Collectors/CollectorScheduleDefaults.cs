@@ -167,6 +167,8 @@ public static class CollectorScheduleDefaults
            differenced on write, so 5 minutes keeps it inside the delta-family bound and gives 12 samples an hour. One statement over three
            in-memory DMVs and one catalog view, one row per group. 30 days covers PerfCast's 28-day lookback. */
         ["resource_governor_stats"] = new(5, 30),
+        /* #13309: the free space of the host's fixed drives, on database_size_stats' cadence and retention, because the reads compare the two. */
+        ["fixed_drive_stats"] = new(60, 90),
         /* #1119 report server executions (SSRS / Power BI Report Server ExecutionLog3), the Report Failure alert's source. Off until switched on,
            because only a server that holds a report server catalog has anything to read, and the login needs SELECT on the view in that catalog.
            Incremental on the execution's end time, so a pass reads only what ended since the last one: 15 minutes keeps a failure's alert

@@ -84,6 +84,7 @@ public partial class FinOpsTab
         [FinOpsSeparatelyMonitoredNote] = new(FinOpsLockingSubTabIndex, null, null, () => HideNote(FinOpsSeparatelyMonitoredNote)),
         [FinOpsDatabaseSizesDataGrid] = new(FinOpsDatabaseSizesSubTabIndex, FinOpsNoDbSizesMessage, FinOpsDbSizeCountIndicator,
             () => EmptyRows(_finopsDbSizesFilterMgr)),
+        [FinOpsFixedDrivesDataGrid] = new(FinOpsDatabaseSizesSubTabIndex, null, null, () => BindFinOpsFixedDrives([])),
         [FinOpsTableSizesDataGrid] = new(FinOpsDatabaseSizesSubTabIndex, FinOpsNoTableSizesMessage, FinOpsTableSizesNote,
             () => FinOpsTableSizesDataGrid.ItemsSource = null),
         [FinOpsPvsStatsDataGrid] = new(FinOpsPvsStatsSubTabIndex, FinOpsNoPvsStatsMessage, FinOpsPvsCountIndicator, () =>
