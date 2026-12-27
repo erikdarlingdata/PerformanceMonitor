@@ -41,8 +41,10 @@ public sealed record CollectorReads(
 /// <param name="WorstWaitMs">The longest wait among them, for blocking.</param>
 /// <param name="ClientApp">The client application, for client timeouts.</param>
 /// <param name="FromSnapshot">True for blocking that only the blocking snapshot saw.</param>
+/// <param name="QuietSince">Since when it has no event while others keep the alert open, so its limit does not start again with theirs.</param>
 public sealed record AlertEventSource(
-    IReadOnlyList<string> Databases, long Count, DateTime Newest, DateTime SeenAt, long WorstWaitMs = 0, string? ClientApp = null, bool FromSnapshot = false)
+    IReadOnlyList<string> Databases, long Count, DateTime Newest, DateTime SeenAt, long WorstWaitMs = 0, string? ClientApp = null, bool FromSnapshot = false,
+    DateTime? QuietSince = null)
 {
     internal string Identity => string.Join('\u001f', Databases.Append(ClientApp ?? "").Append(FromSnapshot ? "snapshot" : "")).ToUpperInvariant();
 
@@ -65,11 +67,14 @@ public static class EventAlertStanding
     /// <param name="Reason">Why the alert resolves unread, or null when every source was read.</param>
     public sealed record Verdict(bool StaysOpen, string? Reason);
 
-    /// <summary>The sources of an open alert after a check over the bar. A source with no event in this check keeps its last one.</summary>
-    public static IReadOnlyList<AlertEventSource> Merge(IReadOnlyList<AlertEventSource>? before, IEnumerable<AlertEventSource> seen)
+    /// <summary>
+    /// The sources of an open alert after a check over the bar. A source with no event in this check keeps its last one and is quiet from
+    /// <paramref name="quietFrom"/> on.
+    /// </summary>
+    public static IReadOnlyList<AlertEventSource> Merge(IReadOnlyList<AlertEventSource>? before, IEnumerable<AlertEventSource> seen, DateTime quietFrom)
     {
         ArgumentNullException.ThrowIfNull(seen);
-        var merged = (before ?? []).ToDictionary(s => s.Identity, StringComparer.Ordinal);
+        var merged = (before ?? []).ToDictionary(s => s.Identity, s => s with { QuietSince = s.QuietSince ?? quietFrom }, StringComparer.Ordinal);
         foreach (var source in seen)
         {
             /* The same events, or fewer, were seen first at the earlier check. */
@@ -109,7 +114,7 @@ public static class EventAlertStanding
         }
 
         var limit = Math.Max(StaleIncidentMinutes, 2 * reads.Select(r => r.CadenceMinutes).DefaultIfEmpty(0).Max());
-        if (now - dueSince < TimeSpan.FromMinutes(limit))
+        if (unread.Any(u => now - (u.Source.QuietSince < dueSince ? u.Source.QuietSince.Value : dueSince) < TimeSpan.FromMinutes(limit)))
         {
             return new Verdict(true, null);
         }

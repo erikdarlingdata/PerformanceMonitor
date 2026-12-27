@@ -1739,11 +1739,11 @@ public sealed class AlertEngineTests
     [InlineData("E1 x9 E1 q9", "q20", 1, 15, null)]                                  /* The late run delivered another event. */
     [InlineData("E1 x9 d3", "q13", 1, 10, null)]
     [InlineData("E1 x40", "E1 q40", 2, 35, "did not read Billing for 30 minutes")]   /* Only together over the bar, one read. */
-    [InlineData("E3 x40", "E6 x37", 2, 37, "did not read Billing, Crm for 30 minutes")]
-    [InlineData("E3 x9 q30", "E6 x37", 2, 37, "did not read Crm for 30 minutes")]    /* Billing came back, Crm did not. */
+    [InlineData("E3 x40", "E6 x37", 2, 39, "did not read Billing, Crm for 30 minutes")]
+    [InlineData("E3 x9 q30", "E6 x37", 2, 39, "did not read Crm for 30 minutes")]    /* Billing came back, Crm did not. */
     [InlineData("E1 x20 q20", "E1 q20 x20", 2, 21, null)]                            /* They take turns. */
-    [InlineData("E1 x40", "q30 E1 q10", 1, 35, "did not read Billing for 30 minutes")]
-    [InlineData("E1 x40", "q20 E1 q19", 1, 55, "did not read Billing for 30 minutes")]
+    [InlineData("E1 x40", "q31 E1 q10", 1, 36, "did not read Billing for 30 minutes")]    /* Crm held the alert past Billing's limit. */
+    [InlineData("E1 x40", "q20 E1 q19", 1, 35, "did not read Billing for 30 minutes")]
     public async Task EventAlerts_ClearOnlyOnAReadAfterTheLastEvent(string billing, string crm, int threshold, int clearsAt, string? reason)
     {
         var results = new Dictionary<string, string>(StringComparer.Ordinal) { ["Billing"] = PerMinute(billing), ["Crm"] = PerMinute(crm) };
@@ -1778,7 +1778,7 @@ public sealed class AlertEngineTests
                 h.Adapter.Deadlocks.Clear();
                 foreach (var (at, database) in events.Where(e => e.At > run.AddMinutes(-5)))
                 {
-                    var blocked = BlockingRow(100 + (int)(at - start).TotalMinutes);
+                    var blocked = BlockingRow((database == "Crm" ? 200 : 100) + (int)(at - start).TotalMinutes);
                     blocked.DatabaseName = database;
                     blocked.EventTime = at.AddMinutes(-1);
                     blocked.WaitTimeMs = 20_000;

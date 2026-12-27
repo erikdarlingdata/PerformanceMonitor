@@ -75,10 +75,10 @@ public sealed partial class AlertEngine
     private static readonly string[] DeadlockCollectors = ["deadlocks"];
 
     /// <summary>Remembers what an alert over its bar is about, for <see cref="JudgeEventClear"/>.</summary>
-    private void EventAlertStands(string key, string metric, IEnumerable<AlertEventSource> seen)
+    private void EventAlertStands(string key, string metric, IEnumerable<AlertEventSource> seen, DateTime now)
     {
-        _openEventSources[(key, metric)] = EventAlertStanding.Merge(_openEventSources.GetValueOrDefault((key, metric)), seen);
-        _eventClearDueSince.TryRemove((key, metric), out _);
+        var quietFrom = _eventClearDueSince.TryRemove((key, metric), out var due) ? due : now;
+        _openEventSources[(key, metric)] = EventAlertStanding.Merge(_openEventSources.GetValueOrDefault((key, metric)), seen, quietFrom);
     }
 
     private void ForgetEventAlert(string key, string metric)
@@ -188,7 +188,7 @@ public sealed partial class AlertEngine
                 .GroupBy(e => (Database: e.DatabaseName, FromSnapshot: e.Source == BlockedProcessAlertRow.DmvSnapshotSource))
                 .Select(g => new AlertEventSource(
                     string.IsNullOrEmpty(g.Key.Database) ? [] : [g.Key.Database], g.Count(), g.Max(e => e.EventTime ?? DateTime.MinValue), now,
-                    WorstWaitMs: g.Max(e => e.WaitTimeMs), FromSnapshot: g.Key.FromSnapshot)));
+                    WorstWaitMs: g.Max(e => e.WaitTimeMs), FromSnapshot: g.Key.FromSnapshot)), now);
         }
         else
         {
@@ -676,7 +676,7 @@ public sealed partial class AlertEngine
                 .Where(r => excludedDatabases.Count == 0 || !AlertContextBuilders.IsDeadlockExcluded(r, excludedDatabases))
                 .Select(r => (Row: r, Databases: r.Databases.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList()))
                 .GroupBy(d => string.Join('\u001f', d.Databases), StringComparer.OrdinalIgnoreCase)
-                .Select(g => new AlertEventSource(g.First().Databases, g.Count(), g.Max(d => d.Row.NewestSampleUtc ?? DateTime.MinValue), now)));
+                .Select(g => new AlertEventSource(g.First().Databases, g.Count(), g.Max(d => d.Row.NewestSampleUtc ?? DateTime.MinValue), now)), now);
         }
         else
         {

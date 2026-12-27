@@ -556,7 +556,7 @@ public sealed partial class AlertEngine
                     .GroupBy(g => (g.DatabaseName, g.ClientAppName))
                     .Select(g => new AlertEventSource(
                         string.IsNullOrEmpty(g.Key.DatabaseName) ? [] : [g.Key.DatabaseName],
-                        g.Sum(x => x.Samples), g.Max(x => x.CollectionTime), g.Max(x => x.CollectionTime), ClientApp: g.Key.ClientAppName)));
+                        g.Sum(x => x.Samples), g.Max(x => x.CollectionTime), g.Max(x => x.CollectionTime), ClientApp: g.Key.ClientAppName)), now);
 
                 /* The rate is a rolling reading, so a cooldown-elapsed re-ask against an unrefreshed store hands back the same
                    newest run: a fire waits for a run newer than the one last fired on (Runnable Queue's guard).
