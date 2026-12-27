@@ -279,6 +279,79 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         Assert.Equal((role, verdict, role), (row.AgReplicaRole, metrics[ServerId].ProvisioningStatus, facts?.AgReplicaRole));
     });
 
+    /// <summary>#13748: the group "ag" is the local member of a distributed group, "other" a second group. The link rows are a minute after the group
+    /// rows 4 hours and 10 minutes ago. A forwarder is judged as a secondary, and a primary of any other group, or without a link row of that
+    /// hour, is not.</summary>
+    [Theory]
+    [InlineData("PRIMARY", null, "SECONDARY", "SECONDARY", "Secondary (distributed group)", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedSecondary)]
+    [InlineData("PRIMARY", null, "PRIMARY", "PRIMARY", "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.RightSized)]
+    [InlineData("PRIMARY", null, "PRIMARY", "SECONDARY", "Secondary (distributed group)", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedRoleChanged)]
+    [InlineData("PRIMARY", null, "SECONDARY", null, "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedRoleChanged)]
+    [InlineData("PRIMARY", "PRIMARY", "SECONDARY", "SECONDARY", "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.RightSized)]
+    [InlineData(null, null, "SECONDARY", "SECONDARY", "Secondary (distributed group)", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedSecondary)]
+    [InlineData("SECONDARY", null, "SECONDARY", "SECONDARY", "Secondary", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedSecondary)]
+    public Task AForwarderOfADistributedGroup_IsJudgedAsASecondary(
+        string? local, string? other, string linkBefore, string? linkNow, string role, string inventoryVerdict, string verdict) => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var i = 1; i <= 12; i++)
+                await SeedCpuAsync(connection, nowUtc.AddMinutes(-i), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, ag_replica_role) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, 'Primary')",
+                CollectionIdGenerator.Next(), nowUtc.AddHours(-5), ServerId, ServerName);
+            foreach (var (minutesBack, link) in new[] { (240, linkBefore), (10, linkNow) })
+            {
+                foreach (var (group, groupRole) in new[] { ("ag", local), ("other", other) })
+                {
+                    if (groupRole is not null) await SeedGroupRoleAsync(connection, nowUtc.AddMinutes(-minutesBack), group, groupRole, ct);
+                }
+                if (link is not null) await SeedLinkAsync(connection, nowUtc.AddMinutes(1 - minutesBack), link, ct);
+            }
+        }
+
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        var metrics = await DarlingFinOpsInventoryReader.GetServerMetricsAsync(dataSource, rollups, coverage, 30, cancellationToken: ct);
+        var row = (await DarlingFinOpsInventoryReader.GetServerInventoryAsync(dataSource, 30, cancellationToken: ct)).Single(r => r.ServerId == ServerId);
+        var facts = await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(dataSource, ServerId, 30, ct);
+        var utilization = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, ServerId, 30, ct);
+
+        Assert.Equal((role, inventoryVerdict, role, verdict), (row.AgReplicaRole, metrics[ServerId].ProvisioningStatus, facts?.AgReplicaRole, utilization!.ProvisioningStatus));
+    });
+
+    /// <summary>#13748: a day takes the role in the distributed group too. The global primary became the forwarder three days ago.</summary>
+    [Fact]
+    public Task ATrendDayOfAForwarder_IsASecondarysDay() => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            foreach (var (daysBack, hour, link) in new[] { (6, 1, "PRIMARY"), (4, 1, "PRIMARY"), (3, 1, "PRIMARY"), (3, 20, "SECONDARY"), (2, 1, "SECONDARY"), (1, 1, "SECONDARY") })
+            {
+                var at = today.AddDays(-daysBack).AddHours(hour);
+                await SeedGroupRoleAsync(connection, at, "ag", "PRIMARY", ct);
+                await SeedLinkAsync(connection, at.AddMinutes(1), link, ct);
+            }
+        }
+
+        var trend = await DarlingFinOpsUtilizationReader.GetProvisioningTrendAsync(dataSource, ServerId, 30, ct);
+
+        Assert.Equal(
+            ["NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_ENOUGH_DATA", "NOT_JUDGED_ROLE_CHANGED", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY", "NOT_ENOUGH_DATA"],
+            trend.Select(r => r.Status));
+    });
+
+    private static Task SeedGroupRoleAsync(NpgsqlConnection connection, DateTime at, string group, string role, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1, $2, $3, $4, $5, 'one', $6, TRUE)",
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, group, role);
+
+    private static Task SeedLinkAsync(NpgsqlConnection connection, DateTime at, string role, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1, $2, $3, $4, 'dag', 'AG', $5, TRUE)",
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, role);
+
     private static DateTime[] SevenDays(DateTime today) => Enumerable.Range(0, 7).Select(i => today.AddDays(i - 6)).ToArray();
 
     private static async Task WithStoreAsync(Func<NpgsqlDataSource, DateTime, CancellationToken, Task> body)

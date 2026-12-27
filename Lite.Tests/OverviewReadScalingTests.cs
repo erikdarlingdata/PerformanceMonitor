@@ -243,7 +243,8 @@ FROM slots, range(10) b(c) ORDER BY t;
         var profiled = new ProfiledRead();
         foreach (var file in Directory.GetFiles(profileDir, "p*.json"))
         {
-            using var profile = JsonDocument.Parse(await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
+            /* Each plan operator nests two JSON levels, and the utilization card's plan is deeper than the default limit of 64 (#13748). */
+            using var profile = JsonDocument.Parse(await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken), new JsonDocumentOptions { MaxDepth = 1024 });
             CollectParquetScans(profile.RootElement, Path.GetFileName(file), profiled);
         }
 

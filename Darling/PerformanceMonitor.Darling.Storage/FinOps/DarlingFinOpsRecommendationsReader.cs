@@ -42,13 +42,13 @@ public static class DarlingFinOpsRecommendationsReader
     /// collected AG replica role + Always On master switch that drive the AG-aware branches. $1 server_id.
     /// </summary>
     /// <remarks>#13736: the largest buffer pool since 7 days before the properties row (it is small after a restart), max server memory, and whether the newest distributed AG
-    /// snapshot (no more than an hour older than the properties row) has this server as a secondary, which makes it a forwarder.</remarks>
+    /// snapshot (no more than an hour older than the newest group snapshot, or than the properties row without one) has this server as a secondary, which makes it a forwarder.</remarks>
     public const string EditionFactsSql = @"
 SELECT
     props.edition,
     props.product_version,
     props.cpu_count,
-    COALESCE(ag_role.ag_replica_role, props.ag_replica_role) AS ag_replica_role,
+    COALESCE(dag_role.ag_replica_role, ag_role.ag_replica_role, props.ag_replica_role) AS ag_replica_role,
     props.is_hadr_enabled,
     props.socket_count,
     props.cores_per_socket,
@@ -63,7 +63,7 @@ FROM (
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props
-" + DarlingFinOpsInventoryReader.NewestAgRoleJoin + @"
+" + DarlingFinOpsInventoryReader.NewestAgRoleJoin + "\n" + DarlingFinOpsInventoryReader.DagForwarderJoin + @"
 LEFT JOIN LATERAL (
     SELECT MAX(m.buffer_pool_mb) AS buffer_pool_mb
     FROM v_memory_stats AS m
@@ -87,7 +87,7 @@ LEFT JOIN LATERAL (
         SELECT MAX(n.collection_time)
         FROM dag_link_states AS n
         WHERE n.server_id = props.server_id
-        AND   n.collection_time >= props.collection_time - INTERVAL '1 hour'
+        AND   n.collection_time >= COALESCE(ag_role.taken, props.collection_time) - INTERVAL '1 hour'
     )
 ) AS dag ON true";
 
@@ -470,7 +470,7 @@ AND   p.create_date > (SELECT capture_time FROM config)";
 
                     tdeDbNames = hasCapture && notCaptured.Count == 0 ? tdeHere : null;
                     tdeSecondaryOnly = tdeAllNames.Count > 0 && tdeHere.Count == 0
-                        && !string.Equals(f.AgReplicaRole.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase)
+                        && !isAgSecondary
                         && tdeAllNames.Exists(name => !CurrentDatabaseScope.IsDropped(currentDatabases, name));
                 }
 

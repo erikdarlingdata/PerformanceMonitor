@@ -234,6 +234,60 @@ VALUES ($1, $2, $3, 'trend-seven-days', '{group}', '{replica}', '{replicaRole}',
         }
     }
 
+    /// <summary>#13748: the group "ag" is the local member of a distributed group, "other" a second group. The link rows are a minute after the group
+    /// rows 4 hours and 10 minutes ago. A forwarder is judged as a secondary, and a primary of any other group, or without a link row of that
+    /// hour, is not.</summary>
+    [Theory]
+    [InlineData("PRIMARY", null, "SECONDARY", "SECONDARY", "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY")]
+    [InlineData("PRIMARY", null, "PRIMARY", "PRIMARY", "Primary", "RIGHT_SIZED", "RIGHT_SIZED")]
+    [InlineData("PRIMARY", null, "PRIMARY", "SECONDARY", "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_ROLE_CHANGED")]
+    [InlineData("PRIMARY", null, "SECONDARY", null, "Primary", "RIGHT_SIZED", "NOT_JUDGED_ROLE_CHANGED")]
+    [InlineData("PRIMARY", "PRIMARY", "SECONDARY", "SECONDARY", "Primary", "RIGHT_SIZED", "RIGHT_SIZED")]
+    [InlineData(null, null, "SECONDARY", "SECONDARY", "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY")]
+    [InlineData("SECONDARY", null, "SECONDARY", "SECONDARY", "Secondary", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY")]
+    public async Task AForwarderOfADistributedGroup_IsJudgedAsASecondary(
+        string? local, string? other, string linkBefore, string? linkNow, string role, string inventoryVerdict, string verdict)
+    {
+        using var duckDb = new DuckDbInitializer(Path.Combine(_dir, "forwarder.duckdb"));
+        await duckDb.InitializeFromTemplateAsync();
+        var nowUtc = DateTime.UtcNow;
+        for (var i = 1; i <= 12; i++)
+            await SeedCpuAsync(duckDb, nowUtc.AddMinutes(-i));
+        await ExecAsync(duckDb, @"
+INSERT INTO memory_stats
+    (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, total_server_memory_mb, target_server_memory_mb, buffer_pool_mb, max_workers_count, current_workers_count)
+VALUES ($1, $2, $3, 'trend-seven-days', 8192, 3000, 4000, 2000, 512, 50)", nowUtc.AddMinutes(-5));
+        await ExecAsync(duckDb, @"
+INSERT INTO server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role)
+VALUES ($1, $2, $3, 'trend-seven-days', 'Enterprise Edition', '16.0.4150.1', 'RTM', 3, 8, 1, 16384, 'Primary')", nowUtc.AddHours(-5));
+        foreach (var (minutesBack, link) in new[] { (240, linkBefore), (10, linkNow) })
+        {
+            foreach (var (group, groupRole) in new[] { ("ag", local), ("other", other) })
+            {
+                if (groupRole is null) continue;
+                await ExecAsync(duckDb, $@"
+INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local)
+VALUES ($1, $2, $3, 'trend-seven-days', '{group}', 'one', '{groupRole}', true)", nowUtc.AddMinutes(-minutesBack));
+            }
+            if (link is null) continue;
+            await ExecAsync(duckDb, $@"
+INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local)
+VALUES ($1, $2, $3, 'trend-seven-days', 'dag', 'AG', '{link}', true)", nowUtc.AddMinutes(1 - minutesBack));
+        }
+
+        var data = new LocalDataService(duckDb);
+        var metrics = await data.GetServerMetricsAsync();
+        /* The inventory reads the server itself after the last stored snapshot, and that read has the role in the local group. */
+        var row = new ServerPropertyRow { StorageServerId = ServerId, AgReplicaRole = local == "SECONDARY" ? "Secondary" : "Primary", LastUpdated = nowUtc };
+        FinOpsServerInventory.ReapplyCollectedMetrics([row], metrics);
+
+        Assert.Equal((role, inventoryVerdict), (row.AgReplicaRole, row.ProvisioningStatus));
+        Assert.Equal(verdict, (await data.GetUtilizationEfficiencyAsync(ServerId))!.ProvisioningStatus);
+        Assert.Equal(verdict, (await data.GetProvisioningTrendAsync(ServerId, NoonZone(nowUtc)))[^1].Status);
+        Assert.Equal(role != "Primary", await data.IsDistributedForwarderAsync(ServerId));
+    }
+
     /// <summary>A fixed-offset zone whose wall clock reads about noon at <paramref name="nowUtc"/>.</summary>
     private static TimeZoneInfo NoonZone(DateTime nowUtc)
     {

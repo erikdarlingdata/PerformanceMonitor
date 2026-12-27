@@ -221,6 +221,43 @@ SELECT
     GROUP BY server_id, collection_time
     QUALIFY ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY collection_time DESC) = 1";
 
+    /// <summary>The servers whose newest link snapshot in <paramref name="linkRelation"/> has a local group as the secondary of a distributed group
+    /// (#13748, <see cref="DistributedGroupRole"/>), and when it was taken. <c>other_primary_at</c> is the time of the newest group snapshot in
+    /// <paramref name="agRelation"/> when a local primary group there is not such a secondary, which leaves the server a primary.</summary>
+    private static string ForwardersSql(string agRelation, string linkRelation) => @"SELECT f.server_id, f.collection_time, MAX(g.collection_time) AS other_primary_at
+    FROM (
+        SELECT server_id, collection_time, LIST(lower(member_ag_name)) FILTER (WHERE role_desc = 'SECONDARY') AS groups
+        FROM " + linkRelation + @"
+        WHERE is_local
+        AND   role_desc IN ('PRIMARY', 'SECONDARY')
+        GROUP BY server_id, collection_time
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY collection_time DESC) = 1
+    ) AS f
+    LEFT JOIN (
+        SELECT server_id, collection_time, role_desc, ag_name
+        FROM " + agRelation + @"
+        WHERE is_local
+        QUALIFY RANK() OVER (PARTITION BY server_id ORDER BY collection_time DESC) = 1
+    ) AS g
+      ON  g.server_id = f.server_id
+      AND g.role_desc = 'PRIMARY'
+      AND NOT list_contains(f.groups, lower(g.ag_name))
+    WHERE f.groups IS NOT NULL
+    GROUP BY f.server_id, f.collection_time";
+
+    /// <summary>#13748: whether a server whose own read says Primary gets its data through a distributed group. Asked for such a server only.</summary>
+    internal async Task<bool> IsDistributedForwarderAsync(int serverId)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        const string Recent = " WHERE server_id = $1 AND collection_time >= $2)";
+        command.CommandText = "SELECT COUNT(*) FROM (" + ForwardersSql("(SELECT * FROM v_ag_replica_states" + Recent, "(SELECT * FROM v_dag_link_states" + Recent)
+            + ") AS f WHERE f.other_primary_at IS NULL";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-1) });
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) > 0;
+    }
+
     /// <summary>One fleet server's overlay metrics — <see cref="GetServerMetricsAsync"/>'s per-server result.</summary>
     public readonly record struct ServerMetricsRow(
         decimal? AvgCpuPct, decimal? StorageTotalGb, int? IdleDbCount, string? ProvisioningStatus, int? HealthScore = null)
@@ -228,6 +265,9 @@ SELECT
         /// <summary>The role of the newest Availability Group snapshot since the properties row, in the live read's words, or null, and when it
         /// was taken (UTC).</summary>
         public (string? Role, DateTime AtUtc) AgRole { get; init; }
+
+        /// <summary>When the link snapshot was taken that makes this server a secondary through a distributed group (UTC, #13748), or null.</summary>
+        public DateTime? ForwarderAtUtc { get; init; }
 
         /// <summary>The stored role that <see cref="ProvisioningStatus"/> goes by, or null when the store has none.</summary>
         public string? VerdictRole { get; init; }
@@ -279,7 +319,9 @@ SELECT
         var propertiesRelation = await HotFirstRelationAsync(connection, knownIds, "server_properties", "v_server_properties",
             "server_id, collection_time, engine_edition, edition, ag_replica_role");
         var agRelation = await HotFirstRelationAsync(connection, knownIds, "ag_replica_states", "v_ag_replica_states",
-            "server_id, collection_time, is_local, role_desc");
+            "server_id, collection_time, is_local, role_desc, ag_name");
+        var linkRelation = await HotFirstRelationAsync(connection, knownIds, "dag_link_states", "v_dag_link_states",
+            "server_id, collection_time, is_local, role_desc, member_ag_name");
 
         command.CommandText = @"
 WITH known_servers AS (
@@ -287,6 +329,9 @@ WITH known_servers AS (
 ),
 ag_role AS (
     " + NewestAgRoleSql(agRelation) + @"
+),
+forwarders AS (
+    " + ForwardersSql(agRelation, linkRelation) + @"
 ),
 cpu_24h AS (
     SELECT
@@ -424,10 +469,11 @@ SELECT
     st.free_mb,
     c.cpu_samples,
     m.total_server_memory_mb,
-    COALESCE(ag_role.role, props.ag_replica_role),
+    CASE WHEN dag.server_id IS NOT NULL THEN '" + DistributedGroupRole.SecondaryRole + @"' ELSE COALESCE(ag_role.role, props.ag_replica_role) END,
     m.target_server_memory_mb,
     ag_role.role,
-    ag_role.collection_time
+    ag_role.collection_time,
+    dag.collection_time
 FROM known_servers s
 LEFT JOIN LATERAL (
     SELECT collection_time, engine_edition, edition, ag_replica_role
@@ -437,6 +483,11 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) AS props ON true
 LEFT JOIN ag_role ON ag_role.server_id = s.server_id AND ag_role.collection_time >= props.collection_time
+LEFT JOIN forwarders dag
+  ON  dag.server_id = s.server_id
+  AND upper(COALESCE(ag_role.role, props.ag_replica_role)) = 'PRIMARY'
+  AND dag.collection_time >= COALESCE(ag_role.collection_time, props.collection_time) - INTERVAL '1 hour'
+  AND (dag.other_primary_at IS NULL OR dag.other_primary_at < props.collection_time - INTERVAL '1 hour')
 LEFT JOIN cpu_24h c ON c.server_id = s.server_id
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN storage_totals st ON st.server_id = s.server_id
@@ -466,7 +517,8 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
             {
                 AgRole = reader.IsDBNull(23)
                     ? default
-                    : (reader.GetString(23) == "PRIMARY" ? "Primary" : "Secondary", DateTime.SpecifyKind(reader.GetDateTime(24), DateTimeKind.Utc)),
+                    : (!reader.IsDBNull(25) ? DistributedGroupRole.SecondaryRole : reader.GetString(23) == "PRIMARY" ? "Primary" : "Secondary", DateTime.SpecifyKind(reader.GetDateTime(24), DateTimeKind.Utc)),
+                ForwarderAtUtc = reader.IsDBNull(25) ? null : DateTime.SpecifyKind(reader.GetDateTime(25), DateTimeKind.Utc),
                 VerdictRole = reader.IsDBNull(21) ? null : reader.GetString(21),
             };
         }

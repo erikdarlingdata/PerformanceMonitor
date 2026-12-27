@@ -38,10 +38,11 @@ public static class PgSecondaryReplicaScope
         context.SecondaryReplicaDatabases = await ReadAsync(postgres, context.ServerId, context.TimeRangeEnd, logger, context.CancellationToken);
     }
 
-    /// <summary>The secondary databases as of <paramref name="asOfUtc"/>; empty on every failure or unknown.</summary>
+    /// <summary>The secondary databases as of <paramref name="asOfUtc"/>; empty on every failure or unknown. With <paramref name="withForwarders"/>
+    /// the databases of a group that is the forwarder of a distributed group count too (#13748).</summary>
     public static async Task<IReadOnlySet<string>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime asOfUtc,
-        Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken)
+        Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken, bool withForwarders = false)
     {
         try
         {
@@ -73,6 +74,27 @@ public static class PgSecondaryReplicaScope
                 }
             }
 
+            var forwarders = new List<string>();
+            if (withForwarders)
+            {
+                try
+                {
+                    using var cmd = new NpgsqlCommand(ForwarderGroupsSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
+                    cmd.Parameters.AddWithValue(serverId);
+                    cmd.Parameters.AddWithValue(asOf);
+                    cmd.Parameters.AddWithValue(DateTime.SpecifyKind(replicaTime!.Value, DateTimeKind.Unspecified) - AgReplicaScope.SnapshotFreshness);
+                    using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                    while (await reader.ReadAsync(cancellationToken))
+                        forwarders.Add(reader.GetString(0));
+                }
+                catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
+                {
+                    /* Without the link rows an ordinary secondary copy is still skipped. */
+                    forwarders.Clear();
+                    logger?.LogWarning(ex, "Distributed Availability Group lookup failed for server {ServerId}; a forwarder's databases are not skipped this pass", serverId);
+                }
+            }
+
             var databases = new List<AgDatabaseMembership>();
             using (var cmd = new NpgsqlCommand(
                 "SELECT ag_name, database_name, is_local FROM ag_database_replica_states WHERE server_id = $1 AND collection_time = $2", connection)
@@ -89,7 +111,7 @@ public static class PgSecondaryReplicaScope
                 }
             }
 
-            return AgReplicaScope.SecondaryDatabases(replicas, databases);
+            return AgReplicaScope.SecondaryDatabases(replicas, databases, forwarders);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
         {
@@ -97,6 +119,24 @@ public static class PgSecondaryReplicaScope
             return new HashSet<string>(StringComparer.Ordinal);
         }
     }
+
+    /// <summary>The local groups that are the secondary of a distributed group in the newest link snapshot. $1 server_id, $2 as of, $3 the oldest
+    /// link snapshot that counts.</summary>
+    internal const string ForwarderGroupsSql = @"
+SELECT DISTINCT d.member_ag_name
+FROM dag_link_states AS d
+WHERE d.server_id = $1
+AND   d.collection_time = (
+    SELECT MAX(n.collection_time)
+    FROM dag_link_states AS n
+    WHERE n.server_id = $1
+    AND   n.collection_time <= $2
+    AND   n.collection_time >= $3
+    AND   n.is_local
+    AND   n.role_desc IN ('PRIMARY', 'SECONDARY'))
+AND   d.is_local
+AND   d.role_desc = 'SECONDARY'
+AND   d.member_ag_name IS NOT NULL";
 
     private static async Task<DateTime?> NewestAsync(
         NpgsqlConnection connection, string table, int serverId, DateTime asOf, CancellationToken cancellationToken)

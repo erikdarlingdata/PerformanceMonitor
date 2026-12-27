@@ -101,7 +101,7 @@ public sealed class FinOpsRecommendationsReadsLiveTests
 
     /// <summary>
     /// #13736: the edition advice compares the buffer pool, or a lower max server memory, and the cores with Standard Edition of the server's
-    /// version. A forwarder of a distributed Availability Group is not called the primary replica, and a global primary is.
+    /// version. A forwarder of a distributed Availability Group gets the advice of a secondary (#13748), and a global primary is called the primary replica.
     /// </summary>
     [Fact]
     public async Task EditionAdvice_ComparesTheServerWithStandardEdition()
@@ -116,25 +116,27 @@ public sealed class FinOpsRecommendationsReadsLiveTests
         await using var c = await dataSource.OpenConnectionAsync(ct);
         await PgMigrations.MigrateAsync(c, ct);
 
-        /* One server each: version, buffer pool (newest first, 2 days apart), max server memory, virtual cores, role in a distributed group, TDE in use, whether it fits, what the advice says. */
-        (string Version, int[] BufferPoolMb, long MaxMemoryMb, int Cores, string? DistributedRole, bool Tde, bool Fits, string Says)[] servers =
+        /* One server each: version, buffer pool (newest first, 2 days apart), max server memory, virtual cores, role in a distributed group, group snapshot newer than the properties, TDE in use, whether it fits, what the advice says. */
+        (string Version, int[] BufferPoolMb, long MaxMemoryMb, int Cores, string? DistributedRole, string? Groups, bool Tde, bool Fits, string Says)[] servers =
         [
-            ("16.0.4135.4", [200000], 2147483647L, 16, "SECONDARY", false, false, "200,000 MB"),
-            ("16.0.4135.4", [200000], 150000L, 16, "PRIMARY", false, false, "Max server memory is set to 150,000 MB"),
-            ("14.0.3456.2", [200000], 2147483647L, 16, null, false, false, "200,000 MB"),
-            ("16.0.4135.4", [9000], 2147483647L, 32, null, false, false, "32 virtual cores"),
-            ("17.0.1000.7", [200000], 2147483647L, 32, null, false, true, "within the limits of SQL Server 2025 Standard Edition"),
-            ("16.0.4135.4", [200000], 100000L, 16, null, false, true, "Max server memory is set to 100,000 MB"),
-            ("16.0.4135.4", [], 2147483647L, 16, "SECONDARY", false, true, "Memory was not compared"),
-            ("16.0.4135.4", [9000, 200000], 2147483647L, 16, null, false, false, "200,000 MB"),
-            ("16.0.4135.4", [9000, 9000, 9000, 9000, 200000], 2147483647L, 16, null, false, true, "9,000 MB"),
-            ("14.0.3456.2", [200000], 2147483647L, 16, null, true, false, "200,000 MB"),
+            ("16.0.4135.4", [200000], 2147483647L, 16, "SECONDARY", null, false, false, "decide edition and licensing on the global primary"),
+            ("16.0.4135.4", [200000], 150000L, 16, "PRIMARY", null, false, false, "Max server memory is set to 150,000 MB"),
+            ("14.0.3456.2", [200000], 2147483647L, 16, null, null, false, false, "200,000 MB"),
+            ("16.0.4135.4", [9000], 2147483647L, 32, null, null, false, false, "32 virtual cores"),
+            ("17.0.1000.7", [200000], 2147483647L, 32, null, null, false, true, "within the limits of SQL Server 2025 Standard Edition"),
+            ("16.0.4135.4", [200000], 100000L, 16, null, null, false, true, "Max server memory is set to 100,000 MB"),
+            ("16.0.4135.4", [], 2147483647L, 16, null, null, false, true, "Memory was not compared"),
+            ("16.0.4135.4", [9000, 200000], 2147483647L, 16, null, null, false, false, "200,000 MB"),
+            ("16.0.4135.4", [9000, 9000, 9000, 9000, 200000], 2147483647L, 16, null, null, false, true, "9,000 MB"),
+            ("14.0.3456.2", [200000], 2147483647L, 16, null, null, true, false, "200,000 MB"),
+            ("16.0.4135.4", [200000], 2147483647L, 16, "SECONDARY", "second primary", false, false, "This server gets data through a distributed Availability Group"),
+            ("16.0.4135.4", [200000], 2147483647L, 16, "SECONDARY", "link removed", false, false, "This is the primary replica"),
         ];
         for (var i = 0; i < servers.Length; i++)
         {
             var server = servers[i];
             var id = 1373600 + i;
-            await SeedEditionServerAsync(c, id, server.Version, server.BufferPoolMb, server.MaxMemoryMb, server.Cores, server.DistributedRole, server.Tde, ct);
+            await SeedEditionServerAsync(c, id, server.Version, server.BufferPoolMb, server.MaxMemoryMb, server.Cores, server.DistributedRole, server.Groups, server.Tde, ct);
             var licensing = (await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, id, 1000m, TimeoutSeconds, cancellationToken: ct))
                 .Where(r => r.Category == "Licensing").ToList();
             Assert.Equal((server, server.Tde), (server, licensing.RemoveAll(r => r.Finding.StartsWith("TDE in use", StringComparison.Ordinal) && r.EstMonthlySavings is null) == 1));
@@ -143,16 +145,17 @@ public sealed class FinOpsRecommendationsReadsLiveTests
             Assert.Contains(server.Says, advice.Detail, StringComparison.Ordinal);
             Assert.Equal((server, server.Fits ? "High" : "Low"), (server, advice.Severity));
             Assert.Equal((server, server.Fits ? 400m : null), (server, advice.EstMonthlySavings));
-            Assert.Equal((server, server.DistributedRole == "PRIMARY"), (server, advice.Detail.Contains("This is the primary replica", StringComparison.Ordinal)));
-            Assert.Equal((server, server.DistributedRole is not null), (server, advice.Detail.Contains("Basic Availability Groups", StringComparison.Ordinal)));
+            Assert.Equal((server, server.DistributedRole == "PRIMARY" || server.Groups == "link removed"), (server, advice.Detail.Contains("This is the primary replica", StringComparison.Ordinal)));
+            Assert.Equal((server, server.DistributedRole == "PRIMARY" || server.Groups is not null), (server, advice.Detail.Contains("Basic Availability Groups", StringComparison.Ordinal)));
         }
     }
 
     private static async Task SeedEditionServerAsync(
-        NpgsqlConnection c, int id, string version, int[] bufferPoolMb, long maxMemoryMb, int cores, string? distributedRole, bool tde, CancellationToken ct)
+        NpgsqlConnection c, int id, string version, int[] bufferPoolMb, long maxMemoryMb, int cores, string? distributedRole, string? groups, bool tde, CancellationToken ct)
     {
         var name = "edition-" + id;
-        var at = DarlingMcpTestData.Naive(DateTime.UtcNow).AddMinutes(-10);
+        var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
+        var at = groups == "link removed" ? now.AddHours(-10) : now.AddMinutes(-10);
         await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
         await DarlingMcpTestData.ExecAsync(c, ct,
             "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket, virtual_machine_type, physical_memory_mb, is_hadr_enabled, ag_replica_role) VALUES ($1,$2,$3,$4,'Enterprise Edition (64-bit)',$5,3,$6,2,$7,'HYPERVISOR',262144,$8,$9)",
@@ -174,7 +177,15 @@ VALUES ($1, $2, $3, $4, 'Sales', 'ONLINE', $5)", CollectionIdGenerator.Next(), a
         {
             await DarlingMcpTestData.ExecAsync(c, ct,
                 "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local, group_id) VALUES ($1,$2,$3,$4,'DAG1','AG1',$5,TRUE,'dag-guid')",
-                CollectionIdGenerator.Next(), at, id, name, distributedRole);
+                CollectionIdGenerator.Next(), groups == "link removed" ? now.AddHours(-2) : at, id, name, distributedRole);
+        }
+
+        string[] primaryOf = groups switch { "second primary" => ["AG1", "AG2"], "link removed" => ["AG1"], _ => [] };
+        foreach (var group in primaryOf)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1,$2,$3,$4,$5,'NODE1','PRIMARY',TRUE)",
+                CollectionIdGenerator.Next(), now.AddMinutes(-5), id, name, group);
         }
     }
 
