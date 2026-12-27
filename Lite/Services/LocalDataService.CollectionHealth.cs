@@ -1126,9 +1126,14 @@ LIMIT $3";
     /// </summary>
     public async Task<List<CollectionLogRow>> GetCollectionLogByCollectorAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
     {
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-        command.CommandText = @"
+        /* #7256: the view opens every Parquet file of the table however short the window is, and a time strip reads this on each load. */
+        return await ReadWindowSkippingEmptyArchiveAsync("collection_log", "collection_time", startUtc, ReadAsync, System.Threading.CancellationToken.None);
+
+        async Task<List<CollectionLogRow>> ReadAsync(string relation)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $@"
 SELECT
     collector_name,
     collection_time,
@@ -1140,38 +1145,39 @@ SELECT
     error_message,
     server_name,
     read_source
-FROM v_collection_log
+FROM {relation}
 WHERE server_id = $1
 AND   collector_name = $2
 AND   collection_time > $3
 AND   collection_time <= $4
 ORDER BY collection_time DESC";
 
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = collectorName });
-        command.Parameters.Add(new DuckDBParameter { Value = startUtc });
-        command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = collectorName });
+            command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = endUtc });
 
-        var items = new List<CollectionLogRow>();
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            items.Add(new CollectionLogRow
+            var items = new List<CollectionLogRow>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
             {
-                CollectorName = reader.GetString(0),
-                CollectionTime = reader.GetDateTime(1),
-                DurationMs = reader.IsDBNull(2) ? null : (int?)Convert.ToInt32(reader.GetValue(2)),
-                SqlDurationMs = reader.IsDBNull(3) ? null : (int?)Convert.ToInt32(reader.GetValue(3)),
-                DuckDbDurationMs = reader.IsDBNull(4) ? null : (int?)Convert.ToInt32(reader.GetValue(4)),
-                RowsCollected = reader.IsDBNull(5) ? null : (int?)Convert.ToInt32(reader.GetValue(5)),
-                Status = reader.GetString(6),
-                ErrorMessage = reader.IsDBNull(7) ? null : reader.GetString(7),
-                ServerName = reader.IsDBNull(8) ? null : reader.GetString(8),
-                ReadSource = reader.IsDBNull(9) ? null : reader.GetString(9)
-            });
-        }
+                items.Add(new CollectionLogRow
+                {
+                    CollectorName = reader.GetString(0),
+                    CollectionTime = reader.GetDateTime(1),
+                    DurationMs = reader.IsDBNull(2) ? null : (int?)Convert.ToInt32(reader.GetValue(2)),
+                    SqlDurationMs = reader.IsDBNull(3) ? null : (int?)Convert.ToInt32(reader.GetValue(3)),
+                    DuckDbDurationMs = reader.IsDBNull(4) ? null : (int?)Convert.ToInt32(reader.GetValue(4)),
+                    RowsCollected = reader.IsDBNull(5) ? null : (int?)Convert.ToInt32(reader.GetValue(5)),
+                    Status = reader.GetString(6),
+                    ErrorMessage = reader.IsDBNull(7) ? null : reader.GetString(7),
+                    ServerName = reader.IsDBNull(8) ? null : reader.GetString(8),
+                    ReadSource = reader.IsDBNull(9) ? null : reader.GetString(9)
+                });
+            }
 
-        return items;
+            return items;
+        }
     }
 }
 
