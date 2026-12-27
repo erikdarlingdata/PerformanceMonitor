@@ -1245,6 +1245,10 @@ public sealed partial class ViewerDataService
         /// <inheritdoc cref="RawBefore"/>
         internal bool RawAfter { get; init; } = true;
 
+        /// <summary>#13522: from where to where the rows of the window were read. Whole hours can start after the picked start and end after the picked end.</summary>
+        internal (DateTime From, DateTime To) ReadRange =>
+            Whole is { } w ? (RawBefore ? Start : w.Start, w.End > End ? w.End : End) : (Start, End);
+
         /// <summary>The window in the words the slow-load line carries.</summary>
         internal string Describe() => Whole is { } w ? $"hourly rollup {(int)(w.End - w.Start).TotalHours} h{(RawBefore || RawAfter ? " + raw edges" : "")}" : "raw";
     }
@@ -1481,7 +1485,8 @@ public sealed partial class ViewerDataService
     /// <para>#11952: each window reads the io hourly rollup for its whole hours when it can (<see cref="PlanQueryStatsComparisonWindowAsync"/>).
     /// When neither window can, the raw statement (<see cref="QueryStatsComparisonSql"/>) answers. <paramref name="sourceNote"/> receives what served
     /// the read, for the slow-load line. <paramref name="baselineDataStart"/> receives the read of where the baseline's source starts (#13201),
-    /// started beside the comparison's, and <paramref name="currentReadsRollup"/> whether hourly rows answer the current window (#13522).</para>
+    /// started beside the comparison's, <paramref name="currentReadsRollup"/> whether hourly rows answer the current window (#13522), and
+    /// <paramref name="rangesRead"/> the current and the baseline range the rows come from (<see cref="ComparisonWindow.ReadRange"/>).</para>
     /// </summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStatsComparisonAsync(
         int serverId,
@@ -1492,12 +1497,14 @@ public sealed partial class ViewerDataService
         Action<Task<DateTime?>>? baselineDataStart = null,
         Action<bool>? currentReadsRollup = null,
         QueryTagFilter? tags = null,
+        Action<(DateTime From, DateTime To), (DateTime From, DateTime To)>? rangesRead = null,
         CancellationToken cancellationToken = default)
     {
         var current = await PlanQueryStatsComparisonWindowAsync(currentStart, currentEnd, cancellationToken);
         var baseline = await PlanQueryStatsComparisonWindowAsync(baselineStart, baselineEnd, cancellationToken);
         var routed = current.UsesRollup || baseline.UsesRollup;
         currentReadsRollup?.Invoke(current.UsesRollup);
+        rangesRead?.Invoke(current.ReadRange, baseline.ReadRange);
         sourceNote?.Invoke($"current {current.Describe()}, baseline {baseline.Describe()}");
         StartBaselineStartRead(baselineDataStart, baseline, "query_stats", serverId, GetQueryStatsWindowFloorAsync, cancellationToken);
 

@@ -229,8 +229,9 @@ public partial class ViewerServerTab
         {
             try
             {
-                var current = await (QueriesReadsOverride?.ComparedRange?.Invoke(comparison.CurrentStart, comparison.CurrentEnd)
-                    ?? _dataService.JudgeComparedRangeAsync(_server.ServerId, collectorName, comparison.CurrentStart, comparison.CurrentEnd,
+                var range = comparison.CurrentRange;
+                var current = await (QueriesReadsOverride?.ComparedRange?.Invoke(range.From, range.To)
+                    ?? _dataService.JudgeComparedRangeAsync(_server.ServerId, collectorName, range.From, range.To,
                         comparison.CurrentReadsRaw(), ComparisonBaselineNote.RangeHasRows(items), ViewerReadScope.Current));
                 if (!ReferenceEquals(_comparisonLoads[comparisonGrid], load))
                 {
@@ -238,7 +239,7 @@ public partial class ViewerServerTab
                     return;
                 }
 
-                banner.Text += ComparisonBaselineNote.NoteCurrent(items, current, collectorName, (comparison.CurrentStart, comparison.CurrentEnd));
+                banner.Text += ComparisonBaselineNote.NoteCurrent(items, current, collectorName, range);
                 comparisonGrid.Items.Refresh();
             }
             catch
@@ -272,7 +273,7 @@ public partial class ViewerServerTab
             return;
         }
 
-        if (ComparisonBaselineNote.StampHeldPart(items, (comparison.CurrentStart, comparison.CurrentEnd), (comparison.BaselineFrom, comparison.BaselineTo),
+        if (ComparisonBaselineNote.StampHeldPart(items, comparison.CurrentRange, comparison.BaselineRange,
                 dataStart, RawWindowFloor.IsTruncated, BannerTime, wholeIntervals: comparison.Finished is not null) is { } note)
         {
             banner.Text += note;
@@ -282,13 +283,16 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// #11995: stamps the lengths of the window and of the baseline that was really read (<see cref="ShiftComparisonRange"/>'s
-    /// answer, not the nominal pick) on every row, so Exec Delta compares executions per hour when they differ.
+    /// answer, not the nominal pick) on every row, so Exec Delta compares executions per hour when they differ. <paramref name="rangesRead"/>
+    /// answers the ranges the rows come from, once the read is done, when they can differ from these (#13522).
     /// </summary>
-    internal static async Task<List<T>> WithWindowLengths<T>(DateTime currentStart, DateTime currentEnd, (DateTime From, DateTime To) baseline, Task<List<T>> read)
+    internal static async Task<List<T>> WithWindowLengths<T>(DateTime currentStart, DateTime currentEnd, (DateTime From, DateTime To) baseline, Task<List<T>> read,
+        Func<((DateTime From, DateTime To) Current, (DateTime From, DateTime To) Baseline)?>? rangesRead = null)
         where T : ComparisonItemBase
     {
         var items = await read;
-        ComparisonItemBase.StampWindows(items, currentStart, currentEnd, baseline.From, baseline.To);
+        var ranges = rangesRead?.Invoke() ?? ((currentStart, currentEnd), baseline);
+        ComparisonItemBase.StampWindows(items, ranges.Current.From, ranges.Current.To, ranges.Baseline.From, ranges.Baseline.To);
         return items;
     }
 
@@ -306,6 +310,15 @@ public partial class ViewerServerTab
 
         /// <summary>#13522: whether raw rows alone answered the current window, once <see cref="Read"/> is done.</summary>
         public Func<bool> CurrentReadsRaw { get; init; } = () => true;
+
+        /// <summary>#13522: the ranges the rows come from, once <see cref="Read"/> is done. Null when they are the picked ones.</summary>
+        public Func<((DateTime From, DateTime To) Current, (DateTime From, DateTime To) Baseline)?>? RangesRead { get; init; }
+
+        /// <summary>The current range the rows come from: whole hours for a range past raw history.</summary>
+        public (DateTime From, DateTime To) CurrentRange => RangesRead?.Invoke()?.Current ?? (CurrentStart, CurrentEnd);
+
+        /// <inheritdoc cref="CurrentRange"/>
+        public (DateTime From, DateTime To) BaselineRange => RangesRead?.Invoke()?.Baseline ?? (BaselineFrom, BaselineTo);
 
         /// <summary>#13342: the windows of finished intervals <see cref="Read"/> covered, once it is done. Null for a read that covers the picked windows.</summary>
         public Func<(QueryStoreFinishedIntervals.Window Window, (DateTime From, DateTime To) Baseline)?>? Finished { get; init; }
@@ -328,13 +341,16 @@ public partial class ViewerServerTab
         var databases = SelectedDatabaseFilter;
         Task<DateTime?>? dataStart = null;
         var fromRollup = false;
+        ((DateTime From, DateTime To) Current, (DateTime From, DateTime To) Baseline)? ranges = null;
         return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
             ?? _dataService.GetQueryStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
-                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly, tags: tags))))
+                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly, tags: tags,
+                rangesRead: (current, before) => ranges = (current, before))), () => ranges))
         {
             BaselineDataStart = () => dataStart,
             CurrentReadsRaw = () => !fromRollup,
+            RangesRead = () => ranges,
         };
     }
 
@@ -360,7 +376,7 @@ public partial class ViewerServerTab
             return;
         }
 
-        QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStatsComparisonBanner.Text, items);
+        QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(BaselineBannerText(comparison.BaselineRange), items);
         QueryStatsComparisonGrid.ItemsSource = items
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
@@ -420,13 +436,16 @@ public partial class ViewerServerTab
         var databases = SelectedDatabaseFilter;
         Task<DateTime?>? dataStart = null;
         var fromRollup = false;
+        ((DateTime From, DateTime To) Current, (DateTime From, DateTime To) Baseline)? ranges = null;
         return new ComparisonRead<ProcedureStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.ProcStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
             ?? _dataService.GetProcedureStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
-                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly, tags: tags))))
+                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly, tags: tags,
+                rangesRead: (current, before) => ranges = (current, before))), () => ranges))
         {
             BaselineDataStart = () => dataStart,
             CurrentReadsRaw = () => !fromRollup,
+            RangesRead = () => ranges,
         };
     }
 
@@ -452,7 +471,7 @@ public partial class ViewerServerTab
             return;
         }
 
-        ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(ProcStatsComparisonBanner.Text, items);
+        ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(BaselineBannerText(comparison.BaselineRange), items);
         ProcStatsComparisonGrid.ItemsSource = items
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
