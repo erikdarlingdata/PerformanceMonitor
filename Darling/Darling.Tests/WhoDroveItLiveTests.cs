@@ -331,6 +331,21 @@ public sealed class WhoDroveItLiveTests
         Assert.Equal(Math.Round(1000 / 6000.0, 4), callers[2].GetProperty("cpu_share").GetDouble(), 4);
     });
 
+    /// <summary>#13797: a WAITFOR shell written in lower or mixed case is not load either.</summary>
+    [Fact]
+    public Task LoadByCaller_LeavesOutWaitforInAnyCase() => RunAsync(async (postgres, ct) =>
+    {
+        await SeedCallersAsync(postgres, ct);
+        var t = End.AddMinutes(-30);
+        await SnapshotAsync(postgres, ct, t, 100, "0xHX", "svc", "WEB01", "api", 5000, 5000, text: "waitfor delay '00:10:00'");
+        await SnapshotAsync(postgres, ct, t, 101, "0xHY", "svc", "WEB01", "api", 5000, 5000, text: "WaitFor Delay '00:10:00'");
+
+        using var doc = await LoadByCallerAsync(postgres, ct);
+
+        Assert.Equal(6, doc.RootElement.GetProperty("total_samples").GetInt64());
+        Assert.Equal(6000.0, doc.RootElement.GetProperty("total_cpu_ms").GetDouble(), 3);
+    });
+
     [Fact]
     public Task LoadByCaller_MasksLoginsAndHostsUnderMetadataOnly_AndKeepsProgramsAndNumbers() => RunAsync(async (postgres, ct) =>
     {

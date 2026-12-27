@@ -336,7 +336,7 @@ LEFT JOIN (
 WHERE w.server_id = $1
 AND   w.collection_time > $2
 AND   w.collection_time <= $3" + dbClause + @"
-AND   (w.query_text IS NULL OR w.query_text NOT LIKE 'WAITFOR%' OR h.head_session IS NOT NULL)
+AND   (w.query_text IS NULL OR " + PerformanceMonitor.Common.WaitForText.Before + "w.query_text" + PerformanceMonitor.Common.WaitForText.After + @" OR h.head_session IS NOT NULL)
 ORDER BY w.collection_time DESC, w.cpu_time_ms DESC";
         command.CommandText = ApplySessionScope(command.CommandText, perDatabase).Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
@@ -563,7 +563,7 @@ population AS (
       ON  h.collection_time = w.collection_time
       AND h.session_id = w.session_id
       AND h.session_scope = /*SCOPE:w.*/
-    WHERE (w.query_text IS NULL OR w.query_text NOT LIKE 'WAITFOR%' OR h.session_id IS NOT NULL)" + dbClause + blockingClause + waitClause + (tags is null ? "" : QueryTagReadScope.HashToken("w.query_hash")) + @"
+    WHERE (w.query_text IS NULL OR " + PerformanceMonitor.Common.WaitForText.Before + "w.query_text" + PerformanceMonitor.Common.WaitForText.After + @" OR h.session_id IS NOT NULL)" + dbClause + blockingClause + waitClause + (tags is null ? "" : QueryTagReadScope.HashToken("w.query_hash")) + @"
 )
 SELECT
     p.session_id,
