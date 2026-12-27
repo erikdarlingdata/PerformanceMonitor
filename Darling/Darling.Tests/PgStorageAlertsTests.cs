@@ -42,6 +42,7 @@ public sealed class PgStorageAlertsTests
         Assert.Equal(AlertSeverityLevel.Warning, warning.Severity);
         Assert.Equal("/data", warning.Subject);
         Assert.Equal(PostgresAlertEvaluator.StorageLowMetric, warning.MetricName);
+        Assert.Contains("Never delete files from pg_wal", warning.ShortMessage, StringComparison.Ordinal);
 
         var critical = Assert.Single(PostgresAlertEvaluator.EvaluateStorage(Read(Mount("/data", 1000, 25 * Gb)), s_bars));
         Assert.Equal(AlertSeverityLevel.Critical, critical.Severity);
@@ -127,6 +128,7 @@ public sealed class PgStorageAlertsTests
         var finding = Assert.Single(PostgresAlertEvaluator.EvaluateStorage(Read(local), s_bars));
         Assert.Contains("local storage", finding.ShortMessage, StringComparison.Ordinal);
         Assert.Contains("not the cluster volume", finding.ShortMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("pg_wal", finding.ShortMessage, StringComparison.Ordinal);
 
         Assert.Empty(PostgresAlertEvaluator.EvaluateStorage(Read(local with { FreeBytes = 60 * Gb }), s_bars));
     }

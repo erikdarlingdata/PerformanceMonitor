@@ -584,4 +584,38 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
         }
     }
+
+    /// <summary>#13448: a PostgreSQL server has no server_properties row, so its run time is on the TimeZone its settings carry.</summary>
+    [Fact]
+    public async Task APostgresServersRunTime_IsOnItsTimeZoneSetting_InTheToolAndTheViewer()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        const int serverId = 480_013;
+        const string name = "runtime-health-pg";
+        await RegisterServerAsync(connection, serverId, name, ct);
+
+        var now = DateTime.UtcNow;
+        var runAt = RunTimeHalfADayAway(now);
+        await LogRunAsync(connection, serverId, name, DailyCollector, now.AddMinutes(-1), ct);
+        /* Etc/GMT+5 is five hours behind UTC all year. The snapshot is older than a day, past the first bound of the read. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            """
+            INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting, source, pending_restart)
+            VALUES ($1, $2, $3, $4, 'TimeZone', 'Etc/GMT+5', 'configuration file', FALSE)
+            """,
+            CollectionIdGenerator.Next(), DateTime.SpecifyKind(now.AddDays(-3), DateTimeKind.Unspecified), serverId, name);
+        await SetFleetRunTimeAsync(connection, DailyCollector, runAt, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var row = (await ReadRowsAsync(postgres, name, ct))[DailyCollector];
+        Assert.Equal(SlotTimeOfDayUtc(runAt, serverId, minutesBehindUtc: 300), ParseUtc(row.GetProperty("next_run_utc")).TimeOfDay);
+
+        await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(scratch.ConnectionString);
+        var shown = await viewer.GetRunTimeClockAsync(serverId, ct);
+        Assert.Equal(now.AddHours(5), shown!.ToUtc(now));
+    }
 }

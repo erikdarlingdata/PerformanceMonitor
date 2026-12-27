@@ -49,7 +49,9 @@ public partial class ServerTab : UserControl
         try
         {
             var data = await Helpers.MethodProfiler.TimeAsync("SessionStats.Trend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetSessionStatsAsync(_serverId, hoursBack, fromDate, toDate))));
-            UpdateSessionStatsChart(data, hoursBack, fromDate, toDate);
+            GivePlotBack(SessionStatsChart, data is not null);
+            UpdateSessionStatsChart(data ?? [], hoursBack, fromDate, toDate);
+            ShowChartReadFailed(SessionStatsChart, data is null, "session counts");
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

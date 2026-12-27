@@ -52,6 +52,14 @@ try {
     out.everyWeekHasSeven = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].every((m) => [0, 1, 6].every((dow) => cal.monthLayout(2026, m, dow).weeks.every((w) => w.length === 7)));
     out.shifts = [cal.shiftMonth({ year: 2026, month0: 0 }, -1), cal.shiftMonth({ year: 2026, month0: 11 }, 1), cal.shiftMonth({ year: 2026, month0: 5 }, -18)];
     out.iso = cal.isoDay(2026, 2, 5);
+  } else if (scenario === "tableRows") {
+    const zeros = { total_wait_time_sec: 0, unique_queries: 0, blocking_events: 0, deadlock_count: 0, alert_count: 0, collection_errors: 0 };
+    out.rows = cal.dailyTableRows([
+      { ...zeros, summary_date: "2026-10-01", data_state: "purged", data_note: "PURGED: long.", alert_count: 2 },
+      { ...zeros, summary_date: "2026-10-02", data_state: "past_horizon", data_note: "PAST HORIZON: long.", blocking_events: 3 },
+      { ...zeros, summary_date: "2026-10-03", data_state: "collected", data_note: null },
+    ]);
+    out.missing = cal.missingOnShownDays(["2026-10-01", "2026-10-03"], out.rows);
   } else if (scenario === "params") {
     out.current = cal.monthReadParams("SRV1", { year: 2026, month0: 9 }, "2026-10-21");
     out.future = cal.monthReadParams("SRV1", { year: 2026, month0: 11 }, "2026-10-21");

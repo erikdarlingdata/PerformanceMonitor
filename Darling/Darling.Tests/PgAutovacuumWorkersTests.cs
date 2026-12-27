@@ -319,6 +319,56 @@ WHERE false");
         Assert.Equal("salesdb", row.Datname);
     }
 
+    /// <summary>#13475: a BRIN summarize work item and the ANALYZE half of a VACUUM ANALYZE both have no progress row, and only the first one is stored as BRIN.</summary>
+    [Fact]
+    public async Task TheCollectorQuery_MarksABrinSummarizeWorker_AndNotTheAnalyzeHalfOfAVacuum()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE TEMP TABLE fake_activity AS
+SELECT v.pid, 'salesdb'::name AS datname, 'autovacuum worker'::text AS backend_type, now() AS backend_start, now() AS xact_start, v.query
+FROM (VALUES (1, 'autovacuum: BRIN summarize public.orders_ts_brin 4096'), (2, 'autovacuum: VACUUM ANALYZE public.orders'), (3, 'autovacuum: VACUUM public.items')) AS v(pid, query)");
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE TEMP TABLE fake_progress AS
+SELECT 3::int AS pid, 'salesdb'::name AS datname, 16400::oid AS relid, 'scanning heap'::text AS phase, 0::bigint AS heap_blks_total, 0::bigint AS heap_blks_scanned,
+       0::bigint AS heap_blks_vacuumed, 0::bigint AS index_vacuum_count, 0::bigint AS max_dead_tuple_bytes, 0::bigint AS dead_tuple_bytes");
+
+        var planted = PgAutovacuumWorkersCollector.BuildQueryText(17)
+            .Replace("pg_catalog.pg_stat_activity", "pg_temp.fake_activity", StringComparison.Ordinal)
+            .Replace("pg_catalog.pg_stat_progress_vacuum", "pg_temp.fake_progress", StringComparison.Ordinal);
+        await using var command = new NpgsqlCommand(planted, connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var rows = await PgAutovacuumWorkersCollector.Instance.ReadAsync(reader, null!, ct);
+
+        Assert.Equal(
+            new[] { (1, "public.orders_ts_brin", "summarizing BRIN ranges"), (2, "public.orders", null), (3, "public.items", "scanning heap") },
+            rows.OrderBy(r => r.Pid).Select(r => (r.Pid!.Value, r.Relation!, r.Phase)));
+    }
+
+    /// <summary>#13475: a BRIN summarize worker is not called a vacuum.</summary>
+    [Fact]
+    public async Task TheRead_NamesABrinSummarizeWorkerApartFromAVacuum()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912_141, "avw-brin", ct);
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await InsertAsync(connection, ct, 912_141, now, 801, "public.orders_ts_brin", "summarizing BRIN ranges", null, null, false, now.AddMinutes(-2), 2, 3);
+        await InsertAsync(connection, ct, 912_141, now, 802, "public.orders", "scanning heap", 10, 0, false, now.AddMinutes(-1), 2, 3);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var doc = JsonDocument.Parse(await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(dataSource, "avw-brin", 24, cancellationToken: ct));
+        Assert.Equal(
+            new[] { (801, "brin summarize"), (802, "vacuum") },
+            doc.RootElement.GetProperty("active").EnumerateArray().Select(a => (a.GetProperty("pid").GetInt32(), a.GetProperty("operation").GetString()!)).Order());
+    }
+
     [Fact]
     public async Task TheRead_AnswersEachOfTheFourEmptyStatusesForItsOwnReason()
     {
