@@ -1080,10 +1080,11 @@ LIMIT $4";
            time (one value, written by the collector from the run's CollectionTime), so the span on collection_time bounds
            the event_time filter. The plan is taken before the read lock, the way the drill-down takes it. */
         var plan = await PlanArchiveReadAsync(System.Threading.CancellationToken.None, new ArchiveWindow("dmv_blocking_snapshots", "collection_time", start));
+        var sessionScope = await SessionScopeAsync(serverId);
 
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        command.CommandText = $@"
+        command.CommandText = sessionScope($@"
 SELECT
     {PerformanceMonitorLite.Analysis.BlockingPairRowQuery.LeadingColumns},
     blocked_sql_text, blocking_sql_text,
@@ -1092,7 +1093,7 @@ SELECT
     {PerformanceMonitorLite.Analysis.BlockingPairRowQuery.TrailingIdentityColumns}
 FROM {StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3 " + PerformanceMonitorLite.Analysis.BlockingPairRowQuery.SpidFilter)} AS ev
 ORDER BY event_time DESC, collection_time DESC, blocked_report_id DESC
-LIMIT 5000";
+LIMIT 5000");
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = start });
@@ -1111,7 +1112,7 @@ LIMIT 5000";
            stop. Stated here rather than defaulted in the shared method, so the exception belongs to
            the caller that actually has it. */
         await PerformanceMonitorLite.Analysis.BlockingPairRowQuery.AppendDmvSnapshotRowsAsync(
-            connection.CreateCommand, rows, serverId, start, end, System.Threading.CancellationToken.None, plan: plan);
+            connection.CreateCommand, rows, serverId, start, end, sessionScope, System.Threading.CancellationToken.None, plan: plan);
 
         return rows;
     }
