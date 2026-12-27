@@ -279,27 +279,46 @@ UPDATE config.investigation_requests SET follow_up_condition = $2 WHERE request_
     /// </summary>
     internal const string DeployReadWindowMinutes = "30";
 
-    /// <summary>#6009: how far before a module's change the counts' "before" side reaches.</summary>
+    /// <summary>#6009: how far before a module's change the counts' "before" side reaches, and how far back the due read looks
+    /// for the exact name before it takes a match by letter case (#13608).</summary>
     internal const string DeployCountsBeforeHours = "24";
 
     /* #6008: the reported requests whose follow-up is due and not yet opened, oldest first. Locked, so two passes never open one twice. $1 now.
        #6009: a request that names a module (follow_up_condition = 'module:db.schema.object') is also due when a collection of the last
        DeployReadWindowMinutes carries a modify_date for that module later than the report: a module's modify_date is the time it was last
        altered, so a later one means a deploy since the report, and no baseline is needed. Column 2 is that date (the newest), NULL for a
-       request with no condition or no change; the time rule keeps its own end for a deploy that never comes. */
+       request with no condition or no change; the time rule keeps its own end for a deploy that never comes.
+       #13608: one module is chosen per request, before its date is looked at. The three names spelled exactly win, else the names that match
+       without regard to case, the newest change first. An idle module has no row, so a match by case also needs the exact name to have none
+       in DeployCountsBeforeHours (its full name serves idx_procedure_stats_server_db_name_time). Columns 3 to 5 go to DeployCountsSql. */
     internal const string DueFollowUpsSql = @"
-SELECT r.request_id, d.changed_to
+SELECT r.request_id, d.changed_to, d.database_name, d.schema_name, d.object_name
 FROM config.investigation_requests AS r
 LEFT JOIN LATERAL (
-    SELECT max(p.module_modify_date) AS changed_to
+    SELECT p.database_name, p.schema_name, p.object_name, max(p.module_modify_date) AS changed_to,
+           (p.database_name = split_part(substr(r.follow_up_condition, 8), '.', 1)
+            AND p.schema_name = split_part(substr(r.follow_up_condition, 8), '.', 2)
+            AND p.object_name = split_part(substr(r.follow_up_condition, 8), '.', 3)) AS is_exact
     FROM collect.procedure_stats AS p
     WHERE p.server_id = r.server_id
       AND p.collection_time >= ($1 AT TIME ZONE 'UTC') - INTERVAL '" + DeployReadWindowMinutes + @" minutes'
       AND lower(p.database_name) = lower(split_part(substr(r.follow_up_condition, 8), '.', 1))
       AND lower(p.schema_name) = lower(split_part(substr(r.follow_up_condition, 8), '.', 2))
       AND lower(p.object_name) = lower(split_part(substr(r.follow_up_condition, 8), '.', 3))
-      AND p.module_modify_date > (r.reported_at AT TIME ZONE 'UTC')
-) AS d ON r.follow_up_condition IS NOT NULL
+    GROUP BY p.database_name, p.schema_name, p.object_name
+    ORDER BY is_exact DESC, max(p.module_modify_date) DESC NULLS LAST, p.database_name COLLATE ""C"", p.schema_name COLLATE ""C"", p.object_name COLLATE ""C""
+    LIMIT 1
+) AS d ON r.follow_up_condition IS NOT NULL AND d.changed_to > (r.reported_at AT TIME ZONE 'UTC')
+  AND (d.is_exact OR (
+    SELECT true
+    FROM collect.procedure_stats AS e
+    WHERE e.server_id = r.server_id
+      AND e.collection_time >= ($1 AT TIME ZONE 'UTC') - INTERVAL '" + DeployCountsBeforeHours + @" hours'
+      AND e.database_name = split_part(substr(r.follow_up_condition, 8), '.', 1)
+      AND e.schema_name = split_part(substr(r.follow_up_condition, 8), '.', 2)
+      AND e.object_name = split_part(substr(r.follow_up_condition, 8), '.', 3)
+      AND " + DurationTrendRouting.ProcedureFullNameSql + @" = split_part(substr(r.follow_up_condition, 8), '.', 2) || '.' || split_part(substr(r.follow_up_condition, 8), '.', 3)
+    LIMIT 1) IS NULL)
 WHERE r.state = 'reported'
   AND r.practice_of IS NULL
   AND r.follow_up_at IS NOT NULL
@@ -312,23 +331,19 @@ FOR UPDATE OF r SKIP LOCKED";
     /* #6009: the module's procedure stats around its change ($2, the new modify_date), split by collection_time against it: the 24 hours
        before it and from it up to now ($3). Per side: how many collections, executions, and the CPU and elapsed time those executions
        took (microseconds), and the newest modify_date a row of that side carries (NULL when none does). Runs once per wake and reads a
-       bounded span. $1 the request, $2 the change, $3 now. */
+       bounded span. $1 the request, $2 the change, $3 now, $4 to $6 the stored names DueFollowUpsSql chose (#13608). */
     internal const string DeployCountsSql = @"
 SELECT (p.collection_time >= ($2 AT TIME ZONE 'UTC')) AS after_change, count(*), COALESCE(sum(p.delta_execution_count), 0)::bigint,
        COALESCE(sum(p.delta_worker_time), 0)::bigint, COALESCE(sum(p.delta_elapsed_time), 0)::bigint, max(p.module_modify_date)
 FROM config.investigation_requests AS r
 JOIN collect.procedure_stats AS p ON p.server_id = r.server_id
 WHERE r.request_id = $1
-  AND lower(p.database_name) = lower(split_part(substr(r.follow_up_condition, 8), '.', 1))
-  AND lower(p.schema_name) = lower(split_part(substr(r.follow_up_condition, 8), '.', 2))
-  AND lower(p.object_name) = lower(split_part(substr(r.follow_up_condition, 8), '.', 3))
+  AND p.database_name = $4
+  AND p.schema_name = $5
+  AND p.object_name = $6
   AND p.collection_time >= ($2 AT TIME ZONE 'UTC') - INTERVAL '" + DeployCountsBeforeHours + @" hours'
   AND p.collection_time <= ($3 AT TIME ZONE 'UTC')
 GROUP BY 1";
-
-    /* #6009: the module a request waits on, for the evidence section's name. $1 the request. */
-    internal const string FollowUpConditionSql = @"
-SELECT follow_up_condition FROM config.investigation_requests WHERE request_id = $1";
 
     /* #6008: the follow-up request copies its source's route, server, family, metric, story path, alert times, life and level, and
        names the source in follow_up_of, as a practice request names its case in practice_of. $1 new id, $2 source, $3 now. */
@@ -1695,22 +1710,17 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     }
 
     /// <summary>
-    /// The <c>deploy_follow_up</c> evidence section of a follow-up a deploy opened (#6009): the module, the change's date, and
+    /// The <c>deploy_follow_up</c> evidence section of a follow-up a deploy opened (#6009): the module by its stored names, the change's date, and
     /// the procedure-stats counts for the 24 hours before it and from it to now (collections, executions, average CPU and
     /// elapsed milliseconds per execution). A ready section, frozen as every evidence section is. Each side carries the newest
     /// <c>modify_date</c> its rows hold, null when none holds one.
     /// </summary>
     private async Task WriteDeployEvidenceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid followUpId, Guid earlier,
-        DateTime changedAt, DateTime now, CancellationToken cancellationToken)
+        DateTime changedAt, (string Database, string Schema, string Name) module, DateTime now, CancellationToken cancellationToken)
     {
-        string? condition;
-        await using (var named = Command(connection, transaction, FollowUpConditionSql, P(earlier)))
-        {
-            condition = Convert.ToString(await named.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
-        }
-
         var sides = new Dictionary<bool, (long Collections, long Executions, long Cpu, long Elapsed, DateTime? ModifyDate)>();
-        await using (var counts = Command(connection, transaction, DeployCountsSql, P(earlier), P(changedAt), P(now)))
+        await using (var counts = Command(connection, transaction, DeployCountsSql, P(earlier), P(changedAt), P(now),
+            P(module.Database), P(module.Schema), P(module.Name)))
         await using (var reader = await counts.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -1735,7 +1745,7 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
 
         var content = new JsonObject
         {
-            ["module"] = condition is { Length: > 7 } ? condition[7..] : condition,
+            ["module"] = $"{module.Database}.{module.Schema}.{module.Name}",
             ["changed_at"] = changedAt.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
             ["before"] = Side(false, sides),
             ["after"] = Side(true, sides),
@@ -1756,17 +1766,19 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
     private async Task<int> SweepFollowUpsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
         CancellationToken cancellationToken)
     {
-        var due = new List<(Guid Id, DateTime? ChangedTo)>();
+        var due = new List<(Guid Id, DateTime? ChangedTo, (string Database, string Schema, string Name) Module)>();
         await using (var candidates = Command(connection, transaction, DueFollowUpsSql, P(now)))
         await using (var reader = await candidates.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
-                due.Add((reader.GetGuid(0), reader.IsDBNull(1) ? null : reader.GetDateTime(1)));
+                due.Add(reader.IsDBNull(1)
+                    ? (reader.GetGuid(0), null, default)
+                    : (reader.GetGuid(0), reader.GetDateTime(1), (reader.GetString(2), reader.GetString(3), reader.GetString(4))));
             }
         }
 
-        foreach (var (earlier, changedTo) in due)
+        foreach (var (earlier, changedTo, module) in due)
         {
             /* #6009: opened by a deploy when the module's modify_date moved, whatever the time says; the time ending is the rest. */
             var deployed = changedTo is not null;
@@ -1784,7 +1796,7 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
             await ExecAsync(connection, transaction, CopyAskersSql, cancellationToken, P(followUpId), P(earlier));
             if (deployed)
             {
-                await WriteDeployEvidenceAsync(connection, transaction, followUpId, earlier, changedTo!.Value, now, cancellationToken);
+                await WriteDeployEvidenceAsync(connection, transaction, followUpId, earlier, changedTo!.Value, module, now, cancellationToken);
             }
 
             await JournalAsync(connection, transaction, now, followUpId, routeId, serverId, InvestigationEvents.FollowUp, "service",

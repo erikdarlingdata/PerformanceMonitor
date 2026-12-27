@@ -525,6 +525,35 @@ public sealed class DarlingMcpSchemaToolsLiveTests
         });
     }
 
+    /// <summary>#13608: two databases that differ by case alone. The exact name wins, also when only the group's rows hold it, and a name that
+    /// matches neither exactly still finds the tracked one.</summary>
+    [Fact]
+    public async Task GetObjectDefinition_DatabasesDifferingOnlyByCase_PrefersTheExactName()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            await SchemaCaptureStateStore.SaveAsync(s.Connection, new SchemaCaptureStateRow { ServerId = s_serverId, DatabaseName = "SALESDB", HistoryServerId = s_serverId, LastSeenInScopeAt = s_t0 }, ct);
+
+            var group = Guid.NewGuid();
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct,
+                "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, group_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), s_serverId, ServerName, "SalesAg", "salesdb", group.ToString("D"));
+            await Baseline(s, ct, Table(10, "Orders", new[] { "Id" }));
+
+            async Task<(string? Database, Guid? Group)> ResolveAsync(string name)
+            {
+                var found = await SchemaHistoryKeyResolver.ResolveAsync(s.Connection, s_serverId, name, DateTime.UtcNow, ct);
+                return (found.Database, found.Keys[0].AgGroupId);
+            }
+
+            Assert.Equal((Db, null), await ResolveAsync(Db));
+            Assert.Equal(("SALESDB", null), await ResolveAsync("SALESDB"));
+            Assert.Equal(("salesdb", group), await ResolveAsync("salesdb"));
+            Assert.Null((await ResolveAsync("SalesDB")).Group);
+        });
+    }
+
     /// <summary>One object renamed only by case, then dropped, is one history line: asking for it by any case answers it, not "ambiguous".</summary>
     [Fact]
     public async Task GetObjectDefinition_ObjectRenamedByCaseThenDropped_AnswersItsOwnHistory()

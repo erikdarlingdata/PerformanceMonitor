@@ -61,6 +61,22 @@ public sealed class ComposeRollupEdgesLiveTests
             Assert.Equal(await RawAsync(source, "sum", start, Anchor, ct), Value(answer)!.Value, 6);
         });
 
+    /// <summary>#13617: the hourly summary is read from 12:37 of the window's first day, so its first whole hour is 13:00.</summary>
+    [Fact]
+    public async Task ADailyPanelThatStartsBeforeTheOldestHour_CountsThatDayFromItsFirstWholeHour() =>
+        await RunAsync(async (source, ct) =>
+        {
+            var start = new DateTime(2025, 10, 8, 10, 0, 0, DateTimeKind.Utc);
+            var firstHour = new DateTime(2025, 10, 8, 13, 0, 0, DateTimeKind.Utc);
+            var answer = await PanelAsync(source, "sum", start, Anchor, ct);
+
+            Assert.Contains("_daily", (string)answer["sql"]!, StringComparison.Ordinal);
+            Assert.Equal(await RawAsync(source, "sum", firstHour, Anchor, ct), Value(answer)!.Value, 6);
+            var notice = (string?)answer["notice"] ?? string.Empty;
+            Assert.Contains("2025-10-08 10:00", notice, StringComparison.Ordinal);
+            Assert.Contains("2025-10-08 13:00", notice, StringComparison.Ordinal);
+        });
+
     /// <summary>Raw no longer reaches this hour by its age, and the hour is not whole, so nothing answers.</summary>
     [Fact]
     public async Task AWindowInsideOneOldHour_SaysTheSummaryHasNoWholeHourThere() =>
@@ -94,7 +110,7 @@ public sealed class ComposeRollupEdgesLiveTests
         return Convert.ToDouble(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Three rows an hour for six days, one on an old day, and the largest value in an hour no rollup holds.</summary>
+    /// <summary>Three rows an hour for six days, three on an old day, and the largest value in an hour no rollup holds.</summary>
     private static async Task RunAsync(Func<NpgsqlDataSource, CancellationToken, Task> check)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), "Set DARLING_TEST_PG to run the #13400 live tests.");
@@ -111,6 +127,8 @@ SELECT 1, t, 1, 'EdgeServer', 'AppDb', '0xHASH', '0xHANDLE', 1, 1, 1,
 FROM (
     SELECT generate_series(TIMESTAMP '2025-12-30 12:05:00', TIMESTAMP '2026-01-05 12:25:00', interval '20 minutes') AS t
     UNION ALL SELECT TIMESTAMP '2025-10-08 06:05:00'
+    UNION ALL SELECT TIMESTAMP '2025-10-08 11:05:00'
+    UNION ALL SELECT TIMESTAMP '2025-10-08 14:05:00'
 ) AS s", rig.Connection))
             {
                 await seed.ExecuteNonQueryAsync(ct);

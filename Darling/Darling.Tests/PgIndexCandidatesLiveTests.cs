@@ -407,6 +407,14 @@ VALUES ($1, $2, $3, $4, 'app', 'pg_qualstats', 'absent', TRUE)",
             Assert.Equal(state == "empty", named.RootElement.GetProperty("status").GetString() == "empty");
         }
 
+        /* #13617: the list of three hours ago is not stored, so an excluded database is unavailable there. */
+        using (var past = JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(
+            source, ServerName, hours_back: 48, as_of: now.AddHours(-3).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture), database_name: "left_out", cancellationToken: ct)))
+        {
+            Assert.Equal("unavailable", State(past.RootElement, "qualstats"));
+            Assert.Equal("unavailable", State(past.RootElement, "fk"));
+        }
+
         /* The predicate store cannot be read: that source is unavailable and the answer is not an all-clear. */
         await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE pg_predicate_stats RENAME TO pg_predicate_stats_renamed");
         using var failed = await ReadAsync(source, ct);
