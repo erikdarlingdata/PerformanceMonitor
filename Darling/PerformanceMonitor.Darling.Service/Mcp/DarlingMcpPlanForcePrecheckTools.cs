@@ -913,7 +913,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 .Where(f => string.Equals(f.RootFactKey, "PLAN_REGRESSION", StringComparison.Ordinal) && f.Remediation?.Targets is { Count: > 0 })
                 .OrderByDescending(f => f.AnalysisTime)
                 .SelectMany(f => f.Remediation!.Targets)
-                .FirstOrDefault(t => t.QueryId == queryId && string.Equals(t.Database, database, StringComparison.OrdinalIgnoreCase));
+                /* #13608: the plan's own rows were found under this exact name, so another letter case is another database. */
+                .FirstOrDefault(t => t.QueryId == queryId && string.Equals(t.Database, database, StringComparison.Ordinal));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

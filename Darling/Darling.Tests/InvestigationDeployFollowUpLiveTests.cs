@@ -70,13 +70,13 @@ public sealed class InvestigationDeployFollowUpLiveTests
     /// <summary>One collection of the module: <paramref name="executions"/> executions at <paramref name="cpuMs"/> and
     /// <paramref name="elapsedMs"/> each, under a modify_date.</summary>
     private static async Task SeedAsync(NpgsqlConnection connection, long collectionId, DateTime at, DateTime modifyDate, int executions,
-        int cpuMs, int elapsedMs, CancellationToken ct)
+        int cpuMs, int elapsedMs, CancellationToken ct, string database = "Shop", string schema = "dbo", string name = "usp_Orders")
     {
         await using var command = new NpgsqlCommand(@"
 INSERT INTO collect.procedure_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, delta_execution_count,
      delta_worker_time, delta_elapsed_time, sample_interval_seconds, module_modify_date)
-VALUES ($1, $2, 7, 'srv-7', 'Shop', 'dbo', 'usp_Orders', $3, $4, $5, 300, $6)", connection)
+VALUES ($1, $2, 7, 'srv-7', $7, $8, $9, $3, $4, $5, 300, $6)", connection)
         {
             Parameters =
             {
@@ -86,6 +86,9 @@ VALUES ($1, $2, 7, 'srv-7', 'Shop', 'dbo', 'usp_Orders', $3, $4, $5, 300, $6)", 
                 new NpgsqlParameter { Value = (long)executions * cpuMs * 1000 },
                 new NpgsqlParameter { Value = (long)executions * elapsedMs * 1000 },
                 new NpgsqlParameter { Value = DateTime.SpecifyKind(modifyDate, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp },
+                new NpgsqlParameter { Value = database },
+                new NpgsqlParameter { Value = schema },
+                new NpgsqlParameter { Value = name },
             },
         };
         await command.ExecuteNonQueryAsync(ct);
@@ -257,6 +260,71 @@ VALUES ($1, $2, 7, 'srv-7', 'Shop', 'dbo', 'usp_Orders', $3, $4, $5, 300, $6)", 
             var sources = await new PgInvestigationBriefSourceReader(dataSource, utcNow: () => SweepAt).ReadAsync(followUpId, ct);
             var section = Assert.Single(sources!.Evidence!, e => e.Section == "deploy_follow_up");
             var content = JsonDocument.Parse(section.ContentJson!).RootElement;
+            Assert.Equal(100, content.GetProperty("before").GetProperty("executions").GetInt64());
+            Assert.Equal(300, content.GetProperty("after").GetProperty("executions").GetInt64());
+        });
+    }
+
+    /// <summary>The deploy section of the follow-up the sweep opened for <paramref name="earlier"/>.</summary>
+    private async Task<JsonElement> DeploySectionAsync(NpgsqlDataSource dataSource, NpgsqlConnection connection, Guid earlier, CancellationToken ct)
+    {
+        var followUpId = Guid.Parse((await ScalarAsync(connection,
+            $"SELECT request_id::text FROM config.investigation_requests WHERE follow_up_of = '{earlier}'", ct))!);
+        var sources = await new PgInvestigationBriefSourceReader(dataSource, utcNow: () => SweepAt).ReadAsync(followUpId, ct);
+        return JsonDocument.Parse(Assert.Single(sources!.Evidence!, e => e.Section == "deploy_follow_up").ContentJson!).RootElement;
+    }
+
+    /// <summary>#13608: a case-sensitive server holds a second module whose database, schema or object differs by case alone. Its change is not
+    /// the named module's, and once the named one changes, only its own work is counted.</summary>
+    [Theory]
+    [InlineData("SHOP", "dbo", "usp_Orders")]
+    [InlineData("Shop", "DBO", "usp_Orders")]
+    [InlineData("Shop", "dbo", "USP_ORDERS")]
+    public async Task AModuleThatDiffersOnlyByCase_NeitherOpensTheFollowUp_NorIsCountedInIt(string database, string schema, string name)
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var earlier = await ReportedAsync(store, ct);
+            await SeedAsync(connection, 1, _now.AddHours(-1), Deployed1, 100, 10, 20, ct);
+            await SeedAsync(connection, 2, _now.AddHours(-1), Deployed1, 7, 50, 60, ct, database, schema, name);
+            await SeedAsync(connection, 3, RecentCollection, Deployed1, 100, 10, 20, ct);
+            await SeedAsync(connection, 4, RecentCollection, Deployed2, 7, 50, 60, ct, database, schema, name);
+
+            var later = new InvestigationRequestStore(dataSource, 30, () => SweepAt);
+            Assert.Equal(0, (await later.SweepAsync(ct)).FollowUps);
+
+            await SeedAsync(connection, 5, RecentCollection.AddMinutes(5), Deployed2, 300, 4, 8, ct);
+            Assert.Equal(1, (await later.SweepAsync(ct)).FollowUps);
+            var content = await DeploySectionAsync(dataSource, connection, earlier, ct);
+            Assert.Equal("Shop.dbo.usp_Orders", content.GetProperty("module").GetString());
+            Assert.Equal(100, content.GetProperty("before").GetProperty("executions").GetInt64());
+            Assert.Equal(400, content.GetProperty("after").GetProperty("executions").GetInt64());
+        });
+    }
+
+    /// <summary>#13608: nothing in the sweep's read is spelled as asked, so a match by letter case opens the follow-up. The counts read that same
+    /// module, also when their longer window holds the exact name, and never add two modules up.</summary>
+    [Theory]
+    [InlineData("Shop", "dbo", "usp_Orders")]
+    [InlineData("SHOP", "dbo", "usp_Orders")]
+    public async Task TheCountsReadTheModuleThatOpenedTheFollowUp_WhenItMatchedByCaseAlone(string otherDatabase, string otherSchema, string otherName)
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var earlier = await ReportedAsync(store, ct);
+            await SeedAsync(connection, 1, _now.AddHours(-1), Deployed1, 100, 10, 20, ct, name: "USP_ORDERS");
+            await SeedAsync(connection, 2, _now.AddHours(-1), Deployed1, 7, 50, 60, ct, otherDatabase, otherSchema, otherName);
+            await SeedAsync(connection, 3, RecentCollection, Deployed2, 300, 4, 8, ct, name: "USP_ORDERS");
+            if (otherDatabase != "Shop")
+            {
+                /* Each of the two has one name in another case: neither is the exact module, and the one that changed is taken. */
+                await SeedAsync(connection, 4, RecentCollection, Deployed1, 7, 50, 60, ct, otherDatabase, otherSchema, otherName);
+            }
+
+            var later = new InvestigationRequestStore(dataSource, 30, () => SweepAt);
+            Assert.Equal(1, (await later.SweepAsync(ct)).FollowUps);
+            var content = await DeploySectionAsync(dataSource, connection, earlier, ct);
+            Assert.Equal("Shop.dbo.USP_ORDERS", content.GetProperty("module").GetString());
             Assert.Equal(100, content.GetProperty("before").GetProperty("executions").GetInt64());
             Assert.Equal(300, content.GetProperty("after").GetProperty("executions").GetInt64());
         });
