@@ -437,14 +437,42 @@ ORDER BY lower(database_name), database_name, capture_time DESC";
     /// <summary>How long before now a window can end and still be judged by the current Excluded Databases list.</summary>
     private static readonly TimeSpan ExcludedListIsCurrentFor = TimeSpan.FromHours(1);
 
+    /// <summary>The databases that a collector's schedule limits it to on one server, resolved as <see cref="StoreConfigProvider.ResolveDatabaseScope"/> does. Empty means every database.</summary>
+    private static async Task<IReadOnlyList<string>> ReadDatabaseScopeAsync(NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(@"
+SELECT COALESCE(
+    (SELECT databases FROM config.config_collector_schedules WHERE collector_name = $2 AND server_id = $1),
+    (SELECT databases FROM config.config_collector_schedules WHERE collector_name = $2 AND server_id IS NULL))");
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        DarlingMcpReadParameters.AddText(command, collectorName);
+        return await command.ExecuteScalarAsync(cancellationToken) is string[] names
+            ? names.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToList()
+            : Array.Empty<string>();
+    }
+
+    private static async Task<bool> DatabaseNotReadInWindowAsync(
+        NpgsqlDataSource postgres, int serverId, string databaseName, DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(DarlingPgExtensionAvailabilityReader.DatabaseNotReadInWindowSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        DarlingMcpReadParameters.AddText(command, databaseName);
+        DarlingMcpReadParameters.AddTimestamp(command, windowStartUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, windowEndUtc);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     /// <summary>
     /// The <c>not_collected</c> envelope for a named PostgreSQL database that no run looks at (#13451), because the server's Excluded
-    /// Databases list names it or its newest database list at the window's end does not. An excluded database is <c>unavailable</c> for a past
-    /// window (#13617). Null for no name, a collected database or a server with no list yet.
+    /// Databases list names it, its newest database list at the window's end does not, or the schedule of <paramref name="collectorName"/> names other databases. An excluded database is <c>unavailable</c> for a past
+    /// window, and so is one that <see cref="DarlingPgExtensionAvailabilityReader.DatabaseNotReadInWindowSql"/> finds unread in the window (#13617). Null for no name, a collected
+    /// database or a server with no list yet.
     /// A server-wide clean run proves nothing for such a database, so call it before <see cref="CleanRunInWindowAsync"/>.
     /// </summary>
     public static async Task<string?> DatabaseNotCollectedAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string? databaseName, DateTime windowEndUtc, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, string? databaseName, DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(databaseName))
         {
@@ -470,11 +498,31 @@ ORDER BY lower(database_name), database_name, capture_time DESC";
 
         var known = await DarlingMcpDatabaseNames.CandidatesAsync(
             postgres, serverId, databaseName, windowEndUtc, cancellationToken, TimeSpan.FromSeconds(McpCommandDeadlines.ReadSeconds));
-        return known is null || known.Names.Contains(databaseName, StringComparer.Ordinal)
-            ? null
-            : McpHelpers.Status(
+        if (known is not null && !known.Names.Contains(databaseName, StringComparer.Ordinal))
+        {
+            return McpHelpers.Status(
                 "not_collected",
                 $"{serverName} has no database '{databaseName}' in its newest database list at the end of this window (names are case-sensitive), so nothing was collected from it and this is NOT an all-clear.");
+        }
+
+        var scope = await ReadDatabaseScopeAsync(postgres, serverId, collectorName, cancellationToken);
+        if (scope.Count > 0 && !scope.Contains(databaseName, StringComparer.Ordinal))
+        {
+            /* As with the Excluded Databases list, only the current schedule is known. */
+            return windowEndUtc < DateTime.UtcNow - ExcludedListIsCurrentFor
+                ? McpHelpers.Status(
+                    "unavailable",
+                    $"The schedule of {collectorName} on {serverName} names the databases it reads now, and '{databaseName}' is not one of them. The store does not keep when that was set, so this is NOT an all-clear.")
+                : McpHelpers.Status(
+                    "not_collected",
+                    $"The schedule of {collectorName} on {serverName} names the databases it reads, and '{databaseName}' is not one of them, so nothing is collected from it and this is NOT an all-clear.");
+        }
+
+        return await DatabaseNotReadInWindowAsync(postgres, serverId, databaseName, windowStartUtc, windowEndUtc, cancellationToken)
+            ? McpHelpers.Status(
+                "unavailable",
+                $"Database '{databaseName}' of {serverName} was not read in this window, for example because it was excluded or could not be opened then. The daily extension check read other databases and not this one, so this is NOT an all-clear.")
+            : null;
     }
 
     /// <summary>

@@ -486,7 +486,7 @@ internal static class DarlingWhoDroveItReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
-            AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
+            AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After})
             AND   (query_text IS NULL OR query_text NOT ILIKE '%sp_server_diagnostics%')
             AND   (wait_type IS NULL OR wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%')
             AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
@@ -626,7 +626,7 @@ internal static class DarlingWhoDroveItReader
             AND   collection_time > $2
             AND   collection_time <= $3
             AND   query_hash IS NOT NULL
-            AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
+            AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After})
             AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
         ),
         piles AS (

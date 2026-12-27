@@ -92,13 +92,18 @@ public sealed class DarlingMcpPgIndexGapsTools
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
-                    ?? await DarlingRuntimePrecondition.DatabaseNotCollectedAsync(postgres, resolved.ServerId, resolved.DisplayName, database_name, windowEnd, cancellationToken);
+                    /* A finding of another kind proves that the database was read. */
+                    ?? (kind is not null && database_name is not null
+                        && (await DarlingPgIndexGapsReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, database_name, null, cancellationToken)).Count > 0
+                            ? null
+                            : await DarlingRuntimePrecondition.DatabaseNotCollectedAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, database_name, start, windowEnd, cancellationToken));
                 if (unmet is not null) return unmet;
 
                 /* #12137: the collector stores a row only for a finding, so no row means either "ran and found nothing" or "has not run yet". Only a clean run in the
                    window makes it the first: a new server's caller must not read "healthy" from a collector that never looked. */
                 var where = (string.IsNullOrEmpty(database_name) ? "" : $" in database '{database_name}'") + (kind is null ? "" : $" of kind {kind}");
                 var cleanRun = await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);
+                if (cleanRun is not null) notice = notice.WithCleanRun();
                 var answer = cleanRun is { } ranAt
                     ? McpHelpers.Status(
                         "empty",

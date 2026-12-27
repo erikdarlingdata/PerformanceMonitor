@@ -74,6 +74,7 @@ public partial class ServerTab : UserControl
     private FirstPaintLoading FirstPaint => _firstPaint ??= new FirstPaintLoading(_chartHelper, ApplyTheme,
         QueriesSubTabControl, CpuSubTabControl, MemorySubTabControl, BlockingSubTabControl, SystemEventsSubTabControl, ConfigChangesSubTabControl);
     private List<SelectableItem> _waitTypeItems = new();
+    private List<string> _waitTypesByWaitTime = new();
     private List<SelectableItem> _perfmonCounterItems = new();
     /* #1319: per-server global database filter (display-only). Empty set = "All" (unfiltered). */
     private readonly HashSet<string> _selectedDatabases = new(StringComparer.Ordinal); // As the reads compare: two databases can differ only by case (#13662).
@@ -115,6 +116,7 @@ public partial class ServerTab : UserControl
 
     /* Memory clerks picker */
     private List<SelectableItem> _memoryClerkItems = new();
+    private List<string> _memoryClerksBySize = new();
     private bool _isUpdatingMemoryClerkSelection;
 
     /* Column filtering */

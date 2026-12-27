@@ -94,6 +94,25 @@ VALUES ($1, $2, $3, $4, $5, $9, $6, 'suspended', $7, $8, 10, 300000, 'Orders.Api
             grid.Select(r => (r.CollectionTime, r.SessionId)).OrderBy(k => k).ToArray());
     }
 
+    /// <summary>#13797: the WAITFOR rule reads any letter case, for the idle shell and for the head blocker that stays.</summary>
+    [Fact]
+    public async Task WaitforInAnyCase_DropsTheIdleShells_AndKeepsTheHead()
+    {
+        var at = DateTime.UtcNow.AddMinutes(-5);
+        await InsertAsync(at, Head, "waitfor delay '00:10:00'", blockedBy: 0);
+        await InsertAsync(at, Victim, "SELECT 1", blockedBy: Head);
+        await InsertAsync(at, IdleShell, "waitfor delay '00:10:00'", blockedBy: 0);
+        await InsertAsync(at, Reader, "SELECT 2", blockedBy: 0);
+        await InsertAsync(at, Reader + 1, "WaitFor Delay '00:10:00'", blockedBy: 0);
+        await InsertAsync(at, Reader + 2, "WAITFOR DELAY '00:10:00'", blockedBy: 0);
+
+        var grid = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, hoursBack: 1);
+        var (page, _) = await _dataService.GetActiveQueriesPageAsync(_serverId, 1, 100);
+
+        Assert.Equal(new[] { Head, Victim, Reader }, grid.Select(r => r.SessionId).Order());
+        Assert.Equal(new[] { Head, Victim, Reader }, page.Select(r => r.SessionId).Order());
+    }
+
     [Fact]
     public async Task ARowWithNoQueryText_IsInBothReads()
     {

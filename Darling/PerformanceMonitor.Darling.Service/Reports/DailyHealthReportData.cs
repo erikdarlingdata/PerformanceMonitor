@@ -22,8 +22,9 @@ internal sealed record DailyHealthFailedJob(string JobName, int Failures, DateTi
 /// <summary>A database with a full backup, log backup or CHECKDB past its bar, as the database protection read states it (#7041).</summary>
 internal sealed record DailyHealthProtectionItem(string Kind, string Database, string Text);
 
-/// <summary>A volume under the low-disk bar at the period's newest disk snapshot (#7041).</summary>
-internal sealed record DailyHealthLowDisk(string Volume, double FreeGb, double TotalGb, double FreePercent);
+/// <summary>A volume under the low-disk bar at the period's newest disk snapshot (#7041). Total and percent are null for a fixed drive
+/// that holds no database files (#13309), because its source has no size.</summary>
+internal sealed record DailyHealthLowDisk(string Volume, double FreeGb, double? TotalGb, double? FreePercent);
 
 /// <summary>One control-plane event of an Aurora, RDS or Azure PostgreSQL target in the period (#12056): a failover, a restart, a parameter
 /// change, a maintenance notice or a low-storage event, as <c>pg_instance_events</c> holds it.</summary>

@@ -139,6 +139,11 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, P(NpgsqlDbType.Int
             command.Parameters.Add(P(NpgsqlDbType.Timestamp, midEnd ?? H13));
         }
 
+        if (sql == PgFactCollector.QueryStatsSql || sql == PgFactCollector.QueryStatsHostHourlySql)
+        {
+            command.Parameters.Add(P(NpgsqlDbType.Bigint, null));
+        }
+
         var rows = new List<object?[]>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -356,6 +361,65 @@ VALUES ($1, $2, $3, 'route-11357', 'max degree of parallelism', 12, 12, true, fa
             ServerUtcOffset = TimeSpan.Zero,
         });
         Assert.Equal(1.0, facts.Single(f => f.Key == "QUERY_HIGH_DOP").Value);
+    }
+
+    /// <summary>
+    /// #13799: max DOP 0 on 12 online schedulers of 64 CPUs. One server's hour 9 holds a 12 and a 39 for one query and a lone 39 for another: only the first
+    /// counts, so its read is raw. A server with no reading above 12 keeps the rollup.
+    /// </summary>
+    [Fact]
+    public async Task Collector_CountsARealReadingBesideAnImpossibleOne_AndKeepsTheRollupWithoutOne()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live host hourly route test.");
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, c, postgres) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = c;
+        await using var _p = postgres;
+        foreach (var serverId in new[] { ServerId, CappedServerId })
+        {
+            foreach (var hour in new[] { H8, H9, H9.AddHours(1), H11, H12, H13 })
+            {
+                await SeedAsync(c, serverId, hour.AddMinutes(5), "dbA", "pad", 0, 1, 1, 1, 300, ct);
+            }
+
+            await SeedAsync(c, serverId, H9.AddMinutes(20), "dbA", "hq", 0, 1, 1, 12, 300, ct);
+            await ExecAsync(c, @"
+INSERT INTO collect.server_config
+    (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced)
+VALUES ($1, $2, $3, 'route', 'max degree of parallelism', 0, 0, true, false)",
+                ct, P(NpgsqlDbType.Bigint, Interlocked.Increment(ref _collectionId)), P(NpgsqlDbType.Timestamp, H8), P(NpgsqlDbType.Integer, serverId));
+            await ExecAsync(c, "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, cpu_count) VALUES ($1, $2, $3, 'route', 64)",
+                ct, P(NpgsqlDbType.Bigint, Interlocked.Increment(ref _collectionId)), P(NpgsqlDbType.Timestamp, H8), P(NpgsqlDbType.Integer, serverId));
+            await ExecAsync(c, "INSERT INTO collect.cpu_scheduler_stats (collection_id, collection_time, server_id, server_name, scheduler_count) VALUES ($1, $2, $3, 'route', 12)",
+                ct, P(NpgsqlDbType.Bigint, Interlocked.Increment(ref _collectionId)), P(NpgsqlDbType.Timestamp, H13), P(NpgsqlDbType.Integer, serverId));
+        }
+
+        await SeedAsync(c, CappedServerId, H9.AddMinutes(30), "dbA", "hq", 0, 1, 1, 39, 300, ct);
+        await SeedAsync(c, CappedServerId, H9.AddMinutes(30), "dbA", "hz", 0, 1, 1, 39, 300, ct);
+        await QueryStatsLedgerSeed.SeedAsync(c, H8, H13.AddHours(1), ct);
+        var tick = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, RetentionDays, NullLogger.Instance, ct);
+        Assert.Equal(0, tick.Failed);
+        await AssertWindowHoursBuiltAsync(c, ServerId, ct);
+        await AssertWindowHoursBuiltAsync(c, CappedServerId, ct);
+
+        var collector = new PgFactCollector(postgres);
+        foreach (var (serverId, route) in new[] { (ServerId, ReadRoute.Rollup), (CappedServerId, ReadRoute.Raw) })
+        {
+            var timeline = new ReadTimeline(AnalysisPassClock.Start().StartTimestamp);
+            var facts = await collector.CollectFactsAsync(new AnalysisContext
+            {
+                ServerId = serverId,
+                ServerName = "route",
+                TimeRangeStart = WindowStart,
+                TimeRangeEnd = WindowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+                ReadTimeline = timeline
+            });
+            Assert.Equal(1.0, facts.Single(f => f.Key == "QUERY_HIGH_DOP").Value);
+            var routes = timeline.Snapshot().Single(t => t.Stage == ReadTimeline.FamilyStage && t.Name == "query_stats").Routes!;
+            Assert.Equal(route, routes.Single(n => n.Read == "totals").Route);
+        }
     }
 
     /// <summary>

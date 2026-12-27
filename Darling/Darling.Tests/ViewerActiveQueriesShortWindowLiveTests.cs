@@ -124,6 +124,24 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
         }
     }
 
+    /// <summary>#13797: the WAITFOR rule reads any letter case, in the grid read and the latest-snapshot read.</summary>
+    [Fact]
+    public Task WaitforInAnyCase_DropsTheIdleShells_AndKeepsTheHead() => WithViewerAsync(async (connection, viewer, at, ct) =>
+    {
+        await InsertAsync(connection, at, 60, 0, "waitfor delay '00:10:00'", ct);
+        await InsertAsync(connection, at, 61, 60, "SELECT 1", ct);
+        await InsertAsync(connection, at, 62, 0, "waitfor delay '00:10:00'", ct);
+        await InsertAsync(connection, at, 63, 0, "SELECT 2", ct);
+        await InsertAsync(connection, at, 64, 0, "WaitFor Delay '00:10:00'", ct);
+        await InsertAsync(connection, at, 65, 0, "WAITFOR DELAY '00:10:00'", ct);
+
+        var (_, rows) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, at.AddHours(-1), at.AddMinutes(1), cancellationToken: ct);
+        var (_, batch) = await viewer.GetLatestQuerySnapshotBatchAsync(ServerId, cancellationToken: ct);
+
+        Assert.Equal(new[] { 60, 61, 63 }, rows.Select(r => r.SessionId).Order());
+        Assert.Equal(new[] { 60, 61, 63 }, batch.Select(r => r.SessionId).Order());
+    });
+
     private static async Task WithViewerAsync(Func<NpgsqlConnection, ViewerDataService, DateTime, CancellationToken, Task> body)
     {
         var cs = ConnectionString;
