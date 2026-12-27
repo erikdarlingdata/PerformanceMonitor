@@ -812,6 +812,55 @@ WHERE server_id = $11 AND database_name = $12",
         });
     }
 
+    /* #13430: behind one listener, a failover brings another instance whose ids belong to other databases. */
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnotherInstancesDatabase_IsNotTakenForTheEarlierNameOfThisOne(bool capturedBetweenCreateAndFailover)
+    {
+        var at = DateTime.UtcNow.AddMinutes(-5);
+        var day = TimeSpan.FromDays(1);
+        await WithStoreAsync(async (connection, ct) =>
+        {
+            async Task StatesAsync(int minutesAgo, params (string Name, int Id)[] databases)
+            {
+                foreach (var (name, id) in databases)
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,$6,'ONLINE',false)",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at.AddMinutes(-minutesAgo)), ServerId, ServerName, name, id);
+                }
+            }
+
+            foreach (var name in new[] { "orders", "people", "retired" })
+            {
+                await InsertAsync(connection, ct, at.AddHours(-3), new Seed(name, CheckDbAgo: day, FullAgo: day, LogState: "none_in_window"));
+            }
+
+            await StatesAsync(181, ("orders", 5), ("people", 6), ("retired", 7));
+            await StatesAsync(150, ("orders", 5), ("people", 6), ("retired", 7));
+            var here = new List<(string Name, int Id)> { ("orders", 6), ("people", 5) };
+            if (capturedBetweenCreateAndFailover)
+            {
+                await StatesAsync(100, ("orders", 5), ("people", 6), ("retired", 7));
+                here.Add(("arrived", 7));
+            }
+
+            await StatesAsync(1, here.ToArray());
+            foreach (var (name, _) in here)
+            {
+                await InsertAsync(connection, ct, at, new Seed(name, CreatedAgo: TimeSpan.FromHours(2), CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));
+            }
+        }, async (postgres, ct) =>
+        {
+            var states = ByName(Parse(await Call(postgres, ct))).Select(d => d.Value.GetProperty("full_backup").GetProperty("state").GetString()).ToList();
+
+            Assert.Equal(capturedBetweenCreateAndFailover ? 3 : 2, states.Count);
+            Assert.All(states, s => Assert.Equal("new_database", s));
+            return 0;
+        });
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(5)]  // Azure SQL Database runs this collector too, so a miss there is a missing capture, not an engine gap
