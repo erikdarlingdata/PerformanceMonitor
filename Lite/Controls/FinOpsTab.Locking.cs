@@ -36,6 +36,8 @@ public partial class FinOpsTab : UserControl
         if (_dataService == null) return;
         ShowLockingView(LockingLevel.Parent);
         await PopulateLockingDbSelectorAsync(serverId);
+        /* #13689: a grid read for a server that was left meanwhile would supersede the picked server's read. */
+        if (GetSelectedServerId() != serverId) return;
         await LoadIndexLockingGridAsync(serverId);
     }
 
@@ -62,11 +64,14 @@ public partial class FinOpsTab : UserControl
         }
     }
 
+    /// <summary>Fills the selector. Keeps the picked database over a refresh, when the new list still has it (#13689).</summary>
     private void BindLockingDbSelector(List<string> databases)
     {
+        var picked = SelectedLockingDb();
+        var items = new List<string> { "All databases" }.Concat(databases).ToList();
         _suppressLockingDbChange = true;
-        LockingDbSelector.ItemsSource = new List<string> { "All databases" }.Concat(databases).ToList();
-        LockingDbSelector.SelectedIndex = 0;
+        LockingDbSelector.ItemsSource = items;
+        LockingDbSelector.SelectedIndex = picked is null ? 0 : Math.Max(0, items.IndexOf(picked));
         _suppressLockingDbChange = false;
     }
 

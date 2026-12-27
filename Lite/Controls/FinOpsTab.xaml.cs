@@ -119,6 +119,8 @@ public partial class FinOpsTab : UserControl
     public FinOpsTab()
     {
         InitializeComponent();
+        /* The analysis' own empty message covers both grids, so the detail grid adds none of its own. */
+        PerformanceMonitor.Ui.EmptyState.SetText(IndexAnalysisDetailGrid, "");
         BindStorageCount(_storageLevel);
         ((System.Collections.Specialized.INotifyCollectionChanged)ServerInventoryDataGrid.Items).CollectionChanged += (_, _) => ShowHardwareNoteColumnWhenAnyRowHasANote();
         ShowHardwareNoteColumnWhenAnyRowHasANote();
@@ -637,6 +639,8 @@ public partial class FinOpsTab : UserControl
     {
         if (data == null)
         {
+            ProvisioningStatusBorder.Visibility = Visibility.Visible;
+            ProvisioningTrendCard.Visibility = Visibility.Collapsed;
             ProvisioningStatusText.Text = "No Data";
             ProvisioningStatusBorder.Background = new SolidColorBrush(Colors.Gray);
             AvgCpuText.Text = P95CpuText.Text = MaxCpuText.Text = CpuSamplesText.Text = "-";
@@ -658,6 +662,8 @@ public partial class FinOpsTab : UserControl
         }
 
         UtilizationContent.Visibility = Visibility.Visible;
+        ProvisioningStatusBorder.Visibility = Visibility.Visible;
+        ProvisioningTrendCard.Visibility = Visibility.Visible;
 
         /* An empty status is "no verdict" (no CPU sample in the window), not a blank label. */
         ProvisioningStatusText.Text = ProvisioningVerdict.StatusLabel(data.ProvisioningStatus, data.CpuSamples);
@@ -1496,7 +1502,7 @@ public partial class FinOpsTab : UserControl
             manager.ClearFilters();
         }
 
-        /* #5639: empty the per-server grids BEFORE the reload starts. Until the reload paints, the grids would keep
+        /* #5639: empty the per-server parts BEFORE the reload starts. Until the reload paints, the grids would keep
            server A's rows under server B's selection, and a "Get Actual Plan" click in that window would pair the
            selected server B with A's row. */
         ClearPerServerGrids();
@@ -1512,27 +1518,57 @@ public partial class FinOpsTab : UserControl
         await LoadPerServerDataAsync();
     }
 
+    /* Every load that paints a part of the selected server. The Server Inventory lists the whole fleet and is not one. */
+    private static readonly string[] PerServerLoads =
+    [
+        nameof(PopulateIndexAnalysisDatabasesAsync), nameof(RunIndexAnalysis_Click), nameof(LoadRecommendationsAsync),
+        nameof(LoadUtilizationAsync), nameof(LoadDatabaseResourcesAsync), nameof(LoadApplicationConnectionsAsync),
+        nameof(LoadDatabaseSizesAsync), nameof(LoadPvsStatsAsync), nameof(LoadStorageGrowthAsync),
+        nameof(LoadObjectGrowthAsync), nameof(LoadObjectIndexDetailAsync), nameof(PopulateLockingDbSelectorAsync),
+        nameof(LoadIndexLockingGridAsync), nameof(LoadIdleDatabasesAsync), nameof(LoadTempdbSummaryAsync),
+        nameof(LoadHighImpactQueriesAsync), nameof(LoadWaitCategorySummaryAsync), nameof(LoadExpensiveQueriesAsync),
+        nameof(LoadMemoryGrantEfficiencyAsync),
+    ];
+
     /// <summary>
-    /// Empties every grid that <see cref="LoadPerServerDataAsync"/> refills for the selected server. The fleet-wide
-    /// server inventory and the on-demand index analysis grids are not part of that reload and are left alone.
+    /// Empties every part that shows the selected server (#13689). The reads still running for the server before are
+    /// superseded, also when the tab is hidden and no new load starts. The fleet-wide server inventory stays.
     /// </summary>
     private void ClearPerServerGrids()
     {
-        _dbResourcesFilterMgr?.UpdateData(new List<DatabaseResourceUsageRow>());
-        _appConnectionsFilterMgr?.UpdateData(new List<ApplicationConnectionRow>());
-        _dbSizesFilterMgr?.UpdateData(new List<DatabaseSizeRow>());
-        _pvsStatsFilterMgr?.UpdateData(new List<PvsStatsRow>());
-        _storageGrowthFilterMgr?.UpdateData(new List<StorageGrowthRow>());
-        _indexLockingFilterMgr?.UpdateData(new List<IndexLockingRow>());
-        IndexLockingDataGrid.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
-        _idleDbsFilterMgr?.UpdateData(new List<IdleDatabaseRow>());
-        _tempdbFilterMgr?.UpdateData(new List<TempdbSummaryRow>());
-        _waitCategoryFilterMgr?.UpdateData(new List<WaitCategorySummaryRow>());
-        _expensiveQueriesFilterMgr?.UpdateData(new List<ExpensiveQueryRow>());
-        _memoryGrantFilterMgr?.UpdateData(new List<MemoryGrantEfficiencyRow>());
-        _highImpactFilterMgr?.UpdateData(new List<HighImpactQueryRow>());
-        _recommendationsFilterMgr?.UpdateData(new List<RecommendationRow>());
-        ForgetClearedGrids();
+        foreach (var load in PerServerLoads)
+        {
+            _loads.Claim(load);
+        }
+
+        CancelIndexAnalysis();
+
+        foreach (var part in ReadParts.Values)
+        {
+            part.Clear();
+        }
+
+        /* Emptying a grid's rows puts "No data" over it, and nothing has been read for the new server yet. */
+        foreach (var grid in _filterManagers.Keys)
+        {
+            if (grid != ServerInventoryDataGrid)
+            {
+                PerformanceMonitor.Ui.EmptyState.Show(grid, false);
+            }
+        }
+
+        ProvisioningStatusBorder.Visibility = Visibility.Collapsed;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(ExpensiveQueriesNoDataMessage, ExpensiveQueriesNoneFound);
+        DatabaseSizesNoteColumn.Visibility = StorageGrowthNoteColumn.Visibility = Visibility.Collapsed;
+        RecommendationsCountIndicator.Text = "";
+        RecommendationsNoCostNote.Visibility = Visibility.Collapsed;
+        ShowLockingView(LockingLevel.Parent);
+
+        /* The Index Analysis reload is the user's click, so the panel says that none has run. */
+        IndexAnalysisStatusText.Text = "";
+        IndexAnalysisNotInstalledMessage.Visibility = Visibility.Collapsed;
+        IndexAnalysisNoDataMessage.Visibility = Visibility.Visible;
+        RunIndexAnalysisButton.IsEnabled = true;
     }
 
     private async void RefreshRecommendations_Click(object sender, RoutedEventArgs e)
@@ -1640,6 +1676,23 @@ public partial class FinOpsTab : UserControl
         );
     }
 
+    /* The two calls of an analysis run that reach the monitored server. A test holds them. */
+    internal Func<string, System.Threading.CancellationToken, System.Threading.Tasks.Task<bool>> SpIndexCleanupExists { get; set; } =
+        LocalDataService.CheckSpIndexCleanupExistsAsync;
+    internal Func<string, string?, bool, System.Threading.CancellationToken, System.Threading.Tasks.Task<(List<IndexCleanupResultRow>, List<IndexCleanupSummaryRow>)>> IndexAnalysisRun { get; set; } =
+        LocalDataService.RunIndexAnalysisAsync;
+
+    /* The running analysis. Its own run disposes it. */
+    private System.Threading.CancellationTokenSource? _indexAnalysisCancel;
+
+    /// <summary>Stops the analysis that runs on the monitored server, if one does (#13689). The stopped run writes nothing.</summary>
+    internal void CancelIndexAnalysis()
+    {
+        /* Off the UI thread: SqlClient sends the cancel to the server from the token's callback. */
+        _ = _indexAnalysisCancel?.CancelAsync();
+        _indexAnalysisCancel = null;
+    }
+
     private async void RunIndexAnalysis_Click(object sender, RoutedEventArgs e)
     {
         using var _profiler = Helpers.MethodProfiler.StartTiming("FinOps-IndexAnalysis");
@@ -1650,6 +1703,11 @@ public partial class FinOpsTab : UserControl
 
         var gen = _loads.Claim(nameof(RunIndexAnalysis_Click));
         var serverId = GetSelectedServerId();
+
+        CancelIndexAnalysis();
+        var cancel = new System.Threading.CancellationTokenSource();
+        _indexAnalysisCancel = cancel;
+        var token = cancel.Token;
 
         try
         {
@@ -1689,7 +1747,7 @@ public partial class FinOpsTab : UserControl
                 ? _credentialResolver.GetConnectionStringForDatabase(server, databaseNameEarly!)
                 : _credentialResolver.GetUtilityConnectionString(server);
 
-            var exists = await LocalDataService.CheckSpIndexCleanupExistsAsync(utilityConnectionString);
+            var exists = await SpIndexCleanupExists(utilityConnectionString, token);
             if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
             if (!exists)
             {
@@ -1718,10 +1776,11 @@ public partial class FinOpsTab : UserControl
             var databaseName = databaseNameEarly;
             var getAllDatabases = allDatabasesEarly;
 
-            var (details, summaries) = await LocalDataService.RunIndexAnalysisAsync(
+            var (details, summaries) = await IndexAnalysisRun(
                 utilityConnectionString,
                 string.IsNullOrWhiteSpace(databaseName) ? null : databaseName,
-                getAllDatabases);
+                getAllDatabases,
+                token);
             if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
 
             _indexSummaryFilterMgr!.UpdateData(summaries);
@@ -1736,6 +1795,8 @@ public partial class FinOpsTab : UserControl
         }
         catch (Exception ex)
         {
+            /* SqlClient reports a cancel as a SqlException or an OperationCanceledException, so the token says which it was. */
+            if (token.IsCancellationRequested) return;
             AppLogger.Error("FinOps", $"Failed to run index analysis: {ex.Message}", ex);
             if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
             IndexAnalysisStatusText.Text = $"Error: {DuckDbMemoryLimitSetting.Describe(ex)}";
@@ -1743,8 +1804,17 @@ public partial class FinOpsTab : UserControl
         }
         finally
         {
-            RunIndexAnalysisButton.IsEnabled = true;
+            if (_indexAnalysisCancel == cancel) _indexAnalysisCancel = null;
+            cancel.Dispose();
+            ReleaseRunIndexAnalysisButton(gen);
         }
+    }
+
+    /* A superseded run leaves the button to the newer one, or to the server switch that enabled it. */
+    private void ReleaseRunIndexAnalysisButton(int gen)
+    {
+        if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
+        RunIndexAnalysisButton.IsEnabled = true;
     }
 
     #endregion

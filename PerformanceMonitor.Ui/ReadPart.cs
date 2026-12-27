@@ -58,6 +58,28 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     /// <summary>The caller emptied the panel itself, so no server's figures are on it.</summary>
     public void Forget() => _shown.Forget();
 
+    /// <summary>Another server was picked: its figures, its count and its empty message go, until the new read ends (#13689).</summary>
+    public void Clear()
+    {
+        _shown.Forget();
+        empty();
+        if (count is not null)
+        {
+            count.Text = "";
+        }
+
+        if (message is not null)
+        {
+            if (_ownMessage is not null && message.Text is (ShownServer.EmptiedText or LoadingText or NoServerText))
+            {
+                message.Text = _ownMessage;
+            }
+
+            _ownMessage = null;
+            message.Visibility = Visibility.Collapsed;
+        }
+    }
+
     /// <summary>The server was left: the panel holds nothing and says that it is loading, or that no server is picked, until a read binds or fails (#13676).</summary>
     public void Left(bool anotherIsPicked)
     {

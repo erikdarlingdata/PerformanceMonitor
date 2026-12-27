@@ -12,6 +12,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -83,7 +84,7 @@ public sealed class FinOpsFailedReadTests
         tab.MarkShown(summary, First, 0);
 
         var update = typeof(FinOpsTab).GetMethod("UpdateUtilizationSummary", Private)!;
-        FrameworkElement[] figures = [.. new[] { "HealthScoreBorder", "ComputeCostCard", "TotalCostCard" }.Select(n => (FrameworkElement)tab.FindName(n))];
+        FrameworkElement[] figures = [.. new[] { "HealthScoreBorder", "ComputeCostCard", "TotalCostCard", "ProvisioningTrendCard" }.Select(n => (FrameworkElement)tab.FindName(n))];
         var read = new UtilizationEfficiencyRow { MonthlyCost = 100m };
         update.Invoke(tab, [read]);
 
@@ -169,6 +170,184 @@ public sealed class FinOpsFailedReadTests
             Assert.NotNull(objects.ItemsSource);
         }, db.DuckDb);
     }
+
+    /// <summary>#13689: no grid, count, card, note or message of the server before stays after a pick of another one.</summary>
+    [Fact]
+    public void APickOfAnotherServer_LeavesNoPartOfTheServerBefore() => WithTab(async tab =>
+    {
+        var servers = PickFirstOfTwo(tab);
+        string[] managers =
+        [
+            "_dbResourcesFilterMgr", "_storageGrowthFilterMgr", "_dbSizesFilterMgr", "_pvsStatsFilterMgr", "_indexSummaryFilterMgr",
+            "_indexDetailFilterMgr", "_appConnectionsFilterMgr", "_highImpactFilterMgr", "_idleDbsFilterMgr", "_tempdbFilterMgr",
+            "_waitCategoryFilterMgr", "_expensiveQueriesFilterMgr", "_memoryGrantFilterMgr", "_indexLockingFilterMgr",
+            "_recommendationsFilterMgr",
+        ];
+        foreach (var manager in managers)
+        {
+            ShowOneRow(tab, manager);
+        }
+
+        TextBlock[] counts = [.. new[]
+        {
+            "DbResourcesCountIndicator", "RecommendationsCountIndicator", "IndexLockingCountIndicator", "DbSizeCountIndicator",
+            "PvsCountIndicator", "IdleDatabasesCountIndicator", "ExpensiveQueriesCountIndicator", "HighImpactCountIndicator",
+            "AppConnectionsCountIndicator", "StorageGrowthCountIndicator", "IndexAnalysisStatusText",
+        }.Select(n => (TextBlock)tab.FindName(n))];
+        foreach (var count in counts)
+        {
+            count.Text = "7 of the server before";
+        }
+
+        TextBlock[] messages = [.. new[]
+        {
+            "NoUtilizationMessage", "NoDatabaseResourcesMessage", "NoStorageGrowthMessage", "ObjectGrowthNoDataMessage",
+            "ObjectIndexNoDataMessage", "NoIndexLockingMessage", "NoDbSizesMessage", "NoPvsStatsMessage",
+            "IndexAnalysisNotInstalledMessage", "RecommendationsNoDataMessage", "IdleDatabasesNoDataMessage",
+            "TempdbPressureNoDataMessage", "WaitCategorySummaryNoDataMessage", "ExpensiveQueriesNoDataMessage",
+            "MemoryGrantEfficiencyNoDataMessage", "HighImpactNoDataMessage", "NoAppConnectionsMessage",
+        }.Select(n => (TextBlock)tab.FindName(n))];
+        Call(tab, "UpdateUtilizationSummary", new UtilizationEfficiencyRow { MonthlyCost = 100m });
+        FrameworkElement[] parts = [.. new[]
+        {
+            "SummaryContent", "UtilizationContent", "ProvisioningStatusBorder", "HealthScoreBorder", "ComputeCostCard",
+            "TotalCostCard", "DbSizeChartGroup", "DbSizeChartCaption", "PvsTrendCard", "PvsSecondaryNoteText",
+            "RecommendationsNoCostNote", "RecommendationsSecondaryNoteText", "LockingSeparatelyMonitoredNoteText",
+            "OptimizedLockingNoteText", "LockingDetailView", "ProvisioningTrendCard",
+        }.Select(n => (FrameworkElement)tab.FindName(n))];
+        foreach (var part in parts.Concat(messages))
+        {
+            part.Visibility = Visibility.Visible;
+        }
+
+        ItemsControl[] lists = [.. new[]
+        {
+            "TopTotalGrid", "TopAvgGrid", "DbSizeChart", "ProvisioningTrendGrid", "ObjectGrowthDetailGrid", "ObjectIndexDetailGrid",
+        }.Select(n => (ItemsControl)tab.FindName(n))];
+        foreach (var list in lists)
+        {
+            list.ItemsSource = new[] { "row" };
+        }
+
+        var inventory = (TextBlock)tab.FindName("ServerInventoryCountIndicator");
+        inventory.Text = "2 servers";
+        var run = (Button)tab.FindName("RunIndexAnalysisButton");
+        run.IsEnabled = false;
+        var loads = typeof(FinOpsTab).GetField("_loads", Private)!.GetValue(tab)!;
+        var claim = loads.GetType().GetMethod("Claim", Private | BindingFlags.Public, [typeof(string)])!;
+        var running = (int)claim.Invoke(loads, ["RunIndexAnalysis_Click"])!;
+
+        /* The tab is hidden, so no new load starts: what is left is what the switch itself left. */
+        servers.SelectedIndex = 1;
+
+        Assert.All(counts, c => Assert.Equal("", c.Text));
+        Assert.All(parts, p => Assert.NotEqual(Visibility.Visible, p.Visibility));
+        Assert.All(messages, m => Assert.NotEqual(Visibility.Visible, m.Visibility));
+        Assert.All(lists, l => Assert.Empty(l.Items));
+        Assert.All(managers, m => Assert.Empty(GridOf(tab, m).Items));
+        Assert.DoesNotContain(Descendants(tab).OfType<TextBlock>(),
+            t => t.Name.StartsWith(EmptyState.ElementName, StringComparison.Ordinal) && t.Visibility == Visibility.Visible);
+        Assert.Equal(Visibility.Visible, ((TextBlock)tab.FindName("IndexAnalysisNoDataMessage")).Visibility);
+        Assert.Equal("2 servers", inventory.Text);
+        Assert.True(run.IsEnabled);
+        Assert.NotEqual(running + 1, (int)claim.Invoke(loads, ["RunIndexAnalysis_Click"])!);
+    });
+
+    /// <summary>#13689: the Locking load of a server that was left reads no grid under the picked one.</summary>
+    [Fact]
+    public void ALockingLoadOfAServerThatWasLeft_ReadsNoGrid() => WithTab(async tab =>
+    {
+        var servers = PickFirstOfTwo(tab);
+        var first = RemoteCollectorService.GetDeterministicHashCode(
+            RemoteCollectorService.GetServerNameForStorage((ServerConnection)servers.SelectedItem));
+
+        /* The list read needs this thread to resume, so the pick comes first. */
+        var load = CallAsync(tab, "LoadIndexLockingAsync", first);
+        servers.SelectedIndex = 1;
+        await load;
+
+        Assert.NotEqual(Visibility.Visible, ((TextBlock)tab.FindName("NoIndexLockingMessage")).Visibility);
+    });
+
+    /// <summary>#13689: the picked database stays over a refresh, when the new list still has it.</summary>
+    [Fact]
+    public void TheLockingList_KeepsThePickedDatabaseItStillHas() => WithTab(tab =>
+    {
+        var box = (ComboBox)tab.FindName("LockingDbSelector");
+        Call(tab, "BindLockingDbSelector", new List<string> { "a", "b" });
+        box.SelectedItem = "b";
+
+        Call(tab, "BindLockingDbSelector", new List<string> { "b", "c" });
+        Assert.Equal("b", box.SelectedItem);
+
+        Call(tab, "BindLockingDbSelector", new List<string> { "c" });
+        Assert.Equal("All databases", box.SelectedItem);
+        return Task.CompletedTask;
+    });
+
+    /// <summary>#13689: a pick of another server cancels the analysis that runs on the server before.</summary>
+    [Fact]
+    public void APickOfAnotherServer_CancelsTheRunningIndexAnalysis() => WithTab(async tab =>
+    {
+        var directory = Directory.CreateTempSubdirectory("finops-cancel-").FullName;
+        try
+        {
+            var servers = PickFirstOfTwo(tab);
+            var serverManager = new ServerManager(directory);
+            typeof(FinOpsTab).GetField("_serverManager", Private)!.SetValue(tab, serverManager);
+            /* The manager's own resolver refuses a server that nobody confirmed. */
+            typeof(FinOpsTab).GetField("_credentialResolver", Private)!.SetValue(tab, new CredentialResolver(new CredentialService(), null));
+            /* No store: the run reads no server properties and reaches the held call without a yield. */
+            typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, null);
+
+            var held = new TaskCompletionSource<(List<IndexCleanupResultRow>, List<IndexCleanupSummaryRow>)>();
+            var running = CancellationToken.None;
+            tab.SpIndexCleanupExists = (_, _) => Task.FromResult(true);
+            tab.IndexAnalysisRun = (_, _, _, token) =>
+            {
+                running = token;
+                return held.Task;
+            };
+            var status = (TextBlock)tab.FindName("IndexAnalysisStatusText");
+
+            Call(tab, "RunIndexAnalysis_Click", tab, new RoutedEventArgs());
+            Assert.Equal("Running analysis...", status.Text);
+            Assert.False(running.IsCancellationRequested);
+
+            servers.SelectedIndex = 1;
+            Assert.True(running.IsCancellationRequested);
+
+            /* The cancelled run ends as SqlClient can end it, and writes nothing. */
+            held.SetException(new InvalidOperationException("Operation cancelled by user."));
+            await Task.Yield();
+            Assert.Equal("", status.Text);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    });
+
+    private static ComboBox PickFirstOfTwo(FinOpsTab tab)
+    {
+        var servers = (ComboBox)tab.FindName("ServerSelector");
+        servers.ItemsSource = new[]
+        {
+            new ServerConnection { ServerName = "first", DisplayName = "first" },
+            new ServerConnection { ServerName = "second", DisplayName = "second" },
+        };
+        servers.SelectedIndex = 0;
+        return servers;
+    }
+
+    private static DataGrid GridOf(FinOpsTab tab, string managerName)
+    {
+        var manager = typeof(FinOpsTab).GetField(managerName, Private)!.GetValue(tab)!;
+        return (DataGrid)manager.GetType().GetField("_dataGrid", Private)!.GetValue(manager)!;
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root) =>
+        LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().SelectMany(c => Descendants(c).Prepend(c));
 
     private static Task CallAsync(FinOpsTab tab, string method, params object[] arguments) =>
         (Task)typeof(FinOpsTab).GetMethod(method, Private)!.Invoke(tab, arguments)!;

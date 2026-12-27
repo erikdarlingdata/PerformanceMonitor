@@ -946,6 +946,9 @@ public partial class MainWindow : Window
         if (_closingCleanupStarted) return;
         _closingCleanupStarted = true;
 
+        /* Not on the tab's Unloaded, which a switch to another main tab also raises. */
+        FinOpsContent.CancelIndexAnalysis();
+
         // Dispose system tray
         _resumeGuard?.Dispose();
         _trayService?.Dispose();
