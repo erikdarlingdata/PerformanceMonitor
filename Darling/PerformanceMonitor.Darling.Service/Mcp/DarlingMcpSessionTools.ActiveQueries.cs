@@ -109,15 +109,16 @@ public sealed partial class DarlingMcpSessionTools
             postgres, resolved.ServerId, now.AddHours(-hoursBack), now, limit + 1, databases, blockingOnly, waitFilter, tags, includeMonitor, cancellationToken);
         if (page.Snapshots.Count == 0)
         {
-            if (incomplete != null)
+            /* #13720: every run of the range decides, since one that read the picked database and found nothing makes the answer empty. The newest
+               capture speaks for the range only when the runs told nothing. */
+            var range = await SnapshotRangeAsync(postgres, resolved.ServerId, now.AddHours(-hoursBack), now, databases, logger, cancellationToken);
+            if (incomplete != null && range.Text is null)
                 return McpHelpers.Status(
                     "unavailable",
                     $"{incomplete} No active query snapshots on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}"
                     + (!databases.IsAll || blockingOnly || waitFilter != null ? " matched " + DescribeActiveQueryFilters(databases, blockingOnly, waitFilter) : " held a row to show")
                     + "." + MonitorLeftOutNote(includeMonitor),
                     new { snapshot_incomplete = incomplete });
-            /* #13720: a range in which every run missed the picked database can hold no capture at all, so no newest one tells. */
-            var range = await SnapshotRangeAsync(postgres, resolved.ServerId, now.AddHours(-hoursBack), now, databases, logger, cancellationToken);
             if (!databases.IsAll || blockingOnly || waitFilter != null)
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, range.EmptyAnswer(
                     $"No active query snapshots on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} matched "

@@ -97,7 +97,7 @@ function snapshotPicker(options, selected, notes, onPick) {
  * `snapshotTime` is null, otherwise that one snapshot, with `control` (the picker) placed under its title. The list is read once
  * per slot (the tab rebuilds every 60 s, so "Latest" follows the newest capture); a pick draws the grid again over the same list.
  * A list read that does not answer with data (empty, refused, failed) draws the whole-window grid with no picker, and that grid
- * says its own empty or error state. `placeholder` (optional) builds the node shown while the list is read, in place of a loading strip.
+ * says its own empty or error state, with what its runs did not read. `placeholder` (optional) builds the node shown while the list is read, in place of a loading strip.
  */
 export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTable, placeholder = null) {
   const slot = panelSlot();
@@ -153,11 +153,10 @@ export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTa
       if (mine.signal.aborted || drawing !== mine) return;
       const data = res && res.kind === "data" && res.data && Array.isArray(res.data.snapshots) ? res.data : null;
       list = data ? { snapshots: data.snapshots, truncated: data.truncated === true, total: data.total_snapshot_times, incomplete: data.snapshot_incomplete }
-        : { snapshots: [], incomplete: res && res.hints && res.hints.snapshot_incomplete };
+        : { snapshots: [] };
     }
     if (list.snapshots.length === 0) {
-      const note = list.incomplete ? el("div", { class: "picker-row" }, [el("span", { class: "range-control", text: list.incomplete })]) : null;
-      slot.show([drawWith(mine.signal, null, note)]);
+      slot.show([drawWith(mine.signal, null, null)]);
       return;
     }
     /* #13703: the newest snapshot can miss a picked database, and the list then opens on an older one. */

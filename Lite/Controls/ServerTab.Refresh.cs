@@ -90,16 +90,17 @@ public partial class ServerTab : UserControl
 
     private int _snapshotGridNotes;
 
-    private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range)
+    private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range, DateTime? readStartUtc = null)
     {
         const string ownText = "No active queries in this window.";
-        /* The words name the picked databases, so an older note must not land over a newer pick's. */
+        /* The words name the picked databases, so an older note must not land over a newer pick's. A strip selection hands the start its rows
+           were read from, so a run at the left edge counts for the note as it does for the rows. */
         var mine = ++_snapshotGridNotes;
         var picked = SelectedDatabaseFilter ?? [];
         return ShowGridNoteAsync(QuerySnapshotsGrid, rowCount, ownText, async () =>
         {
             var note = await GridNoteAsync("query_snapshots", range) ?? (await JudgeCollectorAsync("query_snapshots", range.StartUtc, range.EndUtc))?.Sentence;
-            return (await SnapshotRangeReachAsync(range.StartUtc, range.EndUtc, picked)).EmptyText(note, ownText);
+            return (await SnapshotRangeReachAsync(readStartUtc ?? range.StartUtc, range.EndUtc, picked)).EmptyText(note, ownText);
         }, () => mine == _snapshotGridNotes);
     }
 

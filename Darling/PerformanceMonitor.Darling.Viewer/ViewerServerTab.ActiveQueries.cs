@@ -182,13 +182,14 @@ public partial class ViewerServerTab
         public string Words(string ownText) => Reach.EmptyText(Note, ownText);
     }
 
-    /// <summary>The range's <see cref="ActiveQueriesEmptyNote"/>, read at most once: a grid and a slicer over one range share it.</summary>
-    private Lazy<Task<ActiveQueriesEmptyNote>> ActiveQueriesNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    /// <summary>The range's <see cref="ActiveQueriesEmptyNote"/>, read at most once: a grid and a slicer over one range share it. A strip
+    /// selection hands its <paramref name="readStartUtc"/>, so a run at the left edge counts for the note as it does for the rows.</summary>
+    private Lazy<Task<ActiveQueriesEmptyNote>> ActiveQueriesNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer, DateTime? readStartUtc = null)
     {
         var picked = SelectedDatabaseFilter ?? [];
         return new(async () => new ActiveQueriesEmptyNote(
             await Timed(timer, "watched range read", EmptyRangeNoteAsync("query_snapshots", startUtc, endUtc)),
-            await ActiveQueriesRangeReachAsync(startUtc, endUtc, picked)));
+            await ActiveQueriesRangeReachAsync(readStartUtc ?? startUtc, endUtc, picked)));
     }
 
     /// <summary>Only a server read database by database has a run that can leave some out. A failed read says nothing.</summary>
@@ -267,7 +268,7 @@ public partial class ViewerServerTab
             var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.ActiveQueriesPick?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.GetLatestQuerySnapshotsAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
             await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Active Queries");
             var (totalCount, snapshots) = dataReadTask.Result;
-            var note = ActiveQueriesNote(e.StartUtc, e.EndUtc, timer);
+            var note = ActiveQueriesNote(e.StartUtc, e.EndUtc, timer, e.ReadStartUtc);
             if (snapshots.Count == 0)
             {
                 await note.Value;

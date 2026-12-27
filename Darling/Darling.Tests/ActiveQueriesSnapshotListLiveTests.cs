@@ -458,6 +458,8 @@ public sealed class ActiveQueriesSnapshotListLiveTests
             Assert.True(rows.GetProperty("queries").GetArrayLength() > 0);
             Assert.Contains("3 of 3", Incomplete(rows), StringComparison.Ordinal);
 
+            /* The newest capture is now one that missed the database: the run that read it still decides. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"UPDATE collect.collection_log SET duration_ms = 20000 WHERE server_id = {ServerId} AND collector_name = 'query_snapshots'");
             await LogAsync(1, null);
             foreach (var list in new[] { false, true })
             {

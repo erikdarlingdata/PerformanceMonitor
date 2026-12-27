@@ -236,7 +236,7 @@ public partial class ServerTab : UserControl
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc, overRows: snapshots.Count > 0, mine: mine);
             if (!mine.IsNewest) return;
             HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
-            await ShowSnapshotGridNoteAsync(snapshots.Count, (e.StartUtc, e.EndUtc));
+            await ShowSnapshotGridNoteAsync(snapshots.Count, (e.StartUtc, e.EndUtc), e.ReadStartUtc);
         }),
             ex => AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnActiveQueriesSlicerChanged failed: {ex.Message}"));
     }
