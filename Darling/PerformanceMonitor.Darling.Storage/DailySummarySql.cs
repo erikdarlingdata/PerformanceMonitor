@@ -336,7 +336,7 @@ public static class DailySummarySql
            and the gate both take them from here. */
         @"dmv_src AS (
     SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND collection_time >= " + BlockingSnapshotFloorSql("$2", "$1") + @" AND collection_time < $3
+    " + DmvSourceWhere + " AND collection_time >= " + BlockingSnapshotFloorSql("$2", "$1") + @"
 ),"
         + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "bpr_waits",
@@ -360,6 +360,9 @@ public static class DailySummarySql
     /// its keep predicate to it.</summary>
     internal const string BprSourceWhere =
         "WHERE server_id = $1 AND event_time >= $2 AND event_time < $3 AND collection_time >= $4";
+
+    /// <summary>The blocking snapshot source's server and end, one line, for the same use as <see cref="BprSourceWhere"/>.</summary>
+    internal const string DmvSourceWhere = "WHERE server_id = $1 AND collection_time < $3";
 
     /* A property, not a static readonly field: RangeSql is initialised above it and would read a zero. */
     private static int DefaultSnapshotCadenceMinutes =>
