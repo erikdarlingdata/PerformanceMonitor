@@ -601,7 +601,7 @@ public static class CollectorEngineCapability
         }
 
         return $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, where the {collectorName} collector runs only on {CloudHostsOf(definition)}. " +
-               $"It has not run for this server in the last two days, and the service sends it only to such a server, so this server does not collect {CapturePathOf(collectorName)}. " +
+               $"It has not run for this server in the last two days, and the service sends it only to a server of those services, so this server does not collect {CapturePathOf(collectorName)}. " +
                "That is an engine capability gap, not a collection outage, with two exceptions. " +
                "One is an RDS instance reached through a custom DNS name or a proxy: monitor it by its own RDS endpoint. " +
                "The other is an RDS endpoint whose collector stopped more than two days ago: the collection log shows why.";
