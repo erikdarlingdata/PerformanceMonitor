@@ -69,6 +69,8 @@ public partial class ViewerServerTab
     {
         _waitStatsHover ??= new ChartHoverHelper(WaitStatsChart, "ms/sec", displayZone: ViewerTimeHelper.CurrentDisplayZone);
 
+        /* The old note names another read's range, also when this list read fails (#13813). */
+        ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, []);
         var (startUtc, endUtc) = GetWindowUtc();
         var waitTypes = await Timed(timer, "Wait Stats picker read", WaitStatsReads.DistinctWaitTypes(startUtc, endUtc));
         ClientStep(timer, "Wait Stats picker build", () => PopulateWaitTypePicker(waitTypes));

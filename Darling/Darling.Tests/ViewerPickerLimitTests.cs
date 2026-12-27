@@ -161,6 +161,17 @@ public sealed class ViewerPickerLimitTests
             Assert.Contains("Gone/sec", counterNote.Text, StringComparison.Ordinal);
             Assert.Contains("Seen Once/sec", counterNote.Text, StringComparison.Ordinal);
             Assert.DoesNotContain("Steady/sec", counterNote.Text, StringComparison.Ordinal);
+
+            /* Only counters seen once: rows are stored, so the chart does not say the window has no data. */
+            foreach (var item in (IEnumerable<SelectableItem>)tab.PerfmonCountersList.ItemsSource) item.IsSelected = item.DisplayName == "Seen Once/sec";
+            await (System.Threading.Tasks.Task)Invoke(tab, "UpdatePerfmonChartFromPickerAsync")!;
+            var said = string.Join(" ", tab.PerfmonChart.Plot.GetPlottables<ScottPlot.Plottables.Text>().Select(t => t.LabelText));
+            Assert.NotEmpty(said);
+            Assert.DoesNotContain("data", said, StringComparison.Ordinal);
+
+            /* A list read that fails leaves no note from the range before it. */
+            await Assert.ThrowsAnyAsync<Exception>(() => (System.Threading.Tasks.Task)Invoke(tab, "LoadPerfmonAsync", new object?[] { null })!);
+            Assert.Equal(Visibility.Collapsed, counterNote.Visibility);
         }
         finally
         {

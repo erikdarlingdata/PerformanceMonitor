@@ -32,7 +32,9 @@ namespace PerformanceMonitor.Common
         }
 
         public const string NoWaitIntervalLead = "No measured interval in this range";
-        public const string NoCounterValueLead = "No measured value in this range";
+        public const string NoCounterValueLead = "No rate or value to draw in this range";
+        /// <summary>The Perfmon chart's sentence when rows are stored and none of them makes a line.</summary>
+        public const string NoCounterLineText = "No line to draw in this range";
 
         /// <summary>The note under a picker that names the ticked items with no line (#13813): three names, then a count. Empty for none.</summary>
         public static string NoLineNote(string lead, IReadOnlyList<string> names)

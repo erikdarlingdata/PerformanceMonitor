@@ -47,6 +47,8 @@ public partial class ViewerServerTab
     {
         _perfmonHover ??= new ChartHoverHelper(PerfmonChart, "", displayZone: ViewerTimeHelper.CurrentDisplayZone);
 
+        /* The old note names another read's range, also when this list read fails (#13813). */
+        ShowNoLineNote(PerfmonNoteText, PickerLimits.NoCounterValueLead, []);
         var (startUtc, endUtc) = GetWindowUtc();
         /* #8549: the counter list read, the picker build and the chart's own read are each named, so a slow Perfmon says which step it was. */
         var counters = await Timed(timer, "counter list read", _dataService.GetDistinctPerfmonCountersAsync(_server.ServerId, startUtc, endUtc));
@@ -250,6 +252,7 @@ public partial class ViewerServerTab
             double globalMax = 0;
             var plottedBases = new List<DeltaBasis>();
             var noLine = new List<string>();
+            var storedNoValue = false;
 
             // Batched fetch: one query for all selected counters (mirrors Lite's batched read).
             var names = selected.Select(s => s.DisplayName).ToList();
@@ -272,7 +275,7 @@ public partial class ViewerServerTab
                     trend.Select(t => new DeltaSample(t.CollectionTime, t.DeltaValue, t.SampleIntervalSeconds, t.Value)).ToList(),
                     basis);
                 /* A rate seen once has a point and no rate: no line and no legend entry (#13813). */
-                if (!values.Any(double.IsFinite)) { noLine.Add(counterName); continue; }
+                if (!values.Any(double.IsFinite)) { noLine.Add(counterName); storedNoValue = true; continue; }
                 var label = DeltaSeriesShaping.LegendLabel(counterName, basis);
 
                 var plot = PerfmonChart.Plot.Add.TimeSeries(times, values);
@@ -285,7 +288,16 @@ public partial class ViewerServerTab
                 globalMax = Math.Max(globalMax, DeltaSeriesShaping.MaxFinite(values, 0));
             }
 
-            if (plottedBases.Count == 0) { RefreshEmptyChart(PerfmonChart, "Perfmon", ""); return; }
+            if (plottedBases.Count == 0)
+            {
+                /* Stored points with no rate or value are not an empty window (#13813). */
+                if (storedNoValue)
+                {
+                    _chartHelper.RefreshSentenceChart(PerfmonChart, PickerLimits.NoCounterLineText, "");
+                }
+                else RefreshEmptyChart(PerfmonChart, "Perfmon", "");
+                return;
+            }
 
             PerfmonChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
             var rangeStart = startUtc;

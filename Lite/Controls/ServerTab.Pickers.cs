@@ -694,6 +694,7 @@ public partial class ServerTab : UserControl
             double globalMax = 0;
             var plottedBases = new List<DeltaBasis>();
             var noLine = new List<string>();
+            var storedNoValue = false;
 
             // Batched fetch: one query for all selected counters (was an N+1 query-per-counter loop).
             var trendsByCounter = await Task.Run(() => _dataService.GetPerfmonTrendsByCountersAsync(_serverId, selected.Select(s => s.DisplayName).ToList(), hoursBack, fromDate, toDate));
@@ -714,7 +715,7 @@ public partial class ServerTab : UserControl
                     trend.Select(t => new DeltaSample(t.CollectionTime, t.DeltaValue, t.SampleIntervalSeconds, t.Value)).ToList(),
                     basis);
                 /* A rate seen once has a point and no rate: no line and no legend entry (#13813). */
-                if (!values.Any(double.IsFinite)) { noLine.Add(counterName); continue; }
+                if (!values.Any(double.IsFinite)) { noLine.Add(counterName); storedNoValue = true; continue; }
                 var label = DeltaSeriesShaping.LegendLabel(counterName, basis);
 
                 var plot = PerfmonChart.Plot.Add.TimeSeries(times, values);
@@ -729,7 +730,17 @@ public partial class ServerTab : UserControl
 
             /* #8644: counters are ticked but none has a row in the window, so nothing was drawn: the empty look, not the default
                -10 to 10 axes with no legend and no message. */
-            if (plottedBases.Count == 0) { RefreshEmptyChart(PerfmonChart, "Perfmon", ""); return; }
+            if (plottedBases.Count == 0)
+            {
+                /* Stored points with no rate or value are not an empty window (#13813). */
+                if (storedNoValue)
+                {
+                    _chartHelper.RefreshSentenceChart(PerfmonChart, PickerLimits.NoCounterLineText, "");
+                    MarkAllZero(PerfmonChart);
+                }
+                else RefreshEmptyChart(PerfmonChart, "Perfmon", "");
+                return;
+            }
 
             PerfmonChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
             DateTime rangeStart, rangeEnd;
