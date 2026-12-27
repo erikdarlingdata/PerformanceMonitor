@@ -431,12 +431,13 @@ public static class EnumeratedCollectorDriver
 
     /// <summary>
     /// Composes <see cref="PartialDatabaseFailureNoteFormat"/>. Null when nothing or everything failed, since the
-    /// all-failed case rethrows and is classified as an error.
+    /// all-failed case rethrows and is classified as an error. A pass its budget stopped (<paramref name="passStopped"/>) does not
+    /// rethrow, so its failures are named even when nothing else was asked (#13661).
     /// </summary>
     public static string? BuildPartialFailureNote(
-        int failed, int attempted, IReadOnlyList<string> failedDatabases, string? firstError)
+        int failed, int attempted, IReadOnlyList<string> failedDatabases, string? firstError, bool passStopped = false)
     {
-        if (failed <= 0 || attempted <= 0 || failed >= attempted)
+        if (failed <= 0 || attempted <= 0 || (failed >= attempted && !passStopped))
         {
             return null;
         }

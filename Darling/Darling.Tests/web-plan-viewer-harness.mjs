@@ -222,7 +222,7 @@ const scenarios = {
   },
   async kinds() {
     planReply(XML);
-    const snap = { collection_time: "2026-03-04T05:06:07.1234560", session_id: 57, request_id: 3, has_query_plan: true, has_live_query_plan: true };
+    const snap = { collection_time: "2026-03-04T05:06:07.1234560", session_id: 57, request_id: 3, database_name: "Orders", has_query_plan: true, has_live_query_plan: true };
     const cols = viewer.activePlanColumns("srv-a");
     out.activeKeys = cols.map((c) => c.key);
     out.activeLabels = cols.map((c) => c.label);

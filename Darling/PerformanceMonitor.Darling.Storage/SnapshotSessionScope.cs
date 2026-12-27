@@ -1,0 +1,24 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>
+/// What a session id of <c>query_snapshots</c> is unique in (#13661). On Azure SQL Database each database numbers its own sessions,
+/// so two rows of one capture can carry one session id, and a blocker is always in its victim's database. Everywhere else a
+/// session id is unique in the capture, and a blocker can run in another database than its victim.
+/// </summary>
+public static class SnapshotSessionScope
+{
+    /// <summary>
+    /// The SQL value two rows of one capture share when their session ids are comparable: the database name on Azure SQL Database, an
+    /// empty text elsewhere. $1 is the server_id. <paramref name="qualifier"/> is the row's alias with its dot, or empty.
+    /// </summary>
+    public static string Of(string qualifier) =>
+        $"(CASE WHEN (SELECT s.sql_engine_edition FROM servers AS s WHERE s.server_id = $1) = 5 THEN COALESCE({qualifier}database_name, '') ELSE '' END)";
+}

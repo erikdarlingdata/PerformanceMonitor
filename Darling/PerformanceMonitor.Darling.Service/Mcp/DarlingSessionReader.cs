@@ -119,9 +119,9 @@ internal static class DarlingSessionReader
     /// The (capture, session) pairs some other session in the same capture points at, over the window at $1, $2 and $3. Keys only, so the set stays small beside the
     /// window's wide rows. A session naming itself is not its own victim. Materialized so the row read, its count and its blocker probe share one copy.
     /// </summary>
-    private const string HeadBlockersCte = """
+    private static readonly string HeadBlockersCte = $"""
         heads AS MATERIALIZED (
-            SELECT DISTINCT collection_time, blocking_session_id AS session_id
+            SELECT DISTINCT collection_time, blocking_session_id AS session_id, {SnapshotSessionScope.Of("")} AS session_scope
             FROM query_snapshots
             WHERE server_id = $1
             AND   collection_time > $2
@@ -176,7 +176,7 @@ internal static class DarlingSessionReader
         ),
         heads AS (
             /* (capture, session) pairs some OTHER session in the SAME capture points at. A session naming itself is not its own victim. */
-            SELECT DISTINCT collection_time, blocking_session_id AS session_id
+            SELECT DISTINCT collection_time, blocking_session_id AS session_id, {{SnapshotSessionScope.Of("")}} AS session_scope
             FROM window_rows
             WHERE blocking_session_id > 0
             AND   blocking_session_id <> session_id
@@ -190,11 +190,13 @@ internal static class DarlingSessionReader
                     FROM window_rows b
                     WHERE b.collection_time = w.collection_time
                     AND   b.session_id = w.blocking_session_id
+                    AND   {{SnapshotSessionScope.Of("b.")}} = {{SnapshotSessionScope.Of("w.")}}
                 ) AS blocker_in_capture
             FROM window_rows AS w
             LEFT JOIN heads AS h
               ON  h.collection_time = w.collection_time
               AND h.session_id = w.session_id
+              AND h.session_scope = {{SnapshotSessionScope.Of("w.")}}
             WHERE {{PopulationPredicate("w", "h")}}
         )
         """;
@@ -279,6 +281,7 @@ internal static class DarlingSessionReader
             LEFT JOIN heads AS h
               ON  h.collection_time = w.collection_time
               AND h.session_id = w.session_id
+              AND h.session_scope = {{SnapshotSessionScope.Of("w.")}}
             WHERE w.server_id = $1
             AND   w.collection_time > $2
             AND   w.collection_time <= $3
@@ -292,6 +295,7 @@ internal static class DarlingSessionReader
             LEFT JOIN heads AS h
               ON  h.collection_time = w.collection_time
               AND h.session_id = w.session_id
+              AND h.session_scope = {{SnapshotSessionScope.Of("w.")}}
             WHERE w.server_id = $1
             AND   w.collection_time > $2
             AND   w.collection_time <= $3
@@ -329,6 +333,7 @@ internal static class DarlingSessionReader
                 WHERE b.server_id = $1
                 AND   b.collection_time = p.collection_time
                 AND   b.session_id = p.blocking_session_id
+                AND   {{SnapshotSessionScope.Of("b.")}} = {{SnapshotSessionScope.Of("p.")}}
             ) AS blocker_in_capture,
             EXISTS (
                 SELECT 1
@@ -336,9 +341,11 @@ internal static class DarlingSessionReader
                 LEFT JOIN heads AS hq
                   ON  hq.collection_time = q.collection_time
                   AND hq.session_id = q.session_id
+                  AND hq.session_scope = {{SnapshotSessionScope.Of("q.")}}
                 WHERE q.server_id = $1
                 AND   q.collection_time = p.collection_time
                 AND   q.session_id = p.blocking_session_id
+                AND   {{SnapshotSessionScope.Of("q.")}} = {{SnapshotSessionScope.Of("p.")}}
                 AND   {{PopulationPredicate("q", "hq")}}
             ) AS blocker_in_population,
             (SELECT total_count FROM matched_count) AS population_count,
@@ -389,6 +396,7 @@ internal static class DarlingSessionReader
             LEFT JOIN heads AS h
               ON  h.collection_time = w.collection_time
               AND h.session_id = w.session_id
+              AND h.session_scope = {{SnapshotSessionScope.Of("w.")}}
             WHERE w.server_id = $1
             AND   w.collection_time > $2
             AND   w.collection_time <= $3
@@ -403,18 +411,19 @@ internal static class DarlingSessionReader
     /// <summary>One snapshot row's memory grant and tempdb allocation figures, which only the wait drill-down shows.</summary>
     public sealed record DrillDownMemory(double? RequestedMb, double? UsedMb, double? MaxUsedMb, double? TempdbAllocationsMb);
 
-    /// <summary>#12805: those figures for the rows of a drill-down page, by (collection_time, session_id, request_id). $1 server, $2, $3 and $6 the
+    /// <summary>#12805: those figures for the rows of a drill-down page, by (collection_time, session_id, request_id, database_name). $1 server, $2, $3 and $6 the
     /// rows' keys. A session can have two requests in a snapshot, each with its own grant (#13459). A row stored without a request id counts as request 0.</summary>
-    internal static async Task<Dictionary<(DateTime, int, int), DrillDownMemory>> GetDrillDownMemoryAsync(
+    internal static async Task<Dictionary<(DateTime, int, int, string), DrillDownMemory>> GetDrillDownMemoryAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<ActiveQueryRow> rows, CancellationToken cancellationToken)
     {
-        var memory = new Dictionary<(DateTime, int, int), DrillDownMemory>();
+        var memory = new Dictionary<(DateTime, int, int, string), DrillDownMemory>();
         if (rows.Count == 0) return memory;
 
         await using var command = postgres.CreateCommand("""
             SELECT collection_time, session_id, COALESCE(request_id, 0),
                 CAST(requested_memory_mb AS double precision), CAST(used_memory_mb AS double precision),
-                CAST(max_used_memory_mb AS double precision), CAST(tempdb_allocations_mb AS double precision)
+                CAST(max_used_memory_mb AS double precision), CAST(tempdb_allocations_mb AS double precision),
+                COALESCE(database_name, '')
             FROM query_snapshots
             WHERE server_id = $1
             AND   collection_time >= $4
@@ -431,7 +440,7 @@ internal static class DarlingSessionReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            memory[(reader.GetDateTime(0), reader.GetInt32(1), reader.GetInt32(2))] = new DrillDownMemory(
+            memory[(reader.GetDateTime(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetString(7))] = new DrillDownMemory(
                 reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDouble(4),
                 reader.IsDBNull(5) ? null : reader.GetDouble(5), reader.IsDBNull(6) ? null : reader.GetDouble(6));
         }

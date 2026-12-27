@@ -12,7 +12,7 @@ public sealed partial class McpSessionTools
     private sealed record WaitView(
         string Kind, string Description, string? SortedBy, string Order, long Total,
         List<QuerySnapshotRow> Rows,
-        Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo> Heads);
+        Dictionary<(DateTime, int, string), WaitDrillDownHelper.HeadBlockerInfo> Heads);
 
     /// <summary>The classification's sentence, without the dash the apps' windows show.</summary>
     private static string WaitDescription(WaitDrillDownHelper.WaitClassification waitClass) =>
@@ -38,7 +38,7 @@ public sealed partial class McpSessionTools
         var cut = CutSentence(chains.CutText(RankedFrom));
         return rows.Count == 0 ? (null, cut)
             : (new WaitView("head_blockers", WaitDescription(waitClass) + cut, null, "blocked_session_count_desc", chains.Heads.Count, rows,
-                chains.ShownHeads.ToDictionary(h => (h.CollectionTime, h.SessionId))), cut);
+                chains.ShownHeads.Zip(rows).ToDictionary(p => (p.Second.CollectionTime, p.Second.SessionId, p.Second.DatabaseName), p => p.First)), cut);
     }
 
     /// <summary>
@@ -48,7 +48,7 @@ public sealed partial class McpSessionTools
     private static WaitView PageView(WaitDrillDownHelper.WaitClassification waitClass, List<QuerySnapshotRow> pageRows, long population, string chainCut)
     {
         var description = WaitDescription(waitClass);
-        var noHeads = new Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo>();
+        var noHeads = new Dictionary<(DateTime, int, string), WaitDrillDownHelper.HeadBlockerInfo>();
         if (waitClass.Category == WaitDrillDownHelper.WaitCategory.Chain)
         {
             var newest = pageRows.Count < population

@@ -88,9 +88,6 @@ public partial class FinOpsTab
 
         var nothingCollected = result.DatabaseRollups.Count == 0;
 
-        /* #12805: these grids have no time window, so the shared default empty text never shows over them. */
-        PerformanceMonitor.Ui.EmptyState.SetText(FinOpsIndexAnalysisRollupGrid, "");
-
         if (nothingCollected)
         {
             EmptyIndexAnalysis();
