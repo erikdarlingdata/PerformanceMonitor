@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -156,14 +158,22 @@ RETURNING route_id, server_id, server_name";
     private sealed record ForceCheckCandidate(long CalledId, Guid RequestId, int ServerId, string Database, long QueryId, long PlanId,
         DateTime ForcedAt, string? BeforeForcedPlan, int HighestOpened, bool HasOpen, DateTime[] PassStarts);
 
-    /// <summary>A check that is due, with its numbers.</summary>
-    private sealed record ForceCheckRead(ForceCheckCandidate Force, int No, JsonObject Content);
+    /// <summary>The longest the reads of one check may take together (#13433).</summary>
+    private static readonly TimeSpan s_forceCheckReadLimit = TimeSpan.FromSeconds(15);
+
+    /// <summary>How long into its checks a sweep still starts another one (#13433). With the limit of one check, a sweep spends at most half
+    /// of its 60-second interval on them.</summary>
+    internal TimeSpan ForceChecksStartWithin { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>The failed attempts of each force's due check since the last one that opened, by called id (#13433).</summary>
+    private readonly ConcurrentDictionary<long, int> _forceCheckFailures = new();
 
     /// <summary>The forces that may get a check (<see cref="DueForceChecksSql"/>).</summary>
-    private async Task<List<ForceCheckCandidate>> ForceCheckCandidatesAsync(NpgsqlConnection connection, DateTime now, CancellationToken cancellationToken)
+    private async Task<List<ForceCheckCandidate>> ForceCheckCandidatesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
+        CancellationToken cancellationToken)
     {
         var candidates = new List<ForceCheckCandidate>();
-        await using (var command = Command(connection, null, DueForceChecksSql, P(now)))
+        await using (var command = Command(connection, transaction, DueForceChecksSql, P(now)))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -185,70 +195,119 @@ RETURNING route_id, server_id, server_name";
         return candidates;
     }
 
-    /// <summary>The numbers of each check that is due: at most one per force, and none while an earlier check of that force is open or
-    /// claimed.</summary>
-    private async Task<List<ForceCheckRead>> ReadForceChecksAsync(List<ForceCheckCandidate> candidates, DateTime now, CancellationToken cancellationToken)
+    /// <summary>
+    /// The plan-force check sweep (#5632): reads and opens each check that is due, at most one per force, and none while an earlier check of
+    /// that force is open or claimed. A check that failed before goes after the others, and one that fails or is not reached stays due (#13433).
+    /// It never counts against the route's caps and never changes a force. Returns the checks opened.
+    /// </summary>
+    private async Task<int> SweepForceChecksAsync(List<InvestigationSweepFailure> failures, DateTime now, CancellationToken cancellationToken)
     {
-        var checks = new List<ForceCheckRead>();
-        foreach (var candidate in candidates)
+        var candidates = await SweepStepAsync("the list of plan force checks", failures,
+            (connection, transaction) => ForceCheckCandidatesAsync(connection, transaction, now, cancellationToken), cancellationToken);
+        if (candidates is null)
+        {
+            return 0;
+        }
+
+        foreach (var gone in _forceCheckFailures.Keys.Except(candidates.Select(c => c.CalledId)).ToList())
+        {
+            _forceCheckFailures.TryRemove(gone, out _);
+        }
+
+        var opened = 0;
+        var started = Stopwatch.GetTimestamp();
+        var first = true;
+        foreach (var candidate in candidates.OrderBy(c => _forceCheckFailures.GetValueOrDefault(c.CalledId)))
         {
             if (candidate.HasOpen || DueForceCheck(candidate.ForcedAt, now, candidate.PassStarts, candidate.HighestOpened) is not { } due)
             {
                 continue;
             }
 
-            checks.Add(new ForceCheckRead(candidate, due.No, await ForceCheckContentAsync(candidate, due.No, due.Trigger, now, cancellationToken)));
-        }
-
-        return checks;
-    }
-
-    /// <summary>
-    /// The plan-force check sweep (#5632): opens the check requests <see cref="ReadForceChecksAsync"/> read the numbers of. A check another
-    /// sweep opened first is skipped. It never counts against the route's caps and never changes a force. Returns the checks opened.
-    /// </summary>
-    private async Task<int> OpenForceChecksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, List<ForceCheckRead> checks, DateTime now,
-        CancellationToken cancellationToken)
-    {
-        var opened = 0;
-        foreach (var (candidate, no, content) in checks)
-        {
-            var checkId = Guid.NewGuid();
-            int routeId, serverId;
-            string serverName;
-            await using (var insert = Command(connection, transaction, OpenForceCheckSql, P(checkId), P(candidate.RequestId), P(now),
-                P(candidate.CalledId), P((short)no)))
-            await using (var returned = await insert.ExecuteReaderAsync(cancellationToken))
+            if (!first && Stopwatch.GetElapsedTime(started) >= ForceChecksStartWithin)
             {
-                if (!await returned.ReadAsync(cancellationToken))
-                {
-                    continue;
-                }
-
-                routeId = returned.GetInt32(0);
-                serverId = returned.GetInt32(1);
-                serverName = returned.GetString(2);
+                break;
             }
 
-            /* #7659: a check of a chat request keeps its askers; an alert request has none to copy. */
-            await ExecAsync(connection, transaction, CopyAskersSql, cancellationToken, P(checkId), P(candidate.RequestId));
+            first = false;
+            var step = string.Create(CultureInfo.InvariantCulture, $"plan force check {due.No} of query {candidate.QueryId} on server {candidate.ServerId}");
+            var failed = failures.Count;
+            /* #13139: the numbers are read on connections of their own, while the sweep holds none and has no transaction open. */
+            if (await ReadForceCheckAsync(candidate, due.No, due.Trigger, step, failures, now, cancellationToken) is { } content)
+            {
+                opened += await SweepStepAsync(step, failures,
+                    (connection, transaction) => OpenForceCheckAsync(connection, transaction, candidate, due.No, content, now, cancellationToken), cancellationToken);
+            }
 
-            await ExecAsync(connection, transaction, CopyFollowUpAlertsSql, cancellationToken, P(checkId), P(candidate.RequestId));
-            content["force"]!["server_name"] = serverName;
-            await ExecAsync(connection, transaction, EvidenceUpsertSql, cancellationToken,
-                P(checkId), P(ForceCheckEvidenceSection), P("ready"), P(content.ToJsonString()), P(now));
-            await JournalAsync(connection, transaction, now, checkId, routeId, serverId, InvestigationEvents.FollowUp, "service", null,
-                new JsonObject
-                {
-                    ["force_check_of"] = candidate.CalledId,
-                    ["check_no"] = no,
-                    ["trigger"] = InvestigationEvents.ForceCheckTrigger,
-                }.ToJsonString(),
-                InvestigationEvents.ForceCheckOnceKey(candidate.CalledId, no), cancellationToken);
-            opened++;
+            if (failures.Count > failed)
+            {
+                _forceCheckFailures.AddOrUpdate(candidate.CalledId, 1, (_, count) => count + 1);
+            }
+            else
+            {
+                _forceCheckFailures.TryRemove(candidate.CalledId, out _);
+            }
         }
 
         return opened;
+    }
+
+    /// <summary>One check's numbers inside <see cref="s_forceCheckReadLimit"/>, or null when the read failed.</summary>
+    private async Task<JsonObject?> ReadForceCheckAsync(ForceCheckCandidate candidate, int no, string trigger, string step,
+        List<InvestigationSweepFailure> failures, DateTime now, CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(s_forceCheckReadLimit);
+        try
+        {
+            return await ForceCheckContentAsync(candidate, no, trigger, now, limit.Token);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            failures.Add(new InvestigationSweepFailure(step, ex is OperationCanceledException
+                ? new TimeoutException($"The reads of the check took longer than {s_forceCheckReadLimit.TotalSeconds:0} seconds.", ex)
+                : ex));
+            return null;
+        }
+    }
+
+    /// <summary>Opens one check request with its numbers. Returns 1, or 0 when another sweep opened the same check first.</summary>
+    private async Task<int> OpenForceCheckAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ForceCheckCandidate candidate, int no,
+        JsonObject content, DateTime now, CancellationToken cancellationToken)
+    {
+        var checkId = Guid.NewGuid();
+        int routeId, serverId;
+        string serverName;
+        await using (var insert = Command(connection, transaction, OpenForceCheckSql, P(checkId), P(candidate.RequestId), P(now),
+            P(candidate.CalledId), P((short)no)))
+        await using (var returned = await insert.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await returned.ReadAsync(cancellationToken))
+            {
+                return 0;
+            }
+
+            routeId = returned.GetInt32(0);
+            serverId = returned.GetInt32(1);
+            serverName = returned.GetString(2);
+        }
+
+        /* #7659: a check of a chat request keeps its askers; an alert request has none to copy. */
+        await ExecAsync(connection, transaction, CopyAskersSql, cancellationToken, P(checkId), P(candidate.RequestId));
+
+        await ExecAsync(connection, transaction, CopyFollowUpAlertsSql, cancellationToken, P(checkId), P(candidate.RequestId));
+        content["force"]!["server_name"] = serverName;
+        await ExecAsync(connection, transaction, EvidenceUpsertSql, cancellationToken,
+            P(checkId), P(ForceCheckEvidenceSection), P("ready"), P(content.ToJsonString()), P(now));
+        await JournalAsync(connection, transaction, now, checkId, routeId, serverId, InvestigationEvents.FollowUp, "service", null,
+            new JsonObject
+            {
+                ["force_check_of"] = candidate.CalledId,
+                ["check_no"] = no,
+                ["trigger"] = InvestigationEvents.ForceCheckTrigger,
+            }.ToJsonString(),
+            InvestigationEvents.ForceCheckOnceKey(candidate.CalledId, no), cancellationToken);
+        return 1;
     }
 
     private static string Iso(DateTime? value) =>
@@ -275,6 +334,26 @@ RETURNING route_id, server_id, server_name";
         };
     }
 
+    /// <summary>
+    /// One plan's numbers since the force (#13434): those of the intervals that began after it, and apart from them, under
+    /// <c>mixed_interval</c>, those of the interval the force falls in. Executions are 0 only where <paramref name="othersCounted"/> says that
+    /// an interval after the force is stored and this plan has none, else null.
+    /// </summary>
+    private static JsonObject SincePlanNumbers(long planId, DarlingForcedPlanStateReader.PlanSince? since, bool othersCounted)
+    {
+        var numbers = PlanNumbers(planId, since?.After ?? new DarlingForcedPlanStateReader.Ran(0, null));
+        if (since?.After is null && (since?.Mixed is not null || !othersCounted))
+            numbers["executions"] = null;
+        if (since?.Mixed is { } mixed)
+        {
+            var held = PlanNumbers(planId, mixed);
+            held.Remove("plan_id");
+            numbers["mixed_interval"] = held;
+        }
+
+        return numbers;
+    }
+
     private static string StateWord(ForcedPlanState state) => state switch
     {
         ForcedPlanState.Working => "working",
@@ -287,8 +366,12 @@ RETURNING route_id, server_id, server_name";
 
     /// <summary>The caveat every check carries: stored stats are per Query Store interval.</summary>
     public const string ForceCheckIntervalCaveat =
-        "Stored Query Store stats are per interval (60 minutes by default), and an interval that ended after the force can hold executions from before it; "
-        + "the stored numbers cannot split them, so 'since the force' counts whole intervals whose last execution is after it (the interval starts are listed).";
+        "Stored Query Store stats are per interval (60 minutes by default), and the interval the force falls in holds executions from before and after it. "
+        + "The stored numbers cannot split them, so 'since the force' counts only intervals whose first execution is after it, and the numbers of the other one are apart, under mixed_interval.";
+
+    /// <summary>What a check says when no interval after the force is stored yet (#13434).</summary>
+    internal const string NoIntervalSinceForceNote =
+        "No stored Query Store interval began after the force yet, so there are no numbers since the force. A later check can have them.";
 
     /// <summary>
     /// The numbers of one check (#5632), frozen at open, with the gap between average and maximum duration of the forced plan
@@ -317,16 +400,21 @@ RETURNING route_id, server_id, server_name";
             ? forcedBeforeId
             : before.Where(p => p.PlanId != force.PlanId).Select(p => (long?)p.PlanId).FirstOrDefault();
 
+        var since = await DarlingForcedPlanStateReader.ReadSinceForceAsync(_dataSource, force.ServerId, force.Database, force.QueryId,
+            force.ForcedAt, now, _commandTimeoutSeconds, cancellationToken);
+        var anyAfter = since.Values.Any(p => p.After is not null);
+        JsonObject SinceNumbers(long planId) => SincePlanNumbers(planId, since.GetValueOrDefault(planId), anyAfter);
+
         var sincePlans = new JsonArray();
         JsonObject? forcedSince = null;
         if (fact is not null)
         {
-            forcedSince = PlanNumbers(fact.PlanId, fact.ForcedRun ?? new DarlingForcedPlanStateReader.Ran(0, null));
+            forcedSince = SinceNumbers(fact.PlanId);
             sincePlans.Add(forcedSince.DeepClone());
             /* #6160: a variant is the force running under a new plan id, listed after the forced plan and marked, never counted as another plan. */
             foreach (var variant in fact.VariantPlans.Take(ForceCheckPlansShown - 1))
             {
-                var numbers = PlanNumbers(variant.PlanId, variant.Run ?? new DarlingForcedPlanStateReader.Ran(variant.Executions, variant.LastExecution));
+                var numbers = SinceNumbers(variant.PlanId);
                 numbers["variant_of_forced"] = true;
                 sincePlans.Add(numbers);
             }
@@ -334,26 +422,26 @@ RETURNING route_id, server_id, server_name";
             /* A definite other plan is the evidence for IGNORED, which beats an unknown, so other plans are listed before the unknown ones and
                an unknown can't push them out of the shown plans. */
             foreach (var other in fact.OtherPlans.Take(Math.Max(0, ForceCheckPlansShown - sincePlans.Count)))
-                sincePlans.Add(PlanNumbers(other.PlanId, other.Run ?? new DarlingForcedPlanStateReader.Ran(other.Executions, other.LastExecution)));
+                sincePlans.Add(SinceNumbers(other.PlanId));
 
             /* #6221: a later plan whose stored XML is not there yet is neither a variant nor another plan; it is listed, marked, and the state says so. */
             foreach (var unknown in fact.UnknownPlans.Take(Math.Max(0, ForceCheckPlansShown - sincePlans.Count)))
             {
-                var numbers = PlanNumbers(unknown.PlanId, unknown.Run ?? new DarlingForcedPlanStateReader.Ran(unknown.Executions, unknown.LastExecution));
+                var numbers = SinceNumbers(unknown.PlanId);
                 numbers["plan_xml_not_stored"] = true;
                 sincePlans.Add(numbers);
             }
         }
         else
         {
-            /* The collector has not captured the force yet (a check can open before the forced-plans pass): the plans' own numbers, from the
-               stored intervals whose last execution is after the force, so the check still shows what ran. */
-            var sinceRead = await DarlingForcedPlanStateReader.ReadWindowAsync(_dataSource, force.ServerId, force.Database, force.QueryId,
-                force.ForcedAt, now, _commandTimeoutSeconds, cancellationToken);
-            foreach (var plan in sinceRead.Where(p => p.Run.LastExecution > force.ForcedAt).Take(ForceCheckPlansShown))
+            /* The collector has not captured the force yet (a check can open before the forced-plans pass): the plans' own numbers, so the check
+               still shows what ran. The forced plan comes first, so the cut never drops it. */
+            foreach (var planId in since.OrderByDescending(p => p.Key == force.PlanId)
+                         .ThenByDescending(p => (p.Value.After?.Executions ?? 0) + (p.Value.Mixed?.Executions ?? 0)).ThenBy(p => p.Key)
+                         .Select(p => p.Key).Take(ForceCheckPlansShown))
             {
-                var numbers = PlanNumbers(plan.PlanId, plan.Run);
-                if (plan.PlanId == force.PlanId)
+                var numbers = SinceNumbers(planId);
+                if (planId == force.PlanId)
                     forcedSince = numbers;
                 sincePlans.Add(numbers);
             }
@@ -387,6 +475,7 @@ RETURNING route_id, server_id, server_name";
                 ["to"] = Iso(now),
                 ["forced_plan"] = forcedSince?.DeepClone(),
                 ["plans"] = sincePlans,
+                ["note"] = anyAfter ? null : NoIntervalSinceForceNote,
                 /* From the fact, not the shown list: with many variants listed first, another plan can fall off the list (#6160). */
                 ["other_plans_ran"] = fact is not null ? fact.OtherPlans.Count > 0 : sincePlans.Any(p => p is JsonObject o && o["plan_id"] is JsonValue v && v.TryGetValue(out long id) && id != force.PlanId && o["variant_of_forced"] is null),
                 ["variant_plans_ran"] = sincePlans.Any(p => p is JsonObject o && o["variant_of_forced"] is not null),

@@ -1633,54 +1633,54 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
 
     /// <summary>
     /// The expiry sweep: journals lapsed leases and expires requests past expiry or out of claims. It never reopens a lease.
-    /// Then, in its own transaction so a failure cannot hold back the expiry (#6003), journals requests whose metrics have all
-    /// cleared. Last, action proposals (#7109).
+    /// Then the resolved journal (#6003), the follow-ups (#6008), the action proposals (#7109), the change windows' close summaries
+    /// (#9485) and the plan-force checks (#5632). Each step has its own connection and transaction, and one that fails is in
+    /// <see cref="InvestigationSweepResult.Failures"/> while the others run (#13433). A store that cannot be reached ends the sweep.
     /// </summary>
     public async Task<InvestigationSweepResult> SweepAsync(CancellationToken cancellationToken = default)
     {
         var now = Now();
-        var (lapsed, expired, resolved, followUps, candidates) = await SweepRequestsAsync(now, cancellationToken);
-        /* #5632 step 8: the numbers of the plan-force checks that are due. #13139: they are read on connections of their own, while the sweep
-           holds none and has no transaction open. A read that fails stops the sweep here, with no check opened. */
-        var checks = await ReadForceChecksAsync(candidates, now, cancellationToken);
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-        /* The checks open in a transaction of their own as well. */
-        await using var forceCheckTransaction = await connection.BeginTransactionAsync(cancellationToken);
-        var forceChecks = await OpenForceChecksAsync(connection, forceCheckTransaction, checks, now, cancellationToken);
-        await forceCheckTransaction.CommitAsync(cancellationToken);
-        /* #7109: the action proposals, after the resolved journal so an alert that resolved this pass voids its pending kill in the same
-           pass. A transaction of their own, so a failure there holds back nothing above. */
-        await using var proposalTransaction = await connection.BeginTransactionAsync(cancellationToken);
-        var proposals = await SweepProposalsAsync(connection, proposalTransaction, now, cancellationToken);
-        await proposalTransaction.CommitAsync(cancellationToken);
-        /* #9485: the change windows whose tail has ended get their one close summary, in a transaction of their own. */
-        await using var windowTransaction = await connection.BeginTransactionAsync(cancellationToken);
-        var windowsClosed = await ExecAsync(connection, windowTransaction, CloseWindowsSql, cancellationToken, P(now));
-        await windowTransaction.CommitAsync(cancellationToken);
+        var failures = new List<InvestigationSweepFailure>();
+        var (lapsed, expired) = await SweepStepAsync("the request expiry", failures, async (connection, transaction) =>
+            (await ExecAsync(connection, transaction, SweepLapsedSql, cancellationToken, P(now)),
+             await ExecAsync(connection, transaction, SweepExpireSql, cancellationToken, P(now))), cancellationToken);
+        var resolved = await SweepStepAsync("the resolved journal", failures,
+            (connection, transaction) => SweepResolvedAsync(connection, transaction, now, cancellationToken), cancellationToken);
+        var followUps = await SweepStepAsync("the follow-ups", failures,
+            (connection, transaction) => SweepFollowUpsAsync(connection, transaction, now, cancellationToken), cancellationToken);
+        /* #7109: after the resolved journal, so an alert that resolved this pass voids its pending kill in the same pass. */
+        var proposals = await SweepStepAsync("the action proposals", failures,
+            (connection, transaction) => SweepProposalsAsync(connection, transaction, now, cancellationToken), cancellationToken);
+        var windowsClosed = await SweepStepAsync("the change window summaries", failures,
+            (connection, transaction) => ExecAsync(connection, transaction, CloseWindowsSql, cancellationToken, P(now)), cancellationToken);
+        /* #13433: last, because their reads of the Query Store rows are the slow part of the sweep. */
+        var forceChecks = await SweepForceChecksAsync(failures, now, cancellationToken);
         return new InvestigationSweepResult(lapsed, expired)
         {
-            Resolved = resolved, FollowUps = followUps + forceChecks, Proposals = proposals, ChangeWindowsClosed = windowsClosed,
+            Resolved = resolved, FollowUps = followUps + forceChecks, Proposals = proposals, ChangeWindowsClosed = windowsClosed, Failures = failures,
         };
     }
 
-    /// <summary>The first part of <see cref="SweepAsync"/>, on one connection: the expiry, the resolved journal, the follow-ups, then the forces
-    /// that may get a check.</summary>
-    private async Task<(int Lapsed, int Expired, int Resolved, int FollowUps, List<ForceCheckCandidate> Candidates)> SweepRequestsAsync(
-        DateTime now, CancellationToken cancellationToken)
+    /// <summary>
+    /// One step of the sweep in a transaction of its own (#13433). A failure is added to <paramref name="failures"/> and answers the
+    /// default. A connection that cannot be opened and a cancelled <paramref name="cancellationToken"/> are thrown.
+    /// </summary>
+    private async Task<T?> SweepStepAsync<T>(string step, List<InvestigationSweepFailure> failures,
+        Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> work, CancellationToken cancellationToken)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var lapsed = await ExecAsync(connection, transaction, SweepLapsedSql, cancellationToken, P(now));
-        var expired = await ExecAsync(connection, transaction, SweepExpireSql, cancellationToken, P(now));
-        await transaction.CommitAsync(cancellationToken);
-        await using var resolvedTransaction = await connection.BeginTransactionAsync(cancellationToken);
-        var resolved = await SweepResolvedAsync(connection, resolvedTransaction, now, cancellationToken);
-        await resolvedTransaction.CommitAsync(cancellationToken);
-        /* #6008: its own transaction too, so a follow-up that cannot open holds back neither the expiry nor the resolved journal. */
-        await using var followUpTransaction = await connection.BeginTransactionAsync(cancellationToken);
-        var followUps = await SweepFollowUpsAsync(connection, followUpTransaction, now, cancellationToken);
-        await followUpTransaction.CommitAsync(cancellationToken);
-        return (lapsed, expired, resolved, followUps, await ForceCheckCandidatesAsync(connection, now, cancellationToken));
+        try
+        {
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            var result = await work(connection, transaction);
+            await transaction.CommitAsync(cancellationToken);
+            return result;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            failures.Add(new InvestigationSweepFailure(step, ex));
+            return default;
+        }
     }
 
     /// <summary>
