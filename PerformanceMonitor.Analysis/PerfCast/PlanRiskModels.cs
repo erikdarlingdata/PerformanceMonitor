@@ -25,15 +25,17 @@ public sealed record PlanRiskPlanFacts(
 /// One of the server's top queries by CPU (#10535). <paramref name="Plan"/> is null when no stored plan was read, and
 /// <paramref name="PlanTooLarge"/> then says the store did not keep it for its size (or it passed the parse cap).
 /// <paramref name="SpillExecutions"/>, <paramref name="LastSpillUtc"/> and <paramref name="Spills"/> come from the hash's spilling
-/// query_stats rows: executions of the spilling intervals, the newest such row, and the sum of delta_spills, which counts 8 KB
+/// query_stats rows in <paramref name="DatabaseName"/>: executions of the spilling intervals, the newest such row, and the sum of delta_spills, which counts 8 KB
 /// pages, not spill events (#11084). Null when spills were not read (#11039). <paramref name="DatabaseName"/> is the database with
 /// most of the hash's CPU, whose plan <paramref name="Plan"/> is. <paramref name="OtherDatabases"/> counts its other named
 /// databases with CPU in the lookback (#11115, unnamed rows are not counted, #11116). <paramref name="UnnamedCpu"/> says unnamed
-/// rows held CPU for the hash, included in <paramref name="CpuMs"/> (#11150).
+/// rows held CPU for the hash, included in <paramref name="CpuMs"/> (#11150). <paramref name="SpilledInOtherDatabases"/> counts the
+/// other databases the hash spilled in, rows with no name as one (#13485).
 /// </summary>
 public sealed record PlanRiskCandidate(
     string QueryHash, string? DatabaseName, double CpuMs, int Rank, PlanRiskPlanFacts? Plan, bool PlanTooLarge,
-    long? SpillExecutions, DateTime? LastSpillUtc, long? Spills = 0, int OtherDatabases = 0, bool UnnamedCpu = false);
+    long? SpillExecutions, DateTime? LastSpillUtc, long? Spills = 0, int OtherDatabases = 0, bool UnnamedCpu = false,
+    int SpilledInOtherDatabases = 0);
 
 /// <summary>
 /// The engine's input (#10535): the candidates and <paramref name="StoreLineKb"/>, the per-query grant cap read from the store

@@ -2583,7 +2583,10 @@ public sealed partial class DarlingWorker
                         Muted: mute.Muted,
                         Severity: finding.Severity,
                         ShortMessage: finding.ShortMessage,
-                        Hold: mute.Hold),
+                        Hold: mute.Hold)
+                    {
+                        Subject = finding.Subject,
+                    },
                     cancellationToken);
                 readClock.Restart();
 
@@ -2690,7 +2693,8 @@ public sealed partial class DarlingWorker
 
                 _activePgPoisonWaitAlert[entry.Key] = false;
                 await NotifyPgResolutionAsync(serverKey, snapshot.ServerName, metricName, "Poison Waits Cleared",
-                    $"{snapshot.ServerName}: {subject} accumulated wait back below threshold");
+                    $"{snapshot.ServerName}: {subject} accumulated wait back below threshold",
+                    subject);
                 readClock.Restart();
             }
         }
@@ -2713,7 +2717,7 @@ public sealed partial class DarlingWorker
     /// look like the alert itself failed.
     /// </summary>
     private async Task NotifyPgResolutionAsync(
-        string serverKey, string serverName, string metricName, string title, string message)
+        string serverKey, string serverName, string metricName, string title, string message, string? subject = null)
     {
         /* title, not metricName: AlertFiringLog deliberately uses different strings for Fired ("Deadlocks
            Detected") vs Resolved ("Deadlocks Cleared") so the pair is distinguishable without reading the
@@ -2728,7 +2732,7 @@ public sealed partial class DarlingWorker
 
         try
         {
-            var resolution = new AlertResolution(serverKey, serverName, metricName, title, message);
+            var resolution = new AlertResolution(serverKey, serverName, metricName, title, message, subject);
             /* #5825: through the deliverer, so a delivered fire's clear goes where the fire went. */
             if (_alertDeliverer is not null)
             {
@@ -3001,7 +3005,8 @@ public sealed partial class DarlingWorker
         {
             _pgStandingSubjects.TryRemove(key, out _);
             await NotifyPgResolutionAsync(
-                snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, $"{snapshot.ServerName}: {key[prefix.Length..]} is closed here, {because}");
+                snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, $"{snapshot.ServerName}: {key[prefix.Length..]} is closed here, {because}",
+                key[prefix.Length..]);
         }
     }
 
@@ -3056,7 +3061,8 @@ public sealed partial class DarlingWorker
             foreach (var subject in PgStandingToClear(standing, result.Status, firing))
             {
                 _pgStandingSubjects.TryRemove(prefix + subject, out _);
-                await NotifyPgResolutionAsync(snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, clearedMessage(subject));
+                await NotifyPgResolutionAsync(snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, clearedMessage(subject),
+                    subject);
                 readClock.Restart();
             }
 
@@ -3102,7 +3108,10 @@ public sealed partial class DarlingWorker
                         Muted: mute.Muted,
                         Severity: finding.Severity,
                         ShortMessage: finding.ShortMessage,
-                        Hold: mute.Hold),
+                        Hold: mute.Hold)
+                    {
+                        Subject = finding.Subject,
+                    },
                     cancellationToken);
                 readClock.Restart();
 

@@ -70,7 +70,12 @@ public static class ViewerDatabaseProtectionText
         var errors = fact.State == DatabaseProtectionBands.ErrorsFound && fact.Errors is { } n
             ? string.Create(CultureInfo.InvariantCulture, $", {n} {(n == 1 ? "error" : "errors")}")
             : "";
-        var state = fact.State is DatabaseProtectionBands.Ok or DatabaseProtectionBands.Overdue ? "" : fact.State.Replace('_', ' ') + errors;
+        var state = fact.State switch
+        {
+            DatabaseProtectionBands.Ok or DatabaseProtectionBands.Overdue => "",
+            DatabaseProtectionBands.NewDatabase => "created or renamed recently",
+            _ => fact.State.Replace('_', ' ') + errors,
+        };
         var overdue = fact.Overdue ? " - overdue" : "";
         return fact.Age is { } age
             ? DatabaseProtectionBands.Describe(age) + (state.Length > 0 ? " (" + state + ")" : "") + overdue

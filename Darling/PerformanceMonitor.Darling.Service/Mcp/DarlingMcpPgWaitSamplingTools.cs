@@ -100,10 +100,10 @@ public sealed class DarlingMcpPgWaitSamplingTools
                 return TimedOutAnswer(resolved.DisplayName, hours_back, windowEnd);
             }
 
-            /* #3604: which arm fed these rows, off the collector's own state. Read on the empty path too, so
+            /* #3604, #13454: which arm fed these rows, off the window's own rows, and off the collector's state when it has none. Read on the empty path too, so
                a service-tier target that is genuinely idle is told it is being sampled at the floor grain
                rather than left to wonder whether the extension tier was ever in play. */
-            var instrument = await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, cancellationToken);
+            var instrument = await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, cancellationToken);
 
             if (page.Rows.Count == 0)
             {
@@ -247,6 +247,13 @@ public sealed class DarlingMcpPgWaitSamplingTools
     internal static string InstrumentToken(DarlingPgWaitSamplingReader.WaitInstrumentState? instrument) =>
         instrument is not null && PgWaitInstrument.IsKnown(instrument.Instrument) ? instrument.Instrument : "unknown";
 
+    /// <summary>What an answer says when the instrument changed inside its window (#13412), empty when it did not.</summary>
+    internal static string DescribeSwitch(DarlingPgWaitSamplingReader.WaitInstrumentState? instrument) =>
+        instrument?.ChangedAtUtc is { } changedAt
+            ? $" The instrument changed inside this window: {InstrumentToken(instrument)} wrote its first capture at {McpHelpers.FormatUtcInstant(changedAt)}. "
+              + "The two count differently, so the figures start there and leave out the earlier captures."
+            : string.Empty;
+
     /// <summary>
     /// The sentence the empty arm appends about the instrument (#3604): the service tier's floor caveat, nothing for the extension, or "not yet recorded"
     /// when no cycle has stated an arm.
@@ -260,13 +267,13 @@ public sealed class DarlingMcpPgWaitSamplingTools
                  + "first answer here will also say whether it is the extension's profiler or the service sampler.";
         }
 
-        return string.Equals(instrument.Instrument, PgWaitInstrument.ServiceSampled, StringComparison.Ordinal)
+        return DescribeSwitch(instrument) + (string.Equals(instrument.Instrument, PgWaitInstrument.ServiceSampled, StringComparison.Ordinal)
             ? " This server is on the service_sampled tier (the pg_wait_sampling extension is not installed, or its library is not loaded at server start), "
               + (windowTruncated
                   ? "so an empty sample is measured over one-second polls in a 30-second window each cycle. "
                   : "so \"none to sample\" was measured over one-second polls in a 30-second window each cycle. ")
               + PgWaitInstrument.ServiceSampledCaveat
-            : string.Empty;
+            : string.Empty);
     }
 
     /// <summary>
@@ -342,6 +349,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
             performance_insights = insightsNote,
             instrument = instrumentToken,
             instrument_recorded_at = instrument?.RecordedAtUtc,
+            instrument_changed_at = instrument?.ChangedAtUtc,
             instrument_note = instrumentToken switch
             {
                 PgWaitInstrument.ExtensionSampled =>
@@ -378,14 +386,15 @@ public sealed class DarlingMcpPgWaitSamplingTools
                      ? " backends on this tier is the peak in one capture of the window, not "
                        + "since the profile started. The tally behind these counts is kept in the monitoring "
                        + "store's own collector_state and reloaded every cycle, so it SURVIVES a service restart; "
-                       + "a series starts over only when the tally's 500-key cap evicted it as least-sampled and "
+                       + "a series starts over only when the tally's 500-key cap evicted it as the longest quiet and "
                        + "it was seen again, or when the target moved to the extension tier and back, and "
                        + "counter_reset reports either the same way it reports an extension reset."
                      : string.Empty)
                  + (resetInWindow
                      ? " At least one series was RESET inside this window, so its figures cover only "
                        + "the time since the reset."
-                     : string.Empty),
+                     : string.Empty)
+                 + DescribeSwitch(instrument),
             waits,
         }, McpHelpers.JsonOptions);
         return notice is null || notice.Value.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
