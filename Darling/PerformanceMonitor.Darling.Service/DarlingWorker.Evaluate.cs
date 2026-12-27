@@ -1253,7 +1253,11 @@ public sealed partial class DarlingWorker
             }
 
             var wasActive = _activePgDeadlockAlert.TryGetValue(key, out var activeBefore) && activeBefore;
-            _activePgDeadlockAlert[key] = decision.Active;
+            _activePgDeadlockAlert[key] = decision.Active || wasActive;
+            if (decision.Active)
+            {
+                RememberPgReading(_newestPgDeadlockReading, key, rows.Max(r => (DateTime?)r.OccurredAtUtc));
+            }
 
             if (decision.Fire)
             {
@@ -1374,8 +1378,10 @@ public sealed partial class DarlingWorker
             }
             else if (!decision.Active && wasActive)
             {
-                await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, OpenEngineAlerts.DeadlocksClearedTitle,
-                    $"{snapshot.ServerName}: No deadlocks in the last hour");
+                await ResolvePgWhenRecheckedAsync(
+                    _activePgDeadlockAlert, _newestPgDeadlockReading, snapshot, runtime.ServerId, metricName,
+                    OpenEngineAlerts.DeadlocksClearedTitle, $"{snapshot.ServerName}: No deadlocks in the last hour",
+                    PgDeadlocksCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, cancellationToken);
             }
         }
         catch (OperationCanceledException)
@@ -1868,7 +1874,11 @@ public sealed partial class DarlingWorker
             }
 
             var wasActive = wasActiveBefore;
-            _activePgBlockingAlert[key] = decision.Active;
+            _activePgBlockingAlert[key] = decision.Active || wasActive;
+            if (decision.Active)
+            {
+                RememberPgReading(_newestPgBlockingReading, key, worstPerRoot.Max(r => (DateTime?)r.CapturedAt));
+            }
 
             if (decision.Fire)
             {
@@ -1939,8 +1949,10 @@ public sealed partial class DarlingWorker
             }
             else if (!decision.Active && wasActive)
             {
-                await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, OpenEngineAlerts.BlockingClearedTitle,
-                    BlockingPageRule.ClearedMessage(snapshot.ServerName, threshold, waitBarSeconds));
+                await ResolvePgWhenRecheckedAsync(
+                    _activePgBlockingAlert, _newestPgBlockingReading, snapshot, runtime.ServerId, metricName,
+                    OpenEngineAlerts.BlockingClearedTitle, BlockingPageRule.ClearedMessage(snapshot.ServerName, threshold, waitBarSeconds),
+                    PgBlockingCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, cancellationToken);
                 readClock.Restart();
             }
             else if (BlockingPageRule.IsHeldBack(count, threshold, worstWaitMs, waitBarSeconds, wasActive, suppressed: false))
@@ -2012,6 +2024,45 @@ public sealed partial class DarlingWorker
     /// servers whose sweeps stretch.
     /// </summary>
     private const int PgLongRunningQueryRecencyMinutes = ServerHealthThresholds.CollectionStoppedMinutesDefault;
+
+    /// <summary>Keeps the time of the newest reading an open PostgreSQL alert counted. It never moves back (#13785).</summary>
+    private static void RememberPgReading(ConcurrentDictionary<string, DateTime> newestReading, string key, DateTime? readingUtc)
+    {
+        if (readingUtc is { } reading)
+        {
+            newestReading.AddOrUpdate(key, reading, (_, known) => reading > known ? reading : known);
+        }
+    }
+
+    /// <summary>
+    /// Ends an open PostgreSQL alert whose read came back clean, once <paramref name="collectorName"/> looked again after the newest
+    /// reading the alert counted (#13785). Until then the alert stays open, up to <see cref="RunnableQueueEvaluator.StaleIncidentMinutes"/>
+    /// past <paramref name="reachMinutes"/>, the reach of the alert's read. Then it resolves with that reason.
+    /// The caller leaves the active flag set, so a failed run log read keeps the alert open.
+    /// </summary>
+    private async Task ResolvePgWhenRecheckedAsync(
+        ConcurrentDictionary<string, bool> active, ConcurrentDictionary<string, DateTime> newestReading,
+        AlertServerSnapshot snapshot, int serverId, string metricName, string title, string message,
+        string collectorName, int reachMinutes, DateTime now, CancellationToken cancellationToken)
+    {
+        var key = snapshot.ServerKey;
+        if (newestReading.TryGetValue(key, out var readingUtc)
+            && !await CollectorWatchReader.LookedAgainAsync(_postgres!, serverId, collectorName, readingUtc, now, cancellationToken))
+        {
+            var limitMinutes = reachMinutes + RunnableQueueEvaluator.StaleIncidentMinutes;
+            if (now - readingUtc < TimeSpan.FromMinutes(limitMinutes))
+            {
+                return;
+            }
+
+            message = string.Create(CultureInfo.InvariantCulture,
+                $"{snapshot.ServerName}: {metricName} alert resolved - no later run of the {collectorName} collector succeeded in {limitMinutes} minutes, so it could not be re-checked");
+        }
+
+        active[key] = false;
+        newestReading.TryRemove(key, out _);
+        await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, title, message);
+    }
 
     /// <summary>
     /// The tier a PostgreSQL "Long-Running Query" fire wears (#3653): Warning only, for the reason
@@ -2085,10 +2136,12 @@ public sealed partial class DarlingWorker
 
             var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
             var wasActive = _activePgLongRunningQueryAlert.TryGetValue(key, out var activeBefore) && activeBefore;
-            _activePgLongRunningQueryAlert[key] = rows.Count > 0;
+            _activePgLongRunningQueryAlert[key] = rows.Count > 0 || wasActive;
 
             if (rows.Count > 0)
             {
+                RememberPgReading(_newestPgLongRunningQueryReading, key, rows[0].NewestSampleUtc);
+
                 /* #7086: the page must come from a capture the collector took within the larger of its last two cycles and 10 minutes. The table
                    is an exception table and the read's recency bound is the fleet's staleness bound (30 minutes), so a
                    16-minute-old capture used to page again for a query that had long since ended. The cadence is the
@@ -2212,8 +2265,10 @@ public sealed partial class DarlingWorker
             }
             else if (wasActive)
             {
-                await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, "Long-Running Queries Cleared",
-                    $"{snapshot.ServerName}: No queries over threshold");
+                await ResolvePgWhenRecheckedAsync(
+                    _activePgLongRunningQueryAlert, _newestPgLongRunningQueryReading, snapshot, runtime.ServerId, metricName,
+                    "Long-Running Queries Cleared", $"{snapshot.ServerName}: No queries over threshold",
+                    PgSessionStatesCollector.Instance.Name, PgLongRunningQueryRecencyMinutes, now, cancellationToken);
             }
         }
         catch (OperationCanceledException)
