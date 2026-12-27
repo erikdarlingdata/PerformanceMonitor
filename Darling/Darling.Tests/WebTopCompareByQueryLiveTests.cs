@@ -739,7 +739,7 @@ public sealed class WebTopCompareByQueryLiveTests
             Assert.Equal("READ_ONLY", full.GetProperty("state").GetString());
             Assert.Equal(1, full.GetProperty("times").GetInt32());
             Assert.False(full.GetProperty("counts_compare").GetBoolean());
-            Assert.Equal(hours == 24 ? noon : null, full.GetProperty("from").ValueKind == JsonValueKind.Null ? null : full.GetProperty("from").GetDateTime().ToUniversalTime());
+            Assert.Equal(hours == 24 ? noon : (DateTime?)null, full.GetProperty("from").ValueKind == JsonValueKind.Null ? (DateTime?)null : full.GetProperty("from").GetDateTime().ToUniversalTime());
             Assert.Equal(JsonValueKind.Null, full.GetProperty("until").ValueKind);
         }
     }
