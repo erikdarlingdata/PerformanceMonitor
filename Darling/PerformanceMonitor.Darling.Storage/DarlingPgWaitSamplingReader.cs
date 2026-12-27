@@ -73,23 +73,50 @@ public static class DarlingPgWaitSamplingReader
        An extension-arm K1 holds every key the profile had, up to 500, so a series with no row at K1 was not in the profile then, whatever rows it has
        before K1: it is differenced from 0 under 500 keys and from its first row after K1 at 500 (the cap may have cut it). A sampler K1 holds a series
        only when it moved there or the capture is a full one, so its base is the series' newest row in the lookback (StartingReading). A profile reset
-       keeps its own rule: a newest reading below the base is the whole newest reading. */
-    public const string FirstSnapshotCte = """
+       keeps its own rule: a newest reading below the base is the whole newest reading.
+
+       The two instruments' counts are different counters (#13412), told apart by sampled_ms. run_after is the last capture the OTHER instrument than the
+       window's newest one wrote, from the lookback on ('-infinity' with none), and K1 is the first capture after it. Every scan that differences rows
+       starts after run_after. The sampler starts from an empty tally after the extension, so its K1 after a switch inside the window holds every
+       series and follows the dense rule (sampler_capture false). */
+    public const string FirstSnapshotCte = $$"""
         first_snapshot AS (
             SELECT s.first_at,
+                   s.run_after,
                    count(k.collection_time) AS key_count,
-                   count(k.sampled_ms) > 0 AS sampler_capture
+                   (count(k.sampled_ms) > 0 AND s.run_after < $2) AS sampler_capture
             FROM (
-                SELECT min(collection_time) AS first_at
-                FROM pg_wait_sampling
-                WHERE server_id = $1
-                AND   collection_time >= $2
-                AND   collection_time <= $3
+                SELECT r.run_after,
+                       (SELECT min(collection_time)
+                        FROM pg_wait_sampling
+                        WHERE server_id = $1
+                        AND   collection_time >= $2
+                        AND   collection_time > r.run_after
+                        AND   collection_time <= $3) AS first_at
+                FROM (
+                    SELECT coalesce(max(collection_time), '-infinity'::timestamp) AS run_after
+                    FROM pg_wait_sampling
+                    WHERE server_id = $1
+                    AND   collection_time >= $2::timestamp - interval '{{PgWaitSamplingLookback.Minutes}} minutes'
+                    AND   collection_time <= $3
+                    AND   (sampled_ms IS NOT NULL) <> (
+                        SELECT n.sampled_ms IS NOT NULL
+                        FROM (
+                            SELECT sampled_ms
+                            FROM pg_wait_sampling
+                            WHERE server_id = $1
+                            AND   collection_time >= $2
+                            AND   collection_time <= $3
+                            ORDER BY collection_time DESC
+                            LIMIT 1
+                        ) AS n
+                    )
+                ) AS r
             ) AS s
             LEFT JOIN pg_wait_sampling AS k
                 ON  k.server_id = $1
                 AND k.collection_time = s.first_at
-            GROUP BY s.first_at
+            GROUP BY s.first_at, s.run_after
         )
         """;
 
@@ -210,6 +237,7 @@ public static class DarlingPgWaitSamplingReader
             CROSS JOIN first_snapshot AS f
             WHERE server_id = $1
             AND   collection_time >= $2::timestamp - interval '{{PgWaitSamplingLookback.Minutes}} minutes'
+            AND   collection_time > f.run_after
             AND   collection_time <= $3
             GROUP BY event_type, event, query_id
         ),
@@ -284,8 +312,55 @@ public static class DarlingPgWaitSamplingReader
         AND   state_key = 'instrument'
         """;
 
-    /// <summary>The recorded instrument and when the collector last recorded it (UTC), or null.</summary>
-    public sealed record WaitInstrumentState(string Instrument, DateTime RecordedAtUtc);
+    /// <summary>
+    /// The instrument that wrote a window's newest rows (#13454), its newest capture there, and the first capture after a switch inside the
+    /// window (#13412), null without one. No row when the window holds no capture.
+    /// </summary>
+    public const string RangeInstrumentSql = $$"""
+        WITH {{FirstSnapshotCte}}
+        SELECT n.sampled_ms IS NOT NULL AS is_sampler,
+               n.collection_time,
+               CASE WHEN f.run_after >= $2 THEN f.first_at END AS changed_at
+        FROM first_snapshot AS f
+        CROSS JOIN (
+            SELECT sampled_ms, collection_time
+            FROM pg_wait_sampling
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            ORDER BY collection_time DESC
+            LIMIT 1
+        ) AS n
+        """;
+
+    /// <summary>The instrument, when it was last recorded (UTC), and when it took over inside the window asked about (UTC), or null.</summary>
+    public sealed record WaitInstrumentState(string Instrument, DateTime RecordedAtUtc, DateTime? ChangedAtUtc = null);
+
+    /// <summary>Runs <see cref="RangeInstrumentSql"/>. A window with no capture answers the collector's own record (<see cref="InstrumentSql"/>).</summary>
+    public static async Task<WaitInstrumentState?> GetWaitInstrumentAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using (var command = postgres.CreateCommand(RangeInstrumentSql))
+        {
+            command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                return new WaitInstrumentState(
+                    reader.GetBoolean(0) ? PgWaitInstrument.ServiceSampled : PgWaitInstrument.ExtensionSampled,
+                    DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
+                    reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
+            }
+        }
+
+        return await GetWaitInstrumentAsync(postgres, serverId, cancellationToken);
+    }
 
     /// <summary>Runs <see cref="InstrumentSql"/>. An unrecognised token is returned as-is; the tool decides
     /// whether to echo it.</summary>
@@ -458,7 +533,7 @@ public static class DarlingPgWaitSamplingReader
         try
         {
             var byQuery = await GetStatementWaitsAsync(postgres, serverId, startUtc, endUtc, queryIds, cancellationToken);
-            var instrument = await GetWaitInstrumentAsync(postgres, serverId, cancellationToken);
+            var instrument = await GetWaitInstrumentAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
             var firstReading = await GetFirstReadingAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
             /* The sampler is off for this window when it made no collection in it and either never recorded an instrument or last recorded one before the
                window began. The instrument row is kept forever, so a sampler that ran once and stopped must not read as one that ran and saw nothing of
@@ -508,6 +583,7 @@ public static class DarlingPgWaitSamplingReader
             CROSS JOIN first_snapshot AS f
             WHERE server_id = $1
             AND   collection_time >= $2::timestamp - interval '{{PgWaitSamplingLookback.Minutes}} minutes'
+            AND   collection_time > f.run_after
             AND   collection_time <= $3
             AND   query_id = ANY($4)
             GROUP BY event_type, event, query_id
@@ -525,13 +601,12 @@ public static class DarlingPgWaitSamplingReader
         WHERE e.newest_sample_count IS NOT NULL
         """;
 
-    /// <summary>The server's first collection in the window, over every statement: where the sampler's coverage of the window starts (#12055).</summary>
-    public const string FirstReadingSql = """
-        SELECT min(collection_time)
-        FROM pg_wait_sampling
-        WHERE server_id = $1
-        AND   collection_time >= $2
-        AND   collection_time <= $3
+    /// <summary>The server's first counted collection in the window, over every statement: where the sampler's coverage of the window starts
+    /// (#12055), after the last switch of instrument (#13412).</summary>
+    public const string FirstReadingSql = $$"""
+        WITH {{FirstSnapshotCte}}
+        SELECT first_at
+        FROM first_snapshot
         """;
 
     /// <summary>Runs <see cref="FirstReadingSql"/>: the UTC time of the sampler's first collection in the window, or null when it made none.</summary>
