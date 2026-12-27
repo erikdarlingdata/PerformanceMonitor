@@ -328,17 +328,16 @@ public partial class RemoteCollectorService
                 ? await databaseListOverride(server, cancellationToken)
                 : await GetAzureDatabaseListAsync(server, cancellationToken);
 
-            /* The long-query trace leaves a database monitored as its own server to that registration, and never
-               keeps a session in master, so its read does too (LongQueryCompletionsCollector.SkipsSeparatelyMonitoredDatabases).
-               A logical server lists master beside its user databases. master goes first and is not counted as
-               listed: the note below speaks of user databases, and a list of master alone has none to blame it on
-               (#4961). Other collectors read the list as it came. */
+            /* A logical server lists master beside its user databases. A collector that skips master takes it out first
+               and does not count it as listed: the note below speaks of user databases, and a list of master alone has
+               none to blame it on (#4961). A collector that skips the databases monitored as their own servers leaves
+               them to those registrations. Mirrors Darling. */
             var listedDatabaseCount = databases.Count;
 
-            /* #6312: an XE read (attention, blocked_process_report) is of a database-scoped session, which an
+            /* #6312: an XE read (attention, blocked_process_report, long_query_completions) is of a database-scoped session, which an
                Azure SQL Database master cannot host. Reading it answered "XE session is not running" on every sweep and
                counted master as a failed database, so a healthy server carried a failure note and a real failure hid
-               behind it. Left out and not counted as listed, like the long-query read below. Mirrors Darling. */
+               behind it. Mirrors Darling. */
             if (definition.SkipsMasterDatabase)
             {
                 databases = AzureSweepScope.WithoutMaster(databases);
@@ -347,8 +346,6 @@ public partial class RemoteCollectorService
 
             if (definition.SkipsSeparatelyMonitoredDatabases)
             {
-                databases = databases.FindAll(LongQueryTraceDatabases.CanHoldSession);
-                listedDatabaseCount = databases.Count;
                 databases = WithoutSeparatelyMonitoredDatabases(server, databases);
             }
 
