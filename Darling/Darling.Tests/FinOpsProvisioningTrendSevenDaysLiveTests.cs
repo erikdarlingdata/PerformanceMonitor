@@ -276,7 +276,7 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         var row = (await DarlingFinOpsInventoryReader.GetServerInventoryAsync(dataSource, 30, cancellationToken: ct)).Single(r => r.ServerId == ServerId);
         var facts = await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(dataSource, ServerId, 30, ct);
 
-        Assert.Equal((role, verdict, role), (row.AgReplicaRole, metrics[ServerId].ProvisioningStatus, facts!.AgReplicaRole));
+        Assert.Equal((role, verdict, role), (row.AgReplicaRole, metrics[ServerId].ProvisioningStatus, facts?.AgReplicaRole));
     });
 
     private static DateTime[] SevenDays(DateTime today) => Enumerable.Range(0, 7).Select(i => today.AddDays(i - 6)).ToArray();
