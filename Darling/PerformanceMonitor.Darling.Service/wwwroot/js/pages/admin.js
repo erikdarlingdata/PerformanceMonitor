@@ -979,7 +979,7 @@ async function buildServers(body, generation) {
 const ENGINE_TEXT = { sqlserver: "SQL Server", postgres: "PostgreSQL" };
 const ENGINE_LOCKED = "The engine cannot be changed. Add it as a new server and remove this one.";
 const POSTGRES_NOTE = "PostgreSQL targets use username and password. A blank Database connects to 'postgres'.";
-const POSTGRES_ENCRYPTION_TIP = "The maintenance database is read by the cluster-wide collectors. Encryption maps to sslmode: Optional is prefer. Mandatory or Strict is verify-full, or require when 'Trust server certificate' is checked, typically needed for Aurora.";
+const POSTGRES_ENCRYPTION_TIP = "The maintenance database is read by the cluster-wide collectors. Encryption maps to sslmode: Optional is prefer. Mandatory or Strict is verify-full, or require when 'Trust server certificate' is checked. That box encrypts the connection but does not check that the server is the right one. To keep the check on Amazon RDS or Aurora, add the provider's certificate authority to the trust store of the computer that runs the Darling service. Google Cloud needs that too, and a connection by the name in the certificate.";
 /* The info mark that holds the longer text, reachable by keyboard. */
 const infoTip = (text) => el("span", { class: "info-tip", tabindex: "0", role: "img", title: text, "aria-label": text, text: " \u24d8" });
 const MANAGED_IDENTITY_NOTE = "Needs the Darling service on an Azure resource with a managed identity.";
