@@ -278,6 +278,11 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
         /* Always log the alert, regardless of channel status (EmailAlertService.cs:82-94). */
         string? contextJson = context is not null ? AlertContextSerializer.Serialize(context) : null;
+        if (outcome.Subject is { } subject)
+        {
+            contextJson = AlertResolutionRecords.FireContextJson(contextJson, subject);
+        }
+
         var record = new AlertHistoryRecord(
             outcome.ServerKey, outcome.ServerName, outcome.MetricName,
             currentValue, outcome.ThresholdValue,
@@ -388,7 +393,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     {
         lock (_deliveredFires)
         {
-            if (resolution.SubjectDedupKey is { } subject)
+            if (resolution.Subject is { } subject)
             {
                 _deliveredFires.Remove((resolution.ServerKey, resolution.MetricName, subject), out var own);
                 return own;
@@ -452,7 +457,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         var genericDedupKey = result.GenericDedupKey;
         lock (_deliveredFires)
         {
-            var key = (outcome.ServerKey, outcome.MetricName, outcome.SubjectDedupKey);
+            var key = (outcome.ServerKey, outcome.MetricName, outcome.Subject);
             if (!_deliveredFires.TryGetValue(key, out var fire))
             {
                 fire = new DeliveredFire(now)
@@ -833,7 +838,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         try
         {
             history = await reader.GetOpenDeliveredFiresAsync(
-                resolution.ServerKey, resolution.MetricName, resolution.Title, resolution.SubjectDedupKey, cancellationToken);
+                resolution.ServerKey, resolution.MetricName, resolution.Title, resolution.Subject, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

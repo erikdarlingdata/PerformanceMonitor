@@ -25,6 +25,9 @@ public static class AlertResolutionRecords
     /// <summary>The member that names the one subject a resolution row closes (#13440). A row without it closes the whole metric.</summary>
     public const string ResolvesSubjectMember = "ResolvesSubject";
 
+    /// <summary>The member of a fire row's <c>context_json</c> that names the one subject the fire is about (#13440).</summary>
+    public const string FiredSubjectMember = "FiredSubject";
+
     /// <summary>The metric a stored row's <c>context_json</c> says it resolves; null when it names none.</summary>
     public static string? ReadResolves(string? contextJson)
     {
@@ -61,34 +64,45 @@ public static class AlertResolutionRecords
         NumericCurrentValue: null, NumericThresholdValue: null,
         Delivery: AlertDelivery.NoChannelApplies(),
         Muted: false, DetailText: SensitiveStatements.Text(resolution.Message),
-        ContextJson: ResolutionContextJson(contextJson, resolution.MetricName, resolution.SubjectDedupKey));
+        ContextJson: ResolutionContextJson(contextJson, resolution.MetricName, resolution.Subject));
 
     /// <summary>
     /// A resolution row's <c>context_json</c>: the caller's context plus <see cref="ResolvesMember"/> naming the
     /// FIRING metric, because the row's <c>metric_name</c> is the resolution title ("CPU Resolved").
     /// A context that is not a JSON object is replaced.
     /// </summary>
-    public static string ResolutionContextJson(string? contextJson, string metricName, string? subjectDedupKey = null)
+    public static string ResolutionContextJson(string? contextJson, string metricName, string? subject = null)
     {
-        JsonObject node;
+        var node = ObjectOf(contextJson);
+        node[ResolvesMember] = metricName;
+        if (subject is not null)
+        {
+            node[ResolvesSubjectMember] = subject;
+        }
+
+        return node.ToJsonString();
+    }
+
+    /// <summary>A fire row's <c>context_json</c>: the fire's context plus <see cref="FiredSubjectMember"/>.</summary>
+    public static string FireContextJson(string? contextJson, string subject)
+    {
+        var node = ObjectOf(contextJson);
+        node[FiredSubjectMember] = subject;
+        return node.ToJsonString();
+    }
+
+    private static JsonObject ObjectOf(string? contextJson)
+    {
         try
         {
-            node = string.IsNullOrWhiteSpace(contextJson)
+            return string.IsNullOrWhiteSpace(contextJson)
                 ? new JsonObject()
                 : JsonNode.Parse(contextJson) as JsonObject ?? new JsonObject();
         }
         catch (JsonException)
         {
-            /* A resolution context that is not JSON is replaced: the caller's text, not a store read. */
-            node = new JsonObject();
+            /* A context that is not JSON is replaced: the caller's text, not a store read. */
+            return new JsonObject();
         }
-
-        node[ResolvesMember] = metricName;
-        if (subjectDedupKey is not null)
-        {
-            node[ResolvesSubjectMember] = subjectDedupKey;
-        }
-
-        return node.ToJsonString();
     }
 }

@@ -326,8 +326,8 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Equal("sent", row.ResolutionOutcome);
     }
 
-    /// <summary>#13440: two subjects of one metric each open an incident. The clear of one resolves only its own, and a clear
-    /// with no subject resolves every incident still open.</summary>
+    /// <summary>#13440: two subjects of one metric each open an incident. The clear of one resolves only its own, under every key
+    /// it was sent with (a rename changes the key), and a clear with no subject resolves every incident still open.</summary>
     [Fact]
     public async Task TheClearOfOneSubject_LeavesTheOtherSubjectsIncidentOpen()
     {
@@ -338,12 +338,12 @@ public sealed class AlertResolutionDeliveryTests
         config.Webhooks.PagerDutyRoutingKey = "rk-test";
         config.Webhooks.PagerDutyAutoResolve = true;
         var rig = Rig.Build(config, pagerDuty);
-        AlertOutcome Fire(string subject) => new(
+        AlertOutcome Fire(string subject, string server = "old-name") => new(
             ServerKey, Server, metric, "5", "1",
-            Context: new AlertContext { Incidents = new List<AlertIncident> { new(subject, new[] { subject }) } },
+            Context: new AlertContext { Incidents = new List<AlertIncident> { new($"{server}/{subject}", new[] { subject }) } },
             DetailText: null, NumericCurrentValue: 5, NumericThresholdValue: 1, Muted: false, Severity: null)
         {
-            SubjectDedupKey = subject,
+            Subject = subject,
         };
         AlertResolution Clear(string? subject) => new(ServerKey, Server, metric, "PgBouncer Clear", "no client is waiting", subject);
         List<string> Resolved() => pagerDuty.Select(p => JsonDocument.Parse(p).RootElement)
@@ -355,11 +355,12 @@ public sealed class AlertResolutionDeliveryTests
             await rig.Deliverer.DeliverAsync(Fire(subject), ct);
         }
 
+        await rig.Deliverer.DeliverAsync(Fire("pool-a", "new-name"), ct);
         await rig.Deliverer.DeliverResolutionAsync(Clear("pool-a"), cancellationToken: ct);
-        Assert.Equal(new[] { "pool-a" }, Resolved());
+        Assert.Equal(new[] { "new-name/pool-a", "old-name/pool-a" }, Resolved().Order());
 
         await rig.Deliverer.DeliverResolutionAsync(Clear(null), cancellationToken: ct);
-        Assert.Equal(new[] { "pool-a", "pool-b", "pool-c" }, Resolved().Order());
+        Assert.Equal(new[] { "new-name/pool-a", "old-name/pool-a", "old-name/pool-b", "old-name/pool-c" }, Resolved().Order());
     }
 
     /// <summary>With <c>pagerduty_auto_resolve</c> off, PagerDuty behaves as today: the fire triggers, the clear posts

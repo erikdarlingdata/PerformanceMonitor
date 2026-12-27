@@ -87,7 +87,8 @@ public sealed class AlertResolutionRestartLiveTests
     }
 
     /// <summary>#13440: two subjects of one metric fired before the restart. Each clear is handled by a new deliverer and resolves
-    /// only its own PagerDuty and generic webhook key, and the first clear's row does not close the second subject.</summary>
+    /// only its own PagerDuty and generic webhook key, and the first clear's row does not close the second subject. A fire row that
+    /// names no subject (written by an older version) is closed by a subject's clear.</summary>
     [Fact]
     public async Task AClearAfterARestart_ResolvesOnlyItsOwnSubject_AndTheNextSubjectCanStillClear()
     {
@@ -137,8 +138,8 @@ public sealed class AlertResolutionRestartLiveTests
                 await before.DeliverAsync(
                     Fire("subject-host", metric) with
                     {
-                        Context = new AlertContext { Incidents = new List<AlertIncident> { new(subject, new[] { subject }) } },
-                        SubjectDedupKey = subject,
+                        Context = new AlertContext { Incidents = new List<AlertIncident> { new($"old-name/{subject}", new[] { subject }) } },
+                        Subject = subject,
                     }, ct);
             }
 
@@ -148,10 +149,21 @@ public sealed class AlertResolutionRestartLiveTests
                 await Start().DeliverResolutionAsync(
                     new AlertResolution(ServerKey, "subject-host", metric, "PgBouncer Clear", "no client is waiting", subject),
                     cancellationToken: ct);
-                expected.Add(subject);
+                expected.Add($"old-name/{subject}");
                 Assert.Equal(expected, Keys(pagerDuty, "event_action", "resolve", "dedup_key"));
                 Assert.Equal(expected, Keys(generic.Bodies, "status", "resolved", "key"));
             }
+
+            const string olderMetric = "Patroni Member Down";
+            await before.DeliverAsync(
+                Fire("subject-host", olderMetric) with
+                {
+                    Context = new AlertContext { Incidents = new List<AlertIncident> { new("older-row", new[] { "member-a" }) } },
+                }, ct);
+            await Start().DeliverResolutionAsync(
+                new AlertResolution(ServerKey, "subject-host", olderMetric, "Patroni Clear", "the member is back", "member-a"),
+                cancellationToken: ct);
+            Assert.Equal("older-row", Keys(pagerDuty, "event_action", "resolve", "dedup_key").Last());
 
             bodySucceeded = true;
         }
