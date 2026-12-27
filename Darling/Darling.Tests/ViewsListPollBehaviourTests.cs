@@ -203,6 +203,22 @@ public sealed class ViewsListPollBehaviourTests
         }
     }
 
+    [Theory]
+    [InlineData("sqlserver")]
+    [InlineData("postgres")]
+    public void AReadyMadeDashboard_IsNamedByTheDisplayName_AndReadsByTheAddress(string engine)
+    {
+        var made = Run().GetProperty("named").GetProperty(engine);
+        var texts = Strings(made.GetProperty("texts"));
+        Assert.NotEmpty(texts);
+        Assert.All(texts, t => Assert.Contains("Orders", t, System.StringComparison.Ordinal));
+        Assert.All(texts, t => Assert.DoesNotContain("10.0.0.4", t, System.StringComparison.Ordinal));
+        var servers = Strings(made.GetProperty("servers"));
+        Assert.NotEmpty(servers);
+        Assert.All(servers, s => Assert.Equal("10.0.0.4", s));
+        Assert.Contains("Orders", made.GetProperty("taken").GetString()!, System.StringComparison.Ordinal);
+    }
+
     [Fact]
     public void APollThatLeavesTheEngineAlone_KeepsTheDashboardButtons() =>
         Assert.True(Run().GetProperty("engines").GetProperty("chipKept").GetBoolean());

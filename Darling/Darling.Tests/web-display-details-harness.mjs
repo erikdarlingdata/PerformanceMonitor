@@ -67,6 +67,32 @@ out.sequenceLeft = cellOf(PG_SEQUENCE_CAPACITY_COLUMNS, [sequence], "Values Left
 out.sequenceBand = cellOf(PG_SEQUENCE_CAPACITY_COLUMNS, [sequence], "Band");
 out.bloatSize = cellOf(PG_INDEX_BLOAT_COLUMNS, [{ schema_name: "s", table_name: "t", index_name: "i", index_bytes: 209715, estimated_reclaimable_bytes: null }], "Size");
 out.bloatReclaimable = cellOf(PG_INDEX_BLOAT_COLUMNS, [{ schema_name: "s", table_name: "t", index_name: "i", index_bytes: 209715, estimated_reclaimable_bytes: null }], "Reclaimable");
+/* #13732: one row writes its durations one way, and an unmeasured one is a dash. */
+{
+  const row = { peak_xact_duration_ms: 9000000, peak_xact_duration: "2.5h", peak_state_duration_ms: 9000000, peak_state_duration: "2.5h", backend_age_ms: -1, backend_age: "not measured", peak_query_duration_ms: 9000000 };
+  out.durations = Object.fromEntries(["Peak Xact", "Peak State", "Peak Query", "Backend Age"].map((label) => [label, cellOf(PG_SESSION_STATE_COLUMNS, [row], label).text]));
+}
+/* #13732: a tile whose value can be long wraps, so its text is not cut. */
+{
+  const shared = await import(pathToFileURL(root + "/pages/server-tabs/shared.js").href);
+  const activity = await import(pathToFileURL(root + "/pages/server-tabs/pg-activity.js").href);
+  const { PG_IO_SUMMARY_STATS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-io.js").href);
+  const sqlMemory = await import(pathToFileURL(root + "/pages/server-tabs/sql-memory.js").href);
+  const finops = await import(pathToFileURL(root + "/pages/finops/utilization.js").href);
+  const long = "a_replication_slot_with_a_long_name";
+  const cuts = (stats, data) => VIZ.stat(data, { stats }).findAll((n) => n.classes.has("cut")).map((n) => n.textContent);
+  out.cutTiles = [
+    ...cuts(shared.PG_SLOT_STATS.filter((s) => s.key === "worst_slot"), { worst_slot: long }),
+    ...cuts(shared.PG_STANDBY_STATS.filter((s) => s.key === "standby.captured_at"), { standby: { captured_at: "2026-11-05T17:30:00Z" } }),
+    ...cuts(shared.PG_AUTOVACUUM_STATS.filter((s) => s.key === "worst_table"), { worst_table: long }),
+    ...cuts(shared.PG_WRAPAROUND_STATS.filter((s) => s.key === "worst_database"), { worst_database: long }),
+    ...cuts(activity.PG_BLOCKING_STATS.filter((s) => s.key === "worst_chain_root_state"), { worst_chain_root_state: long }),
+    ...cuts(activity.PG_DATABASE_STATS.filter((s) => s.key === "top_spiller"), { top_spiller: long }),
+    ...cuts(PG_IO_SUMMARY_STATS.filter((s) => s.key === "busiest_by_read_time"), { busiest_by_read_time: long }),
+    ...cuts(sqlMemory.MEMORY_STATS.filter((s) => s.key === "sql_memory_model"), { sql_memory_model: long }),
+    ...cuts(finops.MEMORY_STATS.filter((s) => s.key === "sql_memory_model"), { sql_memory_model: long }),
+  ];
+}
 out.pid = cellOf(PG_SESSION_STATE_COLUMNS, [{ pid: 5828 }], "PID");
 out.queryId = cellOf(QUERY_STORE_COLUMNS, [{ query_id: 5568, plan_id: 7712 }], "Query ID");
 out.planId = cellOf(QUERY_STORE_COLUMNS, [{ query_id: 5568, plan_id: 7712 }], "Plan ID");

@@ -1593,7 +1593,7 @@ export function pgSeverityWord(token) {
 const PG_SEVERITY_TILE = { key: "worst_severity", label: "Severity", display: (d) => pgSeverityWord(d.worst_severity), small: true };
 
 export const PG_WRAPAROUND_STATS = [
-  { key: "worst_database", label: "Closest to wraparound", format: "text", small: true },
+  { key: "worst_database", label: "Closest to wraparound", format: "text", small: true, wrap: true },
   PG_SEVERITY_TILE,
   { key: "worst_pct_toward_wraparound", label: "Toward wraparound (%)", format: "num2" },
 ];
@@ -1617,7 +1617,7 @@ export const PG_SLOT_STATS = [
   { key: "slot_count", label: "Slots", format: "int" },
   { key: "inactive_count", label: "Inactive", format: "int" },
   { key: "total_retained_wal_gb", label: "Retained WAL (GB)", format: "num2" },
-  { key: "worst_slot", label: "Worst slot", format: "text", small: true },
+  { key: "worst_slot", label: "Worst slot", format: "text", small: true, wrap: true },
   PG_SEVERITY_TILE,
 ];
 
@@ -1631,14 +1631,14 @@ export const PG_STANDBY_STATS = [
   { key: "conflict_cancels.total", label: "Queries cancelled", format: "int" },
   { key: "window.samples_receiver_not_streaming", label: "Samples not streaming", format: "int" },
   { key: "window.samples_replay_paused", label: "Samples replay paused", format: "int" },
-  { key: "standby.captured_at", label: "Sampled", format: "time", small: true },
+  { key: "standby.captured_at", label: "Sampled", format: "time", small: true, wrap: true },
 ];
 
 export const PG_AUTOVACUUM_STATS = [
   { key: "past_threshold_count", label: "Past threshold", format: "int" },
   { key: "growing_count", label: "Still growing", format: "int" },
   { key: "autovacuum_disabled_count", label: "Autovacuum off", format: "int" },
-  { key: "worst_table", label: "Worst table", format: "text", small: true },
+  { key: "worst_table", label: "Worst table", format: "text", small: true, wrap: true },
   PG_SEVERITY_TILE,
 ];
 

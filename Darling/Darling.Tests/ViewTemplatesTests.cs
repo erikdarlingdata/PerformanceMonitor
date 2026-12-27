@@ -223,8 +223,6 @@ public sealed class ViewTemplatesTests
         Assert.DoesNotContain("suggestions.map((s) =>", js, StringComparison.Ordinal);
         Assert.DoesNotContain("class: \"hero-chip\", text: s", js, StringComparison.Ordinal);
 
-        Assert.Contains("onClick: () => createFromTemplate(t, select.value, status)", js, StringComparison.Ordinal);
-        Assert.Contains("const res = await api.createView(template.make(server));", js, StringComparison.Ordinal);
         Assert.Contains("location.hash = storeHash(\"#/view/\") + encodeURIComponent(res.data.id);", js, StringComparison.Ordinal);
     }
 
