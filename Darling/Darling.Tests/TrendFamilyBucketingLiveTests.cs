@@ -214,6 +214,69 @@ VALUES ($1, $2, $3, $4, $5, $6)",
         });
     }
 
+    /// <summary>#13535: after a three hour outage the first collection stores older samples under its own collection time. get_cpu_utilization
+    /// counts each in the range it was measured in, whatever the server's clock shows (right, two hours ahead, seven minutes ahead) and with
+    /// or without a UTC stamp on the row.</summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(120, true)]
+    [InlineData(7, true)]
+    [InlineData(-300, false)]
+    [InlineData(-293, false)]
+    public async Task CpuUtilization_SamplesOfALateCollection_CountInTheRangeTheyWereMeasuredIn(int stampAheadMinutes, bool hasUtcStamp)
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var lastBefore = new DateTime(2026, 4, 6, 9, 0, 0);
+            var firstAfter = lastBefore.AddHours(3);
+            foreach (var (collected, measured, cpu) in new[]
+            {
+                (lastBefore, lastBefore.AddSeconds(-30), 10),
+                (firstAfter, firstAfter.AddMinutes(-59), 90),
+                (firstAfter, firstAfter.AddMinutes(-30), 80),
+                (firstAfter, firstAfter.AddSeconds(-30), 20),
+                (firstAfter.AddMinutes(30), firstAfter.AddMinutes(29.5), 30),
+            })
+            {
+                await SeedCpuAsync(connection, ct, collected, measured.AddMinutes(stampAheadMinutes), cpu, otherCpu: 0);
+            }
+
+            if (!hasUtcStamp)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE cpu_utilization_stats SET sample_time_utc = NULL WHERE server_id = $1", ServerId);
+            }
+
+            Assert.Equal((1L, 10), await CpuHourAsync(postgres, "2026-04-06T09:05:00Z"));
+            Assert.Equal((2L, 90), await CpuHourAsync(postgres, "2026-04-06T11:45:00Z"));
+            Assert.Equal((2L, 30), await CpuHourAsync(postgres, "2026-04-06T12:55:00Z"));
+        });
+    }
+
+    /// <summary>#13535: an Azure SQL Database's stamps are the platform's own UTC, so they stand even when the newest row of a collection is
+    /// already 40 minutes old.</summary>
+    [Fact]
+    public async Task CpuUtilization_AnAzureSqlDatabasesLateRows_KeepTheirOwnTime()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1", ServerId);
+            var collected = new DateTime(2026, 4, 6, 12, 0, 0);
+            await SeedCpuAsync(connection, ct, collected, collected.AddMinutes(-55), sqlCpu: 60, otherCpu: 0);
+            await SeedCpuAsync(connection, ct, collected, collected.AddMinutes(-40), sqlCpu: 70, otherCpu: 0);
+
+            Assert.Equal((2L, 70), await CpuHourAsync(postgres, "2026-04-06T11:30:00Z"));
+        });
+    }
+
+    /// <summary>The sample count and the highest CPU get_cpu_utilization answers for the hour that ends at <paramref name="asOf"/>.</summary>
+    private static async Task<(long Samples, int Peak)> CpuHourAsync(NpgsqlDataSource postgres, string asOf)
+    {
+        var root = Root(await DarlingMcpDataTools.GetCpuUtilization(postgres, ServerName, 1, asOf, bucket_minutes: 5));
+        Assert.True(root.TryGetProperty("samples", out var samples), root.GetRawText());
+        var points = samples.EnumerateArray().ToList();
+        return (points.Sum(p => p.GetProperty("samples_in_bucket").GetInt64()), points.Max(p => p.GetProperty("peak_sql_server_cpu").GetInt32()));
+    }
+
     /// <summary>The window of the #11218 tests: 168 hours ending 2026-04-12 06:00, so it opens at 06:00 on 2026-04-05.</summary>
     private const string WeekAsOf = "2026-04-12T06:00:00Z";
 

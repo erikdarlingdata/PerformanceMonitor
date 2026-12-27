@@ -31,12 +31,8 @@ public sealed class McpCpuTools
             var bucketError = TrendBuckets.Resolve(hours_back, bucket_minutes, 1, budget, out var bucketMinutes);
             if (bucketError != null) return bucketError;
 
-            /* sample_time is THIS server's local wall clock (#1262), so the window needs THIS server's
-               clock — not the desktop tab's. See McpServerLocalWindow. Since v63 (#3653 item 13) the offset
-               drives only the pre-rung fallback arm of the window: a row carrying sample_time_utc is selected
-               by that stored UTC instant, offset-free. The emitted sample_time stays the server-local stamp
-               (bucketed in SQL since #3960 — the tool used to average every sample to the minute here), the
-               frame this tool has always published. */
+            /* The points are placed on the time they were measured (#13535) and stamped on THIS server's wall clock (#1262), so the
+               read needs this server's clock, not the desktop tab's. See McpServerLocalWindow. */
             var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId);
 
             var points = await dataService.GetCpuBucketsAsync(resolved.ServerId, hours_back, windowEnd, serverClock, bucketMinutes);
