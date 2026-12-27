@@ -119,6 +119,34 @@ INSERT INTO collect.zz_nostats SELECT g, repeat('x', 200) FROM generate_series(1
         Assert.Equal(new[] { "zz_churn" }, names);
     }
 
+    /// <summary>#13741: the size series keeps the plan dimension and <c>plan_content</c> as one, so the dimension's row has
+    /// no growth of its own while both tables exist.</summary>
+    [Fact]
+    public async Task ThePlanDimensionRow_HasNoGrowthWhilePlanContentExists_AndKeepsItWithout()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13741 live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await ExecAsync(connection, @"
+INSERT INTO collect.store_metrics (metric_time, object_name, object_kind, total_bytes)
+VALUES ((now() AT TIME ZONE 'UTC') - interval '2 days', 'query_plan_dim', 'dimension', 1000),
+       ((now() AT TIME ZONE 'UTC') - interval '1 hour', 'query_plan_dim', 'dimension', 5000)", ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var both = (await DarlingStoreTableHealthReader.GetAsync(dataSource, ct)).Single(r => r.TableName == "query_plan_dim");
+        Assert.Null(both.GrowthBytes7d);
+        Assert.Equal(StoreSelfMetrics.PlanDimGrowthNote, both.GrowthNote);
+
+        await ExecAsync(connection, "DROP TABLE collect.plan_content CASCADE", ct);
+        var alone = (await DarlingStoreTableHealthReader.GetAsync(dataSource, ct)).Single(r => r.TableName == "query_plan_dim");
+        Assert.Equal(4000, alone.GrowthBytes7d);
+        Assert.Null(alone.GrowthNote);
+    }
+
     [Fact]
     public async Task HypertableChunks_RollUpToOneRow_WithTheChunkCount()
     {

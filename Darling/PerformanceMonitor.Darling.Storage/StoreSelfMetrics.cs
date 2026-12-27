@@ -379,20 +379,17 @@ SELECT
     NULL::bigint";
 
     /// <summary>
-    /// The plan dimension's row grows by the day partitions of <c>collect.plan_content</c> (#11516): the legacy table's figures
-    /// <see cref="DimensionInsertSql"/> wrote plus every leaf of the partition tree (the DEFAULT partition included), under the one
-    /// <c>query_plan_dim</c> row and name so the history lines up and the growth alert follows it. Run right after the dimension INSERT
-    /// for the same metric time. A store without the table adds nothing. $1 metric_time.
+    /// The plan dimension's size and row count grow by the day partitions of <c>collect.plan_content</c> (#11516), DEFAULT included, under
+    /// the one <c>query_plan_dim</c> row, so the growth alert follows both. <c>toast_bytes</c> stays the dimension's own, which the
+    /// TOAST slack alert judges (#13741). Run right after the dimension INSERT. A store without the table adds nothing. $1 metric_time.
     /// </summary>
     public const string PlanContentSizeUpdateSql = $@"
 UPDATE collect.store_metrics AS m
 SET    total_bytes = m.total_bytes + p.total_bytes,
-       row_count = CASE WHEN m.row_count IS NULL AND p.row_count IS NULL THEN NULL ELSE coalesce(m.row_count, 0) + coalesce(p.row_count, 0) END,
-       toast_bytes = CASE WHEN m.toast_bytes IS NULL AND p.toast_bytes IS NULL THEN NULL ELSE coalesce(m.toast_bytes, 0) + coalesce(p.toast_bytes, 0) END
+       row_count = CASE WHEN m.row_count IS NULL AND p.row_count IS NULL THEN NULL ELSE coalesce(m.row_count, 0) + coalesce(p.row_count, 0) END
 FROM (
     SELECT coalesce(sum(pg_total_relation_size(t.relid)), 0)::bigint AS total_bytes,
-           sum(CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint END) AS row_count,
-           sum(pg_relation_size(NULLIF(c.reltoastrelid, 0))) AS toast_bytes
+           sum(CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint END) AS row_count
     FROM pg_partition_tree(to_regclass($${PlanContentPartitions.ParentTable}$$)) AS t
     JOIN pg_class AS c ON c.oid = t.relid
     WHERE t.isleaf
@@ -400,6 +397,22 @@ FROM (
 WHERE m.metric_time = $1
 AND   m.object_kind = '{DimensionObjectKind}'
 AND   m.object_name = '{PayloadDimensions.QueryPlanDimTable}'";
+
+    /// <summary>#13741: said wherever the one <c>query_plan_dim</c> figure of the size series is shown. The TOAST figures stay the
+    /// dimension's own, so plan_content's free space cannot hide its slack.</summary>
+    public const string PlanContentSizeNote =
+        "The query_plan_dim size and row count also count the plan_content table. Its TOAST figures do not: plan_content's TOAST "
+        + "is part of that size, and Store Health shows it on the plan_content row.";
+
+    /// <summary>#13741: why the table health row of <c>query_plan_dim</c> has no growth on a store with <c>plan_content</c>.</summary>
+    public const string PlanDimGrowthNote =
+        "No 7-day growth for collect.query_plan_dim alone: the store records it together with collect.plan_content. "
+        + "get_store_metrics with object_name query_plan_dim has the two as one size with its growth.";
+
+    /// <summary>#13741: <see cref="PlanDimGrowthNote"/> for the web and Viewer grids, whose reader has no tool to call.</summary>
+    public const string PlanDimGrowthGridNote =
+        "Stored plans are kept in two tables, query_plan_dim and plan_content, and their growth is recorded as one figure, "
+        + "so neither has its own here.";
 
     /// <summary>
     /// The contrib module that lets the sweep measure <c>toast_live_bytes</c> (#3783). The probe and the MCP reader's

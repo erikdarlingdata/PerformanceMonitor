@@ -70,6 +70,7 @@ public sealed class StoreTableRow
     public DateTime? CountedSinceUtc { get; init; }
     public string Growth7d { get; init; } = "";
     public long? Growth7dSort { get; init; }
+    public string? Growth7dNote { get; init; }
     public string LastVacuum { get; init; } = "";
     public DateTime? LastVacuumUtc { get; init; }
     public string LastAnalyze { get; init; } = "";
@@ -266,6 +267,7 @@ internal static class StoreHealthRows
                 ? growth == 0 ? "flat" : (growth > 0 ? "+" : "-") + PgDisplay.Bytes(Math.Abs(growth))
                 : PgDisplay.NotApplicableText,
             Growth7dSort = r.GrowthBytes7d,
+            Growth7dNote = r.GrowthNote is null ? null : StoreSelfMetrics.PlanDimGrowthGridNote,
             LastVacuum = FleetWideTimestamp(lastVacuum),
             LastVacuumUtc = lastVacuum,
             LastAnalyze = FleetWideTimestamp(lastAnalyze),
