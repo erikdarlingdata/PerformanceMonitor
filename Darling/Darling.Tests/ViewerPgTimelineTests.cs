@@ -41,9 +41,9 @@ public class ViewerPgTimelineTests
             None<DarlingPgCpuUtilizationReader.CpuSample>(),
             new([new(Start.AddHours(1), 1, 0, 5, 0, 0, CounterReset: true, 1)]),
             new([new(Start.AddHours(2), 3, 1, 1, false, Restart: true, 1)]),
-            None<DarlingPgBlockingReader.PgBlockingChainRow>(),
-            None<DarlingPgDeadlockReader.PgDeadlockRow>(),
-            None<DarlingPgServerConfigReader.PgConfigChangeRow>(),
+            new([], Truncated: true),
+            new([], Truncated: true),
+            new([], Truncated: true),
             new([
                 new("app", "table", "public", "orders", null, "altered", null, null, Start.AddHours(5)),
                 new("app", "index", "public", "orders_pkey", "public.orders", "size_jump", null, null, Start.AddHours(4)),
@@ -66,6 +66,9 @@ public class ViewerPgTimelineTests
         Assert.Contains("Lock wait", Assert.Single(rows["logs"].Marks).Text, StringComparison.Ordinal);
         Assert.Equal(new[] { "Size jump index public.orders_pkey on public.orders", "Altered table public.orders" }, rows["schema"].Marks.Select(m => m.Text));
         Assert.Contains("50", rows["schema"].CapNote);
+        Assert.Contains("50", rows["blocking"].CapNote);
+        Assert.Contains("25", rows["deadlocks"].CapNote);
+        Assert.Contains("100", rows["config"].CapNote);
         Assert.Equal(new[] { "Stats reset or crash restart", "Postmaster restart" }, rows["restarts"].Marks.Select(m => m.Text));
     }
 

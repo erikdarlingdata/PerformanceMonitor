@@ -209,12 +209,13 @@ SELECT
             SELECT COALESCE(SUM(GREATEST(sampled.raw_delta, 0)), 0) AS cnt
             FROM
             (
-                SELECT deadlocks - LAG(deadlocks) OVER (PARTITION BY database_name ORDER BY collection_time) AS raw_delta
+                SELECT CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
                 FROM pg_database_stats
                 WHERE server_id = s.server_id
                 AND   collection_time >= $1
                 AND   collection_time <= $2
                 AND   (database_name = ANY (s.ordered_names) OR (s.ordered_null_name AND database_name IS NULL))
+                WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
             ) AS sampled
         ) AS per_server
     ) AS total_deadlocks";

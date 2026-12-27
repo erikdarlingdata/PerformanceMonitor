@@ -409,6 +409,39 @@ public sealed class DarlingMcpSchemaToolsLiveTests
         });
     }
 
+    /// <summary>#13444: of two databases that differ by case alone, the exact spelling answers, in the state rows and in the group sightings.</summary>
+    [Fact]
+    public async Task GetObjectDefinition_NamesThatDifferByCase_TheExactOneAnswers()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            var lower = Db.ToLowerInvariant();
+            var upper = Db.ToUpperInvariant();
+            foreach (var name in new[] { Db, lower })
+            {
+                var write = Write(new[] { Table(10, "Orders", new[] { "Id", "In_" + name }) }, s_t0, baseline: true, by: "baseline");
+                await SchemaVersionStore.ApplyAsync(s.Connection, write with { DatabaseName = name, NewState = write.NewState with { DatabaseName = name } }, ct);
+            }
+
+            /* The third spelling is only a group's: it is exact there, so the state rows that match ignoring case do not answer. */
+            var agKey = new SchemaHistoryKey(null, Guid.NewGuid(), "SalesAg");
+            var other = ServerIdHelper.GetDeterministicHashCode("schema-primary");
+            var group = Write(new[] { Table(10, "Orders", new[] { "Id", "In_" + upper }) }, s_t0, baseline: true, by: "baseline", key: agKey, server: other);
+            await SchemaVersionStore.ApplyAsync(s.Connection, group with { DatabaseName = upper, NewState = group.NewState with { DatabaseName = upper } }, ct);
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct,
+                "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, group_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), s_serverId, ServerName, "SalesAg", upper, agKey.AgGroupId!.Value.ToString("D"));
+
+            foreach (var name in new[] { Db, lower, upper })
+            {
+                var answer = await Parse(Definition(s, ct, "dbo.Orders", database: name));
+                Assert.Equal(name, answer.GetProperty("database_name").GetString());
+                Assert.Contains("In_" + name, Names(answer.GetProperty("columns"), "name"));
+            }
+        });
+    }
+
     /// <summary>An availability group dropped and recreated within the week leaves two group ids for one database: the newest sighting wins.</summary>
     [Fact]
     public async Task AgMemberships_NewestSightingFirst()
@@ -1267,6 +1300,31 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             Assert.Contains("GRANT SELECT", named.GetProperty("selectivity_note").GetString(), StringComparison.Ordinal);
             Assert.Contains("[SalesDb]", named.GetProperty("selectivity_note").GetString(), StringComparison.Ordinal);
             Assert.Contains("9485", named.GetProperty("selectivity_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13442: after a run that did not finish, the stored numbers stay, but they are not called current and the time is the last full read's.</summary>
+    [Fact]
+    public async Task AnUnfinishedRefresh_IsNotCurrent_AndGivesTheLastFullRead()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            await Baseline(s, ct, Table(10, "Orders", new[] { "Id" }));
+            await EnableSelectivityAsync(s, ct);
+            await ColumnStatsStore.ReplaceStatisticsAsync(
+                s.Connection, s_serverId, K(s_key), Db, new[] { StatEntry(10, 1, "Orders", "PK_Orders", new[] { "Id" }, new[] { 0.001 }) }, s_statsRead, ct);
+            var fullRead = s_statsRead.AddMinutes(1);
+            await SeedRunAsync(s, ct, s_key, null);
+            await SeedRunAsync(s, ct, s_key, null, at: fullRead.AddHours(1));
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct, "UPDATE collect.column_stats_runs SET complete = false WHERE collection_time = $1", DarlingMcpTestData.Naive(fullRead.AddHours(1)));
+            await ColumnStatsStore.SaveStateAsync(s.Connection, new ColumnStatsStateRow(s_serverId, Db, K(s_key), null, fullRead.AddHours(1), fullRead), ct);
+
+            var answer = await Parse(Definition(s, ct, "dbo.Orders"));
+
+            Assert.Equal("unfinished", answer.GetProperty("selectivity_status").GetString());
+            Assert.Equal(fullRead, answer.GetProperty("selectivity_checked_at").GetDateTime().ToUniversalTime(), TimeSpan.FromMilliseconds(1));
+            Assert.Equal(JsonValueKind.Object, answer.GetProperty("columns")[0].GetProperty("selectivity").ValueKind);
         });
     }
 

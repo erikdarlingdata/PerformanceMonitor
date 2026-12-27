@@ -311,7 +311,7 @@ public sealed class PgTargetWriteTests
         }
 
         Assert.Contains("CAST(count(*) FILTER (WHERE restart_here) AS integer)           AS postmaster_restart_count", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("postmaster_start_time", PgTargetFactCollector.PgTargetWalVolumeSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("restart_here", PgTargetFactCollector.PgTargetWalVolumeSql, StringComparison.Ordinal);
 
         /* The rule's text: stamps compared on both sides when both carry one, else the older sample's time
            against the newer's start, never NULL. */
@@ -332,8 +332,8 @@ public sealed class PgTargetWriteTests
         Assert.Equal(PgTargetAnomalyDetector.WalVolumeWindowSql, sql);
 
         Assert.Contains("FROM pg_write_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("wal_bytes   - LAG(wal_bytes)   OVER series AS raw_wal_bytes", sql, StringComparison.Ordinal);
-        Assert.Contains("wal_records - LAG(wal_records) OVER series AS raw_wal_records", sql, StringComparison.Ordinal);
+        Assert.Contains("wal_bytes   - LAG(wal_bytes)   OVER series", sql, StringComparison.Ordinal);
+        Assert.Contains("wal_records - LAG(wal_records) OVER series", sql, StringComparison.Ordinal);
         Assert.Contains("ROW_NUMBER() OVER series > 1", sql, StringComparison.Ordinal);
         Assert.Contains("wal_stats_reset IS DISTINCT FROM LAG(wal_stats_reset) OVER series", sql, StringComparison.Ordinal);
         Assert.Contains("(wal_bytes IS NOT NULL) AS wal_tracked", sql, StringComparison.Ordinal);
@@ -356,7 +356,7 @@ public sealed class PgTargetWriteTests
         Assert.Contains("FROM pg_write_stats", sql, StringComparison.Ordinal);
         Assert.Contains("server_id = $1 AND collection_time >= $2 AND collection_time < $3", sql, StringComparison.Ordinal);
         Assert.Contains("wal_bytes IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("wal_bytes - LAG(wal_bytes) OVER series AS raw_wal_bytes", sql, StringComparison.Ordinal);
+        Assert.Contains("wal_bytes - LAG(wal_bytes) OVER series", sql, StringComparison.Ordinal);
         Assert.Contains("GREATEST(raw_wal_bytes, 0)::DOUBLE PRECISION / interval_sec AS v", sql, StringComparison.Ordinal);
         Assert.Contains("interval_sec > 0", sql, StringComparison.Ordinal);
         Assert.Null(PgBaselineProvider.GetBaselineQuery(MetricNames.PgWalBytesPerSec));

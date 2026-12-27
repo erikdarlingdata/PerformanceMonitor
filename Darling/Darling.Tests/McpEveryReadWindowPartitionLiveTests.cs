@@ -129,6 +129,8 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
     {
         ["get_pg_write_stats"] = BaselineOnTheStart,
         ["get_pg_checkpoint_trend"] = BaselineOnTheStart,
+        ["get_pg_wait_sampling"] = BaselineOnTheStart,
+        ["get_pg_wait_trend"] = BaselineOnTheStart,
     };
 
     /// <summary>

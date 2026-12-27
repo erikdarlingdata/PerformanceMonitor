@@ -168,6 +168,106 @@ public sealed class PgSchemaCaptureLiveTests
     }
 
     [Fact]
+    public async Task APartitionMove_ASettingsValue_AndAnIndexOptionBesideARename_EachGiveARow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        await rig.TargetAsync(rig.First,
+            "CREATE TABLE public.a (id integer) PARTITION BY LIST (id); CREATE TABLE public.b (id integer) PARTITION BY LIST (id); "
+            + "CREATE TABLE public.p PARTITION OF public.a FOR VALUES IN (1); CREATE TABLE public.t (id integer); "
+            + "CREATE INDEX t_ix ON public.t (id); CREATE INDEX t_plain ON public.t (id); "
+            + "CREATE FUNCTION public.f() RETURNS integer LANGUAGE sql SET work_mem = '4097kB' SET statement_timeout = '61s' AS 'SELECT 1'");
+        await rig.PassAsync();
+        Assert.Empty(await rig.ChangesAsync(rig.First));
+
+        await rig.TargetAsync(rig.First,
+            "ALTER TABLE public.a DETACH PARTITION public.p; ALTER TABLE public.b ATTACH PARTITION public.p FOR VALUES IN (1); "
+            + "ALTER TABLE public.t RENAME TO t2; ALTER INDEX public.t_ix SET (fillfactor = 60); ALTER FUNCTION public.f() SET work_mem = '8191kB'");
+        await rig.PassAsync();
+        var changes = await rig.ChangesAsync(rig.First);
+
+        Assert.Equal(new[] { "altered f()", "altered p", "altered t_ix", "renamed t2" },
+            changes.Select(c => string.Join(' ', c.Split(' ').Take(2))).Order(StringComparer.Ordinal));
+        var setting = Assert.Single(changes, c => c.StartsWith("altered f()", StringComparison.Ordinal));
+        Assert.Contains("work_mem (", setting, StringComparison.Ordinal);
+        Assert.DoesNotContain("statement_timeout (", setting, StringComparison.Ordinal);
+        Assert.DoesNotContain("kB", setting, StringComparison.Ordinal);
+        Assert.Equal(0L, await rig.ScalarAsync<long>("SELECT count(*) FROM collect.pg_schema_object_state WHERE definition::text LIKE '%8191kB%'"));
+        var moved = Assert.Single(changes, c => c.StartsWith("altered p ", StringComparison.Ordinal));
+        Assert.Contains("public.a", moved, StringComparison.Ordinal);
+        Assert.Contains("public.b", moved, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARolesSettingValue_AndAMembershipsOptions_EachGiveARow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var (setting, member, group) = ("pm13413_s_" + suffix, "pm13413_m_" + suffix, "pm13413_g_" + suffix);
+        try
+        {
+            await rig.TargetAsync(rig.First,
+                $"CREATE ROLE {group}; CREATE ROLE {setting}; CREATE ROLE {member}; GRANT {group} TO {member}; ALTER ROLE {setting} SET work_mem = '4097kB'");
+            await rig.PassAsync();
+            await rig.TargetAsync(rig.First, $"ALTER ROLE {setting} SET work_mem = '8191kB'; GRANT {group} TO {member} WITH ADMIN OPTION");
+            await rig.PassAsync();
+            var changes = (await rig.ChangesAsync("")).Where(c => c.Contains(suffix, StringComparison.Ordinal)).ToList();
+
+            Assert.Equal(2, changes.Count);
+            var value = Assert.Single(changes, c => c.StartsWith("altered " + setting, StringComparison.Ordinal));
+            Assert.Contains("work_mem", value, StringComparison.Ordinal);
+            Assert.DoesNotContain("kB", value, StringComparison.Ordinal);
+            var options = Assert.Single(changes, c => c.StartsWith("altered " + member, StringComparison.Ordinal));
+            Assert.Contains(group, options, StringComparison.Ordinal);
+            Assert.Contains("admin", options, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await rig.TargetAsync(rig.First, $"DROP ROLE IF EXISTS {setting}; DROP ROLE IF EXISTS {member}; DROP ROLE IF EXISTS {group}");
+        }
+    }
+
+    /* The older formula wrote the same definition without these two properties, and hashed it. */
+    [Fact]
+    public async Task ACaptureStoredByTheOlderFormula_GivesNoRow_AndTheNextValueChangeIsSeen()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var (member, group) = ("pm13413_m_" + suffix, "pm13413_g_" + suffix);
+        const string Newer = "definition::jsonb ?| ARRAY['setting_hashes', 'member_options'] AND (object_name = 'f()' OR object_name LIKE 'pm13413_m_%";
+        try
+        {
+            await rig.TargetAsync(rig.First,
+                $"CREATE ROLE {group}; CREATE ROLE {member}; GRANT {group} TO {member}; ALTER ROLE {member} SET work_mem = '4097kB'; "
+                + "CREATE FUNCTION public.f() RETURNS integer LANGUAGE sql SET work_mem = '4097kB' AS 'SELECT 1'; "
+                + "CREATE FUNCTION public.g() RETURNS integer LANGUAGE sql AS 'SELECT 1'");
+            await rig.PassAsync();
+            await rig.StoreAsync("""
+                UPDATE collect.pg_schema_object_state AS s
+                SET definition = o.definition, definition_hash = md5(o.definition)
+                FROM (SELECT object_kind, object_oid, database_name, (definition::jsonb - 'setting_hashes' - 'member_options')::text AS definition
+                      FROM collect.pg_schema_object_state WHERE object_kind IN ('function', 'role')) AS o
+                WHERE s.object_kind = o.object_kind AND s.object_oid = o.object_oid AND s.database_name = o.database_name
+                """);
+
+            await rig.PassAsync();
+            Assert.Empty(await rig.ChangesAsync(rig.First));
+            Assert.DoesNotContain(await rig.ChangesAsync(""), c => c.Contains(suffix, StringComparison.Ordinal));
+            Assert.Equal(2L, await rig.ScalarAsync<long>($"SELECT count(*) FROM collect.pg_schema_object_state WHERE {Newer}{suffix}')"));
+
+            await rig.TargetAsync(rig.First, "ALTER FUNCTION public.f() SET work_mem = '8191kB'");
+            await rig.PassAsync();
+            Assert.StartsWith("altered f()", Assert.Single(await rig.ChangesAsync(rig.First)), StringComparison.Ordinal);
+        }
+        finally
+        {
+            await rig.TargetAsync(rig.First, $"DROP ROLE IF EXISTS {member}; DROP ROLE IF EXISTS {group}");
+        }
+    }
+
+    [Fact]
     public async Task ALockedTableFailsOnlyItsOwnDatabase_WithNoDropAndItsStateKept()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -291,7 +391,7 @@ public sealed class PgSchemaCaptureLiveTests
         await rig.PassAsync();
         Assert.Equal(rig.First, await rig.ScalarAsync<string>(read));
         /* The database that the pass did not reach is known as not read. */
-        Assert.Equal(new[] { rig.Second }, (await DarlingPgSchemaChangesReader.GetCoverageAsync(rig.Store, ServerId, DateTime.UtcNow.AddHours(-1), null, ct)).Unread);
+        Assert.Equal(new[] { rig.Second }, (await DarlingPgSchemaChangesReader.GetCoverageAsync(rig.Store, ServerId, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow, null, ct)).Unread);
         await rig.PassAsync();
         Assert.Equal(rig.First + "," + rig.Second, await rig.ScalarAsync<string>(read));
     }

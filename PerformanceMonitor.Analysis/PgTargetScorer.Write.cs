@@ -183,17 +183,58 @@ public static partial class PgTargetScorer
                 [
                     new AmplifierDefinition
                     {
-                        Description = "The LWLock waits on the same SLRU (Subtrans or MultiXact) fired in the wait samples: the cache misses are costing sessions time, not only reads",
+                        Description = "The LWLock waits on the same SLRU (Subtrans or MultiXact) are heavy in the window: the cache misses are costing sessions time, not only reads",
                         /* unmeasured: SlruWaitBoost (see the constant). */
                         Boost = SlruWaitBoost,
-                        Predicate = facts => facts.Any(kv => kv.Key.StartsWith(PgTargetFactKeys.WaitKeyPrefix, StringComparison.Ordinal)
-                            && kv.Value.BaseSeverity > 0
-                            && (kv.Key.Contains("SUBTRANS", StringComparison.Ordinal) || kv.Key.Contains("MULTIXACT", StringComparison.Ordinal))),
+                        Predicate = SlruWaitFired,
                     },
                 ];
 
             default:
                 return [];
         }
+    }
+
+    /// <summary>The watched SLRUs with an LWLock wait of their own: the metadata prefix of the miss fact, and the start of the wait event's
+    /// name without underscores (SubtransBuffer, SubtransSLRU, SubtransControlLock, multixact_offset).</summary>
+    private static readonly (string Prefix, string Event)[] s_slruWaits =
+    [
+        ("subtrans", "subtrans"),
+        ("multixact_member", "multixactmember"),
+        ("multixact_offset", "multixactoffset"),
+    ];
+
+    /// <summary>The cache an LWLock wait event is on, as the miss fact's metadata prefix, or null for any other event.</summary>
+    public static string? SlruWaitCache(string? waitEvent)
+    {
+        if (waitEvent is null) return null;
+        var name = waitEvent.Replace("_", "", StringComparison.Ordinal);
+        foreach (var (prefix, start) in s_slruWaits)
+            if (name.StartsWith(start, StringComparison.OrdinalIgnoreCase)) return prefix;
+        return null;
+    }
+
+    /// <summary>Metadata key on the LWLock rollup: the fraction of observed time sessions waited on one SLRU's locks (#13483).</summary>
+    public static string SlruWaitFractionKey(string prefix) => "slru_" + prefix + "_wait_fraction";
+
+    /// <summary>Metadata key on the LWLock rollup: the waits (samples, on a sampled profile) behind <see cref="SlruWaitFractionKey"/>.</summary>
+    public static string SlruWaitCountKey(string prefix) => "slru_" + prefix + "_wait_count";
+
+    /// <summary>True when a cache over the miss bar also has LWLock waits over the bar of a single named wait event.</summary>
+    internal static bool SlruWaitFired(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (!facts.TryGetValue(PgTargetFactKeys.SlruMiss, out var miss)
+            || !facts.TryGetValue(PgTargetFactKeys.WaitKey("LWLock", null), out var waits))
+            return false;
+
+        var minimumCount = waits.Metadata.GetValueOrDefault(WaitIsSampledKey) > 0 ? WaitSampledMinimumSamples : 0;
+        foreach (var (prefix, _) in s_slruWaits)
+        {
+            if (miss.Metadata.GetValueOrDefault(prefix + "_read_pct") >= SlruMissPercentConcerning
+                && waits.Metadata.GetValueOrDefault(SlruWaitFractionKey(prefix)) >= WaitStandoutConcerning
+                && waits.Metadata.GetValueOrDefault(SlruWaitCountKey(prefix)) >= minimumCount)
+                return true;
+        }
+        return false;
     }
 }

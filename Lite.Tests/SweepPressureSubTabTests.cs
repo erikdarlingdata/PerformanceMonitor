@@ -132,4 +132,16 @@ public sealed class SweepPressureSubTabTests
             if (added is not null) app.Resources.MergedDictionaries.Remove(added);
         }
     }
+
+    [Fact]
+    public void TheSharedFigures_LeaveOutACollectorSwitchedOff()
+    {
+        var rows = Health();
+        LocalDataService.ApplyScheduledEnabled(rows, 1, (_, collector) => collector == "wait_stats" ? false : null);
+
+        var (pressure, heaviest) = LiteSweepPressure.From(rows);
+
+        Assert.Equal(0, pressure.BusyMsPerMinute);
+        Assert.Empty(heaviest);
+    }
 }

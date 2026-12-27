@@ -135,6 +135,101 @@ public sealed class DarlingStartWithNoServersLiveTests
     }
 
     /// <summary>
+    /// #13427: while the start waits for settings it cannot read, nothing is monitored, so the health check must not answer 200. It
+    /// answers 200 again when the read works.
+    /// </summary>
+    [Fact]
+    public async Task WhileTheStartWaitsForTheSettings_TheHealthCheckSaysDegraded_ThenOk()
+    {
+        var baseConnectionString = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live settings wait test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var configFolder = Directory.CreateTempSubdirectory("darling-settings-wait-").FullName;
+        var previousConfig = Environment.GetEnvironmentVariable("DARLING_CONFIG");
+        var bodySucceeded = false;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        stop.CancelAfter(TimeSpan.FromMinutes(3));
+        Task? loopTask = null;
+        try
+        {
+            var configPath = Path.Combine(configFolder, "darling.json");
+            await File.WriteAllTextAsync(
+                configPath,
+                "{ \"postgres\": { \"managed\": false, \"connectionString\": \"" + scratch.ConnectionString.Replace("\\", "\\\\") + "\" } }",
+                ct);
+            Environment.SetEnvironmentVariable("DARLING_CONFIG", configPath);
+            var config = DarlingConfig.Load();
+
+            await using var owner = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await new StoreConfigProvider(owner).SeedIfEmptyAsync(config, ct);
+            await using (var hide = owner.CreateCommand("ALTER TABLE config.config_notification RENAME TO config_notification_held"))
+            {
+                await hide.ExecuteNonQueryAsync(ct);
+            }
+
+            var logger = new RecordingLogger();
+            var state = new CollectorRuntimeState();
+            var worker = new DarlingWorker(
+                logger, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), new MonitoredServerRegistryState(),
+                state, new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator());
+            var loop = typeof(DarlingWorker).GetMethod("RunCollectionLoopAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            loopTask = (Task)loop.Invoke(
+                worker, [config, scratch.ConnectionString, null, null, null, null, false, null, null, null, stop.Token])!;
+
+            await TestWait.UntilAsync(
+                () => logger.Lines.Any(l => l.Contains("The settings in the store cannot be read", StringComparison.Ordinal)) || loopTask.IsCompleted,
+                "the start to say that it waits for the settings", TimeSpan.FromMinutes(2), ct);
+            Assert.False(loopTask.IsCompleted, "the loop returned instead of waiting for the settings");
+
+            var waiting = DarlingWebEndpoints.DescribePing(state.Read());
+            Assert.Equal(503, waiting.HttpStatus);
+            Assert.Equal("degraded", waiting.Status);
+            Assert.Equal("settings", waiting.Step);
+            Assert.True(waiting.Attempt >= 1);
+            Assert.Null(waiting.Attempts);
+
+            await using (var show = owner.CreateCommand("ALTER TABLE config.config_notification_held RENAME TO config_notification"))
+            {
+                await show.ExecuteNonQueryAsync(ct);
+            }
+
+            await TestWait.UntilAsync(
+                () => DarlingWebEndpoints.DescribePing(state.Read()).Status == "ok" || loopTask.IsCompleted,
+                "collection to start once the settings can be read", TimeSpan.FromMinutes(1), ct);
+            Assert.False(loopTask.IsCompleted, "the loop returned instead of collecting");
+            bodySucceeded = true;
+        }
+        finally
+        {
+            stop.Cancel();
+            if (loopTask is not null)
+            {
+                try
+                {
+                    await loopTask.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            Environment.SetEnvironmentVariable("DARLING_CONFIG", previousConfig);
+            try
+            {
+                Directory.Delete(configFolder, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// #1757: the baseline provider reads the baseline relations by name and a missing one reads as an empty baseline, so the
     /// start gives a store without TimescaleDB a plain view for each. A schema with one of the extension's own names makes
     /// CREATE EXTENSION fail, so this start runs in plain-PostgreSQL mode on any server.
