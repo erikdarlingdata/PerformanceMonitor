@@ -88,6 +88,7 @@ public sealed class CollectorRuntimePreconditionTests
 
             var hints = System.Text.Json.JsonSerializer.SerializeToElement(CollectorRuntimePrecondition.StructuredReason(collector, "EXTENSION_MISSING", message, past));
             Assert.Equal(reason, hints.GetProperty("reason").GetString());
+            Assert.Equal(!past && kind == "auto_explain", hints.TryGetProperty("restart_required", out var restart) && restart.GetBoolean());
         }
     }
 

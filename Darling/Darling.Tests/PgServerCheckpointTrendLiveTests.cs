@@ -158,7 +158,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $5, $7, $8, $9)",
             Assert.False(root.TryGetProperty("checkpoint_note", out var stockNote) && stockNote.ValueKind != JsonValueKind.Null);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
             var aurora = Root(await DarlingMcpPgTrendTools.GetPgCheckpointTrend(postgres, ServerName, 2, AsOf, bucket_minutes: 5));
-            Assert.Equal(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, aurora.GetProperty("checkpoint_note").GetString());
+            Assert.Equal(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointTrendNote, aurora.GetProperty("checkpoint_note").GetString());
 
             /* 10:00 bucket: the intervals stamped 10:01 to 10:04. Timed +1 +1 +0 +1 = 3. The restart is in it, so requested (+0 +2 +1 +0 = 3) and write (500 + 500 + 40 + 500 = 1,540) are unknown, not 3 and 1,540. */
             Assert.StartsWith("2026-03-04T10:00:00", points[0].GetProperty("collection_time").GetString()!, StringComparison.Ordinal);

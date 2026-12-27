@@ -1225,8 +1225,8 @@ public sealed class DarlingMcpPgTrendTools
                      + "checkpoint is counted as requested and adds its own write time, so that bucket's checkpoints_requested and write_ms are null (unknown, not zero). counter_reset marks a stats reset, "
                      + "counted whole, never a negative, or not at all when stats_reset stood still. A figure is null where the PostgreSQL major does not supply the column. "
                      + "A standby makes restart points and not checkpoints: restartpoints counts the completed ones.",
-                /* #13734: the same sentence get_pg_write_stats carries. Null on every other engine. */
-                checkpoint_note = MonitoredEngineKind.IsAurora(engineKind) ? PgWriteStatsText.AuroraCheckpointNote : null,
+                /* #13734: the conclusion get_pg_write_stats carries, over this reply's own figures. Null on every other engine. */
+                checkpoint_note = MonitoredEngineKind.IsAurora(engineKind) ? PgWriteStatsText.AuroraCheckpointTrendNote : null,
                 points = points.Select(p => new
                 {
                     collection_time = McpHelpers.FormatUtcInstant(p.CollectionTimeUtc),

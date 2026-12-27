@@ -144,7 +144,7 @@ public static class McpToolSearch
                 query = query!.Trim(),
                 matched = 0,
                 tools_searched = tools.Count,
-                message = "No tool you can call matches those words. Try another or a broader word, for example one metric name such as \"wait\", \"deadlock\" or \"memory\", or a part of a tool name such as \"get_\".",
+                message = "No tool you can call matches those words. Use another or a broader word in place of the ones given, for example one metric name such as \"wait\", \"deadlock\" or \"memory\", or a part of a tool name such as \"get_\".",
                 notes,
             }, McpHelpers.JsonOptions);
         }
@@ -194,7 +194,7 @@ public static class McpToolSearch
         var leftOver = ranked.Count - picked.Count;
         if (leftOver > 0)
         {
-            notes.Add($"{leftOver} more tool(s) match. Use one more specific word in place of these, or raise limit (up to {max} at {level}).");
+            notes.Add($"{leftOver} more tool(s) match. Use a more specific word in place of the ones given, or raise limit (up to {max} at {level}).");
         }
 
         if (deferred.Count > 0)

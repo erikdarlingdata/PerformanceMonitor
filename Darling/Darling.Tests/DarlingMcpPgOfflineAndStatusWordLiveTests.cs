@@ -77,6 +77,7 @@ public sealed class DarlingMcpPgOfflineAndStatusWordLiveTests
     [InlineData("get_pg_wraparound_risk")]
     [InlineData("get_pg_index_usage")]
     [InlineData("get_pg_table_bloat")]
+    [InlineData("get_pg_database_stats")]
     public async Task ARangeBeforeTheServerWasAdded_SaysWhenItWasAdded_AgainstDevPostgres(string read)
     {
         const string Name = "pg13734-added.example:appdb:pg";
@@ -97,6 +98,7 @@ public sealed class DarlingMcpPgOfflineAndStatusWordLiveTests
                     "get_pg_top_queries" => await DarlingMcpPgStatementTools.GetPgTopQueries(ds, Name, 24, as_of: asOf, cancellationToken: ct),
                     "get_pg_wraparound_risk" => await DarlingMcpPgWraparoundTools.GetPgWraparoundRisk(ds, Name, 24, as_of: asOf, cancellationToken: ct),
                     "get_pg_index_usage" => await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(ds, Name, 24, as_of: asOf, cancellationToken: ct),
+                    "get_pg_database_stats" => await DarlingMcpPgDatabaseTools.GetPgDatabaseStats(ds, Name, 24, as_of: asOf, cancellationToken: ct),
                     _ => await DarlingMcpPgTableBloatTools.GetPgTableBloat(ds, Name, 24, as_of: asOf, cancellationToken: ct),
                 });
             }

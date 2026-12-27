@@ -72,6 +72,18 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal("More detail", e.GetProperty("summary").GetString());
         Assert.Equal(r.GetProperty("message").GetString(), e.GetProperty("detailBody").GetString());
         Assert.Contains("SQLSTATE 42P01", e.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
+
+        /* #13734: Performance Insights off and auto_explain not loaded have a short line of their own, and it names no extension. */
+        foreach (var (reason, subject) in new[] { ("performance_insights_off", "Performance Insights"), ("auto_explain_not_loaded", "auto_explain") })
+        {
+            foreach (var key in new[] { reason, reason + "_past" })
+            {
+                var line = r.GetProperty(key);
+                Assert.Contains(subject, line.GetProperty("text").GetString()!, StringComparison.Ordinal);
+                Assert.DoesNotContain("extension", line.GetProperty("text").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
+                Assert.Equal(1, line.GetProperty("hasDetails").GetInt32());
+            }
+        }
     }
 
     private static void AssertShort(JsonElement r, string name, string line, string full)

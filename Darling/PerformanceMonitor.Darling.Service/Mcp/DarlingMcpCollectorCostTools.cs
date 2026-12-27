@@ -126,7 +126,7 @@ public sealed class DarlingMcpCollectorCostTools
             collector_name = collectorName,
             days_back = daysBack,
             note = "sql_ms is query DURATION (includes waits), not pure CPU. max_sql_ms is the day's worst single execution. "
-                + "partial marks a day the window holds only in part (the first one and today), so its run_count and total_sql_ms do not compare with a whole day's. "
+                + "partial marks a day the window holds only in part (the first one and today), so its run_count and total_sql_ms do not compare with a whole day's. The day a collector first ran (a new install, or a collector that came with an upgrade) can be a part of a day without the mark. "
                 + StoreProbeCaveat,
             trend = trend.Select(p => new
             {
