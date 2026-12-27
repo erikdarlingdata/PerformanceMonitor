@@ -307,7 +307,7 @@ public partial class ServerTab : UserControl
     private async void OnQueryStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
         var mine = _queryStatsReads.BeginPick();
-        var comparison = BeginComparison(TopQueriesByDurationSubTabIndex, e.StartUtc, e.EndUtc);
+        var comparison = BeginComparison(TopQueriesByDurationSubTabIndex, e);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -470,7 +470,7 @@ public partial class ServerTab : UserControl
     private async void OnQueryStoreSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
         var mine = _queryStoreGridReads.BeginPick();
-        var comparison = BeginComparison(4, e.StartUtc, e.EndUtc);
+        var comparison = BeginComparison(4, e);
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -539,7 +539,7 @@ public partial class ServerTab : UserControl
     private async void OnProcStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
         var mine = _procStatsReads.BeginPick();
-        var comparison = BeginComparison(3, e.StartUtc, e.EndUtc);
+        var comparison = BeginComparison(3, e);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {

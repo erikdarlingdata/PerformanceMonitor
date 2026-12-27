@@ -44,14 +44,23 @@ public abstract class ComparisonItemBase
     public double BaselineAvgCpuMs { get; set; }
     public double? BaselineAvgReads { get; set; }
 
-    /// <summary>#13800: the baseline averages as the grids bind them. Null, drawn as a dash, for a query that did not run in the baseline: nothing was
-    /// measured. A measured 0 stays 0.</summary>
+    /// <summary>#13800: the averages as the grids bind them. Null, drawn as a dash, for a query that did not run in that period: nothing was measured.
+    /// A measured 0 stays 0.</summary>
+    public double? MeasuredDurationMs => ExecutionCount > 0 ? AvgDurationMs : null;
+
+    /// <inheritdoc cref="MeasuredDurationMs"/>
+    public double? MeasuredCpuMs => ExecutionCount > 0 ? AvgCpuMs : null;
+
+    /// <inheritdoc cref="MeasuredDurationMs"/>
+    public double? MeasuredReads => ExecutionCount > 0 ? AvgReads : null;
+
+    /// <inheritdoc cref="MeasuredDurationMs"/>
     public double? MeasuredBaselineDurationMs => BaselineExecutionCount > 0 ? BaselineAvgDurationMs : null;
 
-    /// <inheritdoc cref="MeasuredBaselineDurationMs"/>
+    /// <inheritdoc cref="MeasuredDurationMs"/>
     public double? MeasuredBaselineCpuMs => BaselineExecutionCount > 0 ? BaselineAvgCpuMs : null;
 
-    /// <inheritdoc cref="MeasuredBaselineDurationMs"/>
+    /// <inheritdoc cref="MeasuredDurationMs"/>
     public double? MeasuredBaselineReads => BaselineExecutionCount > 0 ? BaselineAvgReads : null;
 
     /// <summary>

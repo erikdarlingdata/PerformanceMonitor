@@ -1227,7 +1227,7 @@ public partial class ViewerServerTab
     private async void OnQueryStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         var mine = _queryStatsReads.BeginPick();
-        var begun = BeginComparison(QueryStatsGrid, QueryStatsComparisonGrid, e.StartUtc, e.EndUtc);
+        var begun = BeginComparison(QueryStatsGrid, QueryStatsComparisonGrid, e);
         var timer = new ViewerLoadTimer();
         ComparisonRead<QueryStatsComparisonItem>? comparison = null;
         try
@@ -1319,7 +1319,7 @@ public partial class ViewerServerTab
     private async void OnProcStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         var mine = _procStatsReads.BeginPick();
-        var begun = BeginComparison(ProcedureStatsGrid, ProcStatsComparisonGrid, e.StartUtc, e.EndUtc);
+        var begun = BeginComparison(ProcedureStatsGrid, ProcStatsComparisonGrid, e);
         var timer = new ViewerLoadTimer();
         ComparisonRead<ProcedureStatsComparisonItem>? comparison = null;
         try
@@ -1441,7 +1441,7 @@ public partial class ViewerServerTab
     private async void OnQueryStoreSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         var mine = _queryStoreReads.BeginPick();
-        var begun = BeginComparison(QueryStoreGrid, QueryStoreComparisonGrid, e.StartUtc, e.EndUtc);
+        var begun = BeginComparison(QueryStoreGrid, QueryStoreComparisonGrid, e);
         var timer = new ViewerLoadTimer();
         ComparisonRead<QueryStatsComparisonItem>? comparison = null;
         try

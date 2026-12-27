@@ -7,13 +7,37 @@
  */
 
 using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 
 namespace PerformanceMonitor.Ui;
 
-/// <summary>The Compare choice and the range a comparison is read for.</summary>
-public readonly record struct ComparisonPeriod(int Pick, DateTime Start, DateTime End);
+/// <summary>What a person chose for a comparison: the Compare entry, the tab's range as it was picked, the databases and the tag. A range that slides with now
+/// stays the same choice while its window moves on.</summary>
+public readonly record struct ComparisonChoice(int Compare, TimeRangeSpec Range, string Databases, string? Tag)
+{
+    public static ComparisonChoice Of(int compare, TimeRangeSpec range, IEnumerable<string>? databases, string? tag) =>
+        new(compare, range, string.Join('\n', (databases ?? []).Order(StringComparer.Ordinal)), tag);
+}
+
+/// <summary>A choice and the range a comparison is read for.</summary>
+public readonly record struct ComparisonPeriod(ComparisonChoice Choice, DateTime Start, DateTime End);
+
+/// <summary>What started a read of a comparison.</summary>
+public enum ComparisonStart
+{
+    /// <summary>A load of the tab's whole range. The strip can carry its selection over it.</summary>
+    Load,
+
+    /// <summary>The strip raised its selection again by itself.</summary>
+    CarriedPick,
+
+    /// <summary>A person picked a range on the strip.</summary>
+    Pick,
+}
 
 /// <summary>
 /// #13800: one Compare grid with the plain grid it stands in for. Without an answer for its period the grid says
@@ -27,7 +51,9 @@ public sealed class ComparisonPanel
     private readonly TextBlock _message;
     private readonly TextBlock _stripMessage;
     private readonly Border _stripNote;
-    private ComparisonPeriod? _period;
+    private ComparisonPeriod? _rows;
+    private ComparisonPeriod? _next;
+    private string _nextBanner = "";
 
     public ComparisonPanel(DataGrid plain, DataGrid comparison, TextBlock banner, TextBlock message, TextBlock stripMessage, Border stripNote)
     {
@@ -39,31 +65,38 @@ public sealed class ComparisonPanel
     /// <summary>True while the comparison is on and no answer has come for it.</summary>
     public bool IsWaiting => _comparison.Visibility == Visibility.Visible && _comparison.ItemsSource is null;
 
+    /// <summary>True while the comparison grid is in the place of the plain one.</summary>
+    public bool IsShown => _comparison.Visibility == Visibility.Visible;
+
     /// <summary>
-    /// Whether an answer for <paramref name="shown"/> may stand while <paramref name="next"/> is read: the same choice over a window of the same
-    /// length that moved on by a quarter of it at most, as a refresh does.
+    /// Whether the rows of <paramref name="shown"/> stay while <paramref name="next"/> is read. Another choice keeps none and a picked range only its own.
+    /// A load keeps them, and a carried selection keeps those of about its own range.
     /// </summary>
-    internal static bool KeepsAnswer(ComparisonPeriod? shown, ComparisonPeriod next)
+    internal static bool KeepsRows(ComparisonPeriod? shown, ComparisonPeriod next, ComparisonStart start)
     {
-        if (shown is not { } old || old.Pick != next.Pick)
+        if (shown is not { } old || old.Choice != next.Choice)
         {
             return false;
         }
 
-        var length = next.End - next.Start;
-        var moved = next.End - old.End;
-        return (length - (old.End - old.Start)).Duration() <= TimeSpan.FromMinutes(1) && moved >= TimeSpan.Zero && moved <= length / 4;
+        var slack = (old.End - old.Start) / 4;
+        return start switch
+        {
+            ComparisonStart.Load => true,
+            ComparisonStart.CarriedPick => (next.Start - old.Start).Duration() <= slack && (next.End - old.End).Duration() <= slack,
+            _ => old == next,
+        };
     }
 
     /// <summary>
-    /// Call it when a load starts, before its first read. A null <paramref name="next"/> is no comparison: one that still waits gives the plain grid
-    /// back at once. Returns true when the grid now says that it is loading, and then a failed load has to call <see cref="Fail"/>.
+    /// Call it when a load starts, before its first read. A null <paramref name="next"/> is no comparison: the plain grid comes back at once.
+    /// Returns true when the grid now says that it is loading, and then a failed load has to call <see cref="Fail"/>.
     /// </summary>
-    public bool Begin(ComparisonPeriod? next, string? bannerText)
+    public bool Begin(ComparisonPeriod? next, string? bannerText, ComparisonStart start)
     {
         if (next is not { } period)
         {
-            if (IsWaiting)
+            if (IsShown)
             {
                 Hide();
             }
@@ -71,28 +104,31 @@ public sealed class ComparisonPanel
             return false;
         }
 
-        if (_comparison.Visibility == Visibility.Visible && _comparison.ItemsSource is not null && KeepsAnswer(_period, period))
+        if (IsShown && _comparison.ItemsSource is not null && KeepsRows(_rows, period, start))
         {
             return false;
         }
 
+        _comparison.ItemsSource = null;
         Show(period, bannerText ?? "");
         return true;
     }
 
-    /// <summary>Turns the comparison on for <paramref name="period"/>. An answer that <see cref="KeepsAnswer"/> stays until the new one.</summary>
+    /// <summary>
+    /// Turns the comparison on for the read of <paramref name="period"/>. Rows of the same choice stay, under their own banner, until <see cref="SetRows"/>.
+    /// </summary>
     public void Show(ComparisonPeriod period, string bannerText)
     {
-        if (!KeepsAnswer(_period, period))
+        if (_rows?.Choice != period.Choice)
         {
             _comparison.ItemsSource = null;
         }
 
-        _period = period;
+        (_next, _nextBanner) = (period, bannerText);
         SetActive(true);
-        _banner.Text = bannerText;
         if (_comparison.ItemsSource is null)
         {
+            _banner.Text = bannerText;
             ComparisonBaselineNote.ShowEmpty(_message, _stripMessage, _stripNote, EmptyState.LoadingText, hasRows: false);
         }
         else if (_comparison.HasItems)
@@ -101,11 +137,19 @@ public sealed class ComparisonPanel
         }
     }
 
+    /// <summary>Draws the answer for the period of the last <see cref="Show"/>, with its banner.</summary>
+    public void SetRows(IEnumerable rows, string bannerText)
+    {
+        _rows = _next;
+        _banner.Text = bannerText;
+        _comparison.ItemsSource = rows;
+    }
+
     /// <summary>Gives the plain grid back, with its own text.</summary>
     public void Hide()
     {
         _comparison.ItemsSource = null;
-        _period = null;
+        _rows = null;
         SetActive(false);
         ComparisonBaselineNote.ShowEmpty(_message, _stripMessage, _stripNote, null, hasRows: false);
     }
@@ -114,7 +158,8 @@ public sealed class ComparisonPanel
     public void Fail(string text)
     {
         _comparison.ItemsSource = null;
-        _period = null;
+        _rows = null;
+        _banner.Text = _nextBanner;
         ComparisonBaselineNote.ShowEmpty(_message, _stripMessage, _stripNote, text, hasRows: false);
     }
 

@@ -209,7 +209,7 @@ public sealed class ViewerGridPolishTests
             var rows = ComparisonRows(() => new QueryStatsComparisonItem(), () => new ProcedureStatsComparisonItem(), item =>
             {
                 item.AvgReads = 1.0 / 16;
-                item.BaselineExecutionCount = 8;
+                (item.ExecutionCount, item.BaselineExecutionCount) = (16, 8);
                 item.BaselineAvgReads = 1.0 / 8;
             }).ToList();
             rows.Add(("QueryStatsGrid", new ViewerQueryStatsRow { TotalExecutions = 16, TotalLogicalReads = 1 }));
@@ -218,7 +218,7 @@ public sealed class ViewerGridPolishTests
             foreach (var (name, row) in rows)
             {
                 var grid = ShowRow(tab, window, name, row);
-                string[] paths = name == "QueryStoreGrid" ? ["AvgLogicalReads", "AvgPhysicalReads", "AvgNumPhysicalIoReads"] : ["AvgReads"];
+                string[] paths = name == "QueryStoreGrid" ? ["AvgLogicalReads", "AvgPhysicalReads", "AvgNumPhysicalIoReads"] : row is ComparisonItemBase ? ["MeasuredReads"] : ["AvgReads"];
                 found.AddRange(paths.SelectMany(path => FractionProblems(grid, row, name, path, "0.063", 0.0625)));
                 if (row is ComparisonItemBase)
                 {
@@ -232,7 +232,7 @@ public sealed class ViewerGridPolishTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
-    /// <summary>#13800: nothing was measured for a query that did not run in the baseline: a dash on screen and in the export. A measured 0 stays a number.</summary>
+    /// <summary>#13800: nothing was measured for a query that did not run in a period: a dash on screen and in the export. A measured 0 stays a number.</summary>
     [Fact]
     public void ABaselineThatWasNotMeasured_IsADash_OnScreenInTheExportAndTogetherInTheSort()
     {
@@ -253,6 +253,22 @@ public sealed class ViewerGridPolishTests
 
                 var (added, zero, other, alsoAdded) = (Row(0, 0), Row(5, 0), Row(5, 20), Row(0, 0));
                 var grid = ShowRow(tab, window, name, added);
+                grid.ItemsSource = new[] { added, zero, other, alsoAdded };
+                grid.UpdateLayout();
+                foreach (var header in new[] { "Avg Dur (ms)", "Avg CPU (ms)", "Avg Reads" })
+                {
+                    var gone = Row(5, 20);
+                    gone.ExecutionCount = 0;
+                    grid.ItemsSource = new[] { gone, other };
+                    grid.UpdateLayout();
+                    var column = grid.Columns.OfType<DataGridTextColumn>().Single(c => (c.Header as TextBlock)?.Text == header);
+                    var said = $"{((TextBlock)column.GetCellContent(gone)).Text}|{DataGridExport.GetCellValue(column, gone)}";
+                    if (said != "—|—")
+                    {
+                        found.Add($"{name}.{header}: {said}");
+                    }
+                }
+
                 grid.ItemsSource = new[] { added, zero, other, alsoAdded };
                 grid.UpdateLayout();
                 foreach (var (header, measuredZero) in averages)

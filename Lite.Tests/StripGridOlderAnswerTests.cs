@@ -220,16 +220,16 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         var comparison = (DataGrid)tab.FindName(name + "ComparisonGrid");
         var text = (TextBlock)tab.FindName(name + "ComparisonEmptyText");
         var compareTo = (ComboBox)tab.FindName("CompareToCombo");
-        var (gridReads, comparisons) = (new List<TaskCompletionSource<object>>(), new List<TaskCompletionSource<object>>());
+        var (gridReads, comparisons, strips) = (new List<TaskCompletionSource<object>>(), new List<TaskCompletionSource<object>>(), new List<TaskCompletionSource<object>>());
         tab.StripReadsOverride = (what, _) =>
         {
             var held = new TaskCompletionSource<object>();
-            (what == name + "Comparison" ? comparisons : gridReads).Add(held);
+            (what == name + "Comparison" ? comparisons : what == name + "Slicer" ? strips : gridReads).Add(held);
             return held.Task;
         };
         string? Says() => text.Visibility == Visibility.Visible ? text.Text : null;
         bool ShowsPlainGrid() => plain.Visibility == Visibility.Visible && comparison.Visibility != Visibility.Visible;
-        void Pick(DateTime start) => typeof(ServerTab).GetMethod($"On{name}SlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(start, start.AddHours(1))]);
+        void Pick(DateTime start, int hours = 1) => typeof(ServerTab).GetMethod($"On{name}SlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(start, start.AddHours(hours))]);
         object Rows() => queries ? new List<QueryStatsRow> { new() } : (ValueTuple<List<ProcedureStatsRow>, IReadOnlyList<string>?>)([new()], null);
         object Compared() => queries
             ? new List<PerformanceMonitor.Ui.QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }
@@ -262,13 +262,13 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Pick(Day);
         Assert.Equal(loading, Says());
         gridReads[3].SetException(new InvalidOperationException("grid"));
-        await UntilAsync(() => Says() is { } said && said.Contains("failed", StringComparison.Ordinal));
+        await UntilAsync(() => Says() == ServerTab.ReadFailedText("the comparison"));
         Pick(Day);
         Assert.Equal(loading, Says());
         gridReads[4].SetResult(Rows());
         await UntilAsync(() => comparisons.Count == 3);
         comparisons[2].SetException(new InvalidOperationException("comparison"));
-        await UntilAsync(() => Says() is { } said && said.Contains("failed", StringComparison.Ordinal));
+        await UntilAsync(() => Says() == ServerTab.ReadFailedText("the comparison"));
 
         /* Compare is switched off during the read. */
         Pick(Day);
@@ -279,6 +279,91 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         gridReads[5].SetResult(Rows());
         await SettleAsync();
         Assert.Equal((null, true), (Says(), ShowsPlainGrid()));
+
+        /* A refresh keeps the rows of the range picked on the strip until that range is read again. The load's own grid read goes to the empty store. */
+        ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = queries ? 2 : 3;
+        typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [Day, Day.AddDays(1)]);
+        compareTo.SelectedIndex = 1;
+        Task Load() => (Task)typeof(ServerTab).GetMethod("RefreshQueriesAsync", Private)!.Invoke(tab, [24, Day, Day.AddDays(1)])!;
+        void AnswerStrip() => strips[^1].SetResult(Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 }).ToList());
+        var load = Load();
+        await UntilAsync(() => strips.Count == 1 && comparisons.Count == 4);
+        AnswerStrip();
+        await AnswerComparisonAsync(4);
+        await load;
+        typeof(TimeRangeSlicerControl).GetField("_rangeStart", Private)!.SetValue(tab.FindName(name + "Slicer"), 0.5);
+        Pick(Day.AddHours(12), hours: 12);
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
+        gridReads[^1].SetResult(Rows());
+        await AnswerComparisonAsync(5);
+        var shown = comparison.ItemsSource;
+        load = Load();
+        Assert.Equal((null, shown), (Says(), comparison.ItemsSource));
+        await UntilAsync(() => strips.Count == 2 && comparisons.Count == 6);
+        var reads = gridReads.Count;
+        AnswerStrip();
+        await UntilAsync(() => gridReads.Count > reads);
+        comparisons[5].SetResult(Compared());
+        await load;
+        Assert.Equal((null, shown), (Says(), comparison.ItemsSource));
+        gridReads[^1].SetResult(Rows());
+        await AnswerComparisonAsync(7);
+
+        /* A range picked an hour later is another one, and its failure leaves no older rows. */
+        Pick(Day.AddHours(11), hours: 12);
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
+        gridReads[^1].SetException(new InvalidOperationException("grid"));
+        await UntilAsync(() => Says() == ServerTab.ReadFailedText("the comparison"));
+        Assert.Null(comparison.ItemsSource);
+
+        /* So is the same range of another database. */
+        Pick(Day);
+        gridReads[^1].SetResult(Rows());
+        await AnswerComparisonAsync(8);
+        ((HashSet<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("other");
+        Pick(Day);
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
+        gridReads[^1].SetResult(Rows());
+        await AnswerComparisonAsync(9);
+
+        /* Compare is switched off with rows on screen. */
+        compareTo.SelectedIndex = 0;
+        Pick(Day);
+        Assert.Equal((null, true), (Says(), ShowsPlainGrid()));
+
+        async Task AnswerComparisonAsync(int count)
+        {
+            await UntilAsync(() => comparisons.Count == count);
+            var before = comparison.ItemsSource;
+            comparisons[^1].SetResult(Compared());
+            await UntilAsync(() => comparison.HasItems && !ReferenceEquals(before, comparison.ItemsSource));
+        }
+    });
+
+    /// <summary>#13800: the Query Store comparison, whose reads go to the empty store: it says that it is loading until its own sentence, never the plain grid's.</summary>
+    [Fact]
+    public Task AQueryStoreComparison_SaysThatItIsLoading_UntilItsOwnSentence() => WithTabAsync(async tab =>
+    {
+        var plain = (DataGrid)tab.FindName("QueryStoreGrid");
+        var comparison = (DataGrid)tab.FindName("QueryStoreComparisonGrid");
+        var text = (TextBlock)tab.FindName("QueryStoreComparisonEmptyText");
+        var compareTo = (ComboBox)tab.FindName("CompareToCombo");
+        (string? Says, bool Plain) Shows() => (text.Visibility == Visibility.Visible ? text.Text : null, plain.Visibility == Visibility.Visible && comparison.Visibility != Visibility.Visible);
+        void Pick(DateTime start) => typeof(ServerTab).GetMethod("OnQueryStoreSlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(start, start.AddHours(1))]);
+
+        compareTo.SelectedIndex = 1;
+        foreach (var start in new[] { Day, Day.AddMinutes(10) })
+        {
+            Pick(start);
+            Assert.Equal((EmptyState.LoadingText, false), Shows());
+            await UntilAsync(() => comparison.ItemsSource is not null && Shows().Says is { } said && !string.IsNullOrWhiteSpace(said) && said != EmptyState.LoadingText);
+            Assert.NotEqual(ServerTab.ReadFailedText("the comparison"), Shows().Says);
+            Assert.False(Shows().Plain);
+        }
+
+        compareTo.SelectedIndex = 0;
+        Pick(Day);
+        Assert.Equal((null, true), Shows());
     });
 
     /// <summary>#13502: the live rows land after a refresh drew its grid and before its strip is in, so the range the strip carries over does not read over them.</summary>

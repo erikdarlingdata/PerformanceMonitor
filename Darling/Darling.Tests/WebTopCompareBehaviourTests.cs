@@ -135,10 +135,15 @@ public sealed class WebTopCompareBehaviourTests
 
         Assert.Equal("+50.0%", DrawnRow(list, "0xBoth").Figures[5]);
 
-        /* #13800: the exported file has the same dashes. */
+        AssertTheFileHasTheSameDashes(list, row.Figures);
+    }
+
+    /* #13800 */
+    private static void AssertTheFileHasTheSameDashes(string list, string[] figures)
+    {
         var exported = Run().GetProperty("lists").GetProperty(list).GetProperty("csv").EnumerateArray().Select(l => l.GetString()!)
             .Single(l => l.Contains("0xOnly", System.StringComparison.Ordinal)).Split(',')[^9..];
-        Assert.Equal(row.Figures.Select(f => f == "—"), exported.Select(f => f == "—"));
+        Assert.Equal(figures.Select(f => f == "—"), exported.Select(f => f == "—"));
     }
 
     [Theory]
@@ -152,10 +157,13 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Equal(status, row.Status);
         foreach (var i in new[] { 0, 3, 6 })
         {
-            Assert.Equal(status != "GONE", row.Figures[i] == "—");
+            /* #13800: a query that did not run in this window has 0 executions and no average. */
+            Assert.Equal(status != "GONE" || i > 0, row.Figures[i] == "—");
             Assert.NotEqual("—", row.Figures[i + 1]);
             Assert.Equal(status == "GONE" ? "-100.0%" : "—", row.Figures[i + 2]);
         }
+
+        AssertTheFileHasTheSameDashes(list, row.Figures);
     }
 
     [Fact]
@@ -208,7 +216,7 @@ public sealed class WebTopCompareBehaviourTests
     {
         Assert.Equal(("", $"10|10|{lateChange}|300 ms|100 ms|+200.0%"), Short("0xLate"));
         Assert.Equal(("", $"5|10|{earlyChange}|100 ms|200 ms|-50.0%"), Short("0xEarly"));
-        Assert.Equal(("GONE", "0|30|-100.0%|0 ms|10 ms|-100.0%"), Short("0xOther"));
+        Assert.Equal(("GONE", "0|30|-100.0%|—|10 ms|-100.0%"), Short("0xOther"));
         Assert.Equal(statusOfOneNotFoundBefore, Short("0xOnly").Status);
 
         // One more request for each window, for the keys it lacks, each up to the instant its first read ended at.

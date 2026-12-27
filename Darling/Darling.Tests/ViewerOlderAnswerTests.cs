@@ -93,10 +93,10 @@ public sealed class ViewerOlderAnswerTests
         }
 
         /// <summary>Marks the second half of the strip, as a drag does, and reads the grid for it.</summary>
-        internal async Task PickSecondHalfAsync(DateTime start)
+        internal async Task PickSecondHalfAsync(DateTime start, int hours = 1)
         {
             typeof(TimeRangeSlicerControl).GetField("_rangeStart", Private)!.SetValue(Strip, 0.5);
-            await PickAsync(start.AddHours(12));
+            await PickAsync(start.AddHours(12), hours);
         }
 
         private Task<T> Hold<T>(DateTime start, Func<object, T> answerOf)
@@ -116,6 +116,8 @@ public sealed class ViewerOlderAnswerTests
 
         internal void CompareWithYesterday() => _tab.SetCompareSelectionWithoutReload(1);
 
+        internal void ChooseDatabase(string name) => ((HashSet<string>)typeof(ViewerServerTab).GetField("_selectedDatabases", Private)!.GetValue(_tab)!).Add(name);
+
         internal void CompareOff() => _tab.SetCompareSelectionWithoutReload(0);
 
         /// <summary>The comparison's own text, null when it is hidden.</summary>
@@ -124,10 +126,10 @@ public sealed class ViewerOlderAnswerTests
         internal bool ShowsPlainGrid => _grid.Visibility == Visibility.Visible && _comparison.Visibility != Visibility.Visible;
 
         /// <summary>Drags the strip to a range that starts at <paramref name="start"/> and waits until its grid read is held.</summary>
-        internal async Task PickAsync(DateTime start)
+        internal async Task PickAsync(DateTime start, int hours = 1)
         {
             var before = Reads.Count;
-            typeof(ViewerServerTab).GetMethod(_pick, Private)!.Invoke(_tab, [null, new SlicerRangeEventArgs(start, start.AddHours(1))]);
+            typeof(ViewerServerTab).GetMethod(_pick, Private)!.Invoke(_tab, [null, new SlicerRangeEventArgs(start, start.AddHours(hours))]);
             await UntilAsync(() => Reads.Count > before);
         }
 
@@ -334,7 +336,7 @@ public sealed class ViewerOlderAnswerTests
     [InlineData("Query Store")]
     public void AComparison_SaysThatItIsLoading_UntilItsOwnAnswer(string grid) => RunThemed(async () =>
     {
-        var held = new HeldGrid(grid);
+        var held = new HeldGrid(grid, holdStrip: true);
         held.CompareWithYesterday();
         await held.PickAsync(Day);
         Assert.Equal((EmptyState.LoadingText, false), (held.ComparisonSays, held.ShowsPlainGrid));
@@ -382,6 +384,58 @@ public sealed class ViewerOlderAnswerTests
         held.Comparisons[5](held.NewItem());
         await SettleAsync();
         Assert.Equal((null, true), (held.ComparisonSays, held.ShowsPlainGrid));
+
+        /* A refresh keeps the rows of the range picked on the strip until that range is read again. */
+        held.CompareWithYesterday();
+        var load = await held.LoadAsync(Day);
+        held.Reads[^1].Answer(held.NewRow());
+        held.StripReads[^1].Answer();
+        await AnswerComparisonAsync();
+        await load;
+        await held.PickSecondHalfAsync(Day, hours: 12);
+        Assert.Equal((EmptyState.LoadingText, null), (held.ComparisonSays, held.Compared));
+        held.Reads[^1].Answer(held.NewRow());
+        item = await AnswerComparisonAsync();
+        load = await held.LoadAsync(Day);
+        Assert.Equal((null, item), (held.ComparisonSays, held.Compared));
+        var reads = held.Reads.Count;
+        held.Reads[^1].Answer(held.NewRow());
+        held.StripReads[^1].Answer();
+        await UntilAsync(() => held.Reads.Count > reads);
+        await load;
+        Assert.Equal((null, item), (held.ComparisonSays, held.Compared));
+        held.Reads[^1].Answer(held.NewRow());
+        await AnswerComparisonAsync();
+
+        /* A range picked an hour later is another one, and its failure leaves no older rows. */
+        await held.PickAsync(Day.AddHours(11), hours: 12);
+        Assert.Equal((EmptyState.LoadingText, null), (held.ComparisonSays, held.Compared));
+        held.Reads[^1].Fail(new InvalidOperationException("grid"));
+        await UntilAsync(() => held.ComparisonSays == ViewerServerTab.GridNotLoadedText);
+        Assert.Null(held.Compared);
+
+        /* So is the same range of another database. */
+        await held.PickAsync(Day);
+        held.Reads[^1].Answer(held.NewRow());
+        await AnswerComparisonAsync();
+        held.ChooseDatabase("other");
+        await held.PickAsync(Day);
+        Assert.Equal((EmptyState.LoadingText, null), (held.ComparisonSays, held.Compared));
+        held.Reads[^1].Answer(held.NewRow());
+        await AnswerComparisonAsync();
+
+        /* Compare is switched off with rows on screen. */
+        held.CompareOff();
+        await held.PickAsync(Day);
+        Assert.Equal((null, true), (held.ComparisonSays, held.ShowsPlainGrid));
+
+        async Task<object> AnswerComparisonAsync()
+        {
+            var answer = held.NewItem();
+            held.Comparisons[^1](answer);
+            await UntilAsync(() => ReferenceEquals(answer, held.Compared));
+            return answer;
+        }
     });
 
     /// <summary>#13010: the pick has drawn and waits for its comparison when a load fails and empties the grid.</summary>

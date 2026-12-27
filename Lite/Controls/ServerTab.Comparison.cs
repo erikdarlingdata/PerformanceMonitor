@@ -261,7 +261,7 @@ public partial class ServerTab : UserControl
     /// #13800: call it when a load of the grid on <paramref name="subTab"/> starts, before its first read. An earlier comparison read still under way
     /// draws nothing after it. Null when nothing has to wait. After a failure of the load call <see cref="FailComparison"/>.
     /// </summary>
-    private BegunComparison? BeginComparison(int subTab, DateTime startUtc, DateTime endUtc)
+    private BegunComparison? BeginComparison(int subTab, DateTime startUtc, DateTime endUtc, ComparisonStart start = ComparisonStart.Load)
     {
         var (panel, surface) = subTab switch
         {
@@ -270,11 +270,11 @@ public partial class ServerTab : UserControl
             _ => (QueryStoreComparison, nameof(RefreshQueryStoreComparisonAsync)),
         };
         var baseline = GetComparisonRange(startUtc, endUtc);
-        var waited = panel.IsWaiting;
+        var wasShown = panel.IsShown;
         var begun = panel.Begin(
-            baseline is null ? null : new ComparisonPeriod(CompareToCombo.SelectedIndex, startUtc, endUtc),
-            baseline is { } range ? BaselineBannerText(range, GetPickerZone()) : null);
-        if (!begun && !waited)
+            baseline is null ? null : new ComparisonPeriod(CurrentComparisonChoice, startUtc, endUtc),
+            baseline is { } range ? BaselineBannerText(range, GetPickerZone()) : null, start);
+        if (!begun && (baseline is not null || !wasShown))
         {
             return null;
         }
@@ -283,7 +283,13 @@ public partial class ServerTab : UserControl
         return begun ? new BegunComparison(panel, surface, generation) : null;
     }
 
-    /// <summary>#13800: a Compare choice shows on its grid at once, also while a refresh pass runs and the new read waits for its end.</summary>
+    /// <inheritdoc cref="BeginComparison(int, DateTime, DateTime, ComparisonStart)"/>
+    private BegunComparison? BeginComparison(int subTab, Controls.SlicerRangeEventArgs pick) =>
+        BeginComparison(subTab, pick.StartUtc, pick.EndUtc, pick.Carried ? ComparisonStart.CarriedPick : ComparisonStart.Pick);
+
+    private ComparisonChoice CurrentComparisonChoice => ComparisonChoice.Of(CompareToCombo.SelectedIndex, RangePicker.Value, SelectedDatabaseFilter, _queryTagChoice);
+
+    /// <summary>#13800: a new Compare entry, range or filter shows on its grid at once, also while a refresh pass runs and the new read waits for its end.</summary>
     internal void BeginPickedComparison()
     {
         if (MainTabControl.SelectedIndex != QueriesTabIndex || !IsComparisonSupportedOnCurrentTab()) return;
@@ -325,7 +331,7 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        QueryStatsComparison.Show(new(CompareToCombo.SelectedIndex, currentStart, currentEnd), BaselineBannerText(baselineRange.Value, GetPickerZone()));
+        QueryStatsComparison.Show(new(CurrentComparisonChoice, currentStart, currentEnd), BaselineBannerText(baselineRange.Value, GetPickerZone()));
 
         var (databases, tagChoice) = (SelectedDatabaseFilter, _queryTagChoice);
         var read = Task.Run(async () => await _dataService.GetQueryStatsComparisonAsync(
@@ -344,8 +350,7 @@ public partial class ServerTab : UserControl
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
 
-        QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStatsComparisonBanner.Text, items);
-        QueryStatsComparisonGrid.ItemsSource = sorted;
+        QueryStatsComparison.SetRows(sorted, ComparisonBaselineNote.Bind(BaselineBannerText(baselineRange.Value, GetPickerZone()), items));
         if (sorted.Count > 0)
         {
             ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote, null, hasRows: true, ComparisonBaselineNote.RangeHasRows(items));
@@ -377,7 +382,7 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        ProcStatsComparison.Show(new(CompareToCombo.SelectedIndex, currentStart, currentEnd), BaselineBannerText(baselineRange.Value, GetPickerZone()));
+        ProcStatsComparison.Show(new(CurrentComparisonChoice, currentStart, currentEnd), BaselineBannerText(baselineRange.Value, GetPickerZone()));
 
         var (databases, tagChoice) = (SelectedDatabaseFilter, _queryTagChoice);
         var read = Task.Run(async () => await _dataService.GetProcedureStatsComparisonAsync(
@@ -395,8 +400,7 @@ public partial class ServerTab : UserControl
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
 
-        ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(ProcStatsComparisonBanner.Text, items);
-        ProcStatsComparisonGrid.ItemsSource = sorted;
+        ProcStatsComparison.SetRows(sorted, ComparisonBaselineNote.Bind(BaselineBannerText(baselineRange.Value, GetPickerZone()), items));
         if (sorted.Count > 0)
         {
             ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote, null, hasRows: true, ComparisonBaselineNote.RangeHasRows(items));
@@ -428,7 +432,7 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        QueryStoreComparison.Show(new(CompareToCombo.SelectedIndex, currentStart, currentEnd), BaselineBannerText(baselineRange.Value, GetPickerZone()));
+        QueryStoreComparison.Show(new(CurrentComparisonChoice, currentStart, currentEnd), BaselineBannerText(baselineRange.Value, GetPickerZone()));
 
         /* #13342: both windows hold finished intervals only, so the border is read before the rows. */
         var pick = CompareToCombo.SelectedIndex;
@@ -440,10 +444,15 @@ public partial class ServerTab : UserControl
 
         (currentStart, currentEnd) = (finished.Start, finished.End);
         baselineRange = ShiftComparisonRange(pick, currentStart, currentEnd)!.Value;
-        QueryStoreComparisonBanner.Text = FinishedBannerText(finished, baselineRange.Value, GetPickerZone());
+        var bannerText = FinishedBannerText(finished, baselineRange.Value, GetPickerZone());
+        if (QueryStoreComparison.IsWaiting)
+        {
+            QueryStoreComparisonBanner.Text = bannerText;
+        }
+
         if (!finished.HasInterval)
         {
-            QueryStoreComparisonGrid.ItemsSource = Array.Empty<QueryStatsComparisonItem>();
+            QueryStoreComparison.SetRows(Array.Empty<QueryStatsComparisonItem>(), bannerText);
             await ShowEmptyTextAsync(finished.NoIntervalText);
             return;
         }
@@ -460,8 +469,7 @@ public partial class ServerTab : UserControl
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
 
-        QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStoreComparisonBanner.Text, items, readsQueryStore: true);
-        QueryStoreComparisonGrid.ItemsSource = sorted;
+        QueryStoreComparison.SetRows(sorted, ComparisonBaselineNote.Bind(bannerText, items, readsQueryStore: true));
         if (sorted.Count > 0)
         {
             ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, null, hasRows: true, ComparisonBaselineNote.RangeHasRows(items));
