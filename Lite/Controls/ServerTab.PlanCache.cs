@@ -49,7 +49,9 @@ public partial class ServerTab : UserControl
 
             await System.Threading.Tasks.Task.WhenAll(trendTask, summaryTask);
 
-            UpdatePlanCacheChart(trendTask.Result, hoursBack, fromDate, toDate);
+            GivePlotBack(PlanCacheChart, trendTask.Result is not null);
+            UpdatePlanCacheChart(trendTask.Result ?? [], hoursBack, fromDate, toDate);
+            ShowChartReadFailed(PlanCacheChart, trendTask.Result is null, "the plan cache trend");
             RenderPlanCacheSummary(summaryTask.Result);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)

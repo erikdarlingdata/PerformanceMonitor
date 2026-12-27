@@ -615,6 +615,72 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
         });
     }
 
+    /// <summary>#13508: a read that failed says so. It never gives the text of a quiet period, and a chart among several is named.</summary>
+    [Fact]
+    public async Task ServerTab_AFailedRead_SaysSo_NotThatNothingHappened()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(Held, 24, "deadlocks", "long_query_completions", "system_health_events");
+        foreach (var table in new[] { "long_query_completions", "system_health_events", "deadlocks" })
+        {
+            await _seed.ExecuteAsync($"DROP VIEW v_{table}");
+            await _seed.ExecuteAsync($"DROP TABLE {table}");
+        }
+
+        var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+
+        WithTab(async tab =>
+        {
+            T Find<T>(string name) where T : class => tab.FindName(name) as T ?? throw new Xunit.Sdk.XunitException(name + " is not on the tab");
+            typeof(ServerTab).GetField("_isLongQueryTraceEnabled", Private)!.SetValue(tab, (Func<bool>)(() => true));
+            typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+
+            await Call(tab, "RefreshLongQueriesAsync", 24, from, to);
+            Assert.Contains("failed", PerformanceMonitor.Ui.EmptyState.GetText(Find<System.Windows.Controls.DataGrid>("LongQueryCompletionsGrid")), StringComparison.Ordinal);
+
+            await Call(tab, "RefreshSystemHealthChartsAsync", 24, from, to);
+            foreach (var name in new[] { "CorruptionEvents", "ContentionEvents" })
+            {
+                Assert.Contains("failed", Find<System.Windows.Controls.TextBlock>(name + "NoDataMessage").Text, StringComparison.Ordinal);
+                Assert.Equal(System.Windows.Visibility.Collapsed, Find<System.Windows.Controls.Grid>(name + "Charts").Visibility);
+            }
+
+            Find<System.Windows.Controls.TabControl>("BlockingSubTabControl").SelectedIndex = 0;
+            await Call(tab, "RefreshBlockingAsync", 24, from, to);
+            var card = (PerformanceMonitor.Ui.ChartPanel)Find<ScottPlot.WPF.WpfPlot>("DeadlockTrendChart").Parent;
+            Assert.Contains("deadlock trend failed", card.EmptyText, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13507: a jump from a chart or the heatmap reads the databases picked in the toolbar.</summary>
+    [Theory]
+    [InlineData("OnActiveQueriesDrillDown")]
+    [InlineData("OnHeatmapDrillDown")]
+    public async Task ServerTab_AJumpToActiveQueries_KeepsThePickedDatabases(string handler)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var at = Naive(_end.AddHours(-2));
+        foreach (var (session, database) in new[] { (61, "db_a"), (62, "db_b") })
+        {
+            await _seed.ExecuteAsync(
+                "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, blocking_session_id, cpu_time_ms, total_elapsed_time_ms, request_id) VALUES ($1, $2, $3, $4, $5, $6, 'SELECT 1', 'running', 0, 1, 1, 0)",
+                _nextId++, at, _serverId, ServerName, session, database);
+        }
+
+        WithTab(async tab =>
+        {
+            ((System.Collections.Generic.ICollection<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("db_a");
+            var grid = (System.Windows.Controls.DataGrid)tab.FindName("QuerySnapshotsGrid");
+            typeof(ServerTab).GetMethod(handler, Private)!.Invoke(tab, [at]);
+            for (var i = 0; i < 1500 && grid.Items.Count == 0; i++)
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.Equal(new[] { 61 }, grid.Items.Cast<QuerySnapshotRow>().Select(r => r.SessionId).ToArray());
+        });
+    }
+
     /// <summary>A grid with a row keeps the banner over it, and the strip shows its bars.</summary>
     [Fact]
     public async Task ServerTab_DeadlockInAStoppedRange_KeepsTheBanner()

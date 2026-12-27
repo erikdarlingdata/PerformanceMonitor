@@ -85,6 +85,44 @@ public partial class ServerTab : UserControl
         }
     }
 
+    /// <summary>What a surface says when its read failed, in place of any all-clear (#13508). One sentence, so none of it is cut.</summary>
+    internal static string ReadFailedText(string what) => $"The read of {what} failed, and the log has the error.";
+
+    /* A grid's own empty text, kept while it says that its read failed. */
+    private static readonly ConditionalWeakTable<DataGrid, object?> s_ownTextUnderFailure = new();
+
+    /// <summary>Words a grid after its rows are bound: the failed read while <paramref name="failed"/>, its own text again after it.</summary>
+    private static void ShowGridReadState(DataGrid grid, bool failed, string what)
+    {
+        if (failed)
+        {
+            BeginEmptyLoad(grid); // a late verdict of an older load leaves this alone
+            if (!s_ownTextUnderFailure.TryGetValue(grid, out _)) s_ownTextUnderFailure.Add(grid, EmptyState.GetText(grid));
+            EmptyState.SetText(grid, ReadFailedText(what));
+            EmptyState.Show(grid, isEmpty: true);
+        }
+        else if (s_ownTextUnderFailure.TryGetValue(grid, out var own))
+        {
+            s_ownTextUnderFailure.Remove(grid);
+            EmptyState.SetText(grid, own as string);
+            if (grid.Items.Count == 0) EmptyState.Show(grid, isEmpty: true);
+        }
+    }
+
+    /// <summary>Puts the failed read over a panel's <c>NoDataMessage</c>; <c>ShowEngineGap</c> restores its own words on the next read.</summary>
+    private static void ShowPanelReadFailed(TextBlock message, string what)
+    {
+        message.Tag ??= message.Text;
+        EmptyState.SetMessage(message, ReadFailedText(what));
+        message.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>A chart whose read failed draws nothing and says so. A chart whose read answered is left as it was drawn.</summary>
+    private static void ShowChartReadFailed(ScottPlot.WPF.WpfPlot chart, bool failed, string what)
+    {
+        if (failed) ChartPanel.ShowUnwatched(chart, ReadFailedText(what));
+    }
+
     /// <summary>Words a grid that shows its text through <see cref="EmptyState"/>. Call it right after the rows are bound.</summary>
     internal static Task ShowEmptyGridWatchedAsync(DataGrid grid, TextBlock banner, int rows, string ownText, Func<Task<WatchVerdict?>> judge, Func<Task<string?>>? loss = null) =>
         WordWhenJudgedAsync(grid, banner, rows == 0, judge, sentence =>
@@ -215,9 +253,11 @@ public partial class ServerTab : UserControl
     /// #13021: a trend's points, and for a trend without one why its chart is not an all-clear. Judged before the draw, so a refresh never
     /// flashes the plain empty chart over a range nobody watched.
     /// </summary>
-    private static async Task<(List<QueryTrendPoint> Points, string? Unwatched)> WithWatchAsync(Task<List<QueryTrendPoint>> read, Func<Task<string?>> unwatched)
+    private static async Task<(List<QueryTrendPoint> Points, string? Unwatched)> WithWatchAsync(
+        Task<List<QueryTrendPoint>?> read, string what, Func<Task<string?>> unwatched)
     {
         var points = await read;
+        if (points is null) return ([], ReadFailedText(what)); // #13508
         return (points, points.Count > 0 ? null : await unwatched());
     }
 
