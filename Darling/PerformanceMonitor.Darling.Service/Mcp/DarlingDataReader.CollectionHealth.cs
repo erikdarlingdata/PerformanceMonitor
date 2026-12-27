@@ -1032,7 +1032,7 @@ FROM config.config_collector_schedules";
     /// </summary>
     public const string CollectionLogSql = CollectionLogBody + """
 
-        ORDER BY collection_time DESC, duration_ms DESC NULLS LAST
+        ORDER BY collection_time DESC, duration_ms DESC NULLS LAST, log_id DESC
         LIMIT $4
         """;
 
@@ -1042,7 +1042,7 @@ FROM config.config_collector_schedules";
     /// </summary>
     public const string CollectionLogSlowestFirstSql = CollectionLogBody + """
 
-        ORDER BY duration_ms DESC NULLS LAST, collection_time DESC
+        ORDER BY duration_ms DESC NULLS LAST, collection_time DESC, log_id DESC
         LIMIT $4
         """;
 
@@ -1289,7 +1289,7 @@ FROM config.config_collector_schedules";
     /// <summary>Fleet-wide newest-first — see <see cref="CollectionLogSql"/>, its per-server twin.</summary>
     public const string CollectionLogFleetSql = CollectionLogFleetBody + """
 
-        ORDER BY cl.collection_time DESC, cl.duration_ms DESC NULLS LAST
+        ORDER BY cl.collection_time DESC, cl.duration_ms DESC NULLS LAST, cl.log_id DESC
         LIMIT $3
         """;
 
@@ -1297,7 +1297,7 @@ FROM config.config_collector_schedules";
     /// <see cref="CollectionLogSlowestFirstSql"/>, its per-server twin.</summary>
     public const string CollectionLogFleetSlowestFirstSql = CollectionLogFleetBody + """
 
-        ORDER BY cl.duration_ms DESC NULLS LAST, cl.collection_time DESC
+        ORDER BY cl.duration_ms DESC NULLS LAST, cl.collection_time DESC, cl.log_id DESC
         LIMIT $3
         """;
 

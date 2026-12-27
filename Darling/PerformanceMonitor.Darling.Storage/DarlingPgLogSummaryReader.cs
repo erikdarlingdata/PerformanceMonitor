@@ -234,10 +234,10 @@ public static class DarlingPgLogSummaryReader
          GROUP BY relation_name, lock_mode, lock_kind, lock_relation
          ORDER BY COUNT(*) DESC, relation_name COLLATE "default", lock_mode, lock_kind, lock_relation LIMIT $10)
         UNION ALL
-        (SELECT 'temp', MIN(database_name COLLATE "default"), NULL, 0, COUNT(*), 0, NULL, MAX(occurred_at), 0, COALESCE(SUM(bytes), 0)::bigint, 0, 0,
+        (SELECT 'temp', database_name, NULL, 0, COUNT(*), 0, NULL, MAX(occurred_at), 0, COALESCE(SUM(bytes), 0)::bigint, 0, 0,
                 (COUNT(*) OVER ())::int, NULL
-         FROM ev WHERE family = 'temp_file' GROUP BY statement_fingerprint
-         ORDER BY COALESCE(SUM(bytes), 0) DESC, COUNT(*) DESC, statement_fingerprint COLLATE "default" LIMIT $10)
+         FROM ev WHERE family = 'temp_file' GROUP BY statement_fingerprint, database_name
+         ORDER BY COALESCE(SUM(bytes), 0) DESC, COUNT(*) DESC, statement_fingerprint COLLATE "default", database_name COLLATE "default" LIMIT $10)
         UNION ALL
         SELECT 'checkpoint', NULL, NULL, 0, COUNT(*) FILTER (WHERE checkpoint_done), 0, NULL, NULL, 0, 0, 0, 0, 0, NULL FROM ev
         UNION ALL

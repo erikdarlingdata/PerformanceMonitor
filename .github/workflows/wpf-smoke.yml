@@ -99,7 +99,7 @@ jobs:
     runs-on: windows-latest
     # Before the UiWalk runs, expect 4 to 6 minutes warm (restore and builds of Lite, the service and the viewer 3, PostgreSQL and
     # the store migration 1, the LiteWalkTests and ViewerWalkTests checks under 1), and 3 more on a cold pg-runtime cache. The two
-    # UiWalk runs (#10490) stop themselves at 25 minutes (Lite) and 40 minutes (viewer: two servers at two sizes) with
+    # UiWalk runs (#10490) stop themselves at 25 minutes (Lite) and 40 minutes (viewer: four servers at two sizes) with
     # --max-minutes, 65 minutes in all, so the job's limit is 90.
     timeout-minutes: 90
     steps:
