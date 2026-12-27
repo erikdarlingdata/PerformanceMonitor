@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common.Mcp;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
