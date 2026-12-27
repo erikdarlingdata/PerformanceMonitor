@@ -85,7 +85,7 @@ Run Lite in CI, or on a throwaway machine. Nothing moves its data folder or its 
 
 ## The test data
 
-- `ui-sql` is the SQL Server and `ui-pg` is the PostgreSQL server. Two more servers have a very long name (`ui-long-name-...`) and no connection (`ui-down-sql`).
+- `ui-sql` is the SQL Server and `ui-pg` is the PostgreSQL server. `ui-cloud-pg` (Aurora PostgreSQL) and `ui-cloud-sql` (SQL Server on Amazon RDS) fill the cloud panels. Two more servers have a very long name (`ui-long-name-...`) and no connection (`ui-down-sql`).
 - The rows are in `tools/ui-smoke/seed.sql` for the web dashboard and the Viewer, and in `tools/ui-smoke-wpf/LiteSeed.cs` for Lite.
 - Nothing is collected. The servers show as stale about 2 minutes after the seed, and as offline after 30 minutes. This is expected.
 - If your panel is empty, add its rows to the seed and its expected state to `pages.json`.

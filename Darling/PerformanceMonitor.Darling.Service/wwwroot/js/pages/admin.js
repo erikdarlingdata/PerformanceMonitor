@@ -48,7 +48,7 @@ export const SERVER_COLUMNS = [
   { key: "display_name", label: "Display Name" },
   { key: "server_name", label: "Server" },
   { key: "auth", label: "Auth" },
-  { key: "engine", label: "Engine", display: (r) => engineWord(r.engine) },
+  { key: "engine", label: "Engine", display: (r) => r.engine_name || engineWord(r.engine) },
   { key: "version", label: "Version" },
   { key: "status", label: "Status" },
   { key: "freshness", label: "Freshness", statusSev: true },
