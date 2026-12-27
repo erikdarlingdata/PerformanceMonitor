@@ -151,6 +151,20 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (0, 6) }, GapRuns([3], [3, 4, 5]));
     }
 
+    /// <summary>#13645: after a time of runs that did not look, one or two good runs leave the time that no run covers open.</summary>
+    [Fact]
+    public void RunsThatDidNotLook_TellHowOftenTheCollectorRuns_WhenFewLooked()
+    {
+        var every5 = Enumerable.Range(0, 24).Select(i => 1 + 5 * i).ToList();
+        System.Collections.Generic.List<(int, int)> Runs(params int[] looked) =>
+            StripGaps.RunsOverFilledBuckets(Enumerable.Range(0, 120).Select(i => DayStart.AddMinutes(i)).ToList(), [DayStart.AddMinutes(112)], 1,
+                looked.Select(i => DayStart.AddMinutes(i)).ToList(), every5.Select(i => DayStart.AddMinutes(i)).ToList());
+
+        Assert.Equal(new[] { (111, 9) }, Runs(111, 116));
+        Assert.Equal(new[] { (112, 8) }, Runs(116));
+        Assert.Equal(new[] { (0, 120) }, Runs(every5.ToArray()));
+    }
+
     /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>
     [Fact]
     public void AZoom_StaysAnOrderedPartOfTheStrip()

@@ -95,15 +95,17 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
         "INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml) VALUES ($1, $2, $3, $4, $2, $5)",
         _nextId, Naive(at), _serverId, ServerName, $"<deadlock id=\"{_nextId++}\"/>");
 
-    /// <summary>#13447: the Blocked Process Reports grid also lists DMV snapshots, so a report collector that was refused, or never ran,
-    /// does not speak over a snapshot collector that watched the range.</summary>
+    /// <summary>#13447: the Blocked Process Reports grid also lists DMV snapshots, so a report collector that never ran
+    /// does not speak over a snapshot collector that watched the range. One that was refused is named (#13645), and so is a range nobody watched.</summary>
     [Theory]
-    [InlineData("PERMISSIONS")]
-    [InlineData(null)]
-    public async Task TheBlockedProcessGridNote_IsSilent_WhenTheSnapshotCollectorWatchedTheRange(string? reportRuns)
+    [InlineData("PERMISSIONS", true, true)]
+    [InlineData(null, true, false)]
+    [InlineData(null, false, true)]
+    public async Task TheBlockedProcessGridNote_IsSilent_OnlyWhenTheSnapshotCollectorWatched_AndTheReportsWereNotRefused(
+        string? reportRuns, bool snapshotsWatched, bool says)
     {
         await _duckDb.InitializeAsync();
-        await SeedRunsAsync(Held, 24, "dmv_blocking_snapshot");
+        await SeedRunsAsync(snapshotsWatched ? Held : Failed, 24, "dmv_blocking_snapshot");
         if (reportRuns is not null)
         {
             await _seed.ExecuteAsync(@"
@@ -115,12 +117,36 @@ VALUES ($1, $2, $3, 'blocked_process_report', $4, 12, $5, 0)",
         var data = Service();
         var (from, to) = (_end.AddHours(-24), _end);
 
-        var note = await ServerTab.BlockedProcessGridNoteAsync(data, _serverId,
+        var note = await ServerTab.BlockedProcessGridNoteAsync(data, _serverId, ServerName,
             () => ServerTab.ReadGridNoteAsync(data, _serverId, ServerName, false, "blocked_process_report",
                 PerformanceMonitor.Collectors.AwsRdsKind.None, 0, PerformanceMonitor.Collectors.CollectorEngineCapability.UnknownEngineEdition, (from, to)),
             from, to, TimeZoneInfo.Utc, PerformanceMonitor.Collectors.AwsRdsKind.None, 0);
 
-        Assert.Null(note);
+        Assert.Equal(says, note is not null);
+        Assert.Equal(reportRuns is not null, await ServerTab.BlockedProcessRefusalAsync(data, _serverId, ServerName, from, to) is { } refusal
+            && refusal.Contains("blocked_process_report", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13645: a refused run that the good ones of a past range outweigh leaves the answer to today's run, whose time is not quoted.</summary>
+    [Fact]
+    public async Task APastRange_WithAnOutweighedRefusal_QuotesNoRunTimeOfToday()
+    {
+        await _duckDb.InitializeAsync();
+        async Task RunAsync(DateTime at, string status) => await _seed.ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'query_store', $4, 12, $5, 0)", _nextId++, _serverId, ServerName, Naive(at), status);
+        var end = _end.AddDays(-3);
+        for (var minutes = 25 * 60; minutes >= 5; minutes -= 5)
+        {
+            await RunAsync(end.AddMinutes(-minutes), minutes <= 240 ? "PERMISSIONS" : "SUCCESS");
+        }
+
+        await RunAsync(_end, "SUCCESS");
+
+        var answer = await McpRuntimePrecondition.HealthyEmptyAsync(Service(), _serverId, ServerName, "query_store", "queries", (end.AddHours(-24), end));
+
+        Assert.NotNull(answer);
+        Assert.DoesNotContain(_end.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), answer.Message, StringComparison.Ordinal);
     }
 
     /// <summary>#13253: a comparison baseline with no rows says why, and only one that was watched and is held lets a row be NEW.</summary>

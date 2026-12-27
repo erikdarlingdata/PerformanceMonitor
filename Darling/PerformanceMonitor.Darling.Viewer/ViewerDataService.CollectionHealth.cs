@@ -459,17 +459,16 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// When a collector looked at a server in the window: the runs <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good (#13614).
+    /// When a collector ran in the window, and whether it looked at the server then: the runs <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good (#13614).
     /// $1 server_id, $2 collector_name, $3 window start, $4 window end (naive UTC).
     /// </summary>
-    public const string GoodRunTimesSql = $"""
-        SELECT collection_time
+    public const string StripRunsSql = $"""
+        SELECT collection_time, ({CollectorWatchRules.GoodRunPredicateSql}) IS TRUE AS looked
         FROM v_collection_log
         WHERE server_id = $1
         AND   collector_name = $2
         AND   collection_time > $3
         AND   collection_time <= $4
-        AND   {CollectorWatchRules.GoodRunPredicateSql}
         """;
 
     /// <summary>
@@ -1208,24 +1207,25 @@ LIMIT 1";
         return await ReadCollectionLogAsync(command, cancellationToken);
     }
 
-    /// <summary>The times <see cref="GoodRunTimesSql"/> reads.</summary>
-    public async Task<List<DateTime>> GetGoodRunTimesAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    /// <summary>The runs <see cref="StripRunsSql"/> reads.</summary>
+    public async Task<PerformanceMonitor.Ui.StripRuns> GetStripRunsAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
-        await using var command = _dataSource.CreateCommand(GoodRunTimesSql);
+        await using var command = _dataSource.CreateCommand(StripRunsSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collectorName });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
 
-        var times = new List<DateTime>();
+        var (looked, all) = (new List<DateTime>(), new List<DateTime>());
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
-            times.Add(reader.GetDateTime(0));
+            all.Add(reader.GetDateTime(0));
+            if (reader.GetBoolean(1)) looked.Add(reader.GetDateTime(0));
         }
 
-        return times;
+        return new(looked, all);
     }
 
     /// <summary>
