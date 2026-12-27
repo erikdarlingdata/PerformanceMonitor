@@ -72,7 +72,7 @@ public partial class ServerTab : UserControl
                 {
                     try
                     {
-                        var connStr = _credentialResolver.GetConnectionString(_server);
+                        var connStr = LivePlanConnectionString(stats.DatabaseName);
                         planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, stats.QueryHash));
                     }
                     catch { /* Plan fetch failed — continue without plan */ }
@@ -88,7 +88,7 @@ public partial class ServerTab : UserControl
                 {
                     try
                     {
-                        var connStr = _credentialResolver.GetConnectionString(_server);
+                        var connStr = LivePlanConnectionString(qs.DatabaseName);
                         planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(connStr, qs.DatabaseName, qs.PlanId));
                     }
                     catch { /* Plan fetch failed — continue without plan */ }

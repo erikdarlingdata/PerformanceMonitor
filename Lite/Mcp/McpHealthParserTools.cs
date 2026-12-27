@@ -379,7 +379,7 @@ public sealed class McpHealthParserTools
                is the oldest event kept, since the events are newest first. Darling's twin does the same. */
             return McpResponseBudget.CapArrayInReply(
                 reply, "events", "newest first", "events",
-                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[kept - 1].EventTime),
+                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[kept - 1].EventTime, rows[0].EventTime),
                 "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes,
                 onKept: (payload, kept) => payload["shown"] = kept);
         }

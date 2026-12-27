@@ -132,7 +132,7 @@ public sealed class ChangeWatchRestartLiveTests(SharedScratchStore shared) : ICl
             Assert.Equal(0, requests);
             Assert.Equal("no_data", result);
             Assert.Equal(2, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes", ct));
-            Assert.Equal(restart, (await h.Store.ListAsync(ServerId, null, 10, null, ct)).Single().FirstChangeUtc);
+            Assert.Equal(restart, (await h.Store.ListAsync(ServerId, null, 10, cancellationToken: ct)).Single().FirstChangeUtc);
             Assert.Equal(
                 new[] { "avg_cpu_percent", "query_avg_duration_ms", "total_wait_ms_per_second" },
                 json.GetProperty("not_measured").EnumerateArray().Select(n => n.GetProperty("measure").GetString()!).OrderBy(m => m, StringComparer.Ordinal).ToArray());
@@ -733,7 +733,7 @@ public sealed class ChangeWatchRestartLiveTests(SharedScratchStore shared) : ICl
             Assert.Equal("no_data", result);
             Assert.Equal(0, requests);
             Assert.Equal(0, json.GetProperty("measures").GetArrayLength());
-            Assert.Equal(start, (await h.Store.ListAsync(ServerId, null, 10, null, ct)).Single().FirstChangeUtc);
+            Assert.Equal(start, (await h.Store.ListAsync(ServerId, null, 10, cancellationToken: ct)).Single().FirstChangeUtc);
             Assert.All(json.GetProperty("not_measured").EnumerateArray(),
                 n => Assert.Contains("restarted at " + ChangeWatchRestart.Minute(start) + " UTC", n.GetProperty("reason").GetString(), StringComparison.Ordinal));
         });
@@ -1512,7 +1512,7 @@ public sealed class ChangeWatchRestartLiveTests(SharedScratchStore shared) : ICl
             await pass.DetectAsync(ct);
 
             Assert.Equal(2, reads);
-            var watch = (await h.Store.ListAsync(ServerId, null, 10, null, ct)).Single();
+            var watch = (await h.Store.ListAsync(ServerId, null, 10, cancellationToken: ct)).Single();
             Assert.Equal(restart, watch.FirstChangeUtc);
             Assert.Contains(watch.Changes, c => c.Kind == ChangeWatchRestarts.Kind && c.ChangeTimeUtc == restart);
             Assert.Contains(watch.Changes, c => c.Kind == "server_config" && c.ChangeTimeUtc == restart
@@ -1551,7 +1551,7 @@ public sealed class ChangeWatchRestartLiveTests(SharedScratchStore shared) : ICl
             await pass.DetectAsync(ct);
 
             Assert.Equal(2, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes", ct));
-            var watch = (await h.Store.ListAsync(ServerId, null, 10, null, ct)).Single();
+            var watch = (await h.Store.ListAsync(ServerId, null, 10, cancellationToken: ct)).Single();
             Assert.Equal(restart, watch.FirstChangeUtc);
             Assert.Contains(watch.Changes, c => c.Kind == "server_config" && c.ChangeTimeUtc == restart
                 && c.Description.Contains("found across a restart", StringComparison.Ordinal));
@@ -1616,7 +1616,7 @@ public sealed class ChangeWatchRestartLiveTests(SharedScratchStore shared) : ICl
             clock = h.Now.AddMinutes(61);
             await pass.DetectAsync(ct);
 
-            var watch = (await h.Store.ListAsync(ServerId, null, 10, null, ct)).Single();
+            var watch = (await h.Store.ListAsync(ServerId, null, 10, cancellationToken: ct)).Single();
             Assert.Equal(restart, watch.FirstChangeUtc);
             Assert.Equal(new[] { ChangeWatchRestarts.Kind, "server_config" }, watch.Changes.Select(c => c.Kind).OrderBy(k => k, StringComparer.Ordinal).ToArray());
 

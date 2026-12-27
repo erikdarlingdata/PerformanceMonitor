@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Windows;
 using System.Windows.Interop;
 
@@ -16,6 +17,7 @@ namespace PerformanceMonitor.Ui;
 public static class WindowOpenState
 {
     /// <summary>True when the window has no handle: it has closed, or was never shown. WPF throws when such a window is set as an
-    /// <see cref="Window.Owner"/> or gets a <see cref="Window.DialogResult"/>. False for null, which stands for no owner.</summary>
-    public static bool IsGone(this Window? window) => window is not null && new WindowInteropHelper(window).Handle == IntPtr.Zero;
+    /// <see cref="Window.Owner"/> or gets a <see cref="Window.DialogResult"/>. True for null too: <see cref="Window.GetWindow"/> answers null
+    /// for a control whose tab was closed (#13614).</summary>
+    public static bool IsGone([NotNullWhen(false)] this Window? window) => window is null || new WindowInteropHelper(window).Handle == IntPtr.Zero;
 }
