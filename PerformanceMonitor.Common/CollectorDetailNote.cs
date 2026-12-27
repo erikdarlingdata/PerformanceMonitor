@@ -23,9 +23,9 @@ public static class CollectorDetailNote
     /// The default cut's note. <paramref name="compactCount"/> healthy rows of the <paramref name="shownCount"/> collectors
     /// that run on the server are compacted, <paramref name="partialCount"/> need a look, and
     /// <paramref name="notCollectedCount"/> more rows below are collectors the server does not run, counted in
-    /// <c>collectors_total</c> but not here.
+    /// <c>collectors_total</c> but not here. <paramref name="noRunCount"/> rows below are collectors with no run in the window.
     /// </summary>
-    public static string Build(int compactCount, int shownCount, int partialCount, int notCollectedCount, int explainedZeroCount = 0)
+    public static string Build(int compactCount, int shownCount, int partialCount, int notCollectedCount, int explainedZeroCount = 0, int noRunCount = 0)
     {
         var note =
             $"{compactCount} of {CountText.Plural(shownCount, "collector")} below {(compactCount == 1 ? "is" : "are")} HEALTHY with nothing to report (no errors, denials, session/extension-missing runs or abandoned cycles this window, and no newest run that did not look) and {(compactCount == 1 ? "is" : "are")} compacted to collector/status/compact/total_runs/rows_stored/avg_duration_ms/last_success. "
@@ -40,6 +40,11 @@ public static class CollectorDetailNote
         if (notCollectedCount > 0)
         {
             note += $" {CountText.Plural(notCollectedCount, "more row")} below {(notCollectedCount == 1 ? "is" : "are")} not collected on this server ({(notCollectedCount == 1 ? "the row says why" : "each row says why")}) and {(notCollectedCount == 1 ? "is" : "are")} counted in collectors_total but not above.";
+        }
+
+        if (noRunCount > 0)
+        {
+            note += $" {CountText.Plural(noRunCount, "more row")} below had no run in the window ({(noRunCount == 1 ? "the row says so" : "each row says so")}) and {(noRunCount == 1 ? "is" : "are")} counted in collectors_total but not above.";
         }
 
         return note + " Pass full_detail=true for every field on every collector.";

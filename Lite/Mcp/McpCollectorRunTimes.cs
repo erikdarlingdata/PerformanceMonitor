@@ -157,9 +157,9 @@ public sealed class McpCollectorRunTimes
             {
                 byCollector.TryGetValue(setting.Collector, out var row);
 
-                /* The health row's stamp is naive UTC. A run older than the collector's floor (its interval plus a day) reads
-                   as never run, the floor the sweep's start-up read applies, so the tool names the sweep's next run. */
-                DateTime? last = ScheduleManager.LastRunWithinFloor(
+                /* The run the sweep holds wins. With none, the health row's naive UTC stamp is floored (interval plus a day),
+                   as the sweep's start-up read floors it, so both name the same next run. */
+                DateTime? last = setting.ScheduledLastRun ?? ScheduleManager.LastRunWithinFloor(
                     row?.LastRunTime is { } ran ? DateTime.SpecifyKind(ran, DateTimeKind.Utc) : null, nowUtc, setting.IntervalMinutes);
                 next = CollectorRunTime.NextDue(nowUtc, last, setting.RunAtMinute, setting.IntervalMinutes, storageServerId, localToUtc);
                 if (row is not null)

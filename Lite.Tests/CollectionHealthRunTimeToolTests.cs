@@ -439,6 +439,8 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
         Assert.Equal(lastRun, ParseUtc(missed.GetProperty("last_run")), TimeSpan.FromSeconds(1));
         Assert.Equal(text, missed.GetProperty("run_at").GetString());
         Assert.True(ParseUtc(missed.GetProperty("next_run_utc")) > now);
+        /* It runs on this server, so the note must not count it as not collected. */
+        Assert.DoesNotContain("not collected", root.GetProperty("collector_detail_note").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain(root.GetProperty("sweep_pressure").GetProperty("heaviest_collectors").EnumerateArray(),
             e => e.GetProperty("collector").GetString() == Daily);
     }
@@ -449,11 +451,69 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
     {
         var (_, text) = RunTimeAwayFromNow();
 
-        var (rows, _) = await CallAsync(RunTimes((Daily, 10080, text, true), (FiveMinutes, 10080, text, false)), fullDetail: true);
+        var (rows, root) = await CallAsync(RunTimes((Daily, 10080, text, true), (FiveMinutes, 10080, text, false)), fullDetail: true);
 
+        /* Nothing was read, so the reply says so and draws no verdict. */
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        Assert.False(root.TryGetProperty("sweep_pressure", out _));
         Assert.Equal("NEVER_RUN", rows[Daily].GetProperty("status").GetString());
         Assert.Equal(JsonValueKind.Null, rows[Daily].GetProperty("last_run").ValueKind);
         Assert.False(rows.ContainsKey(FiveMinutes));
+    }
+
+    /* #13491: Azure SQL Database runs no running_jobs collector, so its run time adds no row, not even to the no-data reply. */
+    [Fact]
+    public async Task AMissedCollectorTheEngineDoesNotRun_IsNotAdded()
+    {
+        var (_, text) = RunTimeAwayFromNow();
+        await SeedEngineEditionAsync(CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
+
+        var (rows, root) = await CallAsync(RunTimes((Daily, 10080, text, true), (FiveMinutes, 10080, text, true)), fullDetail: true);
+
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        Assert.True(rows.ContainsKey(Daily));
+        Assert.False(rows.ContainsKey(FiveMinutes));
+    }
+
+    /* #13491: the sweep floors a last run only when it seeds, so a run it still holds sets the next slot at any age. */
+    [Fact]
+    public void ARunTheSweepStillHolds_SetsTheNextSlot_PastTheStartUpFloor()
+    {
+        var scheduler = new ScheduleManager(_configDir);
+        scheduler.SetScheduleForServer(_server.Id, new List<CollectorSchedule>
+        {
+            new() { Name = Daily, Enabled = true, FrequencyMinutes = 10080, RetentionDays = 30, RunAt = CollectorRunTime.Format(TwoAm) },
+        });
+        var lastRun = Now.Date.AddDays(-9).AddHours(2) + CollectorRunTime.Spread(_serverId);
+        scheduler.SeedLastRunsForServer(_server.Id, new Dictionary<string, DateTime> { [Daily] = lastRun });
+
+        var settings = scheduler.GetRunTimeSettingsForStorageServer(_serverManager, _serverId, new[] { Daily });
+        var reading = McpCollectorRunTimes.Compute(_serverId, settings, new[] { HealthRow(Daily, lastRun) }, clock: null, Now)[Daily];
+
+        Assert.Equal(lastRun.AddDays(14), reading.NextRunUtc);
+    }
+
+    private async Task SeedEngineEditionAsync(int engineEdition)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        if (_seedConn is null)
+        {
+            _seedConn = _duckDb.CreateConnection();
+            await _seedConn.OpenAsync();
+        }
+
+        using var cmd = _seedConn.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition,
+     cpu_count, hyperthread_ratio, physical_memory_mb)
+VALUES ($1, $2, $3, $4, 'SQL Azure', '12.0', 'RTM', $5, 4, 1, 8192)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = engineEdition });
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private async Task SeedLogAsync(string collector, DateTime collectionTimeUtc, string status, double durationMs, int? rowsCollected)

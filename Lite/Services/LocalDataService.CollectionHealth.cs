@@ -546,7 +546,7 @@ ORDER BY h.collector_name";
         using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
         using var command = connection.CreateCommand();
         command.CommandText = $@"
-SELECT collector_name, MAX(collection_time), MAX(collection_time) FILTER (WHERE status = 'SUCCESS')
+SELECT collector_name, MAX(collection_time), MAX(collection_time) FILTER (WHERE status IN ('SUCCESS', 'SKIPPED'))
 FROM v_collection_log
 WHERE server_id = $1
 AND   collector_name IN ({string.Join(", ", collectors.Select((_, i) => "$" + (i + 2)))})
