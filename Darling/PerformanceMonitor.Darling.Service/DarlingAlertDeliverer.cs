@@ -309,7 +309,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
         public DateTime FiredAtUtc { get; }
 
-        public DateTime LastFiredAtUtc { get; set; };
+        public DateTime LastFiredAtUtc { get; set; }
 
         /// <summary>#8525: the tier the newest delivered fire went out at, as its site graded it (null when the site passed none), per
         /// replica identity (<see cref="AlertContext.AgReplicaIdentity"/>; the empty key for the server pair, whose incident is the
