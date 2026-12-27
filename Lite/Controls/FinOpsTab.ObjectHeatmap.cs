@@ -219,11 +219,11 @@ public partial class FinOpsTab : UserControl
 
         try
         {
-            var data = await Task.Run(() => _dataService.GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName));
+            var (data, secondaryNote) = await Task.Run(() => _dataService.GetObjectIndexDetailWithNoteAsync(serverId, databaseName, schemaName, tableName));
             if (_loads.Superseded(nameof(LoadObjectIndexDetailAsync), gen)) return;
             if (Left()) return;
             ObjectIndexDetailGrid.ItemsSource = data;
-            StorageCount(StorageDrillLevel.Indexes).Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") : "";
+            StorageCount(StorageDrillLevel.Indexes).Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") + (secondaryNote is null ? "" : ". " + secondaryNote) : "";
             ObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MarkShown(ObjectIndexDetailGrid, serverId, gen);
         }

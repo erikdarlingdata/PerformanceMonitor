@@ -154,6 +154,11 @@ public partial class FinOpsTab
     {
         FinOpsIndexAnalysisBannerPanel.Children.Clear();
 
+        if (result.ReadableSecondaryNote is { } secondaryNote)
+        {
+            AddIndexAnalysisBanner(secondaryNote, "#F39C12", "#33290F");
+        }
+
         /* #6653: dedupe-only mode flags no unused index, so the uptime caveat about them is left out beside its notice. */
         if (result.ShowUptimeCaveat)
         {

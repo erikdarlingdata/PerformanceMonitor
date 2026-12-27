@@ -80,6 +80,7 @@ namespace PerformanceMonitor.Common
             {
                 var perDatabaseAnalyzed = new List<WorkIndex>();
                 var dbIndexes = analyzableByDatabase.TryGetValue(databaseId, out var found) ? found : new List<WorkIndex>();
+                bool secondary = options.SecondaryDatabases.Contains(databaseName);
                 var dbHeaps = heapsByDatabase.TryGetValue(databaseId, out var heapRows) ? heapRows : new List<IndexCleanupRecommendation>();
 
                 foreach (var scope in dbIndexes
@@ -93,7 +94,7 @@ namespace PerformanceMonitor.Common
                         continue;
                     }
 
-                    ApplyRules(scopeIndexes, options, dedupeOnly, uptimeWarning);
+                    ApplyRules(scopeIndexes, dedupeOnly, uptimeWarning, secondary);
                     perDatabaseAnalyzed.AddRange(scopeIndexes);
                 }
 
@@ -111,7 +112,7 @@ namespace PerformanceMonitor.Common
 
                 recommendations.AddRange(BuildRecommendations(perDatabaseAnalyzed, options));
                 recommendations.AddRange(dbHeaps);
-                databaseRollups.Add(BuildRollup(databaseName, databaseId, perDatabaseAnalyzed, options) with { Heaps = dbHeaps.Count });
+                databaseRollups.Add(BuildRollup(databaseName, databaseId, perDatabaseAnalyzed, options) with { Heaps = dbHeaps.Count, ReadableSecondary = secondary });
             }
 
             var ordered = recommendations
@@ -137,9 +138,9 @@ namespace PerformanceMonitor.Common
         //  Rule application (per object scope)
         // ────────────────────────────────────────────────────────────────────────────────────────────
 
-        private static void ApplyRules(List<WorkIndex> scope, IndexCleanupOptions options, bool dedupeOnly, bool uptimeWarning)
+        private static void ApplyRules(List<WorkIndex> scope, bool dedupeOnly, bool uptimeWarning, bool secondary)
         {
-            if (!dedupeOnly)
+            if (!dedupeOnly && !secondary)
             {
                 ApplyUnused(scope, uptimeWarning);
             }
@@ -158,6 +159,16 @@ namespace PerformanceMonitor.Common
             // earlier Unused/Key-Duplicate marking on a nonclustered index whose keys EXACTLY match a
             // unique constraint).
             ApplyUniqueConstraintReplacement(scope);
+
+            // #13735: a secondary's counters do not say what the primary uses. The structure rules run first, and an index
+            // that they leave in place is a review row when this replica never read it.
+            if (!dedupeOnly && secondary)
+            {
+                foreach (var w in scope.Where(w => w.Action is IndexCleanupAction.None or IndexCleanupAction.Keep && HasNoReads(w)))
+                {
+                    w.UnusedOnSecondary = true;
+                }
+            }
         }
 
         /// <summary>
@@ -168,15 +179,7 @@ namespace PerformanceMonitor.Common
         {
             foreach (var w in scope)
             {
-                if (w.Processed || !w.IsEligibleForDedupe)
-                {
-                    continue;
-                }
-
-                if (w.Src.UserSeeks == 0 && w.Src.UserScans == 0 && w.Src.UserLookups == 0
-                    && !w.Src.IsPrimaryKey && !w.Src.IsUniqueConstraint && !w.Src.IsUnique
-                    && !w.Src.IsForeignKeyReference   // protection (redundant with is_unique, kept per spec item 3)
-                    && w.Src.IndexId != 1)
+                if (!w.Processed && HasNoReads(w))
                 {
                     w.ConsolidationRule = uptimeWarning
                         ? IndexCleanupRules.UnusedIndexUptimeWarning
@@ -186,6 +189,14 @@ namespace PerformanceMonitor.Common
                 }
             }
         }
+
+        /// <summary>The Rule 1 test: a nonclustered index that no constraint needs, with no seeks, scans or lookups.</summary>
+        private static bool HasNoReads(WorkIndex w) =>
+            w.IsEligibleForDedupe
+            && w.Reads == 0
+            && !w.Src.IsPrimaryKey && !w.Src.IsUniqueConstraint && !w.Src.IsUnique
+            && !w.Src.IsForeignKeyReference   // protection (redundant with is_unique, kept per spec item 3)
+            && w.Src.IndexId != 1;
 
         /// <summary>Rule 2: identical key string (with direction) + identical includes + identical filter.</summary>
         private static void ApplyExactDuplicate(List<WorkIndex> scope)
@@ -822,6 +833,19 @@ namespace PerformanceMonitor.Common
                 {
                     // Only untouched / kept indexes get a compression row (matches sp_IndexCleanup).
                     yield return BuildCompress(w, options);
+                }
+
+                if (w.UnusedOnSecondary)
+                {
+                    yield return NewRecommendation(w) with
+                    {
+                        Action = IndexCleanupAction.Keep,
+                        ResultKind = IndexCleanupResultKind.Review,
+                        ConsolidationRule = IndexCleanupRules.UnusedOnSecondary,
+                        ScriptType = "REVIEW",
+                        Script = "",   // only the primary can disable an index
+                        AdditionalInfo = ReadableSecondaryIndexUsage.Note,
+                    };
                 }
             }
 
@@ -1464,6 +1488,7 @@ namespace PerformanceMonitor.Common
             public List<string>? MergedIncludes { get; set; }
             public string? MissingIncludedColumns { get; set; }
             public bool CanCompress { get; set; }
+            public bool UnusedOnSecondary { get; set; }
         }
 
         private readonly record struct KeyColumn(string Name, bool Descending);

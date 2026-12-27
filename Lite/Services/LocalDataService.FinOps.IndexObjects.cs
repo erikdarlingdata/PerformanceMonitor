@@ -198,7 +198,8 @@ SELECT
         WHEN COALESCE(user_seeks, 0) + COALESCE(user_scans, 0) + COALESCE(user_lookups, 0) = 0
              AND COALESCE(user_updates, 0) > 0 THEN 'Write-only'
         ELSE 'Active'
-    END AS classification
+    END AS classification,
+    collection_time
 FROM {indexRelation}
 WHERE server_id = $1
 AND   collection_time = (SELECT MAX(collection_time) FROM {indexRelation} WHERE server_id = $1){dbFilter}
@@ -236,7 +237,8 @@ LIMIT {topN}";
                 TotalReads = reader.IsDBNull(11) ? 0L : Convert.ToInt64(reader.GetValue(11)),
                 UserUpdates = reader.IsDBNull(12) ? 0L : Convert.ToInt64(reader.GetValue(12)),
                 LastUserAccess = reader.IsDBNull(13) ? null : reader.GetDateTime(13),
-                Classification = reader.IsDBNull(14) ? "" : reader.GetString(14)
+                Classification = reader.IsDBNull(14) ? "" : reader.GetString(14),
+                CollectionTime = reader.GetDateTime(15)
             });
         }
         return items;
@@ -625,6 +627,15 @@ ORDER BY schema_name, table_name, the_day";
         return (objects, samples);
     }
 
+    /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here (#13735).</summary>
+    public async Task<(List<IndexUsageRow> Rows, string? SecondaryNote)> GetObjectIndexDetailWithNoteAsync(int serverId, string databaseName, string schemaName, string tableName)
+    {
+        var rows = await GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName);
+        var names = rows.Select(r => r.DatabaseName).ToList();
+        var secondary = await GetReadableSecondaryDatabasesAsync(serverId, rows.Select(r => ((string?)r.DatabaseName, (DateTime?)r.CollectionTime)));
+        return (rows, ReadableSecondaryIndexUsage.NoteFor(secondary, names));
+    }
+
     /// <summary>Per-index detail for a single object at its database's latest snapshot (#1138 §3C): the leaf of the Storage Growth,
     /// object, index drill. Reuses <see cref="IndexUsageRow"/>.</summary>
     public async Task<List<IndexUsageRow>> GetObjectIndexDetailAsync(int serverId, string databaseName, string schemaName, string tableName)
@@ -801,14 +812,13 @@ public class IndexUsageRow
     public DateTime? LastUserAccess { get; set; }
     public string Classification { get; set; } = "";
 
-    /// <summary>The snapshot an index-drill row came from (<see cref="LocalDataService.GetObjectIndexDetailAsync"/>'s anchor,
-    /// projected on the row statement). Not set by the index-usage read, which does not project it.</summary>
+    /// <summary>The snapshot the row came from, UTC.</summary>
     public DateTime CollectionTime { get; set; }
 
     /// <summary>When that snapshot was collected, to the second, in the display zone: the index drill's Collected column,
     /// which sorts by <see cref="CollectionTime"/>. The drill reads the database's latest snapshot with no time bound,
     /// so this is how old the figures can be. <c>collection_time</c> is the collector's own UTC stamp, so it is worded
-    /// from the instant like the other Collected columns. Empty when the row did not come from the index drill.</summary>
+    /// from the instant like the other Collected columns.</summary>
     public string CollectionTimeLocal => CollectionTime == DateTime.MinValue ? "" : ServerTimeHelper.FormatServerTime(CollectionTime);
 }
 

@@ -345,6 +345,9 @@ public sealed partial class DarlingMcpFinOpsTools
         var indexes = await DarlingFinOpsStorageGrowthReader.GetObjectIndexDetailAsync(
             postgres, resolved.ServerId, databaseName, match.SchemaName, match.TableName, timeout, ct);
         var indexGate = indexes.Count == 0 ? await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", ct) : null;
-        return BuildStorageGrowthIndexesPayload(resolved.DisplayName, hoursBack, database, indexes, indexGate);
+        var secondary = await DarlingReadableSecondaryDatabases.ReadAsync(postgres, resolved.ServerId, indexes.Select(i => ((string?)i.DatabaseName, i.CollectionTime)), timeout, ct);
+        return McpHelpers.WithReadableSecondaryNote(
+            BuildStorageGrowthIndexesPayload(resolved.DisplayName, hoursBack, database, indexes, indexGate),
+            ReadableSecondaryIndexUsage.NoteFor(secondary, indexes.Select(i => i.DatabaseName)));
     }
 }

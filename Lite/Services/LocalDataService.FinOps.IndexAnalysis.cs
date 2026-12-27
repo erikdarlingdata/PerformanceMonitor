@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -26,6 +27,30 @@ public partial class LocalDataService
         using var command = new SqlCommand("SELECT OBJECT_ID('dbo.sp_IndexCleanup', 'P')", connection) { CommandTimeout = 30 };
         var result = await command.ExecuteScalarAsync(cancellationToken);
         return result != null && result != DBNull.Value;
+    }
+
+    /// <summary>
+    /// #13735: turns the procedure's "Unused Index" rows of a database that is a readable secondary here into review rows with no
+    /// script, and returns the sentence that says why. Null, with every row as it came, when no row is from such a database.
+    /// The procedure's summary rows are its own totals and stay, so changed rows add <see cref="ReadableSecondaryIndexUsage.ProcedureTotalsNote"/>.
+    /// </summary>
+    public async Task<string?> ReviewUnusedOnSecondaryAsync(int serverId, List<IndexCleanupResultRow> details)
+    {
+        var names = details.Select(d => d.DatabaseName).ToList();
+        var secondary = await GetReadableSecondaryDatabasesAsync(serverId, names.Select(n => ((string?)n, (DateTime?)null)));
+        var changed = false;
+        foreach (var row in details.Where(d => secondary.Contains(d.DatabaseName)
+            && d.ConsolidationRule.StartsWith(IndexCleanupRules.UnusedIndex, StringComparison.Ordinal)))
+        {
+            row.ScriptType = "REVIEW";
+            row.ConsolidationRule = IndexCleanupRules.UnusedOnSecondary;
+            row.AdditionalInfo = ReadableSecondaryIndexUsage.Note;
+            row.Script = "";
+            changed = true;
+        }
+
+        var note = ReadableSecondaryIndexUsage.NoteFor(secondary, names);
+        return changed ? note + " " + ReadableSecondaryIndexUsage.ProcedureTotalsNote : note;
     }
 
     /// <summary>

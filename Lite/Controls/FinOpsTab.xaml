@@ -814,7 +814,7 @@
                                Foreground="{DynamicResource ForegroundBrush}"/>
                     <Button Content="Refresh" Click="RefreshStorageGrowth_Click"
                             Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
-                    <TextBlock x:Name="StorageGrowthCountIndicator" Text="" Margin="12,0,0,0"
+                    <TextBlock x:Name="StorageGrowthCountIndicator" Text="" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="12,0,0,0"
                                VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                     <TextBlock Text="Range:" VerticalAlignment="Center" Margin="16,0,6,0" FontSize="11"
                                x:Name="ObjectHeatmapWindowLabel" Visibility="Collapsed"
@@ -1657,7 +1657,7 @@
                               VerticalAlignment="Center" Margin="0,0,8,0"/>
                     <Button x:Name="RunIndexAnalysisButton" Content="Run Analysis" Click="RunIndexAnalysis_Click"
                             Padding="10,4" MinWidth="100"/>
-                    <TextBlock x:Name="IndexAnalysisStatusText" Text="" Margin="12,0,0,0"
+                    <TextBlock x:Name="IndexAnalysisStatusText" Text="" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="12,0,0,0"
                                VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                 </StackPanel>
 
