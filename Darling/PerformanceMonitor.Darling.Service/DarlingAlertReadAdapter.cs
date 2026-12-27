@@ -787,6 +787,31 @@ WHERE NOT (r.excluded_by_program_prefix OR r.excluded_by_login OR r.excluded_by_
 ORDER BY r.total_elapsed_time_ms DESC
 LIMIT $3";
 
+    /// <summary>The template's capture rule: the server's newest one. <see cref="LastCaptureOfEachDatabase"/> replaces it.</summary>
+    private const string NewestCaptureOfServer =
+        "r.collection_time = (SELECT MAX(vqs.collection_time) FROM query_snapshots AS vqs WHERE vqs.server_id = $1)";
+
+    /// <summary>
+    /// #13661: the capture rule while the newest capture is a stopped pass of an Azure SQL Database server. A database with a known last
+    /// capture is read at that time, so one found quiet has no rows. Any other one is read at its newest capture past the floor.
+    /// The names bind at <paramref name="names"/> and their times at the next ordinal.
+    /// </summary>
+    private static string LastCaptureOfEachDatabase(int names) => FormattableString.Invariant($@"EXISTS (
+            SELECT 1
+            FROM (
+                SELECT k.database_name, k.collection_time
+                FROM unnest(${names}::text[], ${names + 1}::timestamp[]) AS k(database_name, collection_time)
+                UNION ALL
+                SELECT vqs.database_name, MAX(vqs.collection_time)
+                FROM query_snapshots AS vqs
+                WHERE vqs.server_id = $1
+                AND   vqs.collection_time >= $4
+                AND   vqs.database_name <> ALL(${names}::text[])
+                GROUP BY vqs.database_name
+            ) AS lc
+            WHERE lc.database_name = r.database_name
+            AND   lc.collection_time = r.collection_time)");
+
     /// <summary>The template's long-running order, the one clause <see cref="CpuRankedOrderBy"/> replaces.</summary>
     private const string LongRunningOrderBy = "ORDER BY r.total_elapsed_time_ms DESC";
 
@@ -885,6 +910,12 @@ LIMIT $3";
             sql = sql.Replace(LongRunningOrderBy, CpuRankedOrderBy, StringComparison.Ordinal);
         }
 
+        var lastCaptures = SnapshotPassReach.Shared.WhenNewestIsPartial(serverId);
+        if (lastCaptures is not null)
+        {
+            sql = sql.Replace(NewestCaptureOfServer, LastCaptureOfEachDatabase(5 + exclusionSql.Operands.Count), StringComparison.Ordinal);
+        }
+
         var items = new List<LongRunningQueryInfo>();
         int excludedByProgramPrefix = 0;
         int excludedByLogin = 0;
@@ -898,6 +929,12 @@ LIMIT $3";
         foreach (var operand in exclusionSql.Operands)
         {
             command.Parameters.AddWithValue(operand);
+        }
+
+        if (lastCaptures is not null)
+        {
+            command.Parameters.AddWithValue(lastCaptures.Databases.ToArray());
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Timestamp, lastCaptures.Times.ToArray());
         }
 
         using (var reader = await command.ExecuteReaderAsync(cancellationToken))
