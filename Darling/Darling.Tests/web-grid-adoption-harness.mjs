@@ -252,6 +252,11 @@ const scenarios = {
     await renderComposedInto(body3, { viz: "table", title: "", measure: "m", unit: "count" }, { server: "srv-a" }, { panelSlot: 4 });
     out.otherSlotSort = ths(wrapOf(body3.children))[2].getAttribute("aria-sort") || "";
   },
+  alertPartial() {
+    const text = (data) => renderTestResult({ kind: "data", data }, "percent", "p").textContent;
+    out.partial = text({ status: "partial", note: "srv-x", servers_not_reached: ["srv-x"], results: [] });
+    out.noScope = text({ status: "no_in_scope_servers", results: [] });
+  },
   async vizEdges() {
     globalThis.location = { hash: "#/server/a/viz-edges" };
     const rows = [{ name: "Alpha", n: 3 }, { name: "beta", n: 1 }];
