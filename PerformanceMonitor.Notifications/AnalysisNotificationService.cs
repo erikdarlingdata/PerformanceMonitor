@@ -383,7 +383,10 @@ public sealed class AnalysisNotificationService : IDisposable
                     var seedKey = BucketKey(m);
                     if (_cooldowns.ContainsKey(seedKey))
                         continue;
-                    var lastPersisted = await _sender.GetLastDeliveredPageUtcAsync(serverId, FindingMessageFormatter.MetricName(m));
+                    var metricName = FindingMessageFormatter.MetricName(m);
+                    var lastPersisted = FindingMessageFormatter.IncidentKey(m) is { } incidentKey
+                        ? await _sender.GetLastIncidentPageUtcAsync(serverId, metricName, incidentKey)
+                        : await _sender.GetLastDeliveredPageUtcAsync(serverId, metricName);
                     /* #8012: the page bucket is keyed on the story's hash, and the hash is the path, so a story that
                        LOSES a leaf (a fact falling off the chain, or an upgrade that moved an edge's bar) has a hash
                        with no bucket and no page row and would page as new, though it is less evidence than the
@@ -526,7 +529,8 @@ public sealed class AnalysisNotificationService : IDisposable
                     /* #6596: the request is held back only when EVERY member of the incident (the lead included) has a story the pass
                        labelled recurring at this hour. One page goes out per incident, so an unlabelled co-fired member is a
                        new problem and still needs its investigation. */
-                    RecurringAtThisHour: members.All(m => RecurrenceLabeler.TryReadLabel(m.StoryText)?.RecurringAtThisHour == true));
+                    RecurringAtThisHour: members.All(m => RecurrenceLabeler.TryReadLabel(m.StoryText)?.RecurringAtThisHour == true),
+                    IncidentKey: FindingMessageFormatter.IncidentKey(lead));
 
                 /* #3916: the PAGE road queues. The page waits out the hold-back window with every other page
                    the fleet raises in it, and the flush decides — against the cap — whether it goes as its
@@ -1067,6 +1071,20 @@ internal static class FindingMessageFormatter
     }
 
     /// <summary>
+    /// The dedup key of a finding whose metric name does not name its incident, else null. Only a same-statement pile-up has one:
+    /// its metric name is the same for one statement in two databases (#13707, #13710).
+    /// </summary>
+    public static string? IncidentKey(AnalysisFinding finding) =>
+        finding.RootFactKey == SameStatementPileupDetector.RootFactKey ? PileupIncident(finding)?.DedupKey : null;
+
+    private static AlertIncident? PileupIncident(AnalysisFinding finding)
+    {
+        var database = finding.DatabaseName;
+        return AlertFingerprint.ForKey(finding.ServerName ?? string.Empty, FindingSummary.IncidentKind, finding.IncidentId ?? string.Empty,
+            string.IsNullOrEmpty(database) ? System.Array.Empty<string>() : new[] { database }, database: database);
+    }
+
+    /// <summary>
     /// #1140: dedup incidents from the drill-down, using the live builders' groupers and fingerprint so both paths produce
     /// the same key. Empty when nothing is fingerprintable.
     /// </summary>
@@ -1074,12 +1092,9 @@ internal static class FindingMessageFormatter
     {
         var result = new List<AlertIncident>();
 
-        /* The send core's cooldown falls back to the metric name, which is the same for one statement in two databases (#13707). */
         if (finding.RootFactKey == SameStatementPileupDetector.RootFactKey)
         {
-            var database = finding.DatabaseName;
-            if (AlertFingerprint.ForKey(finding.ServerName ?? string.Empty, FindingSummary.IncidentKind, finding.IncidentId ?? string.Empty,
-                    string.IsNullOrEmpty(database) ? System.Array.Empty<string>() : new[] { database }, database: database) is { } pileup)
+            if (PileupIncident(finding) is { } pileup)
                 result.Add(pileup);
             return result;
         }

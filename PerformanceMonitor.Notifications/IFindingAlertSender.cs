@@ -28,6 +28,10 @@ public interface IFindingAlertSender
     /// </summary>
     Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName);
 
+    /// <summary>The same for one incident. Forwards to <see cref="IAlertHistoryStore.GetLastIncidentPageUtcAsync"/> (#13710).</summary>
+    Task<DateTime?> GetLastIncidentPageUtcAsync(string serverId, string metricName, string dedupKey) =>
+        GetLastDeliveredPageUtcAsync(serverId, metricName);
+
     /// <summary>
     /// Sends a composed analysis-finding alert through this app's channels and records it. Never throws.
     /// <para>A <see cref="FindingRoute.Digest"/> route consults no channel and records
@@ -80,7 +84,10 @@ public static class FindingSummary
             item.Fields.Add(("Finding", a.CurrentValue));
             item.Fields.Add(("Alert", a.MetricName));
             context.Details.Add(item);
-            var incident = AlertFingerprint.ForKey(a.ServerName, IncidentKind, $"{a.ServerId}:{a.MetricName}",
+            var naturalKey = $"{a.ServerId}:{a.MetricName}";
+            if (a.IncidentKey is not null)
+                naturalKey += $":{a.IncidentKey}";
+            var incident = AlertFingerprint.ForKey(a.ServerName, IncidentKind, naturalKey,
                 new[] { a.MetricName });
             if (incident is not null)
                 context.Incidents.Add(incident);
@@ -127,6 +134,9 @@ public static class FindingSummary
 /// The story carries the "recurring at this hour" label (<c>RecurrenceLabeler</c>, #6596). Such a page opens no
 /// investigation request. Its severity, row and send are unaffected (#3653).
 /// </param>
+/// <param name="IncidentKey">
+/// The dedup key of the page's incident when several incidents share <c>MetricName</c> (#13710), else null.
+/// </param>
 public sealed record FindingAlert(
     string MetricName,
     string ServerName,
@@ -140,7 +150,8 @@ public sealed record FindingAlert(
     bool DeliverDetailText,
     FindingRoute Route = FindingRoute.Page,
     string? StoryPathHash = null,
-    bool RecurringAtThisHour = false)
+    bool RecurringAtThisHour = false,
+    string? IncidentKey = null)
 {
     /// <summary>
     /// The prose a delivery channel should render for this alert, or null when the structured <c>Context</c> already carries every

@@ -219,6 +219,10 @@ public class EmailAlertService : IFindingAlertSender
     public Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName)
         => _historyStore.GetLastDeliveredPageUtcAsync(serverId, metricName);
 
+    /// <inheritdoc/>
+    public Task<DateTime?> GetLastIncidentPageUtcAsync(string serverId, string metricName, string dedupKey)
+        => _historyStore.GetLastIncidentPageUtcAsync(serverId, metricName, dedupKey);
+
     /// <summary>
     /// <see cref="IFindingAlertSender"/>: one combined <c>config_alert_log</c> row, written by
     /// <see cref="TrySendAlertEmailAsync"/> even if nothing sends.

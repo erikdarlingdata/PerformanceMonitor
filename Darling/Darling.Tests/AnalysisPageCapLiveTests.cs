@@ -188,6 +188,81 @@ public sealed class AnalysisPageCapLiveTests
         });
     }
 
+    private static AnalysisFinding Pileup(string database) => new()
+    {
+        ServerId = ServerA,
+        ServerName = $"page-cap-{-ServerA}",
+        DatabaseName = database,
+        Category = "queries",
+        StoryPath = "SAME_STATEMENT_PILEUP → aaaaaaaaaaaaaaaa",
+        StoryPathHash = "pile13710a000001",
+        IncidentId = "incident" + database,
+        Severity = 1.8,
+        Confidence = 1.0,
+        FactCount = 1,
+        RootFactKey = "SAME_STATEMENT_PILEUP",
+        RootFactValue = 5,
+        AnalysisTime = DateTime.UtcNow,
+    };
+
+    private static DarlingAlertSettings SettingsFor(CapturingWebhookEndpoint endpoint)
+    {
+        var config = new DarlingConfig();
+        config.Webhooks.GenericUrl = endpoint.Url;
+        return new DarlingAlertSettings(config);
+    }
+
+    /// <summary>#13710: the page of one database does not hold the later page of another, and a restart repeats neither.</summary>
+    [Fact]
+    public async Task APileupInASecondDatabase_PagesLater_AndARestartRepeatsNeither()
+    {
+        await RunLiveAsync(async (store, _) =>
+        {
+            using var endpoint = new CapturingWebhookEndpoint();
+            var settings = SettingsFor(endpoint);
+
+            using (var first = Service(settings, store))
+                await PassAsync(first, new[] { Pileup("Sales") });
+            Assert.Single(endpoint.Bodies);
+
+            using (var restarted = Service(settings, store))
+            {
+                await PassAsync(restarted, new[] { Pileup("Sales") });
+                Assert.Single(endpoint.Bodies);
+                await PassAsync(restarted, new[] { Pileup("Stock") });
+                Assert.Equal(2, endpoint.Bodies.Count);
+            }
+
+            using (var again = Service(settings, store))
+                await PassAsync(again, new[] { Pileup("Sales"), Pileup("Stock") });
+            Assert.Equal(2, endpoint.Bodies.Count);
+        });
+    }
+
+    /// <summary>#13710: a delivered row that carries no incident cannot say which database it was, so it holds every one.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{\"Details\":[]}")]
+    public async Task APageRowWithoutAnIncident_StillHoldsThePileup(string? contextJson)
+    {
+        await RunLiveAsync(async (store, _) =>
+        {
+            using var endpoint = new CapturingWebhookEndpoint();
+            var pileup = Pileup("Sales");
+            await store.RecordAlertAsync(new AlertHistoryRecord(
+                ServerA.ToString(System.Globalization.CultureInfo.InvariantCulture), pileup.ServerName, FindingMessageFormatter.MetricName(pileup),
+                "1.8", "1.5", 1.8, 1.5,
+                Delivery: AlertDelivery.FromFanout(
+                    new EmailFanoutResult(AlertChannelOutcome.NotAttempted, null, AlertChannelOutcome.Delivered, null, AnyChannelConfigured: true),
+                    muted: false, trayChannelPresent: false),
+                Muted: false, DetailText: null, ContextJson: contextJson));
+
+            using var service = Service(SettingsFor(endpoint), store);
+            await PassAsync(service, new[] { pileup });
+            Assert.Empty(endpoint.Bodies);
+        });
+    }
+
     /// <summary>
     /// Pin 8: with no channel the summary reaches no one — six rows, none sent, every member stamped
     /// Delivered=false, no delivered-page seed. Inside the cooldown the next pass is throttled (one row per
