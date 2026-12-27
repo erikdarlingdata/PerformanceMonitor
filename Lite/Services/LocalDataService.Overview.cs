@@ -258,7 +258,8 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
         DatabaseStateCardRead databaseStates;
         try
         {
-            databaseStates = await ReadCardDatabaseStatesAsync(connection, serverId, DateTime.UtcNow);
+            databaseStates = await ReadCardDatabaseStatesAsync(
+                connection, serverId, DateTime.UtcNow, CollectorFrequencyMinutes?.Invoke(serverId, "database_states"));
         }
         catch (Exception ex)
         {

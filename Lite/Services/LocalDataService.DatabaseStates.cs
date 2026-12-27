@@ -416,11 +416,12 @@ AND   database_name NOT IN (
 
     /// <summary>
     /// The Overview card's read (#12805): the alert's deviation select with none of its baseline maintenance, so it writes nothing and runs under
-    /// the caller's read lock. Not collected unless two snapshots lie within <see cref="DatabaseStateCardRules.Freshness"/>.
+    /// the caller's read lock. Not collected unless two snapshots lie within <see cref="DatabaseStateCardRules.Freshness"/>
+    /// of <paramref name="intervalMinutes"/>, the interval the server's collector is set to.
     /// </summary>
-    internal static async Task<DatabaseStateCardRead> ReadCardDatabaseStatesAsync(LockedConnection connection, int serverId, DateTime nowUtc)
+    internal static async Task<DatabaseStateCardRead> ReadCardDatabaseStatesAsync(LockedConnection connection, int serverId, DateTime nowUtc, int? intervalMinutes)
     {
-        var since = DateTime.SpecifyKind(nowUtc - DatabaseStateCardRules.Freshness, DateTimeKind.Unspecified);
+        var since = DateTime.SpecifyKind(nowUtc - DatabaseStateCardRules.Freshness(intervalMinutes), DateTimeKind.Unspecified);
         var source = await ChooseDatabaseStatesSourceAsync(connection, serverId, since);
         return source.HasTwoSnapshots
             ? new DatabaseStateCardRead(true, await ReadDatabaseStateDeviationsAsync(connection, serverId, source.Table))
