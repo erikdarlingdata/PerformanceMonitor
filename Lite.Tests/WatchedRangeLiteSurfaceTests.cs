@@ -735,7 +735,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
             await Call(tab, "RefreshCollectionHealthAsync", 24, from, to, System.Threading.CancellationToken.None);
 
             Assert.True(filters.UnfilteredRows is { Count: > 0 }, "the second read returned no rows, so the test shows nothing");
-            Assert.Equal(0, grid.Items.Count);
+            Assert.True(grid.Items.IsEmpty, "the grid shows rows");
             var cell = (System.Windows.Controls.Grid)grid.Parent;
             Assert.DoesNotContain(cell.Children.OfType<System.Windows.Controls.TextBlock>(),
                 text => text.Visibility == System.Windows.Visibility.Visible
