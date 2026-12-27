@@ -37,7 +37,7 @@ public sealed record DatabaseResourcesNote(string Text, string Detail)
             parts.Add("CPU, reads and writes " + (start is null ? end : end is null ? start : start + " and " + end) + ".");
         }
 
-        if (end is null && edges.EndUnknown)
+        if (edges.EndUnknown)
         {
             parts.Add("The newest hours of CPU, reads and writes can be missing.");
         }
@@ -54,9 +54,12 @@ public sealed record DatabaseResourcesNote(string Text, string Detail)
         {
             detail.Add($"They come from the {grain} summary, which is built only to {At(built)}. Pick a shorter range to include the newest data.");
         }
-        else if (edges.EndUnknown)
+
+        if (edges.EndUnknown)
         {
-            detail.Add($"How far the {grain} summary is built is not known, so the newest hours can be missing.");
+            detail.Add(edges.MaterializedToUtc is null
+                ? $"How far the {grain} summary is built is not known, so the newest hours can be missing."
+                : "For part of the figures it is not known how far the summary is built, so more of the newest hours can be missing.");
         }
 
         detail.Add("The I/O columns run up to now.");

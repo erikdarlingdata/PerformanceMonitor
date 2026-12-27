@@ -146,7 +146,9 @@ public sealed partial class DarlingMcpFinOpsTools
 
         if (edges.EndUnknown)
         {
-            parts.Add($"how far the {grain} rollup is built is not known, so the newest CPU figures can be missing");
+            parts.Add(edges.MaterializedToUtc is null
+                ? $"how far the {grain} rollup is built is not known, so the newest CPU figures can be missing"
+                : "for part of the CPU figures it is not known how far the rollup is built, so more of the newest ones can be missing");
         }
 
         return new System.Collections.Generic.Dictionary<string, object?>

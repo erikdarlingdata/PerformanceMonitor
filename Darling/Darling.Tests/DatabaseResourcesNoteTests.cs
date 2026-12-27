@@ -33,4 +33,20 @@ public sealed class DatabaseResourcesNoteTests
         Assert.Equal(startCut, note.Text.Contains("2026-12-20 04:00", StringComparison.Ordinal));
         Assert.Equal(endCut, note.Text.Contains("2026-12-26 17:00", StringComparison.Ordinal));
     }
+
+    /// <summary>#13381: where one list has a measured end and the other has none, the Viewer and the tool say both.</summary>
+    [Fact]
+    public void AnUnknownEnd_IsNamedBesideAKnownOne()
+    {
+        var start = new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc);
+        var known = new DarlingFinOpsDatabaseResourcesReader.CpuEdges(true, start, null, start.AddDays(5), false);
+        var both = known with { EndUnknown = true };
+        var knownNote = DatabaseResourcesNote.From(known, TimeDisplayMode.UTC, ServerClock.FixedOffset(0));
+        var bothNote = DatabaseResourcesNote.From(both, TimeDisplayMode.UTC, ServerClock.FixedOffset(0));
+
+        Assert.StartsWith(knownNote.Text, bothNote.Text, StringComparison.Ordinal);
+        Assert.NotEqual(knownNote.Text, bothNote.Text);
+        Assert.NotEqual(knownNote.Detail, bothNote.Detail);
+        Assert.Contains("2026-12-25 00:00", bothNote.Detail, StringComparison.Ordinal);
+    }
 }

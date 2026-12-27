@@ -50,8 +50,11 @@ function edgesText(data) {
     data.materialized_to ? "end at " + localTime(data.materialized_to) : null,
   ].filter(Boolean);
   const text = ends.length ? "CPU, reads and writes " + ends.join(" and ") + "." : "";
-  if (data.materialized_to) return text + " The I/O columns run up to now.";
-  return [text, data.end_unknown ? "The newest hours of CPU, reads and writes can be missing." : ""].filter(Boolean).join(" ") || null;
+  return [
+    text,
+    data.end_unknown ? "The newest hours of CPU, reads and writes can be missing." : "",
+    data.materialized_to ? "The I/O columns run up to now." : "",
+  ].filter(Boolean).join(" ") || null;
 }
 
 export const tab = {

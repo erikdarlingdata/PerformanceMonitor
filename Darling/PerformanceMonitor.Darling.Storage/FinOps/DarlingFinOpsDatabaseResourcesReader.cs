@@ -206,7 +206,8 @@ public static class DarlingFinOpsDatabaseResourcesReader
     /// <summary>
     /// What the CPU half of an answer leaves out (#13381). <paramref name="StartDroppedFromUtc"/> is the requested start when the first partial
     /// bucket was not read, <paramref name="ServedStartUtc"/> the first instant read. <paramref name="MaterializedToUtc"/> is where the figures
-    /// end when they stop before now, and <paramref name="EndUnknown"/> says that end was not measured.
+    /// end when they stop before now, and <paramref name="EndUnknown"/> says that end was not measured. Both hold when only one of the two reads
+    /// has a measured end.
     /// </summary>
     public sealed record CpuEdges(bool Daily, DateTime ServedStartUtc, DateTime? StartDroppedFromUtc, DateTime? MaterializedToUtc, bool EndUnknown);
 
@@ -221,15 +222,17 @@ public static class DarlingFinOpsDatabaseResourcesReader
         ArgumentNullException.ThrowIfNull(coverage);
         ArgumentNullException.ThrowIfNull(route);
         var rowsSplit = HourlySplitOf(route.RowsTier, coverage, TimescaleSupport.QueryStatsDbHourlyView, cutoffUtc);
-        var topSplit = HourlySplitOf(route.TopTier, coverage, coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, cutoffUtc), cutoffUtc);
-        var firstHourHeld = true;
-        if ((rowsSplit is not null || (includeTop && topSplit is not null)) && FinOpsIoHourlyRoute.FloorHour(cutoffUtc) != cutoffUtc)
-        {
-            firstHourHeld = await FirstHourHeldAsync(dataSource, serverId, coverage, cutoffUtc, commandTimeoutSeconds, cancellationToken);
-        }
+        var topView = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, cutoffUtc);
+        var topSplit = includeTop ? HourlySplitOf(route.TopTier, coverage, topView, cutoffUtc) : null;
+        /* Each list has its own rollup, and a store can have one without the other. */
+        async Task<bool> HeldAsync(bool split, string view) =>
+            !split || FinOpsIoHourlyRoute.FloorHour(cutoffUtc) == cutoffUtc
+            || await FirstHourHeldAsync(dataSource, serverId, coverage, view, cutoffUtc, commandTimeoutSeconds, cancellationToken);
+        var rowsHeld = await HeldAsync(rowsSplit is not null, TimescaleSupport.QueryStatsDbHourlyView);
+        var topHeld = await HeldAsync(topSplit is not null, topView);
 
-        var rows = EdgesOf(route.RowsTier, rowsSplit is not null, firstHourHeld, coverage, route.RowsArms, cutoffUtc, nowUtc);
-        var top = includeTop ? EdgesOf(route.TopTier, topSplit is not null, firstHourHeld, coverage, route.TopArms, cutoffUtc, nowUtc) : null;
+        var rows = EdgesOf(route.RowsTier, rowsSplit is not null, rowsHeld, coverage, route.RowsArms, cutoffUtc, nowUtc);
+        var top = includeTop ? EdgesOf(route.TopTier, topSplit is not null, topHeld, coverage, route.TopArms, cutoffUtc, nowUtc) : null;
         if (rows is null || top is null)
         {
             return rows ?? top;
@@ -265,12 +268,13 @@ public static class DarlingFinOpsDatabaseResourcesReader
         return dropped is null && end is null && ceiling is not null ? null : new CpuEdges(daily, start, dropped, end, ceiling is null);
     }
 
-    /// <summary>False when the rollup has the hour the window starts in and raw no longer does, so the partial first hour is not counted.</summary>
+    /// <summary>False when <paramref name="hourlyView"/> has the hour the window starts in and raw no longer does, so the partial first hour is not counted.</summary>
     private static async Task<bool> FirstHourHeldAsync(
-        NpgsqlDataSource dataSource, int serverId, RollupCoverage coverage, DateTime cutoffUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, int serverId, RollupCoverage coverage, string hourlyView, DateTime cutoffUtc, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
     {
         var hour = FinOpsIoHourlyRoute.FloorHour(cutoffUtc);
-        var relation = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDbHourlyView, "f", hour, RollupCoverage.StitchTier.Hourly);
+        var relation = coverage.StitchedRelationSql(hourlyView, "f", hour, RollupCoverage.StitchTier.Hourly);
         await using var command = dataSource.CreateCommand(
             "SELECT EXISTS (SELECT 1 FROM v_query_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3) "
             + $"OR NOT EXISTS (SELECT 1 FROM {relation} WHERE f.server_id = $1 AND f.bucket = $2)");

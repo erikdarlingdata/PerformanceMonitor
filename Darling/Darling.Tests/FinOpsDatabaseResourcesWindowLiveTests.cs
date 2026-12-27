@@ -184,6 +184,29 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
         }
     }
 
+    /// <summary>#13381: a store with the per-query hourly rollup and not the per-database one still answers, and names the dropped first hour of its top lists.</summary>
+    [Fact]
+    public async Task AFirstHourRawNoLongerHolds_IsNamed_WhenOnlyTheTopListsHaveARollup()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (finops, cpu, _, _) = await ReadAsync(statementsFromHoursBack: Hours + 3, ioFromHoursBack: Hours - 1, ct, toNow: true, inspect: async (connection, _) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats WHERE collection_time < $1", DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-100)));
+            foreach (var view in new[] { TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsDbIntervalHourlyView })
+            {
+                await using var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{view} CASCADE", connection);
+                await drop.ExecuteNonQueryAsync(ct);
+            }
+        });
+        using (finops)
+        using (cpu)
+        {
+            var root = finops.RootElement;
+            Assert.True(root.TryGetProperty("top_by_total", out _), root.GetRawText());
+            Assert.NotEmpty(root.GetProperty("start_dropped_from").GetString()!);
+        }
+    }
+
     /// <summary>#13381: the daily rollup gets no raw rows, so the Viewer and the tool's edge fields name the day its figures end. The tool takes at
     /// most 168 hours and reaches the daily rollup only when the hourly one lacks the window, so its fields are built here from the shared edges.</summary>
     [Fact]
