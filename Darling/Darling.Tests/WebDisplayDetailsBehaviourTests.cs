@@ -72,6 +72,7 @@ public sealed class WebDisplayDetailsBehaviourTests
 
     [Theory]
     [InlineData("identityRemaining")]
+    [InlineData("sequenceLeft")]
     [InlineData("bloatSize")]
     [InlineData("bloatReclaimable")]
     public void ANumberColumn_IsAlignedLikeTheNumbersBesideIt(string cell) => Assert.Contains("num", Cls(cell).Split(' '));
@@ -87,6 +88,13 @@ public sealed class WebDisplayDetailsBehaviourTests
     }
 
     private static string Str(string name) => Run().GetProperty(name).GetString()!;
+
+    [Fact]
+    public void ASequencesValuesLeft_AreGroupedAndKeepEveryDigit_AndItsBandHasItsColour()
+    {
+        Assert.Equal("9,223,372,036,854,775,806", Text("sequenceLeft"));
+        Assert.Contains("sev-Warning", Cls("sequenceBand"), System.StringComparison.Ordinal);
+    }
 
     [Fact]
     public void ARoundTickStep_PrintsNoDecimals_AndASmallStepPrintsExactlyWhatItNeeds()

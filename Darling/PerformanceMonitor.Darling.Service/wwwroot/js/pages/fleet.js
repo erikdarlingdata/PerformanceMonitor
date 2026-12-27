@@ -15,7 +15,7 @@
 
 import { peekSession } from "../views-api.js";
 import { holdsPage, keepScroll, noteRefreshError, replaceNodes, showPage, showRefreshError } from "../refresh-in-place.js";
-import { el, mount, readTool, apiGetFleet, loadingStrip, errorStrip, emptyStrip, localTime, localClock, relTime, fmtInt, fmtNum, fmtPerHour, fmtPct, fmtMb, fmtMs, windowPhrase, bandClass, rollupTextId, tagPill, frontDoor, currentStore } from "../util.js";
+import { el, groupDigits, mount, readTool, apiGetFleet, loadingStrip, errorStrip, emptyStrip, localTime, localClock, relTime, fmtInt, fmtNum, fmtPerHour, fmtPct, fmtMb, fmtMs, windowPhrase, bandClass, rollupTextId, tagPill, frontDoor, currentStore } from "../util.js";
 import { frontDoorStores, healthBandClass, healthLabel, currentFirst, currentMark } from "../store-picker.js";
 import { VIZ, navigateServer, navigateServerPanel } from "../panels.js";
 import { favoritesFirst, onChange as onLocalChange } from "../viewer-local.js";
@@ -1354,12 +1354,6 @@ function databaseProtectionChip(c) {
 /* A short non-color severity cue so severity isn't conveyed by border color alone (M2). */
 const SEV_BADGE = { Critical: "CRIT", Warning: "WARN" };
 
-/* The service sends the remaining count as a digit string because an identity bigint does not fit a JSON number. Number() would round it above 2^53,
-   so group the digits themselves (BigInt keeps every digit and a leading minus, and groups in the reader's locale like fmtInt). */
-function groupDigits(v) {
-  const s = String(v).trim();
-  return /^-?\d+$/.test(s) ? BigInt(s).toLocaleString() : fmtInt(v);
-}
 
 /* #7416: the tile names the fullest column and its figures, and a click opens the Identity Capacity panel that lists every column. A service that
    sends no column (an older one) keeps the generic sentence. */

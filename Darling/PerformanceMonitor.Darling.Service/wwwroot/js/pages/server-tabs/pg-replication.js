@@ -19,13 +19,13 @@ export const PG_PATRONI_MEMBER_COLUMNS = [
   { key: "role", label: "Role" },
   { key: "state", label: "State", cellClass: (r) => (r.state && !patroniHealthyStates.includes(r.state) ? "sev-Warning" : null) },
   { key: "lag_bytes", label: "Lag", align: "right", display: (r) => (patroniLeads(r) ? "\u2014" : r.lag_bytes == null ? "unknown" : fmtBytes(r.lag_bytes)) },
-  { key: "timeline", label: "Timeline" },
+  { key: "timeline", label: "Timeline", align: "right" },
 ];
 
 export const PG_PATRONI_PROMOTION_COLUMNS = [
   { key: "event_time", label: "Time", format: "time" },
   { key: "new_leader", label: "New leader" },
-  { key: "timeline", label: "Timeline ended" },
+  { key: "timeline", label: "Timeline ended", align: "right" },
 ];
 
 /* The one line over the cluster table, or null when there is nothing to say. */
@@ -95,10 +95,10 @@ export const PG_SUBSCRIPTION_COLUMNS = [
   { key: "subscription", label: "Subscription" },
   { key: "state", label: "State", display: (r) => (r.state === "no_worker" ? "no worker" : r.state), cellClass: (r) => (r.state === "no_worker" ? "sev-Warning" : null) },
   { key: "lag_seconds", label: "Lag (s)", format: "num1", cellClass: (r) => (r.lag_seconds >= SUBSCRIPTION_LONG_LAG_SECONDS ? "sev-Warning" : null) },
-  { key: "sync_workers", label: "Sync Workers" },
-  { key: "apply_errors_in_window", label: "Apply Errors", cellClass: (r) => (r.apply_errors_in_window > 0 ? "sev-Warning" : null) },
-  { key: "sync_errors_in_window", label: "Sync Errors", cellClass: (r) => (r.sync_errors_in_window > 0 ? "sev-Warning" : null) },
-  { key: "sync_seq_errors_in_window", label: "Sequence Sync Errors", cellClass: (r) => (r.sync_seq_errors_in_window > 0 ? "sev-Warning" : null) },
+  { key: "sync_workers", label: "Sync Workers", format: "int" },
+  { key: "apply_errors_in_window", label: "Apply Errors", format: "int", cellClass: (r) => (r.apply_errors_in_window > 0 ? "sev-Warning" : null) },
+  { key: "sync_errors_in_window", label: "Sync Errors", format: "int", cellClass: (r) => (r.sync_errors_in_window > 0 ? "sev-Warning" : null) },
+  { key: "sync_seq_errors_in_window", label: "Sequence Sync Errors", format: "int", cellClass: (r) => (r.sync_seq_errors_in_window > 0 ? "sev-Warning" : null) },
 ];
 
 export const PG_REPLICATION_STATS_COLUMNS = [
