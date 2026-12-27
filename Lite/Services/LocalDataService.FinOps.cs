@@ -854,6 +854,9 @@ public class RecommendationRow
     };
 }
 
+/// <summary>The window's totals over every query hash, the denominators of the High Impact shares (#13749).</summary>
+public sealed record HighImpactTotals(decimal? Cpu, decimal? Duration, decimal? Reads, decimal? Writes, decimal? Memory, decimal? Executions);
+
 /// <summary>Scores query rows into the interesting set (top N per resource dimension), for testability.</summary>
 public static class HighImpactScorer
 {
@@ -883,12 +886,14 @@ public static class HighImpactScorer
         var memoryValues = filtered.Select(r => r.PeakMemoryMb ?? 0m).OrderBy(v => v).ToList();
         var execValues = filtered.Select(r => (decimal)r.TotalExecutions).OrderBy(v => v).ToList();
 
-        var totalCpu = filtered.Sum(r => r.TotalCpuMs);
-        var totalDuration = filtered.Sum(r => r.TotalDurationMs);
-        var totalReads = filtered.Sum(r => (decimal)r.TotalReads);
-        var totalWrites = filtered.Sum(r => (decimal)r.TotalWrites);
-        var totalMemory = filtered.Sum(r => r.PeakMemoryMb ?? 0m);
-        var totalExecs = filtered.Sum(r => (decimal)r.TotalExecutions);
+        /* #13749: a share is of every query of the window, not of the kept rows. A read that cut its list carries the totals on its rows. */
+        var totals = allRows[0].WindowTotals ?? new HighImpactTotals(
+            allRows.Sum(r => r.TotalCpuMs),
+            allRows.Sum(r => r.TotalDurationMs),
+            allRows.Sum(r => (decimal)r.TotalReads),
+            allRows.Sum(r => (decimal)r.TotalWrites),
+            allRows.Sum(r => r.PeakMemoryMb ?? 0m),
+            allRows.Sum(r => (decimal)r.TotalExecutions));
 
         foreach (var row in filtered)
         {
@@ -899,12 +904,12 @@ public static class HighImpactScorer
             var memoryPctl = PercentRank(memoryValues, row.PeakMemoryMb ?? 0m);
             var execsPctl = PercentRank(execValues, (decimal)row.TotalExecutions);
 
-            row.CpuShare = totalCpu > 0 ? Math.Round(100m * row.TotalCpuMs / totalCpu, 1) : 0;
-            row.DurationShare = totalDuration > 0 ? Math.Round(100m * row.TotalDurationMs / totalDuration, 1) : 0;
-            row.ReadsShare = totalReads > 0 ? Math.Round(100m * row.TotalReads / totalReads, 1) : 0;
-            row.WritesShare = totalWrites > 0 ? Math.Round(100m * row.TotalWrites / totalWrites, 1) : 0;
-            row.MemoryShare = totalMemory > 0 ? Math.Round(100m * (row.PeakMemoryMb ?? 0m) / totalMemory, 1) : 0;
-            row.ExecutionsShare = totalExecs > 0 ? Math.Round(100m * row.TotalExecutions / totalExecs, 1) : 0;
+            row.CpuShare = Share(row.TotalCpuMs, totals.Cpu);
+            row.DurationShare = Share(row.TotalDurationMs, totals.Duration);
+            row.ReadsShare = Share(row.TotalReads, totals.Reads);
+            row.WritesShare = Share(row.TotalWrites, totals.Writes);
+            row.MemoryShare = row.PeakMemoryMb is decimal grantMb ? Share(grantMb, totals.Memory) : null;
+            row.ExecutionsShare = Share(row.TotalExecutions, totals.Executions);
 
             var pctlSum = cpuPctl + durationPctl + readsPctl + writesPctl + memoryPctl + execsPctl;
             row.ImpactScore = (int)(pctlSum / 6m * 100m);
@@ -912,6 +917,9 @@ public static class HighImpactScorer
 
         return filtered.OrderByDescending(r => r.ImpactScore).ToList();
     }
+
+    private static decimal? Share(decimal value, decimal? total) =>
+        total is > 0 ? Math.Round(100m * value / total.Value, 1) : null;
 
     internal static decimal PercentRank(List<decimal> sortedValues, decimal value)
     {
@@ -938,6 +946,9 @@ public class HighImpactQueryRow
 
     /// <summary>The cell's tooltip, null when one database is in the total.</summary>
     public string? DatabaseTooltip => HighImpactDatabaseText.Tooltip(DatabaseCount);
+    /// <summary>#13749: the totals of every hash of the window, set by a read that returns only the rows the scorer can keep.</summary>
+    public HighImpactTotals? WindowTotals { get; private set; }
+    public void SetWindowTotals(HighImpactTotals? totals) => WindowTotals = totals;
     public long TotalExecutions { get; set; }
     public decimal TotalCpuMs { get; set; }
     public decimal TotalDurationMs { get; set; }
@@ -945,12 +956,12 @@ public class HighImpactQueryRow
     public long TotalWrites { get; set; }
     /// <summary>The grant of the hash's newest row in MB. Null when that row carries no grant, which is not a grant of zero. The scorer ranks null as 0.</summary>
     public decimal? PeakMemoryMb { get; set; }
-    public decimal CpuShare { get; set; }
-    public decimal DurationShare { get; set; }
-    public decimal ReadsShare { get; set; }
-    public decimal WritesShare { get; set; }
-    public decimal MemoryShare { get; set; }
-    public decimal ExecutionsShare { get; set; }
+    public decimal? CpuShare { get; set; }
+    public decimal? DurationShare { get; set; }
+    public decimal? ReadsShare { get; set; }
+    public decimal? WritesShare { get; set; }
+    public decimal? MemoryShare { get; set; }
+    public decimal? ExecutionsShare { get; set; }
     public int ImpactScore { get; set; }
     public string SampleQueryText { get; set; } = "";
     public string FullQueryText { get; set; } = "";
