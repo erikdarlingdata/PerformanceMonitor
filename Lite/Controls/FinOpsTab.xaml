@@ -3303,6 +3303,7 @@
                                         <Setter Property="ToolTip" Value="{Binding HealthScoreNote}"/>
                                         <Setter Property="HorizontalAlignment" Value="Center"/>
                                         <Setter Property="FontWeight" Value="Bold"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource ForegroundDimBrush}"/>
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding HealthScoreColor}" Value="#27AE60">
                                                 <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>

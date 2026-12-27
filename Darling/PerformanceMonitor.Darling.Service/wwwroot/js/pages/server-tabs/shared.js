@@ -1065,8 +1065,8 @@ export const SERVER_CONNECTION_PANEL = {
   stats: [
     { key: "server_connection.message", label: "Connection", format: "text", sentence: true, localizeText: true, localizeMinutes: true, sinceKey: "server_connection.since" },
     { key: "server_connection.status", label: "Collection", format: "status", small: true },
-    { key: "server_connection.since", label: "Unreachable since", format: "time", small: true },
-    { key: "server_connection.next_connect_attempt", label: "Next retry", format: "time", small: true },
+    { key: "server_connection.since", label: "Unreachable since", format: "time", small: true, wrap: true },
+    { key: "server_connection.next_connect_attempt", label: "Next retry", format: "time", small: true, wrap: true },
   ],
 };
 
