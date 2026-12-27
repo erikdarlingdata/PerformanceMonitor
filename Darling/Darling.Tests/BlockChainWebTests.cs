@@ -72,6 +72,7 @@ public sealed class BlockChainWebTests
         Assert.Equal("2026-01-01T12:00:00.0000000", request.GetProperty("event_time").GetString());
         Assert.Equal("58", request.GetProperty("blocked_spid").GetString());
         Assert.Equal("0", request.GetProperty("blocked_ecid").GetString());
+        Assert.Equal("SalesDb", request.GetProperty("database").GetString());
 
         var shape = r.GetProperty("shape").EnumerateArray().ToArray();
         Assert.Equal(3, shape.Length);

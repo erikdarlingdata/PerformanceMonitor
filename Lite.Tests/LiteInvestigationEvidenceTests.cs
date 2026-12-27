@@ -333,9 +333,9 @@ VALUES (1, '{Ts(T0)}', '{Ts(T0.AddSeconds(-20))}', {Server}, 'srv', 'AppDb', 60,
 
     private int _reportId;
 
-    private void BlockedReportRow(DateTime eventAt, DateTime collectedAt, int blockedSpid = 60, int blockingSpid = 55) =>
+    private void BlockedReportRow(DateTime eventAt, DateTime collectedAt, int blockedSpid = 60, int blockingSpid = 55, string database = "AppDb") =>
         Exec($@"INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, blocked_spid, blocking_spid, wait_time_ms, blocked_process_report_xml)
-VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', 'AppDb', {blockedSpid}, {blockingSpid}, 9000, '{BlockedReportXml}')");
+VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', '{database}', {blockedSpid}, {blockingSpid}, 9000, '{BlockedReportXml}')");
 
     /// <summary>A parallel query's thread waiting on its own session (blocked spid = blocking spid) is not blocking
     /// (BlockingWaits.NotSelfWaitSql): a newer self-wait report for the blocked session must not make it its own head.</summary>
@@ -356,6 +356,33 @@ VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', 'A
         Assert.Equal(55, chain["head_blocker_spid"]!.GetValue<int>());
         var head = Assert.Single(JsonNode.Parse(sections["head_blocker"].ContentJson!)!["rows"]!.AsArray())!;
         Assert.Equal(55, head["spid"]!.GetValue<int>());
+    }
+
+    /// <summary>#13667: session 60 waits for 50 in both databases, session 50 waits for 70 in d2 only. On Azure SQL Database the head in d1
+    /// is 50 and in d2 70. On every other engine a chain can cross databases, so 70 is the one head.</summary>
+    [Theory]
+    [InlineData(5, "d1|60|50|50,d2|50|70|70,d2|60|50|70", "50|d1|1,70|d2|2")]
+    [InlineData(3, "d2|50|70|70,d2|60|50|70", "70|d2|3")]
+    public async Task BlockingChains_AreOfTheirOwnDatabase_OnlyOnAzureSqlDatabase(int edition, string expectedChains, string expectedHeads)
+    {
+        if (edition == 5)
+        {
+            AzureServer();
+        }
+
+        var opened = await Open("Blocking Detected", "blocking");
+        BlockedReportRow(T0.AddSeconds(-30), T0, blockedSpid: 60, blockingSpid: 50, database: "d1");
+        BlockedReportRow(T0.AddSeconds(-20), T0, blockedSpid: 60, blockingSpid: 50, database: "d2");
+        BlockedReportRow(T0.AddSeconds(-10), T0, blockedSpid: 50, blockingSpid: 70, database: "d2");
+        CollectorRan("blocked_process_report", T0.AddMinutes(2));
+        _now = T0.AddMinutes(3);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var sections = (await _store.ReadEvidenceAsync(opened.RequestId, Ct)).ToDictionary(r => r.Section);
+        var chains = JsonNode.Parse(sections["blocking_chains"].ContentJson!)!["rows"]!.AsArray().Select(c => $"{c!["database_name"]}|{c!["blocked_spid"]}|{c!["blocking_spid"]}|{c!["head_blocker_spid"]}");
+        Assert.Equal(expectedChains, string.Join(',', chains.Order(StringComparer.Ordinal)));
+        var heads = JsonNode.Parse(sections["head_blocker"].ContentJson!)!["rows"]!.AsArray().Select(h => $"{h!["spid"]}|{h!["database_name"]}|{h!["reports_in_chain"]}");
+        Assert.Equal(expectedHeads, string.Join(',', heads.Order(StringComparer.Ordinal)));
     }
 
     [Fact]
