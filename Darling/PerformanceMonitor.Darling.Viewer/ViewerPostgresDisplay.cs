@@ -3150,7 +3150,7 @@ internal static class PgDisplay
                 var qualified = $"{row.SchemaName}.{row.SequenceName}";
                 var note = result.Status switch
                 {
-                    "not_readable" => $"Not readable by the monitoring login. GRANT SELECT ON SEQUENCE {qualified} TO <login> makes it readable.",
+                    "not_readable" => $"Not readable by the monitoring login. GRANT SELECT ON SEQUENCE {PgCommandName.Qualify(row.SchemaName, row.SequenceName)} TO <login> makes it readable.",
                     "cycling" => "Cycles, so it never runs out and is not graded.",
                     "unbounded" => "No distance to grade: a zero increment or equal bounds.",
                     _ => "",
@@ -3662,7 +3662,7 @@ internal static class PgDisplay
                 {
                     Database = r.Datname ?? "",
                     Table = r.Relation ?? "",
-                    Kind = r.IsAnalyze == true ? "Analyze" : r.ToPreventWraparound == true ? "Anti-wraparound vacuum" : "Vacuum",
+                    Kind = r.Phase == PgAutovacuumPhase.BrinSummarize ? "BRIN summarize" : r.IsAnalyze == true ? "Analyze" : r.ToPreventWraparound == true ? "Anti-wraparound vacuum" : "Vacuum",
                     Phase = r.Phase ?? "",
                     Scanned = r.HeapBlksTotal is > 0 && r.HeapBlksScanned is { } scanned ? $"{(double)scanned / r.HeapBlksTotal.Value:P0}" : "",
                     IndexPasses = r.IndexVacuumCount is { } passes ? passes.ToString("N0", CultureInfo.InvariantCulture) : "",

@@ -291,16 +291,54 @@ public static partial class PgTargetAdvice
                     Investigation:
                         $"The server wrote {LogN(events)} error{plural} with {code}: a write failed because the volume had no space left ({seen}). {how} A full volume stops writes, and a full WAL volume stops the server.",
                     Remediation:
-                        "Free space first: find what grew with get_pg_host_stats (the data and WAL volumes' free bytes over time) and get_pg_database_stats, drop or move old WAL, backups and logs, and check for an inactive replication slot holding WAL (get_pg_replication_slots). " + limitLine +
+                        "Free space first: find what grew with get_pg_host_stats (the data and WAL volumes' free bytes over time) and get_pg_database_stats. Safe to delete or move: old server logs, old backups, and archived WAL copies that no backup you keep and no standby still needs. " + PgWalFileText.NeverDelete +
+                        " A checkpoint removes them once nothing keeps them, so remove what does: an unused replication slot (get_pg_replication_slots) or a failing archive_command (get_pg_disk_usage). " + limitLine +
                         " Then watch the volume's free space so the next fill is seen before it is an error.");
             }
             case PgTargetFactKeys.PgLogOutOfMemory:
+            {
+                /* 53200 is a full shared lock table AND a backend that got no memory, and only the message tells them apart (#13464). */
+                var shared = (long)fact.Metadata.GetValueOrDefault(PgTargetScorer.LogSharedMemoryEventsKey);
+                var backend = (long)fact.Metadata.GetValueOrDefault(PgTargetScorer.LogBackendMemoryEventsKey);
+                var untold = Math.Max(0, events - shared - backend);
+                /* The code finds the error in any language, and the split needs the English text. */
+                var matched = untold > 0 && textMatched <= 0 ? $"Matched on the stored {code}." : how;
+                var lockOnly = shared > 0 && shared == events;
+                var memoryOnly = backend > 0 && backend == events;
+                var split = lockOnly
+                    ? "The message is \"out of shared memory\": the shared lock table is full, and no backend was short of memory."
+                    : memoryOnly
+                        ? "The message is \"out of memory\": a backend could not get the memory it asked for."
+                        : (shared == 0 && backend == 0
+                            ? "The stored message is missing or is neither of the two English texts, so it does not show which of two causes it was."
+                            : $"{LogN(shared)} say \"out of shared memory\" (the shared lock table is full) and {LogN(backend)} say \"out of memory\" (a backend could not get the memory it asked for)"
+                                + (untold > 0 ? $", and for {LogN(untold)} the stored message is missing or is neither of the two English texts, so it does not show which." : "."))
+                            + (untold > 0 ? " To tell them apart, read the entry in the server log: a full lock table has a HINT that names max_locks_per_transaction, and a lack of memory has a DETAIL about a failed request for a number of bytes." : string.Empty);
+                var locks = Setting(PgTargetScorer.LogSettingMaxLocksPerTransactionKey);
+                var lockSetting = Current("max_locks_per_transaction", PgTargetScorer.LogSettingMaxLocksPerTransactionKey, Plain);
+                var memorySettings = $"Current settings: {Current("work_mem", PgTargetScorer.LogSettingWorkMemKbKey, LogSettingKb)}, {Current("hash_mem_multiplier", PgTargetScorer.LogSettingHashMemMultiplierKey, Plain)}, {Current("maintenance_work_mem", PgTargetScorer.LogSettingMaintenanceWorkMemKbKey, LogSettingKb)}, {Current("max_connections", PgTargetScorer.LogSettingMaxConnectionsKey, Plain)}. Each sort or hash node of each connection can take work_mem (hash nodes work_mem times hash_mem_multiplier), so the worst case is connections times nodes times that.";
+                var settings = lockOnly ? $"Current setting: {lockSetting}." : memoryOnly ? memorySettings : memorySettings + $" For the lock table, {lockSetting}.";
+
+                var lockRemediation =
+                    "Lock fewer objects in one transaction: every table, partition and index it touches takes an entry until it ends, so split a large schema change, dump or restore, and make queries read fewer partitions (get_pg_lock_stats lists the locks). " +
+                    "If the work needs that many, raise max_locks_per_transaction" +
+                    (locks is > 0 ? $": ALTER SYSTEM SET max_locks_per_transaction = {(locks.Value * 2).ToString("0", CultureInfo.InvariantCulture)};" : string.Empty) +
+                    " and restart the server, because it is read at start. On a managed service, change it " + ManagedSettings + " instead. Raise it on every standby first, then on the primary, because a hot standby with a lower value than the primary stops applying WAL. " +
+                    "If the HINT in the log names max_pred_locks_per_transaction, serializable transactions filled their own table and that is the setting to raise.";
+                const string memoryRemediation =
+                    "Lower work_mem for the sessions that need less (a role-level SET, for example work_mem = '16MB' on that role, which takes effect on the next connection with no restart) and raise it per query only where a spill is measured. Lower hash_mem_multiplier toward 1.0 if hash joins are the users, and keep maintenance_work_mem times autovacuum_max_workers within RAM. Cut the connection count with a pooler, because memory is spent per backend. Then check the OS: with vm.overcommit_memory = 2 the kernel refuses allocations at the commit limit (raise vm.overcommit_ratio or add swap), and with the default 0 or 1 the OOM killer ends a backend instead, which shows as a lifecycle event (get_pg_log_events, family lifecycle).";
                 return new AdviceBlock(
-                    Headline: $"{LogN(events)} out of memory error{plural} in the server log over {hours} hours ({seen})",
+                    Headline: lockOnly
+                        ? $"{LogN(events)} lock table full error{plural} (out of shared memory) in the server log over {hours} hours ({seen})"
+                        : $"{LogN(events)} out of memory error{plural} in the server log over {hours} hours ({seen})",
                     Investigation:
-                        $"The server wrote {LogN(events)} error{plural} with {code}: a backend could not get the memory it asked for ({seen}). {how} Current settings: {Current("work_mem", PgTargetScorer.LogSettingWorkMemKbKey, LogSettingKb)}, {Current("hash_mem_multiplier", PgTargetScorer.LogSettingHashMemMultiplierKey, Plain)}, {Current("maintenance_work_mem", PgTargetScorer.LogSettingMaintenanceWorkMemKbKey, LogSettingKb)}, {Current("max_connections", PgTargetScorer.LogSettingMaxConnectionsKey, Plain)}. Each sort or hash node of each connection can take work_mem (hash nodes work_mem times hash_mem_multiplier), so the worst case is connections times nodes times that.",
-                    Remediation:
-                        "Lower work_mem for the sessions that need less (a role-level SET, for example work_mem = '16MB' on that role, which takes effect on the next connection with no restart) and raise it per query only where a spill is measured. Lower hash_mem_multiplier toward 1.0 if hash joins are the users, and keep maintenance_work_mem times autovacuum_max_workers within RAM. Cut the connection count with a pooler, because memory is spent per backend. Then check the OS: with vm.overcommit_memory = 2 the kernel refuses allocations at the commit limit (raise vm.overcommit_ratio or add swap), and with the default 0 or 1 the OOM killer ends a backend instead, which shows as a lifecycle event (get_pg_log_events, family lifecycle).");
+                        $"The server wrote {LogN(events)} error{plural} with {code} ({seen}). {split} {matched} {settings}",
+                    Remediation: lockOnly
+                        ? lockRemediation + " Less work_mem does not help these."
+                        : memoryOnly
+                            ? memoryRemediation
+                            : "For a full lock table: " + lockRemediation + " For a lack of memory: " + memoryRemediation);
+            }
             case PgTargetFactKeys.PgLogTooManyConnections:
             {
                 var max = Setting(PgTargetScorer.LogSettingMaxConnectionsKey);
