@@ -87,7 +87,9 @@ public partial class ViewerServerTab
 
             PgBouncerContent.Visibility = Visibility.Visible;
             var stale = PgDisplay.BouncerStaleNote(newest[0].CollectionTimeUtc, endUtc, DateTime.UtcNow);
-            ShowPgBouncerNote(PgBouncerNote, failure?.Line ?? stale, failure?.Message);
+            var shared = DarlingPgBouncerReader.SharedPorts(read.Consoles);
+            var (topNote, topDetail) = PgDisplay.BouncerTopNote(failure, stale, shared);
+            ShowPgBouncerNote(PgBouncerNote, topNote, topDetail);
 
             var times = Times(read.Waiting, w => w.TimeUtc);
             RenderPgTrendPanels(PgBouncerChartHost, new[]
@@ -104,7 +106,6 @@ public partial class ViewerServerTab
             var pools = allPools.Take(PgBouncerRowLimit).ToList();
             ShowPgBouncerNote(PgBouncerPoolsNote, PgDisplay.BouncerPoolsNote(
                 pools.Count, allPools.Count, failure is null ? null : newest[0].CollectionTimeUtc));
-            var shared = DarlingPgBouncerReader.SharedPorts(read.Consoles);
             ShowPgBouncerNote(PgBouncerTrafficNote, PgDisplay.BouncerTrafficNote(read.Traffic, shared), shared?.Message);
             ShowPgBouncerNote(PgBouncerClientsNote, PgDisplay.BouncerClientsNote(read.Clients));
             var addressShown = PgDisplay.BouncerAddressColumnShown(

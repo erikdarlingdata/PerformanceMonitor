@@ -484,6 +484,20 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgWriteStatsReader.GetPgWriteStatsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
 
+    /// <summary>I/O tab, the SLRU caches (#13379): the rows and the status word get_pg_write_stats gives them. A major with no pg_stat_slru is not read.</summary>
+    public async Task<(string Status, List<DarlingPgWriteStatsReader.PgSlruRow> Rows)> GetPgSlruAsync(
+        int serverId, int? postgresMajor, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        if (PgSlruText.NotCollected(postgresMajor))
+        {
+            return (PgSlruText.NotCollectedStatus, []);
+        }
+
+        var rows = await DarlingPgWriteStatsReader.GetPgSlruAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var ran = await DarlingPgWriteStatsReader.GetPgSlruCollectorRanAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        return (DarlingPgWriteStatsReader.SlruStatus(rows, ran), rows);
+    }
+
     /// <summary>Overview tab - the server's own configuration from pg_settings (#2658), non-default first.
     /// Anchored on the newest snapshot rather than the toolbar window, deliberately: a configuration is the
     /// state NOW, and an hours filter would return nothing for a server whose hourly collector last ran just

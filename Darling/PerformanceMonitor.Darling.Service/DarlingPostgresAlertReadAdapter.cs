@@ -1203,13 +1203,13 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     internal const string PgBouncerPoolsSql = """
         WITH recent AS (
             SELECT collection_time, pgbouncer_address, is_total, console_status, database_name, username, clients_waiting, max_wait_us,
-                   servers_active, servers_tested, servers_login, pool_size, paused
+                   servers_active, servers_tested, servers_login, pool_size, paused, so_reuseport
             FROM pg_pgbouncer_pools
             WHERE server_id = $1
             AND   collection_time >= $2
         ),
         answered AS (
-            SELECT pgbouncer_address, MAX(collection_time) AS judged
+            SELECT pgbouncer_address, MAX(collection_time) AS judged, bool_or(so_reuseport) AS shares_port
             FROM recent
             WHERE is_total AND console_status = 'ok'
             GROUP BY pgbouncer_address
@@ -1234,7 +1234,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             b.max_wait_us,
             b.servers_active + b.servers_tested + b.servers_login AS servers_in_use,
             b.pool_size,
-            b.paused
+            b.paused,
+            a.shares_port
         FROM (SELECT MAX(collection_time) AS newest FROM recent) AS h
         LEFT JOIN answered AS a ON TRUE
         LEFT JOIN breach AS b ON b.pgbouncer_address = a.pgbouncer_address
@@ -1279,7 +1280,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                     reader.IsDBNull(6) ? null : reader.GetInt64(6),
                     reader.IsDBNull(7) ? null : reader.GetInt64(7),
                     reader.IsDBNull(8) ? null : reader.GetInt64(8),
-                    reader.IsDBNull(9) ? null : reader.GetBoolean(9)));
+                    reader.IsDBNull(9) ? null : reader.GetBoolean(9),
+                    !reader.IsDBNull(10) && reader.GetBoolean(10)));
             }
         }
 

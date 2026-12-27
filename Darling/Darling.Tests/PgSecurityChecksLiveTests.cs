@@ -344,6 +344,37 @@ public sealed class PgSecurityChecksLiveTests
         Assert.Contains("boom-42", failed.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task AFailedRunAfterStoredResults_IsSaid_WithTheTimeOfTheResults()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await DatabaseAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO servers (server_id, server_name) VALUES (912816, 'sec-srv')");
+        var stored = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddHours(-6));
+        await InsertCheckAsync(connection, ct, stored, "app", "hba_md5", "server", "ok");
+
+        await using var store = Store(scratch);
+        async Task<JsonElement> AnswerAsync(int logId, DateTime at, string status, string? error)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message) VALUES ($1::bigint, 912816, 'sec-srv', 'pg_security_checks', $2, $3, $4::text)",
+                (long)logId, DarlingMcpTestData.Naive(at), status, (object?)error ?? DBNull.Value);
+            using var answer = JsonDocument.Parse(await DarlingMcpPgSecurityTools.GetPgSecurityChecks(store, "sec-srv", ct));
+            Assert.Single(answer.RootElement.GetProperty("checks").EnumerateArray());
+            return answer.RootElement.Clone();
+        }
+
+        Assert.False((await AnswerAsync(1, stored.AddSeconds(2), "SUCCESS", null)).GetProperty("last_run_failed").GetBoolean());
+
+        var failed = await AnswerAsync(2, stored.AddHours(5), "ERROR", "boom-42");
+        Assert.True(failed.GetProperty("last_run_failed").GetBoolean());
+        Assert.Equal(stored, failed.GetProperty("results_at").GetDateTime().ToUniversalTime());
+        Assert.Contains("boom-42", failed.GetProperty("not_read_note").GetString(), StringComparison.Ordinal);
+    }
+
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection);

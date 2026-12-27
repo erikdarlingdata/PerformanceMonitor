@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -124,5 +125,98 @@ public sealed class CustomAlertEvaluateNowLiveTests
                 await server.ExecuteNonQueryAsync(cleanupCt);
             });
         }
+    }
+
+    /// <summary>#13393: the service's stop token ends a rule test whose store read is stuck. The read waits on a table lock the test holds.</summary>
+    [Fact]
+    public async Task TheViewersRuleTestCommand_EndsWhenTheServiceStops()
+    {
+        var connectionString = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var locker = new NpgsqlConnection(connectionString);
+        await locker.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(locker, ct);
+
+        var application = "rule_test_stop_" + Guid.NewGuid().ToString("N");
+        await using var dataSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            SearchPath = "collect,config,public",
+            ApplicationName = application,
+        }.ConnectionString);
+
+        const int serverId = 991302;
+        var storageName = "car_stop_srv_" + Guid.NewGuid().ToString("N");
+        var args = new JsonObject
+        {
+            ["definition"] = JsonNode.Parse(
+                "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":0.25}," +
+                "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1}," +
+                "\"scope\":{\"mode\":\"servers\",\"servers\":[\"" + storageName + "\"]}}"),
+        }.ToJsonString();
+
+        var bodySucceeded = false;
+        try
+        {
+            await using (var insert = dataSource.CreateCommand("INSERT INTO servers (server_id, server_name, display_name) VALUES ($1, $2, $2)"))
+            {
+                insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                insert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = storageName });
+                await insert.ExecuteNonQueryAsync(ct);
+            }
+
+            /* A first test fills the cached rollup probe, so the only read that meets the lock is the rule's own. */
+            await DarlingMcpCustomAlertTools.TestCustomAlertRule(dataSource, null, JsonNode.Parse(args)!["definition"]!.ToJsonString());
+
+            using var stop = new CancellationTokenSource();
+            var executor = new DarlingCommandExecutor(dataSource, new NoHost(), "rule-test-stop", null, customAlertStore: dataSource);
+            Task running;
+            await using (var hold = await locker.BeginTransactionAsync(ct))
+            {
+                await using (var take = new NpgsqlCommand("LOCK TABLE collect.wait_stats IN ACCESS EXCLUSIVE MODE", locker, hold))
+                {
+                    await take.ExecuteNonQueryAsync(ct);
+                }
+
+                running = executor.ExecuteAndReportAsync(new ClaimedCommand(-1, "test_custom_alert_rule", null, args, "test"), stop.Token);
+                await TestWait.UntilAsync(async () =>
+                {
+                    await using var probe = new NpgsqlCommand(
+                        "SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'", locker, hold);
+                    probe.Parameters.AddWithValue(application);
+                    return (long)(await probe.ExecuteScalarAsync(ct))! > 0;
+                }, "the rule's read to wait on the lock", TimeSpan.FromSeconds(30), ct);
+
+                await stop.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(20), ct));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                using (var setPath = new NpgsqlCommand("SET search_path TO collect, config, public", cleanup))
+                {
+                    await setPath.ExecuteNonQueryAsync(cleanupCt);
+                }
+
+                using var server = new NpgsqlCommand("DELETE FROM servers WHERE server_id = $1", cleanup);
+                server.Parameters.AddWithValue(serverId);
+                await server.ExecuteNonQueryAsync(cleanupCt);
+            });
+        }
+    }
+
+    private sealed class NoHost : IDarlingCommandHost
+    {
+        public Task<CommandOutcome> SnapshotNowAsync(int serverId, IReadOnlyList<string>? collectors, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<CommandOutcome> AnalyzeNowAsync(int serverId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<CommandOutcome> PurgeNowAsync(int? customRetentionDays, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<CommandOutcome> FetchPlanAsync(int serverId, PlanFetchRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<CommandOutcome> ExecuteActualPlanAsync(int serverId, ActualPlanRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<CommandOutcome> TestHypotheticalIndexAsync(int serverId, HypotheticalIndexRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<CommandOutcome> FetchActiveQueriesLiveAsync(int serverId, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }
