@@ -111,6 +111,53 @@ public sealed class QueryStoreHistoryLivePostgresTests
         }
     }
 
+    /// <summary>#13415: detail=snapshots gives null for the three figures that SQL Server 2016 (major 13) does not have, where the store holds 0,
+    /// and the stored 0 for a newer or an unknown version.</summary>
+    [Theory]
+    [InlineData(13, JsonValueKind.Null)]
+    [InlineData(14, JsonValueKind.Number)]
+    [InlineData(null, JsonValueKind.Number)]
+    public async Task TheSnapshots_GiveNullForTheFigures2016DoesNotHave_OnlyThere(int? major, JsonValueKind expected)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live history test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterServerAsync(connection, ct);
+            await InsertAsync(connection, Anchor.AddMinutes(1), 13415, 7, 1, Anchor.AddMinutes(-30), 10, 100_000, 40_000, ct);
+            await using (var setup = new NpgsqlCommand($@"
+UPDATE query_store_stats SET avg_num_physical_io_reads = 0, min_num_physical_io_reads = 0, max_num_physical_io_reads = 0, avg_log_bytes_used = 0, min_log_bytes_used = 0, max_log_bytes_used = 0, avg_tempdb_space_used = 0, min_tempdb_space_used = 0, max_tempdb_space_used = 0
+WHERE server_id = {ServerId};
+UPDATE servers SET sql_major_version = {(major is null ? "NULL" : major.ToString())} WHERE server_id = {ServerId};", connection))
+            {
+                await setup.ExecuteNonQueryAsync(ct);
+            }
+
+            using var reply = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(
+                postgres, Db, 13415, ServerName, 24, End.ToString("o", CultureInfo.InvariantCulture), "snapshots", cancellationToken: ct));
+            var row = Assert.Single(reply.RootElement.GetProperty("snapshots").EnumerateArray());
+            foreach (var figure in new[] { "num_physical_reads", "log_mb", "tempdb_mb" })
+            foreach (var part in new[] { "avg_", "min_", "max_" })
+                Assert.Equal(expected, row.GetProperty(part + figure).ValueKind);
+            Assert.Equal(10, row.GetProperty("execution_count").GetInt64());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, DeleteRowsAsync);
+        }
+    }
+
     /// <summary>#12805: detail=snapshots keeps each snapshot of an interval as its own row, newest first, and a cut reply continues at the offset it names.
     /// The default reply is the plans one.</summary>
     [Fact]

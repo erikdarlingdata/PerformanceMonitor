@@ -174,6 +174,16 @@ public sealed class WebUnsavedEditsBehaviourTests
         Assert.Equal(1, run.GetProperty("reloads").GetInt32());
     }
 
+    [Theory]
+    [InlineData("states")]
+    [InlineData("schedules")]
+    public void AdminEditors_DoNotShowAnOldAnswerAfterLeavingAdmin(string kind)
+    {
+        var run = Run(kind, "adminAnswer");
+        Assert.Equal(1, run.GetProperty("answers").GetInt32());
+        Assert.Equal(0, run.GetProperty("again").GetInt32());
+    }
+
     [Fact]
     public void ServersEditForm_AsksBeforeATabSwitchOrAnotherRowDropsEdits_AndClosesWhenTheSessionExpires()
     {
