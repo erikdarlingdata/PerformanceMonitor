@@ -33,7 +33,7 @@ public partial class ViewerServerTab
     /// (<see cref="ViewerEventDataStart.CappedSourceStart"/>), or null. It bounds the grid like the cap, with no slack.</param>
     internal static async Task<(bool Failed, DateTime? Start)> ShowEventDataStartAsync(
         TextBlock banner, Task<DateTime?> probe, string surface, DateTime startUtc, IEnumerable<DateTime?> shownEventTimesUtc, int? rowCap = null,
-        DateTime? cappedSourceOldestUtc = null)
+        DateTime? cappedSourceOldestUtc = null, TimeZoneInfo? zone = null)
     {
         /* A probe that threw is hidden (Failed); one that found no coverage in the window (Start null) is not, because the grid can
            still list history from before the server's first collection and the notice then names its earliest event. */
@@ -50,7 +50,8 @@ public partial class ViewerServerTab
         var capped = (readHitCap && earliestShown is not null) || cappedSourceOldestUtc is not null;
         var comparedStartUtc = capped ? startUtc - DurationTrendRouting.TruncationSlack : startUtc;
         UpdateTruncationBanner(
-            banner, ViewerEventDataStart.Of(coverageStart, earliestShown, readHitCap, probeFailed, cappedSourceOldestUtc), comparedStartUtc);
+            banner, ViewerEventDataStart.Of(coverageStart, earliestShown, readHitCap, probeFailed, cappedSourceOldestUtc), comparedStartUtc,
+            zone: zone);
         return (probeFailed, coverageStart);
     }
 }

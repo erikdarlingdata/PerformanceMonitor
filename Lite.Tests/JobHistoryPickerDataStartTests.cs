@@ -194,7 +194,7 @@ public sealed class JobHistoryPickerDataStartTests : IDisposable
             await LoadAsync(tab);
 
             var count = Assert.IsType<TextBlock>(tab.FindName("JobCountIndicator"));
-            Assert.Equal("2,000 runs (showing the newest 2,000)", count.Text);
+            Assert.Equal("2,000 runs (page of 2,000, shared between servers)", count.Text);
         });
     }
 
