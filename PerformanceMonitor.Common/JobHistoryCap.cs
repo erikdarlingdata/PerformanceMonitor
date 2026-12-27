@@ -72,7 +72,7 @@ public static class JobHistoryCap
     /// <summary>The count text of a cut All Servers page (#13514), which is not the newest rows of the fleet.</summary>
     public static string SharedCountText(int shownCount, int cap) => shownCount <= 0
         ? ""
-        : $"{global::PerformanceMonitor.Common.CountText.Plural(shownCount, "run")} (page of {cap:N0}, shared between servers)";
+        : $"{(global::PerformanceMonitor.Common.CountText.Plural(shownCount, "run"))} (page of {cap:N0}, shared between servers)";
 
     /// <summary>The note over a cut All Servers page (#13514). <paramref name="from"/> is the worded time.</summary>
     public static string SharedCutNote(string from) =>
