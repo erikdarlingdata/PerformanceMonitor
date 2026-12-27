@@ -455,7 +455,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 newest_returned_at = McpHelpers.FormatEffectiveStart(rows[^1].SampleTime),
                 limit_note = rowCapNote,
                 indicator_note = PerformanceMonitor.Common.MemoryPressureIndicatorNote.For(
-                    rows.Select(r => (r.MemoryNotification, (int?)r.MemoryIndicatorsProcess, (int?)r.MemoryIndicatorsSystem))),
+                    rows.Select(r => ((string?)r.MemoryNotification, (int?)r.MemoryIndicatorsProcess, (int?)r.MemoryIndicatorsSystem))),
                 summary = new
                 {
                     total_events = page.TotalEvents,
