@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Storage;
@@ -20,8 +21,8 @@ public sealed partial class PgTargetFactCollector
     public const string FreeLocalStorageMetric = "FreeLocalStorage";
 
     /// <summary>
-    /// #12056: <c>PG_LOCAL_STORAGE_LOW</c>. Reads the newest <c>FreeLocalStorage</c> signal in the window through the read
-    /// <c>get_pg_instance_events</c> uses and emits one fact whose value is the free bytes. A stock PostgreSQL target, or an
+    /// #12056: <c>PG_LOCAL_STORAGE_LOW</c>. Reads each member's newest <c>FreeLocalStorage</c> signal in the window through the read
+    /// <c>get_pg_instance_events</c> uses and emits one fact for the lowest: its free bytes and the member's name. A stock PostgreSQL target, or an
     /// instance that publishes no such metric, has no signal and no fact. The scorer decides whether it is low. No total is stored
     /// with the signals, so the absolute bar decides.
     /// </summary>
@@ -32,15 +33,16 @@ public sealed partial class PgTargetFactCollector
             var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(
                 _postgres, context.ServerId, AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd), cancellationToken: context.CancellationToken);
 
-            var newest = NewestLocalStorage(signals);
-            if (newest is null) return;
+            var lowest = NewestLocalStorage(signals);
+            if (lowest is null) return;
 
             facts.Add(new Fact
             {
                 Source = PgTargetSources.TempSource,
                 Key = PgTargetFactKeys.LocalStorageLow,
-                Value = newest.Value.Value,
+                Value = lowest.Value.Value,
                 ServerId = context.ServerId,
+                ObjectName = lowest.Value.SourceId,
             });
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -49,23 +51,24 @@ public sealed partial class PgTargetFactCollector
         }
     }
 
+    /// <summary>A member whose newest figure is this much older than the newest of all has stopped reporting: two default collection cycles.</summary>
+    internal static readonly TimeSpan LocalStorageMemberStale = TimeSpan.FromMinutes(30);
+
     /// <summary>
-    /// The newest <c>FreeLocalStorage</c> row, the lowest value when two instances published at the same time, or <c>null</c> when
-    /// no such row is stored.
+    /// The lowest of the members' newest <c>FreeLocalStorage</c> rows, or <c>null</c> when no such row is stored. Local storage belongs to
+    /// each instance (#13470). A member past <see cref="LocalStorageMemberStale"/> does not count.
     /// </summary>
     internal static DarlingPgInstanceEventsReader.PgInstanceSignalRow? NewestLocalStorage(
         IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow> signals)
     {
-        DarlingPgInstanceEventsReader.PgInstanceSignalRow? best = null;
-        foreach (var row in signals)
-        {
-            if (!string.Equals(row.MetricName, FreeLocalStorageMetric, StringComparison.Ordinal)) continue;
-            if (best is null
-                || row.MetricTimeUtc > best.Value.MetricTimeUtc
-                || (row.MetricTimeUtc == best.Value.MetricTimeUtc && row.Value < best.Value.Value))
-                best = row;
-        }
+        var members = signals
+            .Where(r => string.Equals(r.MetricName, FreeLocalStorageMetric, StringComparison.Ordinal))
+            .GroupBy(r => r.SourceId, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.MaxBy(r => r.MetricTimeUtc))
+            .ToList();
+        if (members.Count == 0) return null;
 
-        return best;
+        var newest = members.Max(r => r.MetricTimeUtc);
+        return members.Where(r => newest - r.MetricTimeUtc <= LocalStorageMemberStale).MinBy(r => r.Value);
     }
 }

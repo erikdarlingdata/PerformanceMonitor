@@ -192,4 +192,15 @@ public sealed class PgTimelinePageTests
         Assert.Equal("2026-12-20T11:00:00Z", brush.GetProperty("clamped").GetProperty("window_end").GetString());
         Assert.Equal(JsonValueKind.Null, brush.GetProperty("outside").ValueKind);
     }
+
+    /// <summary>#13399: "none" needs a read that can see a clean restart, and a cloud restart or failover is a mark.</summary>
+    [Fact]
+    public void Restarts_ClaimNoneOnlyFromAReadThatSeesThem_AndMarkTheCloudOnes()
+    {
+        var r = Run();
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsUnmeasured").GetString());
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsQuiet").GetString());
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsOtherEvent").GetString());
+        Assert.Equal(new[] { 120000, 240000 }, r.GetProperty("restartsCloud").EnumerateArray().Select(e => e.GetInt32()).ToArray());
+    }
 }

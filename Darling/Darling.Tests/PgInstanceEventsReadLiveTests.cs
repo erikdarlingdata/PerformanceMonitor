@@ -550,6 +550,46 @@ public sealed class PgInstanceEventsReadLiveTests
         });
     }
 
+    [Fact]
+    public async Task AFailedRunAfterAStoredEvent_IsNamedBesideTheEvent()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+            await InsertRunAtAsync(connection, ct, DateTime.UtcNow.AddMinutes(-40));
+            await InsertEventAsync(connection, ct, 45, "failover", "A failover is complete.");
+            var before = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal(JsonValueKind.Null, before.GetProperty("failed_run_note").ValueKind);
+
+            await InsertRunAsync(connection, ct, CollectorRuntimePrecondition.DegradedStatus, "The role is not authorized to perform rds:DescribeEvents.");
+            var after = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal(1, after.GetProperty("events_returned").GetInt32());
+            Assert.Contains("rds:DescribeEvents", after.GetProperty("failed_run_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task ARefusedCpuRead_IsThePrecondition()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+            await InsertRunAsync(connection, ct, CollectorRuntimePrecondition.DegradedStatus, "The role is not authorized to perform pi:GetResourceMetrics.");
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.collection_log SET collector_name = 'pg_cpu_utilization' WHERE server_id = $1", ServerId);
+
+            var answer = Parse(await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, ServerName, cancellationToken: ct));
+
+            Assert.Equal(CollectorRuntimePrecondition.StatusWord, answer.GetProperty("status").GetString());
+            Assert.Contains("pi:GetResourceMetrics", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     private static Task InsertRunAtAsync(NpgsqlConnection connection, CancellationToken ct, DateTime atUtc) =>
         DarlingMcpTestData.ExecAsync(
             connection, ct,

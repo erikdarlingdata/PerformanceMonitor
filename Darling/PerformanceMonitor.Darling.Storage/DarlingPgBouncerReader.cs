@@ -323,7 +323,7 @@ public static class DarlingPgBouncerReader
         LIMIT $4
         """;
 
-    /// <summary>The newest clients run in the window. A run without a client has one row with no address. <c>$4</c> is the row limit.</summary>
+    /// <summary>The newest clients run in the window. A run without a client has one row with no address. The rows are picked by size, and the rest rows come last. <c>$4</c> is the row limit.</summary>
     public const string ClientsSql = """
         WITH newest AS (
             SELECT c.*
@@ -345,13 +345,16 @@ public static class DarlingPgBouncerReader
                     bool_or(rows_cut) AS cut
                 FROM newest
                 GROUP BY pgbouncer_address) AS a)
-        SELECT
-            n.pgbouncer_address, n.state, n.database_name, n.username, n.application_name, n.client_addr, n.clients, n.max_wait_us,
-            n.is_other, r.groups_total, r.rows_total, r.collected_at, r.rows_cut
-        FROM run AS r
-        LEFT JOIN newest AS n ON n.clients > 0
-        ORDER BY n.clients DESC, n.pgbouncer_address, n.database_name, n.username, n.application_name, n.client_addr, n.state
-        LIMIT $4
+        SELECT p.*
+        FROM (
+            SELECT
+                n.pgbouncer_address, n.state, n.database_name, n.username, n.application_name, n.client_addr, n.clients, n.max_wait_us,
+                n.is_other, r.groups_total, r.rows_total, r.collected_at, r.rows_cut
+            FROM run AS r
+            LEFT JOIN newest AS n ON n.clients > 0
+            ORDER BY n.clients DESC, n.pgbouncer_address, n.database_name, n.username, n.application_name, n.client_addr, n.state
+            LIMIT $4) AS p
+        ORDER BY p.is_other, p.clients DESC, p.pgbouncer_address, p.database_name, p.username, p.application_name, p.client_addr, p.state
         """;
 
     /// <summary>The pools to show: the newest run, or the newest answered one when no console of the newest run answered.</summary>
