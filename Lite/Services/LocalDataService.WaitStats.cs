@@ -626,7 +626,8 @@ SELECT
     q.tran_log_used_mb,
     q.tran_start_time,
     q.request_id,
-    (SELECT COUNT(*) FROM v_query_snapshots AS q WHERE {matches}) AS matched_row_count
+    (SELECT COUNT(*) FROM v_query_snapshots AS q WHERE {matches}) AS matched_row_count,
+    q.collection_id
 FROM v_query_snapshots q
 LEFT JOIN blocked_counts bc
   ON  bc.collection_time = q.collection_time
@@ -684,7 +685,8 @@ LIMIT 500";
                 TranLogUsedMb = reader.IsDBNull(31) ? 0 : ToDouble(reader.GetValue(31)),
                 TranStartTime = reader.IsDBNull(32) ? (DateTime?)null : reader.GetDateTime(32),
                 RequestId = reader.IsDBNull(33) ? 0 : reader.GetInt32(33),
-                MatchedRowCount = reader.GetInt64(34)
+                MatchedRowCount = reader.GetInt64(34),
+                CollectionId = reader.IsDBNull(35) ? null : reader.GetInt64(35)
             });
         }
 
@@ -864,7 +866,8 @@ SELECT
     q.tran_log_used_mb,
     q.tran_start_time,
     q.request_id,
-    {(rowKeys != null ? "CAST(0 AS BIGINT)" : $"(SELECT COUNT(*) FROM v_query_snapshots AS q WHERE {matches})")} AS matched_row_count
+    {(rowKeys != null ? "CAST(0 AS BIGINT)" : $"(SELECT COUNT(*) FROM v_query_snapshots AS q WHERE {matches})")} AS matched_row_count,
+    q.collection_id
 FROM v_query_snapshots q{blockedJoin}
 WHERE {matches}
 ORDER BY {order}
@@ -917,7 +920,8 @@ ORDER BY {order}
                 TranLogUsedMb = reader.IsDBNull(31) ? 0 : ToDouble(reader.GetValue(31)),
                 TranStartTime = reader.IsDBNull(32) ? (DateTime?)null : reader.GetDateTime(32),
                 RequestId = reader.IsDBNull(33) ? 0 : reader.GetInt32(33),
-                MatchedRowCount = reader.GetInt64(34)
+                MatchedRowCount = reader.GetInt64(34),
+                CollectionId = reader.IsDBNull(35) ? null : reader.GetInt64(35)
             });
         }
 

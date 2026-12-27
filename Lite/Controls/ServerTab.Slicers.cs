@@ -44,7 +44,7 @@ public partial class ServerTab : UserControl
     {
         if (e.Carried)
         {
-            await read();
+            await ReadToEndAsync();
             return;
         }
 
@@ -53,9 +53,21 @@ public partial class ServerTab : UserControl
         FirstLoad.Pick(key, LoadStarter.RangePick);
         await FirstLoad.RunAsync(key, label, async () =>
         {
-            await read();
+            await ReadToEndAsync();
             return 0;
         }, () => pick != _slicerPickGeneration || !mine.IsNewest);
+
+        async System.Threading.Tasks.Task ReadToEndAsync()
+        {
+            try
+            {
+                await read();
+            }
+            finally
+            {
+                mine.EndPick();
+            }
+        }
     }
 
     /// <summary>The newest range pick on any strip of this tab, so a pick that finishes after a newer one writes no line (#11757).</summary>
@@ -212,7 +224,7 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadActiveQueriesSlicerAsync failed: {ex.Message}");
+            AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] LoadActiveQueriesSlicerAsync failed: {ex.Message}");
             SettleFailedStrip(mine, ActiveQueriesSlicer);
         }
     }
@@ -306,7 +318,7 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadQueryStatsSlicerAsync failed: {ex.Message}");
+            AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] LoadQueryStatsSlicerAsync failed: {ex.Message}");
             SettleFailedStrip(mine, QueryStatsSlicer);
         }
     }
@@ -400,7 +412,7 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadQueryStoreSlicerAsync failed: {ex.Message}");
+            AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] LoadQueryStoreSlicerAsync failed: {ex.Message}");
             SettleFailedStrip(mine, QueryStoreSlicer);
         }
     }
@@ -530,7 +542,7 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadProcStatsSlicerAsync failed: {ex.Message}");
+            AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] LoadProcStatsSlicerAsync failed: {ex.Message}");
             SettleFailedStrip(mine, ProcStatsSlicer);
         }
     }

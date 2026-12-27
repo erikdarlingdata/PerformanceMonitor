@@ -22,6 +22,8 @@ internal sealed class StripGridReads
     private int _newestPick;
     private int _drawnLoad;
     private int _drawnPick;
+    private int _endedPick;
+    private (DateTime StartUtc, DateTime EndUtc) _newestPickRange;
     private (DateTime StartUtc, DateTime EndUtc) _drawnPickRange;
     private int _loadWhenPickDrew;
     private int _emptiedPick;
@@ -36,6 +38,7 @@ internal sealed class StripGridReads
     internal Ticket BeginPick(bool carried = false, DateTime startUtc = default, DateTime endUtc = default)
     {
         _newestPick = ++_newest;
+        _newestPickRange = (startUtc, endUtc);
         if (!carried)
         {
             _chosenPick = _newest;
@@ -113,7 +116,23 @@ internal sealed class StripGridReads
         /// <summary>True when a pick has drawn its rows while this load ran: they are newer than the load, so its failure leaves them.
         /// Rows of a pick that lies outside the load's range do not count: the tab names another range by then (#13796).</summary>
         internal bool PickDrewMeanwhile => !isPick && owner._drawnPick > owner._drawnLoad && owner._loadWhenPickDrew == number
-            && (owner._drawnPickRange.EndUtc == default || (owner._drawnPickRange.StartUtc < endUtc && owner._drawnPickRange.EndUtc > startUtc));
+            && LiesInRange(owner._drawnPickRange);
+
+        /// <summary>
+        /// #13796: true while a pick inside this load's range has not answered. Asked once the load has failed: the pick's rows are still to come,
+        /// so its strip stays and the load must not take the grid.
+        /// </summary>
+        internal bool PickStillReads => !isPick && owner._newestPick > Math.Max(Math.Max(owner._drawnPick, owner._endedPick), owner._drawnLoad)
+            && LiesInRange(owner._newestPickRange);
+
+        /// <summary>A pick is over, drawn, failed or cancelled: nothing more comes from it.</summary>
+        internal void EndPick()
+        {
+            if (isPick) owner._endedPick = Math.Max(owner._endedPick, number);
+        }
+
+        private bool LiesInRange((DateTime StartUtc, DateTime EndUtc) pick) =>
+            pick.EndUtc == default || (pick.StartUtc < endUtc && pick.EndUtc > startUtc);
 
         /// <summary>
         /// #13010: asked once this read's grid read has failed. True when the grid is to be emptied. A pick whose rows go that way is

@@ -312,6 +312,31 @@ FROM range({rows}) AS r(i)) TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_G
         Assert.StartsWith("c4ca4238a0b923820dcc509a6f75849b", await _service.GetSnapshotPlanTextAsync(ServerId, first.AddSeconds(1), 60, 0, live: false), StringComparison.Ordinal);
     }
 
+    /// <summary>#13796: the plans of two captures are asked for, and the plans of a later hour in the same file do not fit in memory.</summary>
+    [Fact]
+    public async Task APageLatchRead_LoadsOnlyThePlansAroundItsCaptures()
+    {
+        var first = Whole(NowUtc.AddDays(-2));
+        const string plan = "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements><StmtSimple StatementText=\"x\" StatementType=\"SELECT\"><QueryPlan><RelOp NodeId=\"0\" PhysicalOp=\"Index Seek\" LogicalOp=\"Index Seek\"><IndexScan><Object Database=\"[Db]\" Schema=\"[dbo]\" Table=\"[T]\" Index=\"[IX_T]\"/></IndexScan></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
+        var path = DuckDbInitializer.EscapeSqlPath(Path.Combine(_archiveDir, "20260101_000000_query_snapshots.parquet").Replace("\\", "/"));
+        await ExecuteAsync(
+            $@"COPY (
+SELECT * FROM query_snapshots WHERE false
+UNION ALL BY NAME
+SELECT i AS collection_id, {Ts(first)} + to_seconds(i) AS collection_time, {ServerId} AS server_id, 'TestSrv' AS server_name, 60 AS session_id, 0 AS request_id,
+       'Db' AS database_name, CASE WHEN i < 2048 THEN '{plan}' WHEN i < 3072 THEN repeat(md5(i::VARCHAR), 20000) END AS query_plan
+FROM range(4096) AS r(i)) TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 2048)",
+            $@"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, sqlserver_start_time, database_name, database_id, schema_name, object_id, table_name, index_id, index_name, index_type_desc, page_latch_wait_count, page_latch_wait_in_ms)
+VALUES (1, {Ts(first)}, {ServerId}, 'TestSrv', {Ts(first)}, 'Db', 5, 'dbo', 1, 'T', 2, 'IX_T', 'NONCLUSTERED', 1, 10)");
+        await _duckDb.CreateArchiveViewsAsync();
+        await ExecuteAsync("SET memory_limit = '200MB'");
+
+        QuerySnapshotRow Waiting(int second) => new() { CollectionTime = first.AddSeconds(second), SessionId = 60, DatabaseName = "Db", WaitType = "PAGELATCH_SH", WaitResource = "5:1:4096" };
+        var answers = await _service.DescribePageLatchWaitsAsync(ServerId, [Waiting(0), Waiting(9)], TestContext.Current.CancellationToken);
+
+        Assert.Equal(["exact", "exact"], answers.Values.Select(a => a.Match)); // from each row's own plan
+    }
+
     private string ProcedureRow(DateTime collected, string procedure, long cpu) =>
         $@"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type,
      last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time)

@@ -136,10 +136,12 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>#13796: a stored plan whose read failed, which is not "no plan".</summary>
-    private void ShowStoredPlanNotRead(Exception ex)
+    private void ShowStoredPlanNotRead(Exception ex) => ShowPlanNotRead(ex, "The stored plan could not be read");
+
+    private void ShowPlanNotRead(Exception ex, string what)
     {
-        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of the stored plan failed: {ex.Message}");
-        InAppMessage.Show(Window.GetWindow(this), "Plan Not Read", $"The stored plan could not be read: {DuckDbMemoryLimitSetting.Describe(ex)}");
+        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] {what}: {ex.Message}");
+        InAppMessage.Show(Window.GetWindow(this), "Plan Not Read", $"{what}: {DuckDbMemoryLimitSetting.Describe(ex)}");
     }
 
     private async void DownloadSnapshotPlan_Click(object sender, RoutedEventArgs e)
@@ -149,7 +151,7 @@ public partial class ServerTab : UserControl
         if (!row.HasQueryPlan)
         {
             InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No estimated plan was stored for this snapshot. The plan may have left the plan cache before it could be captured.");
+                "No estimated plan is stored for this row. The plan may have left the plan cache before it could be captured.");
             return;
         }
 
@@ -163,7 +165,7 @@ public partial class ServerTab : UserControl
             if (plan == null)
             {
                 InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No estimated plan was stored for this snapshot. The plan may have left the plan cache before it could be captured.");
+                "No estimated plan is stored for this row. The plan may have left the plan cache before it could be captured.");
                 return;
             }
 
@@ -187,7 +189,7 @@ public partial class ServerTab : UserControl
         if (!row.HasLiveQueryPlan)
         {
             InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No live query plan was stored for this snapshot. The query may have completed before the plan could be captured.");
+                "No live query plan is stored for this row. The query may have completed before the plan could be captured.");
             return;
         }
 
@@ -200,7 +202,7 @@ public partial class ServerTab : UserControl
             if (plan == null)
             {
                 InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No live query plan was stored for this snapshot. The query may have completed before the plan could be captured.");
+                "No live query plan is stored for this row. The query may have completed before the plan could be captured.");
                 return;
             }
 
@@ -480,7 +482,7 @@ public partial class ServerTab : UserControl
         {
             InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
                 grid.CurrentItem is QuerySnapshotRow
-                    ? "No plan was stored for this snapshot. The plan may have left the plan cache before it could be captured."
+                    ? "No plan is stored for this row. The plan may have left the plan cache before it could be captured."
                     : "No query plan is available for this row. The plan may have been evicted from the plan cache since it was last collected.");
         }
     }
@@ -501,6 +503,7 @@ public partial class ServerTab : UserControl
             string? planXml = null;
             string? isolationLevel = null;
             string label = "Actual Plan";
+            Exception? planNotRead = null;
 
             Mouse.OverrideCursor = Cursors.Wait;
             try
@@ -521,7 +524,7 @@ public partial class ServerTab : UserControl
                         }
                         catch (Exception ex) when (!ReadScope.IsCancelled)
                         {
-                            AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of the stored plan failed: {ex.Message}");
+                            planNotRead = ex;
                         }
                         break;
                     case QueryStatsRow stats:
@@ -531,7 +534,7 @@ public partial class ServerTab : UserControl
                         if (QueryModificationDetector.IsUsableQueryHash(stats.QueryHash))
                         {
                             try { planXml = await FetchPlanByHash(stats.QueryHash, stats.DatabaseName); }
-                            catch { }
+                            catch (Exception ex) when (!ReadScope.IsCancelled) { planNotRead = ex; }
                         }
                         break;
                     case QueryStoreRow qs:
@@ -545,7 +548,7 @@ public partial class ServerTab : UserControl
                                 var connStr = LivePlanConnectionString(qs.DatabaseName);
                                 planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(connStr, qs.DatabaseName, qs.PlanId));
                             }
-                            catch { }
+                            catch (Exception ex) when (!ReadScope.IsCancelled) { planNotRead = ex; }
                         }
                         break;
                     case QueryStatsComparisonItem comp:
@@ -555,7 +558,7 @@ public partial class ServerTab : UserControl
                         if (QueryModificationDetector.IsUsableQueryHash(comp.QueryHash))
                         {
                             try { planXml = await FetchPlanByHash(comp.QueryHash, comp.DatabaseName); }
-                            catch { }
+                            catch (Exception ex) when (!ReadScope.IsCancelled) { planNotRead = ex; }
                         }
                         break;
                 }
@@ -571,6 +574,9 @@ public partial class ServerTab : UserControl
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
+
+            if (planNotRead is not null)
+                ShowPlanNotRead(planNotRead, "The plan of this row could not be read, so whether the query changes data is judged without it");
 
             /* Data-modification gate: detect from the estimated plan XML (fail-safe to "modifying" when the plan
                can't be analyzed) and flag it PROMINENTLY — distinct from the normal warning — since re-executing an

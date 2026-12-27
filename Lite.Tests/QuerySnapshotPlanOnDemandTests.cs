@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -78,6 +80,9 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
         await SeedSnapshotAsync(t, sessionId: 52, requestId: 0, queryPlan: null, liveQueryPlan: null);
         // Row C: pre-v34/archived shape — request_id itself is NULL, not just the plans.
         await SeedSnapshotAsync(t, sessionId: 53, requestId: null, queryPlan: estimatedXml, liveQueryPlan: null);
+        // Three rows of one key: two live plans and none (#13796).
+        string?[] livePlans = ["<ShowPlanXML><Actual>one</Actual></ShowPlanXML>", "<ShowPlanXML><Actual>two</Actual></ShowPlanXML>", null];
+        foreach (var live in livePlans) await SeedSnapshotAsync(t, sessionId: 54, requestId: 0, queryPlan: null, liveQueryPlan: live);
 
         var rows = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, hoursBack: 1);
 
@@ -89,6 +94,10 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
 
         var rowB = Assert.Single(rows, r => r.SessionId == 52);
         Assert.True(rowB.HasQueryPlan); // #13796: the read does not ask, so the click answers
+
+        var opened = new List<string?>();
+        foreach (var row in rows.Where(r => r.SessionId == 54)) opened.Add(await _dataService.ResolveSnapshotLivePlanAsync(_serverId, row));
+        Assert.Equal(livePlans.Order(), opened.Order());
 
         var rowC = Assert.Single(rows, r => r.SessionId == 53);
         Assert.Null(await _dataService.ResolveSnapshotLivePlanAsync(_serverId, rowC));

@@ -193,20 +193,60 @@ public sealed class StripGridOlderAnswerTests : IDisposable
     });
 
     [Theory]
-    [InlineData("BlockedProcess")]
-    [InlineData("Deadlock")]
-    [InlineData("ActiveQueries")]
-    public Task APickDraws_WhenTheNewerLoadFails(string grid) => WithTabAsync(async tab =>
+    [InlineData("BlockedProcess", false)]
+    [InlineData("Deadlock", false)]
+    [InlineData("ActiveQueries", false)]
+    [InlineData("ActiveQueries", true)]
+    public Task APickDraws_WhenTheNewerLoadFails(string grid, bool loadEndsFirst) => WithTabAsync(async tab =>
     {
         var held = new HeldGrid(tab, grid);
+        if (loadEndsFirst)
+        {
+            var first = held.Load(Day);
+            await held.AnswerGridAsync(0, row: 1);
+            await held.AnswerStripAsync(0, Day);
+            await first;
+            await SettleAsync();
+        }
+
+        var pick = held.GridReads;
         held.PickSecondHalf(Day);
         var load = held.Load(Day);
-        await held.AnswerGridAsync(0, row: 1);
-        await held.FailGridAsync(1);
-        await load;
-        await UntilAsync(() => held.Row == 1);
+        if (loadEndsFirst)
+        {
+            await held.FailGridAsync(pick + 1);
+            await load;
+            await SettleAsync();
+            Assert.Null(held.Row); // the rows of the read before both
+            Assert.True(held.Strip.HasData);
+            await held.AnswerGridAsync(pick, row: 5);
+        }
+        else
+        {
+            await held.AnswerGridAsync(pick, row: 5);
+            await held.FailGridAsync(pick + 1);
+            await load;
+        }
+
+        await UntilAsync(() => held.Row == 5);
         await SettleAsync();
-        Assert.Equal(2, held.GridReads);
+        Assert.Equal(pick + 2, held.GridReads);
+    });
+
+    /// <summary>#13796: the other order. The pick began before the load, so its failure says nothing about the rows the load drew.</summary>
+    [Fact]
+    public Task APickThatFailsAfterANewerLoadDrew_LeavesTheLoadsRows() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        held.PickSecondHalf(Day);
+        var load = held.Load(Day.AddDays(2));
+        await held.AnswerGridAsync(1, row: 2);
+        await held.AnswerStripAsync(0, Day.AddDays(2));
+        await load;
+        await held.FailGridAsync(0);
+        await SettleAsync();
+        Assert.Equal(2, held.Row);
+        Assert.True(held.Strip.HasData);
     });
 
     private const string OutOfMemory = "Out of Memory Error: could not allocate block of size 128.0 MiB (1.8 GiB/1.8 GiB used)";
@@ -266,6 +306,37 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Null(held.Row);
     });
 
+    /// <summary>The Top Queries grid had no row under a strip with samples, so its "no query ran" sentence is up when the pick fails.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task AFailedPick_IsNotCoveredByTheSentenceOfAnEmptyWindow(bool stripEndsLast) => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "QueryStats");
+        var nothingRan = (TextBlock)tab.FindName("QueryStatsEmptyMessage");
+        var first = held.Load(Day);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        await SettleAsync();
+        Assert.Equal(Visibility.Visible, nothingRan.Visibility);
+        var ownText = GridText(tab, "QueryStatsGrid");
+
+        if (stripEndsLast)
+        {
+            var second = held.Load(Day);
+            await held.StripReadBeganAsync(1);
+            await second;
+        }
+
+        held.PickSecondHalf(Day);
+        await held.FailGridAsync(0);
+        await UntilAsync(() => GridText(tab, "QueryStatsGrid") != ownText);
+        if (stripEndsLast) await held.AnswerStripAsync(1, Day);
+        await SettleAsync();
+        Assert.Equal(Visibility.Collapsed, nothingRan.Visibility);
+        Assert.True(held.Strip.HasData);
+    });
+
     [Fact]
     public Task AFailedPick_EmptiesTheGrid_AndKeepsTheStrip() => WithTabAsync(async tab =>
     {
@@ -282,9 +353,11 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Contains("ran out of memory", GridText(tab, "QuerySnapshotsGrid"), StringComparison.Ordinal);
     });
 
-    /// <summary>#13796: the status line names the failed read, and a tab-only read that works gives back the line it covered.</summary>
-    [Fact]
-    public Task AFailedRead_StandsOnTheStatusLine_UntilTheNextGoodRead() => WithTabAsync(async tab =>
+    /// <summary>#13796: the status line names the failed read, and a tab-only read or a pick that works gives back the line it covered.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task AFailedRead_StandsOnTheStatusLine_UntilTheNextGoodRead(bool byPick) => WithTabAsync(async tab =>
     {
         var held = new HeldGrid(tab, "ActiveQueries");
         ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = 2;
@@ -299,9 +372,12 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.StartsWith("Error: The read of the active queries failed", status.Text, StringComparison.Ordinal);
 
         before = held.GridReads;
-        var good = Pass();
+        var good = Task.CompletedTask;
+        if (byPick) held.PickSecondHalf(Day);
+        else good = Pass();
         await held.AnswerGridAsync(before, row: 1);
         await good;
+        await UntilAsync(() => held.Row == 1);
         Assert.Equal("Last refresh: 10:00:00", status.Text);
     });
 

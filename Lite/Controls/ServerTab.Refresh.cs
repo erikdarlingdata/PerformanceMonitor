@@ -516,8 +516,8 @@ public partial class ServerTab : UserControl
     private string? _readErrorShown;
     private string? _statusUnderReadError;
 
-    /// <summary>#13796: a failed read on the status line. The line it covers comes back with the next tab-only read that works, which writes
-    /// no "Last refresh" of its own.</summary>
+    /// <summary>#13796: a failed read on the status line. The line it covers comes back with the next read that works and writes
+    /// no "Last refresh" of its own: a tab-only pass, a pick on a strip, a drill-down or a live snapshot.</summary>
     private void ShowReadError(string failedReads)
     {
         if (_readErrorShown is null || ConnectionStatusText.Text != _readErrorShown) _statusUnderReadError = ConnectionStatusText.Text;
@@ -568,7 +568,7 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            ConnectionStatusText.Text = $"Error: {DuckDbMemoryLimitSetting.Describe(ex)}";
+            ShowReadError(DuckDbMemoryLimitSetting.Describe(ex));
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshAllDataAsync failed: {ex}");
         }
         finally

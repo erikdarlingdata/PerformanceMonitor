@@ -331,7 +331,7 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// A load of a Queries sub-tab failed. The rows and the strip of the earlier range go, unless a newer read owns the grid or a pick inside the
-    /// range drew meanwhile. <paramref name="unreadStrip"/> is null once the rows are drawn: a later step failed, so only its comparison goes.
+    /// range drew meanwhile. A pick inside the range that still reads keeps its strip and draws over the failure. <paramref name="unreadStrip"/> is null once the rows are drawn: a later step failed, so only its comparison goes.
     /// Returns the failure for the status line, null when a newer load answers for the tab.
     /// </summary>
     private string? FailQueriesLoad(int subTab, StripGridReads.Ticket? mine, TimeRangeSlicerControl? unreadStrip, Exception ex)
@@ -344,10 +344,12 @@ public partial class ServerTab : UserControl
         {
             if (mine.IsNewest) DropFailedComparison(subTab, failure);
         }
-        else if (mine.EmptiesGridAfterFailure() && mine.TakeGrid())
+        else if (mine.EmptiesGridAfterFailure())
         {
+            var pickToCome = mine.PickStillReads;
+            if (!pickToCome) mine.TakeGrid();
             EmptyFailedGrid(subTab, mine, failure);
-            EmptyStrip(unreadStrip, failure);
+            if (!pickToCome || !unreadStrip.HasData) EmptyStrip(unreadStrip, failure);
         }
 
         return failure;
@@ -373,11 +375,12 @@ public partial class ServerTab : UserControl
     /// <summary>A read of the sub-tab's grid has answered with <paramref name="rows"/> rows. Call it right after they are bound.</summary>
     private void EndQueriesFailure(int subTab, int rows)
     {
+        ClearReadError();
         ShowGridReadFailure(GridOf(subTab), rows, "");
         var strip = StripOf(subTab);
-        if (_failedStripText is { } text && strip.EmptyText == text && rows > 0 && strip.EmptyMessage is { } message)
+        if (_failedStripText is { } text && strip.EmptyText == text && rows > 0)
         {
-            message.Visibility = Visibility.Collapsed;
+            EmptyMessageOf(subTab).Visibility = Visibility.Collapsed;
         }
     }
 
@@ -390,9 +393,14 @@ public partial class ServerTab : UserControl
         return ReadFailedText(WhatOf(subTab), ex);
     }
 
+    /// <summary>The count of a grid whose read failed: no sentence about an empty window is true of it.</summary>
+    private const int RowsNotKnown = -1;
+
     private void EmptyFailedGrid(int subTab, StripGridReads.Ticket mine, string failure)
     {
         _failedStripText = failure;
+        /* The grid's text gives way to this one, which can still say that nothing ran. */
+        EmptyMessageOf(subTab).Visibility = Visibility.Collapsed;
         DropFailedComparison(subTab, null);
         switch (subTab)
         {
@@ -405,7 +413,7 @@ public partial class ServerTab : UserControl
                 break;
             case TopQueriesByDurationSubTabIndex:
                 _queryStatsFilterMgr!.UpdateData([]);
-                _queryStatsRowCount = 0;
+                _queryStatsRowCount = RowsNotKnown;
                 QueryStatsWindowTruncatedBanner.Visibility = Visibility.Collapsed;
                 break;
             case TopProceduresSubTabIndex:
@@ -415,7 +423,7 @@ public partial class ServerTab : UserControl
                 break;
             case QueryStoreByDurationSubTabIndex:
                 _queryStoreFilterMgr!.UpdateData([]);
-                _queryStoreGridRows = 0;
+                _queryStoreGridRows = RowsNotKnown;
                 QueryStoreWindowTruncatedBanner.Visibility = Visibility.Collapsed;
                 break;
         }
@@ -469,6 +477,15 @@ public partial class ServerTab : UserControl
         TopProceduresSubTabIndex => ProcStatsSlicer,
         QueryStoreByDurationSubTabIndex => QueryStoreSlicer,
         _ => ActiveQueriesSlicer,
+    };
+
+    /// <summary>The sentence in the grid's cell, written by the strip and, for Top Queries, by the grid's own empty text.</summary>
+    private TextBlock EmptyMessageOf(int subTab) => subTab switch
+    {
+        TopQueriesByDurationSubTabIndex => QueryStatsEmptyMessage,
+        TopProceduresSubTabIndex => ProcStatsEmptyMessage,
+        QueryStoreByDurationSubTabIndex => QueryStoreEmptyMessage,
+        _ => ActiveQueriesEmptyMessage,
     };
 
     private static string WhatOf(int subTab) => subTab switch
