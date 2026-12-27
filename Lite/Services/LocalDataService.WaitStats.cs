@@ -954,6 +954,18 @@ ORDER BY {order}
         ReadLongRunningQueriesAsync(serverId, thresholdMinutes, maxResults, excludeSpServerDiagnostics, excludeWaitFor, excludeBackups,
             excludeMiscWaits, excludeCdc, exclusions, excludedDatabases, orderByCpu, lastSeen: null);
 
+    /// <summary>#13779: the start and the length of each successful <c>query_snapshots</c> run, newest first. Lite logs the start and the whole
+    /// elapsed time of a run. $1 server_id, $2 the naive-UTC floor.</summary>
+    public static readonly string SnapshotRunsSql = $"""
+SELECT collection_time, COALESCE(duration_ms, 0) AS duration_ms
+FROM v_collection_log
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collector_name = '{WaitPileupEvaluator.CollectorName}'
+AND   status = '{AttentionWindowSql.SuccessStatus}'
+ORDER BY collection_time DESC
+""";
+
     /// <summary>
     /// The runs and the long queries at the last captures of an open alert (#13779), the twin of Darling's read of the same name: each database
     /// at its known last capture while the newest one is partial, else the server's newest capture.
@@ -978,13 +990,13 @@ ORDER BY {order}
         using (var connection = await OpenConnectionAsync())
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = WaitPileupRunsSql;
+            command.CommandText = SnapshotRunsSql;
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = runsFloor });
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                runs.Add(reader.GetDateTime(0));
+                runs.Add(reader.GetDateTime(0).AddMilliseconds(Convert.ToInt64(reader.GetValue(1))));
             }
         }
 

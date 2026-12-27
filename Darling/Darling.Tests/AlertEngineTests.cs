@@ -291,12 +291,19 @@ public sealed class AlertEngineTests
 
         public int LongRunningLastCaptureReads { get; private set; }
 
+        public bool ThrowOnLongRunningLastCaptures { get; set; }
+
         public Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
             string serverKey, DateTime openSince, DateTime now, int thresholdMinutes,
             bool excludeSpServerDiagnostics, bool excludeWaitFor, bool excludeBackups, bool excludeMiscWaits, bool excludeCdc,
             IReadOnlyList<string> excludedDatabases, LongRunningQueryExclusions exclusions, CancellationToken cancellationToken = default)
         {
             LongRunningLastCaptureReads++;
+            if (ThrowOnLongRunningLastCaptures)
+            {
+                throw new InvalidOperationException("last-capture read is down");
+            }
+
             var last = LongRunningLastCaptures ?? new LongRunningQueryLastCaptures([now], false, []);
             return Task.FromResult(last with { Sessions = last.Sessions.Where(s => s.NewestSampleUtc >= openSince).ToList() });
         }
@@ -4008,12 +4015,14 @@ public sealed class AlertEngineTests
     /// <summary>
     /// #13779: an open alert clears only once a later capture read the query's database, or with the reason when its last capture is 30 minutes
     /// old. One snapshot runs a minute, and each part of <paramref name="billing"/> and <paramref name="crm"/> is that database's result for so
-    /// many minutes: L a long query, q quiet, x not read, d no longer listed, - no run at all.
+    /// many minutes: L a long query, q quiet, x not read, d no longer listed, - no run at all. Each run ends 40 seconds after its capture.
     /// </summary>
     [Theory]
     [InlineData("L5 q15", "q20", 14, "No queries over threshold")]                       /* A run with no request stores no row, so the last capture is read for 10 minutes. */
     [InlineData("L5 x40", "q45", 34, "did not read Billing for 30 minutes")]
     [InlineData("L5 -40", "q5 -40", 34, "no fresh active query snapshots for 30 minutes")]
+    [InlineData("L5 q1 -40", "q6 -40", 14, "No queries over threshold")]                  /* One run after the query's own is enough. */
+    [InlineData("q1 -19 q1 -19 L1 -7 q1 -30", "q1 -19 q1 -19 q1 -7 q1 -30", 50, "No queries over threshold")] /* Few runs, uneven gaps. */
     [InlineData("L5 -15 q5", "q5 -15 q5", 20, "No queries over threshold")]
     [InlineData("L5 x20 q5", "q30", 25, "No queries over threshold")]
     [InlineData("L5 x15 L5", "q25", null, null)]                                         /* The query was still running. */
@@ -4036,16 +4045,16 @@ public sealed class AlertEngineTests
         var engine = h.Build();
         var reach = new PerformanceMonitor.Collectors.SnapshotPassReach();
         var start = h.Now;
-        var runs = new List<DateTime>();
+        var runEnds = new List<DateTime>();
         var stored = new List<LongRunningQueryInfo>();
         int? cleared = null;
         for (var minute = 0; minute < results["Billing"].Length; minute++)
         {
             var run = start.AddMinutes(minute);
-            h.Now = run.AddSeconds(10);
+            h.Now = run.AddSeconds(45);
             if (results["Billing"][minute] != '-')
             {
-                runs.Insert(0, run);
+                runEnds.Insert(0, run.AddSeconds(40));
                 var rows = results.Where(r => r.Value[minute] == 'L').Select(r => new LongRunningQueryInfo
                 {
                     SessionId = 71, DatabaseName = r.Key, QueryText = "EXEC dbo.usp_Calc", QueryHash = "0xAA", ElapsedSeconds = 3_600, NewestSampleUtc = run
@@ -4063,7 +4072,7 @@ public sealed class AlertEngineTests
                 : known.TryGetValue(s.DatabaseName, out var capture) && capture == s.NewestSampleUtc).ToList();
             h.Adapter.LongRunning.Clear();
             h.Adapter.LongRunning.AddRange(last.Where(s => s.NewestSampleUtc >= h.Now.AddMinutes(-10)));
-            h.Adapter.LongRunningLastCaptures = new LongRunningQueryLastCaptures(runs.ToList(), known is not null, last);
+            h.Adapter.LongRunningLastCaptures = new LongRunningQueryLastCaptures(runEnds.ToList(), known is not null, last);
 
             var before = h.Adapter.LongRunningLastCaptureReads;
             await engine.EvaluateServerAsync(Harness.Snapshot());
@@ -4093,6 +4102,30 @@ public sealed class AlertEngineTests
             Assert.Equal(reads, h.Adapter.LongRunningLastCaptureReads);
             Assert.Single(h.Resolutions);
         }
+    }
+
+    /// <summary>#13779: the second read of an open alert fails. The alert stays open, the failure counts once, and the next check that reads clears it.</summary>
+    [Fact]
+    public async Task LongRunningQuery_AFailedReadOfTheLastCaptures_LeavesTheAlertOpen()
+    {
+        var counter = new AlertReadFailureCounter();
+        var h = new Harness { ReadFailures = counter };
+        h.Settings.LongRunningQueryEnabled = true;
+        h.Adapter.LongRunning.Add(HumanSession());
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Adapter.LongRunning.Clear();
+        h.Adapter.ThrowOnLongRunningLastCaptures = true;
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Empty(h.Resolutions);
+        Assert.Equal(1, counter.ReadFor(Key).ServerReadFailures);
+
+        h.Adapter.ThrowOnLongRunningLastCaptures = false;
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Resolutions);
+        Assert.Equal(1, counter.ReadFor(Key).ServerReadFailures);
     }
 
     [Fact]

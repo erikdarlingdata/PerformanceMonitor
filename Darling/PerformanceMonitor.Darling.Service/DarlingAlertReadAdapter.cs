@@ -885,6 +885,20 @@ LIMIT $3";
             cancellationToken);
     }
 
+    /// <summary>
+    /// #13779: the end of each successful <c>query_snapshots</c> run, newest first. The log row is stamped as the run ends. $1 server_id, $2 naive-UTC
+    /// floor. <c>duration_ms</c> leaves out the time to open connections, so no start is computed from it here.
+    /// </summary>
+    public static readonly string SnapshotRunEndsSql = $"""
+SELECT collection_time AS run_end
+FROM collection_log
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collector_name = '{WaitPileupEvaluator.CollectorName}'
+AND   status = '{PerformanceMonitor.Common.AttentionWindowSql.SuccessStatus}'
+ORDER BY collection_time DESC
+""";
+
     public Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
         string serverKey,
         DateTime openSince,
@@ -908,7 +922,7 @@ LIMIT $3";
                 /* The runs first: a capture stored after this read counts as one that nothing read past. */
                 var runs = new List<DateTime>();
                 await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, ct))
-                await using (var command = new NpgsqlCommand(WaitPileupRunsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
+                await using (var command = new NpgsqlCommand(SnapshotRunEndsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
                 {
                     command.Parameters.AddWithValue(serverId);
                     command.Parameters.AddWithValue(runsFloor);
