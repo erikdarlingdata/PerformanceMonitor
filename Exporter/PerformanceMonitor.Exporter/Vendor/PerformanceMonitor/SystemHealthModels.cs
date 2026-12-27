@@ -438,7 +438,7 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
         public long? TotalLongIos { get; init; }
 
         /// <summary>
-        /// SUM of the <c>pendingRequest/@duration</c> values for this file within the event. Kept long, where
+        /// Longest <c>pendingRequest/@duration</c> for this file within the event. Kept long, where
         /// sp_HealthParser stores nvarchar(30) to strip trailing decimals at render.
         /// </summary>
         public long? LongestPendingRequestsDurationMs { get; init; }
