@@ -85,7 +85,8 @@ public sealed class PgAdviceCommandLiveTests
                 var fact = Assert.Single(facts, f => f.Key == key);
                 var advice = PgTargetAdvice.Compose(key, new Dictionary<string, Fact>(StringComparer.Ordinal) { [key] = fact })!;
                 var commands = Commands(advice);
-                Assert.True(commands.Count >= atLeast, $"{key}: {commands.Count} commands in: {advice.Remediation}");
+                if (commands.Count < atLeast)
+                    failed.Add($"{key}: {commands.Count} commands in: {advice.Remediation}");
                 foreach (var command in commands)
                 {
                     try
@@ -159,21 +160,8 @@ public sealed class PgAdviceCommandLiveTests
         await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 17, ct);
         var end = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
         var start = end.AddHours(-4);
-        for (var h = 0; h < 5; h++)
-        {
-            foreach (var (name, disabled, isParent) in new[] { (table, false, false), (off, true, false), (parent, false, true) })
-            {
-                await ExecAsync(connection, @"
-INSERT INTO pg_autovacuum_stats
-    (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name,
-     live_tuples, dead_tuples, mods_since_analyze, inserts_since_vacuum, vacuum_threshold, insert_vacuum_threshold,
-     analyze_threshold, autovacuum_disabled, total_bytes, last_analyze, vacuum_count, autovacuum_count, analyze_count, autoanalyze_count,
-     is_partitioned_parent, parent_reltuples, partition_live_tuples)
-VALUES ($1, $2, $3, $4, 'app', $5, $6, 10000, $7, $7, 0, 1050, -1, 1050, $8, 1073741824, $9, 0, $10, 0, 0, $11, $12, $13)", ct,
-                    CollectionIdGenerator.Next(), start.AddHours(h), ServerId, ServerName, Schema, name, 5_000L + 100 * h, disabled, start.AddDays(-2), (long)h, isParent,
-                    1_000L, 10_000L);
-            }
-        }
+        foreach (var (name, isParent) in new[] { (table, false), (parent, true) })
+            await InsertSamplesAsync(connection, start, name, false, isParent, ct);
 
         await ExecAsync(connection, @"
 INSERT INTO pg_autovacuum_workers (collection_id, collection_time, server_id, server_name, pid, datname, relid, relation, is_analyze, phase,
@@ -186,9 +174,30 @@ INSERT INTO pg_server_config
 VALUES ($1, $2, $3, $4, 'autovacuum_vacuum_cost_delay', '2', 'ms', 'Autovacuum', 'sighup', 'real', 'configuration file', '2', '2', false)", ct,
             CollectionIdGenerator.Next(), end.AddMinutes(-20), ServerId, ServerName);
 
-        var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(
-            new AnalysisContext { ServerId = ServerId, ServerName = ServerName, TimeRangeStart = start, TimeRangeEnd = end, ServerUtcOffset = TimeSpan.Zero });
-        return [.. facts];
+        var context = new AnalysisContext { ServerId = ServerId, ServerName = ServerName, TimeRangeStart = start, TimeRangeEnd = end, ServerUtcOffset = TimeSpan.Zero };
+        List<Fact> facts = [.. await new PgTargetFactCollector(postgres).CollectFactsAsync(context)];
+
+        /* The backlog names a switched off table before any other, so that table arrives after the first collection. */
+        await InsertSamplesAsync(connection, start, off, true, false, ct);
+        var second = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+        facts.Add(Assert.Single(second, f => f.Key == PgTargetFactKeys.ConfigAutovacuumDisabled));
+        return facts;
+    }
+
+    private static async Task InsertSamplesAsync(NpgsqlConnection connection, DateTime start, string name, bool disabled, bool isParent, CancellationToken ct)
+    {
+        for (var h = 0; h < 5; h++)
+        {
+            await ExecAsync(connection, @"
+INSERT INTO pg_autovacuum_stats
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name,
+     live_tuples, dead_tuples, mods_since_analyze, inserts_since_vacuum, vacuum_threshold, insert_vacuum_threshold,
+     analyze_threshold, autovacuum_disabled, total_bytes, last_analyze, vacuum_count, autovacuum_count, analyze_count, autoanalyze_count,
+     is_partitioned_parent, parent_reltuples, partition_live_tuples)
+VALUES ($1, $2, $3, $4, 'app', $5, $6, 10000, $7, $7, 0, 1050, -1, 1050, $8, 1073741824, $9, 0, $10, 0, 0, $11, $12, $13)", ct,
+                CollectionIdGenerator.Next(), start.AddHours(h), ServerId, ServerName, Schema, name, 5_000L + 100 * h, disabled, start.AddDays(-2), (long)h, isParent,
+                1_000L, 10_000L);
+        }
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params object[] parameters)
