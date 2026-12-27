@@ -116,6 +116,34 @@ public sealed class PgTimelinePageTests
         Assert.Equal(2, r.GetProperty("primary").GetArrayLength());
     }
 
+    /// <summary>#13525: a cut list of blocking, deadlocks or configuration changes says how many rows it holds, and a whole one says nothing.</summary>
+    [Fact]
+    public void ACutListOfBlockingDeadlocksOrChanges_NamesTheLimitThePageAskedFor()
+    {
+        var capped = Run().GetProperty("cappedLists");
+        var cut = capped.GetProperty("cut").EnumerateArray().ToArray();
+        var limits = capped.GetProperty("limits").EnumerateArray().ToArray();
+
+        Assert.Equal(3, cut.Length);
+        for (var i = 0; i < cut.Length; i++)
+        {
+            Assert.Equal(JsonValueKind.Number, limits[i].ValueKind);
+            Assert.Contains(limits[i].GetRawText(), cut[i].GetString() ?? "", System.StringComparison.Ordinal);
+        }
+
+        Assert.All(capped.GetProperty("whole").EnumerateArray(), note => Assert.Equal(JsonValueKind.Null, note.ValueKind));
+    }
+
+    /// <summary>#13525: the page asks for one chain per root and marks each root of the reply at its worst sample.</summary>
+    [Fact]
+    public void ABlockingRootIsMarkedOnce_AtItsWorstSample()
+    {
+        Assert.True(Run().GetProperty("asksOnePerRoot").GetBoolean());
+        Assert.Equal(
+            new[] { "4: Root PID 77, 3 blocked", "6: Prepared transaction, 2 blocked", "7: Root PID 88, 1 blocked", "9: Root PID 77, 5 blocked" },
+            Strings(Run().GetProperty("sampledRoots")));
+    }
+
     [Fact]
     public void TheAlertsRow_KeepsOnlyAlertsInsideTheStartExclusiveEndInclusiveWindow_AndNamesEachWithItsSeverity()
     {

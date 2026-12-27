@@ -240,4 +240,15 @@ public sealed class DarlingCollectorRunTimeReaderTests
         await Assert.ThrowsAsync<PostgresException>(() => DarlingCollectorRunTimeReader.ReadRunTimesAsync(
             () => throw new PostgresException("boom", "ERROR", "ERROR", "XX000"), warnings.Add));
     }
+
+    [Fact]
+    public void AWeeklyCollectorThatRanThreeDaysAgo_IsShownAWeekAfterThatRun()
+    {
+        var lastRun = Ago(72);
+
+        var next = Compute([Fleet(Daily, TwoAm, frequency: 7 * 1440)], Row(Daily, lastRun))[Daily].NextRunUtc;
+
+        /* The slot of the run's own date plus seven days, with this server's spread. */
+        Assert.Equal(lastRun.Date.AddDays(7).AddMinutes(TwoAm) + CollectorRunTime.Spread(ServerId), next);
+    }
 }
