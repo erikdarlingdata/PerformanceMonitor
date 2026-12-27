@@ -900,6 +900,45 @@ public sealed partial class AlertEngine
 
     /* ---------------- persistent version store (#1984) ---------------- */
 
+    private static readonly string[] PvsCollectors = ["pvs_stats"];
+
+    /// <summary>A database of the open PVS alert (#13785).</summary>
+    /// <param name="Row">Its last breaching row.</param>
+    /// <param name="SeenAt">When that row was collected, or read when it has no stamp (naive UTC).</param>
+    /// <param name="AbsentSince">The first check in a row whose read had no row for it, or null when the newest check had one.</param>
+    private sealed record OpenPvsDatabase(PvsPressureInfo Row, DateTime SeenAt, DateTime? AbsentSince = null);
+
+    /// <summary>
+    /// The databases of the open alert after a check (#13785): the breached ones, and those that the newest collection has no row for because
+    /// no run has read them since. <paramref name="stillBreached"/> judges a remembered row by the thresholds as they are now.
+    /// </summary>
+    private List<OpenPvsDatabase> TrackOpenPvsDatabases(
+        string key, List<PvsPressureInfo> databases, List<PvsPressureInfo> breached, Func<PvsPressureInfo, bool> stillBreached, DateTime now)
+    {
+        var open = breached.ConvertAll(d => new OpenPvsDatabase(d, DateTime.SpecifyKind(d.NewestSampleUtc ?? now, DateTimeKind.Unspecified)));
+        var absent = _openPvsDatabases.GetValueOrDefault(key, [])
+            .Where(o => !databases.Any(d => string.Equals(d.DatabaseName, o.Row.DatabaseName, StringComparison.Ordinal)) && stillBreached(o.Row))
+            .ToList();
+        if (absent.Count > 0)
+        {
+            var reads = _readAdapter.GetCollectorReads(key, PvsCollectors);
+            open.AddRange(absent
+                .Where(o => !EventAlertStanding.ReadAfter(reads, o.Row.DatabaseName, o.SeenAt))
+                .Select(o => o with { AbsentSince = o.AbsentSince ?? now }));
+        }
+
+        _openPvsDatabases[key] = open;
+        return open;
+    }
+
+    /// <summary>Judges a check with no breached database (#13785). Each database has waited since its own first missing row.</summary>
+    private EventAlertStanding.Verdict JudgePvsClear(string key, List<OpenPvsDatabase> open, DateTime now) =>
+        open.Count == 0
+            ? new EventAlertStanding.Verdict(false, null)
+            : EventAlertStanding.Judge(
+                open.ConvertAll(o => new AlertEventSource([o.Row.DatabaseName], 1, o.SeenAt, o.SeenAt, QuietSince: o.AbsentSince)),
+                _readAdapter.GetCollectorReads(key, PvsCollectors), now, now, "version store");
+
     /// <summary>
     /// The ADR persistent-version-store twin of <see cref="CheckLowDiskAsync"/>: breaches on PVS percent-of-database and the GB
     /// floor (<see cref="AlertContextBuilders.GetBreachedPvsDatabases"/>), and re-fires only on a fresh or worsening breach
@@ -922,15 +961,17 @@ public sealed partial class AlertEngine
         {
             var databases = await _readAdapter.GetPvsPressureAsync(key, ct);
             readClock.Restart();
-            var breached = AlertContextBuilders.GetBreachedPvsDatabases(
-                databases, d => (Threshold(AlertThresholdKey.PvsThresholdPercent, key, d.DatabaseName), Threshold(AlertThresholdKey.PvsFloorGb, key, d.DatabaseName)));
+            List<PvsPressureInfo> Breached(List<PvsPressureInfo> rows) => AlertContextBuilders.GetBreachedPvsDatabases(
+                rows, d => (Threshold(AlertThresholdKey.PvsThresholdPercent, key, d.DatabaseName), Threshold(AlertThresholdKey.PvsFloorGb, key, d.DatabaseName)));
+            var breached = Breached(databases);
+            var open = TrackOpenPvsDatabases(key, databases, breached, row => Breached([row]).Count > 0, now);
 
             /* #2362: observe every sweep, OUTSIDE the fire branch — the #2216 reasoning, which applies
                identically here: counting only at delivery lets an event that ages out during a cooldown mask
                an arrival. The list is UNCAPPED while the render below is capped, so a fingerprint outside the
                displayed top N keeps its total instead of restarting. */
             var pvsOccurrences = await ObserveOccurrencesAsync(
-                key, PvsWatermarkMetric, AlertContextBuilders.PvsPressureIncidents(fingerprintServer, breached), now);
+                key, PvsWatermarkMetric, AlertContextBuilders.PvsPressureIncidents(fingerprintServer, open.ConvertAll(o => o.Row)), now);
             readClock.Restart();
             if (breached.Count > 0)
             {
@@ -959,7 +1000,7 @@ public sealed partial class AlertEngine
                 _activePvsAlert[key] = true;
                 var lastLevels = _lastAlertedPvsPercent.TryGetValue(key, out var heldDatabases)
                     ? new Dictionary<string, double>(
-                        heldDatabases.Where(h => breached.Any(d => string.Equals(d.DatabaseName, h.Key, StringComparison.Ordinal))),
+                        heldDatabases.Where(h => open.Any(o => string.Equals(o.Row.DatabaseName, h.Key, StringComparison.Ordinal))),
                         StringComparer.Ordinal)
                     : new Dictionary<string, double>(StringComparer.Ordinal);
                 _lastAlertedPvsPercent[key] = lastLevels;
@@ -974,7 +1015,13 @@ public sealed partial class AlertEngine
                     muteCtx.Events = breached.ConvertAll(d => new AlertMuteEvent(d.DatabaseName)); /* #12626 */
                     var mute = JudgeMute(muteCtx);
                     _lastPvsAlert[key] = now;
-                    _lastAlertedPvsPercent[key] = breached.ToDictionary(d => d.DatabaseName, d => d.PvsPercent, StringComparer.Ordinal);
+                    var toldLevels = new Dictionary<string, double>(lastLevels, StringComparer.Ordinal);
+                    foreach (var database in breached)
+                    {
+                        toldLevels[database.DatabaseName] = database.PvsPercent;
+                    }
+
+                    _lastAlertedPvsPercent[key] = toldLevels;
 
                     var pvsContext = AlertContextBuilders.BuildPvsPressureContext(fingerprintServer, ListFirst(breached, newOrWorse), pvsOccurrences.Decorate);
                     pvsContext = AlertSampleAge.Stamp(pvsContext, "PVS", AlertSampleAge.Newest(breached.Select(v => v.NewestSampleUtc)), now);
@@ -1007,9 +1054,11 @@ public sealed partial class AlertEngine
             {
                 _activePvsAlert[key] = false;                                       /* #7068: see the low-disk twin */
             }
-            else if (_activePvsAlert.TryGetValue(key, out var wasPvs) && wasPvs)
+            else if (_activePvsAlert.TryGetValue(key, out var wasPvs) && wasPvs
+                && JudgePvsClear(key, open, now) is { StaysOpen: false } clear)
             {
                 _activePvsAlert[key] = false;
+                _openPvsDatabases.TryRemove(key, out _);
                 await ClearOccurrencesAsync(key, PvsWatermarkMetric);
                 readClock.Restart();
                 _lastAlertedPvsPercent.TryRemove(key, out _);
@@ -1018,7 +1067,7 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, "Version Store (PVS)",
                         "Version Store (PVS) Resolved",
-                        $"{serverName}: All version stores back below threshold"), ct);
+                        clear.Reason is null ? $"{serverName}: All version stores back below threshold" : $"{serverName}: {clear.Reason}"), ct);
                 }
             }
             _checkFailures.Succeeded((key, "PVS pressure"));

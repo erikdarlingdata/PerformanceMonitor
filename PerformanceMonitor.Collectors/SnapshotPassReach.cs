@@ -31,6 +31,7 @@ public sealed class SnapshotPassReach
         ["attention"] = new(TimeSpan.FromDays(2)),
         ["dmv_blocking_snapshot"] = new(TimeSpan.FromDays(2)),
         ["query_store"] = new(TimeSpan.FromDays(2)), /* #13785 */
+        ["pvs_stats"] = new(TimeSpan.FromDays(2)),
     };
 
     /// <summary>The record of one collector's passes (#13784), or null when no alert asks which databases it read.</summary>
