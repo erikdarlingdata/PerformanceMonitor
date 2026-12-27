@@ -344,13 +344,7 @@ public partial class ViewerServerTab
         showLog(log);
         drawChart(trend);
         showCaveats(caveats);
-        await Task.WhenAny(probe);
-        if (superseded?.Invoke() == true)
-        {
-            return;
-        }
-
-        await ShowCollectionLogDataStartAsync(banner, probe, startUtc, log, warn);
+        await ShowCollectionLogDataStartAsync(banner, probe, startUtc, log, warn, superseded);
     }
 
     /// <summary>
@@ -394,8 +388,9 @@ public partial class ViewerServerTab
     /// <param name="startUtc">The start of the range the grid drew.</param>
     /// <param name="shown">The runs the read returned.</param>
     /// <param name="warn">Takes a failed probe's log source and message; <see cref="ViewerLogger.Warn"/> by default.</param>
-    internal static Task ShowCollectionLogDataStartAsync(
-        TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<CollectionLogRow> shown, Action<string, string>? warn = null)
+    internal static async Task ShowCollectionLogDataStartAsync(
+        TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<CollectionLogRow> shown, Action<string, string>? warn = null,
+        Func<bool>? superseded = null)
     {
         var shownTimes = shown.Select(r => (DateTime?)r.CollectionTime).ToList();
         if (ViewerEventDataStart.ReadHitCap(shownTimes.Count, ViewerDataService.CollectionLogRowCap))
@@ -404,7 +399,13 @@ public partial class ViewerServerTab
             probe = Task.FromResult<DateTime?>(null);
         }
 
-        return ShowEventDataStartAsync(banner, probe, "Collection Log", startUtc, shownTimes, ViewerDataService.CollectionLogRowCap);
+        await Task.WhenAny(probe);
+        if (superseded?.Invoke() == true)
+        {
+            return;
+        }
+
+        await ShowEventDataStartAsync(banner, probe, "Collection Log", startUtc, shownTimes, ViewerDataService.CollectionLogRowCap);
     }
 
     /// <summary>
