@@ -380,6 +380,10 @@ public sealed partial class AlertEngine
        clock, also emptied, already did before #3636, so the guard never makes a restart noisier than it was. */
     private readonly ConcurrentDictionary<string, Dictionary<string, DateTime>> _lastAlertedFileGrowthObservation = new();
 
+    /* #13788: per server, the databases of the files that breached at the newest check, so the resolution can tell a
+       recovered file from one whose sizes stopped coming. */
+    private readonly ConcurrentDictionary<string, List<string>> _breachedFileGrowthDatabases = new();
+
     private readonly ConcurrentDictionary<string, Dictionary<string, double>> _lastAlertedPvsPercent = new();
 
     /* Rolling-count edge-trigger watermarks (#1091) — Lite's MainWindow.xaml.cs:103-104;

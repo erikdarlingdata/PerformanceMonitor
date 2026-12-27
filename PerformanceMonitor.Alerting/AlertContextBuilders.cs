@@ -345,19 +345,19 @@ public static class AlertContextBuilders
     public const string FileGrowthRiseUnit = "MB/hr";
 
     /// <summary>
-    /// The rise bar in MB over the lookback window, for a threshold in MB per HOUR (#3539).
-    /// <para>Scales to the configured window, not the measured one: right after startup or a collection gap the measured
-    /// span is minutes, so one autogrowth would read as a huge rate and fire. Unobserved time counts as no growth.</para>
+    /// The rise bar in MB over <paramref name="minutes"/>, for a threshold in MB per HOUR (#3539). The gate passes
+    /// <see cref="FileGrowthWindow.BarMinutes"/>, which is at least the lookback: right after startup the measured span is
+    /// minutes, so one autogrowth would read as a huge rate and fire.
     /// </summary>
-    public static double FileGrowthRiseBarMb(int riseMbPerHour, int lookbackMinutes) =>
-        /* Product first, one division: the product of two ints is exact in a double for any value the knobs'
-           clamps allow (the write bound is int.MaxValue on the rate, so it is widened before multiplying), and
+    public static double FileGrowthRiseBarMb(int riseMbPerHour, double minutes) =>
+        /* Product first, one division: the product of two whole numbers is exact in a double for any value the knobs'
+           clamps allow (the write bound is int.MaxValue on the rate, and a double multiplies it without overflow), and
            dividing once keeps "rate × 60 / 60" equal to the rate to the last bit on the shipped lookback. */
-        (double)riseMbPerHour * Math.Max(1, lookbackMinutes) / 60.0;
+        riseMbPerHour * Math.Max(1, minutes) / 60.0;
 
     /// <summary>
     /// #2349: the files breaching either gate, worst first. Both gates are applied here so the render path, the observation path
-    /// and the decision agree on which files are involved. The rise gate compares window growth against
+    /// and the decision agree on which files are involved. The rise gate compares the growth between two sizes against
     /// <see cref="FileGrowthRiseBarMb"/> (#3539 A8c). Ordered by share of the volume the file occupies, the number closest to a
     /// <c>Volume Free Space</c> page.
     /// </summary>
@@ -388,11 +388,11 @@ public static class AlertContextBuilders
         return breached;
     }
 
-    /// <summary>The RISE gate on its own: grew at least <see cref="FileGrowthRiseBarMb"/> (#3539 A8c) inside the lookback
-    /// window. Zero disables it. Split out of <see cref="GetBreachedFiles"/> (#3636) because the engine's once-per-observation
+    /// <summary>The RISE gate on its own: grew at least <see cref="FileGrowthRiseBarMb"/> (#3539 A8c) over
+    /// <see cref="FileGrowthWindow.BarMinutes"/>. Zero disables it. Split out of <see cref="GetBreachedFiles"/> (#3636) because the engine's once-per-observation
     /// guard applies to this gate only.</summary>
     public static bool BreachesRiseGate(DatabaseFileGrowthInfo f, int riseMbPerHour, int lookbackMinutes) =>
-        riseMbPerHour > 0 && f.GrowthMb >= FileGrowthRiseBarMb(riseMbPerHour, lookbackMinutes);
+        riseMbPerHour > 0 && f.GrowthMb >= FileGrowthRiseBarMb(riseMbPerHour, FileGrowthWindow.BarMinutes(f, lookbackMinutes));
 
     /// <summary>The LEVEL gate on its own: the file is at least <paramref name="volumePercent"/> of its volume.
     /// Zero disables it; a file with no volume stats (Azure SQL DB) is never level-gated. A standing level that
