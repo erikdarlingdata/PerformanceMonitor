@@ -302,7 +302,7 @@ public class PgSchemaDiffTests
             [after, Obj("index", 2, "ix", Index("on " + tableName + " (" + column + ") x", valid), after) with { Hash = hash }]);
 
         Assert.Equal(expected, Summary(result));
-        Assert.Contains(result.Upserts, o => o.Name == "ix");
+        Assert.Equal(column == "a", result.Upserts.Any(o => o.Name == "ix"));
     }
 
     [Theory]
