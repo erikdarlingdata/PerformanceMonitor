@@ -131,14 +131,7 @@ public sealed partial class DarlingWorker
                 return;
             }
 
-            var drillDownByHash = detections.ToDictionary(d => d.Story.StoryPathHash, d => d.DrillDown);
-            foreach (var finding in findings)
-            {
-                if (drillDownByHash.TryGetValue(finding.StoryPathHash, out var drillDown))
-                {
-                    finding.DrillDown = drillDown;
-                }
-            }
+            SameStatementPileupDetector.AttachDrillDowns(findings, detections);
 
             await findingStore.InsertFindingsAsync(findings, context);
             server.LastPileupSnapshotEvaluated = latest;

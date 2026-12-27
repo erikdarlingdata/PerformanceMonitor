@@ -281,6 +281,22 @@ public static class SameStatementPileupDetector
     }
 
     /// <summary>
+    /// Gives each finding the details of its own detection. By incident id, because the story path hash holds no database and one statement
+    /// that piles up in two databases has two findings (#13707).
+    /// </summary>
+    public static void AttachDrillDowns(IEnumerable<AnalysisFinding> findings, IReadOnlyList<Detection> detections)
+    {
+        var byIncident = detections.ToDictionary(d => d.Story.IncidentId, d => d.DrillDown);
+        foreach (var finding in findings)
+        {
+            if (byIncident.TryGetValue(finding.IncidentId, out var drillDown))
+            {
+                finding.DrillDown = drillDown;
+            }
+        }
+    }
+
+    /// <summary>
     /// The severity arithmetic, exposed for the calibration pins: sessions x the pack's minimum elapsed seconds, divided by
     /// <see cref="SessionSecondsPerSeverityPoint"/>, capped at <see cref="SeverityCap"/>. Three sessions stuck 30 seconds each is a
     /// different event from three stuck ten (#3462).
