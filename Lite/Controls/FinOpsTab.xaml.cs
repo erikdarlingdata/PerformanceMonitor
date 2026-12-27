@@ -343,11 +343,12 @@ public partial class FinOpsTab : UserControl
             : null;
 
     /// <summary>
-    /// Reads the stored plan for a High Impact row. Server and connection string are captured at click time so a server
-    /// switch cannot change the read. An empty or all-zero hash looks up no plan (#5639).
+    /// Reads the stored plan for a High Impact row. The server is captured at click time so a server switch cannot
+    /// change the read. An empty or all-zero hash looks up no plan (#5639). The live read uses the row's database (#13640).
     /// </summary>
-    private async System.Threading.Tasks.Task<string?> FetchFinOpsHighImpactPlanAsync(string queryHash, int serverId, string? connStr)
+    private async System.Threading.Tasks.Task<string?> FetchFinOpsHighImpactPlanAsync(HighImpactQueryRow row, int serverId, ServerConnection? server)
     {
+        var queryHash = row.QueryHash;
         if (!QueryModificationDetector.IsUsableQueryHash(queryHash)) return null;
         string? plan = null;
         if (serverId != 0 && _dataService != null)
@@ -357,8 +358,15 @@ public partial class FinOpsTab : UserControl
         }
         if (string.IsNullOrEmpty(plan))
         {
-            if (!string.IsNullOrEmpty(connStr))
+            if (server != null && _credentialResolver is { } resolver)
+            {
+                var dataService = _dataService;
+                var edition = dataService == null
+                    ? CollectorEngineCapability.UnknownEngineEdition
+                    : await Task.Run(() => Mcp.McpEngineCapability.EngineEditionAsync(dataService, serverId));
+                var connStr = resolver.GetLivePlanConnectionString(server, edition, row.DatabaseName);
                 plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, queryHash));
+            }
         }
         return plan;
     }
@@ -367,7 +375,7 @@ public partial class FinOpsTab : UserControl
     {
         if (GetFinOpsRow(sender) is HighImpactQueryRow row)
             await PlanActions.ViewPlanAsync(
-                () => FetchFinOpsHighImpactPlanAsync(row.QueryHash, GetSelectedServerId(), GetSelectedConnectionString()),
+                () => FetchFinOpsHighImpactPlanAsync(row, GetSelectedServerId(), ServerSelector.SelectedItem as ServerConnection),
                 $"Est Plan - {row.QueryHash}", row.FullQueryText);
     }
 
@@ -398,7 +406,7 @@ public partial class FinOpsTab : UserControl
                    several) is the database the prompt names and the run uses. Since #7695 that is the database with the most CPU for the hash, and the
                    prompt says when the figures also cover other databases. */
                 await PlanActions.GetActualPlanAsync(hi.FullQueryText, hi.DatabaseName, $"Actual Plan - {hi.QueryHash}",
-                    fetchPlanXml: () => FetchFinOpsHighImpactPlanAsync(hi.QueryHash, serverId, connStr),
+                    fetchPlanXml: () => FetchFinOpsHighImpactPlanAsync(hi, serverId, server),
                     target: target, databaseCount: hi.DatabaseCount);
                 break;
             case ExpensiveQueryRow ex:

@@ -136,7 +136,8 @@ public sealed class StoreQueryHistoryResponseBudgetLiveTests
             Assert.Equal(wholeTimes[^times.Length..], times);
             var note = root.GetProperty("budget_note").GetString()!;
             Assert.Contains(times[0][..19], note, StringComparison.Ordinal);
-            Assert.Contains("role", note, StringComparison.Ordinal);
+            /* One role ran the statement, so role lists the same hours. */
+            Assert.DoesNotContain("role", note, StringComparison.Ordinal);
             Assert.Contains("hours_back", note, StringComparison.Ordinal);
             ok = true;
         }

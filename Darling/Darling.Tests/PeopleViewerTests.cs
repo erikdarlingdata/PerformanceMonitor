@@ -329,6 +329,39 @@ public sealed class PeopleWindowStaTests
             }
         });
     }
+
+    [Fact]
+    public void APersonPickedWhileTheListsAreRead_StaysPicked()
+    {
+        var at = new DateTime(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
+        PersonRow[] people = [new(1, "Ann", true, at, "person:alice", at, "person:alice", [], []), new(2, "Bob", true, at, "person:alice", at, "person:alice", [], [])];
+        StaTestThread.Run(async () =>
+        {
+            await using var viewer = new ViewerDataService(UnreachableStore);
+            var history = new TaskCompletionSource<IReadOnlySet<long>?>();
+            var window = new PeopleWindow(viewer, readOnly: false, "alice")
+            {
+                ReadPeople = () => Task.FromResult(new PeopleReadResult(false, people)),
+                ReadPeopleWithHistory = () => history.Task,
+            };
+            try
+            {
+                StaTestThread.ShowOffScreen(window);
+                window.PeopleGrid.ItemsSource = PersonViewRow.From(people, null);
+                Select(window, "Ann");
+                var reload = window.LoadAsync();
+                Select(window, "Bob");
+                history.SetResult(null);
+                await reload;
+
+                Assert.Equal("Bob", Assert.IsType<PersonViewRow>(window.PeopleGrid.SelectedItem).DisplayName);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
 }
 
 /// <summary>

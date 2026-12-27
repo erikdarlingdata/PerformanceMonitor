@@ -111,7 +111,7 @@ ON CONFLICT (id) DO UPDATE SET
         return await reader.ReadAsync(cancellationToken) ? ReadNotificationRow(reader) : null;
     }
 
-    /// <summary>Upserts the single global notification row (Settings window Save). Read-only seats throw
+    /// <summary>Upserts the single global notification row whole. The Settings window saves with <see cref="SaveNotificationCheckingSigningKeysAsync"/>. Read-only seats throw
     /// <see cref="ViewerReadOnlyException"/> via <see cref="ExecuteWriteAsync"/>.</summary>
     public async Task UpsertNotificationAsync(NotificationRow row, CancellationToken cancellationToken = default)
     {

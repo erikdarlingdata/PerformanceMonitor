@@ -43,11 +43,11 @@ public static class DarlingPgLogSummaryReader
     public sealed record Bucket(DateTime StartUtc, IReadOnlyDictionary<string, long> Families);
     public sealed record Family(string Name, long Count, DateTime First, DateTime Last);
     public sealed record ErrorGroup(string? SqlState, string ExampleMessage, long Count, DateTime First, DateTime Last, int Databases);
-    public sealed record Named(string? Name, long Count, long Errors);
+    public sealed record Named(string? Name, long Count, long Errors, DateTime? Last = null);
     public sealed record SignIn(string? User, string? Database, string? Client, long Count, DateTime First, DateTime Last);
     /// <summary>One group of lock wait events (#13193). The oids are set only when no table is named.</summary>
     /// <param name="Kind">The kind of object in PostgreSQL's words ("transaction", "tuple of relation"), never which one.</param>
-    public sealed record LockWait(string? Relation, long Count, string? Mode = null, string? Kind = null, long? RelationOid = null, long? DatabaseOid = null)
+    public sealed record LockWait(string? Relation, long Count, string? Mode = null, string? Kind = null, long? RelationOid = null, long? DatabaseOid = null, DateTime? Last = null)
     {
         /// <summary>The group in one line, for a surface with one cell for it.</summary>
         public string Describe()
@@ -193,15 +193,15 @@ public static class DarlingPgLogSummaryReader
         ) AS m
         UNION ALL
         (SELECT 'application', application_name, NULL, 0, SUM(n)::bigint, COALESCE(SUM(n) FILTER (WHERE is_error), 0)::bigint,
-                NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
+                NULL, MAX(last_at), 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
          FROM cube GROUP BY application_name ORDER BY SUM(n) DESC, application_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'user', user_name, NULL, 0, SUM(n)::bigint, COALESCE(SUM(n) FILTER (WHERE is_error), 0)::bigint,
-                NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
+                NULL, MAX(last_at), 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
          FROM cube GROUP BY user_name ORDER BY SUM(n) DESC, user_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'database', database_name, NULL, 0, SUM(n)::bigint, COALESCE(SUM(n) FILTER (WHERE is_error), 0)::bigint,
-                NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
+                NULL, MAX(last_at), 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
          FROM cube GROUP BY database_name ORDER BY SUM(n) DESC, database_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'signin', user_name, database_name, 0, SUM(n)::bigint, 0, MIN(first_at), MAX(last_at), 0, 0, 0, 0, (COUNT(*) OVER ())::int, signin_client
@@ -209,9 +209,9 @@ public static class DarlingPgLogSummaryReader
          ORDER BY SUM(n) DESC, user_name COLLATE "default", database_name COLLATE "default", signin_client LIMIT $10)
         UNION ALL
         /* k2 is the mode, client the kind of object, bytes and duration the relation's and its database's oid. */
-        (SELECT 'lock', relation_name, lock_mode, 0, COUNT(*), 0, NULL, NULL, 0,
+        (SELECT 'lock', relation_name, lock_mode, 0, COUNT(*), 0, NULL, MAX(occurred_at), 0,
                 split_part(lock_relation, ' ', 1)::bigint, split_part(lock_relation, ' ', 4)::bigint, 0, (COUNT(*) OVER ())::int, lock_kind
-         FROM (SELECT relation_name, lock_mode,
+         FROM (SELECT relation_name, lock_mode, occurred_at,
                       CASE WHEN relation_name IS NULL AND lock_object ~ '^((extension|page|tuple) of )?relation of database$' THEN lock_relation END AS lock_relation,
                       CASE WHEN lock_mode IS NULL THEN NULL
                            ELSE CASE lock_object
@@ -322,13 +322,13 @@ public static class DarlingPgLogSummaryReader
                     errors.Add(new ErrorGroup(k1, PerformanceMonitor.Collectors.PgLogTextRedactor.RedactMessage(k2 ?? string.Empty, sqlState: k1) ?? string.Empty,
                         n, first, last, reader.GetInt32(8)));
                     break;
-                case "application": applications.Add(new Named(k1, n, reader.GetInt64(5))); break;
-                case "user": users.Add(new Named(k1, n, reader.GetInt64(5))); break;
-                case "database": databases.Add(new Named(k1, n, reader.GetInt64(5))); break;
+                case "application": applications.Add(new Named(k1, n, reader.GetInt64(5), last)); break;
+                case "user": users.Add(new Named(k1, n, reader.GetInt64(5), last)); break;
+                case "database": databases.Add(new Named(k1, n, reader.GetInt64(5), last)); break;
                 case "signin": signIns.Add(new SignIn(k1, k2, reader.IsDBNull(13) ? null : reader.GetString(13), n, first, last)); break;
                 case "lock":
                     locks.Add(new LockWait(k1, n, k2, reader.IsDBNull(13) ? null : reader.GetString(13),
-                        reader.IsDBNull(9) ? null : reader.GetInt64(9), reader.IsDBNull(10) ? null : reader.GetInt64(10)));
+                        reader.IsDBNull(9) ? null : reader.GetInt64(9), reader.IsDBNull(10) ? null : reader.GetInt64(10), last));
                     break;
                 case "temp": temps.Add(new TempFile(k1, n, reader.GetInt64(9), last)); break;
                 case "checkpoint": checkpoints = n; break;

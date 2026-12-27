@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { trendSubject } from "../../util.js";
+import { localTime, trendSubject } from "../../util.js";
 import { codeDisclosure, pgQueryIdText } from "./shared.js";
 
 /* Density leads, not size: a huge index at 90% density is fine and a small one at 40% is the finding.
@@ -18,6 +18,10 @@ import { codeDisclosure, pgQueryIdText } from "./shared.js";
 
    buffers_backend is here rather than buried with the other buffer counters because it is the one that
    lands on a user query: a backend writing its own dirty buffer is a query paying for the write. */
+/* The two wait samplers count differently, so a sampled trend starts where the sampler changed inside the window. */
+const samplerSwitchTail = (data) => data && data.instrument_changed_at
+  ? ", from " + localTime(data.instrument_changed_at) + ", when the sampler changed" : "";
+
 /* #7394: the Wait Trend as a chart, the one series of the desktop viewer's PgWaitTrendHost. `counter_reset` is a profile reset
    (pg_wait_sampling_reset_profile() or a restart): the interval reports everything since it, so it is marked rather than read as a spike. */
 export function pgWaitTrendSpecs(ctx) {
@@ -35,7 +39,7 @@ export function pgWaitTrendSpecs(ctx) {
       /* #7428: names the event the read followed. */
       subtitleFrom: (data) => {
         const subject = trendSubject(data && data.wait_event, data && data.wait_event_source);
-        return subject ? subject + tail(data) : null;
+        return subject ? subject + tail(data) + samplerSwitchTail(data) : null;
       },
       rowsKey: "points",
       xKey: "collection_time",
@@ -67,7 +71,7 @@ export function pgWaitLoadTrendSpecs(ctx) {
       viz: "line",
       title: "Wait Load",
       subtitle: "all wait classes" + tail(null),
-      subtitleFrom: (data) => "all wait classes" + tail(data),
+      subtitleFrom: (data) => "all wait classes" + tail(data) + samplerSwitchTail(data),
       rowsKey: "points",
       xKey: "collection_time",
       series: [{ key: "total_wait_ms_per_second", label: "Wait ms/sec" }],

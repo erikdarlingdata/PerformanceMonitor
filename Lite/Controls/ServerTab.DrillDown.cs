@@ -164,7 +164,8 @@ public partial class ServerTab : UserControl
         if (mine.TakeGrid())
         {
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
-            LiveSnapshotIndicator.Text = DrillDownIndicatorText(fromDate, toDate, GetPickerZone());
+            LiveLine.StoredRows(mine, DrillDownIndicatorText(fromDate, toDate, GetPickerZone()));
+            LiveSnapshotIndicator.Text = LiveLine.Text;
         }
 
         _ = LoadActiveQueriesSlicerAsync(mine);
@@ -239,7 +240,8 @@ public partial class ServerTab : UserControl
         if (mine.TakeGrid())
         {
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
-            LiveSnapshotIndicator.Text = DrillDownIndicatorText(fromDate, toDate, GetPickerZone());
+            LiveLine.StoredRows(mine, DrillDownIndicatorText(fromDate, toDate, GetPickerZone()));
+            LiveSnapshotIndicator.Text = LiveLine.Text;
         }
 
         _ = LoadActiveQueriesSlicerAsync(mine);

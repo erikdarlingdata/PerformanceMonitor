@@ -329,6 +329,16 @@ public sealed class PgConfigSizingTests
     }
 
     [Theory]
+    [InlineData(10000, "1.1")]
+    [InlineData(9999, null)]
+    public void RandomPageCost_CountsOnlyTheReadsTheLatencyRestsOn(double timedReads, string? expected)
+    {
+        var latency = F(PgTargetFactKeys.IoReadLatencyMs, 1.9,
+            (PgTargetScorer.IoLatencyMeasuredKey, 1), (PgTargetScorer.IoOpsKey, 20000), ("timed_ops", timedReads));
+        Assert.Equal(expected, Suggest(PgTargetFactKeys.ConfigRandomPageCost, F(PgTargetFactKeys.ConfigRandomPageCost, 4), latency)!.Text);
+    }
+
+    [Theory]
     [InlineData(2.0, "1.1")]
     [InlineData(1.9, null)]
     public void RandomPageCost_OnAuroraNeedsNoLatency(double current, string? expected)

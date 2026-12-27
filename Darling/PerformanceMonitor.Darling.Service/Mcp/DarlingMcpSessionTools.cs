@@ -103,7 +103,7 @@ public sealed partial class DarlingMcpSessionTools
     private const int DefaultLimit = 25;
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_active_queries"), Description("Active query snapshots in a window ending at as_of: text, wait, CPU, blocking, DOP, tempdb/log. database_name/blocking_only filter IN SQL: total_snapshots is the filtered count; truncated means over limit or the 32 KB budget (budget_truncated). wait_time_ms, dop, granted_query_memory_gb, open_transaction_count: null = zero or not applicable. Head blockers are never stripped (is_head_blocker); blocker_not_shown is not_captured, filtered, or past_page. Empty: no snapshot in the window, or none matching filters; not_collected (unfiltered only): engine can't run it. <<GUIDE>> related=true with wait_type answers as the apps' wait drill-down: wait_view.kind is head_blockers (LCK_M_*, rows carry blocked_session_count and blocking_path), related or uncapturable (brief waits: every query of the window, sorted by wait_view.sorted_by) or filtered. query_text is a preview by default (query_text_truncated: true), pass full_text for the whole text. Gets active query snapshots captured from sys.dm_exec_requests. Shows what queries were running at each collection point: session ID, query text, wait type, CPU time, elapsed time, blocking info, DOP, and memory grants. Use hours_back to look at a specific time window: critical for finding what was running during a CPU spike or blocking event. EVERY FILTER IS PART OF THE QUERY: database_name, blocking_only and wait_type are applied in SQL before the page is cut, total_snapshots is the count of snapshot rows in the window that pass your filters, snapshots_returned is how many you got, and truncated says the filtered population held more than limit, raise limit or narrow hours_back when it is true (NEWEST CAPTURE FIRST, highest CPU first within a capture; oldest_returned_collection_time / newest_returned_collection_time bound the page). Applied in SQL, so total_snapshots counts the blocking population and truncated is measured against it. HEAD BLOCKERS ARE NEVER STRIPPED: a session another row in the same capture names as its blocker is on the page whatever its text (including a WAITFOR shell holding locks). is_head_blocker marks one that nothing blocks in turn: in a chain, only the top session has it. A victim whose blocker is NOT on the page says why in blocker_not_shown: not_captured (the blocker held no running request at that capture, an idle open transaction is the classic case; get_blocking has its input buffer from the blocked-process report), filtered (your database_name or wait_type filter excluded it), or past_page (it is in the filtered population but beyond limit). When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. A row waiting on a page latch (PAGELATCH_ or PAGEIOLATCH_) carries page_latch: page_kind names the fixed allocation and header pages by their page number (file header, PFS, GAM, SGAM, DCM, BCM, boot page) and calls every other page data or index page, which can still be an IAM or system table page; for a data or index page the indexes come from the statement's own stored plan, ranked by the daily index snapshot's page latch waits, with match saying exact (the plan names one index in that database), plan or inferred; an index the snapshot has no row for shows null latch_wait_ms and latch_wait_count. tempdb_current_mb, tran_log_used_mb, and tran_start_time are omitted when zero or null." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_active_queries"), Description("Active query snapshots in a window ending at as_of: text, wait, CPU, blocking, DOP, tempdb/log. database_name/blocking_only filter IN SQL: total_snapshots is the filtered count; truncated means over limit or the 32 KB budget (budget_truncated). wait_time_ms, dop, granted_query_memory_gb, open_transaction_count: null = zero or not applicable. Head blockers are never stripped (is_head_blocker); blocker_not_shown is not_captured, filtered, or past_page. Empty: no snapshot in the window, or none matching filters; not_collected (unfiltered only): engine can't run it. <<GUIDE>> related=true with wait_type answers as the apps' wait drill-down: wait_view.kind is head_blockers (LCK_M_*, rows carry blocked_session_count and blocking_path), related or uncapturable (brief waits: every query of the window, sorted by wait_view.sorted_by) or filtered. query_text is a preview by default (query_text_truncated: true), pass full_text for the whole text. Gets active query snapshots captured from sys.dm_exec_requests. Shows what queries were running at each collection point: session ID, query text, wait type, CPU time, elapsed time, blocking info, DOP, and memory grants. Use hours_back to look at a specific time window: critical for finding what was running during a CPU spike or blocking event. EVERY FILTER IS PART OF THE QUERY: database_name, blocking_only and wait_type are applied in SQL before the page is cut, total_snapshots is the count of snapshot rows in the window that pass your filters, snapshots_returned is how many you got, and truncated says the filtered population held more than limit, raise limit or move as_of back when it is true (NEWEST CAPTURE FIRST, highest CPU first within a capture; oldest_returned_collection_time / newest_returned_collection_time bound the page). Applied in SQL, so total_snapshots counts the blocking population and truncated is measured against it. HEAD BLOCKERS ARE NEVER STRIPPED: a session another row in the same capture names as its blocker is on the page whatever its text (including a WAITFOR shell holding locks). is_head_blocker marks one that nothing blocks in turn: in a chain, only the top session has it. A victim whose blocker is NOT on the page says why in blocker_not_shown: not_captured (the blocker held no running request at that capture, an idle open transaction is the classic case; get_blocking has its input buffer from the blocked-process report), filtered (your database_name or wait_type filter excluded it), or past_page (it is in the filtered population but beyond limit). When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. A row waiting on a page latch (PAGELATCH_ or PAGEIOLATCH_) carries page_latch: page_kind names the fixed allocation and header pages by their page number (file header, PFS, GAM, SGAM, DCM, BCM, boot page) and calls every other page data or index page, which can still be an IAM or system table page; for a data or index page the indexes come from the statement's own stored plan, ranked by the daily index snapshot's page latch waits, with match saying exact (the plan names one index in that database), plan or inferred; an index the snapshot has no row for shows null latch_wait_ms and latch_wait_count. tempdb_current_mb, tran_log_used_mb, and tran_start_time are omitted when zero or null." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetActiveQueries(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -118,7 +118,7 @@ public sealed partial class DarlingMcpSessionTools
         [Description("One snapshot's rows: a collection_time exactly as this tool returned it. hours_back/as_of are then ignored. Not with snapshots_only.")] string? collection_time = null,
         [Description("Return the snapshot times (newest first, with row counts) instead of rows; limit caps them. Default false.")] bool snapshots_only = false,
         [Description(DarlingMcpLongQueryTools.IncludeMonitorDescription)] bool include_monitor = false,
-        [Description("With wait_type: answer as the apps' wait drill-down does, adding wait_view. Default false.")] bool related = false,
+        [Description("With wait_type: answer as the apps' wait drill-down does, adding wait_view. On a lock wait the head blocker then stays on the page, whatever the filters. Default false.")] bool related = false,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
         GetActiveQueries(postgres, server_name, hours_back, database_name, blocking_only, wait_type, limit,
@@ -200,10 +200,19 @@ public sealed partial class DarlingMcpSessionTools
                and the string it was read as carries that, so the window holds that capture alone, and every filter still rides the
                same statement. */
             var from = snapshotAt?.AddTicks(-TimeSpan.TicksPerMicrosecond) ?? now.AddHours(-hours_back);
-            var page = await DarlingSessionReader.GetActiveQueriesAsync(
-                postgres, resolved.ServerId, from, snapshotAt ?? now, waitClass != null ? DrillDownRowCap : limit + 1, databases, blocking_only, showsAll ? null : waitFilter, tagFilter, includeMonitor, cancellationToken);
-            var view = waitClass == null ? null : await WaitViewAsync(postgres, resolved.ServerId, from, snapshotAt ?? now, waitClass, page, cancellationToken);
-            var rows = view?.Rows ?? page.Rows;
+            var to = snapshotAt ?? now;
+            var (view, chainCut) = waitClass?.Category == WaitDrillDownHelper.WaitCategory.Chain
+                ? await HeadBlockerViewAsync(postgres, resolved.ServerId, from, to, waitClass, waitFilter!, databases, tagFilter, includeMonitor, cancellationToken)
+                : (null, "");
+            /* #13459: a drill-down that sorts by a figure is cut by it, so the highest rows of the window are the ones kept. */
+            var page = view != null ? null
+                : waitClass != null && waitClass.Category != WaitDrillDownHelper.WaitCategory.Chain
+                    ? await DarlingSessionReader.GetRankedActiveQueriesAsync(
+                        postgres, resolved.ServerId, from, to, DrillDownRowCap, waitClass.SortProperty, databases, blocking_only, showsAll ? null : waitFilter, tagFilter, includeMonitor, cancellationToken)
+                    : await DarlingSessionReader.GetActiveQueriesAsync(
+                        postgres, resolved.ServerId, from, to, waitClass != null ? DrillDownRowCap : limit + 1, databases, blocking_only, waitFilter, tagFilter, includeMonitor, cancellationToken);
+            if (waitClass != null && page != null) view = PageView(waitClass, page, chainCut);
+            var rows = view?.Rows ?? page!.Rows;
 
             if (snapshotAt != null && rows.Count == 0)
                 return McpHelpers.Status(
@@ -256,7 +265,7 @@ public sealed partial class DarlingMcpSessionTools
             }
 
             var truncated = rows.Count > limit;
-            if (view != null && view.Total > rows.Count) truncated = true;
+            if (view != null && (view.Total > rows.Count || chainCut.Length > 0)) truncated = true;
             var shown = rows.Count > limit ? rows.GetRange(0, limit) : rows;
 
             /* The page's own (capture, session) pairs, so a victim can say whether its blocker made the page. */
@@ -328,7 +337,7 @@ public sealed partial class DarlingMcpSessionTools
                     wait_type = showsAll ? null : waitFilter,
                 },
                 /* The FILTERED population's size, computed in SQL on the same statement as the rows. */
-                total_snapshots = view?.Total ?? page.PopulationCount,
+                total_snapshots = view?.Total ?? page!.PopulationCount,
                 snapshots_returned = result.Count,
                 truncated,
                 order = view == null ? "collection_time_desc" : view.Order,
@@ -383,7 +392,7 @@ public sealed partial class DarlingMcpSessionTools
                 {
                     if (queryRows[i] is not JsonObject drillRow) continue;
                     var source = shown[i];
-                    if (memory!.TryGetValue((source.CollectionTime, source.SessionId), out var grant))
+                    if (memory!.TryGetValue((source.CollectionTime, source.SessionId, source.RequestId ?? 0), out var grant))
                     {
                         foreach (var (key, value) in new[]
                         {
@@ -422,11 +431,22 @@ public sealed partial class DarlingMcpSessionTools
                 return node.ToJsonString(McpHelpers.JsonOptions);
             }
 
+            McpResponseBudget.ReadOnFilter[] splitFilters =
+            [
+                new("database_name", i => shown[i].DatabaseName),
+                new("wait_type", i => shown[i].WaitType),
+                /* blocking_only keeps the waiting rows and their blockers. */
+                new("blocking_only", _ => null, (left, row) => shown[left].BlockingSessionId > 0 && shown[row].BlockingSessionId <= 0 && !shown[row].IsHeadBlocker),
+            ];
+
             return McpResponseBudget.CapArray(
                 node, "queries", view == null ? "newest capture first" : "in the drill-down's order", "snapshot rows",
-                _ => view == null
-                    ? "Pass as_of at oldest_returned_collection_time to read on from there, or narrow the page with database_name, wait_type or blocking_only."
-                    : "Narrow the window or name a database_name to see the rest.",
+                fit => view == null
+                    ? snapshotAt != null
+                        ? "The rows are those of one collection_time, which as_of does not move. " + McpResponseBudget.RestRemedy(fit, shown.Count, null, splitFilters)
+                        : McpResponseBudget.ReadOnRemedy(shown.Select(r => (DateTime?)r.CollectionTime).ToList(), fit, "oldest_returned_collection_time", "snapshot rows",
+                        null, splitFilters)
+                    : McpResponseBudget.RestRemedy(fit, shown.Count, snapshotAt != null ? null : McpResponseBudget.ShorterWindows, splitFilters),
                 budget, "budget_truncated", "budget_note",
                 (kept, count) =>
                 {
@@ -497,7 +517,7 @@ public sealed partial class DarlingMcpSessionTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_waiting_tasks"), Description("Gets recently captured waiting tasks (queries that were actively waiting on a resource at collection time) NEWEST CAPTURE FIRST, longest wait first within a capture. Shows session ID, wait type, duration, blocking session, and database. Complements get_wait_stats by showing individual waiting queries rather than aggregated stats. <<GUIDE>> ONE ROW PER SESSION AND WAIT TYPE in each capture: thread_count is the parallel threads rolled into it, and intra_query_parallelism true means some of those threads wait on their own query's other threads (a parallel query's exchange waits), which is not a blocker; blocking_session_id is only ever ANOTHER session. wait_duration_ms, resource_description and blocking_session_id are all the LONGEST-waiting thread's (never a mix), and blocking_session_ids lists every distinct blocker other than the session itself, only when the threads have more than one. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: tasks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page, under newest-first ordering the oldest stamp IS how far back this read reached, and one busy capture can fill the whole page by itself. When truncated is true, follow budget_note if there is one, else raise limit or narrow hours_back. When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. For a page latch wait (PAGELATCH_ or PAGEIOLATCH_), the page and the statement are in get_active_queries (wait_resource and page_latch), not here." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_waiting_tasks"), Description("Gets recently captured waiting tasks (queries that were actively waiting on a resource at collection time) NEWEST CAPTURE FIRST, longest wait first within a capture. Shows session ID, wait type, duration, blocking session, and database. Complements get_wait_stats by showing individual waiting queries rather than aggregated stats. <<GUIDE>> ONE ROW PER SESSION AND WAIT TYPE in each capture: thread_count is the parallel threads rolled into it, and intra_query_parallelism true means some of those threads wait on their own query's other threads (a parallel query's exchange waits), which is not a blocker; blocking_session_id is only ever ANOTHER session. wait_duration_ms, resource_description and blocking_session_id are all the LONGEST-waiting thread's (never a mix), and blocking_session_ids lists every distinct blocker other than the session itself, only when the threads have more than one. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: tasks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page, under newest-first ordering the oldest stamp IS how far back this read reached, and one busy capture can fill the whole page by itself. When truncated is true, follow budget_note if there is one, else raise limit or move as_of back. When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. For a page latch wait (PAGELATCH_ or PAGEIOLATCH_), the page and the statement are in get_active_queries (wait_resource and page_latch), not here." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetWaitingTasks(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,

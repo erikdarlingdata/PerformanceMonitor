@@ -251,8 +251,7 @@ public partial class App : Application
        NT AUTHORITY service logins. The settings.json reader below REPLACES a list when its key is PRESENT,
        even with an empty array, so an operator who clears a list in the Settings window (which always writes
        both keys) has cleared it for good; a key that is ABSENT leaves the seed standing. Persisted as two JSON
-       arrays beside alert_excluded_databases, edited on the Settings window's Alerts tab as comma-separated
-       text. */
+       arrays beside alert_excluded_databases, edited on the Settings window's Alerts tab, one per line. */
     public static List<string> AlertLongRunningQueryExcludedProgramNamePrefixes { get; set; } = LongRunningQueryExclusions.DefaultProgramNamePrefixes.ToList();
     public static List<string> AlertLongRunningQueryExcludedLogins { get; set; } = LongRunningQueryExclusions.DefaultLogins.ToList();
     public static List<string> AlertExcludedDatabases { get; set; } = new();

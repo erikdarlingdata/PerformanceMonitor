@@ -35,7 +35,8 @@ public class SqlPlanFetcher : IPlanFetcher, IQueryStorePlanSource
                     RemoteCollectorService.GetServerNameForStorage(s)) == serverId);
         if (server == null) return null;
 
-        var builder = new SqlConnectionStringBuilder(_serverManager.CredentialResolver.GetConnectionString(server))
+        var builder = new SqlConnectionStringBuilder(_serverManager.CredentialResolver.GetLivePlanConnectionString(
+            server, _serverManager.GetConnectionStatus(server.Id).SqlEngineEdition, databaseName))
         {
             ConnectTimeout = 5
         };

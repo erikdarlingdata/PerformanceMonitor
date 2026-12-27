@@ -867,7 +867,7 @@ public sealed partial class DarlingMcpInvestigationTools
         "agent's claim, not a finding. The journal lists what happened to each request, newest first (opened, joined, " +
         "claimed, refused with its reason, lease_expired, reported, expired, claims_exhausted), at most 200 rows. " +
         "THE WINDOW IS BOUNDED AT 100 REQUESTS, newest first: requests_returned is how many you got, truncated says the " +
-        "window held more (the reports and journal are those of the returned requests only; narrow hours_back or pass " +
+        "window held more (the reports and journal are those of the returned requests only; pass " +
         "server_name or request_id), and journal_truncated says their journal held more than 200 rows. " +
         "THE REPLY IS ALSO BOUNDED BY THE RESPONSE BYTE BUDGET: it keeps the newest requests that fit, each whole with its journal rows, report and feedback, " +
         "and sets truncated, budget_truncated and a budget_note that says how many requests were left out and the narrower call that gets them. " +

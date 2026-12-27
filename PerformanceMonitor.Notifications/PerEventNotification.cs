@@ -43,10 +43,10 @@ public static class PerEventNotification
 {
     /// <summary>
     /// #8246: whether a delivery splits into one message per incident: Per-event mode and a context that carries
-    /// incidents. Shared by both apps' deliverers so a family that gains incidents pages per incident in both.
+    /// incidents that are more than its key (<see cref="AlertContext.IncidentOnlyKeysAlert"/>). Shared by both apps' deliverers so a family that gains incidents pages per incident in both.
     /// </summary>
     public static bool Splits(AlertNotificationMode mode, [NotNullWhen(true)] AlertContext? context) =>
-        mode == AlertNotificationMode.PerEvent && context?.Incidents is { Count: > 0 };
+        mode == AlertNotificationMode.PerEvent && context is { IncidentOnlyKeysAlert: false, Incidents.Count: > 0 };
 
     /// <summary>One per-event notification to send: the single-incident (or overflow) context plus the "current value"
     /// string for the caller's alert sender. <see cref="NumericValue"/> is the same value as a number, for an alert with no

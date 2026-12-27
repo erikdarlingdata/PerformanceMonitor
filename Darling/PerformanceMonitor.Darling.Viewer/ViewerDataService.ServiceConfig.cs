@@ -89,8 +89,8 @@ WHERE id = 1";
         }
     }
 
-    /// <summary>Updates the viewer-owned service flags (Settings window Save — MCP + web dashboard + global plan
-    /// capture). A no-op on an unseeded store (zero rows). Read-only seats throw <see cref="ViewerReadOnlyException"/>.</summary>
+    /// <summary>Updates the viewer-owned service flags whole (MCP, web dashboard, global plan capture). The Settings window saves with
+    /// <see cref="SaveServiceFlagsAsync"/>. A no-op on an unseeded store (zero rows). Read-only seats throw <see cref="ViewerReadOnlyException"/>.</summary>
     public async Task UpdateServiceFlagsAsync(
         bool capturePlans, bool mcpEnabled, int mcpPort, bool webEnabled, int webPort, bool queryStoreBackfillEnabled, int queryStoreTextBudgetMb, int maxConcurrentSweeps, int queryStoreFetchTopN,
         int planContentRetentionDays, int composeStatementTimeoutSeconds, string planXmlCompression, CancellationToken cancellationToken = default)

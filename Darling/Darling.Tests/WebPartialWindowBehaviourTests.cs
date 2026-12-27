@@ -115,6 +115,7 @@ public sealed class WebPartialWindowBehaviourTests
         Assert.Null(S(r, "activeStat"));
         Assert.Null(S(r, "notCut"));
         Assert.Null(S(r, "rankedByOther"));
+        Assert.Null(S(r, "rankedByFigure")); /* #13459: the highest rows of the window, not its newest */
         Assert.Null(S(r, "noOldest"));
         Assert.Null(S(r, "ownNote"));
     }

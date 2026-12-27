@@ -197,7 +197,7 @@ public static class PgConfigSizing
             return new("1.1", 1.1, "Set random_page_cost to 1.1, because this service runs on SSD storage.", true);
 
         var latency = host.Find(PgTargetFactKeys.IoReadLatencyMs);
-        var reads = Meta(latency, PgTargetScorer.IoOpsKey) ?? 0;
+        var reads = latency is null ? 0 : PgTargetScorer.IoTimedOps(latency);
         if (latency is null || Meta(latency, PgTargetScorer.IoLatencyMeasuredKey) is not > 0 || reads < MinLatencyReads)
             return Missing("a measured read latency over at least 10,000 reads (needs track_io_timing and PostgreSQL 16)");
         if (latency.Value >= SsdReadLatencyMs)
