@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 internal static class SettingsRowEdits
 {
     /// <summary>The properties whose value differs between the two rows. When one name in a <paramref name="together"/> group
-    /// differs, the whole group counts: a sealed value opens only with the values it was sealed for.</summary>
+    /// differs, the whole group counts: values that are only valid beside each other never come from two writers.</summary>
     internal static IReadOnlyList<PropertyInfo> Between<T>(T opened, T edited, IReadOnlyList<string[]> together) where T : class
     {
         var properties = typeof(T).GetProperties(BindingFlags.Instance | BindingFlags.Public).Where(p => p.CanRead && p.CanWrite).ToList();
@@ -42,6 +42,19 @@ internal static class SettingsRowEdits
 public sealed partial class ViewerDataService
 {
     private static readonly string[][] s_noGroups = [];
+
+    /* Each Warning and Critical pair the window and update_alert_settings keep in order: the store gets both from one writer. */
+    private static readonly string[][] s_alertGroups =
+    [
+        [nameof(AlertSettingsRow.BlockingWarnPerHour), nameof(AlertSettingsRow.BlockingCriticalPerHour)],
+        [nameof(AlertSettingsRow.BlockingWarnWaitSeconds), nameof(AlertSettingsRow.BlockingCriticalWaitSeconds)],
+        [nameof(AlertSettingsRow.BlockingWarnSnapshotWaitSeconds), nameof(AlertSettingsRow.BlockingCriticalSnapshotWaitSeconds)],
+        [nameof(AlertSettingsRow.RunnableQueueWarningPerScheduler), nameof(AlertSettingsRow.RunnableQueueCriticalPerScheduler)],
+        [nameof(AlertSettingsRow.ClientTimeoutsWarningPerMinute), nameof(AlertSettingsRow.ClientTimeoutsCriticalPerMinute)],
+        [nameof(AlertSettingsRow.ClientTimeoutsWarningMultiple), nameof(AlertSettingsRow.ClientTimeoutsCriticalMultiple)],
+        [nameof(AlertSettingsRow.WaitPileupWarningRequests), nameof(AlertSettingsRow.WaitPileupCriticalRequests)],
+        [nameof(AlertSettingsRow.IdentityCapacityWarningPercent), nameof(AlertSettingsRow.IdentityCapacityCriticalPercent)],
+    ];
 
     /* Each sealed value and what it is bound to (PasswordBinding): written together or not at all. */
     private static readonly string[][] s_notificationGroups =

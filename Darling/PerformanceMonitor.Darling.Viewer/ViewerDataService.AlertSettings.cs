@@ -305,7 +305,7 @@ ON CONFLICT (id) DO UPDATE SET
         return await reader.ReadAsync(cancellationToken) ? ReadAlertSettingsRow(reader) : null;
     }
 
-    /// <summary>Upserts the single global alert-settings row (Settings window Save). Read-only seats throw
+    /// <summary>Upserts the single global alert-settings row whole. The Settings window saves with <see cref="SaveAlertSettingsAsync"/>. Read-only seats throw
     /// <see cref="ViewerReadOnlyException"/> via <see cref="ExecuteWriteAsync"/>.</summary>
     public async Task UpsertAlertSettingsAsync(AlertSettingsRow row, CancellationToken cancellationToken = default)
     {
@@ -326,7 +326,7 @@ ON CONFLICT (id) DO UPDATE SET
         var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
         var withReportFailure = await StoreHasReportFailureSettingsAsync(cancellationToken);
         await SaveEditsAsync(
-            opened, edited, s_noGroups,
+            opened, edited, s_alertGroups,
             withReportFailure ? AlertSettingsSelectSqlV363 : withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql, ReadAlertSettingsRow,
             withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql,
             (command, row) => BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure), check: null, cancellationToken);
@@ -868,7 +868,7 @@ public sealed class AlertSettingsRow
     /// <summary>#3653 (A5, Q5): the Long-Running Query opt-out knob's <c>program_name</c> PREFIXES. Sessions whose program name
     /// starts with one are NOT EVALUATED (case-insensitive, no wildcards, rule <c>LongRunningQueryExclusions</c> applied in the read
     /// ahead of its row cap). Seeded with <c>SQLAgent - TSQL JobStep</c>, empty evaluates every program. Stored as
-    /// <c>long_running_query_excluded_program_name_prefixes</c> (<c>text[]</c>, V135), edited as comma-separated text like
+    /// <c>long_running_query_excluded_program_name_prefixes</c> (<c>text[]</c>, V135), edited one per line like
     /// <see cref="ExcludedDatabases"/>.</summary>
     public List<string> LongRunningQueryExcludedProgramNamePrefixes { get; set; } = LongRunningQueryExclusions.DefaultProgramNamePrefixes.ToList();
 
