@@ -71,6 +71,8 @@ public sealed class DarlingBlockingReaderServerClockTests
         Assert.Null((object?)viewer.BlockedTransactionCount);
 
         var xe = XeTable();
+        xe.Columns[11].DataType = typeof(long);
+        xe.Columns[12].DataType = typeof(int);
         AddRow(xe, (0, Naive(2026, 6, 1, 15)), (11, 0L), (12, 0));
         var report = ReadXe(xe, Eastern(snapshotOffsetMinutes: -240));
         Assert.Equal(0L, report.BlockedLogUsed);
