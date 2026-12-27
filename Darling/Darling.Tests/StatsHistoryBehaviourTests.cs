@@ -266,4 +266,16 @@ public sealed class StatsHistoryBehaviourTests
         Assert.Equal(new[] { "0.00028", "0", "4" }, perSecond.GetProperty("tooltip").EnumerateArray().Select(s => s.GetString()));
         Assert.Equal(new[] { "0.000", "0.200", "0.400" }, perSecond.GetProperty("ticks").EnumerateArray().Select(s => s.GetString()));
     }
+
+    /// <summary>#13397: sorting one row's history table leaves another row's in the order it was read.</summary>
+    [Theory]
+    [InlineData("queries")]
+    [InlineData("procedures")]
+    public void SortingOneHistoryTable_LeavesAnotherRowsTableAlone(string kind)
+    {
+        var r = Run("ownGridState").GetProperty(kind);
+        double[][] Orders(string name) => r.GetProperty(name).EnumerateArray().Select(t => t.EnumerateArray().Select(v => v.GetDouble()).ToArray()).ToArray();
+        Assert.Equal(new[] { new[] { 20d, 10d }, [20d, 10d] }, Orders("before"));
+        Assert.Equal(new[] { new[] { 10d, 20d }, [20d, 10d] }, Orders("after"));
+    }
 }

@@ -42,6 +42,9 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     /// <summary>True for <see cref="NotRunByEngine"/>'s verdict.</summary>
     public bool EngineDoesNotRun { get; init; }
 
+    /// <summary>A run that covers this range left a part of its source unread, so the range is not proven quiet (#13386).</summary>
+    public bool ReadInPart { get; init; }
+
     public bool IsAllClear => Kind == WatchKind.AllClear;
 
     /// <summary>The run history starts inside the range and the part it covers was watched to the end, so the older part is unknown and
@@ -61,7 +64,7 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     public string State => Kind switch
     {
         WatchKind.AllClear => "all_clear",
-        WatchKind.PartlyWatched => "partly_watched",
+        WatchKind.PartlyWatched => ReadInPart ? "partly_read" : "partly_watched",
         WatchKind.NotHeld => "not_held",
         WatchKind.EveryRunFailed => "every_run_failed",
         WatchKind.NotWatched => "not_watched",
@@ -150,6 +153,7 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 /// <param name="FreshHoleToUtc">Its end.</param>
 /// <param name="FirstLookUtc">Where the collector's first good run ever started to read, when that run came after the start of the range and
 /// reached into it (#13314). Null for a collector whose first run reads nothing from before itself.</param>
+/// <param name="PartReadUtc">The newest run that covers the range and left a part of its source unread (#13386), else null.</param>
 public sealed record WatchedRange(
     string CollectorName,
     DateTime StartUtc,
@@ -180,7 +184,8 @@ public sealed record WatchedRange(
     DateTime? FreshHoleFromUtc = null,
     DateTime? FreshHoleToUtc = null,
     long RefusedRowsStored = 0,
-    DateTime? FirstLookUtc = null)
+    DateTime? FirstLookUtc = null,
+    DateTime? PartReadUtc = null)
 {
     /// <summary>With fewer good runs than this the median says nothing about the collector's pace.</summary>
     private const int RunsForTypical = 4;
@@ -230,13 +235,37 @@ public sealed record WatchedRange(
     public bool CanHaveLostRows =>
         RefusedRowsStored > 0 || (RowsStored != 0 && (LastOkUtc ?? PriorOkUtc) is not null);
 
+    /// <summary>What a run that left a part of the events unread says about its range, on every surface (#13386).</summary>
+    public static string PartReadSentence(string time) => $"A part of the events was not read at {time}, so some can be missing.";
+
     /// <summary>
     /// The verdict, first match wins. <paramref name="formatTime"/> writes a UTC instant for the screen (null: UTC, as the MCP
     /// texts do). <paramref name="overRows"/> is for a banner above rows, which must not say nothing was found.
     /// </summary>
     public WatchVerdict Judge(Func<DateTime, string>? formatTime = null, bool overRows = false)
     {
-        var time = formatTime ?? (at => at.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC");
+        var time = formatTime ?? DefaultTime;
+        var verdict = JudgeRuns(time, overRows);
+        if (PartReadUtc is not { } partRead || verdict.Kind is not (WatchKind.AllClear or WatchKind.PartlyWatched))
+        {
+            return verdict;
+        }
+
+        var sentence = PartReadSentence(time(partRead));
+        return verdict with
+        {
+            Kind = WatchKind.PartlyWatched,
+            Sentence = verdict.Sentence is null ? sentence : $"{sentence} {verdict.Sentence}",
+            ReadInPart = true,
+            OnlyOlderPartUnknown = false,
+        };
+    }
+
+    /// <summary>A UTC instant as the MCP texts write it.</summary>
+    public static string DefaultTime(DateTime at) => at.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC";
+
+    private WatchVerdict JudgeRuns(Func<DateTime, string> time, bool overRows)
+    {
         var gap = Gap(StartUtc, EndUtc, IntervalMinutes);
         var startCaughtUp = PriorOkUtc is not null && NeedsPriorRun;
         var lastOk = LastOkUtc ?? (startCaughtUp ? PriorOkUtc : null);

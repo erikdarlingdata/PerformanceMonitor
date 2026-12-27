@@ -444,6 +444,53 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
         });
     }
 
+    /// <summary>#13387: the metric arrives every 5 minutes and pg_replication_stats runs every minute, so the runs between two datapoints count nothing, toward the page or the clear.</summary>
+    [Fact]
+    public async Task Lag_OneAuroraDatapoint_CountsOnce_TowardThePageAndTowardTheClear()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            async Task RunsAsync(params int[] minutesAgo)
+            {
+                foreach (var minutes in minutesAgo)
+                {
+                    await h.ClockAsync(now.AddMinutes(-minutes));
+                    await h.Sweep();
+                }
+            }
+
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-9.5), "reader-1", "AuroraReplicaLag", 45_000);
+            await RunsAsync(9, 8, 7);
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-6), "reader-1", "AuroraReplicaLag", 45_000);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-5), "reader-1", "AuroraReplicaLag", 45_000);
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-4), "reader-1", "AuroraReplicaLag", 500);
+            await RunsAsync(3, 2);
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-1), "reader-1", "AuroraReplicaLag", 500);
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
+        });
+    }
+
+    /// <summary>#13387: a datapoint that crosses the staleness bar before the next one arrives is no standby to judge, and it keeps its own time, so the runs in the gap do not end its streak.</summary>
+    [Fact]
+    public async Task Lag_AStaleAuroraDatapoint_IsNotJudged_AndKeepsItsOwnTime()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-1), "reader-1", "AuroraReplicaLag", 45_000, TimeSpan.FromMinutes(11));
+            var read = await new DarlingPostgresAlertReadAdapter(h.Source).GetReplicationLagAsync(ServerId, 1, h.Ct);
+            Assert.Empty(read.Standbys);
+            Assert.Equal(now.AddMinutes(-1), read.NewestSampleUtc);
+            Assert.Equal(now.AddMinutes(-12), read.SampleOf("reader-1"));
+        });
+    }
+
     [Fact]
     public async Task Lag_AnAuroraSignalWhoseNewestDatapointIsStale_PagesNothing()
     {

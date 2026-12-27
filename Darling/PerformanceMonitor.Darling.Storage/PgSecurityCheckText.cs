@@ -55,6 +55,14 @@ public static class PgSecurityCheckText
     public static string WhenOk(string checkName) =>
         checkName is "hba_no_password" or "hba_clear_password" or "hba_md5" ? FileRules : "";
 
+    /// <summary>What a list with rows says when the last run failed: the failure and the time of the results shown. Null when it did not fail.</summary>
+    public static (string Short, string Full)? LastRunFailedNote(string? status, string? error, DateTime? atUtc, DateTime resultsAtUtc)
+    {
+        if (status is null or "SUCCESS") return null;
+        var shown = string.Create(CultureInfo.InvariantCulture, $"{LastRunFailed} These results are from {resultsAtUtc:yyyy-MM-dd HH:mm}Z.");
+        return (shown, shown + " " + LastRunDetail(status, error, atUtc));
+    }
+
     public static string WhatItMeans(string checkName) => checkName switch
     {
         "hba_no_password" => "pg_hba.conf rules that use trust let a matching client connect without a password. " + FileRules,

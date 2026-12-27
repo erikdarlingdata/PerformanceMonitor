@@ -9,6 +9,7 @@
 using System.ComponentModel;
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Text.Json;
@@ -27,7 +28,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class MuteRulesBehaviourTests
 {
-    private static bool TryRun(string scenario, out JsonElement result)
+    private static bool TryRun(string scenario, out JsonElement result, string refusal = "")
     {
         result = default;
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -35,6 +36,7 @@ public sealed class MuteRulesBehaviourTests
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "mute-rules.js"));
         psi.ArgumentList.Add(scenario);
         psi.Environment["MUTE_METRICS"] = JsonSerializer.Serialize(AlertFamily.MetricFamilies.Keys.Append("Unlisted Alert"));
+        psi.Environment["MUTE_REFUSAL"] = refusal;
 
         Process proc;
         try
@@ -73,6 +75,50 @@ public sealed class MuteRulesBehaviourTests
         Assert.InRange(r.GetProperty("link").GetDouble(), 23.9, 24.0);
         Assert.Equal("", r.GetProperty("edited").GetString());
         Assert.False(r.GetProperty("cleared").TryGetProperty("expires_at_utc", out _));
+    }
+
+    [Fact]
+    public void ARepeatSchedule_EmptiesAnUntouchedExpiry_AndNeverOneThePersonSet()
+    {
+        if (!TryRun("scheduleEnd", out var r)) return;
+
+        var untouched = r.GetProperty("untouched");
+        string? End(string step) => untouched.GetProperty(step).GetProperty("end").GetString();
+        var start = End("start");
+        Assert.NotEqual("", start);
+        Assert.Equal("", End("time"));
+        Assert.Equal(JsonValueKind.Null, untouched.GetProperty("time").GetProperty("sent").ValueKind);
+        Assert.Equal(start, End("timeCleared"));
+        Assert.Equal(JsonValueKind.String, untouched.GetProperty("timeCleared").GetProperty("sent").ValueKind);
+        Assert.Equal("", End("day"));
+        Assert.Equal(start, End("dayCleared"));
+
+        Assert.All(r.GetProperty("typed").EnumerateArray(), e => Assert.Equal("2099-01-01T06:00", e.GetString()));
+        Assert.All(r.GetProperty("blanked").EnumerateArray(), e => Assert.Equal("", e.GetString()));
+        var stored = r.GetProperty("edited")[0].GetString();
+        Assert.NotEqual("", stored);
+        Assert.All(r.GetProperty("edited").EnumerateArray(), e => Assert.Equal(stored, e.GetString()));
+    }
+
+    [Fact]
+    public async Task ARuleThatExpiresBeforeItsFirstWindow_IsRefusedBesideTheExpiryBox()
+    {
+        var now = DateTime.UtcNow;
+        var store = new FakeMuteRuleStore();
+        var body = new JsonObject
+        {
+            ["metric_name"] = "High CPU",
+            ["expires_at_utc"] = now.AddHours(3).ToString("o", CultureInfo.InvariantCulture),
+            ["recur_start"] = now.AddHours(6).ToString("HH:mm", CultureInfo.InvariantCulture),
+            ["recur_end"] = now.AddHours(7).ToString("HH:mm", CultureInfo.InvariantCulture),
+            ["recur_time_zone"] = "UTC",
+        };
+        var refusal = await DarlingMcpAlertTools.CreateMuteRuleCore(store, body.ToJsonString());
+        Assert.Equal("invalid", JsonNode.Parse(refusal)!["status"]!.GetValue<string>());
+        Assert.Equal(0, store.Count);
+
+        if (!TryRun("refusalBox", out var r, refusal)) return;
+        Assert.Equal("expires_at_utc", Assert.Single(r.GetProperty("fields").EnumerateArray()).GetString());
     }
 
     [Fact]

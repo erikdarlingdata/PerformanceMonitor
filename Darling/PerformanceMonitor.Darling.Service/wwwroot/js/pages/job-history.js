@@ -25,7 +25,7 @@ import { VIZ } from "../panels.js";
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { relativeSpec } from "../time-range.js";
 import { orderServers } from "../server-order.js";
-import { el, mount, clear, onPageLeave, loadingStrip, emptyStrip, noticeStrip, errorStrip, readErrorStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, localTime, makeActivatable, clampText } from "../util.js";
+import { el, mount, clear, onPageLeave, loadingStrip, emptyStrip, noticeStrip, errorStrip, readErrorStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, claimBlockedBy, plainEmptyStrip, localTime, makeActivatable, clampText } from "../util.js";
 
 /** The default range, in hours. The range itself is the shared time range picker's (#5562). */
 export const DEFAULT_HOURS = 24;
@@ -200,6 +200,17 @@ export function readParams(w = currentWindow()) {
 }
 
 const NO_RUNS_TEXT = "No job runs recorded in this window";
+const NO_MATCH_TEXT = "No job runs match these filters in this window";
+
+/** What an answer with no runs supports: with a filter set, other jobs can have run. */
+const noRunsText = () => (state.job || state.status || state.category ? NO_MATCH_TEXT : NO_RUNS_TEXT);
+
+/** The strip for an empty answer. A range that was not watched to its end shows the server's own sentence, which says what was missed. */
+function emptyAnswerStrip(res) {
+  const line = noAgentLine(res, state.server);
+  if (line || res.status !== "empty") return emptyStrip(line || res.message);
+  return res.notHeld || claimBlockedBy(res) ? plainEmptyStrip(res) : emptyStrip(noRunsText());
+}
 
 /** The notice for a window that reaches past the retained history, or null. */
 export function retainedNote(data) {
@@ -376,7 +387,7 @@ export function renderJobHistory(main) {
       if (res.kind === "empty") {
         /* An answer with no runs (an Azure SQL Database has no SQL Agent) offers only the categories this server has been seen to have. */
         fill(category.sel, categoryOptions(), state.category);
-        return mount(body, [kept, noticeFor(retainedNote(res.hints)), emptyStrip(noAgentLine(res, state.server) || (res.status === "empty" ? NO_RUNS_TEXT : res.message))]);
+        return mount(body, [kept, noticeFor(retainedNote(res.hints)), emptyAnswerStrip(res)]);
       }
       for (const r of data.runs || []) if (r.category) seenFor(state.server).add(r.category);
       fill(category.sel, categoryOptions(), state.category);
@@ -417,7 +428,7 @@ export function renderJobHistory(main) {
         noticeFor(limitNote(data, state.server)),
         el("div", { class: "muted", text: (data.runs || []).length + " runs shown" }),
         pane,
-        VIZ.table(data, { id: "job-history", rowsKey: "runs", columns: JOB_HISTORY_COLUMNS, rowClass: runRowClass, onRow, emptyText: NO_RUNS_TEXT }),
+        VIZ.table(data, { id: "job-history", rowsKey: "runs", columns: JOB_HISTORY_COLUMNS, rowClass: runRowClass, onRow, emptyText: noRunsText() }),
       ]);
     } catch (e) {
       if (ticket === loadSeq && e?.name !== "AbortError") mount(body, errorStrip("Could not render job history: " + (e && e.message ? e.message : String(e))));

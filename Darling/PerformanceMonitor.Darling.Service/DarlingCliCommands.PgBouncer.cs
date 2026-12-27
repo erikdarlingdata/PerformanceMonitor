@@ -51,7 +51,7 @@ public static partial class DarlingCliCommands
             PgBouncerStatus.RefusedLogin =>
                 $"  [WARN] {at} refused the login. Add {options.Username} to stats_users in pgbouncer.ini, and check the password. {message}",
             PgBouncerStatus.NoConsole => $"  [WARN] {at} is not a PgBouncer console. {message}",
-            _ => $"  [WARN] {at} could not be reached. {message}",
+            _ => $"  [WARN] {at} could not be reached or read. {message}",
         };
     }
 }

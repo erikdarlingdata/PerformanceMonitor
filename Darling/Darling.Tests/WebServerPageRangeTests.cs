@@ -382,8 +382,42 @@ public sealed class WebServerPageRangeTests
         Assert.Equal(4, found.GetProperty("linked").GetProperty("hours").GetInt32());
         Assert.Equal(pair, found.GetProperty("linked").GetProperty("hash").GetString());
         Assert.Equal(24, found.GetProperty("unreadable").GetProperty("hours").GetInt32());
-        Assert.Equal("#/server/SRV1/cpu", found.GetProperty("unreadable").GetProperty("hash").GetString());
+        Assert.Equal("#/server/SRV1/cpu?range=1d", found.GetProperty("unreadable").GetProperty("hash").GetString());
         Assert.Equal(pair, found.GetProperty("picked").GetProperty("hash").GetString());
+    }
+
+    /// <summary>#13394: every visited tab's address holds its range, the default too, so Back restores it. A bare tab link keeps the held range.</summary>
+    [Fact]
+    public void Back_RestoresEachVisitedTabsRange_AndABareTabLinkKeepsTheHeldOne()
+    {
+        if (!WebRangeKeptHistoryBehaviourTests.TryRun("customBack", out var r)) return;
+
+        var found = r.GetProperty("found");
+        int Hours(string step) => found.GetProperty(step).GetProperty("hours").GetInt32();
+        Assert.Equal(24, Hours("first"));
+        Assert.Equal(168, Hours("wide"));
+        Assert.Equal(168, Hours("bareLink"));
+        Assert.Equal(24, Hours("back"));
+        Assert.Equal(168, Hours("forward"));
+    }
+
+    /// <summary>#13394: the link from the Log Events card opens the log page on the range the server page shows, to the minute.</summary>
+    [Fact]
+    public void TheLogPageLink_ReadsTheServerPagesExactRange()
+    {
+        if (!WebRangeKeptHistoryBehaviourTests.TryRun("customLogLink", out var r)) return;
+
+        var found = r.GetProperty("found");
+        var live = found.GetProperty("live");
+        Assert.Equal(1, live.GetProperty("hours").GetInt32());
+        Assert.Equal("2026-05-31T23:30:00.000Z", live.GetProperty("from").GetString());
+        Assert.False(live.TryGetProperty("as_of", out _));
+        var finished = found.GetProperty("finished");
+        Assert.Equal("2026-01-02T10:00:00.000Z", finished.GetProperty("from").GetString());
+        Assert.Equal("2026-01-02T10:30:00.000Z", finished.GetProperty("as_of").GetString());
+        var preset = found.GetProperty("preset");
+        Assert.Equal(4, preset.GetProperty("hours").GetInt32());
+        Assert.False(preset.TryGetProperty("from", out _));
     }
 
     /// <summary>Through the page: applying a past-end range re-reads the tab with the rounded hours and <c>as_of</c>, and a

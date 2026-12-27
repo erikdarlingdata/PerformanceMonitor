@@ -770,6 +770,10 @@ internal static class PgDisplay
     internal static ChainRow Chain(DarlingPgBlockingReader.PgBlockingChainRow row)
     {
         var caveats = new List<string>();
+        if (row.RootPid == 0)
+        {
+            caveats.Add(PgBlockingTreeBuilder.PreparedTransactionAction);
+        }
         if (row.ChainMayBeTruncated)
         {
             caveats.Add("chain hit the 32-level walk cap");
@@ -3467,6 +3471,15 @@ internal static class PgDisplay
         nowUtc - endUtc <= DarlingPgBouncerReader.StaleAfter && nowUtc - collectedAtUtc > DarlingPgBouncerReader.StaleAfter
             ? $"Last read {SnapshotTime(collectedAtUtc)}, more than 5 minutes ago."
             : "";
+
+    /// <summary>The line at the top of the tab and its tooltip: the failed or old newest run, and the addresses whose figures are of one
+    /// process of several.</summary>
+    internal static (string Text, string? Detail) BouncerTopNote(
+        DarlingPgBouncerReader.ConsoleFailure? failure, string stale, DarlingPgBouncerReader.SharedPort? shared)
+    {
+        var detail = JoinNotes(failure?.Message ?? "", shared?.FiguresMessage ?? "");
+        return (JoinNotes(failure?.Line ?? stale, shared?.FiguresLine ?? ""), detail.Length == 0 ? null : detail);
+    }
 
     /// <summary>The line above the pools: the run they are from when the newest one failed, and how many were cut.</summary>
     internal static string BouncerPoolsNote(int shown, int total, DateTime? olderRunUtc) =>

@@ -56,6 +56,14 @@ public sealed class PgSecurityListTests
 
         var failed = ViewerServerTab.SecurityChecksEmptyText("srv", "ERROR", "boom-42", DateTime.UtcNow);
         Assert.NotEqual(PgSecurityCheckText.NoRunYet, failed.Short);
+
+        /* With stored rows, a failed last run and an unread database are both said, and a clean run says nothing. */
+        var at = new DateTime(2026, 5, 4, 3, 2, 0, DateTimeKind.Utc);
+        var both = ViewerServerTab.SecurityChecksNote(["locked"], PgSecurityCheckText.LastRunFailedNote("ERROR", "boom-42", at.AddHours(6), at));
+        Assert.Contains("2026-05-04 03:02", both.Short, StringComparison.Ordinal);
+        Assert.Contains("locked", both.Short, StringComparison.Ordinal);
+        Assert.Contains("boom-42", both.Full, StringComparison.Ordinal);
+        Assert.Equal(("", null), ViewerServerTab.SecurityChecksNote([], PgSecurityCheckText.LastRunFailedNote("SUCCESS", null, at, at)));
         Assert.Contains("boom-42", failed.Full, StringComparison.Ordinal);
     }
 

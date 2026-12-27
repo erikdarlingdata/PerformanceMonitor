@@ -81,6 +81,7 @@
                             <TextBlock x:Name="ExpirationCustomHint" Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,4"/>
                             <TextBox x:Name="ExpirationCustomBox" AutomationProperties.Name="Expires at, local time"/>
                         </StackPanel>
+                        <TextBlock x:Name="ExpirationRefusal" Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Margin="12,0,0,12">
                         <ComboBox x:Name="StartCombo" SelectedIndex="0">
