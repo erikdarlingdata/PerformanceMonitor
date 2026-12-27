@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -71,6 +72,48 @@ public sealed class AlertResolutionRestartTests
         await Build(config, store).DeliverResolutionAsync(CpuResolution(), cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(2, slack.Bodies.Count);
         Assert.Null(store.Records[^1].ResolutionOutcome);
+    }
+
+    /// <summary>#13544: a fire stored by a version with no subject opened a server-wide incident. The first clear after the upgrade
+    /// resolves it, also when the alert fired again under its own key in between.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AClearAfterAnUpgrade_ResolvesTheServerWideIncident(bool firedAgain)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string metric = "Database State";
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        var store = new HistoryBackedStore();
+        var pagerDuty = new List<string>();
+        AlertOutcome StateFire(AlertContext? context, string? subject) => new(
+            ServerKey, Server, metric, "Sales: SUSPECT", "ONLINE", context, DetailText: null,
+            NumericCurrentValue: 0, NumericThresholdValue: 0, Muted: false, Severity: AlertSeverityLevel.Critical)
+        {
+            Subject = subject,
+        };
+        List<string> Keys(string action) => pagerDuty.Select(p => JsonDocument.Parse(p).RootElement)
+            .Where(e => e.GetProperty("event_action").GetString() == action)
+            .Select(e => e.GetProperty("dedup_key").GetString()!).ToList();
+
+        await Build(config, store, pagerDuty: pagerDuty).DeliverAsync(StateFire(null, null), ct);
+        store.Now = FiredAt.AddMinutes(1);
+        var upgraded = Build(config, store, pagerDuty: pagerDuty);
+        store.Now = FiredAt.AddMinutes(2);
+        if (firedAgain)
+        {
+            await upgraded.DeliverAsync(
+                StateFire(new AlertContext { Incidents = new List<AlertIncident> { new("own-key", Array.Empty<string>()) } }, "Sales"), ct);
+        }
+
+        await upgraded.DeliverResolutionAsync(
+            new AlertResolution(ServerKey, Server, metric, "Database State Resolved", "Sales is back", "Sales"), cancellationToken: ct);
+
+        var opened = Keys("trigger");
+        Assert.Equal(firedAgain ? 2 : 1, opened.Count);
+        Assert.Equal(opened.Order(), Keys("resolve").Order());
     }
 
     /// <summary>The fire went out through a route that is deleted before the clear: nothing is sent, and the row says
@@ -320,11 +363,20 @@ public sealed class AlertResolutionRestartTests
     }
 
     private static DarlingAlertDeliverer Build(
-        DarlingConfig config, HistoryBackedStore store, Func<AlertMuteContext, bool>? isMuted = null)
+        DarlingConfig config, HistoryBackedStore store, Func<AlertMuteContext, bool>? isMuted = null, List<string>? pagerDuty = null)
     {
         var settings = new DarlingAlertSettings(config);
         var webhooks = new WebhookAlertService(
             settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, store);
+        if (pagerDuty is not null)
+        {
+            webhooks.PostPagerDutyAsyncOverride = (_, payload) =>
+            {
+                pagerDuty.Add(payload);
+                return Task.FromResult<string?>(null);
+            };
+        }
+
         return new DarlingAlertDeliverer(settings, store, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => store.Now);
     }
 
