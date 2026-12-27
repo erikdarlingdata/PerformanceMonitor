@@ -120,8 +120,8 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
 
         RunOnTab(async (tab, serverId) =>
         {
-            await SeedAsync(serverId, from.AddHours(1), executions: 10);
-            await SeedAsync(serverId, from.AddHours(1).AddDays(-1), executions: 7);
+            Seed(serverId, from.AddHours(1), executions: 10);
+            Seed(serverId, from.AddHours(1).AddDays(-1), executions: 7);
 
             var subTabs = (TabControl)tab.FindName("QueriesSubTabControl");
             var compare = (ComboBox)tab.FindName("CompareToCombo");
@@ -167,8 +167,8 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
         RunOnTab(async (tab, serverId) =>
         {
             var older = DateTime.UtcNow.AddHours(-2);
-            await SeedAsync(serverId, older.AddDays(-2), executions: 10);
-            await SeedAsync(serverId, older, executions: 10, cpuUs: 5_000_000);
+            Seed(serverId, older.AddDays(-2), executions: 10);
+            Seed(serverId, older, executions: 10, cpuUs: 5_000_000);
 
             ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 3;
             var grid = (DataGrid)tab.FindName(gridName);
@@ -195,7 +195,7 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
     {
         RunOnTab(async (tab, serverId) =>
         {
-            await SeedAsync(serverId, DateTime.UtcNow.AddHours(-2), executions: 10);
+            Seed(serverId, DateTime.UtcNow.AddHours(-2), executions: 10);
             ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 4;
             var grid = (DataGrid)tab.FindName("QueryStoreGrid");
             Task LoadAsync() => Call(tab, "RefreshQueryStoreByDurationAsync", 24, null, null, CancellationToken.None);
@@ -209,7 +209,7 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
             Assert.Equal(first, tab.RowsRangeUtc(grid));
 
             var sampleAt = DateTime.UtcNow;
-            await SeedAsync(serverId, sampleAt, executions: 5);
+            Seed(serverId, sampleAt, executions: 5);
             await Task.Delay(20);
             await LoadAsync();
             var range = tab.RowsRangeUtc(grid);
@@ -233,7 +233,7 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
         TestWait.Elapse(TimeSpan.FromMilliseconds(20));
         var at = DateTime.UtcNow;
         at = new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerMillisecond, at.Kind);
-        Assert.True(Task.Run(() => SeedAsync(serverId, at, executions: 5, cpuUs: 5_000_000)).Wait(TimeSpan.FromSeconds(10)));
+        Seed(serverId, at, executions: 5, cpuUs: 5_000_000);
         return (started, at);
     }
 
@@ -289,12 +289,12 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
         (Task)typeof(ServerTab).GetMethod(method, Private)!.Invoke(tab, args)!;
 
     /// <summary>One query, procedure and Query Store interval collected at <paramref name="at"/> (UTC).</summary>
-    private async Task SeedAsync(int serverId, DateTime at, int executions, int cpuUs = 100)
+    private void Seed(int serverId, DateTime at, int executions, int cpuUs = 100)
     {
         var time = $"TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss.fff}'";
         var began = $"TIMESTAMP '{at.AddMinutes(-10):yyyy-MM-dd HH:mm:ss.fff}'";
         using var connection = _duckDb.CreateConnection();
-        await connection.OpenAsync();
+        connection.Open();
         foreach (var sql in new[]
         {
             $@"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
@@ -312,7 +312,7 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
         {
             using var command = connection.CreateCommand();
             command.CommandText = sql;
-            await command.ExecuteNonQueryAsync();
+            command.ExecuteNonQuery();
         }
     }
 }
