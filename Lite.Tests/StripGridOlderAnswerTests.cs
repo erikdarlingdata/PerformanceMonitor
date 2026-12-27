@@ -18,6 +18,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -368,6 +369,16 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await refresh;
         await held.AnswerLiveSnapshotAsync(0, new QuerySnapshotRow { SessionId = 3 });
         await UntilAsync(() => held.Row == 3);
+    });
+
+    /// <summary>#13614: this tab is in no window, as one that was closed while the graph was parsed.</summary>
+    [Fact]
+    public Task ADeadlockGraph_WhoseTabWasClosed_IsNotShown() => WithTabAsync(async tab =>
+    {
+        await (Task)typeof(ServerTab).GetMethod("OpenDeadlockGraphAsync", Private)!.Invoke(tab, [new DeadlockProcessDetail()])!;
+        var graphs = Application.Current.Windows.OfType<GraphViewerWindow>().ToList();
+        graphs.ForEach(graph => graph.Close());
+        Assert.Empty(graphs);
     });
 
     /// <summary>Lets everything already queued on the UI thread run.</summary>

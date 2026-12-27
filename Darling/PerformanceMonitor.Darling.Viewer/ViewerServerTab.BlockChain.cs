@@ -96,8 +96,15 @@ public partial class ViewerServerTab
             if (model == null)
             {
                 var text = await _dataService.NoBlockChainTextAsync(_server.ServerId, spid, pairRows, start, end, BannerTime);
+                /* A message box throws without an owner, and a closed tab has none (#13614). */
+                var asker = Window.GetWindow(this);
+                if (asker.IsGone())
+                {
+                    return;
+                }
+
                 MessageBox.Show(
-                    Window.GetWindow(this)!,
+                    asker,
                     text,
                     "No Block Chain",
                     MessageBoxButton.OK,
@@ -114,8 +121,14 @@ public partial class ViewerServerTab
         }
         catch (Exception ex)
         {
+            var owner = Window.GetWindow(this);
+            if (owner.IsGone())
+            {
+                return;
+            }
+
             MessageBox.Show(
-                Window.GetWindow(this)!,
+                owner,
                 $"Failed to build the blocking-chain view:\n\n{ex.Message}",
                 "Block Chain Error",
                 MessageBoxButton.OK,
