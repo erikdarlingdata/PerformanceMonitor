@@ -230,12 +230,12 @@ public sealed class DarlingAnalysisService
         }
     }
 
-    /// <summary>#5558: the databases this node holds only as a secondary AG copy at the pass's window end, so replicated facts skip them. Fails open: any unknown returns an empty set.</summary>
+    /// <summary>#5558: the databases this node holds only as a secondary AG copy (a forwarder's included, #13766) at the pass's window end, so replicated facts skip them. Fails open: any unknown returns an empty set.</summary>
     internal async Task<IReadOnlySet<string>> SecondaryScopeForAsync(int serverId, DateTime windowEndUtc, CancellationToken cancellationToken)
     {
         try
         {
-            return await PgSecondaryReplicaScope.ReadAsync(_postgres, serverId, windowEndUtc, _logger, cancellationToken);
+            return await PgSecondaryReplicaScope.ReadAsync(_postgres, serverId, windowEndUtc, _logger, cancellationToken, withForwarders: true);
         }
         catch (Exception ex) when (AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
         {

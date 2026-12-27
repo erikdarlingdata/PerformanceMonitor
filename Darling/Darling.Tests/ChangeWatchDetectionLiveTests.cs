@@ -442,6 +442,46 @@ public sealed class ChangeWatchDetectionLiveTests
         });
     }
 
+    /* #13766: a distributed group's forwarder reads PRIMARY for its own group, and its Query Store holds the global primary's forced plans. */
+    [Fact]
+    public async Task APlanChange_OnAForwarder_IsNotRecorded_ButTheLedgerAndOtherDatabasesAre()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var first = h.Now.AddMinutes(-50);
+            var second = h.Now.AddMinutes(-40);
+            await ForcedPlanCaptureAsync(h.Connection, first, "Replicated", ct);
+            await ForcedPlanCaptureAsync(h.Connection, first, "Local", ct);
+            await ForcedPlanCaptureAsync(h.Connection, second, "Replicated", ct, (1, 10));
+            await ForcedPlanCaptureAsync(h.Connection, second, "Local", ct, (2, 20));
+            await LedgerAsync(h.Connection, h.Now.AddMinutes(-20), "Replicated", 3, 30, "force", ct);
+
+            Dictionary<string, object> Row(int minutesAgo, params (string Column, object Value)[] columns)
+            {
+                var row = new Dictionary<string, object>
+                {
+                    ["server_id"] = ServerId, ["server_name"] = ServerName, ["collection_time"] = Naive(h.Now.AddMinutes(-minutesAgo)), ["is_local"] = true,
+                };
+                foreach (var (column, value) in columns) row[column] = value;
+                return row;
+            }
+
+            static bool Snapshot(ChangeWatchChange c) => c.Key.StartsWith("plan_force:snapshot:", StringComparison.Ordinal);
+
+            await SeedAsync(h.Connection, "ag_replica_states", Row(5, ("ag_name", "AG1"), ("replica_server_name", ServerName), ("role_desc", "PRIMARY")), ct);
+            await SeedAsync(h.Connection, "ag_database_replica_states", Row(5, ("ag_name", "AG1"), ("replica_server_name", ServerName), ("database_name", "Replicated")), ct);
+
+            /* The global primary's own row on the link reads PRIMARY: its changes are its own. */
+            await SeedAsync(h.Connection, "dag_link_states", Row(5, ("dag_name", "DAG1"), ("member_ag_name", "AG1"), ("role_desc", "PRIMARY")), ct);
+            Assert.Equal(2, (await h.NewPass().ReadChangesAsync(ServerId, first.AddMinutes(-1), h.Now, ct)).Count(Snapshot));
+
+            await SeedAsync(h.Connection, "dag_link_states", Row(4, ("dag_name", "DAG1"), ("member_ag_name", "AG1"), ("role_desc", "SECONDARY")), ct);
+            var found = await h.NewPass().ReadChangesAsync(ServerId, first.AddMinutes(-1), h.Now, ct);
+            Assert.Equal(new[] { "plan_force:snapshot:Local:2:20:" + Stamp(second) }, Keys(found.Where(Snapshot)));
+            Assert.Contains(found, c => c.Key.StartsWith("plan_force:action:", StringComparison.Ordinal));
+        });
+    }
+
     /* #6551 review: the secondary rule is the shared one (an availability-group snapshot older than an hour is not trusted). The collectors can stop at or
        before a failover, and a day-old SECONDARY row would then drop this node's own plan changes for a day. */
     [Fact]

@@ -19,16 +19,16 @@ namespace PerformanceMonitor.Common;
 public readonly record struct AgDatabaseMembership(string AgName, string DatabaseName, bool? IsLocal);
 
 /// <summary>
-/// Databases this node holds only as an Availability Group SECONDARY (#5558). Database settings replicate from the primary,
-/// so Recommendations report a finding there only.
+/// Databases this node holds only as an Availability Group SECONDARY (#5558). Database settings and Query Store content replicate
+/// from the primary, so analysis, the change watch and the FinOps recommendations report a finding about them there only.
 /// <para>Read from the stored <c>ag_replica_states</c> / <c>ag_database_replica_states</c> snapshots, not a live call: no
 /// new query on the monitored server, it works for an AsOf pass, and it fails open without the AG views. See
 /// https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-hadr-database-replica-states-transact-sql</para>
 /// <para>Fail open, always: skip only when both snapshots are fresh, the database has a local row, and the local replica's
-/// role for its group is explicitly SECONDARY. The role is per group, so never use
+/// role for its group, or its group's role in a distributed group, is explicitly SECONDARY. The role is per group, so never use
 /// <c>server_properties.ag_replica_role</c> (one per instance).</para>
-/// <para>A distributed AG forwarder's database is local PRIMARY in its own group and SECONDARY in the distributed one. Any
-/// non-secondary local role keeps it, unless the caller names its group as a forwarder's (#13748).</para>
+/// <para>A distributed AG forwarder's database is local PRIMARY in its own group and SECONDARY in the distributed one. It
+/// is skipped when the caller names its group as a forwarder's, from a fresh <c>dag_link_states</c> snapshot (#13748, #13766).</para>
 /// <para>Names match ordinally, here and in <c>FactReplicaScope</c> and <c>PgSecondaryReplicaScope</c>: on a case-sensitive
 /// collation <c>SalesDb</c> and <c>salesdb</c> differ. A case-only rename not yet re-collected only shows a finding.</para>
 /// </summary>
