@@ -207,17 +207,22 @@ public sealed class AttentionCollectorDefinitionTests
         Assert.Equal(expected, context.Measurements.Any(m => m.Label == "xe_session_restarted" && m.Value == 1));
     }
 
-    /* #13385: the create time says the session restarted, also when the new count is already above the stored one. */
+    /* #13385: a session that started after the last read counts from 0, also when its count is already above the stored one. A clock
+       change moves the create time of a running session, whose count goes on. The last read is five minutes back. */
     [Theory]
-    [InlineData(100L, 3600, 120L, 120L)]
-    [InlineData(100L, 0, 120L, 20L)]
-    [InlineData(100L, null, 120L, 20L)]
-    [InlineData(100L, 0, 30L, 30L)]
-    [InlineData(null, 3600, 120L, null)]
-    public async Task ReadAsync_TakesTheWholeCount_WhenTheStoredCreateTimeDiffers(long? prior, int? priorSecondsEarlier, long current, long? expected)
+    [InlineData(100L, 3600, 120L, 60L, 120L)]
+    [InlineData(100L, 3600, 120L, 864000L, 20L)]
+    [InlineData(100L, -3600, 120L, 864000L, 20L)]
+    [InlineData(100L, 3600, 120L, null, 20L)]
+    [InlineData(100L, 0, 120L, 864000L, 20L)]
+    [InlineData(100L, null, 120L, 60L, 20L)]
+    [InlineData(100L, 0, 30L, 864000L, 30L)]
+    [InlineData(null, 3600, 120L, 60L, null)]
+    public async Task ReadAsync_TakesTheWholeCount_OnlyWhenTheSessionStartedAfterTheLastRead(
+        long? prior, int? priorSecondsEarlier, long current, long? ageSeconds, long? expected)
     {
         var created = new DateTime(2026, 9, 1, 8, 30, 0);
-        var state = new Dictionary<string, string>();
+        var state = new Dictionary<string, string> { [LastReadState.StateKey] = Now.AddMinutes(-5).ToString("o") };
         if (prior is { } count)
         {
             state[AttentionCollector.CountKeyFor(null)] = count.ToString();
@@ -229,7 +234,7 @@ public sealed class AttentionCollectorDefinitionTests
         }
 
         using var reader = FakeCollectorDataReader.WithResultSets(
-            Array.Empty<object[]>(), new[] { new object[] { 9L, current, false, created, false } });
+            Array.Empty<object[]>(), new[] { new object[] { 9L, current, false, created, false, false, 0L, 0L, (object?)ageSeconds ?? DBNull.Value } });
         var rows = await AttentionCollector.Instance.ReadAsync(reader, MakeContext(state: state), CancellationToken.None);
 
         Assert.Equal(expected, rows.SingleOrDefault(r => r.EventKind == AttentionCollector.KindCount)?.AttentionCount);
@@ -244,11 +249,12 @@ public sealed class AttentionCollectorDefinitionTests
         {
             [AttentionCollector.CountKeyFor(null)] = "100",
             [XeShredGate.CreatedKeyFor(null)] = created.AddHours(-1).ToString("o"),
+            [LastReadState.StateKey] = Now.AddMinutes(-5).ToString("o"),
         };
 
         var unreadable = MakeContext(state: state);
         using var first = FakeCollectorDataReader.WithResultSets(
-            Array.Empty<object[]>(), new[] { new object[] { 9L, DBNull.Value, false, created, false } });
+            Array.Empty<object[]>(), new[] { new object[] { 9L, DBNull.Value, false, created, false, false, 0L, 0L, 60L } });
         Assert.Empty(await AttentionCollector.Instance.ReadAsync(first, unreadable, CancellationToken.None));
 
         var next = new Dictionary<string, string>(state);
