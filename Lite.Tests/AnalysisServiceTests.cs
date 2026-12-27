@@ -128,6 +128,8 @@ public class AnalysisServiceTests : IClassFixture<SharedDuckDbFixture>
         await seeder.SeedWaitStatsAsync(new() { ["SOS_SCHEDULER_YIELD"] = (1_600, 1_600, 0) }, coveredMinutes);
         var context = TestDataSeeder.CreateTestContext();
         context.TimeRangeStart = context.TimeRangeEnd.AddHours(-hours);
+        /* The class shares one store, and its other passes end at the same instant. */
+        QuietPasses.For(_duckDb).Record(context.ServerId, DateTime.MinValue, null);
         var store = new FindingStore(_duckDb);
         var stored = await store.FilterMutedFindingsAsync(
             [new AnalysisStory { Severity = 1.0, Confidence = 1.0, Category = "config", StoryPath = "FILE_GROWTH", StoryPathHash = "l13771", StoryText = "", RootFactKey = "FILE_GROWTH", FactCount = 1 }],
