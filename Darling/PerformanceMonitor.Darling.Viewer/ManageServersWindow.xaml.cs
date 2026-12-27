@@ -45,8 +45,11 @@ public partial class ManageServersWindow : Window
         Loaded += async (_, _) => await RefreshGridAsync();
     }
 
+    private int _gridLoad;
+
     private async Task RefreshGridAsync()
     {
+        var load = ++_gridLoad;
         var appVersion = GetAppVersion();
         ViewerVersionBlock.Text = ServiceVersionText.ViewerLine(appVersion);
 
@@ -59,9 +62,6 @@ public partial class ManageServersWindow : Window
 
         try
         {
-            /* Preserve the selected row across the reload (after Edit/Delete/Enable), matching the sidebar. */
-            var previouslySelected = (ServersGrid.SelectedItem as ManagedServerListItem)?.Row.ServerId;
-
             var rows = await _dataService.GetMonitoredServersAsync();
 
             /* #5655: the SERVICE's version, from the store, shown once above the grid (the grid used to repeat the VIEWER's own version
@@ -69,14 +69,15 @@ public partial class ManageServersWindow : Window
                A missing table or row reads as unknown (older than 3.11) inside the reader. It sits after GetMonitoredServersAsync in
                the outer try, so when that read throws this line is never assigned: it stays as it was (blank on the first load) and the
                error box above is the message, not "unavailable". */
+            string serviceVersion;
             try
             {
-                ServiceVersionBlock.Text = ServiceVersionText.ServiceLines(await _dataService.GetServiceVersionsAsync(), ViewerTimeHelper.CurrentDisplayMode);
+                serviceVersion = ServiceVersionText.ServiceLines(await _dataService.GetServiceVersionsAsync(), ViewerTimeHelper.CurrentDisplayMode);
             }
             catch (Exception ex)
             {
                 ViewerLogger.Warn("ManageServersWindow", $"service version read failed: {ex.Message}");
-                ServiceVersionBlock.Text = "Service version: " + ServiceVersionText.Unavailable;
+                serviceVersion = "Service version: " + ServiceVersionText.Unavailable;
             }
 
             /* One collection-freshness read for the whole list — the same MAX(collection_time) per server the
@@ -139,6 +140,15 @@ public partial class ManageServersWindow : Window
                 });
             }
 
+            /* #13606: a reload that began later owns the list. */
+            if (load != _gridLoad)
+            {
+                return;
+            }
+
+            ServiceVersionBlock.Text = serviceVersion;
+            /* Preserve the selected row across the reload (after Edit/Delete/Enable), matching the sidebar. */
+            var previouslySelected = (ServersGrid.SelectedItem as ManagedServerListItem)?.Row.ServerId;
             ServersGrid.ItemsSource = items;
             if (previouslySelected is int prev)
             {
@@ -148,6 +158,11 @@ public partial class ManageServersWindow : Window
         catch (Exception ex)
         {
             ViewerLogger.Error("ManageServersWindow", "Failed to read the configured servers", ex);
+            if (load != _gridLoad)
+            {
+                return;
+            }
+
             MessageBox.Show($"Could not read the configured servers: {ex.Message}",
                 "Manage Servers", MessageBoxButton.OK, MessageBoxImage.Error);
         }
