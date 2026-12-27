@@ -72,7 +72,9 @@ public static partial class DarlingWebEndpoints
         }
 
         Task<IResult> WriteAsync(HttpContext context, string route, string[] tables, string[] keys, Func<JsonObject, Task<(int Status, JsonObject Body)>> write) =>
-            WriteEditorAsync(context, route, logger, SeatRefusal(context), refusedSentence, () => HoldsAsync(context, tables), keys, write);
+            WriteEditorAsync(context, route, logger, SeatRefusal(context), refusedSentence, () => HoldsAsync(context, tables), keys, async body =>
+                await PartialNameRefusalAsync(WebAdminArm.SourceFor(adminArm, context, postgres), Text(body, "server_name"), context.RequestAborted)
+                    ?? await write(body));
 
         void LogWrite(HttpContext context, string route, string? server, string what, string columns) =>
             logger.LogInformation("Web editor write {Route}: {Server}, {What}, changed {Columns}, by {Editor}",
@@ -81,8 +83,12 @@ public static partial class DarlingWebEndpoints
         app.MapGet("/api/database-states", async (HttpContext context) =>
         {
             return await AnswerEditorAsync(context, "/api/database-states", logger, async () =>
-                await WithAccessAsync(context, StateTables, ToolAnswer(await DarlingMcpDatabaseStateTools.ReadExpectationsAsync(
-                    postgres, context.Request.Query["server_name"].ToString(), null, int.MaxValue, context.RequestAborted))));
+            {
+                var server = context.Request.Query["server_name"].ToString();
+                return await PartialNameRefusalAsync(postgres, server, context.RequestAborted)
+                    ?? await WithAccessAsync(context, StateTables, ToolAnswer(await DarlingMcpDatabaseStateTools.ReadExpectationsAsync(
+                        postgres, server, null, int.MaxValue, context.RequestAborted)));
+            });
         });
 
         app.MapPut("/api/database-states", async (HttpContext context) =>
@@ -127,6 +133,11 @@ public static partial class DarlingWebEndpoints
             return await AnswerEditorAsync(context, "/api/collector-schedules", logger, async () =>
             {
                 var server = context.Request.Query["server_name"].ToString();
+                if (await PartialNameRefusalAsync(postgres, server, context.RequestAborted) is { } refusal)
+                {
+                    return refusal;
+                }
+
                 using var scopeError = new System.IO.StringWriter();
                 var scope = await DarlingCliCommands.ResolveCollectorScopeAsync(postgres, string.IsNullOrWhiteSpace(server) ? null : server, scopeError);
                 if (scope.FailureExitCode == DarlingCliCommands.CollectorToggleExitCode.StoreUnavailable)
@@ -206,6 +217,18 @@ public static partial class DarlingWebEndpoints
     private const int MaxScheduleChanges = 1000;
     private static readonly string[] ScheduleTables = ["config.config_collector_schedules", "config.config_collector_run_times"];
     private static readonly string[] StateTables = ["config.database_state_expected"];
+
+    /* The page sends full names. A part of one is refused, so the edits of a server that is gone cannot reach a server whose name contains it (#13423). */
+    private static async Task<(int Status, JsonObject Body)?> PartialNameRefusalAsync(NpgsqlDataSource source, string? server, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(server))
+        {
+            return null;
+        }
+
+        var (_, error) = await DarlingServerResolver.ResolveLinkAsync(source, server, ct);
+        return error is null ? null : ToolAnswer(error);
+    }
 
     /* Whether the login can change every table: column grants count for INSERT and UPDATE. */
     private static async Task<bool> HoldsEditorGrantsAsync(NpgsqlDataSource postgres, string[] tables, CancellationToken ct)
