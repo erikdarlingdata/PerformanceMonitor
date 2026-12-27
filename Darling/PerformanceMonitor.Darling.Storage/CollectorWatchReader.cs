@@ -125,7 +125,8 @@ public static class CollectorWatchReader
         """;
 
     /// <summary>Whether a run that started after $3 succeeded by $4: $1 server_id, $2 collector. A run's rows carry its start time and its log
-    /// row its end time, so the first good run after a stored reading can be the one that stored it. The second one looked again (#13785).</summary>
+    /// row its end time, so the first good run after a stored reading can be the one that stored it. The second one looked again (#13785).
+    /// For Deadlocks $3 is the time of the newest deadlock, which can lie before the run that found it.</summary>
     public const string LookedAgainSql = $$"""
         SELECT EXISTS (
             SELECT 1

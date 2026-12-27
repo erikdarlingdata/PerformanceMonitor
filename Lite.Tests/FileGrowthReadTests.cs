@@ -132,23 +132,30 @@ VALUES ($1, $2, $3, $4, 'tempdb', 2, $5, $6, $7, $8, $9, $10, " + (unknownVolume
     }
 
     /// <summary>#13788: sizes land a little over an hour apart. The growth is the newest size minus the one nearest to a
-    /// lookback before it, also with a lookback under an hour and while the next collection is late.</summary>
+    /// lookback before it, also with a lookback under an hour and while the next collection is late or one was missed (#13785).
+    /// A newest size older than the read reaches leaves the file out.</summary>
     [Theory]
     [InlineData(60, 1)]
     [InlineData(60, 61)]
     [InlineData(5, 1)]
-    public async Task HourlySizes_ReadTheirGrowth(int lookbackMinutes, int newestAgeMinutes)
+    [InlineData(60, 80, 120)]
+    [InlineData(60, 95, 60, false)]
+    public async Task HourlySizes_ReadTheirGrowth(int lookbackMinutes, int newestAgeMinutes, int apartMinutes = 60, bool isRead = true)
     {
         var newest = MinuteFloor(DateTime.UtcNow).AddMinutes(-newestAgeMinutes);
-        var apart = new TimeSpan(1, 0, 20);
+        var apart = new TimeSpan(0, apartMinutes, 20);
         await SeedFileAsync(newest - (2 * apart), "tempdev", "ROWS", 50_000);
         await SeedFileAsync(newest - apart, "tempdev", "ROWS", 102_400);
         await SeedFileAsync(newest, "tempdev", "ROWS", 122_880);
 
-        var file = Assert.Single(await new LocalDataService(_duckDb).GetDatabaseFileGrowthAsync(ServerId, lookbackMinutes));
-        Assert.Equal(122_880d, file.TotalSizeMb, precision: 3);
-        Assert.Equal(20_480d, file.GrowthMb, precision: 3);
-        Assert.Equal(apart.TotalMinutes, file.GrowthWindowMinutes, precision: 2);
+        var files = await new LocalDataService(_duckDb).GetDatabaseFileGrowthAsync(ServerId, lookbackMinutes);
+        Assert.Equal(isRead ? 1 : 0, files.Count);
+        foreach (var file in files)
+        {
+            Assert.Equal(122_880d, file.TotalSizeMb, precision: 3);
+            Assert.Equal(20_480d, file.GrowthMb, precision: 3);
+            Assert.Equal(apart.TotalMinutes, file.GrowthWindowMinutes, precision: 2);
+        }
     }
 
     [Fact]

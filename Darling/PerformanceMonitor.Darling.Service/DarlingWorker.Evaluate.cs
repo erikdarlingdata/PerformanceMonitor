@@ -2037,9 +2037,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Ends an open PostgreSQL alert whose read came back clean, once <paramref name="collectorName"/> looked again after the newest
-    /// reading the alert counted (#13785). Until then the alert stays open, up to <see cref="RunnableQueueEvaluator.StaleIncidentMinutes"/>
-    /// past <paramref name="reachMinutes"/>, the reach of the alert's read. Then it resolves with that reason.
+    /// Ends an open PostgreSQL alert whose read came back clean once <paramref name="collectorName"/> looked again (#13785), or with a reason
+    /// <see cref="RunnableQueueEvaluator.StaleIncidentMinutes"/> past <paramref name="reachMinutes"/>, the reach of the alert's read.
     /// The caller leaves the active flag set, so a failed run log read keeps the alert open.
     /// </summary>
     private async Task ResolvePgWhenRecheckedAsync(

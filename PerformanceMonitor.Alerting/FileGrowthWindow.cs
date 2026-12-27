@@ -24,9 +24,16 @@ public static class FileGrowthWindow
 
     private const int DatabasesNamed = 3;
 
-    /// <summary>The age in minutes up to which a file's newest size counts. The earlier size is searched up to twice this far back.</summary>
+    /// <summary>The age in minutes up to which a file's newest size counts.</summary>
     public static int ReachMinutes(int lookbackMinutes) =>
         Math.Max(lookbackMinutes, CollectionIntervalMinutes) + LateCollectionMinutes;
+
+    /// <summary>
+    /// How far back in minutes the earlier size is searched: after one missed collection the two sizes are two intervals apart, and the
+    /// newest one is up to <see cref="ReachMinutes"/> old (#13785).
+    /// </summary>
+    public static int EarlierSizeReachMinutes(int lookbackMinutes) =>
+        (2 * ReachMinutes(lookbackMinutes)) + LateCollectionMinutes;
 
     /// <summary>The minutes the rise bar covers for one file: the measured time, and never less than the lookback.</summary>
     public static double BarMinutes(DatabaseFileGrowthInfo file, int lookbackMinutes)

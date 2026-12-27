@@ -185,12 +185,15 @@ public sealed class DatabaseFileGrowthReadTests
     }
 
     /// <summary>#13788: sizes land a little over an hour apart. The growth is the newest size minus the one nearest to a
-    /// lookback before it, also with a lookback under an hour and while the next collection is late.</summary>
+    /// lookback before it, also with a lookback under an hour and while the next collection is late or one was missed (#13785).
+    /// A newest size older than the read reaches leaves the file out.</summary>
     [Theory]
     [InlineData(60, 1)]
     [InlineData(60, 61)]
     [InlineData(5, 1)]
-    public async Task HourlySizes_ReadTheirGrowth(int lookbackMinutes, int newestAgeMinutes)
+    [InlineData(60, 80, 120)]
+    [InlineData(60, 95, 60, false)]
+    public async Task HourlySizes_ReadTheirGrowth(int lookbackMinutes, int newestAgeMinutes, int apartMinutes = 60, bool isRead = true)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -210,15 +213,19 @@ public sealed class DatabaseFileGrowthReadTests
         try
         {
             var newest = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddMinutes(-newestAgeMinutes);
-            var apart = new TimeSpan(1, 0, 20);
+            var apart = new TimeSpan(0, apartMinutes, 20);
             await SeedFileAsync(connection, ct, 1L, newest - (2 * apart), "tempdb", "tempdev", 50_000m);
             await SeedFileAsync(connection, ct, 2L, newest - apart, "tempdb", "tempdev", 102_400m);
             await SeedFileAsync(connection, ct, 3L, newest, "tempdb", "tempdev", 122_880m);
 
-            var file = Assert.Single(await adapter.GetDatabaseFileGrowthAsync(TestServerKey, lookbackMinutes, ct));
-            Assert.Equal(122_880d, file.TotalSizeMb, precision: 3);
-            Assert.Equal(20_480d, file.GrowthMb, precision: 3);
-            Assert.Equal(apart.TotalMinutes, file.GrowthWindowMinutes, precision: 2);
+            var files = await adapter.GetDatabaseFileGrowthAsync(TestServerKey, lookbackMinutes, ct);
+            Assert.Equal(isRead ? 1 : 0, files.Count);
+            foreach (var file in files)
+            {
+                Assert.Equal(122_880d, file.TotalSizeMb, precision: 3);
+                Assert.Equal(20_480d, file.GrowthMb, precision: 3);
+                Assert.Equal(apart.TotalMinutes, file.GrowthWindowMinutes, precision: 2);
+            }
 
             bodySucceeded = true;
         }

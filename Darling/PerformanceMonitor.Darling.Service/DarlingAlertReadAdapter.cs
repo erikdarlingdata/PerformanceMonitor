@@ -1143,7 +1143,7 @@ ORDER BY database_name, file_name";
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
         using var command = new NpgsqlCommand(DatabaseFileGrowthSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(now.AddMinutes(-2 * reach));
+        command.Parameters.AddWithValue(now.AddMinutes(-FileGrowthWindow.EarlierSizeReachMinutes(lookback)));
         command.Parameters.AddWithValue(now.AddMinutes(-reach));
         command.Parameters.AddWithValue(lookback);
 
