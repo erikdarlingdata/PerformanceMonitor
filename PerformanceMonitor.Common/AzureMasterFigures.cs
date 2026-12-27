@@ -24,7 +24,7 @@ public static class AzureMasterFigures
     /// <summary>The whole text, for a tooltip, a tool's reply and the note on adding a server.</summary>
     public const string Detail =
         "This Azure SQL Database server was added without a database name, so CPU, waits, latches, memory, tempdb and performance counters are those of its master database. "
-        + "Queries, blocking, deadlocks, sessions, file I/O and sizes cover every database. "
+        + "Queries, blocking, deadlocks, sessions, file I/O and sizes cover each database it collects. "
         + "To see the CPU, waits and memory of a database, add that database as its own server.";
 
     /// <summary>True for an Azure SQL Database server whose entry names no database, or names <c>master</c>.</summary>

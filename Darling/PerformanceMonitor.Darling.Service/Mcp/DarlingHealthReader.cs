@@ -251,7 +251,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND collection
                 {
                     var scoped = await DarlingFleetReader.ReadAzureMasterScopedCountsAsync(
                         postgres, serverId, windowStart, scopeEnd, separate, cancellationToken);
-                    blockingCount = scoped.XeCount + dmvBlockingCount;
+                    dmvBlockingCount = scoped.DmvCount;
+                    blockingCount = scoped.XeCount + scoped.DmvCount;
                     deadlockCount = scoped.DeadlockCount;
                 }
             }

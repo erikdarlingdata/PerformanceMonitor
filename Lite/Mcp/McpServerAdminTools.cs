@@ -669,6 +669,11 @@ public sealed class McpServerAdminTools
             notes.Add("This server signs in with a credential profile, so the new settings were not tried first.");
         }
 
+        if (tested && AzureMasterFigures.AppliesTo(next.TestedEngineEdition, next.DatabaseName))
+        {
+            notes.Add(AzureMasterFigures.Detail);
+        }
+
         AppLogger.Info("MCP", $"{EditTool} saved server '{storage}': changed {string.Join(", ", passwordChanged ? changed.Append("password") : changed)}");
         return new JsonObject
         {

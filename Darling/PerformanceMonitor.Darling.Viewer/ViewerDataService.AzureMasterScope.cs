@@ -145,14 +145,14 @@ WHERE s.is_enabled
     }
 
     /// <summary>
-    /// The master's windowed XE blocking count and worst wait without the separately monitored databases'
-    /// events (<see cref="PgFactCollector.BlockingSqlSkippingSeparate"/>, the read the service's analysis uses).
+    /// The master's windowed blocking without the separately monitored databases
+    /// (<see cref="AzureMasterBlockingSql.ScopedBlockingSql"/>, the read the service's server summary uses).
     /// </summary>
-    private async Task<(int Count, long MaxWaitMs)> ReadScopedBlockingAsync(
+    private async Task<(int XeCount, long XeMaxWaitMs, int DmvCount, long DmvMaxWaitMs, long PeakSnapshotWaitMs)> ReadScopedBlockingAsync(
         int serverId, DateTime start, DateTime end, IReadOnlyList<string> separate, CancellationToken cancellationToken)
     {
         await ScopeReadStageAsync("blocking");
-        await using var command = _dataSource.CreateCommand(PgFactCollector.BlockingSqlSkippingSeparate);
+        await using var command = _dataSource.CreateCommand(AzureMasterBlockingSql.ScopedBlockingSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
@@ -162,12 +162,15 @@ WHERE s.is_enabled
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         if (!await reader.ReadAsync(cancellationToken))
         {
-            return (0, 0);
+            return (0, 0, 0, 0, 0);
         }
 
         return (
             reader.IsDBNull(0) ? 0 : Convert.ToInt32(reader.GetValue(0)),
-            reader.IsDBNull(2) ? 0L : Convert.ToInt64(reader.GetValue(2)));
+            reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1)),
+            reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2)),
+            reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
+            reader.IsDBNull(4) ? 0L : Convert.ToInt64(reader.GetValue(4)));
     }
 
     /// <summary>The master's windowed deadlock count without the deadlocks wholly in the separately monitored databases.</summary>
@@ -186,14 +189,17 @@ WHERE s.is_enabled
 WITH " + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
         @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_blocked_process_reports
+    WHERE server_id = $1 AND event_time > $2 AND event_time <= $3 AND collection_time >= $4", new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
+        BlockingWaits.SqlDialect.Postgres, "dmv_waits",
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
     WHERE server_id = $1 AND event_time > $2 AND event_time <= $3 AND collection_time >= $4", new[] { "session_scope" }) + @"
 SELECT
-    (SELECT COUNT(*) FROM xe_waits),
+    " + BlockingWaits.ChosenWaitCountSql("xe_waits", "dmv_waits", new[] { "session_scope" }) + @",
     (SELECT COUNT(*) FROM v_deadlocks WHERE server_id = $1 AND deadlock_time > $2 AND deadlock_time <= $3 AND collection_time >= $4)";
 
     /// <summary>
     /// What the fleet totals over-count for Azure SQL Database masters with separately monitored databases: per master, its unscoped
-    /// report waits and deadlocks minus its scoped ones. Its snapshot waits count the same in both.
+    /// blocking waits and deadlocks minus its scoped ones.
     /// </summary>
     private async Task<(long Blocking, long Deadlocks)> ReadFleetMasterOvercountAsync(
         DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
@@ -240,7 +246,7 @@ SELECT
                fallback its own card takes; the other masters are still scoped. */
             try
             {
-                long xe, dead;
+                long waits, dead;
                 await ScopeReadStageAsync("unscoped");
                 await using (var command = _dataSource.CreateCommand(FleetMasterUnscopedSql))
                 {
@@ -255,7 +261,7 @@ SELECT
                         continue;
                     }
 
-                    xe = Convert.ToInt64(reader.GetValue(0));
+                    waits = Convert.ToInt64(reader.GetValue(0));
                     dead = Convert.ToInt64(reader.GetValue(1));
                 }
 
@@ -264,7 +270,7 @@ SELECT
                 /* The fleet totals' statement and these reads are separate statements, so an event landing
                    between them can make one master's term briefly off by that event. The caller clamps the final total at
                    zero, so a race can shave a count by an event but never drive a total below zero. */
-                blocking += xe - scoped.Count;
+                blocking += waits - scoped.XeCount - scoped.DmvCount;
                 deadlocks += dead - scopedDead;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
