@@ -403,19 +403,24 @@ public sealed class WebDataStartNoteLiveTests
         }
     }
 
-    /// <summary>#13455: a read of stored differences, by the start of the collector's runs in a period of six hours. The first difference covers a gap
-    /// of up to an hour. Rows from before the first logged run say that only the log is short.</summary>
+    /// <summary>#13455: a read of stored differences, by the collector's runs around the start of the earlier period of Compare. The first difference
+    /// covers a gap of up to an hour since the run before it, also one from before the period. Rows in the gap say that only the log is short.</summary>
     [Theory]
-    [InlineData(0.5, false, false)]
-    [InlineData(1.5, false, true)]
-    [InlineData(3, true, false)]
-    public async Task ALateFirstRun_IsNamed_OnlyWhenTheStoredDifferencesMissTheGap_AgainstDevPostgres(double lateHours, bool onlyTheLog, bool named)
+    [InlineData(6, 0, 0.5, false, false)]
+    [InlineData(6, 0, 1.5, false, true)]
+    [InlineData(6, 1, 0.5, false, true)]
+    [InlineData(1, 0, 0.5, false, false)]
+    [InlineData(1, 1, 0.5, false, true)]
+    [InlineData(6, 0, 3, true, false)]
+    [InlineData(6, 1, 0.5, true, false)]
+    public async Task ALateFirstRun_IsNamed_OnlyWhenTheStoredDifferencesMissTheGap_AgainstDevPostgres(
+        int periodHours, double offBeforeHours, double lateHours, bool onlyTheLog, bool named)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await Store.CreateAsync(ct);
         const int id = -496773;
         const string name = "web-data-start-late-run";
-        var start = store.End.AddHours(-6);
+        var start = store.End.AddHours(-2 * periodHours);
         await store.SeedTableAsync("pg_statement_stats", id, name, store.End.AddDays(-3), store.End.AddDays(-3), ct, runsCollector: "pg_statement_stats");
         foreach (var sql in new[]
         {
@@ -426,16 +431,20 @@ public sealed class WebDataStartNoteLiveTests
         {
             await using var set = store.DataSource.CreateCommand(sql);
             set.Parameters.AddWithValue(id);
-            set.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            set.Parameters.AddWithValue(DateTime.SpecifyKind(start.AddHours(-offBeforeHours), DateTimeKind.Unspecified));
             set.Parameters.AddWithValue(DateTime.SpecifyKind(start.AddHours(lateHours), DateTimeKind.Unspecified));
             await set.ExecuteNonQueryAsync(ct);
         }
 
-        var answer = (await store.AskWebAsync("get_pg_top_queries", name, 6, store.End, ct)).AsObject();
+        var answer = (await store.AskWebAsync("get_pg_top_queries", name, periodHours, start.AddHours(periodHours), ct)).AsObject();
+        var later = await store.AskWebAsync("get_pg_top_queries", name, periodHours, store.End, ct);
+        var text = PgCompareWebBehaviourTests.RunServed(new() { ["get_pg_top_queries"] = (answer.ToJsonString(), later.ToJsonString()) }, periodHours)["queries"];
 
         Assert.NotEmpty(answer["queries"]!.AsArray());
         Assert.Equal(named, answer.ContainsKey("first_sample_utc"));
-        Assert.Equal(!named, answer["range_start_held"]?.GetValue<bool>() == true);
+        Assert.Equal(named, text.Contains("only part of the earlier period: its data starts at", StringComparison.Ordinal));
+        /* An hour is too short for the check that the range is held. */
+        Assert.Equal(!named && periodHours > 1, answer["range_start_held"]?.GetValue<bool>() == true);
         Assert.Null(answer["window_truncated"]);
     }
 

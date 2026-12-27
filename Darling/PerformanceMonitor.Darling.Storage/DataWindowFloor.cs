@@ -506,27 +506,33 @@ public static class DataWindowFloor
     }
 
     /// <summary>
-    /// #13455: one server's first good run in [start, end] when it comes more than <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> after the
-    /// start, else null. For a table of stored differences: the difference after a longer gap is stored as 0, after a shorter one it covers the gap.
-    /// A row stored before that says the collector ran and the log is the shorter of the two, so there is no gap to report.
+    /// #13455: one server's first good run in [start, end], or null when it comes within two collection intervals or <paramref name="minimumGap"/> of the
+    /// start, or no more than <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> after the run before it. For a table of stored differences: after
+    /// a longer gap the difference is stored as 0. A row stored in that gap says that only the log is short, so there is none to report.
     /// </summary>
     public static async Task<DateTime?> FirstRunAfterGapAsync(
-        NpgsqlDataSource postgres, Source source, int serverId, DateTime startUtc, DateTime endUtc, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, Source source, int serverId, DateTime startUtc, DateTime endUtc, TimeSpan minimumGap, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(source);
 
         var schema = PgSchemaGenerator.CollectSchema;
         var collector = source.CollectorName?.ToLowerInvariant() ?? throw new ArgumentException("the source names no collector.", nameof(source));
+        var minutes = CollectorScheduleDefaults.All.TryGetValue(collector, out var entry) ? entry.FrequencyMinutes : 0;
+        var runs = $"FROM {schema}.collection_log WHERE server_id = $1 AND collector_name = '{collector}'{GoodRunClause(true)}";
+        /* The bounds that name only parameters let the planner leave out the other chunks. */
         await using var command = postgres.CreateCommand(
-            $"SELECT f.t FROM (SELECT collection_time AS t FROM {schema}.collection_log WHERE server_id = $1 AND collector_name = '{collector}'"
-            + $" AND collection_time >= $2 AND collection_time <= $3{GoodRunClause(true)} ORDER BY collection_time LIMIT 1) AS f"
-            + $" WHERE f.t > $2 + $4 AND NOT EXISTS (SELECT 1 FROM {schema}.{source.Relation} AS r"
-            + $" WHERE r.server_id = $1 AND r.{source.TimeColumn} >= $2 AND r.{source.TimeColumn} <= $3 AND r.{source.TimeColumn} < f.t - $4)");
+            $"SELECT f.t FROM (SELECT collection_time AS t {runs} AND collection_time >= $2 AND collection_time <= $3 ORDER BY collection_time LIMIT 1) AS f"
+            + $" CROSS JOIN (SELECT GREATEST(make_interval(mins => 2 * {IntervalSql(collector, minutes, "$1")}), $4) AS late) AS m"
+            + " WHERE f.t > $2 + m.late"
+            + $" AND NOT EXISTS (SELECT 1 {runs} AND collection_time >= $2 - $5 AND collection_time < $2 AND collection_time >= f.t - $5)"
+            + $" AND NOT EXISTS (SELECT 1 FROM {schema}.{source.Relation} AS r WHERE r.server_id = $1 AND r.{source.TimeColumn} >= $2 - $5 AND r.{source.TimeColumn} <= $3"
+            + $" AND r.{source.TimeColumn} >= LEAST($2, f.t - $5) AND r.{source.TimeColumn} < f.t - m.late)");
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(minimumGap);
         command.Parameters.AddWithValue(TimeSpan.FromSeconds(CollectorDeltaCalculator.DefaultMaxGapSeconds));
         return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
     }

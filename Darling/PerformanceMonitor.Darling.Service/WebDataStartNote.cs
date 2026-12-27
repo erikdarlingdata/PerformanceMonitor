@@ -15,7 +15,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -459,7 +458,8 @@ internal static class WebDataStartNote
 
     /// <summary>
     /// #13455: the reads whose figures are differences between the samples inside the window, so what ran before the first of them is not in
-    /// the figures. Every run stores a row, so a late first sample is a gap in collection.
+    /// the figures. A run stores a row, so a late first sample is a gap in collection. Only <c>get_pg_wait_sampling</c> has no row before the
+    /// first wait it ever counted: there the date is that wait's, although the collector ran before it.
     /// </summary>
     internal static readonly IReadOnlySet<string> FirstSampleReads = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -1035,7 +1035,7 @@ internal static class WebDataStartNote
            would say so (the capped list above does not use the probe and keeps its note at any length). Only the first sample
            or run of a DatesLateStart answer is looked up then. */
         var withinSlack = TimeSpan.FromHours(hours) <= DurationTrendRouting.TruncationSlack;
-        var datesLateStart = DatesLateStart(tool, hours, payload);
+        var datesLateStart = DatesLateStart(tool, payload);
         if (withinSlack && !datesLateStart)
         {
             return result;
@@ -1128,29 +1128,22 @@ internal static class WebDataStartNote
         }
     }
 
-    /* #13455: whether a late first sample or run would change what the answer's figures cover. Performance Insights rows come from another
-       table. A window no longer than the gap that a stored difference covers cannot start late. */
-    private static bool DatesLateStart(string tool, double hours, JsonObject payload) =>
+    /* #13455: whether a late first sample or run would change what the answer's figures cover. Performance Insights rows come from another table. */
+    private static bool DatesLateStart(string tool, JsonObject payload) =>
         !IsNothingFoundStatus(tool, payload)
-        && (FirstSampleReads.Contains(tool)
-            ? TextOf(payload, "source") != "performance_insights"
-            : FirstRunReads.Contains(tool) && TimeSpan.FromHours(hours).TotalSeconds > CollectorDeltaCalculator.DefaultMaxGapSeconds);
+        && (FirstRunReads.Contains(tool) || (FirstSampleReads.Contains(tool) && TextOf(payload, "source") != "performance_insights"));
 
     /// <summary>#13455: the first sample in the window (<see cref="FirstSampleReads"/>) or the first run (<see cref="FirstRunReads"/>) when it comes
-    /// late, else null. Up to a twentieth of the window, a gap before a first sample is too small to move an hourly rate.</summary>
+    /// late, else null. Up to a twentieth of the window, a gap is too small to move an hourly rate.</summary>
     private static async Task<DateTime?> LateStartAsync(NpgsqlDataSource postgres, string tool, Probe probe, DateTime windowStart, CancellationToken cancellationToken)
     {
-        if (FirstRunReads.Contains(tool))
-        {
-            return await DataWindowFloor.FirstRunAfterGapAsync(
-                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
-        }
-
         var twentieth = (probe.WindowEnd - windowStart) / 20;
-        return await DataWindowFloor.FirstSampleAfterGapAsync(
-            postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd,
-            twentieth < DurationTrendRouting.TruncationSlack ? twentieth : DurationTrendRouting.TruncationSlack,
-            StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+        var minimumGap = twentieth < DurationTrendRouting.TruncationSlack ? twentieth : DurationTrendRouting.TruncationSlack;
+        return FirstRunReads.Contains(tool)
+            ? await DataWindowFloor.FirstRunAfterGapAsync(
+                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, minimumGap, StorageCommandDeadlines.McpReadSeconds, cancellationToken)
+            : await DataWindowFloor.FirstSampleAfterGapAsync(
+                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, minimumGap, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
     }
 
     private static void AddDataStart(JsonObject into, DateTime start, DateTime windowStart, DateTime windowEnd)
