@@ -143,7 +143,8 @@ export function peopleOutcome(res) {
 const listOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "this page lists people only", "To add or change a person", adminWritesOff);
 const CAN_DECIDE =
   "A grant names what a person may do on one server, one tag or all servers. An approve grant covers only the action kinds it names. " +
-  "The other grants are not read yet. An administrator sign-in with no person can approve only on a route that lets one person approve alone. " +
+  "It counts on the web page and in Slack. The other grants count in Slack: asking the agent, requesting Level 2 changes or server actions, " +
+  "undoing agent changes, deciding agent notes and giving report feedback. An administrator sign-in with no person can approve only on a route that lets one person approve alone. " +
   "Changes are recorded with your name.";
 const KEY_NOTE =
   "Your sign-in key. An administrator uses it to link this sign-in to your name. Knowing it signs nobody in.";

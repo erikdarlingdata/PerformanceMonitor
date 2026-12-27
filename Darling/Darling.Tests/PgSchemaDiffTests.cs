@@ -295,12 +295,38 @@ public class PgSchemaDiffTests
     {
         var before = T(1, "t", Table(columns: [Col(1, "a")]));
         var after = T(1, tableName, Table(columns: [Col(1, column)]));
+        // The hash is of catalog columns that hold no table or column name, so only a change of the index itself changes it.
+        var hash = valid && expected != "altered ix" ? Index("on t (a)") : "changed";
         var result = Run(
             [before, Obj("index", 2, "ix", Index("on t (a)"), before)],
-            [after, Obj("index", 2, "ix", Index("on " + tableName + " (" + column + ") x", valid), after)]);
+            [after, Obj("index", 2, "ix", Index("on " + tableName + " (" + column + ") x", valid), after) with { Hash = hash }]);
 
         Assert.Equal(expected, Summary(result));
-        Assert.Contains(result.Upserts, o => o.Name == "ix");
+        Assert.Equal(column == "a", result.Upserts.Any(o => o.Name == "ix"));
+    }
+
+    [Theory]
+    [InlineData(false, "altered p; renamed a_old")]
+    [InlineData(true, "")]
+    public void PartitionUnderAnotherParentOfTheSameName_IsARow_UnlessTheParentWasCreatedAgain(bool recreated, string expected)
+    {
+        var a = T(1, "a");
+        var b = T(3, "b");
+        var part = Part(2, "p", a);
+        var newA = T(recreated ? 4 : 3, "a");
+        var after = Part(2, "p", newA);
+        var result = recreated
+            ? Run([a, part], [newA, after])
+            : Run([a, b, part], [a with { Name = "a_old" }, newA, after]);
+
+        var rows = Summary(result).Split("; ").Where(r => r != "renamed a").Order(StringComparer.Ordinal);
+        Assert.Equal(expected, string.Join("; ", rows));
+        if (!recreated)
+        {
+            var parent = Assert.Single(Detail(result, "p", "altered").GetProperty("properties_changed").EnumerateArray());
+            Assert.Equal("public.a_old", parent.GetProperty("from").GetString());
+            Assert.Equal("public.a", parent.GetProperty("to").GetString());
+        }
     }
 
     [Fact]
@@ -310,7 +336,7 @@ public class PgSchemaDiffTests
         var after = before with { Schema = "other" };
         var index = Obj("index", 2, "ix", Index("public"), before);
         var result = Run(
-            [before, index], [after, Obj("index", 2, "ix", Index("other"), after, "other")]);
+            [before, index], [after, Obj("index", 2, "ix", Index("other"), after, "other") with { Hash = index.Hash }]);
 
         Assert.Equal("renamed t", Summary(result));
     }

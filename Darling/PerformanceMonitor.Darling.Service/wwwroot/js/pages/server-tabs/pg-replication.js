@@ -34,6 +34,7 @@ export function pgPatroniNote(data) {
   const lines = [];
   if (data.paused === true) lines.push("Failover is paused.");
   if (data.stale === true) lines.push("Last read " + localTime(data.collected_at) + ", more than 5 minutes ago.");
+  else if (data.collected_at) lines.push("Read at " + localTime(data.collected_at) + ".");
   if (data.last_error) lines.push(data.last_error);
   return lines.length ? lines.join(" ") : null;
 }

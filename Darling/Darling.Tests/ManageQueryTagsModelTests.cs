@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -65,6 +66,34 @@ public sealed class ManageQueryTagsModelTests
         Assert.Equal(" (0 hand, 1 rule)", ManageQueryTagsModel.CountsSuffix(tagId, (await model.ReadSnapshotAsync()).Assignments, rules));
         Assert.Equal(" (0 hand)", ManageQueryTagsModel.CountsSuffix(tagId, [], null));
     }
+
+    /// <summary>#13504: a row that someone moved to another tag is not removed from that tag.</summary>
+    [Fact]
+    public async Task RemovingARowThatMovedToAnotherTag_DeletesNothing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var model = new ManageQueryTagsModel(source, 30, readOnly: false);
+        await model.CreateTagAsync("alpha", null);
+        await model.CreateTagAsync("beta", null);
+        var tags = (await model.ReadSnapshotAsync()).Tags;
+        var alpha = tags.Single(t => t.Name == "alpha").Id;
+        var beta = tags.Single(t => t.Name == "beta").Id;
+        const string hash = "0x00000000000000AB";
+        Assert.True((await model.AssignAsync(alpha, "hash", hash, null, null, null, null, null)).Ok);
+        var shown = Assert.Single((await model.ReadSnapshotAsync()).Assignments);
+        Assert.True((await model.AssignAsync(beta, "hash", hash, null, null, null, null, null)).Ok);
+
+        var stale = await model.UnassignAsync(shown);
+
+        Assert.False(stale.Ok);
+        var moved = Assert.Single((await model.ReadSnapshotAsync()).Assignments);
+        Assert.Equal(beta, moved.TagId);
+        Assert.True((await model.UnassignAsync(moved)).Ok);
+        Assert.Empty((await model.ReadSnapshotAsync()).Assignments);
+    }
+
     /// <summary>#12805: an edit is written only over the rule that was opened.</summary>
     [Fact]
     public async Task ARuleSave_RefusesAnotherOrADeletedRule()

@@ -65,6 +65,22 @@ const cutModel = mod.buildTimeline({ ...answers, alerts: data({ alerts: [
   { alert_time: T(10), metric_name: "High CPU", severity: "critical" },
   { alert_time: T(-5), metric_name: "Too Early", severity: "critical" },
 ], truncated: true }) }, window);
+/* #13525: the replies of the three capped lists that say they were cut, and the same rows from replies that say they were not. */
+const cappedRows = (truncated) => {
+  const rows = mod.buildTimeline({ ...answers,
+    blocking: data({ chains: [{ captured_at: T(2), root_pid: 77, root_backend_id: "11", total_victims: 3 }], truncated }),
+    deadlocks: data({ deadlocks: [{ occurred_at: T(2) }], truncated }),
+    config: data({ changes: [{ changed_at: T(2), name: "work_mem", new_value: "64" }], truncated }),
+  }, window).rows;
+  return ["blocking", "deadlocks", "config"].map((key) => rows.find((r) => r.key === key).capNote);
+};
+/* #13525: a one_per_root reply, worst first. PID 77 was used by two backends, and a root with backend id 0 is known by its PID. */
+const sampledRoots = mod.buildTimeline({ ...answers, blocking: data({ one_per_root: true, chains: [
+  { captured_at: T(9), root_pid: 77, root_backend_id: "11", total_victims: 5 },
+  { captured_at: T(4), root_pid: 77, root_backend_id: "12", total_victims: 3 },
+  { captured_at: T(6), root_pid: 0, root_backend_id: "0", total_victims: 2 },
+  { captured_at: T(7), root_pid: 88, root_backend_id: "0", total_victims: 1 },
+] }) }, window).rows.find((r) => r.key === "blocking").markers;
 /* #12904: a page whose only runs fell before a picked start is a data answer with no events. */
 const noRuns = mod.buildTimeline({ ...answers, vacuum: data({ events: [] }) }, window).rows.find((r) => r.key === "autovacuum");
 /* #13135: the full payload with no event, for a range nobody watched and for a quiet one. */
@@ -124,6 +140,9 @@ console.log(JSON.stringify({
   checkpoints: { timed: strip("checkpoints").series[0].points.length, requested: strip("checkpoints").series[1].points.length },
   restarts: row("restarts").markers.map((m) => m.text),
   blocking: row("blocking").markers.map((m) => m.text),
+  cappedLists: { cut: cappedRows(true), whole: cappedRows(false), limits: ["blocking", "deadlocks", "config"].map((key) => mod.TIMELINE_READ_PARAMS[key].limit ?? null) },
+  asksOnePerRoot: mod.TIMELINE_READ_PARAMS.blocking.one_per_root ?? false,
+  sampledRoots: sampledRoots.map((m) => new Date(m.t).getUTCMinutes() + ": " + m.text),
   deadlocks: { n: row("deadlocks").markers.length, note: row("deadlocks").note, status: row("deadlocks").status },
   config: { n: row("config").markers.length, note: row("config").note },
   logs: { n: row("logs").markers.length, capNote: row("logs").capNote },

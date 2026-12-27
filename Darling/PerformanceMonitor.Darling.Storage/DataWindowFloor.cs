@@ -477,6 +477,94 @@ public static class DataWindowFloor
 
     private static string GoodRunClause(bool goodRunsOnly) => goodRunsOnly ? $" AND {CollectorWatchRules.GoodRunPredicateSql}" : string.Empty;
 
+    /* A collector's interval in minutes, as SQL: the server's override, the fleet's, or the default. An on-load collector (0) counts as a day. */
+    private static string IntervalSql(string collector, int minutes, string serverId) =>
+        $"COALESCE(NULLIF(COALESCE((SELECT LEAST(o.frequency_minutes, {CollectorScheduleDefaults.MaxFrequencyMinutes}) FROM config.config_collector_schedules AS o WHERE (o.server_id = {serverId} OR o.server_id IS NULL) AND lower(o.collector_name) = '{collector}' AND o.frequency_minutes >= 0 ORDER BY o.server_id NULLS LAST LIMIT 1), {minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)}), 0), 1440)";
+
+    /// <summary>
+    /// #13455: one server's first row in [start, end] when it comes later than two collection intervals and <paramref name="minimumGap"/>
+    /// after the start, else null. For a table that gets a row on every run. One index descent.
+    /// </summary>
+    public static async Task<DateTime?> FirstSampleAfterGapAsync(
+        NpgsqlDataSource postgres, Source source, int serverId, DateTime startUtc, DateTime endUtc, TimeSpan minimumGap, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(source);
+
+        var collector = source.CollectorName?.ToLowerInvariant() ?? throw new ArgumentException("the source names no collector.", nameof(source));
+        var minutes = CollectorScheduleDefaults.All.TryGetValue(collector, out var entry) ? entry.FrequencyMinutes : 0;
+        await using var command = postgres.CreateCommand(
+            $"SELECT f.t FROM (SELECT r.{source.TimeColumn} AS t FROM {PgSchemaGenerator.CollectSchema}.{source.Relation} AS r"
+            + $" WHERE r.server_id = $1 AND r.{source.TimeColumn} >= $2 AND r.{source.TimeColumn} <= $3 ORDER BY r.{source.TimeColumn} LIMIT 1) AS f"
+            + $" WHERE f.t > $2 + GREATEST(make_interval(mins => 2 * {IntervalSql(collector, minutes, "$1")}), $4)");
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(minimumGap);
+        return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
+    }
+
+    /// <summary>
+    /// #13455: one server's first good run in [start, end], or null when it comes within two collection intervals or <paramref name="minimumGap"/> of the
+    /// start, or no more than <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> after the run before it. For a table of stored differences: after
+    /// a longer gap the difference is stored as 0. A row stored in that gap says that only the log is short, so there is none to report.
+    /// </summary>
+    public static async Task<DateTime?> FirstRunAfterGapAsync(
+        NpgsqlDataSource postgres, Source source, int serverId, DateTime startUtc, DateTime endUtc, TimeSpan minimumGap, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(source);
+
+        var schema = PgSchemaGenerator.CollectSchema;
+        var collector = source.CollectorName?.ToLowerInvariant() ?? throw new ArgumentException("the source names no collector.", nameof(source));
+        var minutes = CollectorScheduleDefaults.All.TryGetValue(collector, out var entry) ? entry.FrequencyMinutes : 0;
+        var runs = $"FROM {schema}.collection_log WHERE server_id = $1 AND collector_name = '{collector}'{GoodRunClause(true)}";
+        /* The bounds that name only parameters let the planner leave out the other chunks. */
+        await using var command = postgres.CreateCommand(
+            $"SELECT f.t FROM (SELECT collection_time AS t {runs} AND collection_time >= $2 AND collection_time <= $3 ORDER BY collection_time LIMIT 1) AS f"
+            + $" CROSS JOIN (SELECT GREATEST(make_interval(mins => 2 * {IntervalSql(collector, minutes, "$1")}), $4) AS late) AS m"
+            + " WHERE f.t > $2 + m.late"
+            + $" AND NOT EXISTS (SELECT 1 {runs} AND collection_time >= $2 - $5 AND collection_time < $2 AND collection_time >= f.t - $5)"
+            + $" AND NOT EXISTS (SELECT 1 FROM {schema}.{source.Relation} AS r WHERE r.server_id = $1 AND r.{source.TimeColumn} >= $2 - $5 AND r.{source.TimeColumn} <= $3"
+            + $" AND r.{source.TimeColumn} >= LEAST($2, f.t - $5) AND r.{source.TimeColumn} < f.t - m.late)");
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(minimumGap);
+        command.Parameters.AddWithValue(TimeSpan.FromSeconds(CollectorDeltaCalculator.DefaultMaxGapSeconds));
+        return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
+    }
+
+    /// <summary>
+    /// #13575: one server's last row (or, with <paramref name="runs"/>, last good run) in [start, end] when it comes more than two collection intervals
+    /// and <paramref name="minimumGap"/> before the end, else null. Null too when the window holds none. One index descent.
+    /// </summary>
+    public static async Task<DateTime?> LastSampleBeforeGapAsync(
+        NpgsqlDataSource postgres, Source source, int serverId, DateTime startUtc, DateTime endUtc, TimeSpan minimumGap, bool runs, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(source);
+
+        var schema = PgSchemaGenerator.CollectSchema;
+        var collector = source.CollectorName?.ToLowerInvariant() ?? throw new ArgumentException("the source names no collector.", nameof(source));
+        var minutes = CollectorScheduleDefaults.All.TryGetValue(collector, out var entry) ? entry.FrequencyMinutes : 0;
+        var time = runs ? "collection_time" : source.TimeColumn;
+        var from = runs ? $"{schema}.collection_log" : $"{schema}.{source.Relation}";
+        var only = runs ? $" AND r.collector_name = '{collector}'{GoodRunClause(true)}" : string.Empty;
+        await using var command = postgres.CreateCommand(
+            $"SELECT f.t FROM (SELECT r.{time} AS t FROM {from} AS r"
+            + $" WHERE r.server_id = $1{only} AND r.{time} >= $2 AND r.{time} <= $3 ORDER BY r.{time} DESC LIMIT 1) AS f"
+            + $" WHERE f.t < $3 - GREATEST(make_interval(mins => 2 * {IntervalSql(collector, minutes, "$1")}), $4)");
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(minimumGap);
+        return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
+    }
+
     /* #12846: firstRun (the collector's first run in the window), or NULL (which GREATEST ignores). Both log reads are bounded by
        constants around $2, so the planner prunes every other chunk. The names and intervals come from the catalog, never a caller. */
     private static string FirstRunSql(string collector, string firstRun, string goodRun)
@@ -486,7 +574,7 @@ public static class DataWindowFloor
         /* An on-load collector (0), by default or by override, runs about once a day. */
         var period = minutes == 0 ? 1440 : minutes;
         var lookback = Math.Max(2 * period, 1440).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var interval = $"COALESCE(NULLIF(COALESCE((SELECT LEAST(o.frequency_minutes, {CollectorScheduleDefaults.MaxFrequencyMinutes}) FROM config.config_collector_schedules AS o WHERE (o.server_id = s.server_id OR o.server_id IS NULL) AND lower(o.collector_name) = '{collector}' AND o.frequency_minutes >= 0 ORDER BY o.server_id NULLS LAST LIMIT 1), {minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)}), 0), 1440)";
+        var interval = IntervalSql(collector, minutes, "s.server_id");
         var from = $"$2 - make_interval(mins => {lookback})";
         return $"CASE WHEN NOT EXISTS (SELECT 1 FROM {schema}.collection_log AS g WHERE g.server_id = s.server_id AND g.collector_name = '{collector}' AND g.collection_time >= {from} AND g.collection_time <= $2{goodRun})"
             + $" AND EXISTS (SELECT 1 FROM {schema}.collection_log AS p WHERE p.server_id = s.server_id AND p.collection_time >= {from} AND p.collection_time <= $2 - make_interval(mins => {period.ToString(System.Globalization.CultureInfo.InvariantCulture)}))"

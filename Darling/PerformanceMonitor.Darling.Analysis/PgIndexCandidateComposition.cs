@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
@@ -31,7 +32,7 @@ public static class PgIndexCandidateComposition
     /// <summary>One source's state: <c>used</c> (it supplied rows), <c>empty</c> (it read clean and found none), <c>not_collected</c>, <c>precondition</c> or <c>unavailable</c>.</summary>
     /// <param name="CapturedAt">When the rows were captured: the newest <c>pg_index_gaps</c> capture, or the newest predicate row (#12317). Null when the source supplied none.</param>
     /// <param name="Truncated">True for a source cut at <paramref name="Cap"/> rows: what is built from it covers the busiest rows only.</param>
-    public sealed record SourceResult(string Name, string State, string? Reason, int Rows, DateTime? CapturedAt = null, bool Truncated = false, int? Cap = null);
+    public sealed record SourceResult(string Name, string State, string? Reason, int Rows, DateTime? CapturedAt = null, bool Truncated = false, int? Cap = null, bool PartlyWatched = false);
 
     /// <summary>Answers for a source that returned no rows: <c>not_collected</c>, <c>precondition</c>, <c>empty</c> or <c>unavailable</c>, never <c>used</c>. The collector is the one that feeds the source.</summary>
     public delegate Task<SourceResult> MissResolver(string source, string collector, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken);
@@ -54,6 +55,30 @@ public static class PgIndexCandidateComposition
     /// <summary>For stored predicates without a clean run: a run that could not read every database logs a note, so this is not an all-clear.</summary>
     public const string NoStoredPredicateNamesOne =
         "The predicates stored in the window name no candidate, but no run in it is logged as complete, so a database can be missing from them.";
+
+    private static async Task<bool> HasCompleteRunAsync(
+        NpgsqlDataSource postgres, int serverId, string collector, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(CollectorOutcomeStatements.CleanRunInWindowSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collector });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime;
+    }
+
+    /// <summary>A source that found nothing, under the verdict on its collector's runs over the range: a range not watched whole is no all-clear.</summary>
+    public static SourceResult Watched(SourceResult quiet, WatchVerdict verdict)
+    {
+        ArgumentNullException.ThrowIfNull(quiet);
+        ArgumentNullException.ThrowIfNull(verdict);
+        if (verdict.IsAllClear)
+            return quiet;
+
+        var partly = verdict.Kind == WatchKind.PartlyWatched;
+        return quiet with { State = partly ? "empty" : "unavailable", Reason = $"{quiet.Reason} {verdict.Sentence}", PartlyWatched = partly };
+    }
 
     public static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture) : null;
@@ -96,7 +121,13 @@ public static class PgIndexCandidateComposition
             if (foreignKeys.Count == 0 && gaps.Count > 0)
             {
                 var none = new SourceResult(PgIndexCandidates.SourceForeignKey, "empty", $"The pg_index_gaps capture of {Format(gaps.Max(g => g.CapturedAt))} lists no foreign key without an index.", 0, gaps.Max(g => g.CapturedAt));
-                sources.Add(watch is null ? none : await watch(none, ForeignKeyCollector, startUtc, endUtc, cancellationToken));
+                /* The rows of one database say nothing for a database the run could not read, which its log row notes (#13472). */
+                /* The clean run must be the one that stored these rows, not one of an earlier day. A run logs its end up to minutes after the stamp of its rows (GapsSql has the same slack). */
+                var captureStart = gaps.Max(g => g.CapturedAt).AddMinutes(-10);
+                if (!await HasCompleteRunAsync(postgres, serverId, ForeignKeyCollector, captureStart > startUtc ? captureStart : startUtc, endUtc, cancellationToken))
+                    sources.Add(none with { State = "unavailable", Reason = $"{none.Reason} That run is not logged as complete, so a database can be missing from it." });
+                else
+                    sources.Add(watch is null ? none : await watch(none, ForeignKeyCollector, startUtc, endUtc, cancellationToken));
             }
             else
             {

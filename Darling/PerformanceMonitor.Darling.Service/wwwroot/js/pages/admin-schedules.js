@@ -22,7 +22,8 @@ export const APPLY_ALL_CONFIRM = "Reset EVERY server to the fleet-wide default s
 export const RESET_CONFIRM = "Replace the current values with the built-in default frequencies and retention, and clear every run time?";
 export const RESET_SERVER_CONFIRM = "Remove this server's schedule overrides and run times, so it follows the all-servers schedule?";
 
-/* The chosen server and scope, the filters, and the edits not yet saved. Module scope, so the 60 s redraw keeps them. */
+/* The chosen server and scope, the filters, and the edits not yet saved. Module scope, so the 60 s redraw keeps them.
+   A draft belongs to its `server`: `server` changes only when the draft is empty (#13423). */
 const states = { server: "", draft: new Map() };
 const schedules = { server: "", find: "", disabledOnly: false, draft: new Map() };
 
@@ -49,6 +50,22 @@ const pickServer = (state, server, repaint) => (v, box) => {
   else go();
 };
 
+/* The server to draw. The chosen one gives way only when a list that was read lacks it and it has no unsaved edits (#13423). */
+function serverToDraw(state, servers, fallback) {
+  const stays = servers.failed || state.draft.size > 0 || servers.names.includes(state.server);
+  return state.server !== "" && stays ? state.server : fallback;
+}
+
+/* The picker's servers, with the one drawn even when the list lacks it. */
+const pickerNames = (servers, server) => (server === "" || servers.names.includes(server) ? servers.names : [server, ...servers.names]);
+
+/* Says why the server drawn may not be in the list, or null. */
+function serverListStrip(servers, server) {
+  if (servers.error) return errorStrip(servers.error);
+  if (servers.failed || server === "" || servers.names.includes(server)) return null;
+  return errorStrip(server + " is no longer in the server list. Your unsaved edits are still for " + server + ".");
+}
+
 /* What a write answered, as { message, isError }. */
 export function writeOutcome(res, saved) {
   if (!res || res.status === 0) return { message: (res && res.message) || "Could not reach the service.", isError: true };
@@ -68,7 +85,9 @@ async function redraw(state, repaint) {
 
 async function serverNames() {
   const res = await readTool("list_servers", {});
-  if (res.kind !== "data") return { error: res.kind === "error" ? res.message : null, expired: res.kind === "auth", names: [] };
+  if (res.kind !== "data") {
+    return { error: res.kind === "error" ? res.message : null, expired: res.kind === "auth", failed: res.kind !== "empty", names: [] };
+  }
   const list = Array.isArray(res.data) ? res.data : res.data.servers || [];
   return { names: list.map((s) => s.display_name || s.server_name).filter(Boolean).sort((a, b) => a.localeCompare(b)) };
 }
@@ -101,23 +120,27 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
   if (!isCurrent()) return;
   /* The session expired: the unsaved edits stay on screen. */
   if (servers.expired && states.draft.size) return;
-  if (servers.names.length === 0) {
+  const from = states.server;
+  const server = serverToDraw(states, servers, servers.names[0] || "");
+  if (server === "") {
     mount(body, [servers.error ? errorStrip(servers.error) : captionStrip("No servers are configured.")]);
     return;
   }
-  if (!servers.names.includes(states.server)) states.server = servers.names[0];
-  const server = states.server;
   const res = await apiGet("/api/database-states?server_name=" + encodeURIComponent(server));
-  if (!isCurrent() || states.server !== server || (res.kind === "auth" && states.draft.size)) return;
+  if (!isCurrent() || states.server !== from || (res.kind === "auth" && states.draft.size)) return;
+  /* An edit made during the read is for the server still on screen. */
+  if (server !== from && states.draft.size) return buildDatabaseStates(body, isCurrent, repaint);
+  states.server = server;
 
   states.shown = statusNode(states.message);
   const head = [
     captionStrip("The alert fires when a database leaves its expected state. Set (ignore) to never alert."),
     el("div", { class: "tag-field" }, [
       el("span", { class: "mute-label", text: "Server:" }),
-      select("Server", servers.names.map((n) => [n, n]), server, pickServer(states, server, repaint)),
+      select("Server", pickerNames(servers, server).map((n) => [n, n]), server, pickServer(states, server, repaint)),
     ]),
     states.shown,
+    serverListStrip(servers, server),
   ];
 
   if (res.kind !== "data" || !Array.isArray(res.data.databases)) {
@@ -142,12 +165,16 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     const choices = options.map((o) => [o, o]);
     if (!d.shownState) choices.unshift(["", NOT_SET]);
     const box = select("Expected state of " + d.database_name, choices, chosen, (v) => {
+      /* Another server was picked and its read is running: this row is on its way out. */
+      if (states.server !== server) return;
       if (v === d.shownState) states.draft.delete(d.database_name);
       else states.draft.set(d.database_name, v);
     });
     const reset = button("Reset", "reset-state", async () => {
-      states.draft.delete(d.database_name);
-      await write({ database_name: d.database_name, reset: true }, "Reset " + d.database_name + " to its last known state.");
+      if (states.server !== server) return;
+      const edit = states.draft.get(d.database_name);
+      const out = await write({ database_name: d.database_name, reset: true }, "Reset " + d.database_name + " to its last known state.");
+      if (!out.isError && states.server === server && states.draft.get(d.database_name) === edit) states.draft.delete(d.database_name);
       await redraw(states, repaint);
     });
     reset.setAttribute("title", "Reset to Last Known State");
@@ -165,7 +192,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     for (const [name, value] of edits) {
       const out = await write({ database_name: name, expected_state: value }, "Saved.");
       if (out.isError) break;
-      if (states.draft.get(name) === value) states.draft.delete(name);
+      if (states.server === server && states.draft.get(name) === value) states.draft.delete(name);
     }
     await redraw(states, repaint);
   }, true);
@@ -213,12 +240,15 @@ function keepsHistory(changes, collectors) {
 export async function buildCollectorSchedules(body, isCurrent, repaint) {
   const servers = await serverNames();
   if (!isCurrent() || (servers.expired && schedules.draft.size)) return;
-  if (schedules.server !== "" && !servers.names.includes(schedules.server)) schedules.server = "";
-  const server = schedules.server;
+  const from = schedules.server;
+  const server = serverToDraw(schedules, servers, "");
   const res = await apiGet("/api/collector-schedules" + (server ? "?server_name=" + encodeURIComponent(server) : ""));
-  if (!isCurrent() || schedules.server !== server || (res.kind === "auth" && schedules.draft.size)) return;
+  if (!isCurrent() || schedules.server !== from || (res.kind === "auth" && schedules.draft.size)) return;
+  /* An edit made during the read is for the scope still on screen. */
+  if (server !== from && schedules.draft.size) return buildCollectorSchedules(body, isCurrent, repaint);
+  schedules.server = server;
 
-  const scope = select("Scope", [["", "All servers (default schedule)"], ...servers.names.map((n) => [n, n])], server,
+  const scope = select("Scope", [["", "All servers (default schedule)"], ...pickerNames(servers, server).map((n) => [n, n])], server,
     pickServer(schedules, server, repaint));
   const find = el("input", { type: "text", class: "tag-input", "aria-label": "Find", "data-field": "schedule-find" });
   find.value = schedules.find;
@@ -233,7 +263,7 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
       el("label", {}, [disabledOnly, el("span", { text: " Disabled only" })]),
     ]),
     schedules.shown,
-    servers.error ? errorStrip(servers.error) : null,
+    serverListStrip(servers, server),
   ];
 
   if (res.kind !== "data" || !Array.isArray(res.data.collectors)) {
@@ -246,6 +276,7 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
   const rows = res.data.collectors.map((c) => {
     const edits = () => schedules.draft.get(c.collector) || {};
     const edit = (field, value, same = String(value) === String(c[field])) => {
+      if (schedules.server !== server) return;
       const next = { ...edits() };
       if (same) delete next[field];
       else next[field] = value;
@@ -322,6 +353,15 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     return schedules.message;
   };
   const scopeBody = server ? { server_name: server } : {};
+  /* Drops the fields a write covered. A field edited during the write stays, and so do another server's edits. */
+  const dropSent = (sent) => {
+    if (schedules.server !== server) return;
+    for (const [collector, draft] of sent) {
+      const left = Object.entries(schedules.draft.get(collector) || {}).filter(([field, value]) => value !== draft[field]);
+      if (left.length) schedules.draft.set(collector, Object.fromEntries(left));
+      else schedules.draft.delete(collector);
+    }
+  };
 
   const save = button("Save", "save-schedules", async () => {
     const sent = [...schedules.draft];
@@ -332,23 +372,26 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     else if (!keepsHistory(built.map((b) => b.change), res.data.collectors)) return;
     else {
       const out = await post("PUT", "/api/collector-schedules", { ...scopeBody, changes: built.map((b) => b.change) }, "Saved. The service applies it on its next reload.");
-      /* An edit made during the write is a new object, so it stays. */
-      if (!out.isError) for (const [collector, draft] of sent) if (schedules.draft.get(collector) === draft) schedules.draft.delete(collector);
+      if (!out.isError) dropSent(sent);
     }
     await redraw(schedules, repaint);
   }, true);
 
   const reset = button("Reset to Defaults", "reset-schedules", async () => {
+    /* Another scope was picked and its read is running: this button is on its way out (#13593). */
+    if (schedules.server !== server) return;
     if (!window.confirm(server ? RESET_SERVER_CONFIRM : RESET_CONFIRM)) return;
+    const sent = [...schedules.draft];
     const out = await post("POST", "/api/collector-schedules/reset", scopeBody, "Reset.");
-    if (!out.isError) schedules.draft.clear();
+    if (!out.isError) dropSent(sent);
     await redraw(schedules, repaint);
   });
 
   const applyAll = button("Apply Default to All Servers", "apply-default-to-all", async () => {
     if (!window.confirm(APPLY_ALL_CONFIRM)) return;
+    const sent = [...schedules.draft];
     const out = await post("POST", "/api/collector-schedules/apply-default-to-all", {}, "Every server now follows the all-servers schedule.");
-    if (!out.isError) schedules.draft.clear();
+    if (!out.isError) dropSent(sent);
     await redraw(schedules, repaint);
   });
 

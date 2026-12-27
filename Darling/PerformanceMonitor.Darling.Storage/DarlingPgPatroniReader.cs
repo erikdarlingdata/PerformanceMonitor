@@ -14,7 +14,7 @@ using Npgsql;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>Reads the two Patroni tables (#12875).</summary>
+/// <summary>Reads the two Patroni tables (#12875). Each read ends at its <c>endUtc</c>, or has no end when that is null.</summary>
 public static class DarlingPgPatroniReader
 {
     /// <summary>A snapshot older than this is stale. The cluster is read every minute.</summary>
@@ -40,7 +40,7 @@ public static class DarlingPgPatroniReader
 
     public readonly record struct PgPatroniHistoryRow(long Timeline, long Lsn, string? Reason, DateTime? EventTimeUtc, string? NewLeader);
 
-    /// <summary>Every row of the newest <c>collection_time</c> of the server.</summary>
+    /// <summary>Every row of the server's newest <c>collection_time</c> at or before <c>$2</c>.</summary>
     public const string SnapshotSql = """
         SELECT
             c.collection_time,
@@ -60,12 +60,14 @@ public static class DarlingPgPatroniReader
         AND   c.collection_time = (
                   SELECT MAX(n.collection_time)
                   FROM pg_patroni_cluster AS n
-                  WHERE n.server_id = $1)
+                  WHERE n.server_id = $1
+                  AND   n.collection_time <= $2)
         ORDER BY c.row_kind, c.member_name
         LIMIT 500
         """;
 
-    /// <summary>Highest timeline first, of the system identifier the newest cluster snapshot that has one names. <c>$2</c> is the row limit.</summary>
+    /// <summary>Highest timeline first, of the system identifier the newest cluster snapshot that has one names. <c>$2</c> is the row limit.
+    /// <c>$3</c> is the end: a promotion with no time of its own counts from the collection that stored it.</summary>
     public const string HistorySql = """
         SELECT
             h.timeline,
@@ -79,20 +81,23 @@ public static class DarlingPgPatroniReader
                   SELECT n.system_identifier
                   FROM pg_patroni_cluster AS n
                   WHERE n.server_id = $1
+                  AND   n.collection_time <= $3
                   AND   n.system_identifier IS NOT NULL
                   ORDER BY n.collection_time DESC
                   LIMIT 1)
+        AND   COALESCE(h.event_time, h.collection_time) <= $3
         ORDER BY h.timeline DESC, h.lsn DESC
         LIMIT $2
         """;
 
-    /// <summary>The newest snapshot, or null when none is stored.</summary>
+    /// <summary>The newest snapshot at or before <paramref name="endUtc"/>, or null when none is stored.</summary>
     public static async Task<PgPatroniSnapshot?> GetSnapshotAsync(
-        NpgsqlDataSource dataSource, int serverId, CancellationToken cancellationToken = default)
+        NpgsqlDataSource dataSource, int serverId, DateTime? endUtc = null, CancellationToken cancellationToken = default)
     {
         await using var command = dataSource.CreateCommand(SnapshotSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(End(endUtc));
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
@@ -120,7 +125,7 @@ public static class DarlingPgPatroniReader
     }
 
     public static async Task<IReadOnlyList<PgPatroniHistoryRow>> GetHistoryAsync(
-        NpgsqlDataSource dataSource, int serverId, int limit, CancellationToken cancellationToken = default)
+        NpgsqlDataSource dataSource, int serverId, int limit, DateTime? endUtc = null, CancellationToken cancellationToken = default)
     {
         var rows = new List<PgPatroniHistoryRow>();
 
@@ -128,6 +133,7 @@ public static class DarlingPgPatroniReader
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(End(endUtc));
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
@@ -154,26 +160,30 @@ public static class DarlingPgPatroniReader
         return await command.ExecuteScalarAsync(cancellationToken) is string urls && !string.IsNullOrWhiteSpace(urls);
     }
 
-    /// <summary>The newest run of <paramref name="collector"/>, or null when it never ran.</summary>
+    /// <summary>The newest run of <paramref name="collector"/> at or before <paramref name="endUtc"/>, or null when it never ran.</summary>
     public static async Task<PgPatroniRun?> GetNewestRunAsync(
-        NpgsqlDataSource dataSource, int serverId, string collector, CancellationToken cancellationToken = default)
+        NpgsqlDataSource dataSource, int serverId, string collector, DateTime? endUtc = null, CancellationToken cancellationToken = default)
     {
         await using var command = dataSource.CreateCommand("""
             SELECT status, error_message
             FROM collection_log
-            WHERE server_id = $1 AND collector_name = $2
+            WHERE server_id = $1 AND collector_name = $2 AND collection_time <= $3
             ORDER BY collection_time DESC, log_id DESC
             LIMIT 1
             """);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(collector);
+        command.Parameters.AddWithValue(End(endUtc));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         return await reader.ReadAsync(cancellationToken)
             ? new PgPatroniRun(Text(reader, 0) ?? string.Empty, Text(reader, 1))
             : null;
     }
+
+    /// <summary>Npgsql sends <see cref="DateTime.MaxValue"/> as <c>infinity</c>, so a null end keeps every row.</summary>
+    private static DateTime End(DateTime? endUtc) => DateTime.SpecifyKind(endUtc ?? DateTime.MaxValue, DateTimeKind.Unspecified);
 
     private static string? Text(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
 

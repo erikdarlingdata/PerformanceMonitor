@@ -106,9 +106,6 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
         Assert.Equal("2025-12-04T00:00:00.0000000Z", answer["window_start_utc"]?.GetValue<string>());
         Assert.Equal("2026-01-03T00:00:00.0000000Z", answer["window_end_utc"]?.GetValue<string>());
         Assert.Null(answer["data_start_utc"]);
-
-        /* The other listed reads keep the shared 168-hour ceiling: the same cap fields on a 720-hour answer name nothing. */
-        Assert.Same(CappedLog, await WebDataStartNote.AddAsync(null!, "get_waiting_tasks", "sql01", 720, WindowEnd, CappedLog, null, ct));
     }
 
     /* A duration floor flips the log to slowest first: the page is a sample of the whole window, so its oldest run names no reach

@@ -130,6 +130,23 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(WatchKind.PartlyWatched, WatchVerdict.Both(stopped.Judge(), Held().Judge()).Kind);
     }
 
+    /// <summary>#13524: time that no run can read any more takes the all clear away, and is named before what the runs say.</summary>
+    [Fact]
+    public void LostTime_MakesAWatchedRangePartlyRead_AndTwoStopsAreBothNamed()
+    {
+        static string Time(DateTime at) => at.ToString("H:mm");
+        var stop = new LostSpan(Start.AddHours(1), Start.AddHours(2));
+        var one = (Held() with { Lost = [stop] }).Judge(Time);
+        Assert.Equal((WatchKind.PartlyWatched, "partly_read"), (one.Kind, one.State));
+        Assert.Contains("from 1:00 to 2:00", one.Sentence, StringComparison.Ordinal);
+
+        var partly = Held() with { LastOkUtc = Start.AddHours(5) };
+        var two = (partly with { Lost = [stop, new LostSpan(Start.AddHours(3), Start.AddHours(4))] }).Judge(Time);
+        Assert.Equal("partly_read", two.State);
+        Assert.Contains("from 1:00 to 2:00 and from 3:00 to 4:00", two.Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(partly.Judge(Time).Sentence!, two.Sentence, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void EveryCatalogCollector_HasAnInterval() =>
         Assert.All(CollectorCatalog.All, c => Assert.Contains(c.Name, CollectorScheduleDefaults.All.Keys));

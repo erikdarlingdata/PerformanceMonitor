@@ -53,7 +53,7 @@ public static class PgIndexCandidateNote
         }
 
         var status = PgIndexCandidateComposition.TopStatus(sources, 0);
-        var head = status == "empty"
+        var head = status == "empty" && !sources.Any(s => s.PartlyWatched)
             ? "No index candidate in this window: every source that can run found nothing."
             : "No index candidate in this window, and this is not an all-clear.";
         return head + SourceSentences(sources, onlyUnread: false) + tail;
