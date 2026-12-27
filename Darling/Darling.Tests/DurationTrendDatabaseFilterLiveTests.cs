@@ -391,9 +391,9 @@ public sealed class DurationTrendDatabaseFilterLiveTests
         Assert.DoesNotContain("database_name", unfiltered, StringComparison.Ordinal);
         Assert.Contains("CAST($4 AS integer)", unfiltered, StringComparison.Ordinal);
         Assert.Equal(unfiltered, DurationTrendRouting.BuildBucketedHourlyTrendSql("collect.query_stats_interval_hourly AS h", withDatabaseFilter: false));
-        /* Query Store: both arms of the raw-only statement; the rollup arm and both raw arms of the routed one. */
+        /* Query Store: both arms of the raw-only statement. The routed one: the rollup, the identified intervals, the older rows of late intervals and the legacy rows. */
         Assert.Equal(2, Count(DarlingTrendReader.QueryStoreDurationTrendFilteredSql, predicate4));
-        Assert.Equal(3, Count(DarlingTrendReader.QueryStoreDurationTrendRollupFilteredSql, predicate5));
+        Assert.Equal(4, Count(DarlingTrendReader.QueryStoreDurationTrendRollupFilteredSql, predicate5));
         Assert.Equal(QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter: true), DarlingTrendReader.QueryStoreDurationTrendRollupFilteredSql);
     }
 

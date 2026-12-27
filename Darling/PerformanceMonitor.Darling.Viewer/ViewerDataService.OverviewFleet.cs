@@ -52,7 +52,7 @@ CROSS JOIN LATERAL
     /* $1 server ids, $2 the freshness cutoff. */
     private const string FleetSummaryPgCpuSql = @"
 SELECT DISTINCT ON (server_id) server_id, cpu_percent, acu_utilization_percent, max_configured_acu,
-       " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn + @"
+       " + DarlingPgCpuUtilizationReader.CapacityHistoryColumns + @"
 FROM pg_cpu_utilization c
 WHERE server_id = ANY($1)
 AND   collection_time >= $2
@@ -186,7 +186,7 @@ CROSS JOIN LATERAL
 
     private sealed record CpuRow(double? Sql, double? Other);
 
-    private sealed record PgCpuRow(double? Cpu, double? Acu, double? MaxAcu, bool HasCapacityHistory);
+    private sealed record PgCpuRow(double? Cpu, double? Acu, double? MaxAcu, bool HasCapacityHistory, bool HasHourOfHistory);
 
     private sealed record MemoryRow(double? TotalMb, double? BufferPoolMb);
 
@@ -272,7 +272,7 @@ CROSS JOIN LATERAL
             },
             r => new CpuRow(Dbl(r, 1), Dbl(r, 2)), cancellationToken);
         var pgCpuTask = ReadFleetRowsAsync(FleetSummaryPgCpuSql, ids, c => AddTimestamp(c, pgCpuCutoff),
-            r => new PgCpuRow(Dbl(r, 1), Dbl(r, 2), Dbl(r, 3), r.GetBoolean(4)), cancellationToken);
+            r => new PgCpuRow(Dbl(r, 1), Dbl(r, 2), Dbl(r, 3), r.GetBoolean(4), r.GetBoolean(5)), cancellationToken);
         var memoryTask = ReadFleetRowsAsync(FleetSummaryMemorySql, ids, _ => { },
             r => new MemoryRow(Dbl(r, 1), Dbl(r, 2)), cancellationToken);
         var pressureTask = ReadFleetRowsAsync(FleetSummaryMemoryPressureSql, ids, _ => { },
@@ -380,6 +380,7 @@ CROSS JOIN LATERAL
                 AcuUtilizationPercent = pg?.Acu,
                 MaxConfiguredAcu = pg?.MaxAcu,
                 HasCapacityHistory = pg?.HasCapacityHistory ?? false,
+                HasHourOfHistory = pg?.HasHourOfHistory ?? false,
                 MemoryMb = m?.TotalMb,
                 BufferPoolMb = m?.BufferPoolMb,
                 GrantedMemoryMb = p.ReadAt >= windowStart ? p.GrantedMb : null,

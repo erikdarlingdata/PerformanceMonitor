@@ -229,6 +229,38 @@ try {
       await clickText(main, "Test");
       return { calls, text: paint() };
     },
+    /* A rule test answered for PostgreSQL servers: alone, beside the SQL Server part, or beside it and stopped by its time limit. */
+    ruleTestPostgres: async () => {
+      const pg = {
+        status: "ok", message: "PG part.", identities_examined: 9, identities_matched: 4, samples_matched: 40, would_tag_identities: 3, would_tag_samples: 30, held_by_higher_rule: 1,
+        samples: [{ server_id: 7, application_name: "billing-api", username: "app<b>", client_addr: null, database_name: "shop", comment_tags: { route: "/cart" }, active_session_samples: 11, outcome: "would_tag" }],
+      };
+      const sql = { status: "ok", message: "SQL part.", keys_examined: 12, keys_matched: 5, would_tag: 3, held_by_hand_assignment: 1, held_by_higher_rule: 1, samples: [] };
+      const answer = scenarioParam === "only" ? pg
+        : scenarioParam === "mixed" ? { ...sql, postgres: pg }
+        : { ...sql, status: "unavailable", keys_examined: 0, keys_matched: 0, would_tag: 0, postgres: { status: "not_tested", message: "PG timed out.", server_ids: [7] } };
+      responder = () => ({ status: 200, body: answer });
+      await mountPage();
+      await clickText(main, "New Rule");
+      await typeInto(main, "pattern", "billing*");
+      await clickText(main, "Test");
+      return { text: all(main, (n) => /\brule-test\b/.test(n.className || n.attrs.class || ""))[0].textContent };
+    },
+    unassignMoved: async () => {
+      responder = () => ({ status: 409, body: { status: "conflict", refusal: "assignment_changed", message: "Moved meanwhile." } });
+      let listReads = 0;
+      const real = globalThis.fetch;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/api/read/list_query_tags") listReads++;
+        return real(url, init);
+      };
+      await mountPage();
+      await fire(nodeButton(main, 1), "click");
+      const before = listReads;
+      await fire(all(main, (n) => n.attrs["aria-label"] === "Remove assignment db<i>.dbo.proc1")[0], "click");
+      await settle();
+      return { calls, reloads: listReads - before, text: paint() };
+    },
     rulePriority: async () => {
       responder = () => ({ status: 200, body: { status: "updated" } });
       await mountPage();

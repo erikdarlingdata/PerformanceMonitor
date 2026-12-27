@@ -81,6 +81,23 @@ public sealed class ViewerEmptyClaimsLiveTests
             Assert.StartsWith("The run history no longer covers this range",
                 await viewer.EmptyRangeClaimAsync(9304, "query_stats", start.AddYears(-1), end.AddYears(-1), readRaw: false, ct), StringComparison.Ordinal);
 
+            /* #13514: a removed server (9398, no registry row) and a disabled one (9399) keep their last stored status. */
+            await using (var agents = new NpgsqlCommand($"""
+                INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+                VALUES (9399, 's9399', 's9399', FALSE, 16, TIMESTAMP '{end:yyyy-MM-dd HH:mm:ss}', TIMESTAMP '{end:yyyy-MM-dd HH:mm:ss}');
+                INSERT INTO collect.agent_status (collection_id, collection_time, server_id, server_name, agent_running)
+                SELECT id, TIMESTAMP '{end:yyyy-MM-dd HH:mm:ss}', id, 's' || id, id = {Watched}
+                FROM unnest(ARRAY[{Watched}, 9398, 9399]) AS id;
+                """, connection))
+            {
+                await agents.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(Watched, Assert.Single(await viewer.GetAgentStatusAsync(cancellationToken: ct)).ServerId);
+
+            /* #13537: an empty answer under a filter says that nothing matched, not that no job ran. */
+            Assert.StartsWith("No job runs match", JobHistoryTab.EmptyNote(Watched, null, null, filtered: true), StringComparison.Ordinal);
+
             int[] cardIds = [Watched, Stopped, Failed];
             var sqlCards = await viewer.ReadCardsWatchedAsync(cardIds, new HashSet<int>(), end, ct);
             var postgresCards = await viewer.ReadCardsWatchedAsync(cardIds, cardIds.ToHashSet(), end, ct);
