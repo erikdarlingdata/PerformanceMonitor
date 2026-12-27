@@ -413,7 +413,9 @@ export function planComparison(kind, currentRes, baselineRes, more = {}, asked =
   const perHour = [watchNow, watchBefore].some((watch) => watch.executions === "per_hour");
   const hours = heldNow.part || heldBefore.part || counted || ownHours || perHour ? { now: watchNow.hours || heldNow.hours, before: watchBefore.hours || heldBefore.hours } : null;
   const rows = compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured, hours, watchNow, watchBefore);
-  const blank = watchNow.executions === "blank" || watchBefore.executions === "blank";
+  const both = rows.filter((r) => r.execution_count > 0 && r.baseline_execution_count > 0);
+  const blank = watchNow.executions === "blank" || watchBefore.executions === "blank" ||
+    (both.length > 0 && both.every((r) => blankCounts(watchNow, r.database_name) || blankCounts(watchBefore, r.database_name)));
   return {
     mode: "delta",
     rows,

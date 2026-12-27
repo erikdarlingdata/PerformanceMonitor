@@ -168,6 +168,7 @@ async function watched(tc, q) {
     onlyNew: plan("queries", whole, watch("blank"), only("0xNow"), [q("0xBoth", "d", 1, 1, 1)]),
     lateAndGap: plan("queries", { ...watch("blank"), ...late }, whole),
     lateAndEarlyEnd: plan("queries", { ...watch("per_hour", { hours: 6 }), ...late }, whole),
+    lateAndReadOnly: plan("querystore", { ...stopped({ database_name: "d" }), ...late }, whole),
     readOnlyNow: mixed(stopped({ database_name: "b" }), whole),
     readOnlyBefore: mixed(whole, stopped({ database_name: "b" })),
     readOnlyShort: mixed(stopped({ database_name: "b", until, counts_compare: true }), whole),

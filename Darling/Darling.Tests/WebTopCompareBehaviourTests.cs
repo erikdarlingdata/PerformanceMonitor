@@ -475,6 +475,7 @@ public sealed class WebTopCompareBehaviourTests
     [InlineData("unknownBefore", "|-50.0%|+0.0%", "|—|—", "GONE|-100.0%|-100.0%", "not known to be new", "Execs Δ")]
     [InlineData("lateAndGap", "|—|+0.0%", "NEW|—|—", "No full history now|—|—", "its data starts at;Execs Δ is blank.", "per hour")]
     [InlineData("lateAndEarlyEnd", "|+100.0%|+0.0%", "NEW|—|—", "No full history now|—|—", "its data starts at;compares executions per hour", "is blank")]
+    [InlineData("lateAndReadOnly", "|—|+0.0%", "NEW|—|—", "No full history now|—|—", "its data starts at;Execs Δ is blank.", "per hour")]
     public void AWindowThatWasNotWatchedAsAWhole_MarksNoQueryGoneOrNew_AndSaysWhichPart(string name, string both, string onlyNow, string onlyBefore, string says, string never)
     {
         var plan = Run().GetProperty("watched").GetProperty(name);
@@ -499,6 +500,14 @@ public sealed class WebTopCompareBehaviourTests
         AssertNote(plan, says.Replace("{at}", watched.GetProperty("at").GetString(), System.StringComparison.Ordinal)
             .Replace("{until}", watched.GetProperty("until").GetString(), System.StringComparison.Ordinal), never);
     }
+
+    /* #13633: without a query in both windows there is no change of executions to speak of, and a database without a row is not named. */
+    [Theory]
+    [InlineData("onlyGone", "not known to be gone", "Execs Δ")]
+    [InlineData("onlyNew", "not known to be new", "Execs Δ")]
+    [InlineData("readOnlyMany", "the Query Store of a was READ_ONLY all the time;the Query Store of b was READ_ONLY all the time;Execs Δ is blank.", "idle")]
+    public void TheLineAboveTheGrid_SpeaksOnlyOfTheRowsItStandsOver(string name, string says, string never) =>
+        AssertNote(Run().GetProperty("watched").GetProperty(name), says, never);
 
     private static string[] WatchedRows(JsonElement plan, params string[] names) =>
         names.Select(name => string.Join("|", plan.GetProperty("rows").GetProperty(name).EnumerateArray().Select(c => c.GetString()))).ToArray();
