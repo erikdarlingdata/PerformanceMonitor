@@ -37,7 +37,7 @@ public sealed class ViewerFileIoOverviewReadLiveTests
     private static List<(DateTime Time, double Value)> SeriesFromPerFilePoints(List<FileIoLatencyPoint> points) =>
         points.GroupBy(p => p.CollectionTime)
             .OrderBy(g => g.Key)
-            .Select(g => (g.Key, IoLatencyWeighting.Weighted(g.Select(x => (x.AvgReadLatencyMs, x.Reads)))))
+            .Select(g => (g.Key, IoLatencyWeighting.Weighted(g.Select(x => ((double?)x.AvgReadLatencyMs ?? 0, x.Reads)))))
             .ToList();
 
     private static async Task SeedAsync(NpgsqlConnection connection, int minutesAgo, string db, string file,

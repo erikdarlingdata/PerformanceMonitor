@@ -1341,7 +1341,7 @@ const SERIES_TRENDS = {
         title: "Read plus write latency",
         unit: "ms",
         value: (r) => (r.avg_read_latency_ms == null && r.avg_write_latency_ms == null ? null : (r.avg_read_latency_ms || 0) + (r.avg_write_latency_ms || 0)),
-        empty: "No tempdb file I/O samples in this window.",
+        empty: "No reads or writes in this window.",
       },
     ],
   },

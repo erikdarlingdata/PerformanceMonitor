@@ -265,7 +265,7 @@ public sealed class DarlingMcpServerTrendTools
         if (metric == "tempdb_file_io")
         {
             return $"Each point summarizes the collections of one tempdb file in one {TrendBuckets.Adjective(bucketMinutes)} bucket and {stamp}"
-                + "avg_read_latency_ms and avg_write_latency_ms are recomputed from the summed stall time over the summed operations, never averaged from per-collection latencies; a collection whose interval was unknowable is left out; a bucket with usable rows but no reads (or no writes) reads 0 for that side, and a bucket with no usable read row at all (writes only) is left out. "
+                + "avg_read_latency_ms and avg_write_latency_ms are recomputed from the summed stall time over the summed operations, never averaged from per-collection latencies; a collection whose interval was unknowable is left out; a bucket with no reads has a null read latency, and one with no writes a null write latency; and a bucket with no usable read row at all (writes only) is left out. "
                 + TrendBuckets.Sizing(requested, budgetPoints);
         }
 
@@ -523,13 +523,19 @@ public sealed class DarlingMcpServerTrendTools
         return items;
     }
 
-    /// <summary>Adds a number, a text column as it is, or nothing when the column is NULL. A number is rounded to 2 places, except a rate
+    /// <summary>Adds a number, a text column as it is, or nothing when the column is NULL (a latency: null). A number is rounded to 2 places, except a rate
     /// (a column named <c>..._per_sec</c> or <c>..._per_second</c>), which keeps 4 significant digits and never fewer than 2 places (#7586): a
     /// file moving 0.0042 MB/s is not 0, and a steady small rate is not a line that jumps between 0.01 and 0.02.</summary>
     private static void AddNumber(Dictionary<string, object?> point, string key, NpgsqlDataReader reader, int ordinal)
     {
         if (reader.IsDBNull(ordinal))
         {
+            /* #13745: a bucket with no operations says so with a null latency. */
+            if (key.EndsWith("_latency_ms", StringComparison.Ordinal))
+            {
+                point[key] = null;
+            }
+
             return;
         }
 
