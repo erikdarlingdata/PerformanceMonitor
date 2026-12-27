@@ -38,7 +38,14 @@ public sealed record UtilizationEfficiencyDto(
     int? CurrentWorkersCount,
     int CpuCount,
     int EngineEdition,
-    string ProvisioningStatus);
+    string ProvisioningStatus)
+{
+    /// <summary>When the memory reading was taken (naive UTC).</summary>
+    public DateTime? MemoryCollectedUtc { get; init; }
+
+    /// <summary>The memory reading is older than the window: it is shown with its time, and neither the verdict nor the score uses it (#13443).</summary>
+    public bool MemoryIsStale { get; init; }
+}
 
 /// <summary>One day of the 7-day provisioning classification trend. <paramref name="Day"/> is the day the read bucketed by (<see cref="DayBucket"/>): a UTC date unless the caller gave the display's days.</summary>
 public sealed record ProvisioningTrendDto(
@@ -102,6 +109,7 @@ mem_latest AS (
         buffer_pool_mb,
         max_workers_count,
         current_workers_count,
+        collection_time,
         CAST(total_server_memory_mb AS DECIMAL(10,2)) / NULLIF(target_server_memory_mb, 0) AS memory_ratio
     FROM v_memory_stats
     WHERE server_id = $1
@@ -157,7 +165,10 @@ SELECT
     g.grant_utilization_pct,
     s.engine_edition,
     s.edition,
-    s.ag_replica_role
+    s.ag_replica_role,
+    /* #13443: the newest memory row has no time bound, so the read says when it was taken and whether the window holds it. */
+    m.collection_time AS memory_collected,
+    m.collection_time >= $2 AS memory_in_window
 FROM cpu_stats c
 CROSS JOIN mem_latest m
 LEFT JOIN server_info s ON true
@@ -302,6 +313,9 @@ ORDER BY d.day";
         /* NULL is "not collected" (an Azure SQL Database), not 0 workers in use: it shows as n/a and the verdict reads it as unknown. */
         int? currentWorkers = reader.IsDBNull(10) ? null : Convert.ToInt32(reader.GetValue(10));
 
+        /* #13443: a memory row from before the window is shown with its time and decides nothing. */
+        var memoryIsStale = !reader.GetBoolean(20);
+
         /* memory_ratio is still SELECTed and still displayed — it is a real fact about the instance — but it
            is no longer part of the verdict: Total over Target Server Memory converges at 1.0 on any warmed
            server, so it reported every server as under-provisioned (#2246).
@@ -314,12 +328,12 @@ ORDER BY d.day";
             grantTimeouts: reader.IsDBNull(13) ? 0L : Convert.ToInt64(reader.GetValue(13)),
             forcedGrants: reader.IsDBNull(14) ? 0L : Convert.ToInt64(reader.GetValue(14)),
             grantUtilizationPercent: reader.IsDBNull(15) ? 0m : Convert.ToDecimal(reader.GetValue(15)),
-            maxWorkers: maxWorkers,
-            currentWorkers: currentWorkers,
+            maxWorkers: memoryIsStale ? 0 : maxWorkers,
+            currentWorkers: memoryIsStale ? null : currentWorkers,
             engineEdition: reader.IsDBNull(16) ? null : Convert.ToInt32(reader.GetValue(16)),
             edition: reader.IsDBNull(17) ? null : reader.GetString(17),
             cpuSamples: reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
-            stolenMemory: new StolenMemory(
+            stolenMemory: memoryIsStale ? null : new StolenMemory(
                 reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
                 reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
                 reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7))),
@@ -344,7 +358,11 @@ ORDER BY d.day";
             CurrentWorkersCount: currentWorkers,
             CpuCount: reader.IsDBNull(11) ? 0 : Convert.ToInt32(reader.GetValue(11)),
             EngineEdition: reader.IsDBNull(16) ? 0 : Convert.ToInt32(reader.GetValue(16)),
-            ProvisioningStatus: status);
+            ProvisioningStatus: status)
+        {
+            MemoryCollectedUtc = reader.GetDateTime(19),
+            MemoryIsStale = memoryIsStale
+        };
     }
 
     /// <summary>

@@ -214,7 +214,9 @@ public sealed class UtilizationEfficiencyRow
         MaxWorkersCount = dto.MaxWorkersCount,
         CurrentWorkersCount = dto.CurrentWorkersCount,
         CpuCount = dto.CpuCount,
-        EngineEdition = dto.EngineEdition
+        EngineEdition = dto.EngineEdition,
+        MemoryCollectedUtc = dto.MemoryCollectedUtc,
+        MemoryIsStale = dto.MemoryIsStale
     };
 
     /// <summary>
@@ -222,6 +224,19 @@ public sealed class UtilizationEfficiencyRow
     /// from nothing, not a measured idle server, so the right-sizing rules must not tell the server to shrink.
     /// </summary>
     public bool HasCpuSample => ProvisioningStatus.Length > 0;
+
+    /// <summary>When the memory reading was taken (naive UTC).</summary>
+    internal DateTime? MemoryCollectedUtc { get; set; }
+
+    /// <summary>The memory reading is older than the window: it is shown with its time, and neither the verdict nor the score uses it (#13443).</summary>
+    internal bool MemoryIsStale { get; set; }
+
+    /// <summary>True when the window holds both samples a score is made of: CPU and memory.</summary>
+    internal bool HasHealthScore => HasCpuSample && !MemoryIsStale;
+
+    /// <summary>Why there is no health score, null when there is one.</summary>
+    internal string? HealthScoreNote =>
+        HasHealthScore ? null : HasCpuSample ? ProvisioningVerdict.NoMemorySampleNote + "." : FinOpsHealthCalculator.NoScoreNote;
 
     /// <summary>The Avg CPU figure: a dash when the window held no CPU sample (<see cref="HasCpuSample"/> false), never the 0.00% that
     /// came from nothing.</summary>
@@ -245,18 +260,19 @@ public sealed class UtilizationEfficiencyRow
     public decimal FreeSpacePct { get; set; }
     public int HealthScore { get; set; }
 
-    /// <summary>The badge color: the score's own, or gray when the window held no CPU sample and there is no score to color.</summary>
-    public string HealthScoreColor => HasCpuSample ? FinOpsHealthCalculator.ScoreColor(HealthScore) : FinOpsHealthCalculator.NoScoreColor;
+    /// <summary>The badge color: the score's own, or gray when there is no score to color (<see cref="HasHealthScore"/>).</summary>
+    public string HealthScoreColor => HasHealthScore ? FinOpsHealthCalculator.ScoreColor(HealthScore) : FinOpsHealthCalculator.NoScoreColor;
 
     /// <summary>The badge text: "Health: 87", or "Health: -" when the window held no CPU sample. Memory and storage alone can read a
     /// perfect 100 beside a "No Data" card, so with no CPU sample there is no score, not a partial one.</summary>
-    public string HealthScoreText => HasCpuSample ? $"Health: {HealthScore}" : "Health: -";
+    public string HealthScoreText => HasHealthScore ? $"Health: {HealthScore}" : "Health: -";
 
     /// <summary>The read-result form of these figures.</summary>
     public UtilizationEfficiencyDto ToDto() => new(
         AvgCpuPct, MaxCpuPct, P95CpuPct, CpuSamples, TotalMemoryMb, TargetMemoryMb, PhysicalMemoryMb, BufferPoolMb,
         MemoryRatio, MaxGrantWaiters, GrantTimeouts, ForcedGrants, GrantUtilizationPct, MaxWorkersCount,
-        CurrentWorkersCount, CpuCount, EngineEdition, ProvisioningStatus);
+        CurrentWorkersCount, CpuCount, EngineEdition, ProvisioningStatus)
+    { MemoryCollectedUtc = MemoryCollectedUtc, MemoryIsStale = MemoryIsStale };
 
     /// <summary>
     /// The health score from CPU p95, the buffer pool's share of physical memory (<see cref="PhysicalMemoryMb"/>, <see cref="BufferPoolMb"/>

@@ -278,7 +278,8 @@ cpu_24h AS (
 ),
 /* The worker counts feed the verdict (memory_ratio used to feed this read's own CASE, and that CASE was the #2246 bug), and the
    physical memory and buffer pool of the same newest row feed the health score, exactly as the Utilization read takes them
-   (GetUtilizationEfficiencyAsync). mem_time is NULL for a server with no memory row, which has no Utilization card and so no score. */
+   (GetUtilizationEfficiencyAsync). mem_time is NULL for a server with no memory row in the 24 hours, so an old reading decides neither the
+   verdict nor the score (#13443). */
 mem_latest AS (
     SELECT
         s.server_id,
@@ -294,6 +295,7 @@ mem_latest AS (
         SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, target_server_memory_mb, collection_time
         FROM " + memoryRelation + @"
         WHERE server_id = s.server_id
+        AND   collection_time >= $1
         ORDER BY collection_time DESC
         LIMIT 1
     ) AS latest ON true

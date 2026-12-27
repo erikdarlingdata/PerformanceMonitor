@@ -682,9 +682,9 @@ public partial class FinOpsTab : UserControl
         var stolen = new StolenMemory(data.TotalMemoryMb, data.TargetMemoryMb, data.BufferPoolMb);
         var stolenPct = (double)stolen.Percent;
         MemoryUtilText.Text = $"{stolenPct:N1}%"; /* one decimal, as the tooltip and the web tile say it (#7562) */
-        SetBar(MemoryUtilBar, MemUtilFilled, MemUtilEmpty, stolenPct, flagHigh: ProvisioningVerdict.StolenMemoryIsHigh(stolen, data.EngineEdition));
+        SetBar(MemoryUtilBar, MemUtilFilled, MemUtilEmpty, stolenPct, flagHigh: !data.MemoryIsStale && ProvisioningVerdict.StolenMemoryIsHigh(stolen, data.EngineEdition));
         /* A figure that reads amber or red says why (#6139); otherwise there is nothing to say. */
-        var stolenNote = ProvisioningVerdict.StolenMemoryNote(stolen, data.EngineEdition, System.Globalization.CultureInfo.CurrentCulture);
+        var stolenNote = data.MemoryIsStale ? "" : ProvisioningVerdict.StolenMemoryNote(stolen, data.EngineEdition, System.Globalization.CultureInfo.CurrentCulture);
         MemoryUtilText.ToolTip = MemoryUtilBar.ToolTip = stolenNote.Length == 0 ? null : stolenNote;
 
         /* Buffer Pool % = Buffer Pool / Physical Memory */
@@ -707,7 +707,7 @@ public partial class FinOpsTab : UserControl
 
         /* Contextual explanation — one sentence describing WHY this classification. #7906: a window with no grant sample reads null for
            the four grant figures; the verdict was judged with them as 0 (no grant pressure), and its sentence reads the same 0. */
-        ClassificationExplanation.Text = data.ProvisioningStatus switch
+        var reason = data.ProvisioningStatus switch
         {
             "RIGHT_SIZED" => ServerHardwareScope.RightSizedExplanation(data.AvgCpuPct, data.P95CpuPct, data.MaxCpuPct, data.GrantUtilizationPct ?? 0m, bpPct, azureSqlDb),
             "OVER_PROVISIONED" => ServerHardwareScope.OverProvisionedExplanation(data.AvgCpuPct, data.MaxCpuPct, bpPct, azureSqlDb),
@@ -717,13 +717,16 @@ public partial class FinOpsTab : UserControl
                decides anything, citing a threshold the code does not check (#2246). */
             "UNDER_PROVISIONED" => ProvisioningVerdict.UnderProvisionedReason(
                 data.P95CpuPct, data.MaxGrantWaiters ?? 0L, data.GrantTimeouts ?? 0L, data.ForcedGrants ?? 0L,
-                data.MaxWorkersCount, data.CurrentWorkersCount,
-                stolen, data.EngineEdition),
+                data.MemoryIsStale ? 0 : data.MaxWorkersCount, data.MemoryIsStale ? null : data.CurrentWorkersCount,
+                data.MemoryIsStale ? null : stolen, data.EngineEdition),
             ProvisioningVerdict.NotEnoughData => ProvisioningVerdict.NotEnoughDataExplanation(data.CpuSamples),
             ProvisioningVerdict.NotApplicable => ProvisioningVerdict.NotApplicableExplanation,
             ProvisioningVerdict.NotJudgedSecondary => ProvisioningVerdict.NotJudgedSecondaryExplanation,
             _ => ""
         };
+        ClassificationExplanation.Text = data.MemoryIsStale && data.MemoryCollectedUtc is DateTime memoryCollected && reason.Length > 0
+            ? ProvisioningVerdict.StaleMemoryNote(memoryCollected) + " " + reason
+            : reason;
 
         /* Cost summary cards — show if monthly cost is configured */
         if (data.MonthlyCost > 0)
@@ -743,9 +746,9 @@ public partial class FinOpsTab : UserControl
         /* Health score: CPU, memory and storage on every edition. The memory term reads memory_stats, which on an Azure SQL
            Database is the database's own. */
         data.HealthScore = data.ComputeHealthScore();
-        /* A window with no CPU sample has no score: the memory and storage terms alone would read a full 100 next to "No Data".
+        /* A window with no CPU or no memory sample has no score: the other terms alone could read a full 100.
            It shows a dash on a gray badge, and the tooltip says why. */
-        HealthScoreBorder.ToolTip = data.HasCpuSample ? null : FinOpsHealthCalculator.NoScoreNote;
+        HealthScoreBorder.ToolTip = data.HealthScoreNote;
         HealthScoreText.Text = data.HealthScoreText;
         HealthScoreBorder.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(data.HealthScoreColor));
         HealthScoreBorder.Visibility = Visibility.Visible;

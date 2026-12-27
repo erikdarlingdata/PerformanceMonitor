@@ -66,6 +66,25 @@ public sealed class FinOpsProvisioningTrendSevenDaysTests : IDisposable
         Assert.All(rows.Take(6), r => Assert.DoesNotContain("so far", r.DayDisplay, StringComparison.Ordinal));
     }
 
+    /// <summary>#13443: a memory reading from before the 24 hours, with 80% of the memory stolen, decides neither the verdict nor the score.</summary>
+    [Fact]
+    public async Task AMemoryReadingFromBeforeTheWindow_DecidesNeitherTheVerdictNorTheScore()
+    {
+        using var duckDb = new DuckDbInitializer(Path.Combine(_dir, "stale-memory.duckdb"));
+        await duckDb.InitializeFromTemplateAsync();
+        var nowUtc = DateTime.UtcNow;
+        for (var i = 1; i <= 12; i++)
+            await SeedCpuAsync(duckDb, nowUtc.AddMinutes(-i));
+        await ExecAsync(duckDb, @"
+INSERT INTO memory_stats
+    (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, total_server_memory_mb, target_server_memory_mb, buffer_pool_mb, max_workers_count, current_workers_count)
+VALUES ($1, $2, $3, 'trend-seven-days', 2000, 1000, 1000, 200, 512, 50)", nowUtc.AddHours(-30));
+
+        var row = await new LocalDataService(duckDb).GetUtilizationEfficiencyAsync(ServerId);
+
+        Assert.Equal(("RIGHT_SIZED", "Health: -", 1000), (row!.ProvisioningStatus, row.HealthScoreText, row.TotalMemoryMb));
+    }
+
     /// <summary>A fixed-offset zone whose wall clock reads about noon at <paramref name="nowUtc"/>.</summary>
     private static TimeZoneInfo NoonZone(DateTime nowUtc)
     {
@@ -75,13 +94,18 @@ public sealed class FinOpsProvisioningTrendSevenDaysTests : IDisposable
 
     private async Task SeedCpuAsync(DuckDbInitializer duckDb, DateTime at)
     {
+        await ExecAsync(duckDb, @"
+INSERT INTO cpu_utilization_stats
+    (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES ($1, $2, $3, 'trend-seven-days', $2, 40, 5)", at);
+    }
+
+    private async Task ExecAsync(DuckDbInitializer duckDb, string sql, DateTime at)
+    {
         using var connection = duckDb.CreateConnection();
         await connection.OpenAsync();
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = @"
-INSERT INTO cpu_utilization_stats
-    (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
-VALUES ($1, $2, $3, 'trend-seven-days', $2, 40, 5)";
+        cmd.CommandText = sql;
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
         cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(at, DateTimeKind.Unspecified) });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });

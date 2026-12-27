@@ -145,6 +145,19 @@ public class UtilizationEfficiencyRow
     /// CPU sample is not told to shrink.</summary>
     public bool HasCpuSample => ProvisioningStatus.Length > 0;
 
+    /// <summary>When the memory reading was taken (naive UTC).</summary>
+    internal DateTime? MemoryCollectedUtc { get; set; }
+
+    /// <summary>The memory reading is older than the window: it is shown with its time, and neither the verdict nor the score uses it (#13443).</summary>
+    internal bool MemoryIsStale { get; set; }
+
+    /// <summary>True when the window holds both samples a score is made of: CPU and memory.</summary>
+    internal bool HasHealthScore => HasCpuSample && !MemoryIsStale;
+
+    /// <summary>Why there is no health score, null when there is one.</summary>
+    internal string? HealthScoreNote =>
+        HasHealthScore ? null : HasCpuSample ? ProvisioningVerdict.NoMemorySampleNote + "." : FinOpsHealthCalculator.NoScoreNote;
+
     /// <summary>The Avg CPU figure: a dash when the window held no CPU sample (<see cref="HasCpuSample"/> false), never the 0.00% that
     /// came from nothing.</summary>
     public string AvgCpuText => HasCpuSample ? $"{AvgCpuPct:N1}%" : "-";
@@ -167,12 +180,12 @@ public class UtilizationEfficiencyRow
     public decimal FreeSpacePct { get; set; }
     public int HealthScore { get; set; }
 
-    /// <summary>The badge color: the score's own, or gray when the window held no CPU sample and there is no score to color.</summary>
-    public string HealthScoreColor => HasCpuSample ? FinOpsHealthCalculator.ScoreColor(HealthScore) : FinOpsHealthCalculator.NoScoreColor;
+    /// <summary>The badge color: the score's own, or gray when there is no score to color (<see cref="HasHealthScore"/>).</summary>
+    public string HealthScoreColor => HasHealthScore ? FinOpsHealthCalculator.ScoreColor(HealthScore) : FinOpsHealthCalculator.NoScoreColor;
 
     /// <summary>The badge text: "Health: 87", or "Health: -" when the window held no CPU sample (<see cref="HasCpuSample"/> false). Memory and
     /// storage alone can read a perfect 100 beside a "No Data" card, so with no CPU sample there is no score, not a partial one.</summary>
-    public string HealthScoreText => HasCpuSample ? $"Health: {HealthScore}" : "Health: -";
+    public string HealthScoreText => HasHealthScore ? $"Health: {HealthScore}" : "Health: -";
 
     /// <summary>The health score for these figures: CPU p95, the buffer pool's share of physical memory, and free storage. The memory term
     /// reads <see cref="PhysicalMemoryMb"/> and <see cref="BufferPoolMb"/> from <c>memory_stats</c>, which on an Azure SQL Database are the

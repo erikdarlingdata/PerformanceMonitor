@@ -67,12 +67,12 @@ public static class ProvisioningVerdict
     public const string NoStatusNote = "No CPU sample in the last 24 hours";
 
     /// <summary>What a Server Inventory Health cell shows in place of a score for a server whose Status holds a verdict. A score needs
-    /// a CPU sample in the last 24 hours and a memory sample; a verdict needs only the CPU sample, so this server lacks the memory
+    /// a CPU sample and a memory sample in the last 24 hours; a verdict needs only the CPU sample, so this server lacks the memory
     /// sample.</summary>
     public const string NoMemorySampleLabel = "No memory sample";
 
     /// <summary>The tooltip on a Health cell that reads <see cref="NoMemorySampleLabel"/>.</summary>
-    public const string NoMemorySampleNote = "No health score: no memory sample has been collected";
+    public const string NoMemorySampleNote = "No health score: the last 24 hours hold no memory sample";
 
     /// <summary>The tooltip on a Health cell that reads <see cref="NotCollectedLabel"/>: the server has no verdict either, so the
     /// last 24 hours hold no CPU sample.</summary>
@@ -132,6 +132,11 @@ public static class ProvisioningVerdict
             ? ""
             : string.Create(culture,
                 $"{stolen.Percent:0.#}% of the memory SQL Server holds is outside the buffer pool (plans, grants, other caches). Amber from {HighStolenMemoryPercent:N0}%, red above 85%.");
+
+    /// <summary>#13443: said beside a verdict when the newest memory reading is older than the window: how old it is, and that it decided nothing.</summary>
+    public static string StaleMemoryNote(DateTime collectedUtc) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"No memory was collected in the last 24 hours: the memory figures are from {collectedUtc:yyyy-MM-dd HH:mm} UTC and did not decide this verdict.");
 
     /// <summary>Over-provisioned: a downsizing candidate.</summary>
     public const string OverProvisioned = "OVER_PROVISIONED";

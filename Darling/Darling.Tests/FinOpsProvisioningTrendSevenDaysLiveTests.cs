@@ -107,6 +107,32 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         Assert.Equal(expected == ProvisioningVerdict.UnderProvisioned, hasNote);
     });
 
+    /// <summary>#13443: memory collection stopped 30 hours ago with 80% of the memory stolen, and CPU goes on. The old reading decides neither
+    /// today's verdict nor the score, and the answer gives its time.</summary>
+    [Fact]
+    public Task AMemoryReadingFromBeforeTheWindow_DecidesNothing_AndIsNamedWithItsTime() => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var old = nowUtc.AddHours(-30);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var i = 1; i <= 12; i++)
+                await SeedCpuAsync(connection, nowUtc.AddMinutes(-i), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE memory_stats SET collection_time = $2, total_server_memory_mb = 1000, target_server_memory_mb = 1000, buffer_pool_mb = 200 WHERE server_id = $1", ServerId, old);
+        }
+
+        using var doc = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(dataSource, "utilization", ServerName, 24, 10, cancellationToken: ct));
+        Assert.Equal(ProvisioningVerdict.RightSized, doc.RootElement.GetProperty("verdict").GetString());
+        Assert.Contains(old.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), doc.RootElement.GetProperty("verdict_reason").GetString(), StringComparison.Ordinal);
+        Assert.True(!doc.RootElement.TryGetProperty("health_score", out var score) || score.ValueKind == JsonValueKind.Null);
+
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        var inventory = (await DarlingFinOpsInventoryReader.GetServerMetricsAsync(dataSource, rollups, coverage, 30, cancellationToken: ct))[ServerId];
+        Assert.Equal((ProvisioningVerdict.RightSized, (int?)null), (inventory.ProvisioningStatus, inventory.HealthScore));
+    });
+
     private static DateTime[] SevenDays(DateTime today) => Enumerable.Range(0, 7).Select(i => today.AddDays(i - 6)).ToArray();
 
     private static async Task WithStoreAsync(Func<NpgsqlDataSource, DateTime, CancellationToken, Task> body)

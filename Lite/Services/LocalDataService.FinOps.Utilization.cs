@@ -93,6 +93,7 @@ mem_latest AS (
         buffer_pool_mb,
         max_workers_count,
         current_workers_count,
+        collection_time,
         CAST(total_server_memory_mb AS DECIMAL(10,2)) / NULLIF(target_server_memory_mb, 0) AS memory_ratio
     FROM " + memoryRelation + @"
     WHERE server_id = $1
@@ -148,7 +149,10 @@ SELECT
     g.grant_utilization_pct,
     s.engine_edition,
     s.edition,
-    s.ag_replica_role
+    s.ag_replica_role,
+    /* #13443: the newest memory row has no time bound, so the read says when it was taken and whether the window holds it. */
+    m.collection_time AS memory_collected,
+    m.collection_time >= $2 AS memory_in_window
 FROM cpu_stats c
 CROSS JOIN mem_latest m
 LEFT JOIN server_info s ON true
@@ -169,6 +173,9 @@ LEFT JOIN grants g ON true";
         /* NULL is "not collected" (an Azure SQL Database), not 0 workers in use: it shows as n/a and the verdict reads it as unknown. */
         int? currentWorkers = reader.IsDBNull(10) ? null : Convert.ToInt32(reader.GetValue(10));
 
+        /* #13443: a memory row from before the window is shown with its time and decides nothing. */
+        var memoryIsStale = !reader.GetBoolean(20);
+
         /* memory_ratio is still SELECTed and still displayed — it is a real fact about the instance — but it
            is no longer part of the verdict: Total over Target Server Memory converges at 1.0 on any warmed
            server, so it reported every server as under-provisioned (#2246).
@@ -183,12 +190,12 @@ LEFT JOIN grants g ON true";
             grantTimeouts: reader.IsDBNull(13) ? 0L : ToInt64(reader.GetValue(13)),
             forcedGrants: reader.IsDBNull(14) ? 0L : ToInt64(reader.GetValue(14)),
             grantUtilizationPercent: reader.IsDBNull(15) ? 0m : Convert.ToDecimal(reader.GetValue(15)),
-            maxWorkers: maxWorkers,
-            currentWorkers: currentWorkers,
+            maxWorkers: memoryIsStale ? 0 : maxWorkers,
+            currentWorkers: memoryIsStale ? null : currentWorkers,
             engineEdition: reader.IsDBNull(16) ? null : Convert.ToInt32(reader.GetValue(16)),
             edition: reader.IsDBNull(17) ? null : reader.GetString(17),
             cpuSamples: reader.IsDBNull(3) ? 0L : ToInt64(reader.GetValue(3)),
-            stolenMemory: new StolenMemory(
+            stolenMemory: memoryIsStale ? null : new StolenMemory(
                 reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
                 reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
                 reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7))),
@@ -215,7 +222,9 @@ LEFT JOIN grants g ON true";
             CurrentWorkersCount = currentWorkers,
             CpuCount = reader.IsDBNull(11) ? 0 : Convert.ToInt32(reader.GetValue(11)),
             EngineEdition = reader.IsDBNull(16) ? 0 : Convert.ToInt32(reader.GetValue(16)),
-            IsAgSecondary = isAgSecondary
+            IsAgSecondary = isAgSecondary,
+            MemoryCollectedUtc = reader.GetDateTime(19),
+            MemoryIsStale = memoryIsStale
         };
     }
 
