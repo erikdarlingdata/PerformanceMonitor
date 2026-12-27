@@ -230,7 +230,7 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
         using var writeLock = _duckDb.AcquireWriteLock();
         var started = load();
         Assert.False(started.IsCompleted);
-        Thread.Sleep(20);
+        TestWait.Elapse(TimeSpan.FromMilliseconds(20));
         var at = DateTime.UtcNow;
         at = new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerMillisecond, at.Kind);
         Task.Run(() => SeedAsync(serverId, at, executions: 5, cpuUs: 5_000_000)).Wait();
