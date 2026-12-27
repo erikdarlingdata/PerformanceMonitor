@@ -55,13 +55,13 @@ public sealed class BlockingCountsPerDatabaseTests : IClassFixture<SharedDuckDbF
         "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES ($1, $2, $3, 'TestServer', 'E', '16.0.1000.6', 'RTM', $4, 0)",
         _nextId--, _end.AddHours(-1), serverId, edition);
 
-    private Task ReportAsync(string database, int serverId = ServerId) => ExecAsync(
-        "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, wait_time_ms, blocked_spid, blocking_spid, lock_mode) VALUES ($1, $2, $2, $3, 'TestServer', $4, 10000, $5, $6, 'S')",
-        _nextId--, EventTime, serverId, database, Blocked, Blocker);
+    private Task ReportAsync(string database, int serverId = ServerId, DateTime? at = null, long waitMs = 10000) => ExecAsync(
+        "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, wait_time_ms, blocked_spid, blocking_spid, lock_mode) VALUES ($1, $2, $2, $3, 'TestServer', $4, $7, $5, $6, 'S')",
+        _nextId--, at ?? EventTime, serverId, database, Blocked, Blocker, waitMs);
 
-    private Task SnapshotAsync(string database) => ExecAsync(
-        "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, event_time, server_id, server_name, database_name, monitor_loop, wait_time_ms, blocked_spid, blocking_spid, lock_mode) VALUES ($1, $2, $2, $3, 'TestServer', $4, 1, 10000, $5, $6, 'S')",
-        _nextId--, EventTime, ServerId, database, Blocked, Blocker);
+    private Task SnapshotAsync(string? database, DateTime? at = null, long waitMs = 10000) => ExecAsync(
+        "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, event_time, server_id, server_name, database_name, monitor_loop, wait_time_ms, blocked_spid, blocking_spid, lock_mode) VALUES ($1, $2, $2, $3, 'TestServer', $4, 1, $7, $5, $6, 'S')",
+        _nextId--, at ?? EventTime, ServerId, (object?)database ?? DBNull.Value, Blocked, Blocker, waitMs);
 
     private AnalysisContext Context() => new()
     {
@@ -150,6 +150,48 @@ public sealed class BlockingCountsPerDatabaseTests : IClassFixture<SharedDuckDbF
         await SnapshotAsync("DbB");
 
         Assert.Equal(Enumerable.Repeat(expected, 3), (await CountsAsync()).Take(3));
+    }
+
+    /// <summary>The blocking charts take each database's reports, else its snapshot rows: DbA has reports, DbB and a row without a database have none.</summary>
+    [Theory]
+    [InlineData(AzureSqlDatabase)]
+    [InlineData(Enterprise)]
+    public async Task TheCharts_TakeReportsOrSnapshotsPerDatabase(int edition)
+    {
+        const string Report = "blocked-process-report";
+        const string Snapshot = "DMV snapshot";
+        const string Both = "blocked-process-report and DMV snapshot";
+        var minute = EventTime.AddTicks(-(EventTime.Ticks % TimeSpan.TicksPerMinute));
+        await EditionAsync(edition);
+        await SnapshotAsync("DbB", minute.AddSeconds(3), 4000);
+        await SnapshotAsync(null, minute.AddSeconds(3), 4000);
+        await ReportAsync("DbA", at: minute.AddSeconds(61), waitMs: 6000);
+        await ReportAsync("DbA", at: minute.AddSeconds(62), waitMs: 6000);
+        await SnapshotAsync("DbB", minute.AddSeconds(63), 12000);
+        await ReportAsync("DbA", at: minute.AddSeconds(121), waitMs: 6000);
+        await SnapshotAsync("DbA", minute.AddSeconds(183), 9000);
+        var service = new LocalDataService(_duckDb);
+        var azure = edition == AzureSqlDatabase;
+
+        /* minute | rows | source */
+        var trend = await service.GetBlockingTrendAsync(ServerId, hoursBack: 2);
+        Assert.Equal(
+            azure ? ["0|2|" + Snapshot, "1|3|" + Both, "2|1|" + Report] : new[] { "1|2|" + Report, "2|1|" + Report },
+            trend.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.Count}|{p.Source}"));
+
+        /* minute | rows | total | longest | average | source */
+        var stats = await service.GetBlockingDurationStatsAsync(ServerId, hoursBack: 2);
+        Assert.Equal(
+            azure
+                ? ["0|2|8000|4000|4000|" + Snapshot, "1|3|24000|12000|8000|" + Both, "2|1|6000|6000|6000|" + Report]
+                : new[] { "1|2|12000|6000|6000|" + Report, "2|1|6000|6000|6000|" + Report },
+            stats.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.EventCount}|{p.TotalDurationMs}|{p.MaxDurationMs}|{p.AvgDurationMs:0.##}|{p.Source}"));
+
+        /* minute | rows | seconds | blockers | blocked | databases, over a window short enough for one-minute buckets */
+        var slicer = await service.GetBlockingSlicerDataAsync(ServerId, hoursBack: 1, fromDate: minute.AddMinutes(-5), toDate: minute.AddMinutes(10));
+        Assert.Equal(
+            azure ? ["0|2|8|2|2|1", "1|3|24|2|2|2", "2|1|6|1|1|1"] : new[] { "1|2|12|1|1|1", "2|1|6|1|1|1" },
+            slicer.Select(b => $"{(b.BucketTime - minute).TotalMinutes:0}|{b.SessionCount}|{b.TotalCpu:0.##}|{b.TotalElapsed}|{b.TotalReads}|{b.TotalLogicalReads}"));
     }
 
     [Theory]
