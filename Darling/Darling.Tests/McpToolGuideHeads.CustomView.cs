@@ -35,7 +35,7 @@ public sealed class McpToolGuideHeadsCustomViewTests
         ("validate_custom_view", "A notebook cell is FLAT (carries the panel's own keys directly); only run_custom_view_panel's spec nests under 'panel'."),
         ("run_custom_view_panel", "with no 'status' field on success"),
         ("run_custom_view_panel", "Failures return {status, message}: \"invalid\" for a bad spec or panel, or a failed or timed-out query; \"error\" for an internal fault."),
-        ("run_custom_view_panel", "notice is a partial-window caveat: the tier's retention could not cover the window, or the panel's own data starts after the window does, or the row cap truncated the result; absent means the window was served whole."),
+        ("run_custom_view_panel", "notice is a partial-window caveat: the tier's retention could not cover the window, or the panel's own data starts after the window does, the row cap truncated the result, or some hours are not counted; absent means no known gap."),
         ("run_custom_view_panel", "Window ends now: 'hours' (default 24)"),
         ("run_custom_view_panel", "Only 'panel' is required."),
     ];
@@ -54,7 +54,7 @@ public sealed class McpToolGuideHeadsCustomViewTests
     ];
 
     /// <summary>What <c>notice</c> means, said the same way in the head and in the tail: a partial-window caveat
-    /// with three causes, and its absence means the window was served whole (#4953). The old wording named two
+    /// with four causes, and its absence means no known gap (#4953). The old wording named two
     /// causes (retention, the row cap), so a caller read a panel whose own data started late as a complete one.</summary>
     private static readonly string[] NoticeContract =
     [
@@ -62,7 +62,8 @@ public sealed class McpToolGuideHeadsCustomViewTests
         "the tier's retention could not cover the window",
         "the panel's own data starts after the window does",
         "the row cap truncated the result",
-        "absent means the window was served whole",
+        "some hours are not counted",
+        "absent means no known gap",
     ];
 
     [Fact]
