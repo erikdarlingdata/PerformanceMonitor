@@ -150,7 +150,7 @@ public sealed partial class ViewerDataService
         AND   collection_time <= $3
         AND   ($4::text[] IS NULL OR database_name = ANY($4))
         AND   ($5::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
-        AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%' OR (collection_time, session_id, {SnapshotSessionScope.Of("")}) IN (SELECT head_time, head_session, head_scope FROM heads))
+        AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After} OR (collection_time, session_id, {SnapshotSessionScope.Of("")}) IN (SELECT head_time, head_session, head_scope FROM heads))
         """;
 
     /// <summary>
@@ -212,7 +212,7 @@ public sealed partial class ViewerDataService
         AND   collection_time = ({newestTime})
         AND   ($2::text[] IS NULL OR database_name = ANY($2))
         AND   ($3::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
-        AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%' OR EXISTS (
+        AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After} OR EXISTS (
                   SELECT 1
                   FROM query_snapshots AS b
                   WHERE b.server_id = query_snapshots.server_id
@@ -347,7 +347,7 @@ public sealed partial class ViewerDataService
         AND   ($5::text[] IS NULL OR database_name = ANY($5))
         AND   wait_type IN ($4, $4 || ' ')
         AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
-        AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
+        AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After})
         ORDER BY collection_time DESC, cpu_time_ms DESC
         """;
 
