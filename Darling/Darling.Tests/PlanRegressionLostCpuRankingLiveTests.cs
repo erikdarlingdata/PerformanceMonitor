@@ -84,6 +84,9 @@ public sealed class PlanRegressionLostCpuRankingLiveTests
         Assert.Equal(7L, targets[0].QueryId);
         Assert.Equal(2.5, fact.Metadata["lead_regression_factor"], 6);
         Assert.Equal(2.5, fact.Value, 6);
+        /* #13742: query 1 has the largest factor, so the fact names it beside the lead's. */
+        Assert.Equal(29.0, fact.Metadata["largest_regression_factor"], 6);
+        Assert.Equal(1.0, fact.Metadata["largest_factor_query_id"]);
     }
 
     [Fact]

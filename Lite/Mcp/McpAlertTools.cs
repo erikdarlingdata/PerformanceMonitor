@@ -956,8 +956,8 @@ public sealed partial class McpAlertTools
             if (rules.Count == 0)
             {
                 /*
-                    Same two facts as Darling's twin, in the same words. Both are true negatives -- nothing
-                    is being suppressed either way -- but "no rule has ever been written" and "five rules
+                    Same two facts as Darling's twin, in the same words. Both are true negatives about
+                    mute rules, the only thing read here -- but "no rule has ever been written" and "five rules
                     that all lapsed" are different states, and the second is a mute somebody INTENDED that
                     is no longer in force.
                 */
@@ -965,8 +965,8 @@ public sealed partial class McpAlertTools
                 return Task.FromResult(McpHelpers.Status(
                     "empty",
                     configured == 0
-                        ? "No mute rules are configured for this store, so no alert is being suppressed anywhere: a quiet alert history is genuine rather than muted."
-                        : $"No mute rules are in force right now: {configured} {(configured == 1 ? "rule exists but it is" : "rules exist but every one of them is")} disabled or expired, so nothing is being suppressed. Pass enabled_only=false to list them: this is a lapsed mute, not an absent one.",
+                        ? "No mute rules are configured for this store, so no mute rule holds back an alert. An alert type can still be switched off, which also leaves the alert history quiet: see get_alert_settings."
+                        : $"No mute rules are in force right now: {configured} {(configured == 1 ? "rule exists but it is" : "rules exist but every one of them is")} disabled or expired, so no mute rule holds back an alert now. An alert type can still be switched off: see get_alert_settings. Pass enabled_only=false to list them: this is a lapsed mute, not an absent one.",
                     new { enabled_only, configured_count = configured, excluded_by_filter = configured - rules.Count }));
             }
 

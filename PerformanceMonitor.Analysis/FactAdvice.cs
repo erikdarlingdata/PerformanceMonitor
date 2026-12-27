@@ -2105,11 +2105,16 @@ public static class FactAdvice
                            && FactMeta(facts, "PLAN_REGRESSION", "force_failure_count") is > 0;
         var forceFails = FactMeta(facts, "PLAN_REGRESSION", "force_failure_count");
 
-        var inv = new StringBuilder($"The worst-regressed query is running {RatioText(factor.Value)}× slower than its own best historical plan");
+        var inv = new StringBuilder($"The query that lost the most CPU to a plan change is running {RatioText(factor.Value)}× slower than its own best historical plan");
         if (latest is not null && best is not null)
             inv.Append($" ({Micros(latest.Value)} vs {Micros(best.Value)} of CPU per execution)");
         if (offenders is > 0)
             inv.Append($"; {Plural(offenders.Value, "query")} regressed this window");
+        /* #13742: the lead is ranked by CPU lost, so another query can have the larger factor. */
+        var largest = FactMeta(facts, "PLAN_REGRESSION", "largest_regression_factor");
+        var largestQuery = FactMeta(facts, "PLAN_REGRESSION", "largest_factor_query_id");
+        if (largest is not null && largestQuery is not null && RatioText(largest.Value) != RatioText(factor.Value))
+            inv.Append($"; the largest regression factor is {RatioText(largest.Value)}×, on another query (query {largestQuery.Value:0})");
         /* #3953: the window reaches a full 14 days, so the faster plan can be two weeks old; say how old. */
         var bestAge = FactMeta(facts, "PLAN_REGRESSION", "best_plan_age_days");
         var bestAgeText = bestAge is null

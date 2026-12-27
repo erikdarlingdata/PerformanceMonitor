@@ -111,6 +111,25 @@ public sealed class PlanRegressionInputsAdviceTests
         Assert.Contains("120 ms vs 10 ms", advice.Investigation, StringComparison.Ordinal);
     }
 
+    // ---- #13742: the lead is the query that lost the most CPU, not the one with the largest factor ----
+
+    [Theory]
+    [InlineData(2L, 33.1, true)]
+    [InlineData(1L, 33.1, false)]
+    [InlineData(2L, 3.0, false)]
+    public void TheLargestFactor_IsNamedOnlyWhenAnotherQueryHasIt(long secondQueryId, double secondFactor, bool named)
+    {
+        var meta = new Dictionary<string, double>();
+        PlanRegressionRanking.AddLargestOtherFactor(meta, [("Db", 1, 12), ("Db", secondQueryId, secondFactor)]);
+
+        var advice = Compose("PLAN_REGRESSION", PlanRegression(meta));
+
+        Assert.DoesNotContain("worst-regressed", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("12×", advice.Investigation, StringComparison.Ordinal);
+        Assert.Equal(named, advice.Investigation.Contains("33.1×", StringComparison.Ordinal));
+        Assert.Equal(named, advice.Investigation.Contains("query 2)", StringComparison.Ordinal));
+    }
+
     // ---- basis 0, 1 and 2 on PLAN_REGRESSION ----
 
     [Fact]

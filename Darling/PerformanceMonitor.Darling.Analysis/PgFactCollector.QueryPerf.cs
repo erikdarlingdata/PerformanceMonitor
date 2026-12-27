@@ -1953,6 +1953,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 fact.Metadata["latest_cpu_per_exec_us"] = worstLatestCpu;
                 fact.Metadata["best_cpu_per_exec_us"] = worstBestCpu;
                 fact.Metadata["regressed_dimension"] = worstDimension;
+                PlanRegressionRanking.AddLargestOtherFactor(fact.Metadata, kept.Select(k => (k.DatabaseName, k.QueryId, k.Factor)));
             }
 
             /* #6267: the failure figures, and the larger of the two values. */
