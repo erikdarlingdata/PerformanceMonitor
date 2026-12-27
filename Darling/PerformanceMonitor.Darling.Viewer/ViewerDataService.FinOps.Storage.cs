@@ -105,6 +105,15 @@ ORDER BY total_size_mb DESC NULLS LAST, database_name, file_type_desc, file_name
             : await GetDatabaseSizeAtAsync(serverId, snapshotTime.Value, databaseNames, cancellationToken);
     }
 
+    /// <summary>The server's fixed drives that hold no database files (#13309), least free space first.</summary>
+    public async Task<List<FixedDriveRow>> GetFixedDrivesAsync(int serverId, CancellationToken cancellationToken = default)
+    {
+        var token = ViewerReadScope.Effective(cancellationToken);
+        await using var connection = await _dataSource.OpenConnectionAsync(token);
+        var drives = await FixedDriveReader.ReadNewestAsync(connection, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, token);
+        return drives.Select(d => new FixedDriveRow(d.DrivePath, d.FreeMb, d.CollectionTimeUtc)).ToList();
+    }
+
     private async Task<List<DatabaseSizeRow>> GetDatabaseSizeAtAsync(int serverId, DateTime snapshotTime, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
     {
         var items = new List<DatabaseSizeRow>();
