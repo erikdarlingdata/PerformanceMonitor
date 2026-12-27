@@ -362,7 +362,7 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
         var past = now.AddHours(-3).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
         var recent = now.AddMinutes(-30).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
         var wrong = new List<string>();
-        foreach (var (database, asOf, expected) in new[]
+        foreach (var (database, asOf, expected) in new (string, string?, string)[]
         {
             ("collected", past, "empty"),
             ("left_out", past, "unavailable"),
