@@ -233,8 +233,8 @@ public sealed class AlertResolutionRestartTests
             firstCloseStatus == 200 ? "sent" : $"failed: {NotificationRouter.GenericChannel}", store.Records[^1].ResolutionOutcome);
     }
 
-    /// <summary>#13586: the fires before and after a restart went to two routes. Each gets one clear, with the episode's first
-    /// fire time and the newest value.</summary>
+    /// <summary>#13586: the fires before and after a restart went to two routes. Each gets one clear. Its time and duration come
+    /// from the fire since the restart, because the earlier one can belong to an episode that ended while the service was down.</summary>
     [Fact]
     public async Task AClear_GoesToTheDestinationsFiredOnBothSidesOfARestart()
     {
@@ -253,16 +253,17 @@ public sealed class AlertResolutionRestartTests
         };
         store.Now = FiredAt.AddMinutes(1);
         var restarted = Build(config, store);
-        store.Now = FiredAt.AddMinutes(2);
+        store.Now = FiredAt.AddDays(3);
         await restarted.DeliverAsync(Fire() with { CurrentValue = "91%" }, TestContext.Current.CancellationToken);
-        store.Now = FiredAt.AddMinutes(3);
+        store.Now = FiredAt.AddDays(3).AddMinutes(10);
         await restarted.DeliverResolutionAsync(CpuResolution(), cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(2, first.Bodies.Count);
         Assert.Equal(2, second.Bodies.Count);
         foreach (var clear in new[] { first.Bodies[1], second.Bodies[1] })
         {
-            Assert.Contains("2026-10-15 12:00:00", clear, StringComparison.Ordinal);
+            Assert.Contains("Fired: 2026-10-18 12:00:00 UTC", clear, StringComparison.Ordinal);
+            Assert.Contains("Lasted: 10m 0s", clear, StringComparison.Ordinal);
             Assert.Contains("91%", clear, StringComparison.Ordinal);
         }
     }

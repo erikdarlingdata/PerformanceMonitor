@@ -359,11 +359,11 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         /// destination to send to, and the row's outcome says so.</summary>
         public List<string> RouteGoneChannels { get; } = new();
 
-        /// <summary>One record for the clear of a whole metric: the first fire's time and link, the newest fire's value and text,
-        /// and every destination and key.</summary>
-        public static DeliveredFire Merge(IReadOnlyList<DeliveredFire> fires)
+        /// <summary>One record for the clear of a whole metric: the first fire's time and link (or <paramref name="opening"/>'s),
+        /// the newest fire's value and text, and every destination and key.</summary>
+        public static DeliveredFire Merge(IReadOnlyList<DeliveredFire> fires, DeliveredFire? opening = null)
         {
-            var first = fires.MinBy(f => f.FiredAtUtc)!;
+            var first = opening ?? fires.MinBy(f => f.FiredAtUtc)!;
             var newest = fires.MaxBy(f => f.LastFiredAtUtc)!;
             var merged = new DeliveredFire(first.FiredAtUtc)
             {
@@ -390,8 +390,9 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             return merged;
         }
 
-        /// <summary>Adds the episode's fires from before the restart to <paramref name="held"/>. A stored fire's address is its
-        /// route's current one, so where <paramref name="held"/> has the address that route really reached, that one stands.</summary>
+        /// <summary>Adds the open fires from before the restart to <paramref name="held"/>. A stored fire's address is its route's
+        /// current one, so an address <paramref name="held"/> reached stands. The time and link are <paramref name="held"/>'s: an
+        /// alert that ended while the service was down writes no clear, so a stored fire can belong to an ended episode.</summary>
         public static DeliveredFire MergeStored(DeliveredFire stored, DeliveredFire held)
         {
             foreach (var (channel, reached) in held.Channels)
@@ -402,7 +403,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                 }
             }
 
-            return Merge(new[] { stored, held });
+            return Merge(new[] { stored, held }, opening: held);
         }
     }
 
@@ -607,8 +608,8 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
         var fire = TakeDeliveredFire(resolution);
 
-        /* #13586: an alert can fire on both sides of a restart. Memory holds the fires since it, and history gives the open
-           episode's earlier ones. With none in memory, history answers for all of them. */
+        /* #13586: an alert can fire on both sides of a restart. Memory holds the fires since it, and history gives the earlier
+           ones that no clear has closed. With none in memory, history answers for all of them. */
         var stored = await ReadDeliveredFireAsync(resolution, fire is null ? null : _startedAtUtc, cancellationToken);
         if (stored is not null)
         {
