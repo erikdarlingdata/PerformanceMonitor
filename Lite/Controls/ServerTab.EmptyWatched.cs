@@ -91,10 +91,13 @@ public partial class ServerTab : UserControl
     /* A grid's own empty text, kept while it says that its read failed. */
     private static readonly ConditionalWeakTable<DataGrid, object?> s_ownTextUnderFailure = new();
 
-    /// <summary>Words a grid after its rows are bound: the failed read while <paramref name="failed"/>, its own text again after it.</summary>
-    private static void ShowGridReadState(DataGrid grid, bool failed, string what)
+    /// <summary>
+    /// Words a grid after its rows are bound: the failed read while <paramref name="rows"/> is null, its own text again after it.
+    /// <paramref name="rows"/> counts what the read returned, since a column filter can hide every row and has its own text.
+    /// </summary>
+    private static void ShowGridReadState(DataGrid grid, int? rows, string what)
     {
-        if (failed)
+        if (rows is null)
         {
             BeginEmptyLoad(grid); // a late verdict of an older load leaves this alone
             if (!s_ownTextUnderFailure.TryGetValue(grid, out _)) s_ownTextUnderFailure.Add(grid, EmptyState.GetText(grid));
@@ -105,7 +108,7 @@ public partial class ServerTab : UserControl
         {
             s_ownTextUnderFailure.Remove(grid);
             EmptyState.SetText(grid, own as string);
-            if (grid.Items.Count == 0) EmptyState.Show(grid, isEmpty: true);
+            if (rows == 0) EmptyState.Show(grid, isEmpty: true);
         }
     }
 

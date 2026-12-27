@@ -661,6 +661,12 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
             Assert.Contains("snapshot failed", Find<System.Windows.Controls.TextBlock>("CpuSchedulerNoDataMessage").Text, StringComparison.Ordinal);
             await Call(tab, "RefreshPlanCacheAsync", 24, from, to);
             Assert.Contains("summary failed", Find<System.Windows.Controls.TextBlock>("PlanCacheRecommendationText").Text, StringComparison.Ordinal);
+
+            /* The audit reads its settings through the analysis service, and a failure there is no clean audit. */
+            await _seed.ExecuteAsync("DROP VIEW v_server_config");
+            _seed.Flush();
+            await Call(tab, "RefreshConfigurationAsync", 24, from, to);
+            Assert.Contains("configuration audit failed", Find<System.Windows.Controls.TextBlock>("ConfigAuditNoDataMessage").Text, StringComparison.Ordinal);
         });
     }
 
@@ -699,6 +705,41 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 await load();
                 Assert.DoesNotContain("failed", Said(grid), StringComparison.Ordinal);
             }
+        });
+    }
+
+    /// <summary>#13508: after a failed read, rows that a column filter hides are not called "no data".</summary>
+    [Fact]
+    public async Task ServerTab_AGoodReadAfterAFailedOne_WithEveryRowFilteredOut_LeavesTheFilterText()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(Held, 24, "wait_stats");
+        var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+
+        WithTab(async tab =>
+        {
+            var grid = tab.FindName("CollectionLogGrid") as System.Windows.Controls.DataGrid ?? throw new Xunit.Sdk.XunitException("CollectionLogGrid is not on the tab");
+            var filters = (PerformanceMonitor.Ui.DataGridFilterManager<CollectionLogRow>)typeof(ServerTab).GetField("_collectionLogFilterMgr", Private)!.GetValue(tab)!;
+            filters.SetFilter(new PerformanceMonitor.Common.ColumnFilterState
+            {
+                ColumnName = nameof(CollectionLogRow.CollectorName),
+                Operator = PerformanceMonitor.Common.FilterOperator.Equals,
+                Value = "no such collector",
+            });
+
+            await _seed.ExecuteAsync("ALTER VIEW v_collection_log RENAME TO v_collection_log_off");
+            _seed.Flush();
+            await Call(tab, "RefreshCollectionHealthAsync", 24, from, to, System.Threading.CancellationToken.None);
+            await _seed.ExecuteAsync("ALTER VIEW v_collection_log_off RENAME TO v_collection_log");
+            _seed.Flush();
+            await Call(tab, "RefreshCollectionHealthAsync", 24, from, to, System.Threading.CancellationToken.None);
+
+            Assert.True(filters.UnfilteredRows is { Count: > 0 }, "the second read returned no rows, so the test shows nothing");
+            Assert.Equal(0, grid.Items.Count);
+            var cell = (System.Windows.Controls.Grid)grid.Parent;
+            Assert.DoesNotContain(cell.Children.OfType<System.Windows.Controls.TextBlock>(),
+                text => text.Visibility == System.Windows.Visibility.Visible
+                    && text.Name == PerformanceMonitor.Ui.EmptyState.ElementName + "_CollectionLogGrid");
         });
     }
 

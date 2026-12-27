@@ -70,8 +70,8 @@ public partial class ServerTab : UserControl
             {
                 ShowChartReadFailed(LatchStatsChart, latchTrendTask.Result is null, "the latch wait trend");
                 ShowChartReadFailed(SpinlockStatsChart, spinlockTrendTask.Result is null, "the spinlock trend");
-                ShowGridReadState(LatchStatsGrid, latchSnapshotTask.Result is null, "latch statistics");
-                ShowGridReadState(SpinlockStatsGrid, spinlockSnapshotTask.Result is null, "spinlock statistics");
+                ShowGridReadState(LatchStatsGrid, latchSnapshotTask.Result?.Count, "latch statistics");
+                ShowGridReadState(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count, "spinlock statistics");
             }
 
             Failed();

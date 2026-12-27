@@ -968,7 +968,7 @@ public partial class ServerTab : UserControl
                 case 5: // Plan Corrections
                     var planCorrections = await Task.Run(() => SafeQueryAsync(() => _dataService.GetPlanCorrectionsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
                     _planCorrectionFilterMgr!.UpdateData(planCorrections ?? []);
-                    ShowGridReadState(PlanCorrectionGrid, planCorrections is null, "plan corrections");
+                    ShowGridReadState(PlanCorrectionGrid, planCorrections?.Count, "plan corrections");
                     if (planCorrections is null)
                     {
                         PlanCorrectionsWindowTruncatedBanner.Visibility = System.Windows.Visibility.Collapsed;
@@ -1708,7 +1708,7 @@ public partial class ServerTab : UserControl
             ShowEngineGap(DatabaseScopedConfigNoDataMessage, "database_scoped_config", databaseScopedConfigTask.Result?.Count ?? 0);
             ShowEngineGap(QueryStoreHealthNoDataMessage, "query_store_health", queryStoreHealthTask.Result?.Count ?? 0);
             _automaticTuningFilterMgr!.UpdateData(automaticTuningTask.Result ?? []);
-            ShowGridReadState(AutomaticTuningGrid, automaticTuningTask.Result is null, "automatic tuning");
+            ShowGridReadState(AutomaticTuningGrid, automaticTuningTask.Result?.Count, "automatic tuning");
             _traceFlagsFilterMgr!.UpdateData(traceFlagsTask.Result ?? []);
             ShowConfigAudit(configAuditTask.Result ?? []);
             ShowEngineGap(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result?.Count ?? 0, keepsOwnEmptyText: true);
@@ -1787,12 +1787,12 @@ public partial class ServerTab : UserControl
             ConnectionFailureSummary.Text = connectionFailureLine ?? string.Empty;
             ConnectionFailureSummary.Visibility = connectionFailureLine is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
             _collectionHealthFilterMgr!.UpdateData(healthRows);
-            ShowGridReadState(CollectionHealthGrid, collectionHealthTask.Result is null, "collection health");
+            ShowGridReadState(CollectionHealthGrid, collectionHealthTask.Result?.Count, "collection health");
             /* #12805: Recovered and Read source are hidden while no row fills them, as the web's hideWhenEmpty columns are. */
             CollectorRecoveredColumn.Visibility = healthRows.Any(row => !string.IsNullOrEmpty(row.RecoveredNote)) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             CollectorReadSourceColumn.Visibility = healthRows.Any(row => !string.IsNullOrEmpty(row.ReadSource)) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             _collectionLogFilterMgr!.UpdateData(logRows);
-            ShowGridReadState(CollectionLogGrid, collectionLogTask.Result is null, "the collection log");
+            ShowGridReadState(CollectionLogGrid, collectionLogTask.Result?.Count, "the collection log");
             ShowSweepPressure(healthRows, healthReadFailed);
             ShowAlertingReads(AlertReadFailureCounter.Shared.ReadFor(_serverId.ToString()), tabClock);
             PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(CollectorDurationChart, null);
@@ -1856,7 +1856,7 @@ public partial class ServerTab : UserControl
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            /* #5371: the pass was superseded and its read stopped on purpose; that is not a failed query to swallow into an empty list. */
+            /* #5371: the pass was superseded and its read stopped on purpose; that is not a failed query. */
             throw;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
