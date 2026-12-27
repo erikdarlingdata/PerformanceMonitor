@@ -46,6 +46,8 @@ WITH differenced AS (
         (ROW_NUMBER() OVER series > 1
          AND wal_stats_reset IS DISTINCT FROM LAG(wal_stats_reset) OVER series) AS wal_reset_here,
         (wal_bytes IS NOT NULL) AS wal_tracked,
+        {PostmasterRestart.OtherNodeCheckpointerSql} AS ck_other_node,
+        {PostmasterRestart.OtherNodeWalSql} AS wal_other_node,
         {PostmasterRestart.SpansSql} AS restart_here
     FROM pg_write_stats
     WHERE server_id = $1
@@ -55,21 +57,21 @@ WITH differenced AS (
 ),
 sampled AS (
     /* #8156: a difference across an interval longer than the gap policy ($4) spans a collector outage and is left
-       out, as the coverage witness leaves its seconds out of the observed time. */
+       out, as the coverage witness leaves its seconds out of the observed time. So is a step to another node (#13421). */
     SELECT
         collection_time,
         ck_reset_here,
         wal_reset_here,
         wal_tracked,
         restart_here,
-        CASE WHEN interval_sec <= $4 THEN raw_requested    END AS raw_requested,
-        CASE WHEN interval_sec <= $4 THEN raw_timed        END AS raw_timed,
-        CASE WHEN interval_sec <= $4 THEN raw_write_ms     END AS raw_write_ms,
-        CASE WHEN interval_sec <= $4 THEN raw_sync_ms      END AS raw_sync_ms,
-        CASE WHEN interval_sec <= $4 THEN raw_ckpt_buffers END AS raw_ckpt_buffers,
-        CASE WHEN interval_sec <= $4 THEN raw_wal_bytes    END AS raw_wal_bytes,
-        CASE WHEN interval_sec <= $4 THEN raw_wal_fpi      END AS raw_wal_fpi,
-        CASE WHEN interval_sec <= $4 THEN raw_wal_records  END AS raw_wal_records
+        CASE WHEN interval_sec <= $4 AND NOT ck_other_node THEN raw_requested    END AS raw_requested,
+        CASE WHEN interval_sec <= $4 AND NOT ck_other_node THEN raw_timed        END AS raw_timed,
+        CASE WHEN interval_sec <= $4 AND NOT ck_other_node THEN raw_write_ms     END AS raw_write_ms,
+        CASE WHEN interval_sec <= $4 AND NOT ck_other_node THEN raw_sync_ms      END AS raw_sync_ms,
+        CASE WHEN interval_sec <= $4 AND NOT ck_other_node THEN raw_ckpt_buffers END AS raw_ckpt_buffers,
+        CASE WHEN interval_sec <= $4 AND NOT wal_other_node THEN raw_wal_bytes    END AS raw_wal_bytes,
+        CASE WHEN interval_sec <= $4 AND NOT wal_other_node THEN raw_wal_fpi      END AS raw_wal_fpi,
+        CASE WHEN interval_sec <= $4 AND NOT wal_other_node THEN raw_wal_records  END AS raw_wal_records
     FROM differenced
 )
 SELECT
@@ -98,8 +100,8 @@ FROM sampled";
 WITH sampled AS (
     SELECT
         collection_time,
-        wal_bytes   - LAG(wal_bytes)   OVER series AS raw_wal_bytes,
-        wal_records - LAG(wal_records) OVER series AS raw_wal_records,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeWalSql + @" THEN wal_bytes   - LAG(wal_bytes)   OVER series END AS raw_wal_bytes,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeWalSql + @" THEN wal_records - LAG(wal_records) OVER series END AS raw_wal_records,
         extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER series))) AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND wal_stats_reset IS DISTINCT FROM LAG(wal_stats_reset) OVER series) AS wal_reset_here,
