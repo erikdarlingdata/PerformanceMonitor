@@ -199,7 +199,8 @@ public sealed class PgTimelinePageTests
     {
         var r = Run();
         Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsUnmeasured").GetString());
-        Assert.Equal(JsonValueKind.Null, r.GetProperty("restartsQuiet").ValueKind);
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsQuiet").GetString());
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsOtherEvent").GetString());
         Assert.Equal(new[] { 120000, 240000 }, r.GetProperty("restartsCloud").EnumerateArray().Select(e => e.GetInt32()).ToArray());
     }
 }

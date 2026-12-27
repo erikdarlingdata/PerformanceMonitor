@@ -1584,8 +1584,17 @@ export const PG_WRAPAROUND_STATS = [
   { key: "worst_pct_toward_wraparound", label: "Toward wraparound (%)", format: "num2" },
 ];
 
+/** The words for what holds the xmin horizon. */
+export const PG_XMIN_SOURCES = {
+  session: "Session",
+  replication_slot: "Replication slot",
+  replication_slot_catalog: "Replication slot (catalog)",
+  standby_feedback: "Standby feedback",
+  prepared_transaction: "Prepared transaction",
+};
+
 export const PG_XMIN_STATS = [
-  { key: "winning_source", label: "Holding the horizon", format: "text", small: true },
+  { key: "winning_source", label: "Holding the horizon", format: "text", small: true, display: (d) => (d && PG_XMIN_SOURCES[d.winning_source]) || null },
   { key: "winning_holder", label: "Holder", format: "text", small: true, display: (d) => (d && d.winning_source === "session" && d.winning_holder ? "PID " + d.winning_holder : null) },
   { key: "winning_xmin_age", label: "xmin age (XIDs)", format: "int" },
 ];

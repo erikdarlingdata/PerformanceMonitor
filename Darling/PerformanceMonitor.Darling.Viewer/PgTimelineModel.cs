@@ -103,13 +103,12 @@ internal static class PgTimelineModel
             ]),
         };
 
-        /* "None" needs a checkpoint row or a whole list of instance events: a clean restart resets no statistics, so the server trend cannot say it. */
+        /* Only the checkpoint read can say "None". A clean restart resets no statistics, and a cloud's event list leaves out crashes. */
         var restarts = checkpoints.Where(p => p.Restart).Select(p => new Mark(p.CollectionTimeUtc, "Postmaster restart"))
             .Concat(server.Where(p => p.CounterReset).Select(p => new Mark(p.CollectionTimeUtc, "Stats reset or crash restart")))
             .Concat(reads.Events.Rows.Where(e => e.EventKind is "restart" or "failover").Select(e => new Mark(e.EventTimeUtc, PgDisplay.EventWords(e.EventKind) + " (instance event)")))
             .ToList();
-        var eventsAnswered = reads.Events.Status is null && !reads.Events.Truncated;
-        var restartStatus = checkpoints.Count == 0 && !eventsAnswered ? reads.Checkpoints.Status ?? "Restarts were not measured in this window." : null;
+        var restartStatus = checkpoints.Count == 0 ? reads.Checkpoints.Status ?? "Restarts were not measured in this window." : null;
 
         var rows = new List<Row>
         {
