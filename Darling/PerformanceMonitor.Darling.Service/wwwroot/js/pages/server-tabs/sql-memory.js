@@ -28,7 +28,7 @@ export const MEMORY_STATS = [
   { key: "buffer_pool_mb", label: "Buffer pool", format: "mb" },
   { key: "plan_cache_mb", label: "Plan cache (all cache stores)", format: "mb" },
   { key: "system_memory_state", label: "System state", format: "text", small: true, wrap: true, nullKey: "system_memory_state_note" },
-  { key: "sql_memory_model", label: "Memory model", format: "text", small: true },
+  { key: "sql_memory_model", label: "Memory model", format: "text", small: true, wrap: true },
 ];
 
 export const PLAN_CACHE_STATS = [

@@ -300,7 +300,7 @@ function starterRow(servers) {
         type: "button",
         title: t.description,
         text: t.label,
-        onClick: () => createFromTemplate(t, select.value, status),
+        onClick: () => createFromTemplate(t, select, status),
       })
     ),
     status,
@@ -339,7 +339,7 @@ function templateMenu(servers) {
     list.push(el("label", { class: "template-server" }, [el("span", { text: "Server" }), select]));
     list.push(
       templateButtons(select, "template-dashboards", (t) =>
-        el("button", { class: "template-item", type: "button", title: t.description, onClick: () => createFromTemplate(t, select.value, status) }, [
+        el("button", { class: "template-item", type: "button", title: t.description, onClick: () => createFromTemplate(t, select, status) }, [
           el("span", { class: "template-label", text: t.label }),
           el("span", { class: "template-desc", text: t.description }),
         ])
@@ -405,20 +405,24 @@ function templateButtons(select, cls, button) {
    a template that ever named a removed read is refused with its own message rather than saved broken — which is
    why the failure is surfaced verbatim here instead of being flattened to "could not create". A 409 means the name
    is taken, which on a second click of the same template is the likely case, so it gets its own sentence. */
-async function createFromTemplate(template, server, status) {
+async function createFromTemplate(template, select, status) {
+  const server = select.value;
   if (!server) {
     mount(status, errorStrip("Pick a server first."));
     return;
   }
   mount(status, loadingStrip("Creating “" + template.label + "”…"));
-  const res = await api.createView(template.make(server));
+  /* The option's value is the address a read takes, its text the display name. */
+  const option = Array.from(select.children).find((o) => o.getAttribute("value") === server);
+  const view = template.make(server, option ? option.textContent : server);
+  const res = await api.createView(view);
   if (res.kind === "data" && res.data && res.data.id != null) {
     location.hash = storeHash("#/view/") + encodeURIComponent(res.data.id);
     return;
   }
   const message =
     res.status === 409
-      ? "A view named “" + template.make(server).name + "” already exists — open it from the list, or rename it first."
+      ? "A view named “" + view.name + "” already exists — open it from the list, or rename it first."
       : res.message || "Could not create this dashboard.";
   mount(status, errorStrip(message));
 }

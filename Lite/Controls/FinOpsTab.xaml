@@ -153,11 +153,11 @@
                     <Border x:Name="ProvisioningStatusBorder" CornerRadius="4" Padding="8,2" Margin="12,0,0,0"
                             VerticalAlignment="Center" Background="Gray">
                         <TextBlock x:Name="ProvisioningStatusText" Text="No Data"
-                                   FontWeight="Bold" Foreground="White"/>
+                                   FontWeight="Bold" Foreground="Black"/>
                     </Border>
                     <Border x:Name="HealthScoreBorder" CornerRadius="4" Padding="6,2" Margin="8,0,0,0"
                             VerticalAlignment="Center" Background="Gray" Visibility="Collapsed">
-                        <TextBlock x:Name="HealthScoreText" Text="" FontWeight="Bold" Foreground="White" FontSize="12"/>
+                        <TextBlock x:Name="HealthScoreText" Text="" FontWeight="Bold" Foreground="Black" FontSize="12"/>
                     </Border>
                 </StackPanel>
 
@@ -394,15 +394,15 @@
                                                 <Setter Property="ToolTip" Value="{x:Null}"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding Status}" Value="RIGHT_SIZED">
-                                                <Setter Property="Foreground" Value="#27AE60"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding Status}" Value="OVER_PROVISIONED">
-                                                <Setter Property="Foreground" Value="#F39C12"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding Status}" Value="UNDER_PROVISIONED">
-                                                <Setter Property="Foreground" Value="#E74C3C"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                         </Style.Triggers>
@@ -2163,15 +2163,15 @@
                                 <Style TargetType="TextBlock">
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding Severity}" Value="High">
-                                            <Setter Property="Foreground" Value="#E74C3C"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                             <Setter Property="FontWeight" Value="SemiBold"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding Severity}" Value="Medium">
-                                            <Setter Property="Foreground" Value="#F39C12"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                             <Setter Property="FontWeight" Value="SemiBold"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding Severity}" Value="Low">
-                                            <Setter Property="Foreground" Value="#27AE60"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -2637,13 +2637,13 @@
                                     <Setter Property="FontWeight" Value="Bold"/>
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding ImpactScoreColor}" Value="#E74C3C">
-                                            <Setter Property="Foreground" Value="#E74C3C"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding ImpactScoreColor}" Value="#F39C12">
-                                            <Setter Property="Foreground" Value="#F39C12"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding ImpactScoreColor}" Value="#27AE60">
-                                            <Setter Property="Foreground" Value="#27AE60"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -3203,7 +3203,7 @@
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Foreground" Value="#F39C12"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                         <Setter Property="FontWeight" Value="SemiBold"/>
                                         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
                                         <Setter Property="ToolTip" Value="{Binding HardwareUnavailableReason}"/>
@@ -3222,15 +3222,15 @@
                                         <Setter Property="ToolTip" Value="{Binding ProvisioningNote}"/>
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding ProvisioningStatus}" Value="RIGHT_SIZED">
-                                                <Setter Property="Foreground" Value="#27AE60"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding ProvisioningStatus}" Value="OVER_PROVISIONED">
-                                                <Setter Property="Foreground" Value="#F39C12"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding ProvisioningStatus}" Value="UNDER_PROVISIONED">
-                                                <Setter Property="Foreground" Value="#E74C3C"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                         </Style.Triggers>
@@ -3305,13 +3305,13 @@
                                         <Setter Property="FontWeight" Value="Bold"/>
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding HealthScoreColor}" Value="#27AE60">
-                                                <Setter Property="Foreground" Value="#27AE60"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding HealthScoreColor}" Value="#F39C12">
-                                                <Setter Property="Foreground" Value="#F39C12"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding HealthScoreColor}" Value="#E74C3C">
-                                                <Setter Property="Foreground" Value="#E74C3C"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -3320,7 +3320,7 @@
                             <DataGridTextColumn Header="License Warning" Binding="{Binding LicenseWarning}" Width="250">
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Foreground" Value="#E74C3C"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                         <Setter Property="FontWeight" Value="SemiBold"/>
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>

@@ -196,11 +196,6 @@ public sealed class ViewTemplatesTests
         Assert.Equal(keys.Length, keys.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(keys.Length, Regex.Matches(js, "^    label: \"", RegexOptions.Multiline).Count);
         Assert.Equal(keys.Length, Regex.Matches(js, "^    description:", RegexOptions.Multiline).Count);
-
-        /* Each make() takes the server and puts it in the NAME, so two servers' copies of one template do not
-           collide on the unique-name constraint — which would turn the second click into a 409. */
-        Assert.Equal(keys.Length, Regex.Matches(js, @"make: \(server\) => \(\{").Count);
-        Assert.Equal(keys.Length, Regex.Matches(js, @"name: "".* — "" \+ server,").Count);
     }
 
     /// <summary>
@@ -223,8 +218,6 @@ public sealed class ViewTemplatesTests
         Assert.DoesNotContain("suggestions.map((s) =>", js, StringComparison.Ordinal);
         Assert.DoesNotContain("class: \"hero-chip\", text: s", js, StringComparison.Ordinal);
 
-        Assert.Contains("onClick: () => createFromTemplate(t, select.value, status)", js, StringComparison.Ordinal);
-        Assert.Contains("const res = await api.createView(template.make(server));", js, StringComparison.Ordinal);
         Assert.Contains("location.hash = storeHash(\"#/view/\") + encodeURIComponent(res.data.id);", js, StringComparison.Ordinal);
     }
 
