@@ -36,7 +36,6 @@ public sealed class PgSecurityListTests
             new[] { HealthSeverity.Healthy, HealthSeverity.Warning, HealthSeverity.Warning, HealthSeverity.Unknown, HealthSeverity.Unknown },
             rows.Select(r => r.Severity));
         Assert.Equal(new long?[] { 0, 0, 0, null, null }, rows.Select(r => r.Found));
-        Assert.Equal("", rows[0].Details);
         Assert.Equal("why", rows[3].Details);
     }
 
@@ -83,6 +82,17 @@ public sealed class PgSecurityListTests
         Assert.Contains(
             "r has pg_read_server_files",
             Row("server_access_logins", "review", 1, """[{"role":"r","granted":"pg_read_server_files"}]""").Details, StringComparison.Ordinal);
+    }
+
+    /* A flagged rule can be gone from the file and still be in force, so a clean answer names the reload too. */
+    [Theory]
+    [InlineData("hba_no_password", "ok", true)]
+    [InlineData("hba_md5", "warning", true)]
+    [InlineData("password_encryption", "ok", false)]
+    public void ARuleCheck_SaysThatTheFileIsInForceAfterAReload(string check, string state, bool named)
+    {
+        Assert.Equal(named, Row(check, state, 0, "[]").Details.Contains("after a reload", StringComparison.Ordinal));
+        Assert.Equal(named, PgSecurityCheckText.WhatItMeans(check).Contains("after a reload", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -171,6 +181,7 @@ public sealed class PgSecurityListTests
 
         Assert.Equal("Grant EXECUTE.", r.GetProperty("hidden").GetString());
         Assert.Equal("", r.GetProperty("ok").GetString());
+        Assert.Equal("open-42", r.GetProperty("okOpen").GetString());
         Assert.Equal("Unknown", r.GetProperty("oldSev").GetString());
         Assert.NotEqual("OK", r.GetProperty("oldState").GetString());
         Assert.Equal("captured_at", r.GetProperty("lastColumn").GetString());

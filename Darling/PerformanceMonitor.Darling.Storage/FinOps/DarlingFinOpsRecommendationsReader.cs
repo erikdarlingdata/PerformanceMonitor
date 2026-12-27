@@ -88,8 +88,8 @@ SELECT
     SUM(delta_stall_read_ms) AS total_stall_read_ms,
     SUM(delta_writes) AS total_writes,
     SUM(delta_stall_write_ms) AS total_stall_write_ms,
-    MIN(collection_time) AS first_sample,
-    MAX(collection_time) AS last_sample,
+    MIN(collection_time) FILTER (WHERE delta_reads > 0) AS first_sample,
+    MAX(collection_time) FILTER (WHERE delta_reads > 0) AS last_sample,
     COUNT(*) FILTER (WHERE delta_reads > 0) AS window_samples
 FROM v_file_io_stats
 WHERE server_id = $1
@@ -359,6 +359,7 @@ ORDER BY lower(database_name), database_name";
 
                 // TDE is only the deciding factor on pre-2019 Enterprise — read the config snapshot just then.
                 List<string>? tdeDbNames = null;
+                List<string> notCaptured = [];
                 var tdeSecondaryOnly = false;
                 if (isEnterprise && f.MajorVersion < 15)
                 {
@@ -369,7 +370,13 @@ ORDER BY lower(database_name), database_name";
                        (a secondary-role instance keeps its own edition note, which never reads this list). */
                     var tdeHere = AgReplicaScope.WithoutSecondaries(tdeAllNames, secondaryDatabases)
                         .Where(name => !CurrentDatabaseScope.IsDropped(currentDatabases, name)).ToList();
-                    tdeDbNames = encryption.Count > 0 ? tdeHere : null;
+                    if (encryption.Count > 0 && tdeHere.Count == 0 && currentDatabases is not null)
+                    {
+                        notCaptured = FinOpsRecommendationFigures.DatabasesNotCaptured(currentDatabases, encryption,
+                            await DarlingDatabaseProtectionReader.ReadExcludedAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken));
+                    }
+
+                    tdeDbNames = encryption.Count > 0 && notCaptured.Count == 0 ? tdeHere : null;
                     tdeSecondaryOnly = tdeAllNames.Count > 0 && tdeHere.Count == 0
                         && !string.Equals(f.AgReplicaRole.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase);
                 }
@@ -377,7 +384,7 @@ ORDER BY lower(database_name), database_name";
                 if (!tdeSecondaryOnly)
                     recommendations.AddRange(
                         FinOpsRecommendationFigures.EditionAudit(
-                            f.Edition, f.MajorVersion, f.CpuCount, tdeDbNames, monthlyCost, f.AgReplicaRole, f.IsHadrEnabled));
+                            f.Edition, f.MajorVersion, f.CpuCount, tdeDbNames, monthlyCost, f.AgReplicaRole, f.IsHadrEnabled, notCaptured));
             }
         }
         catch (Exception ex)
