@@ -1182,7 +1182,7 @@ public partial class MainWindow : Window
                back the same way, and suppresses its selector's SelectionChanged during population (like the
                Recommendations selector above), so the first FinOps load comes from tab activation, not this
                call. */
-            FinOpsContent.SetServers(servers, sidebarServerId, keepSelection: preserveSelection);
+            var finOpsMoved = FinOpsContent.SetServers(servers, sidebarServerId, keepSelection: preserveSelection);
 
             var hasServers = servers.Count > 0;
             ServersHintText.Visibility = hasServers ? Visibility.Collapsed : Visibility.Visible;
@@ -1194,6 +1194,12 @@ public partial class MainWindow : Window
                 /* Selects the sidebar's server and loads the visible tab once, under the suppression guard, so
                    the restore does not move the two pickers populated above to the sidebar's server. */
                 RestoreSidebarSelection(sidebarRow);
+
+                /* With no sidebar row the restore loads nothing, so a FinOps tab on screen that moved to another server asks for its load here. */
+                if (sidebarRow is null && finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
+                {
+                    _ = RefreshVisibleAsync();
+                }
 
                 /* Fold the fleet tags into the sidebar (opt-in: no tags => the list stays flat). Done after
                    the selectors are populated and the initial selection is set, so the tag re-projection

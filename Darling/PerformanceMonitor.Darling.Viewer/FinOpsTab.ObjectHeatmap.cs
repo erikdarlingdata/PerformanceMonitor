@@ -201,6 +201,8 @@ public partial class FinOpsTab
         _finopsObjDrillDb = databaseName;
         _finopsObjDrillSchema = schemaName;
         _finopsObjDrillTable = tableName;
+        /* The object rows behind this level are of that database too, so a failed index read keeps them. */
+        ReadParts[FinOpsObjectGrowthDetailGrid].Reading((databaseName, FinOpsObjectHeatmapWindowCombo.Value));
         ShowFinOpsStorageView(FinOpsStorageDrillLevel.Indexes);
         await RunFinOpsLoad(() => LoadFinOpsObjectIndexDetailAsync(databaseName, schemaName, tableName));
     }

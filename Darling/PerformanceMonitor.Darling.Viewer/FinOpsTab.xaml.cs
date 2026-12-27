@@ -126,7 +126,8 @@ public partial class FinOpsTab : UserControl
     /// <paramref name="sidebarServerId"/> (<see cref="FinOpsServerChoice.Selection"/>, which never falls to a PostgreSQL
     /// target while a SQL Server target is listed).
     /// </summary>
-    public void SetServers(IReadOnlyList<DarlingServer> servers, int? sidebarServerId, bool keepSelection = true)
+    /// <returns>True when the selector moved to another server. The caller starts the load: this method starts none.</returns>
+    public bool SetServers(IReadOnlyList<DarlingServer> servers, int? sidebarServerId, bool keepSelection = true)
     {
         var previousId = (ServerSelector.SelectedItem as DarlingServer)?.ServerId;
 
@@ -139,10 +140,13 @@ public partial class FinOpsTab : UserControl
 
         /* The selection changed with SelectionChanged suppressed: the previously selected server is gone
            (removed elsewhere), or a load that does not keep the selection moved it. */
-        if (previousId is not null && servers.Count > 0 && ServerSelector.SelectedItem is DarlingServer now && now.ServerId != previousId)
+        var moved = previousId is not null && servers.Count > 0 && ServerSelector.SelectedItem is DarlingServer now && now.ServerId != previousId;
+        if (moved)
         {
             ResetForAnotherServer();
         }
+
+        return moved;
     }
 
     /// <summary>
