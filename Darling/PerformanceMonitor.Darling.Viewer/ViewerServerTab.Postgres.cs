@@ -607,13 +607,25 @@ public partial class ViewerServerTab
         if (rows.Count > 0)
         {
             var notRead = await Timed(timer, "PostgreSQL security checks databases read", _dataService.GetPgSecurityNotReadAsync(_server.ServerId));
-            ShowNote(PgSecurityChecksNote, new PanelNoteText(PgSecurityCheckText.NotReadShort(notRead), notRead.Count == 0 ? null : PgSecurityCheckText.NotReadFull(notRead)));
+            var (lastStatus, lastError, lastAt) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
+            var note = SecurityChecksNote(notRead, PgSecurityCheckText.LastRunFailedNote(lastStatus, lastError, lastAt, rows.Max(r => r.CapturedAt)));
+            ShowNote(PgSecurityChecksNote, new PanelNoteText(note.Short, note.Full));
             return;
         }
 
         var (status, error, at) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
         var (shortText, fullText) = SecurityChecksEmptyText(_server.DisplayName, status, error, at);
         ShowNote(PgSecurityChecksNote, PanelNoteParts("pg_security_checks", 0, shortText, fullText));
+    }
+
+    /// <summary>What a Security grid with rows says: a failed last run first, then the databases the newest run did not read.</summary>
+    internal static (string Short, string? Full) SecurityChecksNote(IReadOnlyList<string> notRead, (string Short, string Full)? lastRunFailed)
+    {
+        var names = PgSecurityCheckText.NotReadShort(notRead);
+        var allNames = PgSecurityCheckText.NotReadFull(notRead);
+        return lastRunFailed is { } failed
+            ? ((failed.Short + " " + names).TrimEnd(), (failed.Full + " " + allNames).TrimEnd())
+            : (names, notRead.Count == 0 ? null : allNames);
     }
 
     /// <summary>#12816: what an empty Security grid says, from the last logged run. A null status is no run.</summary>

@@ -362,6 +362,10 @@ public sealed class PgCronJobLiveTests
             await StoreAsync(scratch.ConnectionString, own.Rows, DateTime.UtcNow.AddMinutes(-1), ct);
             Assert.True(await JobsHiddenNoteAsync(source, ct));
 
+            /* A newer run that failed stored nothing, so the list and its note stay (#13391). */
+            await LogAsync(connection, ct, "ERROR", "boom-42");
+            Assert.True(await JobsHiddenNoteAsync(source, ct));
+
             /* A policy on one table alone still leaves the runs hidden. */
             var policies = PgCronJobRunsCollector.PolicyStatements.Replace("<the monitoring login>", role, StringComparison.Ordinal).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             Assert.Equal(2, policies.Length);
