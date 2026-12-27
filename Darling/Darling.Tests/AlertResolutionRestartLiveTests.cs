@@ -173,6 +173,85 @@ public sealed class AlertResolutionRestartLiveTests
         }
     }
 
+    /// <summary>#13586: a subject's alert fires before a restart and, renamed, after it, then repeats for a full read's worth of
+    /// rows. The clear resolves both PagerDuty keys and leaves another subject's incident open. The same with no subject.</summary>
+    [Theory]
+    [InlineData("pool-a")]
+    [InlineData(null)]
+    public async Task AClear_ResolvesTheKeysStoredBeforeTheRestart_HoweverOftenTheAlertRepeatedSince(string? subject)
+    {
+        var connectionString = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        await using var dataSource = await MigrateAndOpenAsync(connectionString, ct);
+        const string metric = "PgBouncer Clients Waiting";
+        var bodySucceeded = false;
+        try
+        {
+            await using (var connection = await dataSource.OpenConnectionAsync(ct))
+            {
+                await DeleteAsync(connection, ct);
+            }
+
+            var pagerDuty = new List<string>();
+            var config = new DarlingConfig();
+            config.Webhooks.PagerDutyRoutingKey = "rk-test";
+            config.Webhooks.PagerDutyAutoResolve = true;
+            var history = new PgAlertHistoryStore(dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, NullLogger.Instance);
+
+            DarlingAlertDeliverer Start()
+            {
+                var settings = new DarlingAlertSettings(config);
+                var webhooks = new WebhookAlertService(
+                    settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, history);
+                webhooks.PostPagerDutyAsyncOverride = (_, json) =>
+                {
+                    pagerDuty.Add(json);
+                    return Task.FromResult<string?>(null);
+                };
+                return new DarlingAlertDeliverer(settings, history, webhooks, NullLogger.Instance);
+            }
+
+            AlertOutcome Keyed(string key, string? firedSubject) => Fire("subject-host", metric) with
+            {
+                Context = new AlertContext { Incidents = new List<AlertIncident> { new(key, new[] { key }) } },
+                Subject = firedSubject,
+            };
+
+            var before = Start();
+            await before.DeliverAsync(Keyed("old-name", subject), ct);
+            if (subject is not null)
+            {
+                await before.DeliverAsync(Keyed("other-subject", "pool-b"), ct);
+            }
+
+            var restarted = Start();
+            await restarted.DeliverAsync(Keyed("new-name", subject), ct);
+            var delivered = AlertDelivery.FromFanout(
+                new EmailFanoutResult(AlertChannelOutcome.NotAttempted, null, AlertChannelOutcome.Delivered, null, true),
+                muted: false, trayChannelPresent: false);
+            for (var i = 0; i < PgAlertHistoryStore.OpenDeliveredFireRowCap; i++)
+            {
+                await history.RecordAlertAsync(new AlertHistoryRecord(
+                    ServerKey, "subject-host", metric, "97%", "90%", 97, 90, delivered, false, null, null));
+            }
+
+            await restarted.DeliverResolutionAsync(
+                new AlertResolution(ServerKey, "subject-host", metric, "PgBouncer Clear", "no client is waiting", subject),
+                cancellationToken: ct);
+
+            var resolved = pagerDuty.Select(b => System.Text.Json.JsonDocument.Parse(b).RootElement)
+                .Where(e => e.GetProperty("event_action").GetString() == "resolve")
+                .Select(e => e.GetProperty("dedup_key").GetString()!);
+            Assert.Equal(new[] { "new-name", "old-name" }, resolved.Order());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, DeleteAsync);
+        }
+    }
+
     [Fact]
     public async Task AClearAfterARestart_ReadsItsFireFromTheStore_AndGoesToTheRoutesCurrentDestination_OrSaysWhyNot()
     {

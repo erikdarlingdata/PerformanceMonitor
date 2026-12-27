@@ -54,6 +54,20 @@ public sealed class MultiServerTimeTests : IDisposable
         DisplayZone.ToDisplay(utc, TimeZoneInfo.Local).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
     [Fact]
+    public void TheNextScheduledRun_IsOnItsOwnServersClock_NotTheOpenTabs()
+    {
+        ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.ServerTime;
+        ViewerTimeHelper.ActiveServerClock = ServerClock.FixedOffset(600);
+        var row = new ViewerAgentStatusRow
+        {
+            NextScheduledRunUtc = new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc),
+            Clock = ServerClock.FixedOffset(-300),
+        };
+
+        Assert.Equal("2026-03-10 07:00:00", row.NextScheduledRunLocal);
+    }
+
+    [Fact]
     public void AlertsOfTwoServers_ServerTime_ReadOnOneClock_AndSortByTheInstant()
     {
         ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.ServerTime;

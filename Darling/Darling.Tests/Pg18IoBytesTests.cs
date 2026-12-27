@@ -91,8 +91,7 @@ public sealed class Pg18IoBytesTests
         Assert.Contains("byte_counters_tracked", sql, StringComparison.Ordinal);
         Assert.Contains("bool_or(byte_counters_tracked)", sql, StringComparison.Ordinal);
 
-        /* read_bytes is the probe for all three, and which column is probed is the whole correctness
-           question. WAL rows legitimately report no extend_bytes — verified on 18.6 — so probing
+        /* Each volume is probed by its own column (#13527), and byte_counters_tracked is the read volume's. WAL rows legitimately report no extend_bytes — verified on 18.6 — so probing
            extend_bytes would answer "bytes are not measured here" for a row that simply does not extend,
            and the read would then serve a measured server as an unmeasured one. */
         Assert.Contains("(read_bytes IS NOT NULL) AS byte_counters_tracked", sql, StringComparison.Ordinal);
@@ -124,7 +123,8 @@ public sealed class Pg18IoBytesTests
 
         /* 15 before this rung, plus read_bytes, write_bytes, extend_bytes and byte_counters_tracked, plus the
            two window totals #3541 A7 appended (window_total_reads, window_total_read_time_ms) - which the
-           positional reader lifts onto the PAGE at ordinals 19 and 20 rather than onto the row. */
-        Assert.Equal(21, items);
+           positional reader lifts onto the PAGE at ordinals 19 and 20 rather than onto the row, plus the write and
+           extend volumes' own flags (#13527) and timed_reads (#13450). */
+        Assert.Equal(24, items);
     }
 }

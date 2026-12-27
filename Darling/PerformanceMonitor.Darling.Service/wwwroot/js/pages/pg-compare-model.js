@@ -286,8 +286,10 @@ function activityGaps(e, l) {
 
 /* Without the collected setting the reply infers io_timing_tracked from the rows, so nothing is said of the setting then. */
 const timingGuessed = (d) => String(d.io_timing_source || "").startsWith("inferred");
+const timingChanged = (d) => (d.io_timing_changes || []).length > 0 || d.io_timing_part_only === true;
 const ioGaps = (e, l) => [
-  sideNote(e, l, (d) => d.io_timing_tracked === false && !timingGuessed(d), "Read time was not measured. It needs track_io_timing."),
+  sideNote(e, l, timingChanged, "track_io_timing changed, so read time covers only a part and is left out."),
+  sideNote(e, l, (d) => d.io_timing_tracked === false && !timingGuessed(d) && !timingChanged(d), "Read time was not measured. It needs track_io_timing."),
   sideNote(e, l, (d) => d.io_timing_tracked === false && timingGuessed(d), "No read time was recorded."),
   sideNote(e, l, (d) => d.write_counters_tracked_anywhere === false, "Writes were not counted."),
 ].filter(Boolean).map((text) => ({ text, quiet: true }));
