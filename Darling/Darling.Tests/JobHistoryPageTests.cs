@@ -426,4 +426,18 @@ public sealed class JobHistoryPageTests
     {
         Assert.Matches("INSTANT_FIELDS = \\[[^\\]]*\"run_time\"", Wwwroot("js", "util.js"));
     }
+
+    /// <summary>#13397: a range that was not watched to its end shows the server's sentence, and an empty answer under a filter is not drawn
+    /// as a range with no runs.</summary>
+    [Fact]
+    public void AnEmptyAnswer_SaysWhatLimitsIt()
+    {
+        var states = Run().GetProperty("emptyStates");
+        string Text(string k) => states.GetProperty(k).GetString()!;
+        Assert.NotEqual("", Text("quiet"));
+        Assert.Contains("Server sentence about the gap.", Text("gap"));
+        Assert.Contains("Server sentence about the gap.", Text("filteredGap"));
+        Assert.NotEqual("", Text("filtered"));
+        Assert.NotEqual(Text("quiet"), Text("filtered"));
+    }
 }

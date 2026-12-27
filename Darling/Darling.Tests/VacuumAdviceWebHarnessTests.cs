@@ -32,7 +32,7 @@ public sealed class VacuumAdviceWebHarnessTests
     private static DarlingPgVacuumAdvice.Section Section(bool truncated)
     {
         var tables = new[] { new PgVacuumRecommendations.TableBasis("appdb", "public", "orders", 1_000_000, 300_000, 200_050, 0, 200_000, 5, 4) };
-        var server = new PgVacuumRecommendations.ServerBasis(100, 100, 3, 200);
+        var server = new PgVacuumRecommendations.ServerBasis(100, 100, 100, 3, 200, 200);
         return new DarlingPgVacuumAdvice.Section(PgVacuumRecommendations.Build(tables, [], server, [], managedEngine: true, Qualify), truncated);
     }
 

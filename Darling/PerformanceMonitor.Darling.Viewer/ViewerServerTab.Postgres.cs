@@ -607,13 +607,25 @@ public partial class ViewerServerTab
         if (rows.Count > 0)
         {
             var notRead = await Timed(timer, "PostgreSQL security checks databases read", _dataService.GetPgSecurityNotReadAsync(_server.ServerId));
-            ShowNote(PgSecurityChecksNote, new PanelNoteText(PgSecurityCheckText.NotReadShort(notRead), notRead.Count == 0 ? null : PgSecurityCheckText.NotReadFull(notRead)));
+            var (lastStatus, lastError, lastAt) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
+            var note = SecurityChecksNote(notRead, PgSecurityCheckText.LastRunFailedNote(lastStatus, lastError, lastAt, rows.Max(r => r.CapturedAt)));
+            ShowNote(PgSecurityChecksNote, new PanelNoteText(note.Short, note.Full));
             return;
         }
 
         var (status, error, at) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
         var (shortText, fullText) = SecurityChecksEmptyText(_server.DisplayName, status, error, at);
         ShowNote(PgSecurityChecksNote, PanelNoteParts("pg_security_checks", 0, shortText, fullText));
+    }
+
+    /// <summary>What a Security grid with rows says: a failed last run first, then the databases the newest run did not read.</summary>
+    internal static (string Short, string? Full) SecurityChecksNote(IReadOnlyList<string> notRead, (string Short, string Full)? lastRunFailed)
+    {
+        var names = PgSecurityCheckText.NotReadShort(notRead);
+        var allNames = PgSecurityCheckText.NotReadFull(notRead);
+        return lastRunFailed is { } failed
+            ? ((failed.Short + " " + names).TrimEnd(), (failed.Full + " " + allNames).TrimEnd())
+            : (names, notRead.Count == 0 ? null : allNames);
     }
 
     /// <summary>#12816: what an empty Security grid says, from the last logged run. A null status is no run.</summary>
@@ -1087,10 +1099,12 @@ public partial class ViewerServerTab
                       + "It needs roles/cloudsql.viewer for Cloud SQL or roles/alloydb.viewer for AlloyDB."
                     : "No control-plane event was stored in this window. AWS recorded none, which is the healthy answer, or the collector has not "
                 + "read the window yet. A role without rds:DescribeEvents shows as a refused read on the Overview tab, not as an empty list.");
+            var partRead = page.Rows.Count > 0
+                ? await _dataService.GetEventsPartReadNoteAsync(_server.ServerId, "pg_instance_events", startUtc, endUtc, BannerTime) : null;
             ShowNote(PgInstanceEventsNote, AzureEventsIdNote(_server, page.Rows.Count) ?? GoogleResourceNameNote(_server, page.Rows.Count, events: true) ?? PanelNoteParts("pg_instance_events", page.Rows.Count, eventsShort, eventsFull),
                 page.Rows.Count == 0
                     ? string.Empty
-                    : $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time {(_server.IsAzurePostgres ? "Azure" : _server.IsGooglePostgres ? "Google" : "AWS")} stamped on the event.");
+                    : (partRead is null ? "" : "  " + partRead) + $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time {(_server.IsAzurePostgres ? "Azure" : _server.IsGooglePostgres ? "Google" : "AWS")} stamped on the event.");
         }
 
         if (PgCollectorIsGatedOff("pg_instance_metrics"))

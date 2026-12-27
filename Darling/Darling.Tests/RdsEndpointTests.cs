@@ -25,6 +25,8 @@ public class RdsEndpointTests
     [InlineData("gamma.cluster-abc123.us-east-2.rds.amazonaws.com", "gamma", "us-east-2", RdsEndpointKind.ClusterWriter)]
     [InlineData("gamma.cluster-ro-abc123.us-east-2.rds.amazonaws.com", "gamma", "us-east-2", RdsEndpointKind.ClusterReader)]
     [InlineData("gamma.cluster-custom-abc.ap-southeast-2.rds.amazonaws.com", "gamma", "ap-southeast-2", RdsEndpointKind.ClusterCustom)]
+    [InlineData("Alpha-DB.abc123xyz.US-East-1.rds.amazonaws.com", "alpha-db", "us-east-1", RdsEndpointKind.Instance)]
+    [InlineData("GAMMA.Cluster-abc123.us-east-2.rds.amazonaws.com", "gamma", "us-east-2", RdsEndpointKind.ClusterWriter)]
     public void ItReadsTheIdentifierRegionAndShape(string host, string id, string region, RdsEndpointKind kind)
     {
         var parsed = RdsEndpoint.TryParse(host);

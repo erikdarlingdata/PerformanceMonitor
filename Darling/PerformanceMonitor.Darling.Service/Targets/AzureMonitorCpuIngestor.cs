@@ -35,7 +35,7 @@ internal sealed class AzureMonitorCpuIngestor
     internal static readonly TimeSpan FirstReadWindow = TimeSpan.FromMinutes(15);
 
     /// <summary>The longest span one read asks for. An older stored watermark is ignored and the read starts at now minus this.</summary>
-    internal static readonly TimeSpan MaxReadWindow = TimeSpan.FromHours(24);
+    internal static readonly TimeSpan MaxReadWindow = PerformanceMonitor.Darling.Storage.DarlingPgCpuUtilizationReader.LongestCatchup;
 
     private readonly NpgsqlDataSource _postgres;
     private readonly HttpClient _http;

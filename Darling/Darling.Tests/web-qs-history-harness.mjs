@@ -12,6 +12,9 @@ import path from "node:path";
 class FakeNode {
   constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.listeners = {}; this.parent = null; this._text = ""; this.className = ""; this.style = {}; this.isConnected = FakeNode.newConnected; this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false }; }
   get firstChild() { return this.children[0] || null; }
+  get parentNode() { return this.parent; }
+  closest(sel) { for (let n = this; n; n = n.parent) if (n.tag === sel || "." + n.className === sel) return n; return null; }
+  bubbleClick() { const e = { preventDefault() {}, stopPropagation() {}, target: this }; for (let n = this; n; n = n.parent) for (const fn of n.listeners.click || []) fn(e); }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
@@ -481,6 +484,43 @@ const scenarios = {
     const overlay = host.all((n) => n.listeners.mousemove)[0];
     overlay.listeners.mousemove[0]({ clientX: 58, clientY: 100 });
     out.tooltip = Object.fromEntries(host.all((n) => n.className === "t-row").map((r) => [r.children[1].textContent, r.children[2].textContent]));
+  },
+  /* #13397: the Query Store grid with the History panel and its snapshots open under two queries. The first query's grids are sorted, then the
+     page rebuilds. Then a cell of the outer grid is picked, and the first panel's plan table is clicked, copied from and sorted. */
+  async nestedGrids() {
+    const { VIZ } = await import(pathToFileURL(scratch + "/panels.js").href);
+    const build = () => body.appendChild(VIZ.table({ rows: [row, { ...row, query_id: 43 }] }, { rowsKey: "rows", title: "Outer", columns: [{ key: "query_id", label: "Query ID" }, col()] }));
+    const head = (t) => t.children[0].children[0].children;
+    const at = (t, label) => head(t).findIndex((th) => th.textContent.startsWith(label));
+    const executions = (t) => t.children[1].children.map((tr) => tr.children[at(t, "Executions")].textContent);
+    let w = build();
+    for (let i = 0; i < 2; i++) {
+      respond(history());
+      w.byText("History").click();
+      await flush();
+      respond({ database_name: "Orders", query_id: 42, truncated: false, snapshots: [
+        { collection_time: "2026-03-04T06:00:00", plan_id: 7, execution_count: 20 }, { collection_time: "2026-03-04T05:00:00", plan_id: 7, execution_count: 10 } ] });
+      w.byText("Show snapshots").click();
+      await flush();
+    }
+    /* tables: the outer grid, then each query's plan table and snapshot grid. */
+    out.before = tables(w).slice(1).map(executions);
+    for (const i of [1, 2]) { const t = tables(w)[i]; head(t)[at(t, "Executions")].bubbleClick(); }
+    w = build();
+    out.after = tables(w).slice(1).map(executions);
+
+    const copyCell = (i) => w.all((n) => n.tag === "button" && n.textContent === "Copy cell")[i];
+    tables(w)[0].children[1].children[0].children[0].bubbleClick();
+    const plans = tables(w)[1];
+    plans.children[1].children[0].children[0].bubbleClick();
+    copyCell(1).bubbleClick();
+    await flush();
+    copyCell(0).bubbleClick();
+    await flush();
+    head(plans)[at(plans, "Plan ID")].bubbleClick();
+    copyCell(0).bubbleClick();
+    await flush();
+    out.copied = clip;
   },
   async noKey() {
     out.noDb = col().render({ query_id: 1 }).textContent;

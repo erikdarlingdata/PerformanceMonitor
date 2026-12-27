@@ -165,6 +165,23 @@ try {
     fire(input, "input");
     out.afterTyping = all(list, (n) => /\bactive\b/.test(n.className)).map((n) => n.dataset.display);
     out.rows = names(list);
+  } else if (scenario === "revealActive") {
+    // A list two rows tall over five 20 px rows, placed 100 px down the page.
+    const list = new FakeNode("div");
+    list.scrollTop = 0;
+    list.getBoundingClientRect = () => ({ top: 100, bottom: 140 });
+    const rect = function () {
+      const top = 100 + list.children.indexOf(this) * 20 - list.scrollTop;
+      return { top, bottom: top + 20 };
+    };
+    FakeNode.prototype.getBoundingClientRect = rect;
+    const open = (server) => { side.paintServerList(list, fleet, server); return list.scrollTop; };
+    out.fleetPage = open(null);
+    out.lastServer = open("echo-host.example.test");
+    list.scrollTop = 20; // the user scrolls away, then the 60 s poll repaints
+    out.afterPoll = open("echo-host.example.test");
+    out.visibleServer = open("bravo-host.example.test");
+    out.firstServer = open("alpha-host.example.test");
   } else if (scenario === "searchOpensCollapsed") {
     // M2: a collapsed group never hides a match while a term is typed; the stored choice is untouched
     const host = new FakeNode("div");

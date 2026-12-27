@@ -227,7 +227,7 @@ VALUES (101, 'ui-sql', '127.0.0.1,1', 'integrated', TRUE, now() AT TIME ZONE 'UT
         var replies = new List<(string, string, string)>();
         foreach (var (read, handler) in DarlingWebEndpoints.BuildReadDispatch().OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
-            foreach (var server in new[] { "ui-sql", "ui-pg" })
+            foreach (var server in new[] { "ui-sql", "ui-pg", "ui-cloud-pg", "ui-cloud-sql" })
             {
                 var context = new DefaultHttpContext();
                 context.Request.QueryString = QueryString.Create("server_name", server);

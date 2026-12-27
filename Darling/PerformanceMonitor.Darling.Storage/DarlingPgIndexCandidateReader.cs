@@ -73,8 +73,8 @@ public static class DarlingPgIndexCandidateReader
         LIMIT $6
         """;
 
-    /* The index rows of the newest usage capture of each wanted table, the anchor GapsSql uses for the foreign key source: an index dropped or renamed since the previous capture is not in the newest one, so it is not listed
-       (#12317). The collector skips an index under 64 kB, so a table with no row here has indexes this read cannot see (the caller says "unknown"). */
+    /* The index rows of the newest usage capture that holds the table's database. A partial run can leave a database out, and an index dropped since
+       the capture before is not in the newest one (#12317, #13392). The collector skips an index under 64 kB, so a table with no row here reads "unknown". */
     /// <summary>$1 server_id, $2/$3 window (naive UTC), $4/$5/$6 database, schema and table names, position by position.</summary>
     public const string ExistingIndexesSql = """
         WITH wanted AS (
@@ -82,16 +82,13 @@ public static class DarlingPgIndexCandidateReader
             FROM unnest($4::text[], $5::text[], $6::text[]) AS w(database_name, schema_name, table_name)
         ),
         latest AS (
-            SELECT u.database_name, u.schema_name, u.table_name, max(u.collection_time) AS t
+            SELECT u.database_name, max(u.collection_time) AS t
             FROM pg_index_usage_stats AS u
-            JOIN wanted AS w
-              ON  w.database_name IS NOT DISTINCT FROM u.database_name
-              AND w.schema_name   IS NOT DISTINCT FROM u.schema_name
-              AND w.table_name    IS NOT DISTINCT FROM u.table_name
             WHERE u.server_id = $1
             AND   u.collection_time > $2
             AND   u.collection_time <= $3
-            GROUP BY u.database_name, u.schema_name, u.table_name
+            AND   EXISTS (SELECT 1 FROM wanted AS w WHERE w.database_name IS NOT DISTINCT FROM u.database_name)
+            GROUP BY u.database_name
         )
         SELECT DISTINCT ON (u.database_name, u.schema_name, u.table_name, u.index_name)
                u.database_name, u.schema_name, u.table_name, u.index_name, u.index_method, u.index_definition,
@@ -99,9 +96,11 @@ public static class DarlingPgIndexCandidateReader
         FROM pg_index_usage_stats AS u
         JOIN latest AS l
           ON  l.database_name IS NOT DISTINCT FROM u.database_name
-          AND l.schema_name   IS NOT DISTINCT FROM u.schema_name
-          AND l.table_name    IS NOT DISTINCT FROM u.table_name
           AND l.t = u.collection_time
+        JOIN wanted AS w
+          ON  w.database_name IS NOT DISTINCT FROM u.database_name
+          AND w.schema_name   IS NOT DISTINCT FROM u.schema_name
+          AND w.table_name    IS NOT DISTINCT FROM u.table_name
         WHERE u.server_id = $1
         ORDER BY u.database_name, u.schema_name, u.table_name, u.index_name, u.collection_time DESC
         """;

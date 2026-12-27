@@ -26,7 +26,7 @@ public sealed class ViewerVacuumAdviceDisplayTests
         PgVacuumRecommendations.TableBasis[] tables = withTable
             ? [new("appdb", "public", "orders", 1_000_000, 300_000, 200_050, 0, 200_000, 5, 4)]
             : [];
-        var server = new PgVacuumRecommendations.ServerBasis(100, 100, 3, 200);
+        var server = new PgVacuumRecommendations.ServerBasis(100, 100, 100, 3, 200, 200);
         var result = PgVacuumRecommendations.Build(
             tables, [], server, [], managed, (schema, table) => PgIdentifier.Quote(schema ?? "public") + "." + PgIdentifier.Quote(table ?? ""));
         return new DarlingPgVacuumAdvice.Section(result, truncated);
