@@ -200,7 +200,7 @@ public sealed class GenericWebhookStatusDedupTests
 
         public Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
             string serverKey, string metricName, string resolutionTitle, string? subjectDedupKey = null,
-        CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default)
         {
             var lastClear = _rows.FindLastIndex(r => r.Record.ServerId == serverKey && r.Record.MetricName == resolutionTitle);
             var open = _rows.Skip(lastClear + 1)

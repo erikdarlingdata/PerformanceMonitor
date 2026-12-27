@@ -389,7 +389,8 @@ SELECT server_id FROM servers WHERE server_id IS NOT NULL", connection) { Comman
     /// #5825: an open alert's delivered fire rows, so its clear can go where the fire went after a service restart emptied the deliverer's
     /// memory. "Open" is after the alert's last resolution row (stored under its title), under any title the alert closes with
     /// (<see cref="AlertClosingTitles.For"/>), so a cleared episode is never cleared twice. Delivered is <c>alert_sent</c>, not muted, not a
-    /// digest. The first-fire time comes from every row in the episode, before the row cap. Seeks <c>idx_config_alert_log_time</c> for both halves.
+    /// digest. A resolution row that names a subject closes that subject's fires only (#13440).
+    /// The first-fire time comes from every row in the episode, before the row cap. Seeks <c>idx_config_alert_log_time</c> for both halves.
     /// </summary>
     public async Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
         string serverKey, string metricName, string resolutionTitle, string? subjectDedupKey = null,
@@ -402,6 +403,7 @@ SELECT server_id FROM servers WHERE server_id IS NOT NULL", connection) { Comman
             return null;
         }
 
+        const string subjectMember = "\"" + PerformanceMonitor.Alerting.AlertResolutionRecords.ResolvesSubjectMember + "\":";
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, cancellationToken);
         using var command = new NpgsqlCommand(@"
 SELECT alert_time, current_value, detail_text, context_json, MIN(alert_time) OVER () AS first_fired
@@ -409,9 +411,10 @@ FROM config_alert_log
 WHERE server_id = $1
 AND   metric_name = $2
 AND   alert_sent
-AND   NOT muted" + DigestExclusionFilter + @"
+AND   NOT muted" + DigestExclusionFilter + (subjectDedupKey is null ? "" : "\nAND   context_json LIKE $7") + @"
 AND   alert_time > COALESCE(
-          (SELECT MAX(r.alert_time) FROM config_alert_log AS r WHERE r.server_id = $1 AND r.metric_name = ANY($3)),
+          (SELECT MAX(r.alert_time) FROM config_alert_log AS r WHERE r.server_id = $1 AND r.metric_name = ANY($3)
+           AND (strpos(COALESCE(r.context_json, ''), $5) = 0 OR strpos(r.context_json, $6) > 0)),
           '-infinity'::timestamp)
 ORDER BY alert_time DESC
 LIMIT $4", connection) { CommandTimeout = _commandTimeoutSeconds };
@@ -419,6 +422,14 @@ LIMIT $4", connection) { CommandTimeout = _commandTimeoutSeconds };
         command.Parameters.AddWithValue(metricName);
         command.Parameters.AddWithValue(AlertClosingTitles.For(metricName, resolutionTitle));
         command.Parameters.AddWithValue(OpenDeliveredFireRowCap);
+        command.Parameters.AddWithValue(subjectMember);
+        /* A clear with no subject is closed only by rows that name none: no stored value follows the member as a bare null. */
+        command.Parameters.AddWithValue(subjectMember + System.Text.Json.JsonSerializer.Serialize(subjectDedupKey));
+        if (subjectDedupKey is not null)
+        {
+            command.Parameters.AddWithValue(AlertContextSerializer.BuildDedupKeyLikePattern(subjectDedupKey));
+        }
+
         var rows = new System.Collections.Generic.List<DeliveredFireRow>();
         DateTime? firstFired = null;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

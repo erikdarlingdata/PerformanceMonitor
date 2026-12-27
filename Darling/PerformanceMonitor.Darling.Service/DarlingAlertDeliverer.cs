@@ -51,11 +51,12 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     private readonly Func<AlertMuteContext, bool>? _isAlertMuted;
     private readonly Func<DateTime> _utcNow;
 
-    /* #5825: where each open alert's delivered fires went, keyed (server key, firing metric name), so its clear goes to
+    /* #5825: where each open alert's delivered fires went, keyed (server key, firing metric name, and the subject for a
+       metric whose subjects clear one at a time, #13440), so its clear goes to
        those destinations and nowhere else. Written after a fire reaches at least one channel, removed by the clear. The
        fast path only: a clear this memory knows nothing of (a service restart since the fire) reads the alert's delivered
        fire rows from history instead (ReadDeliveredFireAsync). Guarded by its own lock. */
-    private readonly Dictionary<(string ServerKey, string MetricName), DeliveredFire> _deliveredFires = new();
+    private readonly Dictionary<(string ServerKey, string MetricName, string? Subject), DeliveredFire> _deliveredFires = new();
 
     /// <param name="resolveServerOverride">
     /// Maps <see cref="AlertOutcome.ServerKey"/> to the server's <see cref="MonitoredServer.AlertDeliveryModeOverride"/>.
@@ -304,9 +305,11 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     /// the first carried, each channel's destination and the route that supplied it, and the PagerDuty incidents opened.</summary>
     private sealed class DeliveredFire
     {
-        public DeliveredFire(DateTime firedAtUtc) => FiredAtUtc = firedAtUtc;
+        public DeliveredFire(DateTime firedAtUtc) => FiredAtUtc = LastFiredAtUtc = firedAtUtc;
 
         public DateTime FiredAtUtc { get; }
+
+        public DateTime LastFiredAtUtc { get; set; };
 
         /// <summary>#8525: the tier the newest delivered fire went out at, as its site graded it (null when the site passed none), per
         /// replica identity (<see cref="AlertContext.AgReplicaIdentity"/>; the empty key for the server pair, whose incident is the
@@ -347,6 +350,60 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         /// <summary>Channels a fire read back from history reached through a route that is gone or disabled now: no
         /// destination to send to, and the row's outcome says so.</summary>
         public List<string> RouteGoneChannels { get; } = new();
+
+        /// <summary>One record for the clear of a whole metric: the first fire's time and link, the newest fire's value and text,
+        /// and every destination and key.</summary>
+        public static DeliveredFire Merge(IReadOnlyList<DeliveredFire> fires)
+        {
+            var first = fires.MinBy(f => f.FiredAtUtc)!;
+            var newest = fires.MaxBy(f => f.LastFiredAtUtc)!;
+            var merged = new DeliveredFire(first.FiredAtUtc)
+            {
+                LastFiredAtUtc = newest.LastFiredAtUtc,
+                TriageUrl = first.TriageUrl,
+                LastValue = newest.LastValue,
+                DetailText = newest.DetailText,
+            };
+            foreach (var fire in fires)
+            {
+                foreach (var (channel, reached) in fire.Channels)
+                {
+                    foreach (var (destination, routeId) in reached)
+                    {
+                        merged.AddDestination(channel, destination, routeId);
+                    }
+                }
+
+                merged.PagerDutyDedupKeys.UnionWith(fire.PagerDutyDedupKeys);
+                merged.GenericDedupKeys.UnionWith(fire.GenericDedupKeys);
+            }
+
+            return merged;
+        }
+    }
+
+    /// <summary>Takes the delivered fires <paramref name="resolution"/> closes out of memory: its subject's, or every one of the
+    /// metric's when it names no subject (#13440). Null when memory holds none.</summary>
+    private DeliveredFire? TakeDeliveredFire(AlertResolution resolution)
+    {
+        lock (_deliveredFires)
+        {
+            if (resolution.SubjectDedupKey is { } subject)
+            {
+                _deliveredFires.Remove((resolution.ServerKey, resolution.MetricName, subject), out var own);
+                return own;
+            }
+
+            var taken = new List<DeliveredFire>();
+            foreach (var key in _deliveredFires.Keys
+                         .Where(k => k.ServerKey == resolution.ServerKey && k.MetricName == resolution.MetricName).ToList())
+            {
+                _deliveredFires.Remove(key, out var fire);
+                taken.Add(fire!);
+            }
+
+            return taken.Count switch { 0 => null, 1 => taken[0], _ => DeliveredFire.Merge(taken) };
+        }
     }
 
     /// <summary>
@@ -395,7 +452,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         var genericDedupKey = result.GenericDedupKey;
         lock (_deliveredFires)
         {
-            var key = (outcome.ServerKey, outcome.MetricName);
+            var key = (outcome.ServerKey, outcome.MetricName, outcome.SubjectDedupKey);
             if (!_deliveredFires.TryGetValue(key, out var fire))
             {
                 fire = new DeliveredFire(now)
@@ -405,6 +462,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                 _deliveredFires[key] = fire;
             }
 
+            fire.LastFiredAtUtc = now;
             fire.LastValue = currentValue;
             fire.DetailText = detailText;
             fire.FiredTiers[context?.AgReplicaIdentity ?? ""] = context?.SeverityOverride;
@@ -519,19 +577,11 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     {
         if (AlertFamily.RecoveryPairs.Values.Contains(resolution.MetricName, StringComparer.Ordinal))
         {
-            lock (_deliveredFires)
-            {
-                _deliveredFires.Remove((resolution.ServerKey, resolution.MetricName));
-            }
-
+            TakeDeliveredFire(resolution);
             return record;
         }
 
-        DeliveredFire? fire;
-        lock (_deliveredFires)
-        {
-            _deliveredFires.Remove((resolution.ServerKey, resolution.MetricName), out fire);
-        }
+        var fire = TakeDeliveredFire(resolution);
 
         /* Memory is the fast path. A clear it knows nothing of (the service restarted since the fire, which every nightly
            install does) reads the open episode's delivered fire rows from history. */
@@ -783,7 +833,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         try
         {
             history = await reader.GetOpenDeliveredFiresAsync(
-                resolution.ServerKey, resolution.MetricName, resolution.Title, cancellationToken: cancellationToken);
+                resolution.ServerKey, resolution.MetricName, resolution.Title, resolution.SubjectDedupKey, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
