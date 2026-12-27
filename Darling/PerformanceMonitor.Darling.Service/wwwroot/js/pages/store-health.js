@@ -450,7 +450,8 @@ function failure(res) {
 /** The read's own sentence that a part's figures are old and what came of reading them again (#13781), or [] when the reply has none. */
 function staleNote(d, part) {
   const note = d[part + "_stale_note"];
-  return typeof note === "string" && note ? [noticeStrip(note)] : [];
+  /* The page writes the read time itself, so the pointer to the reply's field goes. */
+  return typeof note === "string" && note ? [noticeStrip(note.replace(/ \(see \w+_as_of\)/, ""))] : [];
 }
 
 /* ─────────────────────────── the header and the tables ─────────────────────────── */
