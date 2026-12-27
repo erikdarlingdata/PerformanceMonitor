@@ -298,7 +298,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             await setup.ExecuteNonQueryAsync();
             if (productVersion is not null)
             {
-                setup.CommandText = $"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition) VALUES (1, now()::TIMESTAMP, {ServerId}, 's', 'Enterprise Edition', '{productVersion}', 'RTM', 3)";
+                setup.CommandText = $"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition) VALUES (1, TIMESTAMP '2026-01-01', {ServerId}, 's', 'Enterprise Edition', '{productVersion}', 'RTM', 3)";
                 await setup.ExecuteNonQueryAsync();
             }
         }
