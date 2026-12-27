@@ -224,8 +224,10 @@ public sealed class ViewsListPollBehaviourTests
     public void TwoServersWithOneDisplayName_GetDashboardsWithDifferentNames()
     {
         var names = Run().GetProperty("sharedName").EnumerateArray().Select(Strings).ToArray();
-        Assert.Equal(2, names.Length);
+        Assert.Equal(3, names.Length);
         Assert.All(names, Assert.NotEmpty);
+        /* The third server's typed name is the first one's address. */
+        Assert.Equal(names.Sum(n => n.Length), names.SelectMany(n => n).Distinct().Count());
         Assert.All(names[0], n => Assert.Contains("Orders", n, System.StringComparison.Ordinal));
         Assert.All(names[1], n => Assert.Contains("Stock", n, System.StringComparison.Ordinal));
         Assert.All(names.SelectMany(n => n), n => Assert.True(n.Length <= CustomViewStore.MaxNameLength, n));

@@ -60,6 +60,11 @@ export function orderServers(rows) {
  * `value`. The address stands alone when it starts with the label, as host:database does for an Azure SQL database with no typed name.
  */
 export function distinctLabels(options) {
+  /* The second pass is for a typed name that equals the address the first one gave to another option. */
+  return withAddresses(withAddresses(options));
+}
+
+function withAddresses(options) {
   const count = new Map();
   for (const o of options) count.set(o.label, (count.get(o.label) || 0) + 1);
   return options.map((o) => {
