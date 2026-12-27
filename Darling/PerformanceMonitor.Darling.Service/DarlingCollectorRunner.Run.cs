@@ -660,16 +660,15 @@ public sealed partial class DarlingCollectorRunner
                     ? await listOverride(server, cancellationToken)
                     : await GetAzureDatabaseListAsync(server, databaseScope, cancellationToken);
 
-            /* The long-query trace leaves a database monitored as its own server to that registration and never keeps a session
-               in master, so its read does too (LongQueryCompletionsCollector.SkipsSeparatelyMonitoredDatabases). A logical
-               server lists master beside its user databases. master goes first and is not counted as listed: the note below
-               speaks of user databases (#4961). Other collectors read the list as it came. Mirrors Lite. */
+            /* A logical server lists master beside its user databases. A collector that skips master takes it out first and does
+               not count it as listed: the note below speaks of user databases (#4961). A collector that skips the databases
+               monitored as their own servers leaves them to those registrations. Mirrors Lite. */
             var listedDatabaseCount = databases.Count;
 
-            /* #6312: an XE read (attention, blocked_process_report) is of a database-scoped session, which an
+            /* #6312: an XE read (attention, blocked_process_report, long_query_completions) is of a database-scoped session, which an
                Azure SQL Database master cannot host. Reading it answered "XE session is not running" on every sweep and
                counted master as a failed database, so a healthy server carried a failure note and a real failure hid
-               behind it. Left out and not counted as listed, like the long-query read below. Mirrors Lite. */
+               behind it. Mirrors Lite. */
             if (definition.SkipsMasterDatabase)
             {
                 databases = AzureSweepScope.WithoutMaster(databases);
@@ -678,8 +677,6 @@ public sealed partial class DarlingCollectorRunner
 
             if (definition.SkipsSeparatelyMonitoredDatabases)
             {
-                databases = databases.FindAll(LongQueryTraceDatabases.CanHoldSession);
-                listedDatabaseCount = databases.Count;
                 databases = AzureSweepScope.WithoutSeparatelyMonitored(databases, SeparatelyMonitoredDatabasesFor(server));
             }
 
