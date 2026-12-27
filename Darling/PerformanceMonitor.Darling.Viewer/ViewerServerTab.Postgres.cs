@@ -257,7 +257,8 @@ public partial class ViewerServerTab
     {
         if (MonitoredEngineKind.IsAurora(_server.EngineKind))
         {
-            var notOffered = await Timed(timer, "PostgreSQL extensions not offered read", _dataService.GetExtensionsNotOfferedAsync(_server.ServerId));
+            var notOffered = await ExplainOrAsync(
+                Timed(timer, "PostgreSQL extensions not offered read", _dataService.GetExtensionsNotOfferedAsync(_server.ServerId)), _extensionsNotOffered, "Extensions not offered");
             _extensionsNotOffered = notOffered;
         }
 
@@ -372,9 +373,9 @@ public partial class ViewerServerTab
     private async Task LoadPgCollectionCaveatsAsync(ViewerLoadTimer? timer)
     {
         /* #3691 part a2: the persisted analysis collection caveats, as on the SQL Server Collection Health tab. */
-        var caveats = await Timed(timer, "collection caveats read", _dataService.GetCollectionCaveatsAsync(_server.ServerId));
-        ClientStep(timer, "PostgreSQL collection caveats grid build", () => PgCollectionCaveatsGrid.ItemsSource = caveats);
-        PgCollectionCaveatsExpander.Visibility = caveats.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var caveats = await ExplainOrAsync<List<CollectionCaveatRow>?>(
+            Timed(timer, "collection caveats read", _dataService.GetCollectionCaveatsAsync(_server.ServerId)), null, "Collection Health analysis caveats");
+        ClientStep(timer, "PostgreSQL collection caveats grid build", () => ShowCaveats(PgCollectionCaveatsExpander, PgCollectionCaveatsGrid, caveats));
     }
 
     /// <summary>

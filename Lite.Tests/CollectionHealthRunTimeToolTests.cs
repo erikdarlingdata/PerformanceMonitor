@@ -493,6 +493,40 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
         Assert.Equal(lastRun.AddDays(14), reading.NextRunUtc);
     }
 
+    /// <summary>#13660: the server's clock only dates the next run, so its failed read keeps the rows and the reply says the run times are not known.</summary>
+    [Fact]
+    public async Task AnUnreadableClock_KeepsTheRows_AndTheReplySaysTheRunTimesAreNotKnown()
+    {
+        await SeedLogAsync(Daily, DateTime.UtcNow.AddMinutes(-1), "SUCCESS", 5000, 10);
+        await SeedEngineEditionAsync(3);
+        var runTimes = RunTimes((Daily, 1440, RunTimeAwayFromNow().Text, true));
+        var view = await StoreAsync("SELECT sql FROM duckdb_views() WHERE view_name = 'v_server_properties'");
+        await StoreAsync("CREATE OR REPLACE VIEW v_server_properties AS SELECT * REPLACE ('unreadable' AS utc_offset_minutes) FROM server_properties");
+        try
+        {
+            var (rows, root) = await CallAsync(runTimes, fullDetail: true);
+            Assert.Equal(JsonValueKind.Null, rows[Daily].GetProperty("run_at").ValueKind);
+            Assert.True(root.GetProperty("run_times_read_failed").GetBoolean());
+            Assert.False(root.TryGetProperty("never_ran_read_failed", out _));
+        }
+        finally
+        {
+            await StoreAsync(view!.Replace("CREATE VIEW", "CREATE OR REPLACE VIEW", StringComparison.Ordinal));
+        }
+
+        Assert.False((await CallAsync(runTimes, fullDetail: true)).Root.TryGetProperty("run_times_read_failed", out _));
+    }
+
+    private async Task<string?> StoreAsync(string sql)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        return (await cmd.ExecuteScalarAsync())?.ToString();
+    }
+
     private async Task SeedEngineEditionAsync(int engineEdition)
     {
         using var readLock = _duckDb.AcquireReadLock();

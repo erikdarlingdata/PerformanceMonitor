@@ -68,10 +68,10 @@ public partial class ViewerServerTab
            Lite wraps a read (SafeQueryAsync), its failure is logged and said on the chart, where a bare one would fail the join below
            and leave both grids, the note and the caveats undrawn. */
         var durationTask = ReadOrNullAsync(() => _dataService.GetCollectorDurationTrendAsync(_server.ServerId, startUtc, endUtc), "Collection Health duration chart");
-        var caveatsTask = _dataService.GetCollectionCaveatsAsync(_server.ServerId);
+        var caveatsTask = ExplainOrAsync<List<CollectionCaveatRow>?>(_dataService.GetCollectionCaveatsAsync(_server.ServerId), null, "Collection Health analysis caveats");
         /* #8913: the extensions this Aurora engine does not offer ride the same width as the other reads, so the gate below never waits on a read of its own. Other engines have nothing to ask. */
         var notOfferedTask = MonitoredEngineKind.IsAurora(_server.EngineKind)
-            ? _dataService.GetExtensionsNotOfferedAsync(_server.ServerId)
+            ? ExplainOrAsync(_dataService.GetExtensionsNotOfferedAsync(_server.ServerId), _extensionsNotOffered, "Extensions not offered")
             : Task.FromResult<System.Collections.Generic.IReadOnlyCollection<string>?>(_extensionsNotOffered);
         /* #8549: each read is booked by name (Track hands the task back unchanged), so a slow Collection Health says which read it was. */
         _ = timer?.Track("health summary read", healthTask);
@@ -330,7 +330,7 @@ public partial class ViewerServerTab
     /// <param name="health">The Health Summary rows.</param>
     /// <param name="log">The Collection Log grid's page.</param>
     /// <param name="trend">The Duration Trends buckets (null when its read failed).</param>
-    /// <param name="caveats">The analysis caveats.</param>
+    /// <param name="caveats">The analysis caveats, null when their read failed.</param>
     /// <param name="probe">The data-start probe.</param>
     /// <param name="startUtc">The start of the range the grid drew.</param>
     /// <param name="banner">The Collection Log grid's banner.</param>
@@ -341,10 +341,10 @@ public partial class ViewerServerTab
     /// <param name="warn">Takes a failed probe's log source and message; <see cref="ViewerLogger.Warn"/> by default.</param>
     /// <param name="superseded">True once a newer load began, whose banner then stays.</param>
     internal static async Task ShowCollectionHealthAsync(
-        List<CollectorHealthRow> health, List<CollectionLogRow> log, List<CollectorDurationBucket>? trend, List<CollectionCaveatRow> caveats,
+        List<CollectorHealthRow> health, List<CollectionLogRow> log, List<CollectorDurationBucket>? trend, List<CollectionCaveatRow>? caveats,
         Task<DateTime?> probe, DateTime startUtc, TextBlock banner,
         Action<List<CollectorHealthRow>> showHealth, Action<List<CollectionLogRow>> showLog, Action<List<CollectorDurationBucket>?> drawChart,
-        Action<List<CollectionCaveatRow>> showCaveats, Action<string, string>? warn = null, Func<bool>? superseded = null)
+        Action<List<CollectionCaveatRow>?> showCaveats, Action<string, string>? warn = null, Func<bool>? superseded = null)
     {
         showHealth(health);
         showLog(log);
@@ -357,11 +357,24 @@ public partial class ViewerServerTab
     /// #3691 part a2: collapse the caveats section entirely when there is nothing to report — the common case
     /// (a healthy analysis pass, or a store below V141) — rather than showing an empty grid.
     /// </summary>
-    private void ShowCollectionCaveats(List<CollectionCaveatRow> caveats)
+    private void ShowCollectionCaveats(List<CollectionCaveatRow>? caveats) =>
+        ShowCaveats(CollectionCaveatsExpander, CollectionCaveatsGrid, caveats);
+
+    /// <summary>Fills one caveats section. A failed read (null) shows the section with no grid and says so (#13660).</summary>
+    internal static void ShowCaveats(System.Windows.Controls.Expander section, System.Windows.Controls.DataGrid grid, List<CollectionCaveatRow>? caveats)
     {
-        CollectionCaveatsGrid.ItemsSource = caveats;
-        CollectionCaveatsExpander.Visibility = caveats.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        grid.ItemsSource = caveats;
+        grid.Visibility = caveats is null ? Visibility.Collapsed : Visibility.Visible;
+        section.Header = caveats is null ? "Not known whether analysis missed any data: the read failed" : "Analysis could not read these data families";
+        section.Visibility = caveats is null || caveats.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    /// <summary>A started read that only explains the rows: its failure is logged and gives <paramref name="notKnown"/> (#13660).</summary>
+    internal static Task<T> ExplainOrAsync<T>(Task<T> read, T notKnown, string what, Action<string, string>? warn = null) =>
+        ExplainingRead.OrElseAsync(
+            _ => read, notKnown,
+            ex => (warn ?? ViewerLogger.Warn)("ViewerServerTab", $"{what}: the read failed, so it is shown as not known | {ex.GetType().Name}: {ex.Message}"),
+            ViewerReadScope.Current);
 
     /// <summary>
     /// A failed read is logged and returns null, so the reads beside it still draw and its own surface can say that it failed (#13606).
