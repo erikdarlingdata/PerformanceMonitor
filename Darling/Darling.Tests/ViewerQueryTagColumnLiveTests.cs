@@ -53,7 +53,7 @@ public sealed class ViewerQueryTagColumnLiveTests
             }
 
             await using var viewer = new ViewerDataService(cs!);
-            var end = DateTime.UtcNow.AddMinutes(5);
+            var end = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc).AddMinutes(5);
             await body(viewer, end.AddHours(-2), end, ct);
             bodySucceeded = true;
         }
