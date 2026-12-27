@@ -40,9 +40,11 @@ public sealed class SessionStatsCollector : CollectorDefinitionBase<SessionStats
         long? TotalWrites,
         long? TotalLogicalReads);
 
-    private const string QueryText = $@"
+    private const string IsolationLevel = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+";
 
+    private const string CountsText = $@"
 SELECT /* PerformanceMonitorLite */
     program_name =
         ISNULL(des.program_name, N''),
@@ -95,6 +97,10 @@ ORDER BY
     COUNT_BIG(*) DESC
 OPTION(RECOMPILE);";
 
+    private const string QueryText = IsolationLevel + CountsText;
+
+    private const string AzureQueryText = IsolationLevel + AzureSessionVisibility.CheckSql + CountsText;
+
     public override string Name => "session_stats";
 
     public override string TargetTable => "session_stats";
@@ -140,7 +146,8 @@ OPTION(RECOMPILE);";
     private static long? SumOrNull(IEnumerable<long?> values) =>
         values.Aggregate((long?)null, (sum, value) => value is null ? sum : (sum ?? 0) + value);
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    public override CollectorQuery BuildQuery(CollectorContext context) =>
+        new(context.Target.IsAzureSqlDb ? AzureQueryText : QueryText);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

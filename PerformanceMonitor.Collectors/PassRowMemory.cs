@@ -31,7 +31,7 @@ public sealed class PassRowMemory
     /// <summary>
     /// Remembers what this pass read and answers with the remembered rows of the databases it did not read. The rows are as read,
     /// before <see cref="ICollectorDefinition{TRow}.MergePassRows"/>. <c>MayStore</c> is false when the pass read no database, or
-    /// when its time budget ended before a database that has no usable rows.
+    /// when its time budget ended before a database that has no usable rows and did not fail within <see cref="RowsUsableFor"/>.
     /// </summary>
     /// <param name="collector">The collector's name.</param>
     /// <param name="serverId">The server the pass ran on.</param>
@@ -71,22 +71,31 @@ public sealed class PassRowMemory
                 server.Databases.Remove(gone);
             }
 
+            foreach (var gone in server.Failed.Keys.Where(d => !names.Contains(d)).ToList())
+            {
+                server.Failed.Remove(gone);
+            }
+
             foreach (var (database, rows) in read)
             {
                 server.Databases[database] = (rows, collectionTime);
                 names.Remove(database);
             }
 
+            foreach (var database in failed)
+            {
+                server.Failed[database] = collectionTime;
+            }
+
             var remembered = new List<TRow>();
             var mayStore = read.Count > 0;
-            var tried = new HashSet<string>(failed, StringComparer.OrdinalIgnoreCase);
             foreach (var database in names)
             {
                 if (server.Databases.TryGetValue(database, out var last) && collectionTime - last.CollectionTime <= RowsUsableFor)
                 {
                     remembered.AddRange((List<TRow>)last.Rows);
                 }
-                else if (!tried.Contains(database))
+                else if (!server.Failed.TryGetValue(database, out var failedAt) || collectionTime - failedAt > RowsUsableFor)
                 {
                     mayStore = false;
                 }
@@ -101,5 +110,8 @@ public sealed class PassRowMemory
         public DateTime LastPass { get; set; }
 
         public Dictionary<string, (object Rows, DateTime CollectionTime)> Databases { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>When each database last failed.</summary>
+        public Dictionary<string, DateTime> Failed { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 }

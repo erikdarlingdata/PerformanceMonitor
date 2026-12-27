@@ -166,7 +166,7 @@ OPTION(RECOMPILE);";
        because the top one of the server need not be the top one of any database. */
     private const string AzureQueryText = $@"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
-
+{AzureSessionVisibility.CheckSql}
 SELECT /* PerformanceMonitorLite */
     total_sessions = CONVERT(integer, COUNT_BIG(*)),
     running_sessions =
