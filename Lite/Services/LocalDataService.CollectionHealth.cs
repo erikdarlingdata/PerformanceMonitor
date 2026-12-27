@@ -514,6 +514,7 @@ ORDER BY h.collector_name";
         {
             /* The schedule is never memoized: it is a pure lookup, so a hit stamps the cadence in force now. */
             ApplyScheduledFrequencies(memoCopies, serverId, CollectorFrequencyMinutes);
+            ApplyScheduledEnabled(memoCopies, serverId, CollectorEnabled);
             return memoCopies;
         }
 
@@ -787,6 +788,7 @@ GROUP BY collector_name";
         }
 
         ApplyScheduledFrequencies(items, serverId, CollectorFrequencyMinutes);
+        ApplyScheduledEnabled(items, serverId, CollectorEnabled);
         return items;
     }
 
@@ -830,6 +832,16 @@ GROUP BY collector_name";
     /// beside <see cref="DefaultCollectorFrequencyMinutes"/>. Process-wide, so a test that sets it runs alone.
     /// </summary>
     internal static Func<int, string, bool?>? DefaultCollectorEnabled { get; set; }
+
+    /// <summary>#13511: marks each row whose collector the schedule has switched off on <paramref name="serverId"/>.</summary>
+    internal static void ApplyScheduledEnabled(
+        IEnumerable<CollectorHealthRow> rows, int serverId, Func<int, string, bool?>? collectorEnabled)
+    {
+        foreach (var row in rows)
+        {
+            row.SwitchedOff = collectorEnabled?.Invoke(serverId, row.CollectorName) == false;
+        }
+    }
 
     /// <summary>
     /// #4999: stamps each catalog row with its scheduled interval, resolved as the scheduler does, so an on-load collector
@@ -1633,6 +1645,9 @@ public class CollectorHealthRow
     /// <summary>#6912: this collector does not run on the server's engine, so whatever it logged before the gate existed reads as not collected.
     /// Stamped by the Collection Health tab's refresh from the same gate <c>get_collection_health</c> lists it with.</summary>
     public bool EngineGated { get; set; }
+
+    /// <summary>#13511: the schedule has this collector switched off on the server. Stamped with the scheduled interval.</summary>
+    public bool SwitchedOff { get; set; }
 
     /// <summary>#6912: the engine's own sentence for a gated collector (<see cref="CollectorEngineCapability.NotCollectedMessage"/>), shown in the Note
     /// column. Null for a collector the engine runs.</summary>

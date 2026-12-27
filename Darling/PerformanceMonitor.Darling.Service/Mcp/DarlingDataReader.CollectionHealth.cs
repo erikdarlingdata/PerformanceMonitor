@@ -673,6 +673,7 @@ FROM config.config_collector_schedules";
         if (ResolveScheduledFrequency(row.CollectorName, serverId, overrides) is { } minutes)
         {
             row.EffectiveFrequencyMinutes = minutes;
+            row.SwitchedOff = !StoreConfigProvider.ResolveSchedule(row.CollectorName, serverId, overrides).Enabled;
         }
     }
 

@@ -12,6 +12,9 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using ViewerHealthRow = PerformanceMonitor.Darling.Viewer.CollectorHealthRow;
 using Xunit;
 
 namespace Darling.Tests;
@@ -119,5 +122,18 @@ public sealed class CollectionHealthDetachedSweepPressureTests
                 expectedInPass == kept,
                 $"{name} (every {effective} min, detached by name: {byName}): in the pass = {expectedInPass}, kept in the roll-up = {kept}");
         }
+    }
+
+    /// <summary>#13511: a collector switched off keeps its old runs in the window, and the tool and the Viewer leave them out.</summary>
+    [Fact]
+    public void ACollectorSwitchedOff_IsLeftOutOfTheSweepFigures()
+    {
+        var rows = new[] { Row("attention", 30_000, LongP95Ms), Row(OneMinute, avgMs: 50, p95Ms: 100) };
+        DarlingDataReader.ApplyScheduledFrequencies(rows, 1, new[] { new ScheduleOverride(1, "attention", null, null, false) });
+        var costs = rows.Select(r => (new ViewerHealthRow { CollectorName = r.CollectorName }, r.AvgDurationMs, r.P95DurationMs, r.P95DurationMs)).ToList();
+
+        Assert.Equal(OneMinute, Rollup(rows).PeakCollectorName);
+        var report = ViewerDataService.BuildSweepPressure(costs, 1, new[] { new CollectorScheduleRow(1, "attention", null, null, false) }, null);
+        Assert.Equal(OneMinute, Assert.Single(report.Heaviest).Collector);
     }
 }

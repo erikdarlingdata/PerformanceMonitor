@@ -16,12 +16,12 @@ namespace PerformanceMonitorLite.Services;
 internal static class LiteSweepPressure
 {
     /// <summary>
-    /// The roll-up and the heaviest collectors over the health rows. A collector this engine does not run is left out. Lite
+    /// The roll-up and the heaviest collectors over the health rows. A collector this engine does not run, or one switched off (#13511), is left out. Lite
     /// charges every other row, daily ones included.
     /// </summary>
     internal static (SweepPressure Pressure, IReadOnlyList<HeaviestCollectorRow> Heaviest) From(IEnumerable<CollectorHealthRow> rows)
     {
-        var running = rows.Where(r => !r.EngineGated).ToList();
+        var running = rows.Where(r => !r.EngineGated && !r.SwitchedOff).ToList();
         return (
             SweepPressureClassifier.Compute(running.Select(r => (r.CollectorName, r.AvgDurationMs, r.P95DurationMs, r.FrequencyMinutes))),
             SweepHeaviest.Of(running.Select(r => (r.CollectorName, r.AvgDurationMs, r.P95DurationMs, r.P95DurationMs, r.MaxDurationMs, r.FrequencyMinutes))));
