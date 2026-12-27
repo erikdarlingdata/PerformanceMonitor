@@ -339,6 +339,10 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
             "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', ARRAY['left_out', 'scratch_*'])", 913617, "idxgap-past");
         foreach (var (at, databases) in new[]
         {
+            /* A daily collector needs an earlier run before its range counts as watched. */
+            (now.AddMinutes(-185).AddDays(-3), Array.Empty<string>()),
+            (now.AddMinutes(-185).AddDays(-2), Array.Empty<string>()),
+            (now.AddMinutes(-185).AddDays(-1), Array.Empty<string>()),
             (now.AddMinutes(-185), new[] { "collected", "left_out", "scratch_1", "dropped_since" }),
             (now.AddMinutes(-1), new[] { "collected", "left_out", "scratch_1", "created_since" }),
         })
@@ -384,12 +388,12 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
                 var status = doc.RootElement.GetProperty("status").GetString();
                 if (status != expected)
                 {
-                    wrong.Add($"{tool} {database} as of {asOf ?? "now"}: {status}, expected {expected}");
+                    wrong.Add($"{tool} {database} as of {asOf ?? "now"}: {status}, expected {expected}: {doc.RootElement.GetProperty("message").GetString()}");
                 }
             }
         }
 
-        Assert.Empty(wrong);
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
     }
 
     /// <summary>
