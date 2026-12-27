@@ -886,7 +886,7 @@ public partial class LiteAlertForwardingTests : IDisposable
         Assert.Equal(AlertSeverityLevel.Critical, h.Deliverer.Outcomes[1].Severity);
 
         /* Recovery → the exact resolve strings (:545-548) and the worsening watermark clears. */
-        h.Adapter.Volumes.Clear();
+        volume.FreeMb = 409600; /* 50% */
         h.Now = h.Now.AddMinutes(10);
         await engine.EvaluateServerAsync(Harness.Snapshot());
         var res = Assert.Single(h.Resolutions);
