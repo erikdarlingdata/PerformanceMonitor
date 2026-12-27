@@ -43,6 +43,12 @@ public sealed partial class AlertEngine
     /// <summary>#12630: the same mark for the newest 15 second wait a page covered, which the count arm reads.</summary>
     public const string BlockingCountWaitMetric = "Blocking Count Wait Paged";
 
+    /// <summary>#13784: the watermark rows that are 1 while the clear of an open alert waits for a collector run, so a restart knows it too.</summary>
+    public const string BlockingClearWaitingMetric = "Blocking Clear Waiting";
+
+    /// <inheritdoc cref="BlockingClearWaitingMetric"/>
+    public const string DeadlockClearWaitingMetric = "Deadlocks Clear Waiting";
+
     /* #2362: the remaining fingerprinted alerts. Same names their FireAsync/mute contexts use, so the
        accumulator's per-fingerprint state lives under the metric an operator already knows. Forced Plan
        Failing is deliberately absent: it builds a bare context and never calls AlertIncidentRenderer.Apply,
@@ -348,6 +354,9 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<(string Key, string Metric), IReadOnlyList<AlertEventSource>> _openEventSources = new();
 
     private readonly ConcurrentDictionary<(string Key, string Metric), DateTime> _eventClearDueSince = new();
+
+    /* The stored value of the two "clear waiting" rows, by (server, row name). */
+    private readonly ConcurrentDictionary<(string Key, string Metric), bool> _savedClearWaiting = new();
 
     private readonly ConcurrentDictionary<string, bool> _activePoisonWaitAlert = new();
 

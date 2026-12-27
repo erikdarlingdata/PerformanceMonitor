@@ -299,17 +299,22 @@ public sealed partial class AlertEngine
                 _pagedBlockingCountWait[key] = countWait.Value;
             }
 
+            readClock.Restart();
+            var blockingWaiting = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, BlockingClearWaitingMetric) > 0;
+            readClock.Restart();
+            var deadlockWaiting = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, DeadlockClearWaitingMetric) > 0;
             if (blocking.HasValue)
             {
                 _lastAlertedBlockingCount[key] = blocking.Value;
-                ReopenEventAlert(_activeBlockingAlert, key, BlockingWatermarkMetric, blocking.Value);
             }
 
             if (deadlock.HasValue)
             {
                 _lastAlertedDeadlockCount[key] = deadlock.Value;
-                ReopenEventAlert(_activeDeadlockAlert, key, DeadlockWatermarkMetric, deadlock.Value);
             }
+
+            ReopenEventAlert(_activeBlockingAlert, key, BlockingWatermarkMetric, blocking ?? 0, BlockingClearWaitingMetric, blockingWaiting);
+            ReopenEventAlert(_activeDeadlockAlert, key, DeadlockWatermarkMetric, deadlock ?? 0, DeadlockClearWaitingMetric, deadlockWaiting);
 
             _countWatermarksSeeded[key] = true;
         }

@@ -85,12 +85,30 @@ public sealed partial class AlertEngine
     /// A saved watermark above 0 is a page that no Cleared followed, so a restart opens that alert again. Its events and their databases are
     /// not saved: they count as one source, seen now.
     /// </summary>
-    private void ReopenEventAlert(ConcurrentDictionary<string, bool> active, string key, string metric, int watermark)
+    private void ReopenEventAlert(
+        ConcurrentDictionary<string, bool> active, string key, string metric, int watermark, string waitingMetric, bool clearWaiting)
     {
+        if (clearWaiting)
+        {
+            _savedClearWaiting[(key, waitingMetric)] = true;
+            _eventClearDueSince[(key, metric)] = _utcNow();
+        }
+
         if (watermark > 0)
         {
             active[key] = true;
             _openEventSources[(key, metric)] = [new AlertEventSource([], watermark, DateTime.MinValue, _utcNow(), WorstWaitMs: long.MaxValue)];
+        }
+    }
+
+    /// <summary>Stores whether the clear of <paramref name="metric"/> waits, when that changed.</summary>
+    private async Task SaveClearWaitingAsync(string key, string metric, string waitingMetric)
+    {
+        var waiting = _eventClearDueSince.ContainsKey((key, metric));
+        if (_savedClearWaiting.GetValueOrDefault((key, waitingMetric)) != waiting)
+        {
+            _savedClearWaiting[(key, waitingMetric)] = waiting;
+            await _stateStore.SaveEdgeTriggerWatermarkAsync(key, waitingMetric, waiting ? 1 : 0);
         }
     }
 
@@ -218,6 +236,7 @@ public sealed partial class AlertEngine
                 if (clear.StaysOpen)
                 {
                     /* The alert keeps its watermark, wait marks and occurrence counts. The wait gate below judges its own snapshot. */
+                    await SaveClearWaitingAsync(key, BlockingWatermarkMetric, BlockingClearWaitingMetric);
                     await CheckBlockingWaitAsync(key, serverName, serverId, fingerprintServer, now, alertCooldown, suppressed, blockingRows, excludedDatabases, ct);
                     return;
                 }
@@ -234,6 +253,7 @@ public sealed partial class AlertEngine
             await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingWatermarkMetric, blockingDecision.Watermark); /* :149 */
         }
 
+        await SaveClearWaitingAsync(key, BlockingWatermarkMetric, BlockingClearWaitingMetric);
         _pagedBlockingLongWait[key] = blockingDecision.LongWaitMark;
         if (blockingDecision.LongWaitMark != blockingLongWaitMark)
         {
@@ -704,6 +724,7 @@ public sealed partial class AlertEngine
                 if (clear.StaysOpen)
                 {
                     /* The alert keeps its watermark, tier and occurrence counts. */
+                    await SaveClearWaitingAsync(key, DeadlockWatermarkMetric, DeadlockClearWaitingMetric);
                     return;
                 }
 
@@ -719,6 +740,7 @@ public sealed partial class AlertEngine
             await _stateStore.SaveEdgeTriggerWatermarkAsync(key, DeadlockWatermarkMetric, deadlockDecision.Watermark); /* :226 */
         }
 
+        await SaveClearWaitingAsync(key, DeadlockWatermarkMetric, DeadlockClearWaitingMetric);
         bool wasDeadlockActive = _activeDeadlockAlert.TryGetValue(key, out var wasDeadlock) && wasDeadlock; /* :229 */
         _activeDeadlockAlert[key] = deadlockDecision.Active;                        /* :230 */
         if (!deadlockDecision.Active)

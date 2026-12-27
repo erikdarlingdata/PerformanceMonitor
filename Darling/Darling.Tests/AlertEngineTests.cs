@@ -1821,8 +1821,8 @@ public sealed class AlertEngineTests
     }
 
     /// <summary>
-    /// What ends or holds an open Blocking Detected alert while the blocked process collector stands still. The watermark stays as saved while
-    /// the alert is held.
+    /// What ends or holds an open Blocking Detected alert while the blocked process collector stands still. A held alert saves one thing,
+    /// once: that its clear waits.
     /// </summary>
     [Theory]
     [InlineData("nothing", 1, false, null)]
@@ -1878,7 +1878,9 @@ public sealed class AlertEngineTests
         if (change.StartsWith("nothing", StringComparison.Ordinal))
         {
             Assert.Empty(h.Resolutions);
-            Assert.Equal(saved, h.StateStore.SavedEdge.Count);
+            Assert.Equal((server.ServerKey, "Blocking Clear Waiting", 1), Assert.Single(h.StateStore.SavedEdge.Skip(saved)));
+            await engine.EvaluateServerAsync(server);
+            Assert.Single(h.StateStore.SavedEdge.Skip(saved));
             if (change != "nothing")
             {
                 h.Now = h.Now.AddMinutes(change.Contains("121", StringComparison.Ordinal) ? 121 : 31);
@@ -1945,7 +1947,10 @@ public sealed class AlertEngineTests
         Assert.Empty(h.Resolutions);
     }
 
-    /// <summary>An alert that was open at a restart ends as it would have without one: with a run, with the reason, or with a new page.</summary>
+    /// <summary>
+    /// An alert whose clear waited at a restart ends as it would have without one: with a run, with the reason, or with a new page, also when
+    /// the first check already finds the new events. The events of an alert whose clear did not wait stay quiet after a restart.
+    /// </summary>
     [Theory]
     [InlineData("Blocking Detected", "a run", "last 60 minutes")]
     [InlineData("Deadlocks Detected", "a run", "No deadlocks in the last hour")]
@@ -1953,6 +1958,10 @@ public sealed class AlertEngineTests
     [InlineData("Deadlocks Detected", "nothing", "for 30 minutes")]
     [InlineData("Blocking Detected", "new events", null)]
     [InlineData("Deadlocks Detected", "new events", null)]
+    [InlineData("Blocking Detected", "new events at the first check", null)]
+    [InlineData("Deadlocks Detected", "new events at the first check", null)]
+    [InlineData("Blocking Detected", "the same events and no wait", null)]
+    [InlineData("Deadlocks Detected", "the same events and no wait", null)]
     public async Task EventAlerts_ARestartWhileAClearWaits_KeepsTheAlertOpen(string metric, string then, string? text)
     {
         var h = new Harness();
@@ -1962,12 +1971,31 @@ public sealed class AlertEngineTests
         h.Adapter.CollectorReadsOf = c => new CollectorReads(c, run, 1);
         h.Adapter.Blocking.Add(BlockingRow(55));
         h.Adapter.Deadlocks.Add(DeadlockRow());
-        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        var first = h.Build();
+        await first.EvaluateServerAsync(Harness.Snapshot());
         Assert.Single(h.Deliverer.Outcomes);
 
-        h.Now = h.Now.AddMinutes(60);
-        h.Adapter.Blocking.Clear();
-        h.Adapter.Deadlocks.Clear();
+        var waits = then != "the same events and no wait";
+        void NewEvents()
+        {
+            h.Adapter.Blocking.Add(LaterBlockingRow(77));
+            h.Adapter.Deadlocks.Add(DeadlockRow());
+        }
+
+        if (waits)
+        {
+            h.Now = h.Now.AddMinutes(60);
+            h.Adapter.Blocking.Clear();
+            h.Adapter.Deadlocks.Clear();
+        }
+
+        await first.EvaluateServerAsync(Harness.Snapshot());
+        h.Now = h.Now.AddMinutes(6);
+        if (then == "new events at the first check")
+        {
+            NewEvents();
+        }
+
         var restarted = h.Build();
         await restarted.EvaluateServerAsync(Harness.Snapshot());
         Assert.Empty(h.Resolutions);
@@ -1976,18 +2004,20 @@ public sealed class AlertEngineTests
         run = then == "a run" ? h.Now.AddSeconds(-5) : run;
         if (then == "new events")
         {
-            h.Adapter.Blocking.Add(LaterBlockingRow(77));
-            h.Adapter.Deadlocks.Add(DeadlockRow());
+            NewEvents();
         }
 
         await restarted.EvaluateServerAsync(Harness.Snapshot());
         await restarted.EvaluateServerAsync(Harness.Snapshot());
-        Assert.Equal(text is null ? 2 : 1, h.Deliverer.Outcomes.Count);
+        Assert.Equal(text is null && waits ? 2 : 1, h.Deliverer.Outcomes.Count);
         Assert.Equal(text is null ? 0 : 1, h.Resolutions.Count);
         if (text is not null)
         {
             Assert.Contains(text, h.Resolutions[0].Message, StringComparison.Ordinal);
         }
+
+        /* Written when the wait starts and when it ends, not at each check and not by the restart. */
+        Assert.Equal(waits ? "1 0" : "", string.Join(' ', h.StateStore.SavedEdge.Where(s => s.Metric.EndsWith("Clear Waiting", StringComparison.Ordinal)).Select(s => s.Watermark)));
     }
 
     /// <summary>
