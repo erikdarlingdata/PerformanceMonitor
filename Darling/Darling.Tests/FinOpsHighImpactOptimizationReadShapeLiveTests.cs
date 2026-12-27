@@ -85,7 +85,7 @@ GROUP BY query_hash
 HAVING SUM(delta_execution_count) > 0
 ORDER BY SUM(delta_worker_time) DESC, query_hash";
 
-    /* The pre-#6803 Optimization statement, with the reads per execution unrounded (#13324), samples with no CPU kept and the window's CPU beside each row (#13509). */
+    /* The pre-#6803 Optimization statement, with the reads per execution unrounded (#13324), samples with no CPU kept and the window's CPU and first sample beside each row (#13509). */
     private const string OldExpensiveSql = @"
 SELECT
     database_name,
@@ -99,7 +99,8 @@ SELECT
     MAX(query_plan_xml) AS query_plan_xml,
     (MAX(ARRAY[query_plan_gz]) FILTER (WHERE query_plan_gz IS NOT NULL))[1] AS query_plan_gz,
     MAX(query_hash) AS query_hash,
-    SUM(SUM(delta_worker_time)) OVER () / 1000.0 AS window_cpu_ms
+    SUM(SUM(delta_worker_time)) OVER () / 1000.0 AS window_cpu_ms,
+    MIN(MIN(collection_time)) OVER () AS first_sample
 FROM v_query_stats
 WHERE server_id = $1
 AND   collection_time >= $2

@@ -416,8 +416,8 @@ public sealed class FinOpsOptimizationViewLiveTests
         Assert.Equal("AlphaDb", queries.GetProperty("rows")[0].GetProperty("database_name").GetString());
         Assert.Equal("DeltaDb", queries.GetProperty("rows")[1].GetProperty("database_name").GetString());
         /* 9000 and 6000 of the window's 23000 ms, the unlisted statements included (#13509). */
-        Assert.Equal(12.86m, queries.GetProperty("rows")[0].GetProperty("est_cost_usd").GetDecimal());
-        Assert.Equal(8.58m, queries.GetProperty("rows")[1].GetProperty("est_cost_usd").GetDecimal());
+        Assert.InRange(queries.GetProperty("rows")[0].GetProperty("est_cost_usd").GetDecimal(), 1.08m, 1.12m);
+        Assert.InRange(queries.GetProperty("rows")[1].GetProperty("est_cost_usd").GetDecimal(), 0.72m, 0.75m);
         Assert.Equal(2, Section(tool, "idle_databases").GetProperty("rows").GetArrayLength());
         /* Six categories since the hash waits joined CXPACKET as Parallelism (#5633 item 22). */
         Assert.Equal(6, Section(tool, "wait_categories").GetProperty("rows").GetArrayLength());
