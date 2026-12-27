@@ -23,6 +23,7 @@ using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
@@ -234,6 +235,43 @@ public sealed class StatementScrubLiteCollectionTests : IClassFixture<SharedDuck
         failing = null;
         busy.Remove("alpha");
         Assert.Equal("beta", await LongAfterAPassAsync());
+    }
+
+    /// <summary>
+    /// #13784: each deadlock run leaves which databases it read, for the alert's clear: one that failed keeps its last read, and a run that
+    /// failed in all of them is no read. A run of a boxed server reads the server in one statement.
+    /// </summary>
+    [Fact]
+    public async Task Deadlocks_EachRunRecordsTheDatabasesItRead()
+    {
+        var failing = new HashSet<string> { "beta" };
+        CollectorReads Reads() => CollectorReads.Of(_serverId, ["deadlocks"], (_, _) => 1)[0];
+        _collector.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
+        _collector.AzureDatabaseReaderOverrideForTests = (database, _) =>
+            failing.Contains(database) ? throw new InvalidOperationException("no answer") : DeadlocksReader();
+
+        var before = DateTime.UtcNow.AddMilliseconds(-1);
+        await _collector.RunCollectorDefinitionAsync(DeadlocksCollector.Instance, _server, CancellationToken.None);
+        Assert.True(EventAlertStanding.ReadAfter([Reads()], "alpha", before));
+        Assert.False(EventAlertStanding.ReadAfter([Reads()], "beta", before));
+        Assert.True(EventAlertStanding.ReadAfter([Reads()], "dropped", before));
+
+        var alphaRead = Reads().DatabaseReads!["alpha"];
+        failing.Add("alpha");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _collector.RunCollectorDefinitionAsync(DeadlocksCollector.Instance, _server, CancellationToken.None));
+        Assert.Equal((alphaRead, alphaRead), (Reads().NewestRun, Reads().DatabaseReads!["alpha"]));
+
+        failing.Clear();
+        await _collector.RunCollectorDefinitionAsync(DeadlocksCollector.Instance, _server, CancellationToken.None);
+        Assert.True(Reads().DatabaseReads!["alpha"] > alphaRead);
+        Assert.True(EventAlertStanding.ReadAfter([Reads()], "beta", before));
+
+        _collector.ServerReaderOverrideForTests = _ => DeadlocksReader();
+        _serverManager.GetConnectionStatus(_server.Id).SqlEngineEdition = 3;
+        var both = Reads().NewestRun;
+        await _collector.RunCollectorDefinitionAsync(DeadlocksCollector.Instance, _server, CancellationToken.None);
+        Assert.Null(Reads().DatabaseReads);
+        Assert.True(Reads().NewestRun > both);
     }
 
     /// <summary>#13661: a first database that uses up the pass and fails is not a server that failed whole: the others were not asked.</summary>

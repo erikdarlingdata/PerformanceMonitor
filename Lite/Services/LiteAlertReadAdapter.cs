@@ -27,6 +27,7 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     private readonly LocalDataService _dataService;
     private readonly Func<int, int>? _runningJobsCadenceMinutes;
     private readonly Func<int, int>? _blockingSnapshotCadenceMinutes;
+    private readonly Func<int, string, int>? _collectorCadenceMinutes;
 
     /// <param name="runningJobsCadenceMinutes">
     /// Resolves a server's effective running_jobs cadence (minutes) for the #1812 snapshot-freshness bound. Null or a
@@ -38,8 +39,10 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     public LiteAlertReadAdapter(
         LocalDataService dataService,
         Func<int, int>? runningJobsCadenceMinutes = null,
-        Func<int, int>? blockingSnapshotCadenceMinutes = null)
+        Func<int, int>? blockingSnapshotCadenceMinutes = null,
+        Func<int, string, int>? collectorCadenceMinutes = null)
     {
+        _collectorCadenceMinutes = collectorCadenceMinutes;
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         _runningJobsCadenceMinutes = runningJobsCadenceMinutes;
         _blockingSnapshotCadenceMinutes = blockingSnapshotCadenceMinutes;
@@ -78,6 +81,11 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         return new CurrentBlockingWaitResult(
             snapshot.Value.SnapshotTime, snapshot.Value.TotalWaitMs, snapshot.Value.BlockedSessionCount, isFresh, cadence);
     }
+
+    /// <summary>#13784: from the record the collectors' runs keep in this process.</summary>
+    public IReadOnlyList<CollectorReads> GetCollectorReads(string serverKey, IReadOnlyList<string> collectors) =>
+        CollectorReads.Of(ParseServerKey(serverKey), collectors,
+            (serverId, name) => ResolveCadence(_collectorCadenceMinutes is null ? null : id => _collectorCadenceMinutes(id, name), serverId, name));
 
     public async Task<List<DeadlockAlertRow>> GetRecentDeadlocksAsync(
         string serverKey, int hoursBack, CancellationToken cancellationToken = default)

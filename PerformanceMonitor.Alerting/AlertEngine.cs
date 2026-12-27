@@ -237,6 +237,9 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, bool> _activeAttentionAlert = new();
 
+    /* The rate at the last finding of the open alert, so a raised floor ends it at once (#13784). */
+    private readonly ConcurrentDictionary<string, double> _attentionStandingRate = new();
+
     private readonly ConcurrentDictionary<string, DateTime> _lastAttentionEvaluation = new();
 
     private readonly TierEscalation _attentionEscalation = new();
@@ -339,6 +342,11 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<string, bool> _activeBlockingAlert = new();
 
     private readonly ConcurrentDictionary<string, bool> _activeDeadlockAlert = new();
+
+    /* #13784: the events of each open blocking, deadlock or client timeout alert by (server, metric), and since when its clear waits for a read. */
+    private readonly ConcurrentDictionary<(string Key, string Metric), IReadOnlyList<AlertEventSource>> _openEventSources = new();
+
+    private readonly ConcurrentDictionary<(string Key, string Metric), DateTime> _eventClearDueSince = new();
 
     private readonly ConcurrentDictionary<string, bool> _activePoisonWaitAlert = new();
 

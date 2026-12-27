@@ -20,14 +20,36 @@ namespace PerformanceMonitor.Collectors;
 /// </summary>
 public sealed class SnapshotPassReach
 {
-    /// <summary>The one instance of the process.</summary>
+    /// <summary>The one instance of the process for query_snapshots.</summary>
     public static SnapshotPassReach Shared { get; } = new();
+
+    /* #13784: the collectors whose alert clears on "no event". Kept for days: such an alert waits two intervals for the next pass. */
+    private static readonly Dictionary<string, SnapshotPassReach> EventCollectors = new(StringComparer.Ordinal)
+    {
+        ["blocked_process_report"] = new(TimeSpan.FromDays(2)),
+        ["deadlocks"] = new(TimeSpan.FromDays(2)),
+        ["attention"] = new(TimeSpan.FromDays(2)),
+        ["dmv_blocking_snapshot"] = new(TimeSpan.FromDays(2)),
+    };
+
+    /// <summary>The record of one collector's passes (#13784), or null when no alert asks which databases it read.</summary>
+    public static SnapshotPassReach? For(string collectorName) =>
+        collectorName == "query_snapshots" ? Shared : EventCollectors.GetValueOrDefault(collectorName);
+
+    private readonly TimeSpan _keptFor;
+
+    /// <summary>A record with the reach of the query snapshot alerts.</summary>
+    public SnapshotPassReach() : this(KeptFor)
+    {
+    }
+
+    private SnapshotPassReach(TimeSpan keptFor) => _keptFor = keptFor;
 
     /// <summary>How old a database's last capture may be to stand for it, in minutes: the reach of the long-running query alert's read.</summary>
     public const int LastCaptureMinutes = 10;
 
     /// <summary>How long a partial pass is kept: the longest window of the alerts that judge several passes, and the older captures they may add.</summary>
-    private static readonly TimeSpan KeptFor = TimeSpan.FromMinutes(60 + (2 * LastCaptureMinutes));
+    private static TimeSpan KeptFor => TimeSpan.FromMinutes(60 + (2 * LastCaptureMinutes));
 
     /// <summary>The most partial passes kept for one server, whatever its cadence.</summary>
     public const int MaxPartialPasses = 120;
@@ -62,7 +84,8 @@ public sealed class SnapshotPassReach
 
     /* LastPass is null until the server's first pass ends. PartialPasses is newest first and never changed in place: reads run beside the collector. */
     private sealed record State(
-        IReadOnlyDictionary<string, DateTime> Reached, bool NewestIsPartial, IReadOnlyList<PartialPass> PartialPasses, DateTime? LastPass);
+        IReadOnlyDictionary<string, DateTime> Reached, bool NewestIsPartial, IReadOnlyList<PartialPass> PartialPasses, DateTime? LastPass,
+        IReadOnlyCollection<string> Listed, DateTime? LastRead);
 
     /// <summary>
     /// Call before the rows of a pass that did not read every database are written, so a read between the write and
@@ -71,7 +94,7 @@ public sealed class SnapshotPassReach
     public void PartialPassWrites(int serverId) =>
         _servers.AddOrUpdate(
             serverId,
-            static _ => new State(new Dictionary<string, DateTime>(StringComparer.Ordinal), true, [], null),
+            static _ => new State(new Dictionary<string, DateTime>(StringComparer.Ordinal), true, [], null, [], null),
             static (_, state) => state with { NewestIsPartial = true });
 
     /// <summary>
@@ -101,7 +124,7 @@ public sealed class SnapshotPassReach
             times[database] = stored;
         }
 
-        IEnumerable<PartialPass> kept = (before?.PartialPasses ?? []).Where(p => p.CollectionTime >= stored - KeptFor);
+        IEnumerable<PartialPass> kept = (before?.PartialPasses ?? []).Where(p => p.CollectionTime >= stored - _keptFor);
         if (reached.Count < listed.Count)
         {
             var answered = new HashSet<string>(reached, StringComparer.OrdinalIgnoreCase);
@@ -110,12 +133,12 @@ public sealed class SnapshotPassReach
 
         /* A complete pass without a row leaves a partial pass's rows as the newest ones, so the reads stay per database until rows come. */
         _servers[serverId] = new State(times, reached.Count < listed.Count || (!storedRows && before is { NewestIsPartial: true }),
-            kept.Take(MaxPartialPasses).ToList(), stored);
+            kept.Take(MaxPartialPasses).ToList(), stored, listed.ToList(), listed.Count == 0 || reached.Count > 0 ? stored : before?.LastRead);
 
         /* A server whose passes stopped (removed, disabled) leaves the record: nothing it holds is recent enough to be used. */
         foreach (var server in _servers)
         {
-            if (server.Value.LastPass is { } last && last < stored - KeptFor)
+            if (server.Value.LastPass is { } last && last < stored - _keptFor)
             {
                 _servers.TryRemove(server);
             }
@@ -128,6 +151,32 @@ public sealed class SnapshotPassReach
     /// </summary>
     public IReadOnlyList<PartialPass> PartialPasses(int serverId) =>
         _servers.TryGetValue(serverId, out var state) ? state.PartialPasses : [];
+
+    /// <summary>
+    /// Every database the server's last pass listed and when a pass last read it, null for one not read yet (#13784). Null when the last pass
+    /// read the server in one statement, or none ended.
+    /// </summary>
+    public IReadOnlyDictionary<string, DateTime?>? DatabaseReads(int serverId)
+    {
+        if (!_servers.TryGetValue(serverId, out var state) || state.Listed.Count == 0)
+        {
+            return null;
+        }
+
+        var reads = new Dictionary<string, DateTime?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var database in state.Listed)
+        {
+            reads[database] = state.Reached.TryGetValue(database, out var time) ? time : null;
+        }
+
+        return reads;
+    }
+
+    /// <summary>
+    /// The start of the newest pass that read the server, or any database of it, and stored what it found (naive UTC), or null (#13784).
+    /// The collection log cannot give it: a run's duration there leaves out the waits between its steps.
+    /// </summary>
+    public DateTime? NewestRead(int serverId) => _servers.TryGetValue(serverId, out var state) ? state.LastRead : null;
 
     /// <summary>The last capture of each database when the newest stored one is not the whole server, else null.</summary>
     public LastCaptures? WhenNewestIsPartial(int serverId)

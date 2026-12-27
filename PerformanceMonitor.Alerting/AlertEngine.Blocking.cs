@@ -65,6 +65,46 @@ public sealed partial class AlertEngine
     /// </summary>
     public const int ActiveMaintenanceProbeMaxRows = 50;
 
+    /* ---------------- the clear of an event alert (#13784) ---------------- */
+
+    /* The blocking snapshot is the fallback of the blocked process reports, so either one can end a Blocking Detected alert. */
+    private static readonly string[] BlockingCollectors = ["blocked_process_report", "dmv_blocking_snapshot"];
+
+    private static readonly string[] BlockingWaitCollectors = ["dmv_blocking_snapshot"];
+
+    private static readonly string[] DeadlockCollectors = ["deadlocks"];
+
+    /// <summary>Remembers what an alert over its bar is about, for <see cref="JudgeEventClear"/>.</summary>
+    private void EventAlertStands(string key, string metric, IEnumerable<AlertEventSource> seen)
+    {
+        _openEventSources[(key, metric)] = EventAlertStanding.Merge(_openEventSources.GetValueOrDefault((key, metric)), seen);
+        _eventClearDueSince.TryRemove((key, metric), out _);
+    }
+
+    private void ForgetEventAlert(string key, string metric)
+    {
+        _openEventSources.TryRemove((key, metric), out _);
+        _eventClearDueSince.TryRemove((key, metric), out _);
+    }
+
+    /// <summary>
+    /// Judges a quiet reading of an open alert. <paramref name="stillCounts"/> drops the sources an exclusion or a mute took out since, and
+    /// <paramref name="holdsBar"/> says whether the rest reach the bar as it is set now: when not, the settings ended the alert.
+    /// </summary>
+    private EventAlertStanding.Verdict JudgeEventClear(
+        string key, string metric, IReadOnlyList<string> collectors, DateTime now, string subject,
+        Func<AlertEventSource, bool> stillCounts, Func<IReadOnlyList<AlertEventSource>, bool> holdsBar)
+    {
+        var sources = _openEventSources.GetValueOrDefault((key, metric), []).Where(stillCounts).ToList();
+        if (sources.Count == 0 || !holdsBar(sources))
+        {
+            return new EventAlertStanding.Verdict(false, null);
+        }
+
+        return EventAlertStanding.Judge(
+            sources, _readAdapter.GetCollectorReads(key, collectors), _eventClearDueSince.GetOrAdd((key, metric), now), now, subject);
+    }
+
     /* ---------------- blocking (Lite AlertEngine.cs:116-194) ---------------- */
 
     private async Task CheckBlockingAsync(
@@ -141,6 +181,36 @@ public sealed partial class AlertEngine
                 BlockingPageRule.NewestLongWaitStamp(blockingEvents, blockingWaitBarSeconds), blockingLongWaitMark,
                 BlockingPageRule.NewestCountWaitStamp(blockingEvents), blockingCountWaitMark)
             : new BlockingPageRule.Decision(false, false, 0, 0, 0);                    /* :140-142 */
+        string? blockingUnread = null;
+        if (blockingDecision.Active)
+        {
+            EventAlertStands(key, BlockingWatermarkMetric, blockingEvents
+                .GroupBy(e => (Database: e.DatabaseName, FromSnapshot: e.Source == BlockedProcessAlertRow.DmvSnapshotSource))
+                .Select(g => new AlertEventSource(
+                    string.IsNullOrEmpty(g.Key.Database) ? [] : [g.Key.Database], g.Count(), g.Max(e => e.EventTime ?? DateTime.MinValue), now,
+                    WorstWaitMs: g.Max(e => e.WaitTimeMs), FromSnapshot: g.Key.FromSnapshot)));
+        }
+        else
+        {
+            if (wasBlockingActiveBefore && _settings.BlockingEnabled)
+            {
+                var clear = JudgeEventClear(key, BlockingWatermarkMetric, BlockingCollectors, now, "blocking",
+                    s => !s.IsIn(excludedDatabases),
+                    sources => sources.Sum(s => s.Count) >= blockingThreshold
+                        || (blockingWaitBarSeconds > 0 && sources.Max(s => s.WorstWaitMs) >= blockingWaitBarSeconds * 1000L));
+                if (clear.StaysOpen)
+                {
+                    /* The alert keeps its watermark, wait marks and occurrence counts. The wait gate below judges its own snapshot. */
+                    await CheckBlockingWaitAsync(key, serverName, serverId, fingerprintServer, now, alertCooldown, suppressed, blockingRows, excludedDatabases, ct);
+                    return;
+                }
+
+                blockingUnread = clear.Reason;
+            }
+
+            ForgetEventAlert(key, BlockingWatermarkMetric);
+        }
+
         _lastAlertedBlockingCount[key] = blockingDecision.Watermark;                /* :143 */
         if (blockingDecision.Watermark != blockingWatermark)                        /* :147 — persist on change (#1145) */
         {
@@ -245,7 +315,9 @@ public sealed partial class AlertEngine
                 await NotifyResolutionAsync(new AlertResolution(
                     key, serverName, BlockingWatermarkMetric,
                     OpenEngineAlerts.BlockingClearedTitle,                                            /* :190 */
-                    BlockingPageRule.ClearedMessage(serverName, blockingThreshold, blockingWaitBarSeconds)), ct);  /* :191, #7083 */
+                    blockingUnread is null
+                        ? BlockingPageRule.ClearedMessage(serverName, blockingThreshold, blockingWaitBarSeconds)  /* :191, #7083 */
+                        : $"{serverName}: Blocking alert resolved - {blockingUnread}"), ct);
             }
         }
         else if (_settings.BlockingEnabled && blockingRows is not null
@@ -358,9 +430,8 @@ public sealed partial class AlertEngine
         /* THE TWO KINDS OF CLEAR, and why a stale snapshot is one of them here when a missing tempdb row is
            not (#1812's rule, kept through the gate). dmv_blocking_snapshot writes rows only while something
            is blocked, so "the latest snapshot" after the blocking ends never advances again — it just ages.
-           A snapshot older than three cycles is therefore the collector's only way of saying the blocking is
-           over, and holding a level-triggered incident open on it would re-page every cooldown about
-           blocking that ended an hour ago (the failure CurrentBlockingWaitResult names). A stale clear has no
+           A snapshot older than three cycles means the blocking is over once a later run found nothing to store
+           (#13784), and an incident held open on it does not re-page. A stale clear has no
            collection instant of its own — the stale row's is the breach already counted — so it is observed
            with a null instant, i.e. per sweep, and with BlockingWaitClearSamples = 1 the first stale sweep
            resolves: the same instant the arm resolved at before the gate. The resolve message keeps the
@@ -376,6 +447,22 @@ public sealed partial class AlertEngine
                 return;
             }
 
+            /* The clear is due from the moment the snapshot went stale, which needs no state of its own across a restart. */
+            string? unread = null;
+            if (stalePrior.State.Firing && current.TotalWaitMs >= thresholdMs)
+            {
+                var verdict = EventAlertStanding.Judge(
+                    [new AlertEventSource([], current.BlockedSessionCount, current.SnapshotTime, current.SnapshotTime)],
+                    _readAdapter.GetCollectorReads(key, BlockingWaitCollectors),
+                    current.SnapshotTime + CurrentBlockingWaitResult.MaxSnapshotAge(current.CadenceMinutes ?? 1), now, "blocked wait");
+                if (verdict.StaysOpen)
+                {
+                    return;
+                }
+
+                unread = verdict.Reason;
+            }
+
             var (staleOutcome, _) = await ObservePersistenceAsync(
                 _blockingWaitPersistence, BlockingWaitPersistenceMetric, key, sampleUtc: null, breaching: false,
                 BlockingWaitBreachSamples, BlockingWaitClearSamples);
@@ -385,7 +472,9 @@ public sealed partial class AlertEngine
                 await NotifyResolutionAsync(new AlertResolution(
                     key, serverName, BlockingWaitPersistenceMetric,
                     OpenEngineAlerts.BlockingWaitClearedTitle,
-                    $"{serverName}: Total blocked wait back under {thresholdSeconds}s"), ct);
+                    unread is null
+                        ? $"{serverName}: Total blocked wait back under {thresholdSeconds}s"
+                        : $"{serverName}: Blocking Wait Time alert resolved - {unread}"), ct);
             }
 
             return;
@@ -580,6 +669,33 @@ public sealed partial class AlertEngine
         {
             deadlockDecision = deadlockDecision with { Fire = false, Watermark = effectiveDeadlockCount };
         }
+        string? deadlockUnread = null;
+        if (deadlockDecision.Active)
+        {
+            EventAlertStands(key, DeadlockWatermarkMetric, deadlockRows!
+                .Where(r => excludedDatabases.Count == 0 || !AlertContextBuilders.IsDeadlockExcluded(r, excludedDatabases))
+                .Select(r => (Row: r, Databases: r.Databases.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList()))
+                .GroupBy(d => string.Join('\u001f', d.Databases), StringComparer.OrdinalIgnoreCase)
+                .Select(g => new AlertEventSource(g.First().Databases, g.Count(), g.Max(d => d.Row.NewestSampleUtc ?? DateTime.MinValue), now)));
+        }
+        else
+        {
+            if (_settings.DeadlockEnabled && _activeDeadlockAlert.GetValueOrDefault(key))
+            {
+                var clear = JudgeEventClear(key, DeadlockWatermarkMetric, DeadlockCollectors, now, "deadlocks",
+                    s => !s.IsIn(excludedDatabases), sources => sources.Sum(s => s.Count) >= deadlockThreshold);
+                if (clear.StaysOpen)
+                {
+                    /* The alert keeps its watermark, tier and occurrence counts. */
+                    return;
+                }
+
+                deadlockUnread = clear.Reason;
+            }
+
+            ForgetEventAlert(key, DeadlockWatermarkMetric);
+        }
+
         _lastAlertedDeadlockCount[key] = deadlockDecision.Watermark;                /* :221 */
         if (deadlockDecision.Watermark != deadlockWatermark)                        /* :224 — persist on change (#1145) */
         {
@@ -676,7 +792,9 @@ public sealed partial class AlertEngine
                 await NotifyResolutionAsync(new AlertResolution(
                     key, serverName, DeadlockWatermarkMetric,
                     EscalationSeed.DeadlocksClearedTitle,                                            /* :267 */
-                    $"{serverName}: No deadlocks in the last hour"), ct);           /* :268 */
+                    deadlockUnread is null
+                        ? $"{serverName}: No deadlocks in the last hour"            /* :268 */
+                        : $"{serverName}: Deadlock alert resolved - {deadlockUnread}"), ct);
             }
         }
     }

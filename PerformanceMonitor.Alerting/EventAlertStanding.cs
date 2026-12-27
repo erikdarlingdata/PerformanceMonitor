@@ -1,0 +1,139 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+
+namespace PerformanceMonitor.Alerting;
+
+/// <summary>What one collector last read on a server (#13784).</summary>
+/// <param name="Collector">The collector's name in the collection log.</param>
+/// <param name="NewestRun">The start of its newest successful run (naive UTC), or null when none ended since the process started.</param>
+/// <param name="CadenceMinutes">Its effective interval on this server.</param>
+/// <param name="DatabaseReads">Each database its last pass listed and when it was last read (null: not yet), or null for a collector
+/// that reads the server in one statement.</param>
+public sealed record CollectorReads(
+    string Collector, DateTime? NewestRun, int CadenceMinutes, IReadOnlyDictionary<string, DateTime?>? DatabaseReads = null)
+{
+    /// <summary>The adapters' answer for one server, from <see cref="SnapshotPassReach"/>.</summary>
+    public static IReadOnlyList<CollectorReads> Of(int serverId, IReadOnlyList<string> collectors, Func<int, string, int> cadenceMinutes) =>
+        collectors.Select(name =>
+        {
+            var reach = SnapshotPassReach.For(name);
+            return new CollectorReads(name, reach?.NewestRead(serverId), cadenceMinutes(serverId, name), reach?.DatabaseReads(serverId));
+        }).ToList();
+}
+
+/// <summary>The events of an open alert that came from one place (#13784).</summary>
+/// <param name="Databases">The databases they are in. Empty when the event names none.</param>
+/// <param name="Count">How many the alert counted at its last check over the bar.</param>
+/// <param name="Newest">The stamp of the newest one, compared only with the same source's earlier stamp.</param>
+/// <param name="SeenAt">A run that starts after this has read past the newest one (naive UTC).</param>
+/// <param name="WorstWaitMs">The longest wait among them, for blocking.</param>
+/// <param name="ClientApp">The client application, for client timeouts.</param>
+/// <param name="FromSnapshot">True for blocking that only the blocking snapshot saw.</param>
+public sealed record AlertEventSource(
+    IReadOnlyList<string> Databases, long Count, DateTime Newest, DateTime SeenAt, long WorstWaitMs = 0, string? ClientApp = null, bool FromSnapshot = false)
+{
+    internal string Identity => string.Join('\u001f', Databases.Append(ClientApp ?? "").Append(FromSnapshot ? "snapshot" : "")).ToUpperInvariant();
+
+    /// <summary>The excluded-databases rule of the blocking and deadlock counts: every named database is excluded.</summary>
+    internal bool IsIn(IReadOnlyList<string> excludedDatabases) =>
+        Databases.Count > 0 && Databases.All(d => DatabaseNamePattern.MatchesAny(excludedDatabases, d));
+}
+
+/// <summary>
+/// Whether an open Blocking, Blocking Wait Time, Deadlock or Client Timeouts alert may clear on a quiet reading (#13784). A collector that
+/// stopped or missed a database stores no event either, so the clear needs a successful read after the last event the alert counted.
+/// </summary>
+public static class EventAlertStanding
+{
+    /// <summary>The shortest time a clear waits for such a read, in minutes. Two intervals of the collector when that is longer.</summary>
+    public const int StaleIncidentMinutes = RunnableQueueEvaluator.StaleIncidentMinutes;
+
+    /// <summary>The result of <see cref="Judge"/>.</summary>
+    /// <param name="StaysOpen">A source was not read since its last event and the limit is not reached.</param>
+    /// <param name="Reason">Why the alert resolves unread, or null when every source was read.</param>
+    public sealed record Verdict(bool StaysOpen, string? Reason);
+
+    /// <summary>The sources of an open alert after a check over the bar. A source with no event in this check keeps its last one.</summary>
+    public static IReadOnlyList<AlertEventSource> Merge(IReadOnlyList<AlertEventSource>? before, IEnumerable<AlertEventSource> seen)
+    {
+        ArgumentNullException.ThrowIfNull(seen);
+        var merged = (before ?? []).ToDictionary(s => s.Identity, StringComparer.Ordinal);
+        foreach (var source in seen)
+        {
+            /* The same events, or fewer, were seen first at the earlier check. */
+            merged[source.Identity] = merged.TryGetValue(source.Identity, out var last) && source.Newest <= last.Newest && source.Count <= last.Count
+                ? source with { SeenAt = last.SeenAt }
+                : source;
+        }
+
+        return merged.Values.ToList();
+    }
+
+    /// <summary>
+    /// True when a successful run read <paramref name="database"/> after <paramref name="time"/>. A collector that lists the database answers
+    /// for it alone. For any other database one run of any of the collectors is a read of the server.
+    /// </summary>
+    public static bool ReadAfter(IReadOnlyList<CollectorReads> reads, string database, DateTime time, bool anyCollector = false)
+    {
+        ArgumentNullException.ThrowIfNull(reads);
+        var listing = reads.Where(r => r.DatabaseReads?.ContainsKey(database) == true).ToList();
+        return listing.Any(r => r.DatabaseReads![database] > time)
+            || ((anyCollector || listing.Count == 0) && reads.Except(listing).Any(r => r.NewestRun > time));
+    }
+
+    /// <summary>Judges a clear that is due since <paramref name="dueSince"/>. <paramref name="subject"/> names the events in the reason.</summary>
+    public static Verdict Judge(
+        IReadOnlyList<AlertEventSource> sources, IReadOnlyList<CollectorReads> reads, DateTime dueSince, DateTime now, string subject)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        ArgumentNullException.ThrowIfNull(reads);
+        var unread = sources
+            .SelectMany(s => (s.Databases.Count == 0 ? [""] : s.Databases).Select(d => (Source: s, Database: d)))
+            .Where(u => !ReadAfter(reads, u.Database, u.Source.SeenAt, u.Source.FromSnapshot))
+            .ToList();
+        if (unread.Count == 0)
+        {
+            return new Verdict(false, null);
+        }
+
+        var limit = Math.Max(StaleIncidentMinutes, 2 * reads.Select(r => r.CadenceMinutes).DefaultIfEmpty(0).Max());
+        if (now - dueSince < TimeSpan.FromMinutes(limit))
+        {
+            return new Verdict(true, null);
+        }
+
+        /* A database is to blame only when the collector that lists it ran without it. */
+        var missed = unread
+            .Where(u => reads.Any(r => r.DatabaseReads?.ContainsKey(u.Database) == true && r.NewestRun > u.Source.SeenAt))
+            .Select(u => u.Database)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(d => d, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (missed.Count == 0)
+        {
+            var newestUnread = unread.Max(u => u.Source.SeenAt);
+            var stopped = reads.Where(r => !(r.NewestRun > newestUnread)).ToList();
+            var collectors = string.Join(" or ", (stopped.Count > 0 ? stopped : reads).Select(r => r.Collector));
+            return new Verdict(false, string.Create(CultureInfo.InvariantCulture,
+                $"no successful {collectors} run for {limit} minutes, so the {subject} could not be re-checked (the collector may be disabled, slow or failing)"));
+        }
+
+        var more = missed.Count - WaitPileupEvaluator.DetailTopCount;
+        var names = string.Join(", ", missed.Take(WaitPileupEvaluator.DetailTopCount))
+            + (more > 0 ? string.Create(CultureInfo.InvariantCulture, $" and {more} more") : "");
+        return new Verdict(false, string.Create(CultureInfo.InvariantCulture,
+            $"the {string.Join(" and ", reads.Where(r => r.DatabaseReads is not null).Select(r => r.Collector))} runs did not read {names} for {limit} minutes, so the {subject} there could not be re-checked"));
+    }
+}
