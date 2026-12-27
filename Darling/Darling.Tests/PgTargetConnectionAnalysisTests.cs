@@ -71,6 +71,10 @@ INSERT INTO pg_connection_stats (collection_id, collection_time, server_id, serv
     connections, new_connections, long_idle_connections, is_total, is_other)
 SELECT 900000 + m, $3 + m * interval '1 minute', $1, $2, 'idle', 'appdb', 'app', 'batch', '10.0.0.1', 30, 25, 0, false, false
 FROM generate_series(0, 59) AS m", ct, Server, Name, Start);
+            await ExecAsync(connection, @"
+INSERT INTO pg_connection_stats (collection_id, collection_time, server_id, server_name, connections, new_connections, long_idle_connections, is_total, is_other)
+SELECT 910000 + m, $3 + m * interval '1 minute', $1, $2, 60, 40, 0, false, true
+FROM generate_series(0, 59) AS m", ct, Server, Name, Start);
 
             var storm = (await DetectAsync(postgres)).SingleOrDefault(f => f.Key == PgTargetFactKeys.AnomalyConnectionStorm);
 
@@ -80,6 +84,7 @@ FROM generate_series(0, 59) AS m", ct, Server, Name, Start);
                 Assert.Equal(perMinute, storm.Value);
                 Assert.Equal(25, storm.Metadata[PgTargetConnectionNames.NewByApplication + "batch"]);
                 Assert.Equal(25, storm.Metadata[PgTargetConnectionNames.NewByClient + "10.0.0.1"]);
+                Assert.Equal(40, storm.Metadata[PgTargetConnectionNames.NewUnnamed]);
                 var advice = PgTargetAdvice.Compose(storm.Key, new Dictionary<string, Fact> { [storm.Key] = storm })!;
                 Assert.Contains("`batch`", advice.Investigation, StringComparison.Ordinal);
             }
@@ -275,6 +280,40 @@ VALUES (1, $3 + interval '30 minutes', $1, $2, 'idle', 'appdb', 'web', 'site', 7
             {
                 Assert.DoesNotContain("connection capture", advice.Investigation, StringComparison.Ordinal);
             }
+        });
+    }
+
+    /// <summary>#13474: 30 of the 90 connections are in the row without names. A lead of 50 is certain, a lead of 20 is not.</summary>
+    [Theory]
+    [InlineData(55, 5, true)]
+    [InlineData(40, 20, false)]
+    public async Task TheSaturationCard_StatesTheUnnamedConnections_AndCallsNoHolderTheLargestWhenTheyCouldBeMore(int first, int second, bool certain)
+    {
+        await RunAsync(async (postgres, connection, ct) =>
+        {
+            await ExecAsync(connection, @"
+INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting, category, context, vartype, source, boot_val, reset_val, pending_restart)
+SELECT 1, $3 + interval '30 minutes', $1, $2, n, v, 'Test', 'postmaster', 'integer', 'default', v, v, false
+FROM (VALUES ('max_connections', '100'), ('superuser_reserved_connections', '3')) AS c(n, v)", ct, Server, Name, Start);
+            await ExecAsync(connection, @"
+INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, numbackends)
+SELECT m, $3 + m * interval '1 minute', $1, $2, 'appdb', CASE WHEN m = 30 THEN 90 ELSE 40 END
+FROM generate_series(0, 59) AS m", ct, Server, Name, Start);
+            await ExecAsync(connection, @"
+INSERT INTO pg_connection_stats (collection_id, collection_time, server_id, server_name, state, database_name, username, application_name,
+    connections, new_connections, long_idle_connections, is_total, is_other, total_connections)
+VALUES (1, $3 + interval '30 minutes', $1, $2, 'idle', 'appdb', 'web', 'site', $4, 0, 0, false, false, NULL),
+       (2, $3 + interval '30 minutes', $1, $2, 'active', 'appdb', 'etl', 'loader', $5, 0, 0, false, false, NULL),
+       (3, $3 + interval '30 minutes', $1, $2, NULL, NULL, NULL, NULL, 30, 0, 0, false, true, NULL),
+       (4, $3 + interval '30 minutes', $1, $2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, false, 90)", ct, Server, Name, Start, first, second);
+
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(Context());
+
+            var saturation = Assert.Single(facts, f => f.Key == PgTargetFactKeys.ConnectionSaturation);
+            Assert.Equal(30, saturation.Metadata.GetValueOrDefault(PgTargetConnectionNames.HoldersUnnamed));
+            var advice = PgTargetAdvice.Compose(saturation.Key, facts.ToDictionary(f => f.Key, StringComparer.Ordinal))!;
+            Assert.Contains("30 connections", advice.Investigation, StringComparison.Ordinal);
+            Assert.Equal(certain, advice.Investigation.Contains("Largest", StringComparison.Ordinal));
         });
     }
 
