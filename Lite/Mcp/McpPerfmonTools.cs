@@ -27,9 +27,9 @@ public sealed class McpPerfmonTools
             var rows = await dataService.GetLatestPerfmonStatsAsync(resolved.ServerId);
             if (rows.Count == 0)
             {
-                return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "perfmon_stats", awsRdsKind: AwsRdsKind.None)
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "perfmon_stats", awsRdsKind: AwsRdsKind.None)
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "perfmon_stats")
-                    ?? McpHelpers.Status("unavailable", "No perfmon stats available.");
+                    ?? McpHelpers.Status("unavailable", "No perfmon stats available."));
             }
 
             /* #7903: the whole name first, ignoring case; a substring match only when no name equals the filter, so one
@@ -41,10 +41,10 @@ public sealed class McpPerfmonTools
                does for an unknown counter, instead of counters: [] with no word beside it. */
             if (filtered.Count == 0)
             {
-                return TrendPayloads.PerfmonLatestMiss(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, TrendPayloads.PerfmonLatestMiss(
                     counter_name, instance_name, McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                     rows.Select(r => r.CounterName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList(),
-                    byCounter.Select(r => r.InstanceName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList());
+                    byCounter.Select(r => r.InstanceName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList()));
             }
 
             /* One row per counter, built by the shared TrendPayloads.PerfmonLatestRow that Darling's
@@ -57,7 +57,9 @@ public sealed class McpPerfmonTools
 
             /* #3541 A10: captured_at is taken from the unfiltered snapshot, so a filter that matches nothing still says when.
                #6180: the page is cut to the shared response target (see TrendPayloads.PerfmonLatestReply). */
-            return TrendPayloads.PerfmonLatestReply(resolved.DisplayName, McpHelpers.FormatUtcInstant(rows[0].CollectionTime), result);
+            var masterNote = await McpMasterFigures.NoteAsync(dataService, serverManager, resolved.ServerId);
+            return McpMasterFigures.With(TrendPayloads.PerfmonLatestReply(
+                resolved.DisplayName, McpHelpers.FormatUtcInstant(rows[0].CollectionTime), result, McpMasterFigures.BudgetFor(masterNote)), masterNote);
         }
         catch (Exception ex)
         {

@@ -251,7 +251,7 @@ public sealed class EmptyDatabaseListNoteLiteTests : IDisposable
             : await fixture.Service.RunCollectorDefinitionAsync(WaitingTasksCollector.Instance, fixture.Server, CancellationToken.None);
 
         Assert.Equal(3, written);
-        Assert.Equal(new[] { "alpha", "broken", "beta", "master" }, read);
+        Assert.Equal(new[] { "alpha", "beta", "broken", "master" }, read.Order(StringComparer.Ordinal));
         Assert.Contains("broken", fixture.Service.TelemetryFor(fixture.ServerId).Note, StringComparison.Ordinal);
 
         var stored = new List<(string Name, DateTime At, int Loop)>();

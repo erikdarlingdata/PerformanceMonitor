@@ -225,7 +225,9 @@ public sealed class PgFactCollectorTests
                         || target == "plan_regression_daily_built"
                         /* #5630: the PLAN_REGRESSION read joins the statement text dimension for the recompile hint, as
                            the drill-down does (#2150). */
-                        || target == "query_store_text",
+                        || target == "query_store_text"
+                        /* #13667: the pair-row reads take a session id's scope by the server's engine edition. */
+                        || target == "servers",
                     $"FROM/JOIN target '{target}' resolves to no V4 view, collector table, or CTE in:\n{sql}");
             }
         }

@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ScottPlot="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF"
              xmlns:ui="clr-namespace:PerformanceMonitor.Ui;assembly=PerformanceMonitor.Ui"
+             xmlns:common="clr-namespace:PerformanceMonitor.Common;assembly=PerformanceMonitor.Common"
              xmlns:controls="clr-namespace:PerformanceMonitorLite.Controls"
              xmlns:svc="clr-namespace:PerformanceMonitorLite.Services">
     <UserControl.Resources>
@@ -262,6 +263,15 @@
                     <Button Style="{DynamicResource {x:Type Button}}" Content="Use by tag" Click="ResourceUseByTagButton_Click" Padding="8,4" Margin="0,0,0,0"
                         ToolTip="Resource use rolled up by query tag, one table per source."/>
                 </ToolBar>
+                <!-- #13667: only on the tabs whose figures are the master database's own, so no other tab loses the height. -->
+                <TextBlock x:Name="MasterFiguresNote" Visibility="Collapsed" Text="{x:Static common:AzureMasterFigures.ScreenNote}"
+                           FontSize="11" Margin="0,2,0,4" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource ForegroundMutedBrush}">
+                    <TextBlock.ToolTip>
+                        <ToolTip>
+                            <TextBlock Text="{x:Static common:AzureMasterFigures.Detail}" TextWrapping="Wrap" MaxWidth="600"/>
+                        </ToolTip>
+                    </TextBlock.ToolTip>
+                </TextBlock>
                 <Popup x:Name="DatabaseFilterPopup" PlacementTarget="{Binding ElementName=DatabaseFilterButton}"
                        Placement="Bottom" StaysOpen="False" AllowsTransparency="True"
                        Closed="DatabaseFilterPopup_Closed">
@@ -307,12 +317,12 @@
                     BorderThickness="0" Padding="0" SelectionChanged="MainTabControl_SelectionChanged">
 
             <!-- Overview Tab — Correlated Timeline Lanes -->
-            <TabItem Header="Overview">
+            <TabItem x:Name="OverviewTab" Header="Overview">
                 <controls:CorrelatedTimelineLanesControl x:Name="CorrelatedLanes"/>
             </TabItem>
 
             <!-- Wait Stats Tab -->
-            <TabItem Header="Wait Stats">
+            <TabItem x:Name="WaitStatsTab" Header="Wait Stats">
                 <Grid Margin="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="220"/>
@@ -1689,7 +1699,7 @@
             </TabItem>
 
             <!-- CPU Tab -->
-            <TabItem Header="CPU">
+            <TabItem x:Name="CpuTab" Header="CPU">
                 <TabControl x:Name="CpuSubTabControl" Background="Transparent" BorderThickness="0" ui:TabStripOverflow.HeaderMargin="8,0,0,0" ItemContainerStyle="{DynamicResource SubTabItemStyle}">
                     <TabItem Header="CPU Utilization">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="8"><!-- #8220: scrolls when the chart cannot keep its minimum height with its legend -->
@@ -1760,7 +1770,7 @@
             </TabItem>
 
             <!-- Memory Tab -->
-            <TabItem Header="Memory">
+            <TabItem x:Name="MemoryTab" Header="Memory">
                 <TabControl x:Name="MemorySubTabControl" Background="Transparent" BorderThickness="0" ui:TabStripOverflow.HeaderMargin="8,0,0,0" ItemContainerStyle="{DynamicResource SubTabItemStyle}">
                     <!-- Memory Overview Sub-Tab -->
                     <TabItem Header="Overview">
@@ -2177,7 +2187,7 @@
             </TabItem>
 
             <!-- tempdb Tab -->
-            <TabItem Header="tempdb">
+            <TabItem x:Name="TempDbTab" Header="tempdb">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="8"><!-- #7385: scrolls when the charts cannot all keep their minimum height -->
                 <Grid ui:ChartGroup.IsAligned="True" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}" MinHeight="450">
                     <Grid.RowDefinitions>
@@ -2628,7 +2638,7 @@
             </TabItem>
 
             <!-- Perfmon Tab -->
-            <TabItem Header="Perfmon">
+            <TabItem x:Name="PerfmonTab" Header="Perfmon">
                 <Grid Margin="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="220"/>

@@ -37,12 +37,12 @@ public sealed class McpWaitTools
             {
                 /* #7005: the empty answer says whether the store holds the window too. */
                 var emptyStart = windowEnd.AddHours(-hours_back);
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats", awsRdsKind: AwsRdsKind.None)
                         /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
                         ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No wait stats data available for the specified time range."),
-                    dataService, QueryWindowRelation.WaitStats, resolved.ServerId, emptyStart, windowEnd, "wait_stats");
+                    dataService, QueryWindowRelation.WaitStats, resolved.ServerId, emptyStart, windowEnd, "wait_stats"));
             }
 
             var truncated = rows.Count > limit;
@@ -67,7 +67,7 @@ public sealed class McpWaitTools
                 signal_wait_pct = Math.Round(r.SignalWaitPercent, 1)
             });
 
-            return JsonSerializer.Serialize(new
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -83,7 +83,7 @@ public sealed class McpWaitTools
                 truncated,
                 order = "total_wait_time_ms_desc",
                 waits = result
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions));
         }
         catch (Exception ex)
         {

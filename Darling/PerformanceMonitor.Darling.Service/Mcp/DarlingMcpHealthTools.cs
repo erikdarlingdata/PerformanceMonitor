@@ -61,6 +61,7 @@ public sealed class DarlingMcpHealthTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var summary = await DarlingHealthReader.GetServerSummaryAsync(postgres, resolved.ServerId, asOfUtc,
                 /* The live registry, injected like get_fleet_overview's: an Azure master's counts skip the events of
                    databases monitored as their own targets. Null (tests) keeps the unscoped counts. */
@@ -70,17 +71,17 @@ public sealed class DarlingMcpHealthTools
                 logger: logger,
                 cancellationToken: cancellationToken);
             if (summary.HasNoData)
-                return McpHelpers.Status(
+                return AzureMasterFiguresReply.Attach(McpHelpers.Status(
                     "unavailable",
                     asOfUtc is { } at
                         ? AsOfSnapshot.NoneMessage("CPU, memory or collection", AsOfSnapshot.ServerSummaryLookback, at)
-                        : $"No data available for {resolved.DisplayName}. The collector may not have run yet.");
+                        : $"No data available for {resolved.DisplayName}. The collector may not have run yet."), masterNote);
 
             var now = AsOfSnapshot.EndOrNow(asOfUtc);
             var watched = await DarlingFleetReader.ReadCardsWatchedAsync(
                 postgres, [resolved.ServerId], new HashSet<int>(), now.AddHours(-DarlingHealthReader.ServerSummaryCountsWindowHours), now, now, cancellationToken, logger);
 
-            return JsonSerializer.Serialize(new
+            return AzureMasterFiguresReply.Attach(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 cpu_percent = summary.CpuPercent,
@@ -97,7 +98,7 @@ public sealed class DarlingMcpHealthTools
                 deadlocks_measured = summary.DeadlockCount > 0 || CardWatchReader.DeadlocksWatched(watched, resolved.ServerId, isPostgres: false),
                 counts_window_hours = DarlingHealthReader.ServerSummaryCountsWindowHours,
                 last_collection = McpHelpers.FormatUtcInstant(summary.LastCollectionTime)
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

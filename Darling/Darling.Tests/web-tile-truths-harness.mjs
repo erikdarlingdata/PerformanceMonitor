@@ -868,6 +868,31 @@ try {
     }
   })();
 
+  /* #13667: the strips each tab's note slot holds for a server whose card carries master_figures, and for one whose card does not. */
+  const masterFigures = await (async () => {
+    try {
+      fleetGate = null;
+      const base = { is_online: true, collector_count: 4, band: "green", status: "Healthy", engine_edition: 5, is_azure_sql_db: true };
+      const drawn = async (name, tabId, extra) => {
+        fleetReply = { cards: [{ ...base, ...extra, server_name: name, display_name: name }], worst_servers: [] };
+        const main = new FakeNode("main");
+        serverPage.renderServer(main, name, tabId, { poll: true });
+        const slots = () => findAll(main, (n) => hasClass(n, "tab-note-slot"));
+        for (let i = 0; i < 1000 && slots().length === 0; i++) await wait(5);
+        return slots()[0].children.map((n) => ({ text: n.textContent, title: findAll(n, (x) => hasClass(x, "info-tip")).map((x) => x.attrs.title)[0] ?? null }));
+      };
+      const marked = { master_figures: true, master_figures_line: "LINE", master_figures_note: "WHOLE" };
+      const result = { marked: {}, plain: {} };
+      for (const id of ["overview", "waits", "cpu", "memory", "queries"]) {
+        result.marked[id] = await drawn("srv-master", id, marked);
+        result.plain[id] = await drawn("srv-plain", id, {});
+      }
+      return result;
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    }
+  })();
+
   /* #12568: the tab bar's slot reserves the tab note's line before the fleet card arrives. The page is the shipped server.js, and the engine this browser remembers for a
      server goes through the shipped viewer-local.js. The fleet read is held for the whole section, so no card arrives and each class is the slot's first paint. */
   const noteSlot = await (async () => {
@@ -918,6 +943,7 @@ try {
     pending,
     headerHeight,
     noteSlot,
+    masterFigures,
     noteHeight,
     noteStore,
     headHeight,
