@@ -428,12 +428,14 @@ public sealed class AlertNotebookAuthoredContextTests
     [Fact]
     public void PickFindingByHash_OneHashInTwoDatabases_TakesTheAlertsDatabase()
     {
-        var newest = new AnalysisFinding { StoryPathHash = "abcd1234extra", DatabaseName = "Stock" };
-        var older = new AnalysisFinding { StoryPathHash = "abcd1234extra", DatabaseName = "Sales" };
-        var findings = new[] { newest, older };
+        var newest = new AnalysisFinding { StoryPathHash = "abcd1234extra", DatabaseName = "Stock", RootFactKey = "SAME_STATEMENT_PILEUP" };
+        var older = new AnalysisFinding { StoryPathHash = "abcd1234extra", DatabaseName = "Sales", RootFactKey = "SAME_STATEMENT_PILEUP" };
+        var blocking = new AnalysisFinding { StoryPathHash = "beef1234extra", RootFactKey = "LCK" };
+        var findings = new[] { newest, older, blocking };
 
         Assert.Same(older, AlertNotebookEndpoint.PickFindingByHash(findings, "abcd1234", "Sales"));
-        Assert.Same(newest, AlertNotebookEndpoint.PickFindingByHash(findings, "abcd1234", "Gone"));
+        Assert.Null(AlertNotebookEndpoint.PickFindingByHash(findings, "abcd1234", "Gone"));
+        Assert.Same(blocking, AlertNotebookEndpoint.PickFindingByHash(findings, "beef1234", "Sales"));
         Assert.Same(newest, AlertNotebookEndpoint.PickFindingByHash(findings, "abcd1234"));
     }
 

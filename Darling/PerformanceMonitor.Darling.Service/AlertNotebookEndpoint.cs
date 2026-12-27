@@ -968,14 +968,15 @@ internal static partial class AlertNotebookEndpoint
     /// same first-match rule <see cref="PrefetchAnalysisFindingAsync"/> always used, unchanged. Two findings
     /// sharing a shorter prefix but differing at the 8th character are never confused, because the compare is
     /// always all 8 characters. A match in <paramref name="database"/>, the alert's own, goes first: one statement that piles up
-    /// in two databases has one hash (#13710).</summary>
+    /// in two databases has one hash (#13710), so a pile-up of another database is no match. Another finding's own database can differ
+    /// from its incident's, so that finding still matches.</summary>
     internal static AnalysisFinding? PickFindingByHash(IEnumerable<AnalysisFinding> findings, string hash8, string? database = null)
     {
         var matches = findings
             .Where(f => !string.IsNullOrEmpty(f.StoryPathHash) && f.StoryPathHash.StartsWith(hash8, StringComparison.Ordinal))
             .ToList();
         return (string.IsNullOrEmpty(database) ? null : matches.FirstOrDefault(f => f.DatabaseName == database))
-            ?? matches.FirstOrDefault();
+            ?? matches.FirstOrDefault(f => string.IsNullOrEmpty(database) || f.RootFactKey != SameStatementPileupDetector.RootFactKey);
     }
 
     /// <summary>Authored-template reads that declare no <c>limit</c> param (their budget is the bucket count).
