@@ -33,21 +33,23 @@ public sealed partial class DarlingMcpSessionTools
 
     /// <summary>
     /// #12805, #13459: a lock wait's head blockers. The filters narrow the waiters, the chain above them is walked over every session of their
-    /// snapshots, the monitor's included. Null when no chain is found, and the caller shows the waiters.
+    /// snapshots, the monitor's included. Without a chain the view is null, the caller shows the waiters
+    /// and says which snapshots were read (Cut).
     /// </summary>
-    private static async Task<WaitView?> HeadBlockerViewAsync(
+    private static async Task<(WaitView? View, string Cut)> HeadBlockerViewAsync(
         NpgsqlDataSource postgres, int serverId, DateTime from, DateTime to, WaitDrillDownHelper.WaitClassification waitClass, string waitType,
         DatabaseFilter databases, QueryTagFilter? tags, bool includeMonitor, CancellationToken cancellationToken)
     {
         var chains = await BlockingChainReader.ReadAsync(postgres, serverId, from, to, waitType, databases, tags, includeMonitor, McpCommandDeadlines.ReadSeconds, cancellationToken);
-        if (chains.Heads.Count == 0) return null;
+        var cut = CutSentence(chains.CutText(RankedFrom));
+        if (chains.Heads.Count == 0) return (null, cut);
 
         var heads = chains.ShownHeads;
         var byKey = (await DarlingSessionReader.GetHeadBlockerRowsAsync(postgres, serverId, chains, cancellationToken))
             .GroupBy(r => (r.CollectionTime, r.SessionId)).ToDictionary(g => g.Key, g => g.First());
         var rows = heads.Select(h => byKey.TryGetValue((h.CollectionTime, h.SessionId), out var row) ? row : HeadWithoutRequest(h)).ToList();
-        return new WaitView("head_blockers", WaitDescription(waitClass) + CutSentence(chains.CutText(RankedFrom)), null, "blocked_session_count_desc", chains.Heads.Count, rows,
-            heads.ToDictionary(h => (h.CollectionTime, h.SessionId)));
+        return (new WaitView("head_blockers", WaitDescription(waitClass) + cut, null, "blocked_session_count_desc", chains.Heads.Count, rows,
+            heads.ToDictionary(h => (h.CollectionTime, h.SessionId))), cut);
     }
 
     private static DarlingSessionReader.ActiveQueryRow HeadWithoutRequest(WaitDrillDownHelper.HeadBlockerInfo head) =>
@@ -60,7 +62,7 @@ public sealed partial class DarlingMcpSessionTools
     /// #12805: the rows of the apps' wait drill-down, from <paramref name="page"/>: every query of the window for a brief wait, else the
     /// waiters, cut by the figure the view sorts by. For a lock wait it is the waiters of a window with no blocking chain.
     /// </summary>
-    private static WaitView PageView(WaitDrillDownHelper.WaitClassification waitClass, DarlingSessionReader.ActiveQueriesPage page)
+    private static WaitView PageView(WaitDrillDownHelper.WaitClassification waitClass, DarlingSessionReader.ActiveQueriesPage page, string chainCut)
     {
         var description = WaitDescription(waitClass);
         var noHeads = new Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo>();
@@ -69,7 +71,7 @@ public sealed partial class DarlingMcpSessionTools
             var newest = page.Rows.Count < page.PopulationCount
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Showing the newest {page.Rows.Count:N0} of {page.PopulationCount:N0}.")
                 : "";
-            return new WaitView("head_blockers", description + " No blocking chains found, showing waiters." + newest, null, "collection_time_desc", page.PopulationCount, page.Rows, noHeads);
+            return new WaitView("head_blockers", description + " No blocking chains found, showing waiters." + chainCut + newest, null, "collection_time_desc", page.PopulationCount, page.Rows, noHeads);
         }
 
         var (sortedBy, key) = waitClass.SortProperty switch

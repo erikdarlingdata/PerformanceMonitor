@@ -224,7 +224,7 @@ internal static class DarlingSessionReader
     /// <summary>
     /// The full rows of a lock drill-down's head blockers (#13459), in <see cref="ActiveQueriesSql"/>'s columns. $1 server_id, $2/$3 first and last
     /// snapshot of a head, $4 their collection_ids. One scan: every row is a head, so nothing is counted and no blocker is looked up. A head
-    /// can only name itself as its blocker.
+    /// names itself as its blocker, or no session.
     /// </summary>
     internal const string HeadBlockerRowsSql = """
         SELECT

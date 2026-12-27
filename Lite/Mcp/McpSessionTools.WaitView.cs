@@ -26,24 +26,26 @@ public sealed partial class McpSessionTools
 
     /// <summary>
     /// #12805, #13459: a lock wait's head blockers. The filters narrow the waiters, the chain above them is walked over every session of their
-    /// snapshots, the monitor's included. Null when no chain is found, and the caller shows the waiters. Darling's twin.
+    /// snapshots, the monitor's included. Without a chain the view is null, the caller shows the waiters
+    /// and says which snapshots were read (Cut). Darling's twin.
     /// </summary>
-    private static async Task<WaitView?> HeadBlockerViewAsync(
+    private static async Task<(WaitView? View, string Cut)> HeadBlockerViewAsync(
         LocalDataService dataService, int serverId, int hoursBack, DateTime windowEnd, WaitDrillDownHelper.WaitClassification waitClass, string waitType,
         string? databaseName, QueryTagReadScope tags, bool includeMonitor)
     {
         var (chains, rows) = await dataService.GetHeadBlockersAsync(
             serverId, waitType, hoursBack, asOfUtc: windowEnd, databaseName: databaseName, tags: tags, includeMonitor: includeMonitor);
-        return rows.Count == 0 ? null
-            : new WaitView("head_blockers", WaitDescription(waitClass) + CutSentence(chains.CutText(RankedFrom)), null, "blocked_session_count_desc", chains.Heads.Count, rows,
-                chains.ShownHeads.ToDictionary(h => (h.CollectionTime, h.SessionId)));
+        var cut = CutSentence(chains.CutText(RankedFrom));
+        return rows.Count == 0 ? (null, cut)
+            : (new WaitView("head_blockers", WaitDescription(waitClass) + cut, null, "blocked_session_count_desc", chains.Heads.Count, rows,
+                chains.ShownHeads.ToDictionary(h => (h.CollectionTime, h.SessionId))), cut);
     }
 
     /// <summary>
     /// #12805: the rows of the apps' wait drill-down, from <paramref name="pageRows"/>: every query of the window for a brief wait, else the
     /// waiters, cut by the figure the view sorts by. For a lock wait it is the waiters of a window with no blocking chain. Darling's twin.
     /// </summary>
-    private static WaitView PageView(WaitDrillDownHelper.WaitClassification waitClass, List<QuerySnapshotRow> pageRows, long population)
+    private static WaitView PageView(WaitDrillDownHelper.WaitClassification waitClass, List<QuerySnapshotRow> pageRows, long population, string chainCut)
     {
         var description = WaitDescription(waitClass);
         var noHeads = new Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo>();
@@ -52,7 +54,7 @@ public sealed partial class McpSessionTools
             var newest = pageRows.Count < population
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Showing the newest {pageRows.Count:N0} of {population:N0}.")
                 : "";
-            return new WaitView("head_blockers", description + " No blocking chains found, showing waiters." + newest, null, "collection_time_desc", population, pageRows, noHeads);
+            return new WaitView("head_blockers", description + " No blocking chains found, showing waiters." + chainCut + newest, null, "collection_time_desc", population, pageRows, noHeads);
         }
 
         var (sortedBy, key) = waitClass.SortProperty switch

@@ -201,9 +201,9 @@ public sealed partial class DarlingMcpSessionTools
                same statement. */
             var from = snapshotAt?.AddTicks(-TimeSpan.TicksPerMicrosecond) ?? now.AddHours(-hours_back);
             var to = snapshotAt ?? now;
-            var view = waitClass?.Category == WaitDrillDownHelper.WaitCategory.Chain
+            var (view, chainCut) = waitClass?.Category == WaitDrillDownHelper.WaitCategory.Chain
                 ? await HeadBlockerViewAsync(postgres, resolved.ServerId, from, to, waitClass, waitFilter!, databases, tagFilter, includeMonitor, cancellationToken)
-                : null;
+                : (null, "");
             /* #13459: a drill-down that sorts by a figure is cut by it, so the highest rows of the window are the ones kept. */
             var page = view != null ? null
                 : waitClass != null && waitClass.Category != WaitDrillDownHelper.WaitCategory.Chain
@@ -211,7 +211,7 @@ public sealed partial class DarlingMcpSessionTools
                         postgres, resolved.ServerId, from, to, DrillDownRowCap, waitClass.SortProperty, databases, blocking_only, showsAll ? null : waitFilter, tagFilter, includeMonitor, cancellationToken)
                     : await DarlingSessionReader.GetActiveQueriesAsync(
                         postgres, resolved.ServerId, from, to, waitClass != null ? DrillDownRowCap : limit + 1, databases, blocking_only, waitFilter, tagFilter, includeMonitor, cancellationToken);
-            if (waitClass != null && page != null) view = PageView(waitClass, page);
+            if (waitClass != null && page != null) view = PageView(waitClass, page, chainCut);
             var rows = view?.Rows ?? page!.Rows;
 
             if (snapshotAt != null && rows.Count == 0)

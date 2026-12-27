@@ -61,9 +61,9 @@ public sealed partial class McpSessionTools
             var waitClass = related && waitFilter != null ? WaitDrillDownHelper.Classify(waitFilter.ToUpperInvariant()) : null;
             var showsAll = waitClass?.Category is WaitDrillDownHelper.WaitCategory.Correlated or WaitDrillDownHelper.WaitCategory.Uncapturable;
 
-            var view = waitClass?.Category == WaitDrillDownHelper.WaitCategory.Chain
+            var (view, chainCut) = waitClass?.Category == WaitDrillDownHelper.WaitCategory.Chain
                 ? await HeadBlockerViewAsync(dataService, resolved.ServerId, hours_back, windowEnd, waitClass, waitFilter!, filter, tagScope, include_monitor)
-                : null;
+                : (null, "");
             /* #13459: a drill-down that sorts by a figure is cut by it, so the highest rows of the window are the ones kept. */
             var (rows, populationCount) = view != null
                 ? (view.Rows, view.Total)
@@ -71,7 +71,7 @@ public sealed partial class McpSessionTools
                     resolved.ServerId, hours_back, waitClass != null ? DrillDownRowCap : limit + 1, filter, blocking_only, showsAll ? null : waitFilter,
                     asOfUtc: windowEnd, tags: tagScope, includeMonitor: include_monitor,
                     sortProperty: waitClass == null || waitClass.Category == WaitDrillDownHelper.WaitCategory.Chain ? null : waitClass.SortProperty);
-            if (waitClass != null) view ??= PageView(waitClass, rows, populationCount);
+            if (waitClass != null) view ??= PageView(waitClass, rows, populationCount, chainCut);
             if (view != null) rows = view.Rows;
 
             /* #4966: where this server's query_snapshots start for the window, beside the page cut below — the two

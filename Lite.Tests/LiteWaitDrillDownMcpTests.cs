@@ -133,6 +133,17 @@ public sealed class LiteWaitDrillDownMcpTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal((500, 502), (heads.Count, chains.WalkedWaiterCount));
     }
 
+    /// <summary>#13459: without a chain in the snapshots that were read, the answer says that not every snapshot was.</summary>
+    [Fact]
+    public async Task LockWait_NoChainPastTheSnapshotCap_SaysWhichSnapshotsWereRead()
+    {
+        await InsertCheapRowsAsync(510, waitType: "LCK_M_X");
+
+        var description = (await ReadAsync("LCK_M_X", related: true)).GetProperty("wait_view").GetProperty("description").GetString();
+        Assert.Contains("No blocking chains found, showing waiters.", description, StringComparison.Ordinal);
+        Assert.Contains("500 snapshots with the most waiting requests of 510", description, StringComparison.Ordinal);
+    }
+
     private async Task InsertCheapRowsAsync(int count, int blockedBy = 0, string? waitType = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
