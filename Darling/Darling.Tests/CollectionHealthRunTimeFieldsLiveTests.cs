@@ -724,6 +724,38 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
         }
     }
 
+    /// <summary>#13660: the run times only explain the rows, so their failed read keeps the rows and the reply says they are not known.</summary>
+    [Fact]
+    public async Task UnreadableRunTimes_KeepTheRows_AndTheReplySaysTheyAreNotKnown()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        const int serverId = 480_014;
+        const string name = "runtime-health-unread";
+        await RegisterServerAsync(connection, serverId, name, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.config_collector_run_times RENAME COLUMN run_at_minute TO run_at_minute_gone");
+
+        using var none = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, name, cancellationToken: ct));
+        Assert.Equal("unavailable", none.RootElement.GetProperty("status").GetString());
+        Assert.True(none.RootElement.GetProperty("never_ran_read_failed").GetBoolean());
+
+        await LogRunAsync(connection, serverId, name, MinuteCollector, DateTime.UtcNow.AddMinutes(-1), ct);
+        /* The health memo is held per data source. */
+        await using var second = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var unread = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(second, name, cancellationToken: ct));
+        Assert.Contains(unread.RootElement.GetProperty("collectors").EnumerateArray(), r => r.GetProperty("collector").GetString() == MinuteCollector);
+        Assert.True(unread.RootElement.GetProperty("never_ran_read_failed").GetBoolean());
+        Assert.True(unread.RootElement.GetProperty("run_times_read_failed").GetBoolean());
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.config_collector_run_times RENAME COLUMN run_at_minute_gone TO run_at_minute");
+        using var read = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(second, name, cancellationToken: ct));
+        Assert.False(read.RootElement.TryGetProperty("run_times_read_failed", out _));
+    }
+
     /// <summary>#13448: a PostgreSQL server has no server_properties row, so its run time is on the TimeZone its settings carry.</summary>
     [Fact]
     public async Task APostgresServersRunTime_IsOnItsTimeZoneSetting_InTheToolAndTheViewer()

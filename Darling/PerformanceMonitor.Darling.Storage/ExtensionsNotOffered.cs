@@ -82,10 +82,11 @@ HAVING count(*) FILTER (WHERE a.state IS DISTINCT FROM 'absent') = 0";
 
     /// <summary>
     /// The absent extensions by server, for one server or (<paramref name="serverId"/> null) every server. A failed read answers none,
-    /// as <see cref="FleetEngineGatedCollectors.ReadAsync"/> does: with no evidence the precondition wording stands.
+    /// as <see cref="FleetEngineGatedCollectors.ReadAsync"/> does: with no evidence the precondition wording stands. With
+    /// <paramref name="throwOnFailure"/> it throws.
     /// </summary>
     public static async Task<Dictionary<int, HashSet<string>>> ReadAsync(
-        NpgsqlDataSource postgres, int? serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int? serverId, int commandTimeoutSeconds, CancellationToken cancellationToken, bool throwOnFailure = false)
     {
         var byServer = new Dictionary<int, HashSet<string>>();
         try
@@ -115,7 +116,7 @@ HAVING count(*) FILTER (WHERE a.state IS DISTINCT FROM 'absent') = 0";
                 names.Add(reader.GetString(1));
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && !throwOnFailure)
         {
             byServer.Clear();
         }

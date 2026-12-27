@@ -103,6 +103,18 @@ public sealed class ViewerPostgresPatroniTests
         Assert.Null(older.Detail);
         Assert.Contains(older.Text, PgDisplay.PatroniHistoryNote(cut.HistoryRun, true).Text, StringComparison.Ordinal);
 
+        /* #13660: the runs only explain the snapshot. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.collection_log RENAME COLUMN error_message TO error_gone");
+        var unread = await viewer.GetPgPatroniAsync(serverId, DateTime.UtcNow, ct);
+        Assert.Equal((2, false, false), (unread!.Snapshot!.Members.Count, unread.RunRead, unread.HistoryRunRead));
+        Assert.Contains("not known", PgDisplay.PatroniNote(null, null, DateTime.UtcNow, unread.RunRead), StringComparison.Ordinal);
+        Assert.False((await viewer.GetPgBouncerAsync(serverId, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow, 10, ct)).RunRead);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.pg_patroni_history RENAME COLUMN reason TO reason_gone");
+        var noHistory = await viewer.GetPgPatroniAsync(serverId, DateTime.UtcNow, ct);
+        Assert.Equal((2, 0, false), (noHistory!.Snapshot!.Members.Count, noHistory.History.Count, noHistory.HistoryRead));
+        Assert.NotEqual("", PgDisplay.PatroniHistoryNote(null, false, historyRead: noHistory.HistoryRead).Text);
+
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET patroni_urls = NULL WHERE server_id = $1", serverId);
         Assert.Null(await viewer.GetPgPatroniAsync(serverId, DateTime.UtcNow, ct));
     }

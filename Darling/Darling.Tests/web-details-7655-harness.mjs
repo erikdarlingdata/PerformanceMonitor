@@ -178,6 +178,11 @@ if (scenario === "blocking" || scenario === "blockingNarrow") {
   out.historyNote = strip(failed);
   out.cutNote = strip({ history_error: null, promotions_truncated: true });
   out.bothNote = strip({ ...failed, promotions_truncated: true });
+  out.unreadNote = strip({ history_error: null, history_error_read_failed: true });
+  out.unreadPromotion = panels.VIZ.table({ promotions: [], history_error: null, history_error_read_failed: true }, { ...promotions, tools: false }).textContent;
+  out.noHistoryNote = strip({ history_error: null, promotions_read_failed: true });
+  out.noHistoryPromotion = panels.VIZ.table({ promotions: [], history_error: null, promotions_read_failed: true }, { ...promotions, tools: false }).textContent;
+  out.unreadError = replication.pgPatroniNote({ stale: false, last_error: null, last_error_read_failed: true });
   out.wholeNote = strip({ history_error: null, promotions_truncated: false });
   out.note = replication.pgPatroniNote({ paused: true, stale: false, last_error: "address 1: HTTP 503." });
   out.quiet = replication.pgPatroniNote({ paused: false, stale: false, last_error: null });
@@ -199,6 +204,8 @@ if (scenario === "blocking" || scenario === "blockingNarrow") {
     { slot_name: "sub_b", severity: "warning", slot_type: "logical", is_active: true, retained_wal_gb: 0.1 },
     { slot_name: "sub_c", severity: null, slot_type: "physical", is_active: true, retained_wal_gb: 0 },
   ]);
+  out.runTimesUnread = shared.collectorsUnreadNote({ never_ran_read_failed: true, run_times_read_failed: true });
+  out.runTimesRead = shared.collectorsUnreadNote({ collectors: [] });
   out.wraparoundOk = severity(shared.PG_WRAPAROUND_STATS, { worst_database: "sales", worst_severity: "ok", worst_pct_toward_wraparound: 12.5 });
   out.wraparoundCritical = severity(shared.PG_WRAPAROUND_STATS, { worst_database: "sales", worst_severity: "critical_failsafe_range", worst_pct_toward_wraparound: 97.2 });
   out.autovacuumWarning = severity(shared.PG_AUTOVACUUM_STATS, { past_threshold_count: 2, growing_count: 1, autovacuum_disabled_count: 0, worst_table: "public.orders", worst_severity: "warning_past_threshold_and_growing" });
