@@ -66,6 +66,14 @@ public sealed class BlockingCountsPerDatabaseLiveTests
             /* The report saw one database's pair and the snapshot the other's, in the same minute. */
             await ReportAsync(connection, Mixed, at, "alpha", ct);
             await SnapshotAsync(connection, Mixed, at, "beta", ct);
+
+            /* The blocking fact needs a watched window: wait samples in it, and one from before it. */
+            foreach (var minutes in new[] { -4320, -20, -15, -10, -5, 0, 5 })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms) VALUES ($1, $2, $3, $4, 'CXPACKET', 1, 1, 0)",
+                    CollectionIdGenerator.Next(), at.AddMinutes(minutes), Reports, Name(Reports));
+            }
         }
 
         await body(scratch.ConnectionString, at, ct);
