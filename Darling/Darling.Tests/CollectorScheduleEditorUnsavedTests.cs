@@ -277,6 +277,8 @@ public sealed class CollectorScheduleEditorUnsavedTests
                 AskLeave = () => MessageBoxResult.No,
                 ResetAllServerSchedules = () => Task.FromResult(new CollectorScheduleResetCounts(ScheduleOverrides: 1, RunTimes: 0)),
             };
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
             try
             {
                 StaTestThread.ShowOffScreen(window);
@@ -295,6 +297,7 @@ public sealed class CollectorScheduleEditorUnsavedTests
             finally
             {
                 window.Close();
+                await Until(() => closed);
             }
         });
 }
