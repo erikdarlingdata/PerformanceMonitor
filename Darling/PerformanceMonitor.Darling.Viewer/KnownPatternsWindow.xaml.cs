@@ -31,6 +31,7 @@ public partial class KnownPatternsWindow : Window
     public KnownPatternsWindow(ViewerDataService dataService)
     {
         InitializeComponent();
+        Closed += (_, _) => _patternsLoad++;
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         PatternsGrid.ItemsSource = _rows;
 
@@ -64,6 +65,12 @@ public partial class KnownPatternsWindow : Window
             }
 
             var servers = await _dataService.GetMonitoredServersAsync();
+            /* The Add dialog offers these, so they stay when the read of the patterns fails. */
+            if (load == _patternsLoad)
+            {
+                _servers = servers.Select(s => (s.ServerId, s.Name)).ToList();
+            }
+
             var names = servers.ToDictionary(s => s.ServerId, s => s.Name);
 
             var entries = await _dataService.GetKnownPatternsAsync();
@@ -73,7 +80,6 @@ public partial class KnownPatternsWindow : Window
                 return;
             }
 
-            _servers = servers.Select(s => (s.ServerId, s.Name)).ToList();
             _rows.Clear();
             foreach (var entry in entries)
             {

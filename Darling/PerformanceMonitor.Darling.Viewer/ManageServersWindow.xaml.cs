@@ -39,6 +39,7 @@ public partial class ManageServersWindow : Window
     public ManageServersWindow(ViewerServerStore serverStore, ViewerProfileStore profileStore, ViewerDataService? dataService)
     {
         InitializeComponent();
+        Closed += (_, _) => _gridLoad++;
         _serverStore = serverStore;
         _profileStore = profileStore;
         _dataService = dataService;

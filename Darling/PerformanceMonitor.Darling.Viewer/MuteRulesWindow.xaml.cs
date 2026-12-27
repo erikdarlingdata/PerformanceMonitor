@@ -32,6 +32,7 @@ public partial class MuteRulesWindow : Window
     public MuteRulesWindow(ViewerDataService dataService)
     {
         InitializeComponent();
+        Closed += (_, _) => _rulesLoad++;
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         /* V8 security hardening: a read-only connection views rules but can't Add/Edit/Toggle/Delete/
            Purge them — replace the action buttons with an explaining banner. The reactive 42501 catch
