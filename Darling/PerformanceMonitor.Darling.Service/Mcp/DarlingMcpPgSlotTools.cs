@@ -42,7 +42,7 @@ public sealed class DarlingMcpPgSlotTools
     internal static int Rank(string severity) => severity switch
     {
         "critical_slot_lost" => 8,
-        "critical_wal_already_removed" => 7,
+        "critical_wal_removal_due" => 7,
         "critical_orphan_filling_disk" => 6,
         "warning_inactive_and_growing" => 5,
         /* Above the measured-flat warning: this is the orphan shape with its discriminator unmeasured,
