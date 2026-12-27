@@ -43,21 +43,35 @@ public sealed class DarlingMcpJobTools
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_running_jobs"), Description("Gets currently running SQL Agent jobs with duration comparison. Shows each job's current duration vs its historical average and p95, flagging jobs that are running longer than usual. start_time is UTC, matching the captured_at on this payload (msdb records the Agent start in the monitored server's local clock; this read de-skews it), so start_time and current_duration_seconds agree. LATEST IS A TIME: this reads the newest running-jobs snapshot, not a window, and captured_at is the instant it was collected - a job listed here was running AT that stamp, and current_duration_seconds is how long it had been running AT that stamp, not now.")]
+    [McpServerTool(Name = "get_running_jobs"), Description("Gets currently running SQL Agent jobs with duration comparison. Shows each job's current duration vs its historical average and p95, flagging jobs that are running longer than usual. start_time is UTC, matching the captured_at on this payload (msdb records the Agent start in the monitored server's local clock; this read de-skews it), so start_time and current_duration_seconds agree. LATEST IS A TIME: this reads the newest running-jobs snapshot (with as_of, the newest at or before it), not a window, and captured_at is the instant it was collected - a job listed here was running AT that stamp, and current_duration_seconds is how long it had been running AT that stamp, not now.")]
     public static async Task<string> GetRunningJobs(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
+        var asOfError = AsOfSnapshot.Resolve(as_of, out var asOfUtc);
+        if (asOfError != null) return asOfError;
+
         try
         {
-            var read = await DarlingJobReader.ReadRunningJobsAsync(postgres, resolved.ServerId, cancellationToken);
+            var asOfRead = asOfUtc is DateTime asOfTime
+                ? await DarlingJobReader.ReadRunningJobsAsOfAsync(postgres, resolved.ServerId, asOfTime, cancellationToken)
+                : null;
+            var read = asOfRead is null
+                ? await DarlingJobReader.ReadRunningJobsAsync(postgres, resolved.ServerId, cancellationToken)
+                : new DarlingJobReader.RunningJobsRead(asOfRead.Jobs, null);
             var rows = read.Jobs;
             if (rows.Count == 0)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "running_jobs", cancellationToken)
+                    ?? (asOfRead is not null && asOfUtc is DateTime at
+                        ? asOfRead.NoneFoundAt is DateTime noneAt
+                            ? McpHelpers.Status("empty", $"No SQL Agent job was running at the collection of {McpHelpers.FormatUtcInstant(noneAt)}.")
+                            : McpHelpers.Status("unavailable", AsOfSnapshot.NoneMessage("running jobs", asOfRead.Lookback, at))
+                        : null)
                     /* #2546: the msdb case. "No running SQL Agent jobs found" is an affirmative claim about
                        the server's Agent, and it is the wrong one when the monitoring login was refused the
                        job tables — the collector runs, is denied, and records that denial with the GRANT to

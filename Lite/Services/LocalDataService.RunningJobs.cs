@@ -185,20 +185,7 @@ ORDER BY current_duration_seconds DESC";
         {
             while (await reader.ReadAsync())
             {
-                items.Add(new RunningJobRow
-                {
-                    CollectionTime = reader.GetDateTime(0),
-                    JobName = reader.GetString(1),
-                    JobId = reader.GetString(2),
-                    JobEnabled = reader.GetBoolean(3),
-                    StartTime = reader.GetDateTime(4),
-                    CurrentDurationSeconds = ToInt64(reader.GetValue(5)),
-                    AvgDurationSeconds = ToInt64(reader.GetValue(6)),
-                    P95DurationSeconds = ToInt64(reader.GetValue(7)),
-                    SuccessfulRunCount = ToInt64(reader.GetValue(8)),
-                    IsRunningLong = reader.GetBoolean(9),
-                    PercentOfAverage = reader.IsDBNull(10) ? null : Convert.ToDecimal(reader.GetValue(10))
-                });
+                items.Add(MapRunningJobRow(reader));
             }
         }
 
@@ -215,6 +202,111 @@ ORDER BY current_duration_seconds DESC";
         var last = await lastGood.ExecuteScalarAsync();
         DateTime? lastGoodTime = last is null or DBNull ? null : Convert.ToDateTime(last);
         return new RunningJobsRead(items, RunningJobsCurrency.NotCurrentSince(lastGoodTime, cutoff));
+    }
+
+    private static RunningJobRow MapRunningJobRow(System.Data.Common.DbDataReader reader) => new()
+    {
+        CollectionTime = reader.GetDateTime(0),
+        JobName = reader.GetString(1),
+        JobId = reader.GetString(2),
+        JobEnabled = reader.GetBoolean(3),
+        StartTime = reader.GetDateTime(4),
+        CurrentDurationSeconds = ToInt64(reader.GetValue(5)),
+        AvgDurationSeconds = ToInt64(reader.GetValue(6)),
+        P95DurationSeconds = ToInt64(reader.GetValue(7)),
+        SuccessfulRunCount = ToInt64(reader.GetValue(8)),
+        IsRunningLong = reader.GetBoolean(9),
+        PercentOfAverage = reader.IsDBNull(10) ? null : Convert.ToDecimal(reader.GetValue(10))
+    };
+
+    /// <summary>The newest running-jobs snapshot at or before $3 (#13582), unless a later run up to $3 found no job. $1 server_id,
+    /// $2 the oldest snapshot that still counts at $3, $3 the time.</summary>
+    public const string RunningJobsAsOfSql = """
+        SELECT
+            j.collection_time,
+            j.job_name,
+            j.job_id,
+            j.job_enabled,
+            j.start_time,
+            j.current_duration_seconds,
+            j.avg_duration_seconds,
+            j.p95_duration_seconds,
+            j.successful_run_count,
+            j.is_running_long,
+            j.percent_of_average
+        FROM v_running_jobs AS j
+        WHERE j.server_id = $1
+        AND   j.collection_time >= $2
+        AND   j.collection_time <= $3
+        AND   j.collection_time = (
+            SELECT MAX(collection_time)
+            FROM v_running_jobs
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+        )
+        AND   NOT EXISTS
+        (
+            SELECT 1
+            FROM v_collection_log AS r
+            WHERE r.server_id = $1
+            AND   r.collector_name = 'running_jobs'
+            AND   r.status = 'SUCCESS'
+            AND   r.rows_collected = 0
+            AND   r.collection_time >= j.collection_time
+            AND   r.collection_time >= $2
+            AND   r.collection_time <= $3
+        )
+        ORDER BY j.current_duration_seconds DESC
+        """;
+
+    /// <summary>The newest run in the range that looked and found no job: only that proves nothing was running (#13582).</summary>
+    public const string RunningJobsNoneFoundAsOfSql = """
+        SELECT MAX(collection_time)
+        FROM v_collection_log
+        WHERE server_id = $1
+        AND   collector_name = 'running_jobs'
+        AND   status = 'SUCCESS'
+        AND   rows_collected = 0
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+        """;
+
+    /// <summary>The jobs at a past time. With none, <see cref="NoneFoundAt"/> is the run that found none, or null when no run
+    /// in the <see cref="Lookback"/> before that time proves it.</summary>
+    public sealed record RunningJobsAsOfRead(List<RunningJobRow> Jobs, DateTime? NoneFoundAt, TimeSpan Lookback);
+
+    /// <summary>The running jobs at <paramref name="asOfUtc"/>, within the #1812 bound of that time at the server's cadence.
+    /// Darling twin: <c>DarlingJobReader.ReadRunningJobsAsOfAsync</c>.</summary>
+    public async Task<RunningJobsAsOfRead> ReadRunningJobsAsOfAsync(int serverId, DateTime asOfUtc)
+    {
+        var lookback = asOfUtc - RunningJobsCurrency.Cutoff(asOfUtc, RunningJobsCadenceMinutes(serverId));
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = RunningJobsAsOfSql;
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        AddAsOf(command, asOfUtc, lookback);
+
+        var items = new List<RunningJobRow>();
+        using (var reader = await command.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                items.Add(MapRunningJobRow(reader));
+            }
+        }
+
+        if (items.Count > 0)
+        {
+            return new RunningJobsAsOfRead(items, null, lookback);
+        }
+
+        using var looked = connection.CreateCommand();
+        looked.CommandText = RunningJobsNoneFoundAsOfSql;
+        looked.Parameters.Add(new DuckDBParameter { Value = serverId });
+        AddAsOf(looked, asOfUtc, lookback);
+        var last = await looked.ExecuteScalarAsync();
+        return new RunningJobsAsOfRead(items, last is null or DBNull ? null : Convert.ToDateTime(last), lookback);
     }
 
     /// <summary>

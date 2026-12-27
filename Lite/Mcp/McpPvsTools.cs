@@ -225,14 +225,14 @@ public sealed class McpPvsTools
 
     /// <summary>
     /// The sentence a trend budget cut ends its <c>budget_note</c> with (#10097), the same words as Darling's
-    /// <c>DarlingMcpPvsTools.TrendCutRemedy</c>. The trend looks back from <paramref name="nowUtc"/> and takes no window end, so it
+    /// <c>DarlingMcpPvsTools.TrendCutRemedy</c>. The trend looks back from <paramref name="nowUtc"/>, so it
     /// names <c>database_name</c> and a <c>trend_hours_back</c> rounded up to a whole hour so the window starts at or before the first point.
     /// </summary>
     internal static string TrendCutRemedy(int trendHoursBack, DateTime nowUtc, DateTime firstKept)
     {
         var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
         var span = Math.Clamp((int)Math.Ceiling((nowUtc - firstKept).TotalHours), 1, trendHoursBack);
-        return $"The oldest points were left off and the first point returned is at {stamp}. The trend looks back from now and takes no window end, so pass database_name to read one database's points over the same trend_hours_back, or set trend_hours_back to {span.ToString(System.Globalization.CultureInfo.InvariantCulture)} to read from that first point on.";
+        return $"The oldest points were left off and the first point returned is at {stamp}. The trend ends at as_of (default now), so pass database_name to read one database's points over the same trend_hours_back, or set trend_hours_back to {span.ToString(System.Globalization.CultureInfo.InvariantCulture)} to read from that first point on.";
     }
 
     /// <summary>

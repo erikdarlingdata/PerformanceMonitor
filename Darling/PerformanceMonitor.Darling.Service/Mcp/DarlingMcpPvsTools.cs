@@ -291,14 +291,14 @@ public sealed class DarlingMcpPvsTools
 
     /// <summary>
     /// The sentence a trend budget cut ends its <c>budget_note</c> with (#10097): the first point returned, then the two calls that narrow it.
-    /// The trend looks back from <paramref name="nowUtc"/> and takes no window end, so <c>trend_hours_back</c> is the span to
+    /// The trend looks back from <paramref name="nowUtc"/>, so <c>trend_hours_back</c> is the span to
     /// <paramref name="firstKept"/> rounded up to a whole hour.
     /// </summary>
     internal static string TrendCutRemedy(int trendHoursBack, DateTime nowUtc, DateTime firstKept)
     {
         var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
         var span = Math.Clamp((int)Math.Ceiling((nowUtc - firstKept).TotalHours), 1, trendHoursBack);
-        return $"The oldest points were left off and the first point returned is at {stamp}. The trend looks back from now and takes no window end, so pass database_name to read one database's points over the same trend_hours_back, or set trend_hours_back to {span.ToString(System.Globalization.CultureInfo.InvariantCulture)} to read from that first point on.";
+        return $"The oldest points were left off and the first point returned is at {stamp}. The trend ends at as_of (default now), so pass database_name to read one database's points over the same trend_hours_back, or set trend_hours_back to {span.ToString(System.Globalization.CultureInfo.InvariantCulture)} to read from that first point on.";
     }
 
     /// <summary>Oldest active minus oldest aborted transaction id; null unless both are non-zero.</summary>

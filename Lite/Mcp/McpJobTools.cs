@@ -19,14 +19,18 @@ public sealed class McpJobTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
-    [McpServerTool(Name = "get_running_jobs"), Description("Gets currently running SQL Agent jobs with duration comparison. Shows each job's current duration vs its historical average and p95, flagging jobs that are running longer than usual. start_time is UTC, matching the captured_at on this payload (msdb records the Agent start in the monitored server's local clock; this read de-skews it), so start_time and current_duration_seconds agree. LATEST IS A TIME: this reads the newest running-jobs snapshot, not a window, and captured_at is the instant it was collected - a job listed here was running AT that stamp, and current_duration_seconds is how long it had been running AT that stamp, not now.")]
+    [McpServerTool(Name = "get_running_jobs"), Description("Gets currently running SQL Agent jobs with duration comparison. Shows each job's current duration vs its historical average and p95, flagging jobs that are running longer than usual. start_time is UTC, matching the captured_at on this payload (msdb records the Agent start in the monitored server's local clock; this read de-skews it), so start_time and current_duration_seconds agree. LATEST IS A TIME: this reads the newest running-jobs snapshot (with as_of, the newest at or before it), not a window, and captured_at is the instant it was collected - a job listed here was running AT that stamp, and current_duration_seconds is how long it had been running AT that stamp, not now.")]
     public static async Task<string> GetRunningJobs(
         LocalDataService dataService,
         ServerManager serverManager,
-        [Description("Server name or display name.")] string? server_name = null)
+        [Description("Server name or display name.")] string? server_name = null,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
+
+        var asOfError = AsOfSnapshot.Resolve(as_of, out var asOfUtc);
+        if (asOfError != null) return asOfError;
 
         try
         {
@@ -39,11 +43,21 @@ public sealed class McpJobTools
                two together would fix one by breaking the other. */
             var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId);
 
-            var read = await dataService.ReadRunningJobsAsync(resolved.ServerId);
+            var asOfRead = asOfUtc is DateTime asOfTime
+                ? await dataService.ReadRunningJobsAsOfAsync(resolved.ServerId, asOfTime)
+                : null;
+            var read = asOfRead is null
+                ? await dataService.ReadRunningJobsAsync(resolved.ServerId)
+                : new RunningJobsRead(asOfRead.Jobs, null);
             var rows = read.Jobs;
             if (rows.Count == 0)
             {
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "running_jobs")
+                    ?? (asOfRead is not null && asOfUtc is DateTime at
+                        ? asOfRead.NoneFoundAt is DateTime noneAt
+                            ? McpHelpers.Status("empty", $"No SQL Agent job was running at the collection of {McpHelpers.FormatUtcInstant(noneAt)}.")
+                            : McpHelpers.Status("unavailable", AsOfSnapshot.NoneMessage("running jobs", asOfRead.Lookback, at))
+                        : null)
                     /* #2546: the msdb case. "No running SQL Agent jobs found" is an affirmative claim about
                        the server's Agent, and it is the wrong one when the monitoring login was refused the
                        job tables — the collector runs, is denied, and records that denial with the GRANT to

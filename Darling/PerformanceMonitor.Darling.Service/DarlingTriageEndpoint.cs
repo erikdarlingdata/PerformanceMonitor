@@ -669,7 +669,10 @@ internal static class DarlingTriageEndpoint
     /// <summary>The reads that answer with the ONE newest snapshot at or before <c>as_of</c>. An end past the firing would
     /// show the state after it, so triage and the notebook send these the firing's own time (<see cref="AlertAsOf"/>).</summary>
     internal static readonly IReadOnlySet<string> SnapshotReads =
-        new HashSet<string>(StringComparer.Ordinal) { "get_pg_patroni", "get_cpu_scheduler_pressure" };
+        new HashSet<string>(StringComparer.Ordinal) 
+        {
+            "get_pg_patroni", "get_cpu_scheduler_pressure", "get_database_sizes", "get_file_io_stats", "get_running_jobs", "get_pvs_stats",
+        };
 
     /// <summary>PURE: the <c>as_of</c> of a <see cref="SnapshotReads"/> read. The link's time is cut to the second, so one
     /// second more keeps a snapshot stored in that second. Within a minute of now it is omitted, as in <see cref="ResolveAnchor"/>.</summary>
