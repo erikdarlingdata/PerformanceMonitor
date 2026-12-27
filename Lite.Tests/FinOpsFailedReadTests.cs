@@ -295,7 +295,8 @@ public sealed class FinOpsFailedReadTests
             var servers = PickFirstOfTwo(tab);
             var serverManager = new ServerManager(directory);
             typeof(FinOpsTab).GetField("_serverManager", Private)!.SetValue(tab, serverManager);
-            typeof(FinOpsTab).GetField("_credentialResolver", Private)!.SetValue(tab, serverManager.CredentialResolver);
+            /* The manager's own resolver refuses a server that nobody confirmed. */
+            typeof(FinOpsTab).GetField("_credentialResolver", Private)!.SetValue(tab, new CredentialResolver(new CredentialService(), null));
             /* No store: the run reads no server properties and reaches the held call without a yield. */
             typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, null);
 
