@@ -680,8 +680,26 @@ public static class CollectorRuntimePrecondition
     /// DESIRED READ_WRITE with ACTUAL READ_ONLY is a silent failure.
     /// </summary>
     /// <param name="ReadonlyReason">The engine's <c>readonly_reason</c> bitmap, or null when not read. Bit 8 is a secondary replica.</param>
+    /// <param name="CapturedUtc">When the state was captured. After <see cref="NewestCapture"/> only a state older than the answer's own time keeps it.</param>
     public readonly record struct QueryStoreDatabaseState(
-        string DatabaseName, string? ActualState, long? IntervalLengthMinutes = null, int? ReadonlyReason = null);
+        string DatabaseName, string? ActualState, long? IntervalLengthMinutes = null, int? ReadonlyReason = null, DateTime? CapturedUtc = null)
+    {
+        internal string NameAndAge => DatabaseName + DescribeObserved(CapturedUtc);
+    }
+
+    /// <summary>
+    /// How far before the server's newest capture a picked database's own newest capture may lie (#13645): three intervals of the collector, at
+    /// least two days. A database dropped before that has no state.
+    /// </summary>
+    public static int QueryStoreStateLookbackMinutes(int? intervalMinutes) => (int)Math.Min(Math.Max(3L * (intervalMinutes ?? 0), 2 * 1440), int.MaxValue);
+
+    /// <summary>The newest capture time of <paramref name="states"/>, and the states with their own time only where it is older (#13645).</summary>
+    public static (List<QueryStoreDatabaseState> States, DateTime? ObservedUtc) NewestCapture(IReadOnlyList<QueryStoreDatabaseState> states)
+    {
+        ArgumentNullException.ThrowIfNull(states);
+        var newest = states.Max(s => s.CapturedUtc);
+        return (states.Select(s => s.CapturedUtc < newest ? s : s with { CapturedUtc = null }).ToList(), newest);
+    }
 
     /// <summary>The Query Store statistics interval when no database reports one: the engine's default.</summary>
     public const int DefaultQueryStoreIntervalMinutes = 60;
@@ -898,7 +916,7 @@ public static class CollectorRuntimePrecondition
     /// <summary>Database names alone, for a sentence about some of the databases a read covers: "A", "A and B", "A, B and C", or the first three and how many more.</summary>
     private static string Names(IReadOnlyList<QueryStoreDatabaseState> states)
     {
-        var names = states.Select(s => s.DatabaseName).ToList();
+        var names = states.Select(s => s.NameAndAge).ToList();
         return names.Count switch
         {
             1 => names[0],
@@ -975,7 +993,7 @@ public static class CollectorRuntimePrecondition
         }
 
         var named = string.Join(", ", notWriting.Take(3).Select(s =>
-            $"{s.DatabaseName} ({(string.IsNullOrWhiteSpace(s.ActualState) ? "no state recorded" : s.ActualState!.Trim().ToUpperInvariant())})"));
+            $"{s.NameAndAge} ({(string.IsNullOrWhiteSpace(s.ActualState) ? "no state recorded" : s.ActualState!.Trim().ToUpperInvariant())})"));
         var more = notWriting.Count > 3 ? $" and {notWriting.Count - 3} more" : string.Empty;
 
         return $" Query Store is not READ_WRITE on {named}{more}{DescribeObserved(observedUtc)}, so it records nothing new there and " +
@@ -1001,7 +1019,7 @@ public static class CollectorRuntimePrecondition
             return null;
         }
 
-        var named = string.Join(", ", errored.Take(3).Select(s => s.DatabaseName));
+        var named = string.Join(", ", errored.Take(3).Select(s => s.NameAndAge));
         var more = errored.Count > 3 ? $" and {errored.Count - 3} more" : string.Empty;
         var noun = errored.Count == 1 ? "database" : "databases";
         return $"These rows come from a Query Store in the ERROR state on the {noun} {named}{more}{DescribeObserved(observedUtc)}. " +
@@ -1031,7 +1049,7 @@ public static class CollectorRuntimePrecondition
     /// </summary>
     private static string Describe(List<QueryStoreDatabaseState> states)
     {
-        var named = string.Join(", ", states.Take(3).Select(s => s.DatabaseName));
+        var named = string.Join(", ", states.Take(3).Select(s => s.NameAndAge));
         var noun = states.Count == 1 ? "database" : "databases";
 
         return states.Count <= 3
