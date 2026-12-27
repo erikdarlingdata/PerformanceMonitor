@@ -117,10 +117,10 @@ public sealed class PgAdviceCommandLiveTests
 
     /// <summary>
     /// A long run on a TOAST table gives the command of the table that owns it, or the query that finds that table, and the table's owner can run both.
-    /// One on a BRIN index or a system catalog gives none.
+    /// One on a BRIN index gives none.
     /// </summary>
     [Fact]
-    public async Task ALongRunOnAToastTableABrinIndexOrACatalog_PrintsOnlyWhatTheServerAccepts()
+    public async Task ALongRunOnAToastTableOrABrinIndex_PrintsOnlyWhatTheServerAccepts()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the printed commands.");
@@ -146,14 +146,6 @@ public sealed class PgAdviceCommandLiveTests
         finally
         {
             await ExecAsync(connection, $"RESET ROLE; DROP OWNED BY {role}; DROP ROLE {role}", CancellationToken.None);
-        }
-
-        foreach (var catalog in new[] { "pg_catalog.pg_largeobject", "pg_toast.pg_toast_2619" })
-        {
-            var advice = await LongRunAdviceAsync(connection, postgres, catalog, "scanning heap", end, ct);
-            Assert.Null(advice.RemediationTsql);
-            Assert.DoesNotContain("ALTER TABLE", advice.Remediation, StringComparison.Ordinal);
-            Assert.Contains("server-wide", advice.Remediation, StringComparison.Ordinal);
         }
 
         var brin = await LongRunAdviceAsync(connection, postgres, "public.orders_ts_brin", "summarizing BRIN ranges", end, ct);
@@ -197,6 +189,30 @@ VALUES ($1, $2, $3, $4, 'app', 'pg_toast', $5, 't', 'Sales.eu', 'Known', false)"
             await ExecAsync(connection, "RESET ROLE", ct);
             Assert.Equal("autovacuum_vacuum_cost_delay=0", await TextAsync(connection, $"SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = '{toast}'::regclass", ct));
         }
+    }
+
+    /// <summary>PostgreSQL refuses ALTER TABLE on a system catalog and through the owner of its TOAST table, so the advice prints none.</summary>
+    [Theory]
+    [InlineData("pg_catalog.pg_largeobject")]
+    [InlineData("pg_toast.pg_toast_2619")]
+    public async Task ALongRunOnASystemCatalog_PrintsNoTableCommand(string catalog)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to read the long run.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 17, ct);
+        var end = MinuteEnd();
+        await InsertDelayAsync(connection, end, ct);
+
+        var advice = await LongRunAdviceAsync(connection, postgres, catalog, "scanning heap", end, ct);
+        Assert.Null(advice.RemediationTsql);
+        Assert.DoesNotContain("ALTER TABLE", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("server-wide", advice.Remediation, StringComparison.Ordinal);
     }
 
     /// <summary>A failed name lookup costs the command its name and keeps the facts that were already read.</summary>
