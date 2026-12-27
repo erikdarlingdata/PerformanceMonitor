@@ -47,8 +47,9 @@ public sealed class ViewerBlockedProcessRow : BlockedProcessAlertRow
     public string WaitResource { get; set; } = "";
     public string BlockedStatus { get; set; } = "";
     public string BlockedIsolationLevel { get; set; } = "";
-    public long BlockedLogUsed { get; set; }
-    public int BlockedTransactionCount { get; set; }
+    /* #13737: a report's figures. Null on a snapshot row, which does not collect them. */
+    public long? BlockedLogUsed { get; set; }
+    public int? BlockedTransactionCount { get; set; }
     public string BlockedClientApp { get; set; } = "";
     public string BlockedHostName { get; set; } = "";
     public string BlockedLoginName { get; set; } = "";
@@ -462,8 +463,8 @@ public sealed partial class ViewerDataService
                 LockMode = reader.IsDBNull(9) ? "" : reader.GetString(9),
                 BlockedStatus = reader.IsDBNull(10) ? "" : reader.GetString(10),
                 BlockedIsolationLevel = reader.IsDBNull(11) ? "" : reader.GetString(11),
-                BlockedLogUsed = reader.IsDBNull(12) ? 0 : reader.GetInt64(12),
-                BlockedTransactionCount = reader.IsDBNull(13) ? 0 : reader.GetInt32(13),
+                BlockedLogUsed = reader.IsDBNull(12) ? null : reader.GetInt64(12),
+                BlockedTransactionCount = reader.IsDBNull(13) ? null : reader.GetInt32(13),
                 BlockedClientApp = reader.IsDBNull(14) ? "" : reader.GetString(14),
                 BlockedHostName = reader.IsDBNull(15) ? "" : reader.GetString(15),
                 BlockedLoginName = reader.IsDBNull(16) ? "" : reader.GetString(16),

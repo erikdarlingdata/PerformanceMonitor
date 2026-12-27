@@ -53,8 +53,9 @@ internal static class DarlingBlockingReader
         public string? WaitResource { get; set; }
         public string? BlockedStatus { get; set; }
         public string? BlockedIsolationLevel { get; set; }
-        public long BlockedLogUsed { get; set; }
-        public int BlockedTransactionCount { get; set; }
+        /* #13737: a report's figures. Null on a snapshot row, which does not collect them. */
+        public long? BlockedLogUsed { get; set; }
+        public int? BlockedTransactionCount { get; set; }
         public string? BlockedClientApp { get; set; }
         public string? BlockedHostName { get; set; }
         public string? BlockedLoginName { get; set; }
@@ -447,8 +448,8 @@ internal static class DarlingBlockingReader
             LockMode = reader.IsDBNull(8) ? "" : reader.GetString(8),
             BlockedStatus = reader.IsDBNull(9) ? null : reader.GetString(9),
             BlockedIsolationLevel = reader.IsDBNull(10) ? null : reader.GetString(10),
-            BlockedLogUsed = reader.IsDBNull(11) ? 0 : reader.GetInt64(11),
-            BlockedTransactionCount = reader.IsDBNull(12) ? 0 : reader.GetInt32(12),
+            BlockedLogUsed = reader.IsDBNull(11) ? null : reader.GetInt64(11),
+            BlockedTransactionCount = reader.IsDBNull(12) ? null : reader.GetInt32(12),
             BlockedClientApp = reader.IsDBNull(13) ? null : reader.GetString(13),
             BlockedHostName = reader.IsDBNull(14) ? null : reader.GetString(14),
             BlockedLoginName = reader.IsDBNull(15) ? null : reader.GetString(15),

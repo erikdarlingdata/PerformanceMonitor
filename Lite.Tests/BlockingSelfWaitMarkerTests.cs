@@ -104,6 +104,24 @@ VALUES ($1, $2, $3, $4, -1, $5, 'DbA', $6, $7, 3000, 'S', 'suspended', 'dbo.U', 
         Assert.Equal(3, rows.Count(r => !r.SelfWait));
     }
 
+    /* #13737: a snapshot row does not collect these two figures, a report that says 0 keeps its 0. */
+    [Fact]
+    public async Task Tool_LogAndTransactionCount_AreNullOnASnapshotRow_AndZeroOnAReportThatSaysZero()
+    {
+        await SeedAsync();
+        await ExecAsync("UPDATE blocked_process_reports SET blocked_log_used = 0, blocked_transaction_count = 0");
+
+        var root = JsonDocument.Parse(await McpBlockingTools.GetBlockedProcessReports(_service, _serverManager, ServerName, limit: 50)).RootElement;
+        var rows = root.GetProperty("reports").EnumerateArray().ToLookup(r => r.GetProperty("blocked_spid").GetInt32());
+
+        var snapshot = rows[301].Single();
+        Assert.Equal(JsonValueKind.Null, snapshot.GetProperty("blocked_log_used").ValueKind);
+        Assert.Equal(JsonValueKind.Null, snapshot.GetProperty("blocked_transaction_count").ValueKind);
+        var report = rows[101].Single();
+        Assert.Equal(0, report.GetProperty("blocked_log_used").GetInt64());
+        Assert.Equal(0, report.GetProperty("blocked_transaction_count").GetInt32());
+    }
+
     [Fact]
     public async Task Flag_AndTheCountingReadsPredicate_AgreeOnTheSameStoredRows()
     {
