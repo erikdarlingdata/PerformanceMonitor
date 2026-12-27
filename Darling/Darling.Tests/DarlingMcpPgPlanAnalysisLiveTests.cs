@@ -183,6 +183,8 @@ public sealed class DarlingMcpPgPlanAnalysisLiveTests
             var supplied = JsonDocument.Parse(await DarlingMcpPgPlanTools.AnalyzePgPlan(postgres, ServerName, plan_json: Misestimated)).RootElement;
             Assert.Equal("ok", supplied.GetProperty("status").GetString());
             Assert.Equal("supplied", supplied.GetProperty("source").GetString());
+            /* #13734: how the caller made the plan is not known. */
+            Assert.False(supplied.TryGetProperty("plan_source", out var origin) && origin.ValueKind != JsonValueKind.Null);
 
             /* One character over the bound. The padding is inside a JSON string so only the size can refuse it. */
             var oversized = "{\"Plan\":{\"Node Type\":\"Seq Scan\",\"Filter\":\""

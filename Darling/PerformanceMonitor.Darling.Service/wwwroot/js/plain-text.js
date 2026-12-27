@@ -723,6 +723,8 @@ export function shortEmptyLine(res, extensionLine) {
       capture_session_missing: "The Extended Events session this panel reads was not running in this range",
       extension_missing: "The extension this panel reads was not installed on this server in this range",
       extension_not_loaded: "The library of the extension this panel reads was not loaded on this server in this range",
+      performance_insights_off: "Performance Insights, which this panel reads, was off on this server in this range",
+      auto_explain_not_loaded: "The auto_explain library was not loaded on this server in this range",
       pg_cron_jobs_hidden: "Jobs of other logins may have been hidden in this range",
       plan_capture_not_ready: "Plan capture was not ready on this server at the end of this range",
       plan_capture_not_known: "It is not known whether plan capture worked on this server in this range",
@@ -733,6 +735,10 @@ export function shortEmptyLine(res, extensionLine) {
   if (h.reason === "extension_not_loaded") {
     const names = Array.isArray(h.extensions) ? h.extensions.filter((n) => typeof n === "string" && n) : [];
     return names.length ? "The library of " + names.join(" and ") + " is not loaded on this server. It loads at server start, after a change of the server's settings." : null;
+  }
+  if (h.reason === "performance_insights_off") return "Performance Insights is off on this server. Turn it on for the instance to fill this panel.";
+  if (h.reason === "auto_explain_not_loaded") {
+    return "The auto_explain library is not loaded on this server. Add it to shared_preload_libraries and restart the server to fill this panel.";
   }
   if (h.reason === "extension_missing") {
     if (extensionLine) return extensionLine;

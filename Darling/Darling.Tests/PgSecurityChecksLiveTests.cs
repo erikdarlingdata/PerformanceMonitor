@@ -322,6 +322,12 @@ public sealed class PgSecurityChecksLiveTests
             .Where(c => c.TryGetProperty("when_ok", out var open) && open.ValueKind == JsonValueKind.String)
             .Select(c => c.GetProperty("check_name").GetString());
         Assert.Equal(new[] { "hba_md5" }, said);
+
+        /* #13734: the text of the problem comes only with a check that found it. */
+        var problems = answer.RootElement.GetProperty("checks").EnumerateArray()
+            .Where(c => c.TryGetProperty("what_it_means", out var means) && means.ValueKind == JsonValueKind.String)
+            .Select(c => c.GetProperty("check_name").GetString());
+        Assert.Equal(new[] { "hba_no_password" }, problems);
     }
 
     [Fact]

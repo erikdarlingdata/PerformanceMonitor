@@ -198,20 +198,23 @@ public sealed class DarlingMcpPgBlockingTools
                    all-clear, bounded by the sampling interval: `empty`, with the detail in the finding. */
                 if (captures.CapturesTotal == 0)
                 {
+                    var none = new
+                    {
+                        server = resolved.DisplayName,
+                        hours_back,
+                        captures_total = 0,
+                        captures_with_blocking = 0,
+                    };
+
                     /* #4966: `unavailable` says the collector never ran in the window and stays bare. */
-                    return await DarlingServerOfflineNote.WithLeadAsync(
+                    return await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, resolved.ServerId, startUtc, now, none, cancellationToken)
+                        ?? await DarlingServerOfflineNote.WithLeadAsync(
                         McpHelpers.Status(
                             "unavailable",
                             "The blocking collector has no captures for this server in this window, so nothing is known "
                             + "about whether blocking occurred. Check that the collector is enabled and that "
                             + "collection is succeeding (get_collection_health) before concluding anything.",
-                            new
-                            {
-                                server = resolved.DisplayName,
-                                hours_back,
-                                captures_total = 0,
-                                captures_with_blocking = 0,
-                            }),
+                            none),
                         postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 }
 

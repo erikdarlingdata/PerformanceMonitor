@@ -144,7 +144,7 @@ public static class McpToolSearch
                 query = query!.Trim(),
                 matched = 0,
                 tools_searched = tools.Count,
-                message = "No tool you can call matches those words. Try fewer or broader words, for example one metric name such as \"wait\", \"deadlock\" or \"memory\", or a part of a tool name such as \"get_\".",
+                message = "No tool you can call matches those words. Use another or a broader word in place of the ones given, for example one metric name such as \"wait\", \"deadlock\" or \"memory\", or a part of a tool name such as \"get_\".",
                 notes,
             }, McpHelpers.JsonOptions);
         }
@@ -194,13 +194,13 @@ public static class McpToolSearch
         var leftOver = ranked.Count - picked.Count;
         if (leftOver > 0)
         {
-            notes.Add($"{leftOver} more tool(s) match. Add words to narrow the search, or raise limit (up to {max} at {level}).");
+            notes.Add($"{leftOver} more tool(s) match. Use a more specific word in place of the ones given, or raise limit (up to {max} at {level}).");
         }
 
         if (deferred.Count > 0)
         {
             answer["deferred"] = deferred;
-            notes.Add($"{deferred.Count} matching tool(s) did not fit this answer's size budget and are named under deferred. Ask for them again with narrower words.");
+            notes.Add($"{deferred.Count} matching tool(s) did not fit this answer's size budget and are named under deferred. Ask for each by its exact name.");
         }
 
         notes.Add(reconnect);

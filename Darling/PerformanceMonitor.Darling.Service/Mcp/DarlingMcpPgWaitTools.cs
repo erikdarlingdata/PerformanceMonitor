@@ -72,6 +72,7 @@ public sealed class DarlingMcpPgWaitTools
                     /* #12963: rows were stored in the window and purged, which is no setup fault. */
                     ?? await DarlingMcpWindowNotice.NotHeldStatusAsync(
                         postgres, "get_pg_wait_stats", resolved, "pg_wait_stats", emptyStart, now, "wait", "no wait can be ranked", logger, cancellationToken)
+                    ?? await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, resolved.ServerId, emptyStart, now, null, cancellationToken)
                     ?? await DarlingServerOfflineNote.UnavailableAsync(
                         postgres, resolved.ServerId, resolved.DisplayName,
                         "No PostgreSQL wait data for this server and window. If the server is offline, nothing "
