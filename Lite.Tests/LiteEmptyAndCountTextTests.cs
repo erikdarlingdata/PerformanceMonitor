@@ -201,6 +201,30 @@ public sealed class LiteEmptyAndCountTextTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    /// <summary>#13502: a server whose connection is refused is still the newest choice, so the read of the server before it no longer draws.</summary>
+    [Fact]
+    public void ARefusedServer_ReplacesTheRecommendationsReadOfTheServerBefore()
+    {
+        var (superseded, caption) = StaTestThread.Run(() => WithTheme("Dark", _ =>
+        {
+            var tab = new FinOpsTab();
+            tab.ServerSelector.ItemsSource = new[] { new PerformanceMonitorLite.Models.ServerConnection { DisplayName = "refused" } };
+            tab.ServerSelector.SelectedIndex = 0;
+            void Set(string field, Type type) => typeof(FinOpsTab).GetField(field, Instance)!.SetValue(tab, System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type));
+            Set("_dataService", typeof(PerformanceMonitorLite.Services.LocalDataService));
+            /* A resolver without its stores throws, as one does for a host nobody confirmed. */
+            Set("_credentialResolver", typeof(PerformanceMonitorLite.Services.CredentialResolver));
+
+            var loads = (PerformanceMonitor.Ui.ScopedLoadGenerations)typeof(FinOpsTab).GetField("_loads", Instance)!.GetValue(tab)!;
+            var before = loads.Claim("LoadRecommendationsAsync");
+            tab.RecommendationsCountIndicator.Text = FinOpsTab.RecommendationsLoadingText;
+            ((System.Threading.Tasks.Task)typeof(FinOpsTab).GetMethod("LoadRecommendationsAsync", Instance)!.Invoke(tab, [1])!).GetAwaiter().GetResult();
+            return (loads.Superseded("LoadRecommendationsAsync", before), tab.RecommendationsCountIndicator.Text);
+        }));
+        Assert.True(superseded);
+        Assert.NotEqual(FinOpsTab.RecommendationsLoadingText, caption);
+    }
+
     [Theory]
     [MemberData(nameof(Themes))]
     public void TheFinOpsCountLabelsHintAndEmptySentences_ReadTheRefreshedWay(string theme)
