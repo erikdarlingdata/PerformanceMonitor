@@ -79,16 +79,16 @@ public sealed class ViewerJobHistoryDataStartTests : IDisposable
 
     /* The note raised for the probe's answer and the runs the read returned (their times), read off the control; null when it is
        hidden. Seeded visible, so a no-op cannot pass as a hidden banner. */
-    private static string? BannerFor(Task<DateTime?> probe, IEnumerable<DateTime?> runTimes, DateTime? startUtc = null)
+    private static string? BannerFor(Task<DateTime?> probe, IEnumerable<DateTime?> runTimes, DateTime? startUtc = null, TimeZoneInfo? zone = null)
     {
         string? text = null;
         StaTestThread.Run(() =>
         {
-            ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.UTC;
+            ViewerTimeHelper.CurrentDisplayMode = zone is null ? TimeDisplayMode.UTC : TimeDisplayMode.ServerTime;
             var banner = new TextBlock { Visibility = Visibility.Visible, Text = "stale" };
             var read = runTimes.Select(t => new ViewerJobHistoryRow { RunDateTimeUtc = t }).ToList();
 
-            JobHistoryTab.ShowJobHistoryDataStartAsync(banner, probe, startUtc ?? RangeStart, read).GetAwaiter().GetResult();
+            JobHistoryTab.ShowJobHistoryDataStartAsync(banner, probe, startUtc ?? RangeStart, read, zone).GetAwaiter().GetResult();
 
             text = banner.Visibility == Visibility.Visible ? banner.Text : null;
         });
@@ -107,6 +107,15 @@ public sealed class ViewerJobHistoryDataStartTests : IDisposable
     public void ARangePastTheCoverage_NamesTheCoverageStart()
     {
         Assert.Equal("Showing since 2026-09-04 00:00:00", BannerFor(At(3), [At(3, 6), At(5)]));
+    }
+
+    /* #13514: the picked server's zone words the note, not the open tab's clock. */
+    [Fact]
+    public void TheNote_IsOnTheZoneTheListPasses()
+    {
+        var zone = TimeZoneInfo.CreateCustomTimeZone("m5", TimeSpan.FromHours(-5), "m5", "m5");
+
+        Assert.Equal("Showing since 2026-09-03 19:00:00", BannerFor(Task.FromResult(At(3)), [At(3, 6), At(5)], zone: zone));
     }
 
     /* A quiet start: the store covered the whole range, and the first run came 5 hours in. No note. */

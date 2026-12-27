@@ -69,7 +69,7 @@ public partial class ViewerServerTab
            tab-activation refresh, which lands here over the toolbar window and would clobber the targeted
            read. Honor a pending deep-link window instead so a concurrent activation load uses the SAME
            narrow window + indicator; consumed once (a later refresh reverts to the toolbar window, matching
-           the heatmap / per-chart drills). The ±1h slicer padding mirrors NavigateToActiveQueriesForWindowAsync. */
+           the heatmap / per-chart drills). */
         if (_pendingActiveQueriesWindow is { } pending)
         {
             _pendingActiveQueriesWindow = null;
@@ -79,13 +79,14 @@ public partial class ViewerServerTab
             _ = timer?.Track("snapshot data start read", pendingDataStartTask);
             await AwaitReadWatchingProbeAsync(pendingReadTask, pendingDataStartTask, "Active Queries");
             var (pendingTotalCount, pendingSnapshots) = pendingReadTask.Result;
-            await SetGridEmptyTextAsync(QuerySnapshotsGrid, pendingSnapshots.Count, ActiveQueriesNote(pending.FromUtc, pending.ToUtc, timer), NoActiveQueriesText);
+            var pendingNote = ActiveQueriesNote(pending.FromUtc, pending.ToUtc, timer);
+            await SetGridEmptyTextAsync(QuerySnapshotsGrid, pendingSnapshots.Count, pendingNote, NoActiveQueriesText);
             _querySnapshotsFilterMgr!.UpdateData(pendingSnapshots);
             LatestSnapshotIndicator.Text = pendingSnapshots.Count < pendingTotalCount
                 ? $"{pending.Indicator}: Showing the newest 1,000 of {pendingTotalCount:N0}"
                 : pending.Indicator;
             UpdateTruncationBanner(QuerySnapshotsTruncationBanner, await DataStartOrNullAsync(pendingDataStartTask, "Active Queries"), pending.FromUtc);
-            await LoadActiveQueriesSlicerAsync(pending.FromUtc.AddHours(-1), pending.ToUtc.AddHours(1), ActiveQueriesNote(pending.FromUtc.AddHours(-1), pending.ToUtc.AddHours(1), timer), timer);
+            await LoadActiveQueriesSlicerAsync(pending.FromUtc, pending.ToUtc, pendingNote, timer);
             return;
         }
 
@@ -119,12 +120,13 @@ public partial class ViewerServerTab
     private async Task LoadActiveQueriesSlicerAsync(DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "slicer read", _dataService.GetActiveQuerySlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
+        var runs = await StripRunsAsync("query_snapshots", startUtc, endUtc, data.Count, timer);
         _activeQueriesSlicerData = data;
         _activeQueriesSlicerMetric = "Sessions";
         if (data.Count == 0)
             ActiveQueriesSlicer.ShowEmpty(await note.Value ?? "No active query samples in this window.");
         else
-            ActiveQueriesSlicer.LoadData(data, "Sessions", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            ActiveQueriesSlicer.LoadData(data, "Sessions", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
     }
 
     private async void OnActiveQueriesSlicerChanged(object? sender, SlicerRangeEventArgs e)
@@ -376,8 +378,8 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// Switches to Active Queries and loads the grid and slicer for a narrow window, the heatmap drill-down target. The
-    /// suppress flag skips the sub-tab auto-refresh so it does not clobber this read. The slicer window is padded one hour
-    /// each side so hourly buckets still overlap. The "Showing since" banner is set for the drill window as every read of
+    /// suppress flag skips the sub-tab auto-refresh so it does not clobber this read. The slicer spans the same
+    /// window as the grid. The "Showing since" banner is set for the drill window as every read of
     /// this grid does (#4953).
     /// </summary>
     private async Task NavigateToActiveQueriesForWindowAsync(DateTime fromUtc, DateTime toUtc, string indicator, ViewerLoadTimer? timer = null)
@@ -407,13 +409,14 @@ public partial class ViewerServerTab
         var dataReadTask = Timed(timer, "grid read", _dataService.GetLatestQuerySnapshotsAsync(_server.ServerId, fromUtc, toUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Active Queries");
         var (totalCount, snapshots) = dataReadTask.Result;
-        await SetGridEmptyTextAsync(QuerySnapshotsGrid, snapshots.Count, ActiveQueriesNote(fromUtc, toUtc, timer), NoActiveQueriesText);
+        var note = ActiveQueriesNote(fromUtc, toUtc, timer);
+        await SetGridEmptyTextAsync(QuerySnapshotsGrid, snapshots.Count, note, NoActiveQueriesText);
         _querySnapshotsFilterMgr!.UpdateData(snapshots);
         LatestSnapshotIndicator.Text = snapshots.Count < totalCount
             ? $"{indicator}: Showing the newest 1,000 of {totalCount:N0}"
             : indicator;
         UpdateTruncationBanner(QuerySnapshotsTruncationBanner, await DataStartOrNullAsync(dataStartTask, "Active Queries"), fromUtc);
 
-        await LoadActiveQueriesSlicerAsync(fromUtc.AddHours(-1), toUtc.AddHours(1), ActiveQueriesNote(fromUtc.AddHours(-1), toUtc.AddHours(1), timer), timer);
+        await LoadActiveQueriesSlicerAsync(fromUtc, toUtc, note, timer);
     }
 }

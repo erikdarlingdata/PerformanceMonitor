@@ -128,7 +128,7 @@ public partial class ViewerServerTab : UserControl
         var queryStoreHealthTask = Timed(timer, "Query Store Health read", _dataService.GetLatestQueryStoreHealthAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter));
         var automaticTuningTask = Timed(timer, "Automatic Tuning read", _dataService.GetLatestAutomaticTuningAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter));
         var traceFlagsTask = Timed(timer, "Trace Flags read", _dataService.GetLatestTraceFlagsAsync(_server.ServerId));
-        var configAuditTask = Timed(timer, "Configuration Audit read", _dataService.GetConfigAuditAsync(_server.ServerId, _server.DisplayName));
+        var configAuditTask = Timed(timer, "Configuration Audit read", ReadConfigAuditAsync());
 
         await Task.WhenAll(serverConfigTask, databaseConfigTask, databaseScopedConfigTask, queryStoreHealthTask, automaticTuningTask, traceFlagsTask, configAuditTask);
 
@@ -168,7 +168,10 @@ public partial class ViewerServerTab : UserControl
         await Timed(timer, "Scoped Configuration engine gap read", ShowEngineGapAsync(DatabaseScopedConfigNoDataMessage, "database_scoped_config", databaseScopedConfigTask.Result.Count));
         await Timed(timer, "Query Store health engine gap read", ShowEngineGapAsync(QueryStoreHealthNoDataMessage, "query_store_health", queryStoreHealthTask.Result.Count));
         await Timed(timer, "Trace Flags engine gap read", ShowEngineGapAsync(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result.Count, keepsOwnEmptyText: true));
-        await Timed(timer, "Configuration Audit engine gap read", ShowEngineGapAsync(ConfigAuditNoDataMessage, "server_config", configAuditTask.Result.Count, keepsOwnEmptyText: true));
+        if (configAuditTask.Result is { } audit)
+        {
+            await Timed(timer, "Configuration Audit engine gap read", ShowEngineGapAsync(ConfigAuditNoDataMessage, "server_config", audit.Count, keepsOwnEmptyText: true));
+        }
         /* #12948: "none enabled" needs a successful run that found none. An engine gap's note goes first. */
         if (traceFlagsTask.Result.Count == 0 && TraceFlagsNoDataMessage.Text == EmptyState.ShownText(_ownNoDataText[TraceFlagsNoDataMessage])
             && await Timed(timer, "Trace Flags run read", _dataService.TraceFlagsEmptyClaimAsync(_server.ServerId)) is { } unread)
@@ -177,11 +180,30 @@ public partial class ViewerServerTab : UserControl
         }
     }
 
-    /// <summary>The Configuration Audit grid, with its one sentence when the audit has no row.</summary>
-    internal void ShowConfigAudit(List<ConfigAuditGridRow> rows)
+    /// <summary>The audit's rows, or null when the read failed. The tab awaits its reads together, so one that throws would empty them all.</summary>
+    private async Task<List<ConfigAuditGridRow>?> ReadConfigAuditAsync()
     {
-        _configAuditFilterMgr!.UpdateData(rows);
-        ConfigAuditNoDataMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        try
+        {
+            return await _dataService.GetConfigAuditAsync(_server.ServerId, _server.DisplayName);
+        }
+        catch (Exception ex) when (!ViewerReadScope.Current.IsCancellationRequested)
+        {
+            ViewerLogger.Error("ViewerServerTab", "The configuration audit could not be read", ex);
+            return null;
+        }
+    }
+
+    /// <summary>The Configuration Audit grid, with its one sentence when the audit has no row or, for null, could not be read.</summary>
+    internal void ShowConfigAudit(List<ConfigAuditGridRow>? rows)
+    {
+        _configAuditFilterMgr!.UpdateData(rows ?? []);
+        /* The element's own words are kept first, for the next read that answers. */
+        _ownNoDataText.TryAdd(ConfigAuditNoDataMessage, ConfigAuditNoDataMessage.Text);
+        EmptyState.SetMessage(ConfigAuditNoDataMessage, rows is null
+            ? "The configuration audit could not be read. The Viewer log has the cause."
+            : _ownNoDataText[ConfigAuditNoDataMessage]);
+        ConfigAuditNoDataMessage.Visibility = rows is not { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /* Host/apply plumbing lives in the shared Ui controller. Lazy (a field initializer can't reference the

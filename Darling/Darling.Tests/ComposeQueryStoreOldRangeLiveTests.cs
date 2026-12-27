@@ -97,6 +97,45 @@ DELETE FROM collect.query_store_interval_wide WHERE server_id = 2 AND query_id =
         });
     }
 
+    /// <summary>#13438: raw still holds this range, and the interval was collected again after its end, so only raw has what it was at the end.</summary>
+    [Fact]
+    public async Task AFixedRangeRawStillHolds_CountsAnIntervalCollectedAgainAfterItsEnd() =>
+        await RunAsync(76, (_, _) => Task.CompletedTask, async (source, collected, ct) =>
+        {
+            var answer = await PanelAsync(source, string.Empty, string.Empty, collected, collected.AddMinutes(60), ct);
+
+            Assert.Equal(20, Total(answer));
+        });
+
+    /// <summary>#13438: the day-grain daily counts an interval collected on both sides of midnight on both days, and the panel says so.</summary>
+    [Fact]
+    public async Task ARangeTheDayGrainDailyAnswers_SaysHowItCountsAnIntervalOverMidnight() =>
+        await RunAsync(150, async (connection, ct) =>
+        {
+            var midnight = DateTime.UtcNow.Date.AddDays(-95);
+            await InsertAsync(connection, "query_store_stats", 1, midnight.AddMinutes(-10), midnight.AddMinutes(-20), 9, 10, ct);
+            await InsertAsync(connection, "query_store_stats", 1, midnight.AddMinutes(5), midnight.AddMinutes(-20), 9, Once, ct);
+            foreach (var view in new[]
+            {
+                TimescaleSupport.QueryStoreStatsIntervalHourlyView, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, TimescaleSupport.QueryStoreStatsCorrectedDailyView,
+                TimescaleSupport.QueryStoreStatsIntervalDailyView, TimescaleSupport.QueryStoreStatsDayGrainDailyView,
+            })
+            {
+                await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+                refresh.Parameters.AddWithValue(DateTime.SpecifyKind(midnight.AddDays(-3), DateTimeKind.Unspecified));
+                refresh.Parameters.AddWithValue(DateTime.SpecifyKind(midnight.AddDays(3), DateTimeKind.Unspecified));
+                await refresh.ExecuteNonQueryAsync(ct);
+            }
+        }, async (source, _, ct) =>
+        {
+            var midnight = DateTime.UtcNow.Date.AddDays(-95);
+            var answer = await PanelAsync(source, string.Empty, string.Empty, midnight.AddDays(-1), midnight.AddDays(1), ct);
+
+            Assert.Contains(TimescaleSupport.QueryStoreStatsDayGrainDailyView, (string)answer["sql"]!, StringComparison.Ordinal);
+            Assert.Equal(InBothHours, Total(answer));
+            Assert.Contains("midnight", Notice(answer), StringComparison.Ordinal);
+        });
+
     private static double Total(JsonObject answer) => answer["rows"]!.AsArray().Sum(r => r!["value"]?.GetValue<double>() ?? 0);
 
     private static string Notice(JsonObject answer) => answer["notice"]?.GetValue<string>() ?? string.Empty;

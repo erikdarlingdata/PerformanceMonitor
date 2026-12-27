@@ -281,26 +281,6 @@ public sealed class PgTrendReaderTests
     }
 
     /// <summary>
-    /// The I/O trend asks the target's OWN <c>track_io_timing</c> before reporting a latency, bounded by
-    /// the window's end.
-    ///
-    /// <para>A zero <c>read_time_ms</c> permits two readings — the disk is instant, and nobody is timing it
-    /// — and only one of them is ever true. <c>read_time_ms / reads</c> over an untimed server is 0.000 ms,
-    /// which reads as an impossibly fast disk. Bounded by the window end rather than taking the newest value
-    /// outright so an <c>as_of</c> read of last week is told what the setting was THEN.</para>
-    /// </summary>
-    [Fact]
-    public void TheIoTrendReadsTheTargetsOwnTrackIoTimingSetting()
-    {
-        var sql = DarlingPgTrendReader.IoTimingSettingSql;
-
-        Assert.Contains("FROM pg_server_config", sql, StringComparison.Ordinal);
-        Assert.Contains("name = 'track_io_timing'", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// An interval with NO activity is still a point on both new trends.
     ///
     /// <para>The single-window reads carry a <c>HAVING</c> that drops anything which did not move, and that

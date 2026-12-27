@@ -117,7 +117,7 @@ public static partial class PgTargetAdvice
         const string Fix =
             "Remove the cause before adding space: drop an inactive replication slot you do not need, or fix the standby that stopped " +
             "reading it, then look at the largest relations for bloat that a vacuum or a rebuild gives back. Growing the volume is the fast " +
-            "lever and it keeps whatever is filling it in place.";
+            "lever and it keeps whatever is filling it in place. " + PgWalFileText.NeverDelete;
 
         if (fact is null)
         {
@@ -162,7 +162,7 @@ public static partial class PgTargetAdvice
             "the fastest growing databases, and get_pg_host_stats lists the mounts. ";
         const string Fix =
             "Find what is growing before the date: a replication slot that is not consuming WAL, table and index growth or bloat, or " +
-            "temp files. Remove that cause, or add space to the volume while there is still time to plan it.";
+            "temp files. Remove that cause, or add space to the volume while there is still time to plan it. " + PgWalFileText.NeverDelete;
 
         if (fact is null
             || !fact.Metadata.TryGetValue(DiskForecastDayKey, out var day)
@@ -250,7 +250,7 @@ public static partial class PgTargetAdvice
 
         const string Fix =
             "For a pg_wal volume, remove what holds WAL back before adding space: drop an inactive replication slot you do not need, fix the standby or the " +
-            "archive_command that stopped consuming it, and only then grow the volume. For a tablespace volume, look at the largest relations in it for bloat that " +
+            "archive_command that stopped consuming it, and only then grow the volume. " + PgWalFileText.NeverDelete + " For a tablespace volume, look at the largest relations in it for bloat that " +
             "a vacuum or a rebuild gives back, or move a relation with ALTER TABLE ... SET TABLESPACE, which rewrites it under an ACCESS EXCLUSIVE lock.";
 
         if (fact is null)

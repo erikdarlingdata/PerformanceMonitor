@@ -827,8 +827,8 @@ internal static class DarlingTrendReader
 
     /// <summary>
     /// Hourly-tier twin of <see cref="QueryDurationTrendFilteredSql"/> (#3541, #3897) for windows older than raw.
-    /// The denominator is the bucket width, a partial hour reads LOW and the series trails up to three hours
-    /// (<c>aggregate_note</c>). $1 server_id, $2/$3 window (naive UTC), $4 bucket minutes (whole hours).
+    /// The denominator is the bucket width, a partial hour reads LOW, and the hours the rollup
+    /// has not built come from raw (<see cref="TrendRawTail"/>). $1 server_id, $2/$3 window (naive UTC), $4 bucket minutes (whole hours).
     /// </summary>
     public static readonly string QueryDurationTrendHourlySql =
         DurationTrendRouting.BuildBucketedHourlyTrendSql(TimescaleSupport.QueryStatsHourlyView);
@@ -851,8 +851,15 @@ internal static class DarlingTrendReader
     public sealed record DurationTrendRoute(
         RetentionTier Tier, string RawTable, string HourlyView, bool HourlyAvailable, TierCoverage Coverage,
         bool RawRetentionApplies, DateTime ResolvedAtUtc, string? HourlyFromClause = null,
-        string? ProbeHourlyView = null, string? ProbeIoHourlyView = null)
+        string? ProbeHourlyView = null, string? ProbeIoHourlyView = null, DateTime? HourlyEndUtc = null)
     {
+        /// <summary>Where the raw part of an hourly answer starts (#13401), or null when the rollup answers alone.</summary>
+        public DateTime? RawTailStartUtc(DateTime startUtc, DateTime endUtc, int bucketMinutes) =>
+            TrendRawTail.StartUtc(HourlyEndUtc, Coverage.RawOldestUtc, startUtc, endUtc, bucketMinutes);
+
+        /// <summary>Whether the answer reaches the window's end. False when the rollup's end is unknown, null on the raw tier.</summary>
+        public bool? NewestHoursRead => Tier == RetentionTier.Raw ? null : HourlyEndUtc is not null;
+
         /// <summary>The payload's <c>source</c> word: <c>raw</c> or <c>hourly</c>, get_query_trend's vocabulary
         /// — <see cref="DurationTrendRouting.SourceWord"/>, the one spelling the viewer's chart title also
         /// leads with (#3653), so a user reading the chart and an agent reading the payload get one word.</summary>
@@ -964,7 +971,8 @@ internal static class DarlingTrendReader
                window the tier above was decided over. */
             HourlyFromClause: coverage.StitchedRelationSql(served, "h", startUtc, RollupCoverage.StitchTier.Hourly),
             ProbeHourlyView: probeHourlyView,
-            ProbeIoHourlyView: probeIoHourlyView);
+            ProbeIoHourlyView: probeIoHourlyView,
+            HourlyEndUtc: coverage.HourlyEndCeiling(served, startUtc));
     }
 
     /// <summary>
@@ -1188,6 +1196,7 @@ internal static class DarlingTrendReader
     {
         ArgumentNullException.ThrowIfNull(route);
         var rawSql = route.Tier == RetentionTier.Raw
+                || route.RawTailStartUtc(startUtc, endUtc, bucketMinutes) is not null
             ? await OneProcedureRawSqlAsync(postgres, cancellationToken)
             : ProcedureDurationTrendOneProcedureSql;
         return await ReadRoutedDurationTrendAsync(
@@ -1215,21 +1224,39 @@ internal static class DarlingTrendReader
         int bucketMinutes, DatabaseFilter databases, string procedureFullName, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(route);
-        await using var command = postgres.CreateCommand(
-            DurationTrendRouting.BuildProcedureAvgCpuSql(route.Tier != RetentionTier.Raw, route.HourlyFromClauseOrDefault));
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
-        command.Parameters.Add(databases.Parameter());
-        DarlingMcpReadParameters.AddText(command, procedureFullName);
-        DarlingMcpReadParameters.AddInt(command, bucketMinutes);
         var byBucket = new Dictionary<DateTime, double>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        async Task ReadPartAsync(bool hourly, DateTime partStartUtc, DateTime partEndUtc)
         {
-            if (!reader.IsDBNull(1))
+            await using var command = postgres.CreateCommand(
+                DurationTrendRouting.BuildProcedureAvgCpuSql(hourly, route.HourlyFromClauseOrDefault));
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddWindow(command, serverId, partStartUtc, partEndUtc);
+            command.Parameters.Add(databases.Parameter());
+            DarlingMcpReadParameters.AddText(command, procedureFullName);
+            DarlingMcpReadParameters.AddInt(command, bucketMinutes);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
-                byBucket[reader.GetDateTime(0)] = Convert.ToDouble(reader.GetValue(1));
+                if (!reader.IsDBNull(1))
+                {
+                    byBucket[reader.GetDateTime(0)] = Convert.ToDouble(reader.GetValue(1));
+                }
             }
+        }
+
+        if (route.Tier != RetentionTier.Raw && route.RawTailStartUtc(startUtc, endUtc, bucketMinutes) is DateTime split)
+        {
+            if (split > startUtc)
+            {
+                await ReadPartAsync(true, startUtc, split);
+            }
+
+            var raw = TrendRawTail.RawPart(split, startUtc, endUtc);
+            await ReadPartAsync(false, raw.StartUtc, raw.EndUtc);
+        }
+        else
+        {
+            await ReadPartAsync(route.Tier != RetentionTier.Raw, startUtc, endUtc);
         }
 
         return byBucket;
@@ -1252,28 +1279,48 @@ internal static class DarlingTrendReader
            route.HourlyFromClauseOrDefault (StitchedRelationSql's answer, "collect.<HourlyView> AS h" with no
            successor, byte-identical to the pre-stitch text) rather than the bare route.HourlyView, which stays
            reserved for probes and logs. */
-        await using var command = postgres.CreateCommand(
-            route.Tier == RetentionTier.Raw
-                ? rawSql
-                : DurationTrendRouting.BuildBucketedHourlyTrendSql(
-                    route.HourlyFromClauseOrDefault, withDatabaseFilter: true,
-                    /* #5449: the procedure rollups hold no row for an hour in which no procedure worked. */
-                    coverIdleHours: route.RawTable == "procedure_stats",
-                    withProcedureFilter: procedureFullName is not null,
-                    /* #11226: the plan-cache trend sums its whole hours from the per-collection summary where it covers them. */
-                    fromSummary: route.RawTable == "query_stats"));
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
-        /* #5244: $4 the database set (SQL NULL for every database), then $5 the bucket width, on both tiers. */
-        command.Parameters.Add(databases.Parameter());
-        /* #6303: one procedure adds $5, its name, before the width ($6). */
-        if (procedureFullName is not null)
+        async Task<List<QueryDurationTrendPoint>> ReadPartAsync(TrendRawTail.Part part)
         {
-            DarlingMcpReadParameters.AddText(command, procedureFullName);
+            var procedures = route.RawTable == "procedure_stats";
+            /* The procedure tables hold no row for a collection in which nothing ran, so only their unfiltered text answers the idle ones. */
+            var unfiltered = part.EveryRow && procedures;
+            var byProcedure = procedureFullName is not null && !unfiltered;
+            await using var command = postgres.CreateCommand(
+                part.Raw
+                    ? unfiltered ? DurationTrendRouting.BuildBucketedRawTrendSql(route.RawTable, withDatabaseFilter: false) : rawSql
+                    : DurationTrendRouting.BuildBucketedHourlyTrendSql(
+                        route.HourlyFromClauseOrDefault, withDatabaseFilter: !unfiltered,
+                        /* #5449: the procedure rollups hold no row for an hour in which no procedure worked. */
+                        coverIdleHours: procedures,
+                        withProcedureFilter: byProcedure,
+                        /* #11226: the plan-cache trend sums its whole hours from the per-collection summary where it covers them. */
+                        fromSummary: route.RawTable == "query_stats"));
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddWindow(command, serverId, part.StartUtc, part.EndUtc);
+            /* #5244: $4 the database set (SQL NULL for every database), then $5 the bucket width, on both tiers. */
+            if (!unfiltered)
+            {
+                command.Parameters.Add((part.EveryRow ? DatabaseFilter.All : databases).Parameter());
+            }
+
+            /* #6303: one procedure adds $5, its name, before the width ($6). */
+            if (byProcedure)
+            {
+                DarlingMcpReadParameters.AddText(command, procedureFullName!);
+            }
+
+            DarlingMcpReadParameters.AddInt(command, bucketMinutes);
+            return await ReadBucketedDurationPointsAsync(command, cancellationToken);
         }
 
-        DarlingMcpReadParameters.AddInt(command, bucketMinutes);
-        var points = await ReadBucketedDurationPointsAsync(command, cancellationToken);
+        var points = route.Tier == RetentionTier.Raw
+            ? await ReadPartAsync(new TrendRawTail.Part(true, false, startUtc, endUtc))
+            : await TrendRawTail.ReadAsync(
+                route.RawTailStartUtc(startUtc, endUtc, bucketMinutes), startUtc, endUtc, ReadPartAsync,
+                static point => point.Value is null ? point : point with
+                {
+                    Value = 0, ExecutionCount = 0, ExecutionsPerSecond = 0, PeakElapsedMsPerSecond = 0,
+                });
 
         /* effective_start is the first COLLECTION the store held (#2353), not the first bucket's start (#3897):
            a bucket is stamped at its boundary, which can sit before the window's first collection. */

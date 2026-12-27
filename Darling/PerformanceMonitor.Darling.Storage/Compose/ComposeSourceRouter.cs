@@ -40,6 +40,13 @@ public enum ComposeSourceTier
 public sealed record ComposeRoute(ComposeSourceTier Tier, string? CaggRelation, string? CaggFromClause = null, DateTime? StitchBoundaryUtc = null,
     DateTime? EdgeStartUtc = null, DateTime? EdgeEndUtc = null)
 {
+    /// <summary>The FROM item of a rollup panel whose edges come from a finer source (#13400), or null when <see cref="CaggFromClause"/>
+    /// serves it alone. The compiler sets it; the probes keep reading the rollups that <see cref="CaggFromClause"/> names.</summary>
+    internal string? EdgesFromClause { get; init; }
+
+    /// <summary>What of the window the compiled rollup read does not count (<see cref="ComposeRollupEdges.Notice"/>).</summary>
+    internal string? EdgeNotice { get; init; }
+
     /// <summary>The raw route — the compiler's unchanged behaviour.</summary>
     public static readonly ComposeRoute Raw = new(ComposeSourceTier.Raw, null);
 
@@ -168,8 +175,8 @@ public static class ComposeCaggCatalog
 /// <summary>
 /// Picks the source tier by the AGE of the window's oldest point, never display grain: retention drops chunks by
 /// actual now, so age is measured from the caller's <c>nowUtc</c>, and a historical window reaches the tier that
-/// still retains it. Thresholds sit a margin below each retention horizon (a test pins it). One tier per window,
-/// no cross-tier union. Real-time aggregation stitches the recent edge.
+/// still retains it. Thresholds sit a margin below each retention horizon (a test pins it). One tier per window. The
+/// rollups are not real-time, so <see cref="ComposeRollupEdges"/> adds the newest hours and the partial edges to the tier picked here.
 /// </summary>
 public static class ComposeSourceRouter
 {

@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -416,7 +417,7 @@ public static partial class PgTargetAdvice
                 if (o.Figures is not null && o.Figures.TryGetValue(InvalidIndexFigureAttached, out var attached) && attached >= 1)
                     dropTargets.Add($"{o.ObjectName} is attached to a partitioned index, so it cannot be dropped on its own: rebuild it with REINDEX INDEX CONCURRENTLY.");
                 else
-                    dropTargets.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {(cut > 0 ? o.ObjectName[..cut] : o.ObjectName)};");
+                    dropTargets.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {CommandName(cut > 0 ? o.ObjectName[..cut] : o.ObjectName, o.Relation) ?? "<schema>.<index>"};");
             }
         }
 
@@ -504,8 +505,8 @@ public static partial class PgTargetAdvice
                 "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + keepLine + backupLine + figuresNote,
             Remediation:
                 "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
-                "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot rather than deleting files from pg_wal, which corrupts " +
-                "recovery. Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
+                "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot. " + PgWalFileText.NeverDelete +
+                " Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
     }
 
     /// <summary>The metadata and ranked figure keys of the index gap facts (#12137). A figure the store did not have is absent, never zero.</summary>
@@ -529,20 +530,6 @@ public static partial class PgTargetAdvice
     /// <summary>What a ranked foreign key's name puts between its table, its columns and the referenced table (#12137): <c>schema.table (a, b) -&gt; schema.parent</c>.</summary>
     public const string IndexGapColumnsOpen = " (";
     public const string IndexGapReferenceSeparator = ") -> ";
-
-    /// <summary>A name as a PostgreSQL identifier, quoted when it is not plain lowercase, so a suggested statement runs as written.</summary>
-    private static string QuoteIdentifier(string name)
-    {
-        var plain = name.Length > 0 && (name[0] is (>= 'a' and <= 'z') or '_') && name.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_');
-        return plain ? name : "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
-    }
-
-    /// <summary><c>schema.name</c> as two quoted identifiers.</summary>
-    private static string QuoteQualified(string qualified)
-    {
-        var dot = qualified.IndexOf('.', StringComparison.Ordinal);
-        return dot < 0 ? QuoteIdentifier(qualified) : QuoteIdentifier(qualified[..dot]) + "." + QuoteIdentifier(qualified[(dot + 1)..]);
-    }
 
     private static double? Figure(RankedObject o, string key) =>
         o.Figures is not null && o.Figures.TryGetValue(key, out var v) ? v : null;
@@ -583,7 +570,7 @@ public static partial class PgTargetAdvice
                     $"{db}: {index} ON {table} ({(bytes is { } b ? FmtBytes(b) : "size unknown")}, {Scans(scans)}{write}) - {kind} {covering} " +
                     $"({(coverBytes is { } cb ? FmtBytes(cb) : "size unknown")}, {Scans(coverScans)})");
 
-                var target = QuoteQualified(index);
+                var target = CommandName(index, o.Relation) ?? "<schema>.<index>";
                 if (scans is 0)
                 {
                     var young = age is { } ya && ya < 7 ? $" The statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero." : string.Empty;
@@ -674,11 +661,12 @@ public static partial class PgTargetAdvice
                 described.Add($"{db}: {o.ObjectName} ({string.Join(", ", parts)})");
 
                 var (table, columns) = SplitForeignKey(o.ObjectName);
+                columns = o.Relation?.Columns ?? columns;
                 if (columns.Length > 0)
                 {
                     var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
                     anyPartitioned |= partitioned;
-                    creates.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}CREATE INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}ON {QuoteQualified(table)} ({columns});");
+                    creates.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}CREATE INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}ON {CommandName(table, o.Relation) ?? "<schema>.<table>"} ({columns});");
                 }
             }
         }

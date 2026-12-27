@@ -29,7 +29,7 @@ internal sealed class ChartHoverHelper
 
     private readonly ScottPlot.WPF.WpfPlot _chart;
     private readonly List<SeriesEntry> _series = new();
-    private readonly List<(ScottPlot.Plottables.BarPlot BarPlot, string Label)> _barPlots = new();
+    private readonly List<(ScottPlot.Plottables.BarPlot BarPlot, string Label, IReadOnlyDictionary<double, double>? Times)> _barPlots = new();
     private readonly Popup _popup;
     private readonly Border _frame;
     private readonly TextBlock _text;
@@ -189,8 +189,9 @@ internal sealed class ChartHoverHelper
             scatter, label, scatter.MarkerStyle.FillColor,
             scatter.LineColor, scatter.LineWidth, scatter.MarkerSize, scatter.FillY, pointDetails));
 
-    public void Add(ScottPlot.Plottables.BarPlot barPlot, string label) =>
-        _barPlots.Add((barPlot, label));
+    /// <summary>Registers bars. <paramref name="times"/> gives, by a bar's position, the X the hover names for a bar drawn beside its own time (#13512).</summary>
+    public void Add(ScottPlot.Plottables.BarPlot barPlot, string label, IReadOnlyDictionary<double, double>? times = null) =>
+        _barPlots.Add((barPlot, label, times));
 
     /// <summary>
     /// Returns the nearest series label and data-point time for the given mouse position,
@@ -241,19 +242,24 @@ internal sealed class ChartHoverHelper
     private void FindNearestBar(ScottPlot.Pixel pixel, ref double bestYDistance,
         ref ScottPlot.DataPoint bestPoint, ref string bestLabel, ref bool found)
     {
-        foreach (var (barPlot, label) in _barPlots)
+        foreach (var (barPlot, label, times) in _barPlots)
         {
-            /* Bar width in pixels is the same for every bar on a linear axis, so compute it once
-               per plot (lazily on the first bar) instead of two GetPixel calls per bar. */
-            double? halfWidthPx = null;
+            /* Bars of one plot can differ in width (#13512). A width in pixels is asked again only when it changes. */
+            var size = double.NaN;
+            var halfWidthPx = 0.0;
             foreach (var bar in barPlot.Bars)
             {
-                halfWidthPx ??= Math.Abs(
-                    _chart.Plot.GetPixel(new ScottPlot.Coordinates(bar.Size / 2, 0)).X
-                    - _chart.Plot.GetPixel(new ScottPlot.Coordinates(0, 0)).X);
+                if (bar.Size != size)
+                {
+                    size = bar.Size;
+                    halfWidthPx = Math.Abs(
+                        _chart.Plot.GetPixel(new ScottPlot.Coordinates(size / 2, 0)).X
+                        - _chart.Plot.GetPixel(new ScottPlot.Coordinates(0, 0)).X);
+                }
+
                 var topPixel = _chart.Plot.GetPixel(new ScottPlot.Coordinates(bar.Position, bar.Value));
                 double dx = Math.Abs(topPixel.X - pixel.X);
-                if (dx > halfWidthPx.Value + 4) continue;
+                if (dx > halfWidthPx + 4) continue;
                 double dy = Math.Abs(topPixel.Y - pixel.Y);
 
                 /* #7571: in a stack, a cursor inside a segment belongs to that segment. Measured to the top alone, the
@@ -270,7 +276,7 @@ internal sealed class ChartHoverHelper
                     bestYDistance = dy;
                     // For stacked bars, report the segment height (Value - ValueBase), not the top coordinate
                     double segmentHeight = bar.Value - bar.ValueBase;
-                    bestPoint = new ScottPlot.DataPoint(new ScottPlot.Coordinates(bar.Position, segmentHeight), 0);
+                    bestPoint = new ScottPlot.DataPoint(new ScottPlot.Coordinates(times is not null && times.TryGetValue(bar.Position, out var named) ? named : bar.Position, segmentHeight), 0);
                     bestLabel = label;
                     found = true;
                 }
