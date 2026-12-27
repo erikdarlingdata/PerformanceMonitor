@@ -73,6 +73,15 @@ public sealed class ViewerFailedReadAfterServerChangeTests
     {
         StaTestThread.Run(async () =>
         {
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            if (!app.Resources.Contains("NumericCell"))
+            {
+                app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                {
+                    Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml"),
+                });
+            }
+
             foreach (var picked in new[] { First, Second })
             {
                 var tab = new FinOpsTab();
