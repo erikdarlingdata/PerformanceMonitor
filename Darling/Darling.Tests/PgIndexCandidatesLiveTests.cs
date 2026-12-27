@@ -159,6 +159,32 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
         Assert.All(root.GetProperty("sources").EnumerateArray(), s => Assert.False(s.GetProperty("truncated").GetBoolean()));
     }
 
+    /// <summary>#13472: the index gap run stored a duplicate index of one database and could not read another.</summary>
+    [Fact]
+    public async Task AForeignKeySourceThatDidNotReadEveryDatabase_ReadsTheSameInTheViewerAndTheTool()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var ___ = source;
+
+        var now = DateTime.UtcNow;
+        await ForeignKeyAsync(connection, ct, now.AddMinutes(-30), "orders", "customer_id", partitioned: false);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_index_gaps SET kind = 'duplicate_index'");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+              VALUES ($1, $2, $3, 'pg_index_gaps', $4, 12, 'SUCCESS', 1, 'Could not read 1 of 2 databases: locked (timeout)')",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddMinutes(-30)));
+
+        using var tool = await ReadAsync(source, ct);
+        await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(scratch.ConnectionString);
+        var read = await viewer.GetPgIndexCandidatesAsync(ServerId, ServerName, now.AddHours(-48), now, ct);
+
+        Assert.Equal("unavailable", State(tool.RootElement, "fk"));
+        Assert.Equal("unavailable", read.Sources.Single(s => s.Name == PgIndexCandidates.SourceForeignKey).State);
+    }
+
     [Fact]
     public async Task APredicateReadCutAtItsCap_SaysSoOnTheSourceTheSummaryAndTheWarnings_AndOneAtTheCapDoesNot()
     {
