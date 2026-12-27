@@ -1075,7 +1075,7 @@ public static partial class DarlingWebEndpoints
             ["get_query_fleet_summary"] = R(CatTrends, "One query_hash on every monitored server: executions, CPU and elapsed time per server and database, ranked by CPU (requires query_hash); truncated says limit cut rows.", PReqText("query_hash"), PHours(168), PAsOf(), PInt("limit")),
 
             /* ── health / overview (DarlingMcpHealthTools / DarlingMcpFleetTools) ── */
-            ["get_server_summary"] = R(CatOverview, "A one-shot health summary for a server.", PServer()),
+            ["get_server_summary"] = R(CatOverview, "A one-shot health summary for a server.", PServer(), PAsOf()),
             /* #6291: a web-only read (no MCP tool behind it, see WebOnlyReadNames): the four baselines (CPU, waits per second, I/O latency, blocking)
                at the window start that the Overview strips draw their bands and anomaly markers from. Keyed by the window start the page draws. */
             ["get_overview_baselines"] = R(CatOverview, "The four baselines the Overview strips draw their band and anomaly markers from (CPU, waits per second, I/O latency, blocking): each bucket's mean and effective standard deviation at the window start, null where there is not enough history.", PServer(), PReqText("window_start")),

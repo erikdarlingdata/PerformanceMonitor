@@ -23,6 +23,9 @@ public static class AsOfSnapshot
     /// <summary>For <c>file_io_stats</c>, whose interval cannot be set above 30 minutes.</summary>
     public static readonly TimeSpan FileIoLookback = TimeSpan.FromHours(2);
 
+    /// <summary>For the newest memory snapshot and the newest collection in <c>get_server_summary</c>, whose collectors run every few minutes.</summary>
+    public static readonly TimeSpan ServerSummaryLookback = TimeSpan.FromHours(48);
+
     /// <summary>Reads <paramref name="asOf"/>: null in <paramref name="atUtc"/> when nothing was sent. Returns the refusal, or null.</summary>
     public static string? Resolve(string? asOf, out DateTime? atUtc)
     {

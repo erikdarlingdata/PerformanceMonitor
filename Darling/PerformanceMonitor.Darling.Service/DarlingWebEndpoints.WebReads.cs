@@ -422,7 +422,7 @@ public static partial class DarlingWebEndpoints
                 : MissingParam("query_hash"),
 
             /* ── health / overview ── */
-            ["get_server_summary"] = (c, pg, an) => DarlingMcpHealthTools.GetServerSummary(pg, Server(c), registryState, logger, c.RequestAborted),
+            ["get_server_summary"] = (c, pg, an) => DarlingMcpHealthTools.GetServerSummary(pg, Server(c), AsOf(c), registryState, logger, c.RequestAborted),
             /* #6291: the web-only Overview baselines read. A key that is present but unreadable is refused, never defaulted. */
             ["get_overview_baselines"] = (c, pg, an) => !RequireText(c, "window_start", out var baselineWindowStart)
                 ? MissingParam("window_start")

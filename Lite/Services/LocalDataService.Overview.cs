@@ -30,9 +30,11 @@ public partial class LocalDataService
     /// </summary>
     /// <param name="registeredAtUtc">When the server was added (<see cref="Models.ServerConnection.RegisteredAtUtc"/>), or null when
     /// the caller has none. Required (#3967): it tells a server whose history has aged out of the archive from one that never collected.</param>
-    public async Task<ServerSummaryItem?> GetServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
+    /// <param name="asOfUtc">A past time that ends every figure (#13582), or null for now. The newest rows are then looked for in the
+    /// <see cref="AsOfSnapshot.ServerSummaryLookback"/> before it, and the card's database states are not read.</param>
+    public async Task<ServerSummaryItem?> GetServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc, DateTime? asOfUtc = null)
     {
-        var summary = await ReadServerSummaryAsync(serverId, displayName, registeredAtUtc);
+        var summary = await ReadServerSummaryAsync(serverId, displayName, registeredAtUtc, asOfUtc);
         if (summary is null)
         {
             return null;
@@ -40,7 +42,7 @@ public partial class LocalDataService
 
         /* #12948: a count of 0 is an all-clear only when a collector watched the hour. Asked after the read above has closed its
            connection. A judge read that fails logs one line and counts as not watched. */
-        var end = DateTime.UtcNow;
+        var end = AsOfSnapshot.EndOrNow(asOfUtc);
         var start = end.AddHours(-1);
         /* A server added within the hour is judged from the moment it was added. */
         if (registeredAtUtc is { } added && added > start && added < end)
@@ -63,7 +65,7 @@ public partial class LocalDataService
     }
 
     /// <summary>The stored figures of <see cref="GetServerSummaryAsync"/>, before it asks whether the hour was watched.</summary>
-    private async Task<ServerSummaryItem?> ReadServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
+    private async Task<ServerSummaryItem?> ReadServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc, DateTime? asOfUtc)
     {
         /* #10946: the 1-hour blocking and deadlock counts read a table's hot rows alone when its Parquet archive holds nothing in
            that hour, and the archive view otherwise. Archival moves only rows older than its cutoff (7 days,
@@ -73,7 +75,15 @@ public partial class LocalDataService
            column each count filters on is what says so (the #7256 form: cached per archive view generation, no file opened on a
            hit), and a span that is unknown or reaches into the hour keeps the view, as does a generation that moves after it is
            read (ArchiveReadPlan.Apply). The plan is taken with no lock held, before the connection opens. */
-        var oneHourAgo = DateTime.UtcNow.AddHours(-1);
+        var oneHourAgo = AsOfSnapshot.EndOrNow(asOfUtc).AddHours(-1);
+        var newestRowBounds = asOfUtc is null ? "" : " AND collection_time >= $2 AND collection_time <= $3";
+        void AddNewestRowBounds(DuckDBCommand command)
+        {
+            if (asOfUtc is not { } newestEnd) return;
+            command.Parameters.Add(new DuckDBParameter { Value = newestEnd - AsOfSnapshot.ServerSummaryLookback });
+            command.Parameters.Add(new DuckDBParameter { Value = newestEnd });
+        }
+
         var plan = await PlanArchiveReadAsync(
             System.Threading.CancellationToken.None,
             new ArchiveWindow("blocked_process_reports", "event_time", oneHourAgo),
@@ -111,10 +121,11 @@ public partial class LocalDataService
             cmd.CommandText = @"
 SELECT sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time, collection_time, sample_time_utc
 FROM " + relation + @"
-WHERE server_id = $1
+WHERE server_id = $1" + newestRowBounds + @"
 ORDER BY sample_time DESC
 LIMIT 1";
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            AddNewestRowBounds(cmd);
             using var reader = await cmd.ExecuteReaderAsync();
             if (await reader.ReadAsync())
             {
@@ -149,7 +160,7 @@ LIMIT 1";
            between samples. CpuPercent and the sample stamps keep the raw reading: MainWindow.AlertEngine feeds the
            alert gate from them, and Darling left its alert-gate reads alone too. */
         var cpuIsStale = cpuCollectionTime is { } cpuCollected
-            && DateTime.UtcNow - cpuCollected > CpuFreshnessBound(serverId);
+            && AsOfSnapshot.EndOrNow(asOfUtc) - cpuCollected > CpuFreshnessBound(serverId);
 
         /* Latest SQL Memory — hot table first (#3895). */
         foreach (var relation in NewestFirstRelations("memory_stats"))
@@ -158,10 +169,11 @@ LIMIT 1";
             cmd.CommandText = @"
 SELECT total_server_memory_mb, collection_time
 FROM " + relation + @"
-WHERE server_id = $1
+WHERE server_id = $1" + newestRowBounds + @"
 ORDER BY collection_time DESC
 LIMIT 1";
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            AddNewestRowBounds(cmd);
             using var reader = await cmd.ExecuteReaderAsync();
             if (await reader.ReadAsync())
             {
@@ -176,6 +188,10 @@ LIMIT 1";
            A null or empty list leaves today's SQL untouched. */
         var separate = AnalysisService.ResolveSeparatelyMonitoredDatabases(serverId);
 
+        /* The end of the hour is $3, so the names of the databases to skip start after it. */
+        var eventEnd = asOfUtc is null ? "" : " AND event_time <= $3";
+        var separateAt = asOfUtc is null ? 3 : 4;
+
         /* Blocking count in last hour - uses XE blocked process reports */
         using (var cmd = connection.CreateCommand())
         {
@@ -187,15 +203,20 @@ LIMIT 1";
 WITH " + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "xe_waits",
                 @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
-    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2" + SeparatelyMonitoredScope.BprFilter(separate, 3)) + @" AS ev") + "," + BlockingWaits.WaitsCteSql(
+    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2" + eventEnd + SeparatelyMonitoredScope.BprFilter(separate, separateAt)) + @" AS ev") + "," + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "dmv_waits",
                 @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
-    FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND event_time >= $2" + SeparatelyMonitoredScope.BprFilter(separate, 3)) + @"
+    FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND event_time >= $2" + eventEnd + SeparatelyMonitoredScope.BprFilter(separate, separateAt)) + @"
 SELECT COALESCE(NULLIF(
     (SELECT COUNT(*) FROM xe_waits), 0),
     (SELECT COUNT(*) FROM dmv_waits))");
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
             cmd.Parameters.Add(new DuckDBParameter { Value = oneHourAgo });
+            if (asOfUtc is { } blockingEnd)
+            {
+                cmd.Parameters.Add(new DuckDBParameter { Value = blockingEnd });
+            }
+
             SeparatelyMonitoredScope.AddParameters(cmd, separate);
             var result = await cmd.ExecuteScalarAsync();
             blockingCount = result != null ? Convert.ToInt32(result) : 0;
@@ -205,9 +226,9 @@ SELECT COALESCE(NULLIF(
         if (separate is { Count: > 0 })
         {
             /* One row per stored identity, minus deadlocks wholly inside the separately monitored databases. */
-            var now = DateTime.UtcNow;
+            var now = AsOfSnapshot.EndOrNow(asOfUtc);
             deadlockCount = (int)await SeparatelyMonitoredScope.CountDeadlocksAsync(
-                connection, serverId, now.AddHours(-1), now.AddDays(1), inclusiveEnd: true, separate, System.Threading.CancellationToken.None);
+                connection, serverId, now.AddHours(-1), asOfUtc ?? now.AddDays(1), inclusiveEnd: true, separate, System.Threading.CancellationToken.None);
         }
         else
         {
@@ -216,9 +237,14 @@ SELECT COALESCE(NULLIF(
                 cmd.CommandText = plan.Apply(@"
 SELECT " + StoredEventCopies.DeadlockDistinctCount + @"
 FROM v_deadlocks AS dl
-WHERE server_id = $1 AND deadlock_time >= $2");
+WHERE server_id = $1 AND deadlock_time >= $2" + (asOfUtc is null ? "" : " AND deadlock_time <= $3"));
                 cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = oneHourAgo });
+                if (asOfUtc is { } deadlockEnd)
+                {
+                    cmd.Parameters.Add(new DuckDBParameter { Value = deadlockEnd });
+                }
+
                 var result = await cmd.ExecuteScalarAsync();
                 deadlockCount = result != null ? Convert.ToInt32(result) : 0;
             }
@@ -239,9 +265,10 @@ WHERE server_id = $1 AND deadlock_time >= $2");
             cmd.CommandText = @"
 SELECT MAX(collection_time)
 FROM " + relation + $@"
-WHERE server_id = $1
+WHERE server_id = $1{newestRowBounds}
 AND   {CollectionRunSql.SuccessfulCollectorRun}";
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            AddNewestRowBounds(cmd);
             var result = await cmd.ExecuteScalarAsync();
             if (result != null && result != DBNull.Value)
             {
@@ -258,7 +285,9 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
         DatabaseStateCardRead databaseStates;
         try
         {
-            databaseStates = await ReadCardDatabaseStatesAsync(
+            databaseStates = asOfUtc is not null
+                ? new DatabaseStateCardRead(false, [])
+                : await ReadCardDatabaseStatesAsync(
                 connection, serverId, DateTime.UtcNow, CollectorFrequencyMinutes?.Invoke(serverId, "database_states"));
         }
         catch (Exception ex)
@@ -291,7 +320,7 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
            rather than read inside the band, so the classification stays a pure function of
            (last collection, now) — the shape the viewer's ApplyFreshness already has. The registration rides
            in with the caller for #3967, so every caller's card bands a dark-past-retention server alike. */
-        summary.ApplyCollectionFreshness(DateTime.UtcNow, registeredAtUtc, attempted);
+        summary.ApplyCollectionFreshness(AsOfSnapshot.EndOrNow(asOfUtc), registeredAtUtc, attempted);
         return summary;
     }
 

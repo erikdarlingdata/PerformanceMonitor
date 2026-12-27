@@ -37,19 +37,23 @@ public sealed class DarlingMcpHealthTools
     /// <summary>get_server_summary's description, VERBATIM Lite's (#3541 A10); the cross-SKU census pins them
     /// equal (so the PostgreSQL not_collected answer, #7159, is not named here: Lite has no PostgreSQL targets; the envelope itself says it). Names the three clocks the payload carries, because the payload used to carry one.</summary>
     internal const string ServerSummaryDescription =
-        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now. blocking_measured or deadlocks_measured false: that 0 was not watched.";
+        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age (48 hours with as_of). blocking_count and deadlock_count cover the counts_window_hours ending at as_of, else now. blocking_measured or deadlocks_measured false: that 0 was not watched.";
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_server_summary"), Description(ServerSummaryDescription)]
     public static async Task<string> GetServerSummary(
         NpgsqlDataSource postgres,
         [Description("Server name or display name. Optional if only one server is configured.")] string? server_name = null,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         MonitoredServerRegistryState? registryState = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
+
+        var asOfError = AsOfSnapshot.Resolve(as_of, out var asOfUtc);
+        if (asOfError != null) return asOfError;
 
         /* #7159: every figure below comes from a SQL Server table, so a PostgreSQL target would read as measured zeros and Healthy days. */
         var postgresGate = await DarlingEngineCapability.PostgresTargetSqlServerReadStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_server_summary", cancellationToken);
@@ -64,13 +68,16 @@ public sealed class DarlingMcpHealthTools
                     ? null
                     : (serverId, ct) => DarlingWorker.AnalysisSeparatelyMonitoredDatabasesAsync(serverId, registryState.Read(), postgres, ct),
                 logger: logger,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                asOfUtc: asOfUtc);
             if (summary.HasNoData)
                 return McpHelpers.Status(
                     "unavailable",
-                    $"No data available for {resolved.DisplayName}. The collector may not have run yet.");
+                    asOfUtc is { } at
+                        ? AsOfSnapshot.NoneMessage("CPU, memory or collection", AsOfSnapshot.ServerSummaryLookback, at)
+                        : $"No data available for {resolved.DisplayName}. The collector may not have run yet.");
 
-            var now = DateTime.UtcNow;
+            var now = AsOfSnapshot.EndOrNow(asOfUtc);
             var watched = await DarlingFleetReader.ReadCardsWatchedAsync(
                 postgres, [resolved.ServerId], new HashSet<int>(), now.AddHours(-DarlingHealthReader.ServerSummaryCountsWindowHours), now, now, cancellationToken, logger);
 
