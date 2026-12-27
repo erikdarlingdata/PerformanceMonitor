@@ -585,7 +585,7 @@ public sealed class DarlingMcpQueryTagRuleTools
             var nothingRead = keys == 0 && !truncated;
             var reply = new JsonObject
             {
-                ["status"] = nothingRead && (postgres is null || (string?)postgres["status"] == "empty") ? "empty" : "ok",
+                ["status"] = nothingRead && (postgres is null || (string?)postgres["status"] is "empty" or "not_applicable") ? "empty" : "ok",
                 ["message"] = nothingRead
                     ? "No query sightings in the window, so no SQL Server query was tested. Sightings are recorded by the collectors as they see queries." + widenedNote
                     : "Nothing was written. Saving the rule changes the tag map on the next collector pass." + cutNote + widenedNote,
