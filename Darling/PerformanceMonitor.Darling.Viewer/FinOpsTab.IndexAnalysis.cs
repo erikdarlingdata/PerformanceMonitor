@@ -49,7 +49,7 @@ public partial class FinOpsTab
     {
         var server = _server;
         return await _finopsIndexAnalysisLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(server.ServerId)),
+            () => ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(server.ServerId, cancellationToken: ViewerReadScope.Current)),
             read => ViewerServerTab.ClientStep(timer, "index analysis bind", () =>
             {
                 BindIndexAnalysis(read);
@@ -87,9 +87,6 @@ public partial class FinOpsTab
         var result = read.Result;
 
         var nothingCollected = result.DatabaseRollups.Count == 0;
-
-        /* #12805: these grids have no time window, so the shared default empty text never shows over them. */
-        PerformanceMonitor.Ui.EmptyState.SetText(FinOpsIndexAnalysisRollupGrid, "");
 
         if (nothingCollected)
         {

@@ -77,6 +77,46 @@ public sealed class ViewerTabScopeLiveTests
         });
     }
 
+    /// <summary>#13662: two databases of a case-sensitive server are two picks, saved and new, and one of them alone is not "All".</summary>
+    [Fact]
+    public async Task TheDatabasePicker_KeepsTwoNamesThatDifferOnlyByCase()
+    {
+        await using var viewer = new ViewerDataService("Host=127.0.0.1;Port=1;Username=none;Database=none");
+        var store = new ViewerServerStore(Path.Combine(Path.GetTempPath(), "TabScope_" + Guid.NewGuid().ToString("N") + ".json"));
+        store.SetViewFilterDatabases(ServerName, ["SALES", "Sales"]);
+
+        InTheme(() =>
+        {
+            const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            var tab = new ViewerServerTab(viewer, new DarlingServer(ServerId, ServerName, ServerName, isEnabled: true, sqlMajorVersion: 16), serverStore: store);
+            try
+            {
+                var picked = (HashSet<string>)typeof(ViewerServerTab).GetField("_selectedDatabases", hidden)!.GetValue(tab)!;
+                Assert.Equal(new[] { "SALES", "Sales" }, picked.Order(StringComparer.Ordinal));
+
+                void Pick(params (string Name, bool Ticked)[] boxes)
+                {
+                    typeof(ViewerServerTab).GetField("_databaseFilterItems", hidden)!.SetValue(tab,
+                        boxes.Select(b => new SelectableItem { DisplayName = b.Name, IsSelected = b.Ticked }).ToList());
+                    typeof(ViewerServerTab).GetField("_databaseFilterCollectedNames", hidden)!.SetValue(tab, boxes.Select(b => b.Name).ToList());
+                    typeof(ViewerServerTab).GetMethod("SyncSelectedDatabasesFromItems", hidden)!.Invoke(tab, null);
+                }
+
+                Pick(("Orders", false), ("SALES", true), ("Sales", true));
+                Assert.Equal(new[] { "SALES", "Sales" }, picked.Order(StringComparer.Ordinal));
+
+                Pick(("SALES", true), ("Sales", false));
+                Assert.Equal(new[] { "SALES" }, picked);
+            }
+            finally
+            {
+                tab.Dispose();
+            }
+
+            return Task.CompletedTask;
+        });
+    }
+
     [Fact]
     public async Task TheJobHistoryTab_ReadsThePickedRangeAndStatus()
     {

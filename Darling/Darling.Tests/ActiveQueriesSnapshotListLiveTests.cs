@@ -250,6 +250,33 @@ public sealed class ActiveQueriesSnapshotListLiveTests
             Assert.Equal(63, Assert.Single(cut.GetProperty("queries").EnumerateArray().ToArray()).GetProperty("session_id").GetInt32());
             Assert.True(cut.GetProperty("truncated").GetBoolean());
 
+            // #13662: two waiters that block each other have no head. The page holds both, so only the snapshots left out of the chains make it truncated.
+            await using (var cycle = postgres.CreateCommand(
+                $"UPDATE collect.query_snapshots SET wait_type = NULL, blocking_session_id = 0 WHERE server_id = {ServerId} AND session_id = 60; " +
+                $"UPDATE collect.query_snapshots SET wait_type = 'LCK_M_X', blocking_session_id = 123 - session_id WHERE server_id = {ServerId} AND session_id IN (61, 62); " +
+                $"UPDATE collect.query_snapshots SET wait_type = 'WRITELOG' WHERE server_id = {ServerId} AND session_id BETWEEN 1601 AND 1700;"))
+            {
+                await cycle.ExecuteNonQueryAsync(ct);
+            }
+
+            var waiters = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, blocking_only: true, wait_type: "LCK_M_X", related: true, cancellationToken: ct));
+            Assert.Equal((2, 2), (waiters.GetProperty("snapshots_returned").GetInt32(), waiters.GetProperty("total_snapshots").GetInt32()));
+            Assert.True(waiters.GetProperty("truncated").GetBoolean());
+            Assert.Contains("101 were left out", waiters.GetProperty("wait_view").GetProperty("description").GetString(), StringComparison.Ordinal);
+
+            // #13662: a page cut to its size names wait_type only when a row left out waits on a type that opens a page of its own rows.
+            async Task<string> CutNoteAsync() => Parse(await DarlingMcpSessionTools.GetActiveQueries(
+                postgres, ServerName, wait_type: "SOS_SCHEDULER_YIELD", related: true, limit: 1000, cancellationToken: ct)).GetProperty("budget_note").GetString()!;
+            Assert.DoesNotContain("wait_type", await CutNoteAsync(), StringComparison.Ordinal);
+            await using (var network = postgres.CreateCommand(
+                $"UPDATE collect.query_snapshots SET wait_type = 'ASYNC_NETWORK_IO' WHERE server_id = {ServerId} AND session_id = 1700; " +
+                $"UPDATE collect.query_snapshots SET cpu_time_ms = 11 WHERE server_id = {ServerId} AND session_id BETWEEN 1001 AND 1900 AND session_id <> 1700"))
+            {
+                await network.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Contains("wait_type", await CutNoteAsync(), StringComparison.Ordinal);
+
             bodySucceeded = true;
         }
         finally

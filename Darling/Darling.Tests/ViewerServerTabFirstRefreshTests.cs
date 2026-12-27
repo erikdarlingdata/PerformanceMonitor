@@ -283,6 +283,61 @@ public sealed class ViewerServerTabFirstRefreshTests
         Assert.Equal((gone ? 7105 : 7104, passesExpected), (picked, passes));
     }
 
+    /// <summary>#13676: another server is picked while the shell re-reads the server list for the FinOps tab. No load runs yet, so that server is read once.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APickDuringTheServerListRead_ReadsThatServerOnce(bool bySidebar)
+    {
+        RunThemed(async () =>
+        {
+            /* A list read that fails keeps the picker. */
+            using var store = new HeldStore { Failing = ViewerDataService.ServersSql };
+            var service = new ViewerDataService(store.ConnectionString);
+            var w = Shell();
+            var finOps = (FinOpsTab)w.FindName("FinOpsContent");
+            finOps.Initialize(service, null);
+            finOps.SetServers([new DarlingServer(7106, "left", "left", true, 16), new DarlingServer(7107, "picked", "picked", true, 16)], 7106, keepSelection: false);
+            ((TabControl)finOps.FindName("FinOpsSubTabControl")).SelectedIndex = 8;
+            ((TabControl)w.FindName("MainTabs")).SelectedItem = w.FindName("FinOpsTab");
+            typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, service);
+            var status = new List<string>();
+            var said = new TaskCompletionSource();
+            finOps.StatusChanged += line =>
+            {
+                status.Add(line);
+                said.TrySetResult();
+            };
+            Task Refresh() => (Task)typeof(MainWindow).GetMethod("RefreshVisibleAsync", Instance)!.Invoke(w, null)!;
+
+            var held = store.Hold();
+            var lane = Refresh();
+            await held.Reached;
+            if (bySidebar)
+            {
+                finOps.SelectServer(7107);
+                await Refresh();
+            }
+            else
+            {
+                var picker = (ComboBox)finOps.FindName("ServerSelector");
+                picker.SelectedItem = picker.Items[1];
+            }
+
+            store.LetThrough();
+            held.Open();
+            await lane;
+            await said.Task;
+            var running = typeof(FinOpsTab).GetField("_refreshInFlight", Instance)!;
+            while ((bool)running.GetValue(finOps)!)
+            {
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            }
+
+            Assert.StartsWith("picked: refreshed", Assert.Single(status), StringComparison.Ordinal);
+        });
+    }
+
     private static T Field<T>(MainWindow w, string name) => (T)typeof(MainWindow).GetField(name, Instance)!.GetValue(w)!;
 
     /// <summary>The name a failed tab load is reported under: a server tab's display name, any other tab's header text, "tab" for a header with no text.</summary>

@@ -181,7 +181,10 @@ public partial class ViewerServerTab : IDisposable
         var trendTask = Timed(timer, "TempDB trend read", _dataService.GetTempDbTrendAsync(_server.ServerId, startUtc, endUtc));
         var fileIoTask = Timed(timer, "TempDB file I/O read", _dataService.GetTempDbFileIoTrendAsync(_server.ServerId, startUtc, endUtc));
         /* #8881: who holds the oldest open tempdb log transaction as of the chart's newest collection. */
-        var holderTask = Timed(timer, "TempDB log holder read", _dataService.GetNewestTempDbLogHolderAsync(_server.ServerId, startUtc, endUtc));
+        var holderTask = TempDbLogHolderLine.CaptionOrUnreadAsync(
+            Timed(timer, "TempDB log holder read", _dataService.GetNewestTempDbLogHolderAsync(_server.ServerId, startUtc, endUtc)),
+            ex => ViewerLogger.Warn("ViewerServerTab", $"TempDB log holder: the read failed, so it is shown as not known | {ex.GetType().Name}: {ex.Message}"),
+            ViewerReadScope.Current);
         var trend = await trendTask;
         var fileIo = await fileIoTask;
         var holder = await holderTask;
@@ -191,7 +194,7 @@ public partial class ViewerServerTab : IDisposable
         ClientStep(timer, "TempDB usage chart draw", () =>
         {
             RenderTempDbUsageChart(trend, startUtc, endUtc);
-            ViewerChartCards.SetSubtitle(TempDbChart, TempDbLogHolderLine.BuildShort(holder), TempDbLogHolderLine.Build(holder, includeLogin: true));
+            ViewerChartCards.SetSubtitle(TempDbChart, holder.Short, holder.Full);
         });
         ClientStep(timer, "TempDB size chart draw", () => RenderTempDbSizeChart(trend, startUtc, endUtc));
         ClientStep(timer, "TempDB file I/O chart draw", () => RenderTempDbFileIoChart(fileIo, startUtc, endUtc));

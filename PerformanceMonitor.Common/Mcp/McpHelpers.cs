@@ -179,6 +179,23 @@ internal static class McpHelpers
         return root.ToJsonString(JsonOptions);
     }
 
+    /// <summary>Adds each flag that is true to the end of a reply. A false one stays out.</summary>
+    public static string WithTrueFlags(string json, params (string Name, bool Value)[] flags)
+    {
+        if (!flags.Any(f => f.Value))
+        {
+            return json;
+        }
+
+        var root = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+        foreach (var (name, _) in flags.Where(f => f.Value))
+        {
+            root[name] = true;
+        }
+
+        return root.ToJsonString(JsonOptions);
+    }
+
     /// <summary>
     /// #6254: adds <c>read_source</c> to the <c>collectors</c> rows of a <c>get_collection_health</c> reply
     /// (<paramref name="readSources"/> maps collector name to where its newest run read from).

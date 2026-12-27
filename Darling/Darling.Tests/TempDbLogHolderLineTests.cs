@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Threading.Tasks;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -25,6 +26,20 @@ public sealed class TempDbLogHolderLineTests
     private static TempDbLogHolder Holder(
         int? session = 87, string? login = "app_user", string? program = "MyApp", TimeSpan? open = null, long? bytes = 3435973837, string? reason = "NOTHING") =>
         new(AsOf, session, login, program, open is null ? null : AsOf - open.Value, bytes, reason);
+
+    /// <summary>#13660: a failed holder read never costs the chart: it is logged, and the caption is neither empty nor a holder.</summary>
+    [Fact]
+    public async Task AHolderThatCannotBeRead_IsLoggedAndSaidAsNotKnown()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var logged = new List<Exception>();
+
+        var unread = await TempDbLogHolderLine.CaptionOrUnreadAsync(Task.FromException<TempDbLogHolder?>(new TimeoutException()), logged.Add, ct);
+        Assert.Contains("not known", unread.Short, StringComparison.Ordinal);
+        Assert.IsType<TimeoutException>(Assert.Single(logged));
+
+        Assert.Equal((null, null), await TempDbLogHolderLine.CaptionOrUnreadAsync(Task.FromResult<TempDbLogHolder?>(null), logged.Add, ct));
+    }
 
     [Fact]
     public void AHolder_ReadsAsOneSentence_WithSessionLoginProgramAgeAndLogUsed()

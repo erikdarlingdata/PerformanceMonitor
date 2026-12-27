@@ -36,11 +36,14 @@ export function pgPatroniNote(data) {
   if (data.stale === true) lines.push("Last read " + localTime(data.collected_at) + ", more than 5 minutes ago.");
   else if (data.collected_at) lines.push("Read at " + localTime(data.collected_at) + ".");
   if (data.last_error) lines.push(data.last_error);
+  if (data.last_error_read_failed === true) lines.push("The newest run could not be read, so its error is not known.");
   return lines.length ? lines.join(" ") : null;
 }
 
 const patroniOlderHidden = "Older promotions are not shown.";
 const patroniHistoryFailed = "The newest read of the promotion history failed.";
+const patroniHistoryUnread = "The newest history run could not be read, so promotions can be missing.";
+const patroniPromotionsUnread = "The promotion history could not be read.";
 
 export const PG_PATRONI_PANELS = [
   {
@@ -62,13 +65,21 @@ export const PG_PATRONI_PANELS = [
     viz: "table",
     rowsKey: "promotions",
     columns: PG_PATRONI_PROMOTION_COLUMNS,
-    noteFrom: (data) => (data && (data.history_error || (data.promotions_truncated === true ? patroniOlderHidden : null))) || null,
+    noteFrom: (data) => {
+      if (!data) return null;
+      if (data.history_error) return data.history_error;
+      const lines = [];
+      if (data.promotions_read_failed === true) lines.push(patroniPromotionsUnread);
+      else if (data.history_error_read_failed === true) lines.push(patroniHistoryUnread);
+      if (data.promotions_truncated === true) lines.push(patroniOlderHidden);
+      return lines.join(" ") || null;
+    },
     noteShort: (data) => (!data || !data.history_error ? null
       : data.promotions_truncated === true ? patroniHistoryFailed + " " + patroniOlderHidden : patroniHistoryFailed),
     noteQuiet: true,
     hideWhenNotCollected: true,
     emptyText: "No promotion is stored.",
-    noRowsFrom: (data) => (data && data.history_error ? "The promotion history is unknown." : null),
+    noRowsFrom: (data) => (data && (data.history_error || data.history_error_read_failed === true || data.promotions_read_failed === true) ? "The promotion history is unknown." : null),
     span: 2,
   },
 ];

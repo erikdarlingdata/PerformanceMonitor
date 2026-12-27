@@ -79,6 +79,7 @@ public sealed class ViewerPostgresPgBouncerTests
         var shared = DarlingPgBouncerReader.SharedPorts([new("a:6432", "ok", null, null, 1, 1, 1, at, SharesPort: true)]);
 
         Assert.Equal(("", (string?)null), PgDisplay.BouncerTopNote(null, "", null));
+        Assert.NotEqual("", PgDisplay.BouncerTopNote(null, "", null, runRead: false).Text);
         Assert.Contains("so_reuseport", PgDisplay.BouncerTopNote(null, "", shared).Text, StringComparison.Ordinal);
         Assert.Contains("so_reuseport", PgDisplay.BouncerTopNote(new(false, "why", "line", at), "", shared).Text, StringComparison.Ordinal);
         Assert.Equal("", PgDisplay.BouncerPoolsNote(5, 5, null));

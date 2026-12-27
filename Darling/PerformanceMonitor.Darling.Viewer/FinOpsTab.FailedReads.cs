@@ -111,6 +111,7 @@ public partial class FinOpsTab
         [FinOpsRecommendationsDataGrid] = new(FinOpsRecommendationsSubTabIndex, FinOpsRecommendationsNoDataMessage, null, () =>
         {
             HideNote(FinOpsRecommendationsSecondaryNote);
+            FinOpsRecommendationsNoCostNote.Visibility = Visibility.Collapsed;
             EmptyRows(_finopsRecommendationsFilterMgr);
         }),
     };

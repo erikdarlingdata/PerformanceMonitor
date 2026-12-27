@@ -110,12 +110,13 @@ internal sealed class FinOpsLoadSequence
 
     /// <summary>One read of the load <paramref name="token"/>: applies the answer only while no later load began (#13050) and
     /// <paramref name="stillPicked"/> holds (#13605). A failure of a load that still counts runs <paramref name="failed"/> and
-    /// reaches the caller, any other is dropped. Reads that share a token each keep their own answer and failure.</summary>
+    /// reaches the caller, any other is dropped, and so is all of a load whose <see cref="ViewerReadScope"/> was cancelled (#13676). Reads that share a token each keep their own answer and failure.</summary>
     /// <returns>True when the answer was applied, false when it or its failure was dropped.</returns>
     internal async System.Threading.Tasks.Task<bool> ApplyAsync<T>(
         int token, Func<System.Threading.Tasks.Task<T>> read, Action<T> apply, Func<bool>? stillPicked = null, Action? failed = null)
     {
-        bool Counts() => IsCurrent(token) && stillPicked?.Invoke() != false;
+        var scope = ViewerReadScope.Current;
+        bool Counts() => !scope.IsCancellationRequested && IsCurrent(token) && stillPicked?.Invoke() != false;
 
         try
         {

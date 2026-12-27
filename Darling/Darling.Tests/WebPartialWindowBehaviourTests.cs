@@ -114,6 +114,8 @@ public sealed class WebPartialWindowBehaviourTests
         var r = Run();
         Assert.Null(S(r, "activeStat"));
         Assert.Null(S(r, "notCut"));
+        Assert.Null(S(r, "allRowsShown"));
+        Assert.False(r.GetProperty("allRowsShownIsPartial").GetBoolean());
         Assert.Null(S(r, "rankedByOther"));
         Assert.Null(S(r, "rankedByFigure")); /* #13459: the highest rows of the window, not its newest */
         Assert.Null(S(r, "noOldest"));
