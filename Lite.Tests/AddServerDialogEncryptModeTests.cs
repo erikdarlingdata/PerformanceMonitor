@@ -50,6 +50,7 @@ public sealed class AddServerDialogEncryptModeTests
     [InlineData("optional")]
     [InlineData("Optional")]
     [InlineData("SomethingElse")]
+    [InlineData("")]
     public void AnEditThatLeavesTheBox_SavesTheStoredWord(string stored)
     {
         var shown = ServerEntryRules.EncryptBoxIndexFor(stored);

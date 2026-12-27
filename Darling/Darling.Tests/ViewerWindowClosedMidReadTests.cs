@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -162,12 +163,68 @@ public sealed class ViewerWindowClosedMidReadTests
         Assert.True(closed);
     });
 
+    /// <summary>A write that was sent keeps Edit Server open until its answer, so a refusal is read.</summary>
+    [Fact]
+    public void AddServer_ClosedDuringItsWrite_StaysToShowTheRefusal() => WithTheme(async dir =>
+    {
+        await using var data = new ViewerDataService(UnreachableStore);
+        var secrets = new NoSecrets();
+        var servers = new ViewerServerStore(Path.Combine(dir, "servers.json"), secrets);
+        var row = new MonitoredServerRow { ServerId = 7, Name = "Before", Host = "sql01", Auth = "integrated", EncryptMode = "Mandatory" };
+        var write = new TaskCompletionSource<string?>();
+        var dialog = new AddServerDialog(data, servers, new ViewerProfileStore(servers, Path.Combine(dir, "profiles.json"), secrets), row, isFavorite: false)
+        {
+            ReadOccupant = _ => Task.FromResult<MonitoredServerRow?>(null),
+            WriteServer = _ => write.Task,
+        };
+        StaTestThread.ShowOffScreen(dialog);
+
+        Raise(dialog, "SaveButton_Click");
+        await StaysOpenUntil(dialog, () => write.SetResult("refused"));
+        Assert.Equal(("refused", true), (dialog.StatusText.Text, dialog.SaveButton.IsEnabled));
+    });
+
+    [Fact]
+    public void ExcludedDatabases_ClosedDuringItsWrite_StaysToShowTheRefusal() => WithTheme(async _ =>
+    {
+        await using var data = new ViewerDataService(UnreachableStore);
+        var write = new TaskCompletionSource();
+        var dialog = new ExcludedDatabasesDialog(data, new MonitoredServerRow { ServerId = 7, Name = "S", Host = "sql01" }, "S") { WriteList = (_, _) => write.Task };
+        /* An unreachable store loads an empty list, and Save is refused until that list is shown. */
+        var loaded = new TaskCompletionSource();
+        DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(ItemsControl))
+            .AddValueChanged(dialog.DatabasesItemsControl, (_, _) => loaded.TrySetResult());
+        StaTestThread.ShowOffScreen(dialog);
+        await loaded.Task;
+        await Idle();
+
+        Raise(dialog, "Save_Click");
+        await StaysOpenUntil(dialog, () => write.SetException(new InvalidOperationException("refused")));
+        Assert.Equal(("Failed to save: refused", true), (dialog.StatusText.Text, dialog.SaveButton.IsEnabled));
+    });
+
+    /// <summary>Closes the window while its write is held, then answers the write. The window closes only after that.</summary>
+    private static async Task StaysOpenUntil(Window window, Action answer)
+    {
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        window.Close();
+        Assert.False(closed);
+
+        answer();
+        await Idle();
+        Assert.False(closed);
+        window.Close();
+        Assert.True(closed);
+    }
+
     /// <summary>#13516: a new display name leaves the stored encryption word alone, and the test connects with it too.</summary>
     [Theory]
     [InlineData("mandatory", 1)]
     [InlineData("STRICT", 2)]
     [InlineData("optional", 0)]
     [InlineData("SomethingElse", 1)]
+    [InlineData("", 1)]
     public void ARenamedServer_KeepsItsStoredEncryption(string stored, int shown) => WithTheme(async dir =>
     {
         await using var data = new ViewerDataService(UnreachableStore);

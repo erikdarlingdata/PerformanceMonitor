@@ -260,6 +260,11 @@ public partial class AgentChangesTab : UserControl
             return;
         }
 
+        if (Window.GetWindow(this).IsGone())
+        {
+            return;
+        }
+
         var ask = MessageBox.Show(Window.GetWindow(this), ConfirmText(shown), "Undo plan change", MessageBoxButton.OKCancel, MessageBoxImage.Question);
         if (ask != MessageBoxResult.OK)
         {

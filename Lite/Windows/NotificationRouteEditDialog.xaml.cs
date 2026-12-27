@@ -44,6 +44,9 @@ public partial class NotificationRouteEditDialog : Window
     private readonly ComboBoxItem _wildcardItem = new() { Content = WildcardChoice, Tag = NotificationRoute.WildcardMatch };
     private readonly bool _built;
 
+    /* A save in flight keeps the window open, so its answer has somewhere to show (#13503). */
+    private bool _saving;
+
     internal NotificationRouteEditDialog(
         IReadOnlyList<RouteScopeOption> scopeOptions,
         Func<NotificationRoute, Task<bool>> save,
@@ -56,6 +59,7 @@ public partial class NotificationRouteEditDialog : Window
         /* The form scrolls above a pinned Save and Cancel when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
+        Closing += (_, e) => e.Cancel |= _saving;
         _save = save;
         _generateKey = generateKey;
         _removeKey = removeKey;
@@ -449,7 +453,19 @@ public partial class NotificationRouteEditDialog : Window
         SaveButton.IsEnabled = false;
         try
         {
-            if (!await _save(BuildRoute()))
+            var route = BuildRoute();
+            bool saved;
+            _saving = true;
+            try
+            {
+                saved = await _save(route);
+            }
+            finally
+            {
+                _saving = false;
+            }
+
+            if (!saved)
             {
                 ShowInline("This route no longer exists. Close this dialog and reopen the list.");
                 return;

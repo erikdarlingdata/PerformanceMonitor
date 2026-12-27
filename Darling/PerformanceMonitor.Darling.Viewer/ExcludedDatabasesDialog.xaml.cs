@@ -65,8 +65,18 @@ public partial class ExcludedDatabasesDialog : Window
                 + "* matches any run of characters, so archive_* skips every database whose name starts with archive_.";
         }
 
+        WriteList = (names, read) => _xeSessionsMode
+            ? _dataService.SetMonitoredServerXeSessionDatabasesAsync(_row.ServerId, names, read: read)
+            : _dataService.SetMonitoredServerExcludedDatabasesAsync(_row.ServerId, names, read: read);
+        Closing += (_, e) => e.Cancel |= _writing;
         Loaded += async (_, _) => await LoadAsync();
     }
+
+    /* A write in flight keeps the window open, so its answer has somewhere to show (#13503). */
+    private bool _writing;
+
+    /// <summary>The write behind Save: the checked names, and the stored list they replace. Settable for tests.</summary>
+    internal Func<List<string>, List<string>, Task> WriteList { get; set; }
 
     /// <summary>#7639: true when the dialog edits the Extended Events session databases instead of the excluded databases.</summary>
     private readonly bool _xeSessionsMode;
@@ -254,13 +264,18 @@ public partial class ExcludedDatabasesDialog : Window
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            if (_xeSessionsMode)
+            _writing = true;
+            try
             {
-                await _dataService.SetMonitoredServerXeSessionDatabasesAsync(_row.ServerId, names, read: read);
+                await WriteList(names, read);
             }
-            else
+            finally
             {
-                await _dataService.SetMonitoredServerExcludedDatabasesAsync(_row.ServerId, names, read: read);
+                _writing = false;
+            }
+
+            if (!_xeSessionsMode)
+            {
                 _row.ExcludedDatabases = names;
             }
 
