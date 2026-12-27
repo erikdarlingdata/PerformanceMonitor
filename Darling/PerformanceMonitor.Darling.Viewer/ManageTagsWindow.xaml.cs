@@ -112,6 +112,7 @@ public partial class ManageTagsWindow : Window
     public ManageTagsWindow(ViewerDataService dataService, IReadOnlyList<DarlingServer> servers)
     {
         InitializeComponent();
+        Closed += (_, _) => _reloads.Begin();
 
         _dataService = dataService;
         ReadTags = async () => (await _dataService.GetServerTagsAsync(), await _dataService.GetServerTagAssignmentsAsync());
@@ -467,9 +468,13 @@ public partial class ManageTagsWindow : Window
                 }
             }
 
-            foreach (var item in _serverItems)
+            /* #13606: the boxes belong to the tag that is selected now, which can be another one than the tag that was saved. */
+            if (_selectedNode?.Tag.Id == tagId)
             {
-                item.IsChecked = assign;
+                foreach (var item in _serverItems)
+                {
+                    item.IsChecked = assign;
+                }
             }
 
             ChangedAny = true;

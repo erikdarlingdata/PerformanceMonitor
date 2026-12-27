@@ -92,4 +92,31 @@ public sealed class ManageTagsOlderAnswerTests
 
         Assert.True(Assert.Single(window.ServerCheckList.ItemsSource.Cast<ServerCheckItem>()).IsChecked);
     });
+
+    [Fact]
+    public void CheckAllThatEndsAfterAnotherTagIsPicked_DoesNotTickItsBoxes() => OnWindow(async (window, reads) =>
+    {
+        var opening = Reload(window);
+        reads[0].SetResult(([One, Two], []));
+        await opening;
+        void Pick(string name)
+        {
+            typeof(ManageTagsWindow).GetField("_selectedNode", Private)!.SetValue(window, window.TagTree.ItemsSource.Cast<TagNode>().Single(n => n.Tag.Name == name));
+            typeof(ManageTagsWindow).GetMethod("RefreshMembers", Private)!.Invoke(window, null);
+        }
+
+        bool Ticked() => Assert.Single(window.ServerCheckList.ItemsSource.Cast<ServerCheckItem>()).IsChecked;
+        var save = new TaskCompletionSource();
+        window.SaveAssignment = (_, _, _) => save.Task;
+
+        Pick("One");
+        var checkAll = (Task)typeof(ManageTagsWindow).GetMethod("BulkSetAsync", Private)!.Invoke(window, [true])!;
+        Pick("Two");
+        save.SetResult();
+        await checkAll;
+
+        Assert.False(Ticked());
+        Pick("One");
+        Assert.True(Ticked());
+    });
 }
