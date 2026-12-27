@@ -2059,6 +2059,34 @@ public sealed class AlertEngineTests
     }
 
     /// <summary>
+    /// The PostgreSQL checks keep their watermark and wait marks in the rows of the same names. After a restart the engine neither opens and
+    /// clears an alert from them nor saves over them.
+    /// </summary>
+    [Theory]
+    [InlineData("Blocking Detected")]
+    [InlineData("Deadlocks Detected")]
+    public async Task EventAlerts_OfAPostgreSqlServer_AreLeftToItsOwnChecks(string metric)
+    {
+        var h = new Harness();
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, null, 1);
+        h.StateStore.EdgeWatermarks[(Key, metric)] = 3;
+        h.StateStore.EdgeWatermarks[(Key, AlertEngine.BlockingLongWaitMetric)] = 70;
+        h.StateStore.EdgeWatermarks[(Key, AlertEngine.BlockingCountWaitMetric)] = 80;
+        var rows = h.StateStore.EdgeWatermarks.ToList();
+
+        var engine = h.Build();
+        foreach (var minutes in new[] { 0, 10, 31, 31 })
+        {
+            h.Now = h.Now.AddMinutes(minutes);
+            await engine.EvaluateServerAsync(Harness.Snapshot() with { IsPostgreSql = true });
+        }
+
+        Assert.Empty(h.Resolutions);
+        Assert.Empty(h.StateStore.SavedEdge);
+        Assert.Equal(rows, h.StateStore.EdgeWatermarks.ToList());
+    }
+
+    /// <summary>
     /// A new blocking episode of waits that do not page keeps the old alert open, across a restart too. It ends with one Cleared, and the next
     /// new wait pages even when it takes the place of another one, so that the count does not rise.
     /// </summary>

@@ -196,6 +196,11 @@ public sealed class StatementScrubEndToEndLiveTests
             await runner.RunAsync(DeadlocksCollector.Instance, Server(CollectDeadlocksId, azure: true), ct);
             Assert.True(Reads().DatabaseReads!["alpha"] > alphaRead);
             Assert.True(EventAlertStanding.ReadAfter([Reads()], "beta", before));
+
+            var both = Reads().NewestRun;
+            await runner.RunAsync(DeadlocksCollector.Instance, Server(CollectDeadlocksId, azure: false), ct);
+            Assert.Null(Reads().DatabaseReads);
+            Assert.True(Reads().NewestRun > both);
             bodySucceeded = true;
         }
         finally

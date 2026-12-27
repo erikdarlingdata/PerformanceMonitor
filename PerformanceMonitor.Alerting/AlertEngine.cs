@@ -659,6 +659,12 @@ public sealed partial class AlertEngine
         _readFailures?.RecordPass(key);
 
         await EnsureEscalationSeededAsync(key, now, alertCooldown, ct);
+        /* #13784: a PostgreSQL server's own blocking and deadlock checks load and save these rows. */
+        if (!snapshot.IsPostgreSql)
+        {
+            await EnsureCountWatermarksSeededAsync(key, ct);
+        }
+
         await EnsureWatermarksSeededAsync(key, ct);
 
         await CheckCpuAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
@@ -667,8 +673,12 @@ public sealed partial class AlertEngine
         IReadOnlyList<string> blockingDeadlockExcluded = snapshot.SeparatelyMonitoredDatabases is { Count: > 0 } separate
             ? _settings.ExcludedDatabases.Concat(separate).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
             : _settings.ExcludedDatabases;
-        await CheckBlockingAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, snapshot.IsAzureSqlDb, ct);
-        await CheckDeadlocksAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
+        if (!snapshot.IsPostgreSql)
+        {
+            await CheckBlockingAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, snapshot.IsAzureSqlDb, ct);
+            await CheckDeadlocksAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
+        }
+
         await CheckPoisonWaitsAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckRunnableQueueAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckWaitPileupAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);

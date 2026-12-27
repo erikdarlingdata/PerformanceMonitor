@@ -100,8 +100,6 @@ public sealed partial class AlertEngine
     /// </summary>
     private async Task EnsureWatermarksSeededAsync(string key, CancellationToken ct)
     {
-        await EnsureCountWatermarksSeededAsync(key, ct);
-
         /* #7295: each of these seeds is marked done only after its own load worked (a row or no row). A load that cannot read the
            store leaves its step open, the check that depends on it skips this sweep, and the load is tried again on the next. */
         await SeedStepAsync(key, FailedJobSeedStep, "failed-job watermark", async () =>
