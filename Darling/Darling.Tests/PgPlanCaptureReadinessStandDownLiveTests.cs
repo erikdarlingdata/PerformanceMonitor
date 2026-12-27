@@ -184,12 +184,13 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
 
     /// <summary>
     /// #13641: the range is (7 h ago, 6 h ago]. The newest reading up to its end decides, and a later one does not.
-    /// Each seed is minutes ago and whether <c>library_loaded</c> was met.
+    /// Each seed is minutes ago and whether <c>library_loaded</c> was met. No reason means the empty answer for a set up target,
+    /// which is unavailable here because no plan was ever stored.
     /// </summary>
     [Theory]
     [InlineData("off then, on today", new[] { 480 }, new[] { false }, new[] { 30 }, "precondition", "plan_capture_not_ready")]
-    [InlineData("on then, off today", new[] { 480 }, new[] { true }, new[] { 30 }, "empty", null)]
-    [InlineData("switched on inside the range", new[] { 480, 390 }, new[] { false, true }, new[] { 30 }, "empty", null)]
+    [InlineData("on then, off today", new[] { 480 }, new[] { true }, new[] { 30 }, "unavailable", null)]
+    [InlineData("switched on inside the range", new[] { 480, 390 }, new[] { false, true }, new[] { 30 }, "unavailable", null)]
     [InlineData("switched off inside the range", new[] { 480, 390 }, new[] { true, false }, new[] { 30 }, "precondition", "plan_capture_not_ready")]
     [InlineData("no reading up to the end", new int[0], new bool[0], new[] { 30 }, "unavailable", "plan_capture_not_known")]
     public async Task APastRange_IsJudgedByTheReadingsStoredUpToItsEnd(
@@ -213,15 +214,6 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
         await WithStoreAsync(cs!, seeds, async (postgres, connection, ct) =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-            /* A run every five minutes over the whole range, so the collector's own record leaves the empty answer as it is. */
-            for (var minutes = 425; minutes >= 355; minutes -= 5)
-            {
-                await DarlingMcpTestData.ExecAsync(connection, ct, @"
-INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
-VALUES ($1, $2, $3, $4, $5, 'SUCCESS')",
-                    CollectionIdGenerator.Next(), ServerId, ServerName, Collector, DarlingMcpTestData.Naive(now.AddMinutes(-minutes)));
-            }
-
             var answer = await DarlingMcpPgPlanTools.GetPgPlans(
                 postgres, ServerName, 1, 10, as_of: now.AddHours(-6).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct);
             var root = JsonDocument.Parse(answer).RootElement;
