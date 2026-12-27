@@ -530,10 +530,17 @@ public sealed class PgCompareWebBehaviourTests
 
         Assert.Contains(reads, a => a.End >= new DateTime(2026, 3, 3, 12, 0, 0, DateTimeKind.Utc)
             && a.End.AddHours(-a.Hours) <= new DateTime(2026, 3, 3, 11, 0, 0, DateTimeKind.Utc));
-        /* Four cells a row: newest first, and the change that both answers hold is listed once. */
-        var names = Strings(Config(r).GetProperty("cells")).Where((_, i) => i % 4 == 1);
+        /* Five cells a row: newest first, and the change that both answers hold is listed once. */
+        var names = Strings(Config(r).GetProperty("cells")).Where((_, i) => i % 5 == 1);
         Assert.Equal(new[] { "work_mem", "at_the_seam", "jit" }, names);
         Assert.Contains("newest 2", Config(r).GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void AChangedSetting_ShowsItsUnit()
+    {
+        var cells = Strings(Config(Run("page")).GetProperty("cells")).ToArray();
+        Assert.Equal(new[] { "16384", "32768", "8kB" }, cells[2..5]);
     }
 
     [Fact]

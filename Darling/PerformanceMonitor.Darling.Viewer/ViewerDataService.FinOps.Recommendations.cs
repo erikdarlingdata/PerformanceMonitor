@@ -121,7 +121,7 @@ public sealed partial class ViewerDataService
         string edition,
         int majorVersion,
         int cpuCount,
-        IReadOnlyList<string> tdeDbNames,
+        IReadOnlyList<string>? tdeDbNames,
         decimal monthlyCost,
         string agReplicaRole,
         bool isHadrEnabled)

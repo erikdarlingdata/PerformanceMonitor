@@ -61,7 +61,7 @@ globalThis.document = {
 };
 globalThis.window = globalThis;
 globalThis.location = { hash: "#/server/SRV1/cpu", pathname: "/", search: "", href: "http://localhost/", origin: "http://localhost" };
-globalThis.history = { pushState() {}, replaceState(a, b, url) { replaced.push(String(url)); }, back() {} };
+globalThis.history = { pushState() {}, replaceState(a, b, url) { if (String(url).split("?")[0] !== location.hash.split("?")[0]) replaced.push(String(url)); }, back() {} };
 globalThis.dispatchEvent = (e) => { events.push(e.type); return true; };
 globalThis.addEventListener = () => {};
 globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });

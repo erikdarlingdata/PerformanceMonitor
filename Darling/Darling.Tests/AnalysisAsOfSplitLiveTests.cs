@@ -493,6 +493,27 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
         Assert.Contains(block["entries"]!.AsArray(), e => e!["message"]!.GetValue<string>().Contains("stored after the window's end", StringComparison.Ordinal));
     }
 
+    /// <summary>#13435: raw reaches the end but starts two minutes before it, so the interval's own snapshot is gone and its table row counts.</summary>
+    [Fact]
+    public async Task ThePlanRegressionFact_OfAnAnchoredPass_CountsTheTableRow_AndSaysSo_WhereRawStartsJustBeforeTheEnd()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await SeedAsync(ct);
+        await SeedRegressionAsync(rig, ct);
+        var end = rig.End;
+        await rig.ExecAsync("DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time <= $2", ct,
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId },
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = end });
+        await rig.WriteAsync("Regular", 3, 31, end.AddMinutes(-10), end.AddMinutes(-5), 100, 5000, end.AddMinutes(-2), ct);
+        await SetCoverageAsync(rig, end.AddDays(-40), ct);
+
+        var read = await ReadAsync(rig, end);
+        Assert.True(read.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(read.Fact);
+        Assert.Equal(1, read.Fact!.Metadata["offender_count"]);
+        Assert.Contains(read.Pass.CollectionFailures, f => f.Family == CollectionFailure.FamilyOf("CollectPlanRegressionFactsAsync"));
+    }
+
     [Fact]
     public async Task ThePlanRegressionCaveat_OfAnAnchoredDailyRead_CountsOnlyTheRowsTheLiveHalfCarries()
     {

@@ -170,6 +170,12 @@ export function silenceBody(card) {
    which is also what the card's bell (is_silenced) tests. The reason is NOT part of the test: a rule made over MCP,
    by hand or with an edited reason still silences the whole server, so Unsilence has to remove it too. */
 function noPatterns(rule) {
+  /* #7040: a rule that repeats on a schedule mutes only inside its windows, so it is not a whole-server silence. */
+  return coversWholeServer(rule) && rule.recur_start_time == null;
+}
+
+/* A mute with no narrowing field, repeating or not. */
+function coversWholeServer(rule) {
   /* #5654: a rule limited to one external source mutes only that source's alerts, so it is not a whole-server silence. */
   return rule.metric_name == null
     && rule.external_source == null
@@ -178,8 +184,8 @@ function noPatterns(rule) {
     && rule.wait_type_pattern == null
     && rule.job_name_pattern == null
     && rule.client_app_pattern == null
-    /* #7040: a rule that repeats on a schedule mutes only inside its windows, so it is not a whole-server silence. */
-    && rule.recur_start_time == null;
+    /* #7083: a digest rule holds alerts for the daily digest and mutes none. */
+    && rule.action !== "digest";
 }
 
 /** A whole-server silence keyed on this server's id. Enabled/expiry are not part of the match (as on the desktop). */
@@ -196,6 +202,15 @@ export function isNameOnlyWholeServerSilence(rule, displayName) {
     && typeof displayName === "string"
     && rule.server_name.toLowerCase() === displayName.toLowerCase()
     && noPatterns(rule);
+}
+
+/* A repeating mute of the whole server whose window is open now. Unsilence leaves it (#13439). */
+function isOpenRepeatingMute(rule, serverId, displayName) {
+  return !!rule && rule.recur_start_time != null && rule.state === "active" && rule.in_window_now === true
+    && coversWholeServer(rule)
+    && (rule.server_id != null
+      ? rule.server_id === serverId
+      : String(rule.server_name).toLowerCase() === String(displayName).toLowerCase());
 }
 
 /** How long a write may take before the button is given back. A test shortens it. */
@@ -234,6 +249,7 @@ async function toggleSilence(card) {
   if (!confirmSilence(ask)) return;
   silencePending.add(id);
   silenceNotice = null;
+  let stillMuted = false;
   redrawCards();
   try {
     if (!silenced) {
@@ -244,6 +260,7 @@ async function toggleSilence(card) {
       if (read.kind === "error") throw new Error(read.message);
       const rules = (read.data && read.data.mute_rules) || [];
       const own = rules.filter((r) => isWholeServerSilence(r, id));
+      stillMuted = rules.some((r) => isOpenRepeatingMute(r, id, name));
       const nameOnly = rules.some((r) => isNameOnlyWholeServerSilence(r, name));
       for (const r of own) {
         const res = await withTimeout(deleteRule(r.id));
@@ -256,7 +273,9 @@ async function toggleSilence(card) {
       }
     }
     silenceOverride.set(id, { silenced: !silenced, at: Date.now() });
-    silenceNotice = { error: false, text: (silenced ? "Unsilenced '" : "Silenced '") + name + "'. The service applies it within a few seconds." };
+    silenceNotice = { error: false, text: stillMuted
+      ? "A repeating mute is still active for '" + name + "', so its alerts stay muted until the window ends. Change it on the Mute Rules page."
+      : (silenced ? "Unsilenced '" : "Silenced '") + name + "'. The service applies it within a few seconds." };
   } catch (e) {
     silenceNotice = { error: true, text: "Could not " + (silenced ? "unsilence" : "silence") + " '" + name + "': " + (e && e.message ? e.message : String(e)) };
   } finally {
@@ -1014,6 +1033,7 @@ function serverCard(c, store, own = true) {
         own ? silenceButton(c) : null,
       ]),
       statusLine,
+      c.repeating_mute_active ? el("div", { class: "status-line", "data-repeating-mute": "true", text: "Repeating mute active" }) : null,
       tagPills(c),
       metricBands(c, store),
     ]

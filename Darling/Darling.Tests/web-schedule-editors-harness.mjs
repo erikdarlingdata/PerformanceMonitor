@@ -1,7 +1,7 @@
 /* Runs the shipped Admin "Database States" and "Collector Schedules" tabs (wwwroot/js/pages/admin-schedules.js) with the real util.js on
    a small fake DOM and a scripted fetch, changes one row, saves, and prints what was drawn and sent as one line of JSON.
    WebScheduleEditorsBehaviourTests starts it as
-       node web-schedule-editors-harness.mjs <path to wwwroot/js> states|schedules */
+       node web-schedule-editors-harness.mjs <path to wwwroot/js> states|pending|schedules|databases|shorter|readonly */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -43,10 +43,17 @@ globalThis.fetch = async (url, init) => {
       can_edit: scenario !== "readonly",
       edit_note: scenario === "readonly" ? "No writes here." : null,
       allowed_states: ["ONLINE", "OFFLINE", "RESTORING", "IGNORE", "CLEAR"],
-      databases: [{ database_name: "Sales", current_state: "RESTORING", expected_state: "ONLINE", is_user_override: false }],
+      databases: [
+        { database_name: "Sales", current_state: "RESTORING", expected_state: scenario === "pending" ? null : "ONLINE", is_user_override: false },
+        ...(scenario === "pending" ? [{ database_name: "Learned", current_state: "ONLINE", expected_state: "ONLINE", is_user_override: false }] : []),
+      ],
     });
   }
   const collector = (name, enabled) => ({ collector: name, enabled, frequency_minutes: 1, run_at: "", retention_days: 30, default_retention_days: 30, databases: "", source: "Default" });
+  if (scenario === "databases") {
+    const scoped = (name, databases, inherited) => ({ ...collector(name, true), databases, databases_inherited: inherited, shared_databases: "app, crm" });
+    return reply({ can_edit: true, collectors: [scoped("wait_stats", "app, crm", true), scoped("query_store", "own", false), scoped("query_stats", "", false), scoped("file_io", "app, crm", true)] });
+  }
   return reply({ can_edit: scenario !== "readonly", edit_note: scenario === "readonly" ? "No writes here." : null, collectors: [collector("wait_stats", true), collector("query_store", false)] });
 };
 
@@ -56,7 +63,7 @@ try {
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   const mod = await import(pathToFileURL(path.join(scratch, "pages", "admin-schedules.js")).href);
   const body = new FakeNode("div");
-  const build = scenario === "states" || scenario === "readonly" ? mod.buildDatabaseStates : mod.buildCollectorSchedules;
+  const build = ["states", "pending", "readonly"].includes(scenario) ? mod.buildDatabaseStates : mod.buildCollectorSchedules;
   const draw = () => build(body, () => true, () => {});
   await draw();
 
@@ -78,6 +85,44 @@ try {
     await keep.fire("input");
     await action("save-schedules").fire("click");
     out.sentAfterNo = sent.length;
+    await action("save-schedules").fire("click");
+  } else if (scenario === "pending") {
+    const state = (name) => find((n) => n.tag === "select" && n.attrs["aria-label"] === "Expected state of " + name);
+    const choose = async (value) => { const box = state("Sales"); box.value = value; await box.fire("change"); };
+    const choices = (name) => state(name).children.map((o) => o.attrs.value ?? o.value);
+    out.shown = state("Sales").value;
+    out.choices = { Sales: choices("Sales"), Learned: choices("Learned") };
+    await choose("RESTORING");
+    await choose(out.shown);
+    await action("save-states").fire("click");
+    out.sentAfterPutBack = sent.length;
+    await choose("RESTORING");
+    await action("save-states").fire("click");
+  } else if (scenario === "databases") {
+    const scope = find((n) => n.tag === "select" && n.attrs["aria-label"] === "Scope");
+    scope.value = "SRV1";
+    await scope.fire("change");
+    await draw();
+    const row = (name) => rows().find((r) => r.attrs["data-collector"] === name);
+    const box = (name) => row(name).every((n) => n.attrs["data-field"] === "databases")[0];
+    const shared = (name) => row(name).every((n) => n.attrs["data-field"] === "databases_inherited")[0];
+    const type = async (name, text) => { const b = box(name); b.value = text; await b.fire("input"); };
+    const tick = async (name, on) => { const b = shared(name); b.checked = on; await b.fire("change"); };
+    const read = () => Object.fromEntries(["wait_stats", "query_store", "query_stats", "file_io"].map((n) => [n, (shared(n).checked ? "shared:" : "own:") + box(n).value]));
+    out.read = read();
+    /* Put back by hand and by the box: neither is an edit. */
+    await type("file_io", "app");
+    await type("file_io", "app, crm");
+    await tick("query_stats", true);
+    await tick("query_stats", false);
+    out.putBack = read();
+    await action("save-schedules").fire("click");
+    out.sentAfterPutBack = sent.length;
+    await type("wait_stats", "");
+    await tick("query_store", true);
+    /* The 60 s redraw keeps both choices. */
+    await draw();
+    out.edited = read();
     await action("save-schedules").fire("click");
   } else if (scenario === "states") {
     const box = find((n) => n.tag === "select" && n.attrs["aria-label"] === "Expected state of Sales");

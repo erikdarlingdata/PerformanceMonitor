@@ -152,11 +152,12 @@ public static class FinOpsRecommendationFigures
     /// non-basic <c>sys.availability_groups</c>, which Darling does not collect. A hosted Enterprise AG (role <c>Primary</c>) is
     /// effectively advanced, since Basic AGs are Standard-only, so primary role plus HADR stands in.
     /// </summary>
+    /// <param name="tdeDbNames">The databases that use TDE. Empty when none does, null when TDE was not read (#13429).</param>
     public static List<FinOpsRecommendation> EditionAudit(
         string edition,
         int majorVersion,
         int cpuCount,
-        IReadOnlyList<string> tdeDbNames,
+        IReadOnlyList<string>? tdeDbNames,
         decimal monthlyCost,
         string agReplicaRole,
         bool isHadrEnabled)
@@ -216,6 +217,19 @@ public static class FinOpsRecommendationFigures
                 Detail = "Since SQL Server 2019, TDE, compression, partitioning, columnstore and most other former Enterprise-only features are in Standard Edition. " +
                          "Before downgrading, check whether any other Enterprise-only feature is in use, such as Always On availability groups with multiple secondaries." + agDowngradeCaveat,
                 EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
+            });
+        }
+        else if (tdeDbNames is null)
+        {
+            recommendations.Add(new FinOpsRecommendation
+            {
+                Category = "Licensing",
+                Severity = "Low",
+                Confidence = "Low",
+                Finding = "Enterprise Edition: TDE use could not be checked",
+                Detail = "Whether a database uses Transparent Data Encryption (TDE) could not be checked, because no database configuration has been collected for this server. " +
+                         "On this version TDE needs Enterprise Edition, so check it before considering a downgrade. Enable the database_config collector to have it checked here." +
+                         agDowngradeCaveat
             });
         }
         else if (tdeDbNames.Count == 0)

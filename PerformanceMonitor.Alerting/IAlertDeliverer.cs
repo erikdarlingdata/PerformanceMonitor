@@ -52,7 +52,12 @@ public sealed record AlertOutcome(
     AlertSeverityLevel? Severity,
     string? ShortMessage = null,
     string? DisplayName = null,
-    AlertHold? Hold = null);
+    AlertHold? Hold = null)
+{
+    /// <summary>The subject (a pool, a member, a database) this fire is about, for a metric whose subjects clear one at a time (#13440).
+    /// Not its dedup key, which changes when the server is renamed. Null when one clear closes the whole metric.</summary>
+    public string? Subject { get; init; }
+}
 
 /// <summary>
 /// The record-and-send seam of the shared alert engine, called once per fired alert (with
