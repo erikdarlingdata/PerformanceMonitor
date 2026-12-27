@@ -26,6 +26,7 @@ public sealed class JobHistoryFailedReadTests
     {
         /* A store with no tables: every read throws. */
         var path = Path.Combine(Path.GetTempPath(), $"jobhistory-failed-{Guid.NewGuid():N}.duckdb");
+        using var store = new DuckDbInitializer(path);
         StaTestThread.Run(async () =>
         {
             var tab = new JobHistoryTab();
