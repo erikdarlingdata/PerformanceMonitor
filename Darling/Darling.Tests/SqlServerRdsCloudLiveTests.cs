@@ -483,22 +483,38 @@ public sealed class SqlServerRdsCloudLiveTests
         Assert.Null((await RangeAsync(store, 27, 21, ct)).GetProperty("events_note").GetString());
     });
 
-    /// <summary>#13524: the run log no longer holds the last clean run, so only the end of the lost time is known.</summary>
+    /// <summary>#13524: the last clean run, 65 days ago, is purged from the log, so only the end of the lost time is known: with refused runs in the log,
+    /// and with none, as a disabled server leaves it.</summary>
     [Fact]
     public Task AStopThatIsOlderThanTheRunLog_SaysThatEventsMayBeMissing_AndNamesNoStart() => WithStoreAsync(async (connection, store, ct) =>
     {
-        await SeedStopAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1 AND collection_time < $2",
-            ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-39.5)));
-        var to = await LoggedAsync(connection, 10, CollectorWatchRules.MaxCatchup(CloudEvents)!.Value, ct);
+        await SeedEventsAsync(connection, ct, (65, 65), (30, 42));
+        await SeedRunsAsync(connection, 59, 30, day => day == 30, ct);
+        var to = await LoggedAsync(connection, 30, CollectorWatchRules.MaxCatchup(CloudEvents)!.Value, ct);
 
-        var note = (await RangeAsync(store, 27, 21, ct)).GetProperty("events_note").GetString()!;
-        Assert.Contains(to, note, StringComparison.Ordinal);
-        Assert.Equal(2, note.Split(" UTC").Length);
+        foreach (var disabled in new[] { false, true })
+        {
+            if (disabled)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1 AND status <> 'SUCCESS'", ServerId);
+            }
 
-        /* A log that starts with a clean run shows no stop. */
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1 AND status <> 'SUCCESS'", ServerId);
-        Assert.Null((await RangeAsync(store, 27, 21, ct)).GetProperty("events_note").GetString());
+            var note = (await RangeAsync(store, 47, 41, ct)).GetProperty("events_note").GetString();
+            Assert.Contains(to, note, StringComparison.Ordinal);
+            Assert.Equal(2, note!.Split(" UTC").Length);
+        }
+    });
+
+    /// <summary>#13524: one failed run at the edge of the purged log is no stop, because the next run read what it missed.</summary>
+    [Fact]
+    public Task AFailedRunAtTheEdgeOfTheRunLog_GivesNoNote() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        await SeedEventsAsync(connection, ct, (77, 77));
+        await SeedRunsAsync(connection, 59, 0, day => day != 59, ct);
+
+        var answer = await RangeAsync(store, 80, 74, ct);
+        Assert.Single(answer.GetProperty("events").EnumerateArray());
+        Assert.Null(answer.GetProperty("events_note").GetString());
     });
 
     private const string CloudEvents = "instance_cloud_events";
@@ -518,14 +534,23 @@ public sealed class SqlServerRdsCloudLiveTests
     /// <summary>Clean runs 42 to 40 days ago, refused runs until the clean one 10 days ago, and an event 41 and one 22 days ago.</summary>
     private static async Task SeedStopAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-90)));
-        for (var day = 42; day >= 10; day--)
-        {
-            var clean = day is >= 40 or 10;
-            await InsertRunAsync(connection, CloudEvents, day * 24, rows: day is 41 or 10 ? 1 : 0, clean ? null : "Grant rds:DescribeEvents to the role.", ct, clean ? "SUCCESS" : "PERMISSIONS");
-        }
+        await SeedRunsAsync(connection, 42, 10, day => day is >= 40 or 10, ct);
+        await SeedEventsAsync(connection, ct, (41, 41), (10, 22));
+    }
 
-        foreach (var (stored, happened) in new[] { (41, 41), (10, 22) })
+    /// <summary>One run a day on a server added 90 days ago, refused where it is not clean.</summary>
+    private static async Task SeedRunsAsync(NpgsqlConnection connection, int fromDaysAgo, int toDaysAgo, Func<int, bool> clean, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-90)));
+        for (var day = fromDaysAgo; day >= toDaysAgo; day--)
+        {
+            await InsertRunAsync(connection, CloudEvents, day * 24, rows: 0, clean(day) ? null : "Grant rds:DescribeEvents to the role.", ct, clean(day) ? "SUCCESS" : "PERMISSIONS");
+        }
+    }
+
+    private static async Task SeedEventsAsync(NpgsqlConnection connection, CancellationToken ct, params (int StoredDaysAgo, int HappenedDaysAgo)[] events)
+    {
+        foreach (var (stored, happened) in events)
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, """
                 INSERT INTO collect.instance_cloud_events (collection_id, collection_time, server_id, server_name, event_time, source_type, source_id, event_kind, categories, message)

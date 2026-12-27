@@ -151,7 +151,7 @@ public static class CollectorWatchReader
         """;
 
     /// <summary>The gaps between good runs that are longer than $5, how far back a run reads, and whose unread part touches the range $3 to $4 (#13524):
-    /// $1 server_id, $2 collector. No start means that the log holds only runs that did not read before the end, while an event is stored from before the log.</summary>
+    /// $1 server_id, $2 collector. No start means that the log, which is kept from $6 on, has no good run for longer than $5, while an event is stored from before it.</summary>
     private static string LostSql(string eventsTable) => $$"""
         WITH good AS (
             (SELECT collection_time AS t
@@ -187,18 +187,8 @@ public static class CollectorWatchReader
         FROM gaps
         WHERE t - $5 > $3
         AND   ((p < $4 AND t - p > $5)
-            OR (p IS NULL AND EXISTS (
-                SELECT 1
-                FROM (
-                    SELECT collection_time AS t
-                    FROM collect.collection_log
-                    WHERE server_id = $1
-                    AND   collector_name = $2
-                    ORDER BY collection_time
-                    LIMIT 1
-                ) AS oldest
-                WHERE oldest.t < gaps.t
-                AND   EXISTS (SELECT 1 FROM collect.{{eventsTable}} AS e WHERE e.server_id = $1 AND e.collection_time < oldest.t))))
+            OR (p IS NULL AND t - $5 > $6
+                AND EXISTS (SELECT 1 FROM collect.{{eventsTable}} AS e WHERE e.server_id = $1 AND e.collection_time < $6)))
         ORDER BY t
         """;
 
@@ -284,9 +274,10 @@ public static class CollectorWatchReader
     private static async Task<IReadOnlyList<LostSpan>?> LostAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
+        var now = DateTime.UtcNow;
         /* A run up to now reaches back over a range that starts within its look back, so nothing in it can be lost. */
         if (!CloudEventsFirstLook.Serves(collectorName) || CollectorWatchRules.MaxCatchup(collectorName) is not { } reach
-            || startUtc + reach >= DateTime.UtcNow || CollectorCatalog.Find(collectorName) is not { } schema)
+            || startUtc + reach >= now || CollectorCatalog.Find(collectorName) is not { } schema)
         {
             return null;
         }
@@ -296,6 +287,7 @@ public static class CollectorWatchReader
         AddTimestamp(command, startUtc);
         AddTimestamp(command, endUtc);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = reach });
+        AddTimestamp(command, now.AddDays(-DarlingRetentionHorizons.CollectionLogRetentionDays));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var lost = new List<LostSpan>();
         while (await reader.ReadAsync(cancellationToken))
