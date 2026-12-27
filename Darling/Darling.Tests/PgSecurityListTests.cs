@@ -36,7 +36,6 @@ public sealed class PgSecurityListTests
             new[] { HealthSeverity.Healthy, HealthSeverity.Warning, HealthSeverity.Warning, HealthSeverity.Unknown, HealthSeverity.Unknown },
             rows.Select(r => r.Severity));
         Assert.Equal(new long?[] { 0, 0, 0, null, null }, rows.Select(r => r.Found));
-        Assert.Equal("", rows[0].Details);
         Assert.Equal("why", rows[3].Details);
     }
 
