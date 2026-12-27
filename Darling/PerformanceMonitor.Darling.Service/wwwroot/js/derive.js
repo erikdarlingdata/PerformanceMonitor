@@ -33,7 +33,7 @@ export function isScalar(value) {
 }
 
 /** False for a reply key that describes the read and is no figure, so the composer does not offer it (#13244). */
-export const isFigureKey = (key) => key !== "range_start_held" && key !== "first_sample_utc";
+export const isFigureKey = (key) => key !== "range_start_held" && key !== "first_sample_utc" && key !== "last_sample_utc";
 
 /** snake_case / lower_case key -> a Title Case label ("wait_type" -> "Wait Type"). */
 export function humanizeKey(key) {

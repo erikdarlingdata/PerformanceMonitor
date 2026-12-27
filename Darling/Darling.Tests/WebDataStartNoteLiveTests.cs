@@ -312,16 +312,20 @@ public sealed class WebDataStartNoteLiveTests
     /// <summary>#13250: one steady rate, with the earlier period held for the last part of its 6 hours, over the tools' real replies through the web
     /// read's wrapper. <paramref name="older"/>: the store holds samples from before the period too (#13455). An hour is too little for a window note.</summary>
     [Theory]
-    [InlineData(3, false)]
-    [InlineData(3, true)]
-    [InlineData(1, true)]
-    public async Task ASteadyLoad_IsAboutTheSameOnTheComparePage_WhenTheEarlierPeriodIsHeldInPart_AgainstDevPostgres(int missingHours, bool older)
+    [InlineData(3, 0, false)]
+    [InlineData(3, 0, true)]
+    [InlineData(1, 0, true)]
+    [InlineData(0, 3, true)]
+    [InlineData(2, 1, true)]
+    [InlineData(0, 1, true)]
+    public async Task ASteadyLoad_IsAboutTheSameOnTheComparePage_WhenTheEarlierPeriodIsHeldInPart_AgainstDevPostgres(int lateHours, int earlyHours, bool older)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await Store.CreateAsync(ct);
         const int id = -496772;
         const string name = "web-data-start-compare-part";
-        var held = store.End.AddHours(-12 + missingHours);
+        var missingHours = lateHours + earlyHours;
+        var held = store.End.AddHours(-12 + lateHours);
         var firstRow = older ? store.End.AddDays(-3) : held;
         /* Aurora has measured waits. A stock server has sampled ones, whose count grows from sample to sample. */
         var measured = missingHours == 3;
@@ -355,9 +359,15 @@ public sealed class WebDataStartNoteLiveTests
                 await copy.ExecuteNonQueryAsync(ct);
             }
 
-            if (older)
+            if (older && lateHours > 0)
             {
                 await store.CutAsync(table, id, store.End.AddHours(-12), held.AddMinutes(-1), ct);
+            }
+
+            if (earlyHours > 0)
+            {
+                /* #13575: the row where the later period starts stays, and the earlier period is asked to end just before it. */
+                await store.CutAsync(table, id, store.End.AddHours(-6 - earlyHours).AddMinutes(1), store.End.AddHours(-6).AddMinutes(-1), ct);
             }
         }
 
@@ -372,7 +382,7 @@ public sealed class WebDataStartNoteLiveTests
         foreach (var read in new[] { "get_pg_database_stats", "get_pg_io_stats", "get_pg_write_stats", "get_pg_top_queries", "get_pg_wait_stats", "get_pg_wait_sampling" })
         {
             replies[read] = (
-                (await store.AskWebAsync(read, name, 6, store.End.AddHours(-6), ct)).ToJsonString(),
+                (await store.AskWebAsync(read, name, 6, store.End.AddHours(-6).AddSeconds(earlyHours > 0 ? -1 : 0), ct)).ToJsonString(),
                 (await store.AskWebAsync(read, name, 6, store.End, ct)).ToJsonString());
         }
 
@@ -388,10 +398,11 @@ public sealed class WebDataStartNoteLiveTests
 
             Assert.Contains("about the same", text[section], StringComparison.Ordinal);
             Assert.DoesNotContain("+100%", text[section], StringComparison.Ordinal);
-            Assert.Contains("only part of the earlier period: its data starts at", text[section], StringComparison.Ordinal);
+            Assert.Contains("only part of the earlier period: its data " + (lateHours > 0 ? "starts at" : "ends at"), text[section], StringComparison.Ordinal);
+            Assert.Equal(earlyHours > 0, text[section].Contains("ends at", StringComparison.Ordinal));
         }
 
-        foreach (var (read, (earlier, _)) in replies.Where(r => r.Value.Earlier.Contains("window_start_utc", StringComparison.Ordinal)))
+        foreach (var (read, (earlier, _)) in replies.Where(r => r.Value.Earlier.Contains("data_start_utc", StringComparison.Ordinal) || r.Value.Earlier.Contains("first_sample_utc", StringComparison.Ordinal)))
         {
             Assert.False(JsonNode.Parse(earlier)!.AsObject().ContainsKey("range_start_held"), read);
         }
@@ -446,6 +457,34 @@ public sealed class WebDataStartNoteLiveTests
         /* An hour is too short for the check that the range is held. */
         Assert.Equal(!named && periodHours > 1, answer["range_start_held"]?.GetValue<bool>() == true);
         Assert.Null(answer["window_truncated"]);
+    }
+
+    /// <summary>#13575: the last sample is named when it is older than two of the collector's intervals and a twentieth of the period. The rows are
+    /// hourly and the range of 6 hours ends <paramref name="minutesAfter"/> after one of them.</summary>
+    [Theory]
+    [InlineData(2, null, false)]
+    [InlineData(40, null, true)]
+    [InlineData(40, 60, false)]
+    public async Task AnOldLastSample_IsNamed_ByTheCollectorsOwnInterval_AgainstDevPostgres(int minutesAfter, int? everyMinutes, bool named)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496774;
+        const string name = "web-data-start-early-end";
+        var last = store.End.AddHours(-2);
+        await store.SeedTableAsync("pg_database_stats", id, name, store.End.AddDays(-3), store.End.AddDays(-3), ct, lastRow: last);
+        if (everyMinutes is int minutes)
+        {
+            await using var set = store.DataSource.CreateCommand(
+                "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes) VALUES ($1, 'pg_database_stats', $2)");
+            set.Parameters.AddWithValue(id);
+            set.Parameters.AddWithValue(minutes);
+            await set.ExecuteNonQueryAsync(ct);
+        }
+
+        var answer = (await store.AskWebAsync("get_pg_database_stats", name, 6, last.AddMinutes(minutesAfter), ct)).AsObject();
+
+        Assert.Equal(named, answer.ContainsKey("last_sample_utc"));
     }
 
     /// <summary>#13455: a month asked of a server added three days ago, over each listed read that takes one: the note names that start.</summary>

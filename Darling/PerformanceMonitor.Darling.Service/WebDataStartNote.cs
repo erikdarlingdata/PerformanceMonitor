@@ -1052,6 +1052,7 @@ internal static class WebDataStartNote
             var windowEnd = probe.WindowEnd;
             var windowStart = windowEnd.AddHours(-hours);
             var lateSample = datesLateStart ? await LateStartAsync(postgres, tool, probe, windowStart, cancellationToken) : null;
+            var earlyEnd = datesLateStart ? await EarlyEndAsync(postgres, tool, probe, windowStart, cancellationToken) : null;
             DateTime? dataStart;
             var unnoted = result;
             if (CloudDataStart.Serves(tool))
@@ -1098,7 +1099,7 @@ internal static class WebDataStartNote
                 if (lateSample is { } sample)
                 {
                     AddInstants(payload, FirstSampleField, sample, windowStart, windowEnd);
-                    return payload.ToJsonString(McpHelpers.JsonOptions);
+                    return WithLastSample(payload.ToJsonString(McpHelpers.JsonOptions), earlyEnd, windowEnd);
                 }
 
                 /* An event on the page from before the coverage start shows that the range is not cut, whatever the tool says. */
@@ -1112,15 +1113,15 @@ internal static class WebDataStartNote
                    dates its own first sample sees a gap over the start, which the store's start does not. */
                 if (toolSaysCut || dataStart is null || dataStart > windowStart || IsNothingFoundStatus(tool, payload))
                 {
-                    return unnoted;
+                    return WithLastSample(unnoted, earlyEnd, windowEnd);
                 }
 
                 payload[RangeStartHeldField] = true;
-                return payload.ToJsonString(McpHelpers.JsonOptions);
+                return WithLastSample(payload.ToJsonString(McpHelpers.JsonOptions), earlyEnd, windowEnd);
             }
 
             AddDataStart(payload, start!.Value, windowStart, windowEnd);
-            return payload.ToJsonString();
+            return WithLastSample(payload.ToJsonString(), earlyEnd, windowEnd);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1137,13 +1138,36 @@ internal static class WebDataStartNote
     /// late, else null. Up to a twentieth of the window, a gap is too small to move an hourly rate.</summary>
     private static async Task<DateTime?> LateStartAsync(NpgsqlDataSource postgres, string tool, Probe probe, DateTime windowStart, CancellationToken cancellationToken)
     {
-        var twentieth = (probe.WindowEnd - windowStart) / 20;
-        var minimumGap = twentieth < DurationTrendRouting.TruncationSlack ? twentieth : DurationTrendRouting.TruncationSlack;
+        var minimumGap = MinimumGap(windowStart, probe.WindowEnd);
         return FirstRunReads.Contains(tool)
             ? await DataWindowFloor.FirstRunAfterGapAsync(
                 postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, minimumGap, StorageCommandDeadlines.McpReadSeconds, cancellationToken)
             : await DataWindowFloor.FirstSampleAfterGapAsync(
                 postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, minimumGap, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+    }
+
+    private static TimeSpan MinimumGap(DateTime windowStart, DateTime windowEnd)
+    {
+        var twentieth = (windowEnd - windowStart) / 20;
+        return twentieth < DurationTrendRouting.TruncationSlack ? twentieth : DurationTrendRouting.TruncationSlack;
+    }
+
+    /// <summary>#13575: the last sample or run in the window when it comes long before the end, else null. The limits are those of <see cref="LateStartAsync"/>.</summary>
+    private static Task<DateTime?> EarlyEndAsync(NpgsqlDataSource postgres, string tool, Probe probe, DateTime windowStart, CancellationToken cancellationToken) =>
+        DataWindowFloor.LastSampleBeforeGapAsync(
+            postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, MinimumGap(windowStart, probe.WindowEnd),
+            FirstRunReads.Contains(tool), StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+
+    private static string WithLastSample(string answer, DateTime? lastSample, DateTime windowEnd)
+    {
+        if (lastSample is not { } last || JsonNode.Parse(answer) is not JsonObject payload)
+        {
+            return answer;
+        }
+
+        payload[LastSampleField] = Instant(last);
+        payload[WindowEndField] = Instant(windowEnd);
+        return payload.ToJsonString(McpHelpers.JsonOptions);
     }
 
     private static void AddDataStart(JsonObject into, DateTime start, DateTime windowStart, DateTime windowEnd)
@@ -1333,6 +1357,10 @@ internal static class WebDataStartNote
     /// <summary>#13455: the first sample or run in the window, as a UTC instant, when it comes late enough to matter
     /// (<see cref="LateStartAsync"/>) and too early for a note. The compare page takes its hourly rates from it.</summary>
     internal const string FirstSampleField = "first_sample_utc";
+
+    /// <summary>#13575: the last sample or run in the window, as a UTC instant, when it comes long before the window's end
+    /// (<see cref="EarlyEndAsync"/>). The compare page ends the held time there.</summary>
+    internal const string LastSampleField = "last_sample_utc";
 
     /// <summary>Where the data starts, as a UTC instant: the coverage note's first field (<see cref="AddAsync"/>).</summary>
     internal const string DataStartField = "data_start_utc";
