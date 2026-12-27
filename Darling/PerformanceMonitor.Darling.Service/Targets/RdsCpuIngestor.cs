@@ -39,6 +39,9 @@ public sealed class RdsCpuIngestor
     /// <summary>The furthest back a run reads from an old watermark, whatever the schedule or however long the service was stopped.</summary>
     internal static readonly TimeSpan MaxReadWindow = PerformanceMonitor.Darling.Storage.DarlingPgCpuUtilizationReader.LongestCatchup;
 
+    /// <summary>How far before the newest stored sample a read starts, so a minute that is published after a newer one is still stored (#13409).</summary>
+    internal static readonly TimeSpan LateWindow = TimeSpan.FromMinutes(10);
+
     /// <summary>The run's note when the watermark is older than <see cref="MaxReadWindow"/>.</summary>
     internal const string ReadGapNote =
         "Performance Insights CPU was read for the last 24 hours only: the minutes between the last stored sample and that window "
@@ -370,7 +373,7 @@ public sealed class RdsCpuIngestor
     /// <c>serverless_capacity_acu</c>, so the two agree, and is NULL for a provisioned class.</para>
     /// </summary>
     internal static List<PgCpuUtilizationCollector.Row> BuildSamples(
-        IEnumerable<MetricKeyDataPoints>? metricList, DateTime? watermark)
+        IEnumerable<MetricKeyDataPoints>? metricList, DateTime? watermark, IReadOnlySet<DateTime>? stored = null)
     {
         /* PI returns a data point with a null Value for a period it has no sample for. IndexByMetric records
            nothing for it, so the column stays NULL — never a 0, which for a capacity ratio would read as
@@ -383,7 +386,7 @@ public sealed class RdsCpuIngestor
         }
 
         return cpu
-            .Where(p => !watermark.HasValue || p.Key > watermark.Value)
+            .Where(p => !watermark.HasValue || p.Key > watermark.Value || (stored is not null && !stored.Contains(p.Key)))
             .OrderBy(p => p.Key)
             .Select(p => new PgCpuUtilizationCollector.Row(
                 DateTime.SpecifyKind(p.Key, DateTimeKind.Utc),
@@ -453,8 +456,8 @@ public sealed class RdsCpuIngestor
     }
 
     /// <summary>
-    /// The Performance Insights read of one instance: its resource id, the watermark, then the samples newer than
-    /// it. The caller drops what is held for the instance when this throws (#9522).
+    /// The Performance Insights read of one instance: its resource id, the watermark, then the samples since
+    /// <see cref="LateWindow"/> before it that are not stored. The caller drops what is held for the instance when this throws (#9522).
     /// <para>For a cluster (<paramref name="clusterId"/>) the minutes before a failover come from the old writer, and the new one is never
     /// read for a time before it was the writer (#13408). The caller stores the returned span once the samples are written.</para>
     /// </summary>
@@ -473,25 +476,27 @@ public sealed class RdsCpuIngestor
         var now = DateTime.UtcNow;
         var startTime = watermark is not { } last
             ? now - LookbackWindow
-            : last > now - MaxReadWindow ? last : now - MaxReadWindow;
+            : last - LateWindow > now - MaxReadWindow ? last - LateWindow : now - MaxReadWindow;
+        var storedMinutes = watermark is null ? null : await store.TimeAsync(() => GetStoredMinutesAsync(serverId, startTime, cancellationToken));
         var gapNote = watermark.HasValue && watermark.Value <= now - MaxReadWindow ? ReadGapNote : null;
 
         using var pi = _piClientFactory(region, role);
 
         if (clusterId is null)
         {
-            return (BuildSamples(await ReadMetricsAsync(pi, dbiResourceId, startTime, now, cancellationToken), watermark), gapNote, null);
+            return (BuildSamples(await ReadMetricsAsync(pi, dbiResourceId, startTime, now, cancellationToken), watermark, storedMinutes), gapNote, null);
         }
 
-        var stored = await store.TimeAsync(() => RdsWaitInsightsIngestor.GetWriterSpanAsync(
+        var storedSpan = await store.TimeAsync(() => RdsWaitInsightsIngestor.GetWriterSpanAsync(
             _postgres, serverId, PgCpuUtilizationCollector.Instance.Name, cancellationToken));
         var span = await RdsWaitInsightsIngestor.FollowWriterAsync(
-            rds, clusterId, instanceId, stored, now, _lookups is not null, _logger, cancellationToken);
+            rds, clusterId, instanceId, storedSpan, now, _lookups is not null, _logger, cancellationToken);
         var samples = new List<PgCpuUtilizationCollector.Row>();
 
         if (span.Next is { } next)
         {
-            var unreadFrom = span.UntilUtc;
+            var unreadStart = watermark > startTime ? watermark.Value : startTime;
+            var unreadFrom = span.UntilUtc > unreadStart ? span.UntilUtc : unreadStart;
 
             if (startTime < span.UntilUtc)
             {
@@ -499,15 +504,21 @@ public sealed class RdsCpuIngestor
                 {
                     var oldResourceId = await ResourceIdAsync(span.Writer, new DescribedPerformanceInsights());
                     var old = await ReadMetricsAsync(pi, oldResourceId, startTime, span.UntilUtc, cancellationToken);
-                    samples.AddRange(BuildSamples(old, watermark).Where(row => row.SampleTime < span.UntilUtc));
+                    samples.AddRange(BuildSamples(old, watermark, storedMinutes).Where(row => row.SampleTime < span.UntilUtc));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException && !RdsWaitInsightsIngestor.IsPassing(ex))
                 {
                     _logger?.LogWarning(
                         "Performance Insights CPU of {Instance}, the writer of {Server} before the failover, could not be read: {Message}",
                         span.Writer, storageName, ex.Message);
-                    unreadFrom = startTime;
+                    unreadFrom = unreadStart;
                 }
+            }
+
+            if (span.Pending)
+            {
+                /* The start of the new writer's time is not known yet, so a later run reads it. */
+                return (samples, gapNote, span);
             }
 
             if (span.NextFromUtc > unreadFrom)
@@ -524,7 +535,7 @@ public sealed class RdsCpuIngestor
         if (ownedFrom < now)
         {
             var own = await ReadMetricsAsync(pi, dbiResourceId, ownedFrom, now, cancellationToken);
-            samples.AddRange(BuildSamples(own, watermark).Where(row => row.SampleTime >= span.FromUtc));
+            samples.AddRange(BuildSamples(own, watermark, storedMinutes).Where(row => row.SampleTime >= span.FromUtc));
         }
 
         return (samples, gapNote, span);
@@ -630,6 +641,27 @@ public sealed class RdsCpuIngestor
     internal sealed class DescribedPerformanceInsights
     {
         public bool? Enabled { get; set; }
+    }
+
+    /// <summary>The sample times stored since the start of a read.</summary>
+    private async Task<HashSet<DateTime>> GetStoredMinutesAsync(int serverId, DateTime since, CancellationToken cancellationToken)
+    {
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "SELECT sample_time FROM collect.pg_cpu_utilization WHERE server_id = $1 AND sample_time >= $2 AND collection_time >= $2", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        /* A whole minute earlier: the service can answer with the minute that the read starts in. */
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(since.AddMinutes(-1), DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var minutes = new HashSet<DateTime>();
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            minutes.Add(reader.GetDateTime(0));
+        }
+
+        return minutes;
     }
 
     private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)

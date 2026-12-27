@@ -226,11 +226,18 @@ public sealed class RdsWaitInsightsIngestor
 
                 for (var asked = 0; asked < limit; asked++)
                 {
-                    if (span is { Next: { } next } && (oldUnreadable || (span.UntilUtc <= end && span.UntilUtc - start < MinimumWindow)))
+                    if (oldUnreadable && span is { Pending: true })
                     {
-                        if (oldUnreadable || span.NextFromUtc > span.UntilUtc)
+                        break;
+                    }
+
+                    if (span is { Next: { } next, Pending: false } && (oldUnreadable || (span.UntilUtc <= end && span.UntilUtc - start < MinimumWindow)))
+                    {
+                        var ownerless = oldUnreadable || span.UntilUtc < start ? start : span.UntilUtc;
+
+                        if (oldUnreadable || span.NextFromUtc > ownerless)
                         {
-                            _failoverGapUnreported[serverId] = FailoverGapNote("waits", span.Writer, next, oldUnreadable ? start : span.UntilUtc, span.NextFromUtc);
+                            _failoverGapUnreported[serverId] = FailoverGapNote("waits", span.Writer, next, ownerless, span.NextFromUtc);
                         }
 
                         /* The new writer is never read for a time before it was the writer. */
@@ -439,19 +446,44 @@ public sealed class RdsWaitInsightsIngestor
     /// Which instance the Performance Insights readings of a cluster belong to (#13408). <paramref name="Writer"/> owns the time from <paramref name="FromUtc"/>,
     /// and was last seen as the writer at <paramref name="SeenUtc"/>. While a failover is being read, it owns the time up to
     /// <paramref name="UntilUtc"/> and <paramref name="Next"/> the time from <paramref name="NextFromUtc"/>. What lies between has no
-    /// known owner. <paramref name="Timed"/> says that AWS reported the time of the failover.
+    /// known owner. <paramref name="Timed"/> says that AWS reported the time of the failover. <paramref name="Pending"/> says that only its
+    /// start can be known yet, so the new writer is not read until a later run asked again.
     /// </summary>
     internal sealed record WriterSpan(
-        string Writer, DateTime FromUtc, DateTime SeenUtc, string? Next = null, DateTime UntilUtc = default, DateTime NextFromUtc = default, bool Timed = false);
+        string Writer, DateTime FromUtc, DateTime SeenUtc, string? Next = null, DateTime UntilUtc = default, DateTime NextFromUtc = default, bool Timed = false, bool Pending = false);
 
     private const string WriterStateKey = "writer";
 
     internal static string FailoverGapNote(string what, string oldWriter, string newWriter, DateTime from, DateTime to) => FormattableString.Invariant(
         $"Performance Insights {what} from {from:yyyy-MM-dd HH:mm:ss} to {to:yyyy-MM-dd HH:mm:ss} UTC were not read: the writer moved from {oldWriter} to {newWriter} in that time");
 
-    /// <summary>A throttled call or a fault inside AWS, which the next run can ask again.</summary>
-    internal static bool IsPassing(Exception ex) => ex is Amazon.Runtime.AmazonServiceException aws
-        && ((int)aws.StatusCode is 429 or >= 500 || aws.ErrorCode?.Contains("Throttl", StringComparison.OrdinalIgnoreCase) == true);
+    /// <summary>How long after a failover its end can still be missing from the events of AWS.</summary>
+    private static readonly TimeSpan FailoverEventDelay = TimeSpan.FromMinutes(10);
+
+    private static readonly string[] PassingCodes = { "Throttl", "ExpiredToken", "RequestExpired", "UnrecognizedClient", "InvalidClientTokenId" };
+
+    /// <summary>
+    /// A failure that says nothing about the instance, so the next run asks the same window again: no answer, a throttled call, a fault inside
+    /// AWS, or credentials that failed. Access denied is an answer, or one refused instance would stop the collector for a day.
+    /// </summary>
+    internal static bool IsPassing(Exception ex)
+    {
+        for (Exception? current = ex; current is not null; current = current.InnerException)
+        {
+            switch (current)
+            {
+                case AwsRoleAssumeException:
+                    return true;
+                case Amazon.Runtime.AmazonServiceException aws:
+                    return (int)aws.StatusCode is 0 or 429 or >= 500
+                        || PassingCodes.Any(code => aws.ErrorCode?.Contains(code, StringComparison.OrdinalIgnoreCase) == true);
+                case Amazon.Runtime.AmazonClientException or System.Net.Http.HttpRequestException or System.IO.IOException or TimeoutException:
+                    return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// The stored span brought up to <paramref name="writer"/>, the writer AWS names at <paramref name="now"/>. Without a time from AWS the
@@ -476,31 +508,47 @@ public sealed class RdsWaitInsightsIngestor
 
         var span = string.Equals(stored.Next, writer, StringComparison.Ordinal)
             ? stored
-            : stored with { Next = writer, UntilUtc = stored.Next is null ? stored.SeenUtc : stored.UntilUtc, NextFromUtc = now, Timed = false };
+            : stored with { Next = writer, UntilUtc = stored.Next is null ? stored.SeenUtc : stored.UntilUtc, NextFromUtc = now, Timed = false, Pending = false };
 
         if (span.Timed)
         {
             return span;
         }
 
+        /* While the end is awaited, NextFromUtc is the start of the failover, and its end is reported after that. */
+        var newest = span.Pending ? now : span.NextFromUtc;
+
         try
         {
             var events = await RdsEventsReader.ReadAsync(rds, isCluster: true, clusterId, span.SeenUtc, now, cancellationToken);
             var failovers = events
-                .Where(e => e.Kind == RdsEventKind.Failover && e.EventTimeUtc >= span.SeenUtc && e.EventTimeUtc <= span.NextFromUtc)
+                .Where(e => e.Kind == RdsEventKind.Failover && e.EventTimeUtc >= span.SeenUtc && e.EventTimeUtc <= newest)
                 .Select(e => e.EventTimeUtc)
                 .ToList();
 
             /* A failover reports its start and its end. No instance is the writer for sure between the two. */
-            return failovers.Count == 0
-                ? span
-                : span with { UntilUtc = stored.Next is null || stored.Next == writer ? failovers.Min() : span.UntilUtc, NextFromUtc = failovers.Max(), Timed = true };
+            if (failovers.Count == 0)
+            {
+                return Waited(span);
+            }
+
+            var timed = failovers.Count > 1 || now - failovers.Max() > FailoverEventDelay;
+
+            return span with
+            {
+                UntilUtc = stored.Next is null || stored.Next == writer ? failovers.Min() : span.UntilUtc,
+                NextFromUtc = failovers.Max(),
+                Timed = timed,
+                Pending = !timed,
+            };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger?.LogDebug("The time of the failover of {Cluster} could not be read: {Message}", clusterId, ex.Message);
-            return span;
+            return Waited(span);
         }
+
+        WriterSpan Waited(WriterSpan waiting) => waiting with { Pending = waiting.Pending && now - waiting.NextFromUtc <= FailoverEventDelay };
     }
 
     internal static async Task<WriterSpan?> GetWriterSpanAsync(

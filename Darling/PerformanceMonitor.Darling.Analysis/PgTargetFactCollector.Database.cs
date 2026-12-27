@@ -36,7 +36,8 @@ WITH differenced AS (
         temp_files    - LAG(temp_files)    OVER series AS raw_temp_files,
         temp_bytes    - LAG(temp_bytes)    OVER series AS raw_temp_bytes,
         deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
-        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @"
+             THEN extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) END AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
     FROM pg_database_stats
@@ -51,7 +52,7 @@ WITH differenced AS (
 sampled AS (
     /* #8156: a difference whose own interval is longer than the gap policy ($5) spans a collector outage. The
        coverage witness leaves those seconds out of the observed time, so the deltas leave the counters out too;
-       the row stays a sample and its reset stamp still counts. */
+       the row stays a sample and its reset stamp still counts. A step to another node has no interval (#13421). */
     SELECT
         database_name,
         collection_time,

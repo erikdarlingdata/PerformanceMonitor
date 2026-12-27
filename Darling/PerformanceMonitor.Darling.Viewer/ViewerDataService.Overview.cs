@@ -169,10 +169,11 @@ FROM
 (
     SELECT
         collection_time,
-        deadlocks - LAG(deadlocks) OVER (PARTITION BY database_name ORDER BY collection_time) AS raw_delta
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
     FROM pg_database_stats
     WHERE server_id = $1
     AND   collection_time >= $2
+    WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
 ) AS sampled";
 
     /// <summary>

@@ -76,7 +76,7 @@ public sealed class PgWaitInsightsLiveTests
         public override Task<DescribeDBInstancesResponse> DescribeDBInstancesAsync(
             DescribeDBInstancesRequest request, CancellationToken cancellationToken = default) =>
             Writer is not null && request.DBInstanceIdentifier == Deleted
-            ? Task.FromException<DescribeDBInstancesResponse>(new DBInstanceNotFoundException("gone"))
+            ? Task.FromException<DescribeDBInstancesResponse>(new DBInstanceNotFoundException("gone") { StatusCode = System.Net.HttpStatusCode.NotFound })
             : Task.FromResult(new DescribeDBInstancesResponse
             {
                 DBInstances = new List<DBInstance> { new() { DbiResourceId = Writer is null ? "db-EXAMPLE" : "db-" + request.DBInstanceIdentifier, PerformanceInsightsEnabled = PerformanceInsightsEnabled } },
@@ -95,6 +95,9 @@ public sealed class PgWaitInsightsLiveTests
 
         /// <summary>The number, from 1, of the one request to fail.</summary>
         public int? FailAtRequest { get; set; }
+
+        /// <summary>The number, from 1, of the one request that never reaches AWS.</summary>
+        public int? UnansweredRequest { get; set; }
 
         public List<PiModel.DescribeDimensionKeysRequest> Requests { get; } = new();
 
@@ -132,6 +135,11 @@ public sealed class PgWaitInsightsLiveTests
             if (Fault is not null)
             {
                 throw Fault;
+            }
+
+            if (Requests.Count == UnansweredRequest)
+            {
+                throw new System.Net.Http.HttpRequestException("no answer");
             }
 
             if (Requests.Count == FailAtRequest)
@@ -296,7 +304,7 @@ public sealed class PgWaitInsightsLiveTests
             const string clusterHost = "duo.cluster-abc123.us-east-1.rds.amazonaws.com";
             var first = WholeSecondsNow().AddHours(-1);
             var failover = first.AddMinutes(4);
-            var second = first.AddMinutes(10);
+            var second = first.AddMinutes(16);
             var rds = new StubRds { Writer = "node-a" };
             var pi = new StubPi { AlignedEnd = second };
 
@@ -332,6 +340,58 @@ public sealed class PgWaitInsightsLiveTests
             expected.Add(("db-node-b", timeKnown ? second - margin : second, second.AddMinutes(10) - margin));
             Assert.Equal(expected, asked);
             Assert.Equal(!timeKnown || oldWriterDeleted, outcomes.Any(o => o.ReadGapNote is not null));
+        });
+    }
+
+    /// <summary>
+    /// #13408: a request for the old writer that got no answer is asked again, and a failover whose end AWS has not published yet does not
+    /// give the new writer the time from its start.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFailover_AskedTooEarlyOrInVain_IsAskedAgain(bool unanswered)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the wait insights tests.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            const string clusterHost = "duo.cluster-abc123.us-east-1.rds.amazonaws.com";
+            var first = WholeSecondsNow().AddHours(-1);
+            var began = first.AddMinutes(4);
+            var ended = unanswered ? began : began.AddMinutes(2);
+            var second = first.AddMinutes(10);
+            var third = second.AddMinutes(10);
+            var margin = RdsWaitInsightsIngestor.SettleMargin;
+            var rds = new StubRds { Writer = "node-a" };
+            var pi = new StubPi { AlignedEnd = second };
+
+            await Ingestor(postgres, rds, pi, first).IngestAsync(ServerId, ServerName, clusterHost, cancellationToken: ct);
+            pi.Requests.Clear();
+
+            rds.Writer = "node-b";
+            rds.Failovers.Add(began);
+            var expected = new List<(string, DateTime, DateTime)> { ("db-node-a", first - margin, began) };
+
+            if (unanswered)
+            {
+                rds.Failovers.Add(ended);
+                pi.UnansweredRequest = 1;
+                await Assert.ThrowsAnyAsync<Exception>(() => Ingestor(postgres, rds, pi, second).IngestAsync(ServerId, ServerName, clusterHost, cancellationToken: ct));
+                expected.Add(expected[0]);
+            }
+            else
+            {
+                await Ingestor(postgres, rds, pi, second).IngestAsync(ServerId, ServerName, clusterHost, cancellationToken: ct);
+                rds.Failovers.Add(ended);
+            }
+
+            var outcome = await Ingestor(postgres, rds, pi, third).IngestAsync(ServerId, ServerName, clusterHost, cancellationToken: ct);
+
+            expected.Add(("db-node-b", ended, third - margin));
+            Assert.Equal(expected, pi.Requests.Select(r => (r.Identifier, r.StartTime!.Value.ToUniversalTime(), r.EndTime!.Value.ToUniversalTime())));
+            Assert.Equal(!unanswered, outcome.ReadGapNote is not null);
         });
     }
 

@@ -229,6 +229,11 @@ public sealed class DarlingMcpInstanceEventsTools
                 () => CloudDataStart.ProbeEventsAsync(postgres, isSqlServer: true, isAws, resolved.ServerId, resolved.ServerName, windowStart, windowEnd, cancellationToken),
                 rows.Count == 0 ? null : rows.Min(r => r.EventTimeUtc), windowStart, windowEnd, "instance_cloud_events", logger: logger, cancellationToken: cancellationToken);
 
+            var withoutSignals = isAzure && signals.Count > 0 ? DarlingPgInstanceEventsReader.DatabasesWithoutSignals(signals, cluster) : null;
+            var turnsNote = withoutSignals is { } without
+                ? $" {without} of {cluster!.Members.Count} databases have no figures in this window. {DarlingPgInstanceEventsReader.DatabaseTurnsNote}"
+                : null;
+
             var payload = JsonSerializer.SerializeToNode(new
             {
                 server = resolved.DisplayName,
@@ -250,7 +255,7 @@ public sealed class DarlingMcpInstanceEventsTools
                 failed_run_note = failedNote,
                 events = Shared.EventRows(rows),
                 instance_signals = Shared.SignalRows(signals, windowEnd),
-                signals_note = Shared.SignalsNote(signals.Count, signalsReason, source.MetricSource, source.ValueNote, everyMinutes: isAws ? 15 : 5),
+                signals_note = Shared.SignalsNote(signals.Count, signalsReason, source.MetricSource, source.ValueNote, everyMinutes: isAws ? 15 : 5) + turnsNote,
                 cluster_members = Shared.MemberRows(cluster, windowEnd, isGoogle: !isAws),
                 cluster_status = clusterStatus,
                 cluster_note = isAzure && cluster is not null

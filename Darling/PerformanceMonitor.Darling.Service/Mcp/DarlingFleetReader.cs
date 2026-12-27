@@ -340,7 +340,8 @@ GROUP BY server_id";
     /// database and must agree with <c>DarlingPgDatabaseReader.PgDatabaseSql</c> (#3368).</para>
     /// <para><c>intervals</c> counts the differences taken: with none, a zero is not an observation.</para>
     /// <para>Flat pairs skip the ordered <c>LAG</c> (#5526). The NULL-named series needs <c>IS NULL</c> because
-    /// <c>= ANY</c> never matches NULL.</para></summary>
+    /// <c>= ANY</c> never matches NULL.</para>
+    /// <para>A step to another node is no difference at all (#13421), so a pair whose stamp moved is never flat.</para></summary>
     public const string FleetPgDeadlockSql = @"
 WITH pairs AS
 (
@@ -348,7 +349,8 @@ WITH pairs AS
         server_id,
         database_name,
         count(*) AS n,
-        (count(deadlocks) = count(*) AND min(deadlocks) = max(deadlocks)) AS flat
+        (count(deadlocks) = count(*) AND min(deadlocks) = max(deadlocks)
+         AND min(stats_reset) IS NOT DISTINCT FROM max(stats_reset)) AS flat
     FROM pg_database_stats
     WHERE collection_time >= $1
     AND   collection_time <= $2
@@ -380,13 +382,14 @@ CROSS JOIN LATERAL
     (
         SELECT
             collection_time,
-            deadlocks - LAG(deadlocks) OVER (PARTITION BY database_name ORDER BY collection_time) AS raw_delta
+            CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
         FROM pg_database_stats
         WHERE (cardinality(s.ordered_names) > 0 OR s.ordered_null_name)
         AND   server_id = s.server_id
         AND   collection_time >= $1
         AND   collection_time <= $2
         AND   (database_name = ANY (s.ordered_names) OR (s.ordered_null_name AND database_name IS NULL))
+        WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
     ) AS sampled
 ) AS d";
 

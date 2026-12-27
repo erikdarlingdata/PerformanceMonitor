@@ -141,7 +141,7 @@ public sealed class FirstVisitFrontDoorBehaviourTests
         AssertNothingRestarted(r);
         // Every read went out under the route's name, once: none was sent again under the card's name.
         AssertReadsUnder(r.GetProperty("byServer"), "alpha", "null");
-        Assert.Equal("#/s/use1/server/alpha.corp.test/" + tab, r.GetProperty("finalHash").GetString());
+        Assert.Equal("#/s/use1/server/alpha.corp.test/" + tab + "?range=1d", r.GetProperty("finalHash").GetString());
     }
 
     [Fact]
@@ -149,7 +149,7 @@ public sealed class FirstVisitFrontDoorBehaviourTests
     {
         var r = RunPartial("partialFirstVisit", "overview", OfflineCard, 700, 1500, PartialCards);
         AssertNothingRestarted(r);
-        Assert.Equal("#/s/use1/server/alpha.corp.test/overview", r.GetProperty("finalHash").GetString());
+        Assert.Equal("#/s/use1/server/alpha.corp.test/overview?range=1d", r.GetProperty("finalHash").GetString());
     }
 
     // Running Jobs words its empty state by is_online, so a stale server's card still draws this tab's panels afresh, under the own name.
@@ -158,7 +158,7 @@ public sealed class FirstVisitFrontDoorBehaviourTests
     {
         var r = RunPartial("partialFirstVisit", "activity", OfflineCard, 700, 1500, PartialCards);
         Assert.True(r.GetProperty("aborted").GetArrayLength() > 0);
-        Assert.Equal("#/s/use1/server/alpha.corp.test/activity", r.GetProperty("finalHash").GetString());
+        Assert.Equal("#/s/use1/server/alpha.corp.test/activity?range=1d", r.GetProperty("finalHash").GetString());
     }
 
     // After the move, the page's own poll and a tab click read by the server's own name.
@@ -169,7 +169,7 @@ public sealed class FirstVisitFrontDoorBehaviourTests
         Assert.Equal(0, r.GetProperty("aborted").GetArrayLength());
         AssertReadsUnder(r.GetProperty("afterPoll"), "alpha.corp.test", "null");
         AssertReadsUnder(r.GetProperty("afterTabClick"), "alpha.corp.test", "null");
-        Assert.Equal("#/s/use1/server/alpha.corp.test/queries", r.GetProperty("finalHash").GetString());
+        Assert.Equal("#/s/use1/server/alpha.corp.test/queries?range=1d", r.GetProperty("finalHash").GetString());
     }
 
     private static void AssertEveryReadUsesTheHeldRange(JsonElement byHours)
@@ -216,14 +216,14 @@ public sealed class FirstVisitFrontDoorBehaviourTests
         AssertEveryReadUsesTheHeldRange(r.GetProperty("afterPollHours"));
     }
 
-    // A partial name that fits two servers shows its message and reads nothing once the card answers; the link stays as it was.
+    // A partial name that fits two servers shows its message and reads nothing once the card answers. The link keeps the name it had: the only rewrite adds the range.
     [Fact]
     public void FirstVisit_ByAmbiguousPartialName_ReadsNothingAfterTheCard()
     {
         var r = RunPartial("partialAmbiguous", "overview", "", 700, 1500, TwoMatchingCards);
         Assert.Equal(0, r.GetProperty("startedAfterTheCard").GetInt32());
-        Assert.Equal(0, r.GetProperty("rewrites").GetArrayLength());
-        Assert.Equal("#/s/use1/server/alpha/overview", r.GetProperty("finalHash").GetString());
+        Assert.Single(r.GetProperty("rewrites").EnumerateArray());
+        Assert.Equal("#/s/use1/server/alpha/overview?range=1d", r.GetProperty("finalHash").GetString());
     }
 
     // The reads a partial-name visit kept are still the page's reads: opening another server ends them.

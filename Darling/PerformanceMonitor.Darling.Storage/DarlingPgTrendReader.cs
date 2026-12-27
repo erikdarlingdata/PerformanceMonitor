@@ -1879,15 +1879,15 @@ public static class DarlingPgTrendReader
     /// matches with <c>=</c>. $4/$5 constrain either half (NULL = free), cast explicitly so a prepared statement infers
     /// their type, and spelled inline because the parse-analysis pin needs the text to stay valid alone.</para>
     /// </summary>
-    public const string DominantIoSubjectSql = """
+    public const string DominantIoSubjectSql = $"""
         WITH sampled AS (
             SELECT
                 backend_type,
                 context,
-                GREATEST(reads   - LAG(reads)   OVER series, 0) AS d_reads,
-                GREATEST(writes  - LAG(writes)  OVER series, 0) AS d_writes,
-                GREATEST(extends - LAG(extends) OVER series, 0) AS d_extends,
-                GREATEST(hits    - LAG(hits)    OVER series, 0) AS d_hits
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(reads   - LAG(reads)   OVER series, 0) END AS d_reads,
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(writes  - LAG(writes)  OVER series, 0) END AS d_writes,
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(extends - LAG(extends) OVER series, 0) END AS d_extends,
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(hits    - LAG(hits)    OVER series, 0) END AS d_hits
             FROM pg_io_stats
             WHERE server_id = $1
             AND   backend_type IS NOT NULL
@@ -2006,13 +2006,13 @@ public static class DarlingPgTrendReader
     /// <para>The NULL-<c>datname</c> shared-relations row is excluded from the CHOICE only: it never spills and is never the answer to
     /// "which database is in trouble", but it stays followable by name.</para>
     /// </summary>
-    public const string TopDatabaseSql = """
+    public const string TopDatabaseSql = $"""
         WITH sampled AS (
             SELECT
                 database_name,
-                GREATEST(temp_bytes - LAG(temp_bytes) OVER series, 0) AS d_temp_bytes,
-                GREATEST(blks_read  - LAG(blks_read)  OVER series, 0) AS d_blks_read,
-                GREATEST(blks_hit   - LAG(blks_hit)   OVER series, 0) AS d_blks_hit
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(temp_bytes - LAG(temp_bytes) OVER series, 0) END AS d_temp_bytes,
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(blks_read  - LAG(blks_read)  OVER series, 0) END AS d_blks_read,
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(blks_hit   - LAG(blks_hit)   OVER series, 0) END AS d_blks_hit
             FROM pg_database_stats
             WHERE server_id = $1
             AND   database_name IS NOT NULL

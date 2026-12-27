@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.PI;
@@ -40,6 +41,9 @@ public sealed class RdsCpuGapLiveTests
     private sealed class FailedOverRds(DateTime? failover, bool oldWriterDeleted) : AmazonRDSClient(
         new Amazon.Runtime.BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1)
     {
+        /// <summary>The second event of the failover, once AWS has published it.</summary>
+        public DateTime? Ended { get; set; }
+
         public override Task<DescribeDBClustersResponse> DescribeDBClustersAsync(
             DescribeDBClustersRequest request, CancellationToken cancellationToken = default)
             => Task.FromResult(new DescribeDBClustersResponse
@@ -50,9 +54,10 @@ public sealed class RdsCpuGapLiveTests
         public override Task<DescribeEventsResponse> DescribeEventsAsync(DescribeEventsRequest request, CancellationToken cancellationToken = default)
             => Task.FromResult(new DescribeEventsResponse
             {
-                Events = failover is not { } at
-                    ? new List<Event>()
-                    : new List<Event> { new() { Date = at, SourceIdentifier = request.SourceIdentifier, SourceType = request.SourceType, EventCategories = new List<string> { "failover" }, Message = "failover" } },
+                Events = new[] { failover, Ended }.OfType<DateTime>().Select(at => new Event
+                {
+                    Date = at, SourceIdentifier = request.SourceIdentifier, SourceType = request.SourceType, EventCategories = new List<string> { "failover" },
+                }).ToList(),
             });
 
         public override Task<DescribeDBInstancesResponse> DescribeDBInstancesAsync(
@@ -72,6 +77,9 @@ public sealed class RdsCpuGapLiveTests
             : base(new Amazon.Runtime.BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1)
         {
         }
+
+        /// <summary>A minute that is not published yet.</summary>
+        public DateTime? Late { get; set; }
 
         public override Task<GetResourceMetricsResponse> GetResourceMetricsAsync(
             GetResourceMetricsRequest request, CancellationToken cancellationToken = default)
@@ -95,11 +103,52 @@ public sealed class RdsCpuGapLiveTests
             {
                 MetricList = new List<MetricKeyDataPoints>
                 {
-                    new() { Key = new ResponseResourceMetricKey { Metric = "os.cpuUtilization.total.avg" }, DataPoints = points },
+                    new() { Key = new ResponseResourceMetricKey { Metric = "os.cpuUtilization.total.avg" }, DataPoints = points.Where(p => p.Timestamp != Late).ToList() },
                 },
                 NextToken = at <= request.EndTime.Value ? (offset + points.Count).ToString(CultureInfo.InvariantCulture) : null,
             });
         }
+    }
+
+    /// <summary>#13409: a minute that is published after a newer one is stored by the next run, once.</summary>
+    [Fact]
+    public async Task AMinuteThatArrivesAfterANewerOne_IsStoredOnce()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the CPU gap test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        var now = DateTime.UtcNow;
+        var late = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Utc).AddMinutes(-4);
+        var pi = new PagedPi { Late = late };
+        var ingestor = new RdsCpuIngestor(
+            store, rdsClientFactory: _ => new OneInstanceRds(), piClientFactory: _ => pi, verifier: RdsEndpointVerifier.ForTests(enforce: false));
+
+        async Task<(long Rows, long Minutes, long Late)> StoredAsync()
+        {
+            await using var command = store.CreateCommand(
+                "SELECT count(*), count(DISTINCT sample_time), count(*) FILTER (WHERE sample_time = $1) FROM collect.pg_cpu_utilization");
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(late, DateTimeKind.Unspecified));
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
+        }
+
+        await ingestor.IngestAsync(1, "s", Host, cancellationToken: ct);
+        Assert.Equal(0, (await StoredAsync()).Late);
+
+        pi.Late = null;
+        await ingestor.IngestAsync(1, "s", Host, cancellationToken: ct);
+        await ingestor.IngestAsync(1, "s", Host, cancellationToken: ct);
+        var stored = await StoredAsync();
+        Assert.Equal(1, stored.Late);
+        Assert.Equal(stored.Minutes, stored.Rows);
     }
 
     [Fact]
@@ -213,5 +262,60 @@ public sealed class RdsCpuGapLiveTests
         Assert.Equal(oldWriterDeleted ? 1 : timeKnown ? 15 : 5, await MinutesAsync("cpu_percent = 10 AND sample_time < $1", now));
         Assert.Equal(timeKnown, await MinutesAsync("cpu_percent = 90 AND sample_time >= $1", failover) >= 10);
         Assert.Equal(!timeKnown || oldWriterDeleted, outcome.ReadGapNote is not null);
+    }
+
+    /// <summary>#13481: while AWS has reported only the start of a failover, the new writer's CPU is not stored. The run after the end was
+    /// reported stores it from that end.</summary>
+    [Fact]
+    public async Task AFailoverWhoseEndIsNotReportedYet_WaitsForTheNewWritersCpu()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the CPU failover test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        var now = DateTime.UtcNow;
+        var whole = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Utc);
+        var began = whole.AddMinutes(-6);
+        var ended = whole.AddMinutes(-3);
+
+        await using (var seed = store.CreateCommand(
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (1, $1, 'writer', $2, now())"))
+        {
+            seed.Parameters.AddWithValue(PgCpuUtilizationCollector.Instance.Name);
+            seed.Parameters.AddWithValue(System.Text.Json.JsonSerializer.Serialize(new RdsWaitInsightsIngestor.WriterSpan("node-a", DateTime.MinValue, whole.AddMinutes(-8))));
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        var rds = new FailedOverRds(began, oldWriterDeleted: false);
+        var ingestor = new RdsCpuIngestor(
+            store, rdsClientFactory: _ => rds, piClientFactory: _ => new PagedPi(), verifier: RdsEndpointVerifier.ForTests(enforce: false));
+
+        async Task<(long Old, long New, DateTime? NewFrom)> StoredAsync()
+        {
+            await using var command = store.CreateCommand(
+                "SELECT count(*) FILTER (WHERE cpu_percent = 10), count(*) FILTER (WHERE cpu_percent = 90), min(sample_time) FILTER (WHERE cpu_percent = 90) FROM collect.pg_cpu_utilization WHERE server_id = 1");
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            return (reader.GetInt64(0), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetDateTime(2));
+        }
+
+        var waiting = await ingestor.IngestAsync(1, "s", "duo.cluster-abc123.us-east-1.rds.amazonaws.com", cancellationToken: ct);
+        var before = await StoredAsync();
+        Assert.True(before.Old > 0);
+        Assert.Equal(0, before.New);
+        Assert.Null(waiting.ReadGapNote);
+
+        rds.Ended = ended;
+        var known = await ingestor.IngestAsync(1, "s", "duo.cluster-abc123.us-east-1.rds.amazonaws.com", cancellationToken: ct);
+        var after = await StoredAsync();
+        Assert.Equal(before.Old, after.Old);
+        Assert.Equal(DateTime.SpecifyKind(ended, DateTimeKind.Unspecified), after.NewFrom);
+        Assert.NotNull(known.ReadGapNote);
     }
 }
