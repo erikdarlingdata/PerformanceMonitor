@@ -1575,6 +1575,14 @@ with tempfile.TemporaryDirectory() as _qd:
           ["Darling.Tests.OwnTests.Runs"])
     check("quarantine plan: a reached Lite class still runs its own quarantined test (#10590)",
           cp.quarantine_for_run("pull_request", False, "Lite.Tests.OwnTests.Runs | 1 | 2026-12-04T10:00:00Z | #6004\n", _scoped, _now)[0], "")
+    # #13669: the test projects hold more than one root namespace, and a name of each belongs to its suite.
+    for _root, _suite in (("PerformanceMonitorLite.Tests", "lite"), ("PerformanceMonitor.Darling.Tests", "darling")):
+        _line = " | 1 | 2026-12-04T10:00:00Z | #6005\n"
+        _dec = cp.quarantine_for_run("pull_request", False, f"{_root}.OwnTests.Runs{_line}", {"sel": {"full": False, "why": {}}}, _now)[0]
+        check(f"quarantine plan: a {_root} test is honored for {_suite} (#13669)",
+              [(h["name"], h["suite"]) for h in json.loads(_dec or '{"honored": []}')["honored"]], [(f"{_root}.OwnTests.Runs", _suite)])
+        check(f"quarantine plan: a {_root} class with no method is not honored (#13669)",
+              cp.quarantine_for_run("pull_request", False, f"{_root}.OwnTests{_line}", {"sel": {"full": False, "why": {}}}, _now)[0], "")
     for _event in ("push", "workflow_dispatch"):
         _dev = cp.quarantine_for_run(_event, True, _qtext, None, _now)[0]
         check(f"quarantine plan: a {_event} on dev honors the entry in dev mode", (json.loads(_dev)["mode"], len(json.loads(_dev)["honored"])), ("dev", 1))
