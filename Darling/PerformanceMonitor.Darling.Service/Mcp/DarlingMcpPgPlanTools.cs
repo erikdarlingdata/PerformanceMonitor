@@ -769,7 +769,7 @@ public sealed class DarlingMcpPgPlanTools
 
         if (!known)
         {
-            return McpHelpers.Status("unavailable", PlanCaptureNotKnownMessage, new { reason = "plan_capture_not_known", past_range = true });
+            return PlanCaptureNotKnownStatus;
         }
 
         if (unmet.Count > 0)
@@ -798,7 +798,7 @@ public sealed class DarlingMcpPgPlanTools
         DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken = default)
     {
         var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, serverId, displayName, (start, end), cancellationToken);
-        if (notReady != null)
+        if (notReady != null && notReady != PlanCaptureNotKnownStatus)
         {
             return notReady;
         }
@@ -806,6 +806,15 @@ public sealed class DarlingMcpPgPlanTools
         /* #4966: only the empty answer carries the window floor; not_collected and precondition above stay bare. */
         var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
                 postgres, "get_pg_plans", serverName, start, end, emptyAnswer: true, logger, cancellationToken);
+        if (notReady != null)
+        {
+            /* #13641: "not known" keeps the window floor too, so a range older than the stored data says that. */
+            var hints = JsonSerializer.SerializeToNode(notice.AsHints(), McpHelpers.JsonOptions) as System.Text.Json.Nodes.JsonObject ?? [];
+            hints["reason"] = "plan_capture_not_known";
+            hints["past_range"] = true;
+            return McpHelpers.Status("unavailable", PlanCaptureNotKnownMessage, hints);
+        }
+
         return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, serverName, end, McpHelpers.Status("empty", NoPlanCapturedMessage(wantedQueryId, hoursBack, WatchedRange.IsPast((start, end))), notice.AsHints()), cancellationToken, start);
     }
 
@@ -864,6 +873,9 @@ public sealed class DarlingMcpPgPlanTools
     internal const string PlanCaptureNotKnownMessage =
         "It is not known whether plan capture worked on this server in the asked range: no readiness reading is stored up to the end of it. "
         + "The empty result is therefore no proof about any statement. get_pg_plan_capture_readiness without as_of shows the settings of today.";
+
+    private static readonly string PlanCaptureNotKnownStatus =
+        McpHelpers.Status("unavailable", PlanCaptureNotKnownMessage, new { reason = "plan_capture_not_known", past_range = true });
 
     /// <summary>#13641: says that the engine limit after it was read at the end of a past range.</summary>
     private const string PlanAttributionPastRangeLead = "The readiness readings stored up to the end of the asked range showed this limit then. ";
