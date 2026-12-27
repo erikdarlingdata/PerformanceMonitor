@@ -169,7 +169,7 @@ public sealed partial class DarlingMcpDataTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). get_blocking_trend and get_deadlock_trend count incidents; this is how BAD they were. Ten one-second blocks and one ten-minute block are the same count and are not the same problem, which is the distinction this read exists to make. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). get_blocking_trend and get_deadlock_trend count incidents; this is how BAD they were. Ten one-second blocks and one ten-minute block are the same count and are not the same problem, which is the distinction this read exists to make. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both)." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetBlockingStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -298,8 +298,8 @@ public sealed partial class DarlingMcpDataTools
                    hours_back. */
                 database_name = databases.Describe(),
                 /* #5244: which collector the blocking series came from (null when it has no rows): the blocked-process reports, or the
-                   DMV snapshot when those have no rows for the chosen databases. One source per answer. */
-                source = blocking.Count == 0 ? null : blocking[0].Source,
+                   DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
+                source = BlockingWaits.Combine(blocking.Select(b => b.Source)),
                 windows,
                 /*
                     Severity, not counts. get_blocking_trend already answers how OFTEN; ten one-second

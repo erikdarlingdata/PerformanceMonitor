@@ -30,8 +30,8 @@ internal static class DarlingBlockingTrendReader
 
     /// <summary>
     /// Blocking incidents per minute. $1 server_id, $2/$3 window (naive UTC), $4 <see cref="EventWindowFloor"/>, $5 database
-    /// filter (<c>text[]</c>, NULL = all; #5244). XE reports bucket on <c>event_time</c>. The DMV snapshot is added only when
-    /// the filtered XE source has no rows, so the two never double count. <c>source</c> names the arm (#5244).
+    /// filter (<c>text[]</c>, NULL = all; #5244). XE reports bucket on <c>event_time</c>. DMV snapshot rows count only
+    /// for a scope (<see cref="SnapshotSessionScope"/>) with no row in the filtered XE source (#13667). <c>source</c> names the arms (#5244).
     /// <para>Both hypertables partition on <c>collection_time</c> (#4229), so the floor gives chunk exclusion without dropping
     /// a row, since an event is collected after it happens.</para>
     /// <para>A parallel query waiting on itself is not blocking (#6645, #6705): both arms carry
@@ -40,26 +40,35 @@ internal static class DarlingBlockingTrendReader
     /// </summary>
     public static readonly string BlockingTrendSql = $$"""
         WITH bpr AS (
-            SELECT DATE_TRUNC('minute', event_time) AS bucket, COUNT(*) AS incident_count, 'blocked-process-report' AS source
+            SELECT DATE_TRUNC('minute', event_time) AS bucket, {{SnapshotSessionScope.OfRowUnqualified}} AS session_scope, COUNT(*) AS incident_count, '{{BlockingWaits.ReportSource}}' AS source
             FROM v_blocked_process_reports
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $4
             {{DatabaseFilter.All.Clause("database_name", 5)}}
             AND   {{BlockingWaits.NotSelfWaitSql}}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            GROUP BY 1, 2
         ),
         dmv AS (
-            SELECT DATE_TRUNC('minute', event_time) AS bucket, COUNT(*) AS incident_count, 'DMV snapshot' AS source
+            SELECT DATE_TRUNC('minute', event_time) AS bucket, {{SnapshotSessionScope.OfRowUnqualified}} AS session_scope, COUNT(*) AS incident_count, '{{BlockingWaits.SnapshotSource}}' AS source
             FROM v_dmv_blocking_snapshots
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $4
             {{DatabaseFilter.All.Clause("database_name", 5)}}
             AND   {{BlockingWaits.NotSelfWaitSql}}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {{SnapshotSessionScope.IsPerDatabaseServer}})
+            GROUP BY 1, 2
         )
-        SELECT bucket, incident_count, source FROM bpr
-        UNION ALL
-        SELECT bucket, incident_count, source FROM dmv WHERE NOT EXISTS (SELECT 1 FROM bpr)
+        SELECT
+            bucket,
+            CAST(SUM(incident_count) AS bigint) AS incident_count,
+            {{BlockingWaits.CombinedSourceSql}} AS source
+        FROM (
+            SELECT bucket, incident_count, source FROM bpr
+            UNION ALL
+            SELECT bucket, incident_count, source FROM dmv
+            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+        ) AS arms
+        GROUP BY bucket
         ORDER BY bucket
         """;
 

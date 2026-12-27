@@ -34,6 +34,9 @@ public static class SnapshotSessionScope
     /// <summary><see cref="OfRow"/> for the alias <c>v</c>, for a constant SQL text.</summary>
     public const string OfRowV = Head + "v." + Middle + "v." + Tail;
 
+    /// <summary>True when the server in $1 is an Azure SQL Database. It names no column of the read, so the planner tests it once and can skip a scan.</summary>
+    public const string IsPerDatabaseServer = "EXISTS (SELECT 1 FROM servers AS s WHERE s.server_id = $1 AND s.sql_engine_edition = 5)";
+
     private const string Head = "(CASE WHEN ";
     private const string Middle = "server_id = ANY (ARRAY(SELECT s.server_id FROM servers AS s WHERE s.sql_engine_edition = 5)) THEN COALESCE(";
     private const string Tail = "database_name, '') ELSE '' END)";

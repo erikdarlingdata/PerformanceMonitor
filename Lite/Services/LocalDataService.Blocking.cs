@@ -1147,36 +1147,47 @@ LIMIT 5000");
         /* $4 is the bucket width in minutes, on the grid every width of SlicerBuckets divides. */
         static string BucketOf(string column) => $"time_bucket(to_minutes(CAST($4 AS INTEGER)), {column}, {TrendBuckets.OriginSql})";
 
-        /* BPR buckets, falling back to the always-on DMV snapshot only when BPR has no buckets in the
-           window (AWS RDS) — so a server with both sources never double-counts. */
+        /* DMV snapshot rows count only for a scope with no report in the window (#13667), so nothing double-counts. */
         command.CommandText = ApplySessionScope(@"
 WITH bpr AS (
     SELECT
         " + BucketOf("event_time") + @" AS bucket,
+        /*SCOPE:*/ AS session_scope,
         COUNT(*) AS event_count,
         COALESCE(SUM(wait_time_ms), 0) / 1000.0 AS total_wait_sec,
-        COUNT(DISTINCT (/*SCOPE:*/, blocking_spid)) FILTER (WHERE blocking_spid IS NOT NULL) AS distinct_blockers,
-        COUNT(DISTINCT (/*SCOPE:*/, blocked_spid)) FILTER (WHERE blocked_spid IS NOT NULL) AS distinct_blocked,
+        COUNT(DISTINCT blocking_spid) AS distinct_blockers,
+        COUNT(DISTINCT blocked_spid) AS distinct_blocked,
         COUNT(DISTINCT database_name) AS distinct_databases
     FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause) + @" AS ev
-    GROUP BY " + BucketOf("event_time") + @"
+    GROUP BY 1, 2
 ),
 dmv AS (
     SELECT
         " + BucketOf("collection_time") + @" AS bucket,
+        /*SCOPE:*/ AS session_scope,
         COUNT(*) AS event_count,
         COALESCE(SUM(wait_time_ms), 0) / 1000.0 AS total_wait_sec,
-        COUNT(DISTINCT (/*SCOPE:*/, blocking_spid)) FILTER (WHERE blocking_spid IS NOT NULL) AS distinct_blockers,
-        COUNT(DISTINCT (/*SCOPE:*/, blocked_spid)) FILTER (WHERE blocked_spid IS NOT NULL) AS distinct_blocked,
+        COUNT(DISTINCT blocking_spid) AS distinct_blockers,
+        COUNT(DISTINCT blocked_spid) AS distinct_blocked,
         COUNT(DISTINCT database_name) AS distinct_databases
     FROM v_dmv_blocking_snapshots
     WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
-    GROUP BY " + BucketOf("collection_time") + @"
+    GROUP BY 1, 2
 )
-SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases FROM bpr
-UNION ALL
-SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases FROM dmv
-WHERE NOT EXISTS (SELECT 1 FROM bpr)
+SELECT
+    bucket,
+    CAST(SUM(event_count) AS BIGINT) AS event_count,
+    SUM(total_wait_sec) AS total_wait_sec,
+    CAST(SUM(distinct_blockers) AS BIGINT) AS distinct_blockers,
+    CAST(SUM(distinct_blocked) AS BIGINT) AS distinct_blocked,
+    CAST(SUM(distinct_databases) AS BIGINT) AS distinct_databases
+FROM (
+    SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases FROM bpr
+    UNION ALL
+    SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases FROM dmv
+    WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+) AS arms
+GROUP BY bucket
 ORDER BY bucket", perDatabase);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -1352,10 +1363,11 @@ SELECT
 
     /// <summary>
     /// Gets the blocking trend: blocked-process reports per minute (report rows, not blocked sessions, since one wait can
-    /// write several reports, #7219). Falls back to blocking_snapshots if no XE data is available.
+    /// write several reports, #7219). A scope with no report in the window counts its DMV snapshot rows instead (#13667).
     /// </summary>
     public async Task<List<TrendPoint>> GetBlockingTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
@@ -1364,24 +1376,31 @@ SELECT
 
         /* Use blocked_process_reports from XE session - more reliable than point-in-time snapshots
            Group by event_time (when blocking actually occurred) rather than collection_time */
-        /* BPR per-minute buckets, falling back to the always-on DMV snapshot only when BPR has none in the
-           window (AWS RDS) — so a server with both sources never double-counts. */
-        command.CommandText = @"
+        /* DMV snapshot rows count only for a scope with no report in the window (#13667), so nothing double-counts. */
+        command.CommandText = ApplySessionScope(@"
 WITH bpr AS (
-    SELECT DATE_TRUNC('minute', event_time) AS bucket, COUNT(*) AS incident_count, 'blocked-process-report' AS source
+    SELECT DATE_TRUNC('minute', event_time) AS bucket, /*SCOPE:*/ AS session_scope, COUNT(*) AS incident_count, '" + BlockingWaits.ReportSource + @"' AS source
     FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause) + @" AS ev
-    GROUP BY DATE_TRUNC('minute', event_time)
+    GROUP BY 1, 2
 ),
 dmv AS (
-    SELECT DATE_TRUNC('minute', event_time) AS bucket, COUNT(*) AS incident_count, 'DMV snapshot' AS source
+    SELECT DATE_TRUNC('minute', event_time) AS bucket, /*SCOPE:*/ AS session_scope, COUNT(*) AS incident_count, '" + BlockingWaits.SnapshotSource + @"' AS source
     FROM v_dmv_blocking_snapshots
     WHERE server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
-    GROUP BY DATE_TRUNC('minute', event_time)
+    GROUP BY 1, 2
 )
-SELECT bucket, incident_count, source FROM bpr
-UNION ALL
-SELECT bucket, incident_count, source FROM dmv WHERE NOT EXISTS (SELECT 1 FROM bpr)
-ORDER BY bucket";
+SELECT
+    bucket,
+    CAST(SUM(incident_count) AS BIGINT) AS incident_count,
+    " + BlockingWaits.CombinedSourceSql + @" AS source
+FROM (
+    SELECT bucket, incident_count, source FROM bpr
+    UNION ALL
+    SELECT bucket, incident_count, source FROM dmv
+    WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+) AS arms
+GROUP BY bucket
+ORDER BY bucket", perDatabase);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });

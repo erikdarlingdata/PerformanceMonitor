@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// The axis label of a blocking chart, one place for both apps (#5244). A read answers from the blocked-process-report XE
 /// session when it holds a row in the window for the chosen databases, else from the DMV snapshot, so filtering [A] can
-/// show a DMV-only event that [A, B] drops. The MCP answers name the arm in <c>source</c>.
+/// show a DMV-only event that [A, B] drops. On Azure SQL Database each database chooses for itself (#13667), so one chart can
+/// hold both. The MCP answers name the same in <c>source</c>.
 /// </summary>
 internal static class BlockingSourceLabel
 {
@@ -16,27 +18,27 @@ internal static class BlockingSourceLabel
     /// <summary>The tag on rows the always-on DMV snapshot answered (the same text as <c>BlockedProcessAlertRow.DmvSnapshotSource</c>).</summary>
     internal const string DmvSnapshot = "DMV snapshot";
 
+    /// <summary>The tag where both kinds of row were counted.</summary>
+    internal const string Mixed = BlockingWaits.MixedSource;
+
     /// <summary>#12805: the words a screen shows for a source tag. The stored and compared tag stays as it is.</summary>
-    internal static string? Words(string? source) => source == BlockedProcessReport ? "blocked process report" : source;
+    internal static string? Words(string? source) => source switch
+    {
+        BlockedProcessReport => "blocked process report",
+        Mixed => "blocked process reports and DMV snapshots",
+        _ => source,
+    };
 
     /// <summary>
-    /// <paramref name="baseLabel"/> with the answering arm appended. Reads answer from one arm, so the first recognized tag
-    /// names the chart. No rows or no recognized tag (deadlock reads leave it null) returns <paramref name="baseLabel"/>.
+    /// <paramref name="baseLabel"/> with what the points count appended (<see cref="BlockingWaits.Combine"/>). No rows or no recognized tag (deadlock reads leave it null) returns <paramref name="baseLabel"/>.
     /// </summary>
     /// <param name="baseLabel">The chart's usual axis label.</param>
     /// <param name="sources">The <c>Source</c> of each drawn point.</param>
     internal static string For(string baseLabel, IEnumerable<string?> sources)
     {
         ArgumentNullException.ThrowIfNull(baseLabel);
-        ArgumentNullException.ThrowIfNull(sources);
 
-        foreach (var source in sources)
-        {
-            if (source is BlockedProcessReport or DmvSnapshot)
-                return baseLabel + " (" + Words(source) + ")";
-        }
-
-        return baseLabel;
+        return BlockingWaits.Combine(sources) is { } source ? baseLabel + " (" + Words(source) + ")" : baseLabel;
     }
 }
 
@@ -71,29 +73,38 @@ internal static class BlockingTrendLabels
     /// <summary>The unit after a value when the DMV snapshot answered.</summary>
     internal const string SnapshotUnit = "snapshot rows";
 
-    /// <summary>True when the first recognized tag is the DMV snapshot, the same "one arm per answer" reading <see cref="BlockingSourceLabel.For"/> uses.</summary>
-    internal static bool AnsweredBySnapshot(IEnumerable<string?> sources)
-    {
-        ArgumentNullException.ThrowIfNull(sources);
-        foreach (var source in sources)
-        {
-            if (source is BlockingSourceLabel.BlockedProcessReport) return false;
-            if (source is BlockingSourceLabel.DmvSnapshot) return true;
-        }
+    /// <summary>The full label when some points count reports and others snapshot rows (#13667).</summary>
+    internal const string MixedPerMinute = "Blocking rows per minute";
 
-        return false;
-    }
+    /// <summary>The hover name when both were counted.</summary>
+    internal const string MixedRows = "Blocking rows";
+
+    /// <summary>The short axis title when both were counted.</summary>
+    internal const string MixedAxisShort = "Blocking rows/min";
+
+    /// <summary>The unit after a value when both were counted.</summary>
+    internal const string MixedUnit = "rows";
+
+    private static string Pick(IEnumerable<string?> sources, string reports, string snapshots, string mixed) => BlockingWaits.Combine(sources) switch
+    {
+        BlockingSourceLabel.DmvSnapshot => snapshots,
+        BlockingSourceLabel.Mixed => mixed,
+        _ => reports,
+    };
+
+    /// <summary>The unit a Blocking tab chart draws as its axis title, short enough for the shortest chart row.</summary>
+    internal static string AxisUnitFor(IEnumerable<string?> sources) => Pick(sources, "reports/min", "snapshots/min", "rows/min");
 
     /// <summary>The legend entry: the full per-minute label for the arm that answered, with the arm's tag appended.</summary>
     internal static string LegendFor(IEnumerable<string?> sources) =>
-        BlockingSourceLabel.For(AnsweredBySnapshot(sources) ? SnapshotPerMinute : PerMinute, sources);
+        BlockingSourceLabel.For(Pick(sources, PerMinute, SnapshotPerMinute, MixedPerMinute), sources);
 
     /// <summary>The short left-axis title for the arm that answered.</summary>
-    internal static string AxisTitleFor(IEnumerable<string?> sources) => AnsweredBySnapshot(sources) ? SnapshotAxisShort : AxisShort;
+    internal static string AxisTitleFor(IEnumerable<string?> sources) => Pick(sources, AxisShort, SnapshotAxisShort, MixedAxisShort);
 
     /// <summary>The series name on a hover for the arm that answered.</summary>
-    internal static string HoverNameFor(IEnumerable<string?> sources) => AnsweredBySnapshot(sources) ? SnapshotRows : Reports;
+    internal static string HoverNameFor(IEnumerable<string?> sources) => Pick(sources, Reports, SnapshotRows, MixedRows);
 
     /// <summary>The unit after a value on a hover or a crosshair lane for the arm that answered.</summary>
-    internal static string UnitFor(IEnumerable<string?> sources) => AnsweredBySnapshot(sources) ? SnapshotUnit : ReportsUnit;
+    internal static string UnitFor(IEnumerable<string?> sources) => Pick(sources, ReportsUnit, SnapshotUnit, MixedUnit);
 }
