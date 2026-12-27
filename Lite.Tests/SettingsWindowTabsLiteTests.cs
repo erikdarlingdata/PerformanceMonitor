@@ -634,11 +634,11 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
     [InlineData("live.example.invalid", "2525", "other", null, null)]
     [InlineData("other.example.invalid", "2525", "ops", "typed-value", "typed-value")]
     [InlineData("other.example.invalid", "2525", "", null, "")]
-    [InMemoryCredentials]
     public void ATestEmail_UsesTheSavedPassword_OnlyWithTheSavedServerAndLogin(string server, string port, string login, string? typed, string? sentWith)
     {
         WithLiveSmtp(window =>
         {
+            using var credentials = CredentialService.UseStoreForCurrentTest(new InMemoryCredentialStore());
             Assert.Null(App.SaveSmtpPassword("saved-value"));
             App.SmtpUsername = "ops";
             window.SmtpPasswordBox.Password = typed ?? "saved-value";
