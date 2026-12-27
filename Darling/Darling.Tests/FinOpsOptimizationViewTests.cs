@@ -420,12 +420,12 @@ public sealed class FinOpsOptimizationViewLiveTests
 
     /// <summary>#13509: a window longer than the query text is kept shares out only the budget of the hours that were read.</summary>
     [Fact]
-    public async Task ExpensiveQueries_OverThirtyDays_ShareTheBudgetOfTheHoursRead()
+    public async Task ExpensiveQueries_OverSevenDays_ShareTheBudgetOfTheHoursRead()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await SeedAsync(Cs()!, ct);
         await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
-        using var tool = await ToolAsync(ds, ServerName, 720, 10, ct);
+        using var tool = await ToolAsync(ds, ServerName, 168, 10, ct);
 
         /* The text horizon also holds BusyDb's 1000 ms, two days back: 9000 of 24000 ms. */
         var hoursRead = (decimal)RetentionTierRouter.RawTextHorizon.TotalHours;
