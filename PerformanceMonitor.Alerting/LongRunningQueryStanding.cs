@@ -16,11 +16,11 @@ namespace PerformanceMonitor.Alerting;
 /// <summary>
 /// The long queries at the last capture of an open Long-Running Query alert (#13779), read when no capture in reach shows one.
 /// </summary>
-/// <param name="RunTimes">The start of each successful <c>query_snapshots</c> run of the last <see cref="WaitPileupEvaluator.ReadLookbackMinutes"/>
+/// <param name="RunEnds">The end of each successful <c>query_snapshots</c> run of the last <see cref="WaitPileupEvaluator.ReadLookbackMinutes"/>
 /// minutes. A run that found no request stores no row, so only this says it ran.</param>
 /// <param name="PerDatabase">True when the sessions are from each database's own last capture, false when from the server's newest one.</param>
 /// <param name="Sessions">The sessions over the threshold there, under the alert's filters.</param>
-public sealed record LongRunningQueryLastCaptures(IReadOnlyList<DateTime> RunTimes, bool PerDatabase, IReadOnlyList<LongRunningQueryInfo> Sessions);
+public sealed record LongRunningQueryLastCaptures(IReadOnlyList<DateTime> RunEnds, bool PerDatabase, IReadOnlyList<LongRunningQueryInfo> Sessions);
 
 /// <summary>Whether an open Long-Running Query alert may clear when its read returns no session (#13779).</summary>
 public static class LongRunningQueryStanding
@@ -40,8 +40,10 @@ public static class LongRunningQueryStanding
     public static Verdict Judge(LongRunningQueryLastCaptures last, DateTime now)
     {
         ArgumentNullException.ThrowIfNull(last);
-        var tolerance = WaitPileupEvaluator.MatchTolerance(last.RunTimes);
-        bool RanAfter(DateTime capture) => last.RunTimes.Any(run => run > capture + tolerance);
+
+        /* A capture is stamped as its run starts and one server's runs never overlap, so the first run to end after it is its own.
+           When that run has no successful log row, the next one stands for it and the clear waits for one more run. */
+        bool RanAfter(DateTime capture) => last.RunEnds.Count(end => end >= capture) > 1;
 
         var unread = last.Sessions
             .Where(s => s.NewestSampleUtc is { } capture && (last.PerDatabase || !RanAfter(capture)))
@@ -51,10 +53,10 @@ public static class LongRunningQueryStanding
             return new Verdict(true, null);
         }
 
-        if (last.RunTimes.Count == 0 || (unread.Count > 0 && !RanAfter(unread.Max(s => s.NewestSampleUtc!.Value))))
+        if (last.RunEnds.Count == 0 || (unread.Count > 0 && !RanAfter(unread.Max(s => s.NewestSampleUtc!.Value))))
         {
             return new Verdict(false, string.Create(CultureInfo.InvariantCulture,
-                $"no fresh active query snapshots for {StaleIncidentMinutes} minutes, so the queries could not be re-checked (the query_snapshots collector may be disabled, slow or failing)"));
+                $"no fresh active query snapshots for {StaleIncidentMinutes} minutes, so the queries could not be re-checked (the query_snapshots collector may be disabled, slow or failing, or its interval is longer than that)"));
         }
 
         if (unread.Count == 0)

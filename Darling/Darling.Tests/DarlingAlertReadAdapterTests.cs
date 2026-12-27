@@ -735,6 +735,8 @@ public sealed class DarlingAlertReadAdapterTests
         var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
         var h = new AlertEngineTests.Harness { LiveAdapter = new DarlingAlertReadAdapter(postgres), Now = now };
         h.Settings.LongRunningQueryEnabled = true;
+        h.Settings.LongRunningQueryExcludedProgramNamePrefixesList.Add("NightlyLoad");
+        h.Settings.LongRunningQueryExcludedLoginsList.Add("svc_etl");
         var engine = h.Build();
         var server = AlertEngineTests.Harness.Snapshot() with { ServerKey = serverId.ToString(CultureInfo.InvariantCulture) };
 
@@ -753,9 +755,10 @@ public sealed class DarlingAlertReadAdapterTests
                 PerformanceMonitor.Collectors.SnapshotPassReach.Shared.PassEnded(serverId, ["Billing", "Crm"], readsBilling ? ["Billing", "Crm"] : ["Crm"], run, longQuery);
             }
 
+            /* The run ends 40 seconds after its capture, and its logged duration leaves most of that out. */
             await DarlingMcpTestData.ExecAsync(connection, ct,
-                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, 'made-up', 'query_snapshots', $3, 2000, 'SUCCESS', 0)",
-                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), serverId, DarlingMcpTestData.Naive(run.AddSeconds(2)));
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, 'made-up', 'query_snapshots', $3, 5, 'SUCCESS', 0)",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), serverId, DarlingMcpTestData.Naive(run.AddSeconds(40)));
         }
 
         /* The adapter reads on the real clock, so the alert opens on a capture in reach that then moves out of it. */

@@ -237,7 +237,7 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         /* Finer than the store keeps, as a collector's clock is. */
         var capture = now.AddMinutes(-20).AddTicks(7);
         await SnapshotAsync(serverId, capture, 71, Clr, "Billing", "BillingService", 3_600_000);
-        await LogAsync(serverId, "query_snapshots", capture.AddSeconds(-1), "SUCCESS");
+        await LogAsync(serverId, "query_snapshots", capture.AddMilliseconds(-1), "SUCCESS");
         await LogAsync(serverId, "query_snapshots", now.AddMinutes(-3), "ERROR");
         if (runsMissBilling)
         {
@@ -255,13 +255,21 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
 
         var last = await ReadAsync();
         Assert.Equal("Billing", Assert.Single(last.Sessions).DatabaseName);
-        Assert.Equal(runsMissBilling ? 2 : 1, last.RunTimes.Count);
+        Assert.Equal(runsMissBilling ? 2 : 1, last.RunEnds.Count);
         Assert.True(LongRunningQueryStanding.Judge(last, now).StaysOpen);
         Assert.NotNull(LongRunningQueryStanding.Judge(last, now.AddMinutes(10)).Reason);
+        Assert.All(last.RunEnds, end => Assert.True(end.Ticks > capture.Ticks));
 
         Assert.Empty((await ReadAsync(openMinutes: 15)).Sessions);
         Assert.Empty((await ReadAsync(threshold: 90)).Sessions);
         Assert.Empty((await ReadAsync(excluded: "billing")).Sessions);
+
+        if (!runsMissBilling)
+        {
+            /* A later run that found no request stores no row and reads past the capture. */
+            await LogAsync(serverId, "query_snapshots", now.AddMinutes(-2), "SUCCESS");
+            Assert.Equal(new LongRunningQueryStanding.Verdict(false, null), LongRunningQueryStanding.Judge(await ReadAsync(), now));
+        }
     }
 
     private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
