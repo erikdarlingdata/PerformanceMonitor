@@ -113,6 +113,7 @@ public partial class NotificationRouteEditDialog : Window
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, ValidationText);
         MakeSigningKey = MakeSigningKeyAsync;
+        ReadSigningState = routeId => _dataService!.GetRouteSigningKeyStateAsync(routeId);
         Closing += (_, e) => e.Cancel |= _makingKey;
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
@@ -346,7 +347,7 @@ public partial class NotificationRouteEditDialog : Window
         {
             try
             {
-                _signingState = await _dataService!.GetRouteSigningKeyStateAsync(_stored.RouteId);
+                _signingState = await ReadSigningState(_stored.RouteId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -368,6 +369,9 @@ public partial class NotificationRouteEditDialog : Window
 
     /// <summary>Makes and stores the route's key, and answers it, or null when the person was told why not. Settable for tests.</summary>
     internal Func<int, Task<string?>> MakeSigningKey { get; set; }
+
+    /// <summary>Reads the route's key columns. Settable for tests.</summary>
+    internal Func<int, Task<ViewerSigningKeyState?>> ReadSigningState { get; set; }
 
     private async Task<string?> MakeSigningKeyAsync(int routeId)
     {

@@ -31,7 +31,15 @@ public partial class AgentChangesTab : UserControl
     public AgentChangesTab()
     {
         InitializeComponent();
+        ReadChanges = () => _dataService!.ReadAgentChangesAsync();
+        ReadProposals = () => _dataService!.ReadProposalsAsync(_login);
     }
+
+    /// <summary>The changes read. Settable for tests.</summary>
+    internal Func<Task<AgentChangesRead>> ReadChanges { get; set; }
+
+    /// <summary>The proposals read. Settable for tests.</summary>
+    internal Func<Task<System.Collections.Generic.IReadOnlyList<ProposalViewRow>?>> ReadProposals { get; set; }
 
     /// <summary>The sentence of the last command, for the host's status line.</summary>
     public event Action<string>? Status;
@@ -59,7 +67,7 @@ public partial class AgentChangesTab : UserControl
         var timer = new ViewerLoadTimer();
         try
         {
-            var read = await ViewerServerTab.Timed(timer, "agent changes read", _dataService.ReadAgentChangesAsync());
+            var read = await ViewerServerTab.Timed(timer, "agent changes read", ReadChanges());
             _enabled = read.Enabled;
             ChangesGrid.ItemsSource = read.Changes.Select(c => new AgentChangeViewRow(c)).ToList();
             RefusalsGrid.ItemsSource = AgentRefusalViewRow.From(read.Refusals);
@@ -84,7 +92,7 @@ public partial class AgentChangesTab : UserControl
         var timer = new ViewerLoadTimer();
         try
         {
-            var rows = await ViewerServerTab.Timed(timer, "proposals read", _dataService.ReadProposalsAsync(_login));
+            var rows = await ViewerServerTab.Timed(timer, "proposals read", ReadProposals());
             if (rows is null)
                 Status?.Invoke("The service has not listed the proposals yet. Reload the tab to read them again.");
             else

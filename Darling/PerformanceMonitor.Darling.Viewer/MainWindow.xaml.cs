@@ -1129,6 +1129,9 @@ public partial class MainWindow : Window
             TryFindResource(key) is System.Windows.Media.Brush ? key : "ForegroundMutedBrush");
     }
 
+    /// <summary>Stands in for the server list read in tests.</summary>
+    internal Func<Task<List<DarlingServer>>>? ReadServers { get; set; }
+
     private async Task LoadServersAsync(bool preserveSelection = false)
     {
         if (_dataService is null)
@@ -1141,7 +1144,7 @@ public partial class MainWindow : Window
             /* The DESIRED-state managed set (config_monitored_servers), enriched with the observed
                collect.servers facts by the shared server_id, so a viewer add/remove/enable is reflected at
                once. Stamp the viewer's favorite pins (matched by server id) and sort favorites-first. */
-            var servers = ApplyFavoritesAndSort(await _dataService.GetManagedServersAsync());
+            var servers = ApplyFavoritesAndSort(await (ReadServers?.Invoke() ?? _dataService.GetManagedServersAsync()));
 
             /* The read succeeded, so a message put up by an earlier failed reload no longer describes the store. */
             _serverListReadFailed = false;
