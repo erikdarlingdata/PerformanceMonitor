@@ -222,7 +222,7 @@ public partial class ServerTab : UserControl
             if (!mine.IsNewest) return;
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
             TabFirstLoad.RowsHanded();
-            LiveLine.StoredRows(mine);
+            LiveLine.StoredRows(mine, carried: e.Carried);
             LiveSnapshotIndicator.Text = LiveLine.Text;
             /* The banner takes e.StartUtc/e.EndUtc, the selection's own UTC bounds (same as the three Queries grids). */
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc, overRows: snapshots.Count > 0, mine: mine);

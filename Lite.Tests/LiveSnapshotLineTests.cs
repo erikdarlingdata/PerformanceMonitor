@@ -49,6 +49,9 @@ public sealed class LiveSnapshotLineTests
         Assert.StartsWith("Drill-down", line.Text, StringComparison.Ordinal);
         Assert.EndsWith(LiveSnapshotLine.RangeChanged, line.Text, StringComparison.Ordinal);
 
+        line.StoredRows(reads.BeginPick(carried: true), carried: true);
+        Assert.Equal(LiveSnapshotLine.RangeChanged, line.Text);
+
         line.StoredRows(reads.BeginLoad(Day, Day.AddDays(1)));
         Assert.Equal("", line.Text);
     }

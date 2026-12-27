@@ -43,11 +43,11 @@ internal sealed class LiveSnapshotLine(StripGridReads reads)
     /// <summary>The live rows are drawn.</summary>
     internal void LiveRows(string label) => (_rows, _press) = (label, "");
 
-    /// <summary>A stored read drew its rows.</summary>
-    internal void StoredRows(StripGridReads.Ticket read, string label = "")
+    /// <summary>A stored read drew its rows. A strip that raises its old selection again (<paramref name="carried"/>) is no new choice, so the sentence stays.</summary>
+    internal void StoredRows(StripGridReads.Ticket read, string label = "", bool carried = false)
     {
         _rows = label;
-        if (read.BeganAfter(_pressStaysFor))
+        if (!carried && read.BeganAfter(_pressStaysFor))
         {
             _press = "";
         }
