@@ -68,6 +68,10 @@ internal static class McpMasterFigures
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
+    /// <summary>The bytes a reply may hold before <see cref="With"/> adds the note, so the two together stay in the shared target.</summary>
+    internal static int BudgetFor(string? note) =>
+        note is null ? McpResponseBudget.DefaultBytes : McpResponseBudget.DefaultBytes - note.Length - NoteKey.Length - 16;
+
     internal static async Task<string> WithNoteAsync(LocalDataService dataService, ServerManager serverManager, int serverId, string answer) =>
         With(answer, await NoteAsync(dataService, serverManager, serverId));
 }

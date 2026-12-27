@@ -113,6 +113,15 @@ public sealed class FleetSilenceBehaviourTests
         Assert.Equal(new[] { "Silence" }, Labels(r, "after"));
     }
 
+    /// <summary>#13667: the CPU figure of a card marked <c>master_figures</c> says on hover whose it is.</summary>
+    [Fact]
+    public void ACardsCpuFigure_SaysOnHoverThatItIsMasters_OnlyWhenTheCardIsMarked()
+    {
+        if (!TryRun("masterFigures", out var r)) return;
+        Assert.Equal("WHOLE", r.GetProperty("marked").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("plain").ValueKind);
+    }
+
     /// <summary>#13439: a digest rule survives the click, and with a repeating mute open the page neither deletes it nor claims
     /// the server is unsilenced. The card marks the repeating mute.</summary>
     [Fact]

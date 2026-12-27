@@ -58,8 +58,8 @@ public sealed class McpPerfmonTools
             /* #3541 A10: captured_at is taken from the unfiltered snapshot, so a filter that matches nothing still says when.
                #6180: the page is cut to the shared response target (see TrendPayloads.PerfmonLatestReply). */
             var masterNote = await McpMasterFigures.NoteAsync(dataService, serverManager, resolved.ServerId);
-            return TrendPayloads.PerfmonLatestReply(
-                resolved.DisplayName, McpHelpers.FormatUtcInstant(rows[0].CollectionTime), result, reply => McpMasterFigures.With(reply, masterNote));
+            return McpMasterFigures.With(TrendPayloads.PerfmonLatestReply(
+                resolved.DisplayName, McpHelpers.FormatUtcInstant(rows[0].CollectionTime), result, McpMasterFigures.BudgetFor(masterNote)), masterNote);
         }
         catch (Exception ex)
         {
