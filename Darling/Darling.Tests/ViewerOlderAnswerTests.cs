@@ -234,7 +234,7 @@ public sealed class ViewerOlderAnswerTests
     [InlineData("Query Store")]
     public void AHistory_CoversTheRangeItsRowWasReadFrom_AndAnOlderAnswerDoesNotChangeIt(string grid) => RunThemed(async () =>
     {
-        var held = new HeldGrid(grid);
+        var held = new HeldGrid(grid, holdStrip: true);
         var load = await held.LoadAsync(Day);
         await held.PickAsync(Day.AddHours(5));
         var picked = held.NewRow();
@@ -243,6 +243,7 @@ public sealed class ViewerOlderAnswerTests
         Assert.Equal((Day.AddHours(5), Day.AddHours(6)), held.HistoryRange);
 
         held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
         await load;
         await UntilAsync(() => held.Reads.Count == 3);
         Assert.Equal((Day.AddHours(5), Day.AddHours(6)), held.HistoryRange);
