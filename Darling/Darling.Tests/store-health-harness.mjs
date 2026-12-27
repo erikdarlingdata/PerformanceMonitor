@@ -89,6 +89,7 @@ const TABLES = [
   table({ table_name: "emptied", estimated_empty_bytes: 300 * MB, estimated_empty_share: 0.8, estimate_relations_usable: 1, past_rewrite_floors: true, tail_occupied: false }),
 ];
 let neverReset = false;
+let stale = { tables: {}, indexes: {} };
 const SETTINGS = {
   as_of: "2026-11-17T15:11:02Z", age_seconds: 240, autovacuum_on: true, max_workers: 3, workers_running: 1, naptime_seconds: 60,
   cost_limit: 200, cost_limit_setting: "vacuum_cost_limit", cost_delay_ms: 2, cost_delay_setting: "autovacuum_vacuum_cost_delay",
@@ -142,7 +143,7 @@ const asks = [];
 const gates = {};
 let coverageRows = [coverage({ index_name: "ix_parts", leaves_missing_index: 1, missing_leaves: ["collect.parts_2"], leaves_with_index: 2 }), coverage({ index_name: "ix_fine" })];
 const answerFor = (name, q) => {
-  if (name === "get_store_table_health") return q.get("section") === "tables" ? tablesAnswer() : indexesAnswer(coverageRows);
+  if (name === "get_store_table_health") return q.get("section") === "tables" ? { ...tablesAnswer(), ...stale.tables } : { ...indexesAnswer(coverageRows), ...stale.indexes };
   if (name === "get_store_maintenance_readiness") return { verdict: "Not safe for maintenance now: A vacuum is running on collect.store_metrics.", safe: false, reasons: ["A vacuum is running on collect.store_metrics."] };
   if (name === "measure_store_table") return MEASURE;
   return {};
@@ -329,6 +330,21 @@ function gridRowsOfPlain(root) {
     leftOutLines: byClass(main7, "store-health-autovacuum").length,
     hours: [page.hoursText(30.9), page.hoursText(84.2)],
   };
+}
+/* 7. #13781: each part's stale note is drawn once, in its own section, with incomplete coverage and with whole coverage. */
+{
+  const say = (part) => ({ [part + "_stale_note"]: "The " + part.replaceAll("_", " ") + " part answers with a read that is 9,000 seconds old." });
+  const drawWith = async (cov) => {
+    coverageRows = cov;
+    stale = { tables: { ...say("tables"), ...say("autovacuum_settings") }, indexes: { ...say("indexes"), ...say("partition_index_coverage") } };
+    const m = new FakeNode("main");
+    m.isRoot = true;
+    page.renderStoreHealth(m);
+    await flush();
+    stale = { tables: {}, indexes: {} };
+    return m.children[0].children.map((s) => byClass(s, "strip").map((n) => n.textContent).filter((t) => t.includes("seconds old"))).map((t, i) => [i, t]).filter((x) => x[1].length);
+  };
+  out.stale = { incomplete: await drawWith([coverage({ leaves_missing_index: 1, leaves_with_index: 2 })]), whole: await drawWith([coverage({})]) };
 }
 out.neverAll = asks.filter((a) => a.q.section === "all").length;
 console.log(JSON.stringify(out));

@@ -6,7 +6,7 @@
    dropped. Everything else is views.js as shipped: the catalog check, the cell routing, the in-flight limiter. */
 import fs from "node:fs";
 import vm from "node:vm";
-import { alertValueText } from "../PerformanceMonitor.Darling.Service/wwwroot/js/util.js";
+import { alertValueText, localizeIsoText } from "../PerformanceMonitor.Darling.Service/wwwroot/js/util.js";
 import { withEmptyText } from "../PerformanceMonitor.Darling.Service/wwwroot/js/pages/pg-index-candidates.js";
 import { turns } from "./harness-wait.mjs";
 
@@ -44,6 +44,7 @@ const context = vm.createContext({
   fmtNum: String,
   // The real shared predicate, so the header's dash rule is the product's and not a stand-in.
   alertValueText,
+  localizeIsoText,
   withEmptyText,
   renderPanel: (desc, onSettled) => { calls.reads.push({ read: desc.read, title: desc.title, rowsKey: desc.rowsKey || null, columns: Array.isArray(desc.columns) ? desc.columns.length : 0, stateZeroDash: Array.isArray(desc.columns) ? desc.columns.filter((c) => c.stateZeroDash === true).map((c) => c.key) : [], viz: desc.viz, series: Array.isArray(desc.series) ? desc.series.length : 0, stats: Array.isArray(desc.stats) ? desc.stats.length : 0, xKey: desc.xKey || null }); settleLater(onSettled); return card(desc.title, "read"); },
   setPanelSignal: () => {},
@@ -69,6 +70,11 @@ vm.runInContext(source, context);
 const RANGE = { windowStart: "2026-01-01T00:00:00Z", windowEnd: "2026-01-01T12:00:00Z" };
 const header = { type: "header", title: "Alert" };
 const read = { type: "read", read: "get_blocking", viz: "table", title: "Blocking chains", params: { server: "SRV1", hours: "24" } };
+const storyText = [
+  "**Window:** 2026-01-01T08:00:00.0000000 – 2026-01-01T12:00:00.0000000", "**Last analyzed:** 2026-01-01T12:00:05.0000000Z",
+  "```text\nFirst seen at 2026-01-01 09:30 UTC, last at 2026-01-01 10:15:20 UTC, from 2026-01-01 07:00 to 2026-01-01 07:45 UTC.\n```",
+  "```text\nwhere d = '2026-01-01 09:30:00 UTC' and e = '2026-01-01T09:30:00'; open since 2026-01-01 03:00:00 on the server's clock\n```",
+].join("\n\n");
 const markdown = { type: "markdown", text: "**Category:** blocking" };
 const panel = (title, viz) => ({ type: "panel", title, source: "blocked_process_reports", measure: "bpr_wait_time_ms", aggregate: "count", viz, range: RANGE });
 const badPanel = (n) => ({ type: "panel", title: "Bad panel " + n, source: "no_such_source", viz: "line" });
@@ -79,6 +85,8 @@ const alert = { server_name: "SRV1", metric_name: "Blocking Detected", alert_tim
 const scenarios = {
   // A blocking-shaped notebook: a read the catalog lists, prose, and charts with their own absolute range.
   good: { cells: [header, read, markdown, panel("Blocked-process reports over time", "line"), panel("Lock modes", "pie")], opts: { alert, catalog, scopeServer: "SRV1" } },
+  // #13781: a finding's story as the endpoint writes it, with a statement and a server clock that must stay as they are.
+  story: { cells: [header, { type: "markdown", text: storyText }], opts: { alert, catalog } },
   // The caller passed no catalog: the empty one stays as the fallback, so the cells fail their own check.
   noCatalog: { cells: [header, read, panel("Lock modes", "pie")], opts: { alert } },
   // No matched alert row: the endpoint resolved the link's server (a display name) to its registry name, SRV9.
@@ -204,4 +212,9 @@ console.log(JSON.stringify({
   reads: calls.reads,
   composed: calls.composed,
   markdown: calls.markdown,
+  /* The story's instants as this machine's zone writes them: with seconds, and without. */
+  storyLocal: scenario === "story"
+    ? [...["08:00:00", "12:00:00", "12:00:05", "10:15:20"].map((t) => new Date("2026-01-01T" + t + "Z").toLocaleString()),
+       ...["09:30", "07:00", "07:45"].map((t) => new Date("2026-01-01T" + t + ":00Z").toLocaleString(undefined, { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }))]
+    : [],
 }));

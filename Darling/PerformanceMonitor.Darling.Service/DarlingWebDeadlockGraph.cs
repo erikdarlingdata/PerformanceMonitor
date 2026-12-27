@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Service;
@@ -161,7 +162,7 @@ public static class DarlingWebDeadlockGraph
     /// <summary>Adds <c>graph</c> to each row of a <c>get_deadlock_detail</c> payload that carries a whole graph
     /// XML. Anything that is not that payload (a status envelope, an error, text that is not JSON) comes back
     /// unchanged, as does a row whose XML was only a preview or does not parse.</summary>
-    public static string AddGraphs(string json)
+    public static string AddGraphs(string json, ILogger? logger = null)
     {
         if (string.IsNullOrEmpty(json)) return json;
 
@@ -185,7 +186,7 @@ public static class DarlingWebDeadlockGraph
             if (row["deadlock_graph_xml"] is not JsonValue v || !v.TryGetValue<string>(out var xml) || string.IsNullOrWhiteSpace(xml)) continue;
 
             /* The graph is an extra on a row that is already complete: whatever goes wrong in parsing or laying it
-               out costs this row its graph, never the read. */
+               out costs this row its graph, never the read. The log says why (#13780). */
             JsonNode? shaped;
             try
             {
@@ -194,8 +195,9 @@ public static class DarlingWebDeadlockGraph
                 DropRepeatedStatements(graph, row);
                 shaped = JsonSerializer.SerializeToNode(graph, McpHelpers.JsonOptions);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                logger?.LogWarning(ex, "The deadlock graph of one get_deadlock_detail row could not be built, so the row is sent without it");
                 continue;
             }
 
@@ -226,7 +228,8 @@ public static class DarlingWebDeadlockGraph
 
         foreach (var p in drawn)
         {
-            if (p["id"] is string id && p["sql_text"] is string text && !p.ContainsKey("sql_text_cut")
+            /* #13780: a process without statement text has no sql_text key. */
+            if (p["id"] is string id && p.TryGetValue("sql_text", out var own) && own is string text && !p.ContainsKey("sql_text_cut")
                 && seen.TryGetValue(id, out var preview) && string.Equals(preview, text, StringComparison.Ordinal))
             {
                 p.Remove("sql_text");

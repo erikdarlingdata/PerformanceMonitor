@@ -117,6 +117,30 @@ public sealed class WebDeadlockGraphShapeTests
                 Assert.False(string.IsNullOrEmpty(kv.Value!.GetValue<string>()), kv.Key);
     }
 
+    /// <summary>#13780: a system session has no statement text and no frame. Its deadlock is drawn, and the others' repeated statements still go.</summary>
+    [Fact]
+    public void AProcessWithoutStatementText_KeepsTheGraph()
+    {
+        static string Process(string id, int spid, string inside) =>
+            $"""<process id="{id}" spid="{spid}" ecid="0" waitresource="KEY: 5:1 (a)" lockMode="X"><executionStack/>{inside}</process>""";
+        static string Lock(string owner, string waiter) =>
+            $"""<keylock objectname="AppDb.dbo.t" mode="X"><owner-list><owner id="{owner}" mode="X"/></owner-list><waiter-list><waiter id="{waiter}" mode="U"/></waiter-list></keylock>""";
+        var xml = "<deadlock><victim-list><victimProcess id=\"p1\"/></victim-list><process-list>"
+            + Process("p1", 51, "<inputbuf>update dbo.t set a = 1</inputbuf>") + Process("p2", 52, "<inputbuf>update dbo.t set b = 2</inputbuf>") + Process("p3", 9, "<inputbuf></inputbuf>")
+            + "</process-list><resource-list>" + Lock("p1", "p2") + Lock("p2", "p3") + Lock("p3", "p1") + "</resource-list></deadlock>";
+        var payload = (JsonObject)JsonNode.Parse(Payload((xml, false)))!;
+        payload["deadlocks"]![0]!["processes"] = new JsonArray(
+            new JsonObject { ["process_id"] = "p1", ["sql_text"] = "update dbo.t set a = 1" },
+            new JsonObject { ["process_id"] = "p2", ["sql_text"] = "update dbo.t set b = 2" },
+            new JsonObject { ["process_id"] = "p3", ["sql_text"] = "" });
+
+        var rows = JsonNode.Parse(DarlingWebDeadlockGraph.AddGraphs(payload.ToJsonString()))!["deadlocks"]!.AsArray();
+
+        var graph = Assert.IsType<JsonObject>(rows[0]!["graph"]);
+        Assert.Equal(3, graph["processes"]!.AsArray().Count);
+        Assert.All(graph["processes"]!.AsArray().Cast<JsonObject>(), p => Assert.False(p.ContainsKey("sql_text")));
+    }
+
     [Fact]
     public void MalformedXml_AndATruncatedRow_GetNoGraph_AndAreLeftAlone()
     {

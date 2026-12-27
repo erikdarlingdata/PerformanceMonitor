@@ -86,6 +86,15 @@ public sealed class FinOpsWebDetails7706Tests
         Assert.False(run.GetProperty("pvsNoNote").GetBoolean());
         Assert.True(run.GetProperty("pvsEmptyNoted").GetBoolean());
         Assert.False(run.GetProperty("pvsEmptyNoNote").GetBoolean());
+
+        /* #13781: the panel on the File I/O tab too, once, beside its rows or its empty sentence. */
+        var io = run.GetProperty("io");
+        Assert.Equal(1, io.GetProperty("rows").GetInt32());
+        Assert.True(io.GetProperty("rowsDrawn").GetBoolean());
+        Assert.False(io.GetProperty("rowsNoNote").GetBoolean());
+        Assert.Equal(1, io.GetProperty("empty").GetInt32());
+        Assert.True(io.GetProperty("emptySaid").GetBoolean());
+        Assert.False(io.GetProperty("emptyNoNote").GetBoolean());
     }
 
     [Fact]

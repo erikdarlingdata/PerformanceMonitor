@@ -179,6 +179,40 @@ switch (process.argv[3]) {
     out.none = mod.deadlockGraphCell("srv", {}).textContent;
     break;
   }
+  case "noGraph": {
+    out.whole = mod.deadlockGraphCell("srv", { deadlock_graph_xml: "<deadlock><process-list/></deadlock>" }).textContent;
+    out.empty = mod.deadlockGraphCell("srv", { deadlock_graph_xml: "" }).textContent;
+    out.preview = mod.deadlockGraphCell("srv", { deadlock_graph_xml: "<deadlock>", deadlock_graph_xml_truncated: true }).textContent;
+    break;
+  }
+  /* #13781: the boxes of the drawn text, one picture per layout the service sends and per name length. */
+  case "textBoxes": {
+    /* The widest a character of the page's monospace font is, and a character that font does not hold. */
+    const wide = (text, px) => [...text].reduce((n, ch) => n + (ch.codePointAt(0) > 0x2fff ? 1 : 0.617), 0) * px;
+    const names = { short: "KEY AppDb.dbo.t", long: "PAGE Warehouse_Reporting.sales_archive.customer_order_line_history_by_region_and_quarter", wide: "KEY AppDb.dbo." + "注文明細履歴".repeat(6), widest: "KEY AppDb.dbo." + "W".repeat(128) };
+    const at = { two: [[40, 40], [40, 393]], three: [[216.5, 40], [393, 345.7], [40, 345.7]], sideBySide: [[40, 40], [350, 40]] };
+    const arrows = {
+      two: [[0, 1], [1, 0]], twoTwice: [[0, 1], [1, 0], [0, 1], [1, 0]], three: [[0, 1], [1, 2], [2, 0]], threeBothWays: [[0, 1], [1, 2], [2, 0], [1, 0], [2, 1], [0, 2]],
+      sideBySide: [[0, 1], [1, 0]], loops: [[0, 0], [0, 0], [0, 0], [0, 1], [1, 0]],
+    };
+    out.pictures = [];
+    for (const [shape, pairs] of Object.entries(arrows)) {
+      for (const [length, name] of Object.entries(names)) {
+        const xy = at[shape] || at[shape.startsWith("three") ? "three" : "two"];
+        const g = {
+          width: Math.max(...xy.map((p) => p[0])) + 280, height: Math.max(...xy.map((p) => p[1])) + 190, node_width: 240, node_height: 150,
+          processes: xy.map(([x, y], i) => proc("p" + i, 51 + i, x, y, { proc_name: name, contended_object: name, sql_text: name + " " + name })),
+          edges: pairs.map(([w, o]) => ({ waiter: "p" + w, owner: "p" + o, self: w === o, resource_kind: "keylock", resource_label: name, request_mode: "RangeS-U", owner_mode: "X" })), cycles: [],
+        };
+        const drawn = mod.drawDeadlockGraph(g, {});
+        const [vx, vy, vw, vh] = drawn.tags("svg")[0].attrs.viewBox.split(" ").map(Number);
+        const labels = drawn.all((n) => n.hasClass("dlg-edge-label")).map((n) => { const w = wide(n._text, 11); return { text: n._text, x: Number(n.attrs.x) - w / 2, y: Number(n.attrs.y) - 10, w, h: 13 }; });
+        const lines = drawn.all((n) => n.hasClass("dlg-line")).map((n) => ({ text: n._text, right: Number(n.attrs.x) + wide(n._text, 12) }));
+        out.pictures.push({ name: shape + "/" + length, arrows: pairs.length, view: { x: vx, y: vy, w: vw, h: vh }, labels, cards: xy.map(([x, y]) => ({ x, y, w: 240, h: 150 })), lines });
+      }
+    }
+    break;
+  }
   case "openSurvivesRebuild": {
     const first = mod.deadlockGraphCell("srv", row());
     open(first);

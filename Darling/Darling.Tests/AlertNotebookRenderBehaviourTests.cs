@@ -66,6 +66,21 @@ public sealed class AlertNotebookRenderBehaviourTests
     private static string[] Strings(JsonElement node, string name) =>
         node.GetProperty(name).EnumerateArray().Select(e => e.GetString()!).ToArray();
 
+    /// <summary>#13781: a finding's story shows its UTC times in the display zone, and a quoted literal or a server's own clock as written.</summary>
+    [Fact]
+    public void AStorysUtcTimes_ShowInTheDisplayZone_AndQuotedOnesStay()
+    {
+        if (!TryRun("story", out var r)) return;
+
+        var story = Assert.Single(Strings(r, "markdown"));
+        var local = Strings(r, "storyLocal");
+        Assert.NotEmpty(local);
+        Assert.All(local, t => Assert.Contains(t, story, StringComparison.Ordinal));
+        Assert.Contains("'2026-01-01 09:30:00 UTC'", story, StringComparison.Ordinal);
+        Assert.Contains("'2026-01-01T09:30:00'", story, StringComparison.Ordinal);
+        Assert.Contains("since 2026-01-01 03:00:00 on the server", story, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AReadTheCatalogLists_Renders_AndMarkdownAndChartCellsRenderWithThem()
     {

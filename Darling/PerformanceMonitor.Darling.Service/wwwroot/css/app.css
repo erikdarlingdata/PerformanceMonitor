@@ -1343,7 +1343,7 @@ table.data td .disclosure { margin-top: 0; }
 .dlg-line { fill: var(--dim); font: 12px var(--mono); }
 .dlg-edge { fill: none; stroke: var(--muted); stroke-width: 2; stroke-linejoin: round; }
 .dlg-arrowhead { fill: var(--muted); }
-.dlg-edge-label { fill: var(--fg); font: 11px var(--font); paint-order: stroke; stroke: var(--bg-dark); stroke-width: 3px; }
+.dlg-edge-label { fill: var(--fg); font: 11px var(--mono); paint-order: stroke; stroke: var(--bg-dark); stroke-width: 3px; }
 .dlg-cycle { fill: none; stroke: var(--border); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .dlg-cycle-label { fill: var(--muted); font: 11px var(--font); }
 /* #6224: the graph sits in a table cell, and a data cell is white-space: nowrap, which the pane inherited: the SQL handle note

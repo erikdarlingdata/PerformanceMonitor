@@ -193,6 +193,47 @@ public sealed class WebDeadlockGraphBehaviourTests
         Assert.Equal("—", Str(r, "none"));
     }
 
+    /// <summary>#13780: whole XML and no graph is not the same as no XML.</summary>
+    [Fact]
+    public void WholeXmlWithoutAGraph_SaysSoAndPointsToSaveXml()
+    {
+        var r = Run("noGraph");
+        Assert.Contains("Save XML", Str(r, "whole"), StringComparison.Ordinal);
+        Assert.Equal("—", Str(r, "empty"));
+        Assert.Contains("needs the full XML", Str(r, "preview"), StringComparison.Ordinal);
+    }
+
+    /// <summary>#13781: no lock label covers another label or a card or leaves the picture, and no card line is wider than its card.</summary>
+    [Fact]
+    public void LabelsAndCardLines_KeepToTheirOwnPlace_ForShortLongAndWideNames()
+    {
+        static (double X, double Y, double W, double H) Box(JsonElement b) =>
+            (b.GetProperty("x").GetDouble(), b.GetProperty("y").GetDouble(), b.GetProperty("w").GetDouble(), b.GetProperty("h").GetDouble());
+        static bool Covers((double X, double Y, double W, double H) a, (double X, double Y, double W, double H) b) =>
+            a.X < b.X + b.W && b.X < a.X + a.W && a.Y < b.Y + b.H && b.Y < a.Y + a.H;
+
+        var pictures = Run("textBoxes").GetProperty("pictures").EnumerateArray().ToList();
+        Assert.NotEmpty(pictures);
+        foreach (var picture in pictures)
+        {
+            var name = Str(picture, "name");
+            var view = Box(picture.GetProperty("view"));
+            var labels = picture.GetProperty("labels").EnumerateArray().ToList();
+            var boxes = labels.Select(Box).ToList();
+            Assert.True(boxes.Count == Int(picture, "arrows"), name + ": " + boxes.Count + " labels");
+            /* The lock mode stays readable however long the name is. */
+            Assert.All(labels, l => Assert.EndsWith(", RangeS-U", Str(l, "text"), StringComparison.Ordinal));
+            for (var i = 0; i < boxes.Count; i++)
+            {
+                var b = boxes[i];
+                Assert.True(b.X >= view.X && b.Y >= view.Y && b.X + b.W <= view.X + view.W && b.Y + b.H <= view.Y + view.H, name + ": label " + i + " leaves the picture");
+                Assert.DoesNotContain(picture.GetProperty("cards").EnumerateArray(), c => Covers(b, Box(c)));
+                Assert.False(boxes.Skip(i + 1).Any(o => Covers(b, o)), name + ": label " + i + " covers another");
+            }
+            Assert.All(picture.GetProperty("lines").EnumerateArray(), l => Assert.True(l.GetProperty("right").GetDouble() <= 240, name + ": " + Str(l, "text")));
+        }
+    }
+
     [Fact]
     public void AnOpenGraph_StaysOpenAcrossARebuild_ForThatServerOnly()
     {
