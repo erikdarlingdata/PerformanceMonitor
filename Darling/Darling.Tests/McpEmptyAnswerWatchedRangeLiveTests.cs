@@ -125,9 +125,11 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     [InlineData("query_store_trend", null, "PERMISSIONS", 3, "unavailable")]
     [InlineData("query_store_trend", "SUCCESS", "PERMISSIONS", 0, "precondition")]
     [InlineData("regressions", "PERMISSIONS", "SUCCESS", 3, "precondition")]
+    [InlineData("analyze_window", "SUCCESS", "PERMISSIONS", 3, "empty")]
+    [InlineData("analyze_window", "PERMISSIONS", "SUCCESS", 3, "precondition")]
     public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays_AgainstDevPostgres(string read, string? then, string today, int endedDaysAgo, string status)
     {
-        var collector = read == "health" ? "system_health_events" : "query_store";
+        var collector = read switch { "health" => "system_health_events", "analyze_window" => "tempdb_stats", _ => "query_store" };
         var name = $"darling-mcp-past-{read}-{then}-{endedDaysAgo}";
         await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
         {
@@ -159,6 +161,7 @@ VALUES ($1, $2, $3, $4, $5, 1, 1, 'Regular', $2, 10, 1000, 1000, 1)",
             {
                 "health" => await DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, name, 24, 50, as_of: asOf),
                 "regressions" => await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, name, 24, as_of: asOf, cancellationToken: ct),
+                "analyze_window" => await DarlingMcpHotspotTools.AnalyzeWindow(postgres, "tempdb", end.AddHours(-24).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), asOf!, name, cancellationToken: ct),
                 _ => await DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, name, 24, asOf, cancellationToken: ct),
             };
 

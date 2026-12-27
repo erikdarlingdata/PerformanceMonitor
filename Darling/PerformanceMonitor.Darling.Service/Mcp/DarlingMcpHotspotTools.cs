@@ -273,7 +273,7 @@ public sealed class DarlingMcpHotspotTools
                 var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats", cancellationToken);
                 if (notCollected is not null) return notCollected;
 
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats", cancellationToken) is { } precondition)
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats", (startUtc, endUtc), cancellationToken) is { } precondition)
                 {
                     return precondition;
                 }

@@ -146,7 +146,9 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
     [InlineData("PERMISSIONS", "SUCCESS", 3, "precondition")]
     [InlineData(null, "PERMISSIONS", 3, "unavailable")]
     [InlineData("SUCCESS", "PERMISSIONS", 0, "precondition")]
-    public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays(string? then, string today, int endedDaysAgo, string status)
+    [InlineData("SUCCESS", "PERMISSIONS", 3, "empty", "tempdb_stats")]
+    [InlineData("PERMISSIONS", "SUCCESS", 3, "precondition", "tempdb_stats")]
+    public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays(string? then, string today, int endedDaysAgo, string status, string collector = "deadlocks")
     {
         var end = DateTime.UtcNow.AddDays(-endedDaysAgo).AddSeconds(-30);
         for (var minutes = 0; minutes <= 180; minutes += 15)
@@ -154,14 +156,17 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
             await SeedCollectionLogAsync("cpu_utilization", end.AddMinutes(-minutes), "SUCCESS", rows: 0);
             if (then is not null)
             {
-                await SeedCollectionLogAsync("deadlocks", end.AddMinutes(-minutes), then, rows: 0);
+                await SeedCollectionLogAsync(collector, end.AddMinutes(-minutes), then, rows: 0);
             }
         }
 
-        await SeedCollectionLogAsync("deadlocks", DateTime.UtcNow, today, rows: 0);
+        await SeedCollectionLogAsync(collector, DateTime.UtcNow, today, rows: 0);
         var asOf = endedDaysAgo == 0 ? null : end.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
 
-        var answer = await McpBlockingTools.GetDeadlocks(new LocalDataService(_duckDb), _serverManager, ServerName, 2, as_of: asOf);
+        var service = new LocalDataService(_duckDb);
+        var answer = collector == "deadlocks"
+            ? await McpBlockingTools.GetDeadlocks(service, _serverManager, ServerName, 2, as_of: asOf)
+            : await McpHotspotTools.AnalyzeWindow(service, _serverManager, "tempdb", end.AddHours(-2).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture), asOf!, ServerName);
 
         Assert.True(status == JsonDocument.Parse(answer).RootElement.GetProperty("status").GetString(), answer);
         Assert.Equal(then is null, answer.Contains("did not run in this range", StringComparison.Ordinal));
