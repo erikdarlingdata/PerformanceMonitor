@@ -117,9 +117,10 @@ public sealed class CollectorStateContractTests
            archive read once is never read again, so what it found must outlive the cycle. Change-only, no host code.
 
            FOURTEEN since #12302. pg_slru_stats keeps the last sample it stored for each cache and the service run that stored it, so a cache is stored only when it changed
-           (a MAX() over the table cannot say what was last stored once rows are skipped). Change-only, generic wiring, no host code. */
+           (a MAX() over the table cannot say what was last stored once rows are skipped). Change-only, generic wiring, no host code.
+           FIFTEEN since #13489. running_jobs keeps the UTC offset each running job started under. */
         Assert.Equal(
-            new[] { "attention", "blocked_process_report", "cpu_utilization", "database_protection", "deadlocks", "default_trace_events", "long_query_completions", "memory_pressure_events", "pg_deadlocks", "pg_log_events", "pg_plan_capture", "pg_slru_stats", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "system_health_events", "wait_stats" },
+            new[] { "attention", "blocked_process_report", "cpu_utilization", "database_protection", "deadlocks", "default_trace_events", "long_query_completions", "memory_pressure_events", "pg_deadlocks", "pg_log_events", "pg_plan_capture", "pg_slru_stats", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "running_jobs", "system_health_events", "wait_stats" },
             CollectorCatalog.All
                 .Where(c => c.StateKeys.Count > 0)
                 .Select(c => c.Name)

@@ -252,6 +252,13 @@ public partial class ManageQueryTagsWindow : Window
             StatusText.Text = outcome.Message;
             if (!outcome.Ok)
             {
+                if (outcome.Code == QueryTagStoreCodes.AssignmentChanged)
+                {
+                    ChangedAny = true;
+                    await ReloadAsync();
+                    StatusText.Text = outcome.Message;
+                }
+
                 return (outcome.Message, MessageBoxImage.Information);
             }
 
@@ -412,8 +419,8 @@ public partial class ManageQueryTagsWindow : Window
     {
         if (AssignGrid.SelectedItem is QueryTagAssignmentView view)
         {
-            var id = view.Row.Id;
-            await WriteAsync("removing the assignment", "Remove assignment", () => Task.Run(() => _model.RemoveAssignmentAsync(id)));
+            var shown = view.Row;
+            await WriteAsync("removing the assignment", "Remove assignment", () => Task.Run(() => _model.RemoveAssignmentAsync(shown)));
         }
     }
 

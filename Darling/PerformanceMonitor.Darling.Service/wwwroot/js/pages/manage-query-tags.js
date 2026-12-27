@@ -455,7 +455,11 @@ async function unassign(tag, a) {
   if (busy) return;
   setBusy(true);
   try {
-    const res = await send("DELETE", tagPath(tag.id) + "/assignments", unassignBody(a));
+    const res = await send("DELETE", tagPath(tag.id) + "/assignments", { ...unassignBody(a), assignment_id: a.assignment_id });
+    if (res.kind === "conflict") {
+      await refresh(live);
+      return setNotice(res.message, true);
+    }
     if (res.kind !== "ok") return setNotice(res.message, true);
     await afterWrite(res.status === "unchanged" ? "That assignment was already gone." : "Assignment removed.");
   } finally {
@@ -602,14 +606,37 @@ function formNode() {
   ]);
 }
 
+/** The parts of a PostgreSQL session that are set, as "application_name = x, username = y". */
+function sessionText(s) {
+  const parts = ["application_name", "username", "client_addr", "database_name"].filter((k) => s[k] != null).map((k) => k + " = " + s[k]);
+  for (const [k, v] of Object.entries(s.comment_tags || {})) parts.push(k + " = " + v);
+  return parts.length ? parts.join(", ") : "a session with no name";
+}
+
+/** The PostgreSQL part of a rule test: sessions and their samples, not query keys. */
+function postgresTestNodes(r) {
+  const nodes = [];
+  if (r.identities_examined != null) {
+    nodes.push(el("div", { text: countWord(r.identities_examined, "session") + " examined, " + r.identities_matched + " matched (" + countWord(r.samples_matched, "sample") + "): " + r.would_tag_identities + " would be tagged (" + countWord(r.would_tag_samples, "sample") + "), " + r.held_by_higher_rule + " held by a higher rule." }));
+    if (Array.isArray(r.samples) && r.samples.length) {
+      nodes.push(el("ul", { class: "rule-samples" }, r.samples.map((s) => el("li", { text: s.outcome + ": " + sessionText(s) + " (" + countWord(s.active_session_samples, "sample") + ")" }))));
+    }
+  }
+  return nodes;
+}
+
 function testNodes(r) {
   if (r.error) return [el("div", { class: "strip error", role: "alert", text: r.error })];
   const nodes = [el("div", { class: "meta", text: r.message || "" })];
+  if (r.identities_examined != null) return nodes.concat(postgresTestNodes(r));
   if (r.keys_examined != null) {
     nodes.push(el("div", { text: countWord(r.keys_examined, "key") + " examined, " + r.keys_matched + " matched: " + r.would_tag + " would be tagged, " + r.held_by_hand_assignment + " held by a hand assignment, " + r.held_by_higher_rule + " held by a higher rule." }));
   }
   if (Array.isArray(r.samples) && r.samples.length) {
     nodes.push(el("ul", { class: "rule-samples" }, r.samples.map((s) => el("li", { text: s.outcome + ": " + s.key + " (" + s.matched_field + " = " + s.matched_value + ")" + (s.held_tag ? " held by " + s.held_tag : "") }))));
+  }
+  if (r.postgres) {
+    nodes.push(el("div", { text: "PostgreSQL servers" }), el("div", { class: "meta", text: r.postgres.message || "" }), ...postgresTestNodes(r.postgres));
   }
   return nodes;
 }

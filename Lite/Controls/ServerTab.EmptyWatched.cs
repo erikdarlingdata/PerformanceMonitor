@@ -85,6 +85,67 @@ public partial class ServerTab : UserControl
         }
     }
 
+    /// <summary>What a surface says when its read failed, in place of any all-clear (#13508). One sentence, so none of it is cut.</summary>
+    internal static string ReadFailedText(string what) => $"The read of {what} failed, and the log has the error.";
+
+    /* A grid's own empty text, kept while it says that its read failed. */
+    private static readonly ConditionalWeakTable<DataGrid, object?> s_ownTextUnderFailure = new();
+
+    /// <summary>
+    /// Words a grid after its rows are bound: the failed read while <paramref name="rows"/> is null, its own text again after it.
+    /// <paramref name="rows"/> counts what the read returned, since a column filter can hide every row and has its own text.
+    /// </summary>
+    private static void ShowGridReadState(DataGrid grid, int? rows, string what)
+    {
+        if (rows is null)
+        {
+            BeginEmptyLoad(grid); // a late verdict of an older load leaves this alone
+            if (!s_ownTextUnderFailure.TryGetValue(grid, out _)) s_ownTextUnderFailure.Add(grid, EmptyState.GetText(grid));
+            EmptyState.SetText(grid, ReadFailedText(what));
+            EmptyState.Show(grid, isEmpty: true);
+        }
+        else if (s_ownTextUnderFailure.TryGetValue(grid, out var own))
+        {
+            s_ownTextUnderFailure.Remove(grid);
+            EmptyState.SetText(grid, own as string);
+            if (rows == 0) EmptyState.Show(grid, isEmpty: true);
+        }
+    }
+
+    /// <summary>
+    /// Puts the failed read over a panel's <c>NoDataMessage</c>; <c>ShowEngineGap</c> restores its own words on the next read. A panel
+    /// this engine never fills keeps the note that says so.
+    /// </summary>
+    private void ShowPanelReadFailed(TextBlock message, string collectorName, string what)
+    {
+        if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is not null) return;
+        message.Tag ??= message.Text;
+        EmptyState.SetMessage(message, ReadFailedText(what));
+        message.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>
+    /// The read beside a tab's trend. A failure is logged and gives <c>Ok</c> false, so the trend that answered is still drawn (#13508).
+    /// </summary>
+    private static async Task<(bool Ok, T? Value)> SafeReadAsync<T>(Func<Task<T>> read)
+    {
+        try
+        {
+            return (true, await read());
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"Snapshot query failed: {ex.Message}");
+            return (false, default);
+        }
+    }
+
+    /// <summary>A chart whose read failed draws nothing and says so. A chart whose read answered is left as it was drawn.</summary>
+    private static void ShowChartReadFailed(ScottPlot.WPF.WpfPlot chart, bool failed, string what)
+    {
+        if (failed) ChartPanel.ShowUnwatched(chart, ReadFailedText(what));
+    }
+
     /// <summary>Words a grid that shows its text through <see cref="EmptyState"/>. Call it right after the rows are bound.</summary>
     internal static Task ShowEmptyGridWatchedAsync(DataGrid grid, TextBlock banner, int rows, string ownText, Func<Task<WatchVerdict?>> judge, Func<Task<string?>>? loss = null) =>
         WordWhenJudgedAsync(grid, banner, rows == 0, judge, sentence =>
@@ -215,9 +276,11 @@ public partial class ServerTab : UserControl
     /// #13021: a trend's points, and for a trend without one why its chart is not an all-clear. Judged before the draw, so a refresh never
     /// flashes the plain empty chart over a range nobody watched.
     /// </summary>
-    private static async Task<(List<QueryTrendPoint> Points, string? Unwatched)> WithWatchAsync(Task<List<QueryTrendPoint>> read, Func<Task<string?>> unwatched)
+    private static async Task<(List<QueryTrendPoint> Points, string? Unwatched)> WithWatchAsync(
+        Task<List<QueryTrendPoint>?> read, string what, Func<Task<string?>> unwatched)
     {
         var points = await read;
+        if (points is null) return ([], ReadFailedText(what)); // #13508
         return (points, points.Count > 0 ? null : await unwatched());
     }
 

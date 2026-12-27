@@ -235,7 +235,7 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.PgLogOutOfMemory] =
         [
             new("get_pg_log_events", "The error family (SQLSTATE 53200): each error's time, database and message"),
-            new("get_pg_server_config", "work_mem, hash_mem_multiplier, maintenance_work_mem and max_connections"),
+            new("get_pg_server_config", "work_mem, hash_mem_multiplier, maintenance_work_mem, max_connections and max_locks_per_transaction"),
         ],
         [PgTargetFactKeys.PgLogTooManyConnections] =
         [

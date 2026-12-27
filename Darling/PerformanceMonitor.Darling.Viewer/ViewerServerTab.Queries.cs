@@ -294,6 +294,7 @@ public partial class ViewerServerTab
             if (mine.TakeGrid())
             {
                 _queryStatsFilterMgr!.UpdateData(rows);
+                KeepRowsRange(QueryStatsGrid, startUtc, endUtc);
                 _queryStatsRowCount = rows.Count;
             }
 
@@ -448,6 +449,7 @@ public partial class ViewerServerTab
             if (mine.TakeGrid())
             {
                 _procStatsFilterMgr!.UpdateData(rows);
+                KeepRowsRange(ProcedureStatsGrid, startUtc, endUtc);
             }
 
             SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
@@ -536,6 +538,7 @@ public partial class ViewerServerTab
             {
                 ClearQueryStoreNotLoadedText();
                 _queryStoreFilterMgr!.UpdateData(rows);
+                KeepRowsRange(QueryStoreGrid, startUtc, endUtc);
             }
 
             SetDefaultSortIfNone(QueryStoreGrid, "TotalDurationMs", ListSortDirection.Descending);
@@ -601,7 +604,7 @@ public partial class ViewerServerTab
     /// </summary>
     internal static void UpdateTruncationBanner(TextBlock banner, DateTime? floor, DateTime requestedStartUtc, string? tierSuffix = null,
         HourlyServed? hourly = null, QueryStoreIntervalWide.WideReadPlan? widePlan = null, QueryStoreIntervalWide.WideReadPlan? slicerPlan = null,
-        DateTime? rangeEndUtc = null)
+        DateTime? rangeEndUtc = null, TimeZoneInfo? zone = null)
     {
         static string StartsAt(QueryStoreIntervalWide.WideReadPlan plan) =>
             $"it starts {BannerTime(plan.ReadStart)}{QueryStoreIntervalWide.BannerReason(plan.StartBound)}";
@@ -709,7 +712,10 @@ public partial class ViewerServerTab
         var truncated = RawWindowFloor.IsTruncated(floor, requestedStartUtc);
         /* #8549: raw served the grid and the interval table served the slicer (the grid's gate said raw, the slicer's
            said the table). A cut table start is the slicer's, named beside the grid's unless it is the same instant. */
-        var gridSince = truncated ? BannerTime(RawWindowFloor.EffectiveStart(floor, requestedStartUtc)) : null;
+        /* #13514: a list that is not on the open tab's clock passes its own zone. */
+        var gridSince = !truncated ? null
+            : zone is null ? BannerTime(RawWindowFloor.EffectiveStart(floor, requestedStartUtc))
+            : PerformanceMonitor.Ui.DisplayZone.Format(RawWindowFloor.EffectiveStart(floor, requestedStartUtc), zone, "yyyy-MM-dd HH:mm:ss");
         var tableSlicerSince = RawWindowFloor.IsTruncated(slicerTableStart, requestedStartUtc)
             ? BannerTime(RawWindowFloor.EffectiveStart(slicerTableStart, requestedStartUtc))
             : null;
@@ -853,6 +859,7 @@ public partial class ViewerServerTab
         }
 
         ShowQueryStoreRegressionsRows(read);
+        KeepRowsRange(QueryStoreRegressionsGrid, startUtc, endUtc);
         await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc, gridNamesStart);
         AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
         AddQueryStoreRegressionsAfterEndNote(QueryStoreRegressionsTruncationBanner, read);
@@ -1212,6 +1219,7 @@ public partial class ViewerServerTab
             }
 
             _queryStatsFilterMgr!.UpdateData(rows);
+            KeepRowsRange(QueryStatsGrid, e.ReadStartUtc, e.EndUtc);
             UpdateQueryStatsEmptyMessage(rows.Count);
             var floor = await DataStartOrNullAsync(floorTask, "Query Stats");
             if (!mine.IsNewest)
@@ -1297,6 +1305,7 @@ public partial class ViewerServerTab
             }
 
             _procStatsFilterMgr!.UpdateData(rows);
+            KeepRowsRange(ProcedureStatsGrid, e.ReadStartUtc, e.EndUtc);
             var floor = await DataStartOrNullAsync(floorTask, "Procedure Stats");
             if (!mine.IsNewest)
             {
@@ -1412,6 +1421,7 @@ public partial class ViewerServerTab
 
             ClearQueryStoreNotLoadedText();
             _queryStoreFilterMgr!.UpdateData(rows);
+            KeepRowsRange(QueryStoreGrid, e.StartUtc, e.EndUtc);
             var floor = await DataStartOrNullAsync(floorTask, "Query Store");
             if (!mine.IsNewest)
             {

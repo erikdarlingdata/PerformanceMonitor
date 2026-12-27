@@ -190,7 +190,7 @@ public partial class ViewerServerTab
     /// <summary>
     /// The chart title saying what a routed trend served (#3653), the chart form of the MCP <c>source</c> / <c>effective_start</c> /
     /// <c>window_truncated</c> triple. It always names the tier, because an hourly-rollup series is a different measurement (bucket
-    /// denominator, up to three hours behind). It names the first served point only when truncated (#1661). A raw series whose
+    /// denominator). It names the first served point only when truncated (#1661). A raw series whose
     /// buckets merged collections names its width (#4234).
     /// </summary>
     internal static string DescribeTrendCoverage(QueryTrendSeries series)
@@ -199,9 +199,14 @@ public partial class ViewerServerTab
                 ? series.BucketMinutes > 0
                     ? $"{series.Source} (one point per {DescribeBucketWidth(series.BucketMinutes)})"
                     : $"{series.Source} (one point per collection)"
-                : $"{series.Source} rollup (one point per hour)",
+                : $"{series.Source} rollup (one point per hour){(series.NewestHoursFromRaw ? ", then the newest hours from raw collections" : string.Empty)}",
             series.Truncated ? series.EffectiveStartUtc : null,
-            DescribeUnservedHead(series));
+            DescribeUnservedHead(series))
+            + (series.NewestHoursCanBeMissing ? " " + NewestHoursMissingText : string.Empty);
+
+    /// <summary>The web page's sentence for the same fact (util.js HOURLY_TRAIL_TEXT, #13401).</summary>
+    private const string NewestHoursMissingText =
+        "The newest two or three hours are not in this chart yet: an hour's totals are added one to two hours after it ends.";
 
     /// <summary>
     /// Why a raw or hourly trend chart's head was not served (#7416 item 21). A late first point alone proves nothing aged out, so
@@ -272,7 +277,8 @@ public partial class ViewerServerTab
     /// </summary>
     internal static string ShortTrendCoverage(QueryTrendSeries series, DateTime? serverDataStartUtc)
         => ComposeShortTrendCoverage(
-            series.Tier != PerformanceMonitor.Darling.Storage.RetentionTier.Raw ? "Hourly averages"
+            series.Tier != PerformanceMonitor.Darling.Storage.RetentionTier.Raw
+                ? series.NewestHoursCanBeMissing ? "Hourly averages, the newest hours can be missing" : "Hourly averages"
                 : series.BucketMinutes > 0 ? $"One point per {DescribeBucketWidth(series.BucketMinutes)}"
                 : "One point per collection",
             series.Truncated && (series.StartOlderThanTier || !NoteShows(serverDataStartUtc, series.EffectiveStartUtc))

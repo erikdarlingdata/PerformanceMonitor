@@ -693,7 +693,7 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
     }
 
     [Fact]
-    public async Task SafeQueryAsync_StillReturnsAnEmptyList_ForARealFailure_AndForACancellationNobodyAskedFor()
+    public async Task SafeQueryAsync_ReturnsNull_ForARealFailure_AndForACancellationNobodyAskedFor()
     {
         using var live = new CancellationTokenSource();
 
@@ -704,9 +704,9 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
         var noToken = await PerformanceMonitorLite.Controls.ServerTab.SafeQueryAsync<int>(
             () => throw new InvalidOperationException("no token at all"));
 
-        Assert.Empty(failed);
-        Assert.Empty(stray);
-        Assert.Empty(noToken);
+        Assert.Null(failed);
+        Assert.Null(stray);
+        Assert.Null(noToken);
     }
 
     [Fact]

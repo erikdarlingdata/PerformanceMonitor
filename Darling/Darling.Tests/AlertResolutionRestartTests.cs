@@ -196,6 +196,129 @@ public sealed class AlertResolutionRestartTests
         }
     }
 
+    private static AlertOutcome KeyedFire(string key) => Fire() with
+    {
+        Context = new AlertContext { Incidents = new List<AlertIncident> { new(key, new[] { key }) } },
+    };
+
+    /// <summary>#13586: the alert fires before and after a restart under two incident keys. The clear closes both, and closes
+    /// the one memory holds when the store cannot be read. A close that fails does not stop the next key's close.</summary>
+    [Theory]
+    [InlineData(false, 200, new[] { "before", "after" })]
+    [InlineData(true, 200, new[] { "after" })]
+    [InlineData(false, 400, new[] { "before", "after" })]
+    public async Task AClear_ClosesTheKeysFiredOnBothSidesOfARestart(bool failRead, int firstCloseStatus, string[] expected)
+    {
+        using var generic = new CapturingWebhookEndpoint(statusSequence: new[] { 200, 200, firstCloseStatus, 200 });
+        var config = new DarlingConfig();
+        config.Webhooks.GenericUrl = generic.Url;
+        config.Webhooks.GenericSendResolutions = true;
+        config.Webhooks.GenericBodyTemplate = "{\"status\":\"{{status}}\",\"key\":\"{{dedup_key}}\"}";
+        var store = new HistoryBackedStore();
+
+        await Build(config, store).DeliverAsync(KeyedFire("before"), TestContext.Current.CancellationToken);
+        store.Now = FiredAt.AddMinutes(1);
+        var restarted = Build(config, store);
+        store.Now = FiredAt.AddMinutes(2);
+        await restarted.DeliverAsync(KeyedFire("after"), TestContext.Current.CancellationToken);
+        Assert.Equal(2, generic.Bodies.Count);
+        store.FailReads = failRead;
+        await restarted.DeliverResolutionAsync(CpuResolution(), cancellationToken: TestContext.Current.CancellationToken);
+
+        var closed = generic.Bodies.Select(b => System.Text.Json.JsonDocument.Parse(b).RootElement)
+            .Where(e => e.GetProperty("status").GetString() == "resolved")
+            .Select(e => e.GetProperty("key").GetString()!);
+        Assert.Equal(expected.Order(), closed.Order());
+        Assert.Equal(
+            firstCloseStatus == 200 ? "sent" : $"failed: {NotificationRouter.GenericChannel}", store.Records[^1].ResolutionOutcome);
+    }
+
+    /// <summary>#13586: the fires before and after a restart went to two routes. Each gets one clear. Its time and duration come
+    /// from the fire since the restart, because the earlier one can belong to an episode that ended while the service was down.</summary>
+    [Fact]
+    public async Task AClear_GoesToTheDestinationsFiredOnBothSidesOfARestart()
+    {
+        using var first = new CapturingWebhookEndpoint();
+        using var second = new CapturingWebhookEndpoint();
+        var config = new DarlingConfig();
+        config.Webhooks.SlackSendResolutions = true;
+        config.NotificationRoutes = new[] { new NotificationRoute(1, Metric, "", first.Url, "", "", "", true) };
+        var store = new HistoryBackedStore();
+
+        await Build(config, store).DeliverAsync(Fire(), TestContext.Current.CancellationToken);
+        config.NotificationRoutes = new[]
+        {
+            new NotificationRoute(1, "Blocking Detected", "", first.Url, "", "", "", true),
+            new NotificationRoute(2, Metric, "", second.Url, "", "", "", true),
+        };
+        store.Now = FiredAt.AddMinutes(1);
+        var restarted = Build(config, store);
+        store.Now = FiredAt.AddDays(3);
+        await restarted.DeliverAsync(Fire() with { CurrentValue = "91%" }, TestContext.Current.CancellationToken);
+        store.Now = FiredAt.AddDays(3).AddMinutes(10);
+        await restarted.DeliverResolutionAsync(CpuResolution(), cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, first.Bodies.Count);
+        Assert.Equal(2, second.Bodies.Count);
+        foreach (var clear in new[] { first.Bodies[1], second.Bodies[1] })
+        {
+            Assert.Contains("Fired: 2026-10-18 12:00:00 UTC", clear, StringComparison.Ordinal);
+            Assert.Contains("Lasted: 10m 0s", clear, StringComparison.Ordinal);
+            Assert.Contains("91%", clear, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>#13586: the route's address changes after the fire that followed the restart. The clear goes once, to the address
+    /// that fire reached, and never to the new one, which no fire reached.</summary>
+    [Fact]
+    public async Task AClear_KeepsTheAddressTheFireReached_WhenTheRouteChangedAfterIt()
+    {
+        using var reached = new CapturingWebhookEndpoint();
+        using var changed = new CapturingWebhookEndpoint();
+        var config = new DarlingConfig();
+        config.Webhooks.SlackSendResolutions = true;
+        config.NotificationRoutes = new[] { new NotificationRoute(1, Metric, "", reached.Url, "", "", "", true) };
+        var store = new HistoryBackedStore();
+
+        await Build(config, store).DeliverAsync(Fire(), TestContext.Current.CancellationToken);
+        store.Now = FiredAt.AddMinutes(1);
+        var restarted = Build(config, store);
+        store.Now = FiredAt.AddMinutes(2);
+        await restarted.DeliverAsync(Fire(), TestContext.Current.CancellationToken);
+        config.NotificationRoutes = new[] { new NotificationRoute(1, Metric, "", changed.Url, "", "", "", true) };
+        await restarted.DeliverResolutionAsync(CpuResolution(), cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, reached.Bodies.Count);
+        Assert.Empty(changed.Bodies);
+    }
+
+    /// <summary>#13586: the fire before the restart went through a Slack route that is gone, the one after it to the generic
+    /// webhook. The clear reaches the webhook, and its row still names Slack as owed.</summary>
+    [Fact]
+    public async Task AClear_StillReportsTheDeletedRoute_WhenALaterFireWentElsewhere()
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        using var generic = new CapturingWebhookEndpoint();
+        var config = new DarlingConfig();
+        config.Webhooks.SlackSendResolutions = true;
+        config.Webhooks.GenericSendResolutions = true;
+        config.NotificationRoutes = new[] { new NotificationRoute(1, Metric, "", slack.Url, "", "", "", true) };
+        var store = new HistoryBackedStore();
+
+        await Build(config, store).DeliverAsync(Fire(), TestContext.Current.CancellationToken);
+        config.NotificationRoutes = new[] { new NotificationRoute(2, Metric, "", "", generic.Url, "", "", true) };
+        store.Now = FiredAt.AddMinutes(1);
+        var restarted = Build(config, store);
+        store.Now = FiredAt.AddMinutes(2);
+        await restarted.DeliverAsync(Fire(), TestContext.Current.CancellationToken);
+        await restarted.DeliverResolutionAsync(CpuResolution(), cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Single(slack.Bodies);
+        Assert.Equal(2, generic.Bodies.Count);
+        Assert.Equal(
+            $"{NotificationRouter.SlackChannel},{NotificationRouter.GenericChannel}", store.Records[^1].ResolutionChannels);
+    }
+
     private static DarlingAlertDeliverer Build(
         DarlingConfig config, HistoryBackedStore store, Func<AlertMuteContext, bool>? isMuted = null)
     {
@@ -214,6 +337,8 @@ public sealed class AlertResolutionRestartTests
 
         public DateTime Now { get; set; } = FiredAt;
 
+        public bool FailReads { get; set; }
+
         public IReadOnlyList<AlertHistoryRecord> Records => _rows.Select(r => r.Record).ToList();
 
         public Task RecordAlertAsync(AlertHistoryRecord record)
@@ -224,11 +349,17 @@ public sealed class AlertResolutionRestartTests
 
         public Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
             string serverKey, string metricName, string resolutionTitle, string? subject = null,
-            CancellationToken cancellationToken = default)
+            DateTime? firedBeforeUtc = null, CancellationToken cancellationToken = default)
         {
+            if (FailReads)
+            {
+                return Task.FromException<DeliveredFireHistory?>(new TimeoutException("the store did not answer"));
+            }
+
             var lastClear = _rows.FindLastIndex(r => r.Record.ServerId == serverKey && r.Record.MetricName == resolutionTitle);
             var open = _rows.Skip(lastClear + 1)
-                .Where(r => r.Record.ServerId == serverKey && r.Record.MetricName == metricName && r.Record.AlertSent && !r.Record.Muted)
+                .Where(r => r.Record.ServerId == serverKey && r.Record.MetricName == metricName && r.Record.AlertSent && !r.Record.Muted
+                    && (firedBeforeUtc is null || r.At < firedBeforeUtc))
                 .Reverse()
                 .ToList();
             return Task.FromResult(open.Count == 0
