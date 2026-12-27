@@ -208,12 +208,12 @@ public sealed class LiteEmptyAndCountTextTests
         var (superseded, caption) = StaTestThread.Run(() => WithTheme("DarkTheme", _ =>
         {
             var tab = new FinOpsTab();
-            tab.ServerSelector.ItemsSource = new[] { new PerformanceMonitorLite.Models.ServerConnection { DisplayName = "refused" } };
+            tab.ServerSelector.ItemsSource = new[] { new ServerConnection { DisplayName = "refused", ServerName = "refused.invalid" } };
             tab.ServerSelector.SelectedIndex = 0;
-            void Set(string field, Type type) => typeof(FinOpsTab).GetField(field, Instance)!.SetValue(tab, System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type));
-            Set("_dataService", typeof(PerformanceMonitorLite.Services.LocalDataService));
-            /* A resolver without its stores throws, as one does for a host nobody confirmed. */
-            Set("_credentialResolver", typeof(PerformanceMonitorLite.Services.CredentialResolver));
+            void Set(string field, object value) => typeof(FinOpsTab).GetField(field, Instance)!.SetValue(tab, value);
+            Set("_dataService", RuntimeHelpers.GetUninitializedObject(typeof(LocalDataService)));
+            /* No host is confirmed, so the resolver refuses the server before any read. */
+            Set("_credentialResolver", new CredentialResolver(new CredentialService(), null, new ServerHostBindings(null)));
 
             var loads = (PerformanceMonitor.Ui.ScopedLoadGenerations)typeof(FinOpsTab).GetField("_loads", Instance)!.GetValue(tab)!;
             var before = loads.Claim("LoadRecommendationsAsync");
