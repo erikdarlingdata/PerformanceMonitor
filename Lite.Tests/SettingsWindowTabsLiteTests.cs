@@ -220,7 +220,7 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
                 window.ApplyAlertSettings(new JsonObject(), clean);
                 Assert.Empty(clean.Messages);
 
-                logins.Text = prefixes.Text = string.Join(",", Enumerable.Range(0, 257).Select(i => "n" + i));
+                logins.Text = prefixes.Text = string.Join("\n", Enumerable.Range(0, 257).Select(i => "n" + i));
                 var errors = new SettingsValidationErrors();
                 window.ApplyAlertSettings(new JsonObject(), errors);
                 Assert.Equal(2, errors.Count);
@@ -524,6 +524,41 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
             var window = NewWindow(remembered: "NoSuchTab");
             /* Nothing selected yet (the tab strip takes its first tab when it shows) or the first tab: never another. */
             Assert.True(window.SettingsTabs.SelectedIndex <= 0, $"opened on tab {window.SettingsTabs.SelectedIndex}");
+        });
+    }
+
+    [Fact]
+    public void AnExclusionWithAComma_SurvivesASave()
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                var window = NewWindow();
+                var logins = (TextBox)window.FindName("AlertLrqExcludedLoginsBox");
+                var prefixes = (TextBox)window.FindName("AlertLrqExcludedProgramNamePrefixesBox");
+                logins.Text = "svc, etl";
+                prefixes.Text = "ETL, Nightly\r\nLoader";
+                window.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
+                Assert.Equal(new[] { "svc, etl" }, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(new[] { "ETL, Nightly", "Loader" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+
+                var reopened = NewWindow();
+                reopened.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
+                Assert.Equal(new[] { "svc, etl" }, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(new[] { "ETL, Nightly", "Loader" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
         });
     }
 }

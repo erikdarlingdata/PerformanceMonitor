@@ -52,6 +52,9 @@ public partial class SettingsWindow : Window
     /// box blank, and its host, port, SSL flag and user name say whether a blank box is allowed (#5366).</summary>
     private NotificationRow _loadedNotification = NotificationRow.Defaults();
 
+    /// <summary>The alert row the controls were filled from. A save writes only what differs from it (#13500).</summary>
+    private AlertSettingsRow _openedAlert = AlertSettingsRow.Defaults();
+
     /// <summary>The password the box was pre-filled with: a value saved before passwords were sealed that this machine
     /// could read. Null when the box was left blank (nothing saved, or a sealed value nobody here can read).</summary>
 
@@ -891,6 +894,7 @@ public partial class SettingsWindow : Window
     /// store's authoritative values, or defaults before the store read completes).</summary>
     internal void SeedAlertControlsFrom(AlertSettingsRow r)
     {
+        _openedAlert = r;
         AlertsEnabledCheckBox.IsChecked = r.Enabled;
         /* V20: connection-change notify is store-backed now (the service gates the connect edge on it). */
         NotifyConnectionCheckBox.IsChecked = r.NotifyConnectionChanges;
@@ -935,8 +939,8 @@ public partial class SettingsWindow : Window
         LrqExcludeBackupsCheckBox.IsChecked = r.LongRunningQueryExcludeBackups;
         LrqExcludeMiscWaitsCheckBox.IsChecked = r.LongRunningQueryExcludeMiscWaits;
         LrqExcludeCdcCheckBox.IsChecked = r.LongRunningQueryExcludeCdc;
-        AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(", ", r.LongRunningQueryExcludedProgramNamePrefixes);
-        AlertLrqExcludedLoginsBox.Text = string.Join(", ", r.LongRunningQueryExcludedLogins);
+        AlertLrqExcludedProgramNamePrefixesBox.Text = SettingsListText.Join(r.LongRunningQueryExcludedProgramNamePrefixes);
+        AlertLrqExcludedLoginsBox.Text = SettingsListText.Join(r.LongRunningQueryExcludedLogins);
         AlertExcludedDatabasesBox.Text = SettingsListText.Join(r.ExcludedDatabases);
         AlertExcludedVolumesBox.Text = SettingsListText.Join(r.ExcludedVolumes);
         AlertTempDbSpaceCheckBox.IsChecked = r.TempDbSpaceEnabled;
@@ -1116,9 +1120,9 @@ public partial class SettingsWindow : Window
             LongRunningQueryExcludeBackups = LrqExcludeBackupsCheckBox.IsChecked == true,
             LongRunningQueryExcludeMiscWaits = LrqExcludeMiscWaitsCheckBox.IsChecked == true,
             LongRunningQueryExcludeCdc = LrqExcludeCdcCheckBox.IsChecked == true,
-            /* #3653 (A5, Q5): comma-separated in the boxes; the row's bind normalises through the shared rule. */
-            LongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(AlertLrqExcludedProgramNamePrefixesBox.Text.Split(',')).ToList(),
-            LongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(AlertLrqExcludedLoginsBox.Text.Split(',')).ToList(),
+            /* #3653 (A5, Q5): one entry per line in the boxes; the row's bind normalises through the shared rule. */
+            LongRunningQueryExcludedProgramNamePrefixes = SettingsListText.Read(AlertLrqExcludedProgramNamePrefixesBox.Text, _openedAlert.LongRunningQueryExcludedProgramNamePrefixes, SettingsListText.SplitLines),
+            LongRunningQueryExcludedLogins = SettingsListText.Read(AlertLrqExcludedLoginsBox.Text, _openedAlert.LongRunningQueryExcludedLogins, SettingsListText.SplitLines),
             TempDbSpaceEnabled = AlertTempDbSpaceCheckBox.IsChecked == true,
             TempDbLogSpaceEnabled = AlertTempDbLogSpaceCheckBox.IsChecked == true,
             TempDbGrowthFitEnabled = AlertTempDbGrowthFitCheckBox.IsChecked == true,
@@ -1149,8 +1153,8 @@ public partial class SettingsWindow : Window
             AnalysisUncorroboratedRoute = SelectedAnalysisUncorroboratedRoute(),
             FleetSweepEnabled = FleetSweepEnabledCheckBox.IsChecked == true,
             DailyReportEnabled = DailyReportEnabledCheckBox.IsChecked == true,
-            ExcludedDatabases = SettingsListText.SplitLines(AlertExcludedDatabasesBox.Text),
-            ExcludedVolumes = VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(AlertExcludedVolumesBox.Text)).ToList(),
+            ExcludedDatabases = SettingsListText.Read(AlertExcludedDatabasesBox.Text, _openedAlert.ExcludedDatabases, SettingsListText.SplitLines),
+            ExcludedVolumes = SettingsListText.Read(AlertExcludedVolumesBox.Text, _openedAlert.ExcludedVolumes, text => VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(text)).ToList()),
         };
 
         if (WholeNumberBox(ConnectionRefireMinutesBox, 0, 1440, "Re-alert while a problem lasts every (min)", errors, out var refire, zeroIsOff: true))
@@ -1274,9 +1278,9 @@ public partial class SettingsWindow : Window
         if (WholeNumberBox(AlertLongRunningQueryThresholdBox, 1, int.MaxValue, "Long-running queries over (minutes)", errors, out var lrqValue))
             row.LongRunningQueryThresholdMinutes = lrqValue;
         /* #12805: the same limit the web and update_alert_settings give these lists. */
-        if (LongRunningQueryExclusions.Refusal(AlertLrqExcludedProgramNamePrefixesBox.Text.Split(','), "Excluded program name prefixes") is { } tooManyPrefixes)
+        if (LongRunningQueryExclusions.Refusal(row.LongRunningQueryExcludedProgramNamePrefixes, "Excluded program name prefixes") is { } tooManyPrefixes)
             errors.Add(tooManyPrefixes, AlertLrqExcludedProgramNamePrefixesBox);
-        if (LongRunningQueryExclusions.Refusal(AlertLrqExcludedLoginsBox.Text.Split(','), "Excluded logins") is { } tooManyLogins)
+        if (LongRunningQueryExclusions.Refusal(row.LongRunningQueryExcludedLogins, "Excluded logins") is { } tooManyLogins)
             errors.Add(tooManyLogins, AlertLrqExcludedLoginsBox);
         if (WholeNumberBox(AlertLongRunningQueryMaxResultsBox, 1, 1000, "Long-running queries return up to (results)", errors, out var lrqmaxValue))
             row.LongRunningQueryMaxResults = lrqmaxValue;
@@ -1538,8 +1542,8 @@ public partial class SettingsWindow : Window
         LrqExcludeMiscWaitsCheckBox.IsChecked = true;
         LrqExcludeCdcCheckBox.IsChecked = true;
         /* #3653 (A5, Q5): "defaults" for the opt-out knob are the SEEDS (the rung's column DEFAULT), not empty boxes. */
-        AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(", ", LongRunningQueryExclusions.DefaultProgramNamePrefixes);
-        AlertLrqExcludedLoginsBox.Text = string.Join(", ", LongRunningQueryExclusions.DefaultLogins);
+        AlertLrqExcludedProgramNamePrefixesBox.Text = SettingsListText.Join(LongRunningQueryExclusions.DefaultProgramNamePrefixes);
+        AlertLrqExcludedLoginsBox.Text = SettingsListText.Join(LongRunningQueryExclusions.DefaultLogins);
         AlertTempDbSpaceThresholdBox.Text = "80";
         AlertTempDbLogSpaceThresholdBox.Text = "80";
         AlertLowDiskThresholdPercentBox.Text = "10";
