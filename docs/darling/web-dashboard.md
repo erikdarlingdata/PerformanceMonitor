@@ -97,7 +97,7 @@ Invoke-RestMethod http://localhost:5153/api/ping -WebSession $session
 |---|---|---|
 | 200 | `ok` | The collection loop started. |
 | 200 | `starting` | The service is still bootstrapping and has not reached a verdict. This is normal for the first seconds of a start. |
-| 503 | `degraded` | A startup step failed transiently and the service retries it. `step`, `attempt`, `attempts` and `detail` say which step and why. The state clears itself, or becomes `stopped`. If the service cannot read its settings from the store, `step` is `settings` and there is no `attempts`, because the service tries until the read works. |
+| 503 | `degraded` | A startup step failed transiently and the service retries it. `step`, `attempt`, `attempts` and `detail` say which step and why. The state clears itself, or becomes `stopped`. If the service cannot read its settings from the store, `step` is `settings`. There is then no `attempts`, because the service tries until the read works. |
 | 503 | `stopped` | A startup step failed terminally. Collection will not start until the service is restarted. `detail` carries the reason that the critical log line gives. |
 
 For Kubernetes or another orchestrator's probes, use the [health port](network-endpoints.md#the-health-port): it needs no token.
