@@ -1880,15 +1880,15 @@ export const POSTGRES_TABS = [
       ...fanout("get_pg_query_duration_trend", { server, hours: ctx.hours }, pgQueryDurationTrendSpecs(ctx)),
       /* The graphs themselves, under the summary - the same pairing the SQL Server Deadlocks tab makes.
          The read takes an optional hash, so this panel needs no drill-down plumbing: without one it
-         answers with the most recent graphs. */
+         answers with the newest graphs of the picked range. */
       tablePanelPlain(
         "Deadlock Graphs",
         "get_pg_deadlock_detail",
-        { server, limit: 5 },
+        { server, hours: ctx.hours, limit: 5 },
         "deadlocks",
         PG_DEADLOCK_GRAPH_COLUMNS,
         "each wait graph as the server wrote it, SQL normalized",
-        "No deadlock graph stored for this server. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
+        "No deadlock graph in this window. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
       ),
       ...fanout("get_pg_bouncer", { server, hours: ctx.hours, limit: 25 }, pgBouncerSpecs(ctx), pgBouncerIntro),
     ],
@@ -2174,7 +2174,7 @@ export const POSTGRES_TABS = [
         "relations",
         PG_BUFFER_USAGE_COLUMNS,
         "what is cached now, read counts are not shown",
-        "No buffer pool contents recorded. This needs the pg_buffercache extension in the database the collector connects to.",
+        "No buffer pool contents recorded in this window.",
         2, null, null, null, null, null, null, false, null, false, { noRowsFrom: pgBufferScanSkippedText }
       ),
       /* stat, not table: this read answers with ONE object describing the whole window, not a row set. */
@@ -2349,7 +2349,7 @@ export const POSTGRES_TABS = [
         "indexes",
         PG_INDEX_BLOAT_COLUMNS,
         "estimated from catalog statistics",
-        "Nothing recorded for this server yet. It is collected once a day, so a short window or a new install is empty here.",
+        "Nothing recorded in this window. It is collected once a day, so a short window can be empty.",
         2,
         "note", null, null, null, null, null, false, null,
         false, { ...INDEX_BLOAT_PLAIN, emptyShare: { holder: bloatEmpty, leads: true } }

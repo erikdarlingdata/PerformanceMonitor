@@ -1911,19 +1911,21 @@ public sealed class McpQueryTools
     /// (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>), <paramref name="tail"/> one more sentence.
     /// <para><paramref name="emptyAnswer"/> (#5015): with no rows, a null floor means NOT covered (<c>window_truncated</c> true,
     /// no <c>effective_start</c>). With rows a null floor means covered.</para>
+    /// <para><paramref name="fleet"/>: the read covers every server, so the note does not speak of one.</para>
     /// </summary>
     internal static McpWindowNotice WindowNotice(
         DateTime? floor, DateTime requestedStart, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
-        Func<DateTime, string?>? tailFor = null, TimeSpan? slack = null)
+        Func<DateTime, string?>? tailFor = null, TimeSpan? slack = null, bool fleet = false)
     {
+        var servers = fleet ? "these servers" : "this server";
         if (floor is null && listOnly)
         {
             /* The windowed list is empty but the answer carries other data (a latest-snapshot block), so it is not an empty answer. */
             return new McpWindowNotice(
                 null,
                 true,
-                $"The store holds no collection of {table} for this server in this window, so no windowed rows were read, and a list with no rows is not a report that nothing happened. "
-                    + "The window may reach further back than the store retains, this server may have been monitored for less time than that, or collection may have stopped; get_collection_health shows which.");
+                $"The store holds no collection of {table} for {servers} in this window, so no windowed rows were read, and a list with no rows is not a report that nothing happened. "
+                    + $"The window may reach further back than the store retains, {servers} may have been monitored for less time than that, or collection may have stopped; get_collection_health shows which.");
         }
 
         if (floor is null && emptyAnswer)
@@ -1931,8 +1933,8 @@ public sealed class McpQueryTools
             return new McpWindowNotice(
                 null,
                 true,
-                $"The store holds no collection of {table} for this server in this window, so nothing was read, and this empty answer is not a report that nothing happened. "
-                    + "The window may reach further back than the store retains, this server may have been monitored for less time than that, or collection may have stopped; get_collection_health shows which.");
+                $"The store holds no collection of {table} for {servers} in this window, so nothing was read, and this empty answer is not a report that nothing happened. "
+                    + $"The window may reach further back than the store retains, {servers} may have been monitored for less time than that, or collection may have stopped; get_collection_health shows which.");
         }
 
         var truncated = IsWindowTruncated(floor, requestedStart, slack);
@@ -1942,7 +1944,7 @@ public sealed class McpQueryTools
             McpHelpers.FormatEffectiveStart(effectiveStart),
             truncated,
             truncated
-                ? $"The window reaches further back than this server's raw {table} retains (or this server has been monitored for less time than that), so the older part of it was not read."
+                ? $"The window reaches further back than {(fleet ? "these servers'" : "this server's")} raw {table} {(fleet ? "retain" : "retains")} (or {servers} {(fleet ? "have" : "has")} been monitored for less time than that), so the older part of it was not read."
                     + (tail is null ? "" : " " + tail)
                 : null);
     }
@@ -1953,10 +1955,10 @@ public sealed class McpQueryTools
     /// </summary>
     internal static async Task<McpWindowNotice> WindowNoticeAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
-        Func<DateTime, string?>? tailFor = null, TimeSpan? slack = null) =>
+        Func<DateTime, string?>? tailFor = null, TimeSpan? slack = null, bool fleet = false) =>
         WindowNotice(
             emptyAnswer || listOnly || windowEnd - requestedStart > (slack ?? TruncationSlack) ? await probe() : null,
-            requestedStart, table, tail, emptyAnswer, listOnly, tailFor, slack);
+            requestedStart, table, tail, emptyAnswer, listOnly, tailFor, slack, fleet);
 
     /// <summary>
     /// #4966: <see cref="WindowNoticeAsync"/> for an event list, where a first collector run can store events older than the run.
@@ -2186,7 +2188,7 @@ public sealed class McpQueryTools
     /// window of at most the slack.
     /// </summary>
     internal static async Task<string> WithDataWindowNoticeAsync(
-        string answer, Func<Task<DateTime?>> floorProbe, DateTime requestedStart, DateTime windowEnd, string table)
+        string answer, Func<Task<DateTime?>> floorProbe, DateTime requestedStart, DateTime windowEnd, string table, bool fleet = false)
     {
         if (System.Text.Json.Nodes.JsonNode.Parse(answer) is not System.Text.Json.Nodes.JsonObject node
             || node.ContainsKey("status") || node.ContainsKey("window_truncated"))
@@ -2194,7 +2196,7 @@ public sealed class McpQueryTools
             return answer;
         }
 
-        var notice = await WindowNoticeAsync(floorProbe, requestedStart, windowEnd, table);
+        var notice = await WindowNoticeAsync(floorProbe, requestedStart, windowEnd, table, fleet: fleet);
         /* After the tool's own keys, the place Darling's twin writes them: a payload's key order is part of its shape. Two blocks stay
            last when the payload has them: discontinuities (every trend payload on both SKUs ends with it, BaselineDiscontinuities.PayloadKey)
            and collection_caveats (get_analysis_facts: the caveat block closes the payload), so the notice goes in front of them. */
@@ -2574,17 +2576,17 @@ public sealed class McpQueryTools
     /// </summary>
     internal static async Task<string> WithProbedWindowNoticeAsync(
         string answer, Func<Task<DateTime?>> floorProbe, Func<Task<DateTime?>> oldestKeptProbe, DateTime requestedStart, DateTime windowEnd, string table,
-        Func<Task<WatchVerdict>>? watched = null)
+        Func<Task<WatchVerdict>>? watched = null, bool fleet = false)
     {
         if (!McpHelpers.IsEmptyOrUnavailableStatus(answer))
         {
-            return await WithDataWindowNoticeAsync(answer, floorProbe, requestedStart, windowEnd, table);
+            return await WithDataWindowNoticeAsync(answer, floorProbe, requestedStart, windowEnd, table, fleet);
         }
 
         var floor = await floorProbe();
         var notice = floor is null && await oldestKeptProbe() is DateTime kept && kept + TruncationSlack >= windowEnd
-            ? WindowNotice(kept, requestedStart, table, "This window ends before the first row this server's store kept, so the data may have aged out.")
-            : WindowNotice(floor, requestedStart, table, emptyAnswer: true);
+            ? WindowNotice(kept, requestedStart, table, $"This window ends before the first row {(fleet ? "the" : "this server's")} store kept, so the data may have aged out.", fleet: fleet)
+            : WindowNotice(floor, requestedStart, table, emptyAnswer: true, fleet: fleet);
         if (watched is not null && ReadStatus(answer).IsEmpty)
         {
             var verdict = await watched();

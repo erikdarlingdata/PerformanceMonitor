@@ -31,7 +31,7 @@ import { copyText } from "../grid-tools.js";
 import { pageRangePicker, windowResultOfSpec } from "../page-range.js";
 import { relativeSpec } from "../time-range.js";
 import { mutePrefillParams } from "../mute-context.js";
-import { orderServers } from "../server-order.js";
+import { distinctLabels, orderServers } from "../server-order.js";
 import { getSession, peekSession } from "../views-api.js";
 import { noteRefreshError } from "../refresh-in-place.js";
 
@@ -546,9 +546,9 @@ function serverRowsOf(data) {
 async function loadServerNames() {
   const res = await readTool("list_servers", {});
   if (res.kind === "error" || res.kind === "empty") return;
-  serverNames = orderServers(serverRowsOf(res.data))
-    .map((r) => ({ name: r.server_name, label: r.display_name || r.server_name }))
-    .filter((r) => r.name);
+  serverNames = distinctLabels(orderServers(serverRowsOf(res.data))
+    .map((r) => ({ name: r.server_name, address: r.server_name, label: r.display_name || r.server_name }))
+    .filter((r) => r.name));
 }
 
 function pickerOptions(items) {

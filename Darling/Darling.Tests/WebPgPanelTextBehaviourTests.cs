@@ -92,6 +92,16 @@ public sealed class WebPgPanelTextBehaviourTests
     }
 
     [Fact]
+    public void ThePanelsOfAnEmptyRange_SpeakOfTheRangeAndNotOfTheServer()
+    {
+        var d = Run();
+        Assert.Contains("hours=24", d.GetProperty("graphAsked").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("pg_buffercache", d.GetProperty("bufferNoRows").GetProperty("line").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("this server", d.GetProperty("bloatNoRows").GetProperty("line").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("this server", d.GetProperty("graphs").GetProperty("line").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ColumnStatisticsWithoutPgStatsAccess_SaysOneSentenceAndTheGrant_AndKeepsTheRestBehindMoreDetail()
     {
         var p = Run().GetProperty("columns");

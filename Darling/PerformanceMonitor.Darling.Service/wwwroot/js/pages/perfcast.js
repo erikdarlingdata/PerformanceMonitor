@@ -14,7 +14,7 @@
 import { storeHash, el, mount, readTool, onPageLeave, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip } from "../util.js";
 import { gridTable } from "../panels.js";
 import { renderLineChart } from "../charts.js";
-import { orderServers } from "../server-order.js";
+import { distinctLabels, orderServers } from "../server-order.js";
 import { isPostgresRow } from "./finops/gate.js";
 
 const LOOKBACKS = [7, 14, 21, 28];
@@ -336,7 +336,7 @@ export function renderPerfcast(main, rest) {
     mount(head, [
       el("h2", { text: "PerfCast projection" }),
       el("div", { class: "spacer" }),
-      perfcastSelect("Server", picks.server, rows.map((r) => [r.server_name, r.display_name || r.server_name]), (v) => go({ ...picks, server: v, step: null })),
+      perfcastSelect("Server", picks.server, distinctLabels(rows.map((r) => ({ value: r.server_name, label: r.display_name || r.server_name }))).map((o) => [o.value, o.label]), (v) => go({ ...picks, server: v, step: null })),
       perfcastSelect("Lookback", picks.lookback, LOOKBACKS.map((d) => [d, d + " days"]), (v) => go({ ...picks, lookback: Number(v) })),
       perfcastSelect("Lookahead", picks.ahead, LOOKAHEADS.map((d) => [d, d + " days"]), (v) => go({ ...picks, ahead: Number(v) })),
       perfcastSelect("Growth in queries", picks.multiplier, MULTIPLIERS.map((m) => [m, multiplierText(m)]), (v) => go({ ...picks, multiplier: Number(v) })),

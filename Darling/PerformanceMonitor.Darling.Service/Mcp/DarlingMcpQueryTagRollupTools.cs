@@ -525,7 +525,7 @@ public sealed class DarlingMcpQueryTagRollupTools
 
                 return latest;
             },
-            windowStart, windowEnd, "query tag source tables", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+            windowStart, windowEnd, "query tag source tables", emptyAnswer: emptyAnswer, logger: logger, fleet: serverName is null, cancellationToken: cancellationToken);
     }
 
     /// <summary>
