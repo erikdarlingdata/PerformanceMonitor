@@ -37,16 +37,17 @@
 
 import { READ_FIELDS } from "./read-fields.js";
 
-/** The templates, SQL Server first. Each `make(server)` returns a {name, description, definition} ready to POST to /api/views. */
+/** The templates, SQL Server first. Each `make(server, label)` returns a {name, description, definition} ready to POST to /api/views:
+ * `server` is the address the reads take, `label` the display name the texts show. */
 export const DASHBOARD_TEMPLATES = [
   {
     key: "server-health",
     engine: "sqlserver",
     label: "Server health at a glance",
     description: "Load, memory, waits and collection health.",
-    make: (server) => ({
-      name: "Server health — " + server,
-      description: "Load, memory, waits and collection health for " + server + ".",
+    make: (server, label = server) => ({
+      name: "Server health — " + label,
+      description: "Load, memory, waits and collection health for " + label + ".",
       definition: {
         panels: [
           {
@@ -118,9 +119,9 @@ export const DASHBOARD_TEMPLATES = [
     engine: "sqlserver",
     label: "CPU investigation",
     description: "CPU use, scheduler pressure and the top queries and procedures by CPU.",
-    make: (server) => ({
-      name: "CPU investigation — " + server,
-      description: "Utilization, scheduler pressure and the top CPU consumers on " + server + ".",
+    make: (server, label = server) => ({
+      name: "CPU investigation — " + label,
+      description: "Utilization, scheduler pressure and the top CPU consumers on " + label + ".",
       definition: {
         panels: [
           {
@@ -174,9 +175,9 @@ export const DASHBOARD_TEMPLATES = [
     engine: "sqlserver",
     label: "Blocking and deadlocks",
     description: "Blocking and deadlock trends, chains and victims.",
-    make: (server) => ({
-      name: "Blocking and deadlocks — " + server,
-      description: "Contention trends, blocking chains and deadlocks on " + server + ".",
+    make: (server, label = server) => ({
+      name: "Blocking and deadlocks — " + label,
+      description: "Contention trends, blocking chains and deadlocks on " + label + ".",
       definition: {
         panels: [
           {
@@ -232,9 +233,9 @@ export const DASHBOARD_TEMPLATES = [
     engine: "sqlserver",
     label: "Memory pressure",
     description: "Target and total memory, clerks, grants and plan cache size.",
-    make: (server) => ({
-      name: "Memory pressure — " + server,
-      description: "Memory split, clerks, grants and plan-cache bloat on " + server + ".",
+    make: (server, label = server) => ({
+      name: "Memory pressure — " + label,
+      description: "Memory split, clerks, grants and plan-cache bloat on " + label + ".",
       definition: {
         panels: [
           {
@@ -329,9 +330,9 @@ export const DASHBOARD_TEMPLATES = [
     engine: "sqlserver",
     label: "Configuration review",
     description: "Server and database settings, audit results, trace flags and recent changes.",
-    make: (server) => ({
-      name: "Configuration review — " + server,
-      description: "Audit findings, server and database configuration, trace flags and recent changes on " + server + ".",
+    make: (server, label = server) => ({
+      name: "Configuration review — " + label,
+      description: "Audit findings, server and database configuration, trace flags and recent changes on " + label + ".",
       definition: {
         panels: [
           {
@@ -423,9 +424,9 @@ export const DASHBOARD_TEMPLATES = [
     engine: "postgres",
     label: "Server health at a glance",
     description: "Transactions, CPU, waits and collection health.",
-    make: (server) => ({
-      name: "Server health at a glance — " + server,
-      description: "Transactions, CPU, waits and collection health for " + server + ".",
+    make: (server, label = server) => ({
+      name: "Server health at a glance — " + label,
+      description: "Transactions, CPU, waits and collection health for " + label + ".",
       definition: {
         panels: [
           {
@@ -503,9 +504,9 @@ export const DASHBOARD_TEMPLATES = [
     engine: "postgres",
     label: "Query load",
     description: "Wait load, top queries and top functions.",
-    make: (server) => ({
-      name: "Query load — " + server,
-      description: "Wait load, top queries and top functions on " + server + ".",
+    make: (server, label = server) => ({
+      name: "Query load — " + label,
+      description: "Wait load, top queries and top functions on " + label + ".",
       definition: {
         panels: [
           {
@@ -549,9 +550,9 @@ export const DASHBOARD_TEMPLATES = [
     engine: "postgres",
     label: "Blocking and deadlocks",
     description: "Sessions, blocking chains and deadlocks.",
-    make: (server) => ({
-      name: "Blocking and deadlocks — " + server,
-      description: "Sessions, blocking chains and deadlocks on " + server + ".",
+    make: (server, label = server) => ({
+      name: "Blocking and deadlocks — " + label,
+      description: "Sessions, blocking chains and deadlocks on " + label + ".",
       definition: {
         panels: [
           {
@@ -588,9 +589,9 @@ export const DASHBOARD_TEMPLATES = [
     engine: "postgres",
     label: "Vacuum and transaction IDs",
     description: "Tables due for vacuum, wraparound risk, xmin holders and running workers.",
-    make: (server) => ({
-      name: "Vacuum and transaction IDs — " + server,
-      description: "Autovacuum health, wraparound risk, xmin holders and running workers on " + server + ".",
+    make: (server, label = server) => ({
+      name: "Vacuum and transaction IDs — " + label,
+      description: "Autovacuum health, wraparound risk, xmin holders and running workers on " + label + ".",
       definition: {
         panels: [
           {
@@ -635,9 +636,9 @@ export const DASHBOARD_TEMPLATES = [
     engine: "postgres",
     label: "Storage and replication",
     description: "Disk use, capacity forecast, checkpoints, replication slots and replicas.",
-    make: (server) => ({
-      name: "Storage and replication — " + server,
-      description: "Disk use, capacity forecast, checkpoints, replication slots and replicas for " + server + ".",
+    make: (server, label = server) => ({
+      name: "Storage and replication — " + label,
+      description: "Disk use, capacity forecast, checkpoints, replication slots and replicas for " + label + ".",
       definition: {
         panels: [
           {

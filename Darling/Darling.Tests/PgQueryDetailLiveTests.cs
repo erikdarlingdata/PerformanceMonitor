@@ -66,12 +66,12 @@ public sealed class PgQueryDetailLiveTests
         }
     }
 
-    private static Task InsertStatementAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, long queryId, long calls, double deltaMs, bool firstSighting = false) =>
+    private static Task InsertStatementAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, long queryId, long calls, double deltaMs, bool firstSighting = false, long walBytes = 0) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO pg_statement_stats (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, min_exec_time_ms, max_exec_time_ms, mean_exec_time_ms, rows_returned, shared_blks_hit, shared_blks_read, shared_blks_dirtied, shared_blks_written, temp_blks_read, temp_blks_written, blk_read_time_ms, blk_write_time_ms, wal_records, wal_fpi, wal_bytes, delta_calls, delta_total_exec_time_ms, delta_rows, sample_interval_seconds) "
-            + "VALUES ($1, $2, $3, $4, $5, 1, 10, TRUE, $6, $7, 1.0, 20.0, 10.0, 100, 100, 10, 0, 0, 0, 0, 1.0, 0.0, 0, 0, 0, $8, $9, $10, $11)",
+            + "VALUES ($1, $2, $3, $4, $5, 1, 10, TRUE, $6, $7, 1.0, 20.0, 10.0, 100, 100, 10, 0, 0, 0, 0, 1.0, 0.0, 0, 0, $12, $8, $9, $10, $11)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, queryId, calls, deltaMs,
-            firstSighting ? 0L : calls, firstSighting ? 0d : deltaMs, firstSighting ? 0 : 5, firstSighting ? 0 : 60);
+            firstSighting ? 0L : calls, firstSighting ? 0d : deltaMs, firstSighting ? 0 : 5, firstSighting ? 0 : 60, walBytes);
 
     private static Task InsertPlanAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, long queryId, string planHash) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
@@ -99,6 +99,37 @@ public sealed class PgQueryDetailLiveTests
 
     private static Task<(string Status, string Message)?> NoGate(string collector, CancellationToken ct) =>
         Task.FromResult<(string Status, string Message)?>(null);
+
+    /// <summary>#13733: the series follows the totals' WAL rule. A store where no statement reports WAL (Aurora) has none to show,
+    /// and once another statement reports it, this statement's 0 is a measured 0.</summary>
+    [Fact]
+    public async Task SeriesWal_IsNullWhereNoStatementReportsWal_AndZeroWhereAnotherOneDoes()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+
+            var none = await ReadAsync(postgres, Steady, now, NoGate, ct);
+            Assert.Null(none.Totals!.WalBytes);
+            Assert.NotEmpty(none.Series.Value.Resources);
+            Assert.All(none.Series.Value.Resources, b => Assert.Null(b.WalBytes));
+
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-15), 2003, 100, 1000, walBytes: 4096);
+
+            var some = await ReadAsync(postgres, Steady, now, NoGate, ct);
+            Assert.Equal(0L, some.Totals!.WalBytes);
+            Assert.NotEmpty(some.Series.Value.Resources);
+            Assert.All(some.Series.Value.Resources, b => Assert.Equal(0L, b.WalBytes));
+
+            /* Calls of 0 ms leave no statistics row. The statement's own WAL shows that the server reports it, so its 0 stays. */
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-50), 3002, 7, 0, walBytes: 4096);
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-10), 3002, 7, 0);
+            var ownWal = await ReadAsync(postgres, 3002, now, NoGate, ct);
+            Assert.Equal(4096L, ownWal.Series.Value.Resources.Sum(b => b.WalBytes));
+            Assert.All(ownWal.Series.Value.Resources, b => Assert.NotNull(b.WalBytes));
+        });
+    }
 
     [Fact]
     public async Task KcacheNotInstalled_IsPrecondition_AndTheOtherPartsStayOk()

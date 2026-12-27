@@ -1030,7 +1030,7 @@ AND   c.column_name IS NOT NULL";
            read). A row built without the per-hour read (a test that constructs the old shape) falls back to the
            whole-window XE-preferred pair, as it always did. */
         var blockingCount = blocking.BandCount ?? (blocking.XeCount > 0 ? blocking.XeCount : blocking.DmvCount);
-        var maxBlockingWaitMs = blocking.BandMaxWait ?? (blocking.XeCount > 0 ? blocking.XeMaxWait : blocking.DmvMaxWait);
+        long? maxBlockingWaitMs = blocking.BandMaxWait ?? (blocking.XeCount > 0 ? blocking.XeMaxWait : blocking.DmvMaxWait);
 
         var cpuPercent = cpu.SqlCpu;
         var otherCpu = cpu.OtherCpu;
@@ -1080,7 +1080,7 @@ AND   c.column_name IS NOT NULL";
         /* #13018: the read takes the newest grant snapshot whatever its age, so it is a reading for this card only when it was taken in the
            card's window. No snapshot, or an older one, is not measured. */
         var memoryNotRead = isPostgres || !(pressure.ReadAt >= now - deadlockWindow);
-        var maxBlockedSeconds = maxBlockingWaitMs / 1000.0;
+        var maxBlockedSeconds = (maxBlockingWaitMs ?? 0) / 1000.0;
 
         /* The two DMV-sourced readings, with "not measured" expressed as null for an engine that has no
            row in the views behind them (#3272). The reads above produced zeros for such a target, and a
@@ -1107,7 +1107,8 @@ AND   c.column_name IS NOT NULL";
         if (isPostgres)
         {
             blockingCount = blockingForBand ?? 0;
-            maxBlockingWaitMs = 0;
+            /* #13733: the card reads PostgreSQL captures, not their waits, so the longest wait is not measured. */
+            maxBlockingWaitMs = null;
             maxBlockedSeconds = 0;
         }
         int? deadlocksForBand = deadlockMeasured ? deadlockCount : null;
@@ -2952,7 +2953,8 @@ public sealed class FleetServerCard
     [JsonPropertyName("max_snapshot_wait_ms")]
     public long? MaxSnapshotWaitMs { get; init; }
 
-    [JsonPropertyName("max_blocking_wait_ms")] public long MaxBlockingWaitMs { get; init; }
+    /// <summary>The longest blocking wait in the window, milliseconds. Null on a PostgreSQL target, whose card does not read the waits (#13733).</summary>
+    [JsonPropertyName("max_blocking_wait_ms")] public long? MaxBlockingWaitMs { get; init; }
     /// <summary>Blocking waits per HOUR over the card's window — the figure the count arm of
     /// <c>blocking_severity</c> banded on (#3539 A3), or null when the window was too short to normalise.
     /// Published beside the raw count for <see cref="DeadlockRatePerHour"/>'s reason.</summary>
@@ -3162,7 +3164,7 @@ public sealed class FleetServerCard
         BlockingCount = BlockingMeasured ? BlockingCount : null,
         BlockingCapturesTaken = IsPostgres ? BlockingCaptures ?? 0 : null,
         PeakSnapshotWaitSeconds = MaxSnapshotWaitMs.HasValue ? MaxSnapshotWaitMs.Value / 1000.0 : null,
-        MaxBlockedSeconds = MaxBlockingWaitMs / 1000.0,
+        MaxBlockedSeconds = (MaxBlockingWaitMs ?? 0) / 1000.0,
         /* #3539 A3: the count's denominator, for the same reason the deadlock window travels below. */
         BlockingWindow = BlockingWindow,
         /* The engine's own instrument's count since #3539, handed to the re-band exactly as the card

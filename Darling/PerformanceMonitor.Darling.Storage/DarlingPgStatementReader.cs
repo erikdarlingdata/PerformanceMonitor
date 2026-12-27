@@ -530,7 +530,8 @@ public static class DarlingPgStatementReader
     /// <c>AllService</c> are over every database that ran the id, <c>MatchedCount</c> and <c>Totals</c> over the ones passing the filter.
     /// </summary>
     public sealed record PgQueryDetailStatementsPage(
-        List<PgStatementRow> Rows, long WindowTotalExecTimeMs, int AllRowCount, bool AllService, int MatchedCount, PgStatementDetailTotals Totals);
+        List<PgStatementRow> Rows, long WindowTotalExecTimeMs, int AllRowCount, bool AllService, int MatchedCount, PgStatementDetailTotals Totals,
+        bool WindowReportsWal);
 
     /// <summary>
     /// #12291: reads <see cref="PgQueryDetailStatementsSql"/>: at most <paramref name="limit"/> rows of <paramref name="queryId"/> (the database filter
@@ -545,6 +546,7 @@ public static class DarlingPgStatementReader
         var allCount = 0;
         var allService = false;
         var matchedCount = 0;
+        var reportsWal = false;
         var totals = new PgStatementDetailTotals(0, 0, 0, 0, 0, 0, 0, null);
         await using var command = postgres.CreateCommand(PgQueryDetailStatementsSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
@@ -558,6 +560,7 @@ public static class DarlingPgStatementReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            reportsWal = reader.GetBoolean(24);
             allCount = (int)reader.GetInt64(25);
             allService = reader.GetBoolean(26);
             matchedCount = (int)reader.GetInt64(27);
@@ -570,7 +573,7 @@ public static class DarlingPgStatementReader
             }
         }
 
-        return new PgQueryDetailStatementsPage(rows, windowTotal, allCount, allService, matchedCount, totals);
+        return new PgQueryDetailStatementsPage(rows, windowTotal, allCount, allService, matchedCount, totals, reportsWal);
     }
 
     private static PgStatementRow ReadRow(NpgsqlDataReader reader) => new(

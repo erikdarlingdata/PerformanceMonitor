@@ -221,15 +221,26 @@ export const PG_SESSION_STATE_COLUMNS = [
   /* PEAKS, not averages - averaging a hundred samples of a transaction that grew monotonically reports
      about half of what happened.
 
-     The read's own pre-formatted strings are used for the two it ships, rather than `format: "ms"` over the
-     raw milliseconds: those columns carry the -1 sentinel, and the read already renders it as "not
-     measured". The third has no string twin, so it goes through sentinelCell for the same reason. */
-  { key: "peak_xact_duration", label: "Peak Xact" },
-  { key: "peak_state_duration", label: "Peak State" },
+     Every duration is drawn from its milliseconds, so one row has one spelling and sorts by the number.
+     sentinelCell draws an unmeasured one (null or -1) as a dash. */
+  {
+    key: "peak_xact_duration_ms",
+    label: "Peak Xact",
+    render: (row) => sentinelCell(row.peak_xact_duration_ms, fmtMs),
+  },
+  {
+    key: "peak_state_duration_ms",
+    label: "Peak State",
+    render: (row) => sentinelCell(row.peak_state_duration_ms, fmtMs),
+  },
   /* Backend age against transaction age: a connection created ten minutes ago that has been idle in
      transaction for all ten is a pool handing out a session nobody finished with, while a three-day-old
      worker holding one for ten minutes is a code path that forgot to commit. Same duration, different bug. */
-  { key: "backend_age", label: "Backend Age" },
+  {
+    key: "backend_age_ms",
+    label: "Backend Age",
+    render: (row) => sentinelCell(row.backend_age_ms, fmtMs),
+  },
   {
     key: "peak_query_duration_ms",
     label: "Peak Query",
