@@ -62,7 +62,7 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     public void Left(bool anotherIsPicked)
     {
         _shown.Forget();
-        Empty(anotherIsPicked ? LoadingText : NoServerText, ownsCount?.Invoke() == false ? null : count);
+        Empty(anotherIsPicked ? LoadingText : NoServerText);
     }
 
     /// <summary>
@@ -87,10 +87,10 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
             return;
         }
 
-        Empty(ShownServer.EmptiedText, ownCount);
+        Empty(ShownServer.EmptiedText);
     }
 
-    private void Empty(string text, TextBlock? ownCount)
+    private void Empty(string text)
     {
         empty();
         if (count is not null)
