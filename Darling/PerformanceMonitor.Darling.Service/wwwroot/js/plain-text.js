@@ -610,8 +610,8 @@ const NOTHING_COLLECTED_LINE = "No data was collected for this range. Check the 
 
 /**
  * #13750: the line of a long `unavailable` answer, one for each `window_state` (WatchVerdict.State). A trend carries the state beside
- * `status` instead of under `hints`. A state this does not know shows the reply's own sentence, and
- * so does none, with the pointer to the collectors.
+ * `status` instead of under `hints`. A state this does not know shows the reply's own sentence, and so does no
+ * state at all, with the pointer to the collectors.
  */
 function unavailableLine(res, message, first) {
   const hints = res.hints || {};
@@ -639,7 +639,9 @@ function unavailableLine(res, message, first) {
       return note || "It is not known whether this range was watched.";
     case undefined:
     case null:
-      return NOTHING_COLLECTED.test(message) ? NOTHING_COLLECTED_LINE : (shortNote(first) || first) + " Check the Collectors panel.";
+      if (NOTHING_COLLECTED.test(message)) return NOTHING_COLLECTED_LINE;
+      /* A counter that was read once, or a day that was purged, is no fault of a collector. */
+      return (shortNote(first) || first) + (/ran successfully|have been purged/.test(message) ? "" : " Check the Collectors panel.");
     default:
       return first;
   }

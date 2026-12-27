@@ -523,6 +523,7 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         var no = r.GetProperty("emptyLineUnavailable");
         Assert.StartsWith("The pg_buffer_usage collector is running", no.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.EndsWith(" Check the Collectors panel.", no.GetProperty("text").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
+        Assert.Equal("The rows of these days have been purged.", r.GetProperty("purgedDays").GetProperty("text").GetString()!.Split("More detail")[0]);
         Assert.Equal(r.GetProperty("message").GetString(), no.GetProperty("detailBody").GetString());
     }
 

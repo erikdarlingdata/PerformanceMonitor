@@ -512,7 +512,7 @@ export const SERVER_TABS = [
             false,
             null,
             false,
-            /* #13750: the one place on this tab that says the reports are off and how to turn them on. */
+            /* #13750: the one place on this tab that says why there are no reports. */
             { emptyNoteKey: "blocked_process_threshold_note" }
           ),
         false

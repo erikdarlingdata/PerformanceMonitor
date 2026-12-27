@@ -144,6 +144,7 @@ out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadl
       data: { status: "unavailable", window_state: "not_held", truncation_note: purged } })),
     notWatched: state("not_watched", null),
   };
+  out.purgedDays = strip("unavailable", "The rows of these days have been purged. " + quiet, panel);
   out.longPrecondition = strip("precondition", never, panel);
   out.longNotCollected = strip("not_collected", quiet, panel);
   out.longLossy = strip("empty", lossy, panel, { ring_buffer_loss: { events_lost: 3 } });
