@@ -1575,7 +1575,7 @@ public sealed partial class DarlingWorker
                     {
                         /* #4938: a run time that was just set or changed, or a clock that changed, computes the slot again,
                            from the last run held in memory when there is one and the persisted mark when not. */
-                        watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _logger, cancellationToken);
+                        watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _scheduleOverrides, _logger, cancellationToken);
                         if (AfterRecomputeWatermarkReadForTest is { } afterRead)
                         {
                             await afterRead(server, name);
@@ -1601,7 +1601,7 @@ public sealed partial class DarlingWorker
                     {
                         /* #4938: the run time was cleared, so the collector returns to the rule it had without one: its
                            last run plus the interval, or now plus the seed jitter when that has passed. */
-                        watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _logger, cancellationToken);
+                        watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _scheduleOverrides, _logger, cancellationToken);
                         if (AfterRecomputeWatermarkReadForTest is { } afterRead)
                         {
                             await afterRead(server, name);
@@ -1641,7 +1641,7 @@ public sealed partial class DarlingWorker
                        resumes its real cadence instead of deferring up to a full interval; the small capped
                        jitter still de-clusters an overdue / never-run fleet-wide enable. With a run time (#4938)
                        the seed is the slot instead, so a collector enabled at noon waits for its run time. */
-                    watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _logger, cancellationToken);
+                    watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _scheduleOverrides, _logger, cancellationToken);
                     if (AfterRecomputeWatermarkReadForTest is { } afterRead)
                     {
                         await afterRead(server, name);
@@ -1866,13 +1866,11 @@ public sealed partial class DarlingWorker
             skipCreditFloor <= due ? 1 : 0);
     }
 
-    /// <summary>The floor applied to the watermark read below (#4469): how far back
-    /// <see cref="ReadCollectorWatermarksAsync"/> is willing to look for a collector's last run. Two days,
-    /// not one, so a floor-excluded row (a true last run 1–2 days back) can't be mistaken for never-run —
-    /// see the method's own doc comment for why this is safe.</summary>
+    /// <summary>How far back <see cref="ReadCollectorWatermarksAsync"/> looks for every collector's last run (#4469). A collector
+    /// with a longer interval gets a second look (<see cref="CollectorRunTimeReads.LastRunLookbackFor"/>).</summary>
     internal static readonly TimeSpan WatermarkFloorLookback = PerformanceMonitor.Darling.Storage.CollectorRunTimeReads.LastRunLookback;
 
-    /// <summary>$1 server_id, $2 the floor (<c>DateTime.UtcNow - WatermarkFloorLookback</c>), $3 collector names as a <c>text[]</c>
+    /// <summary>$1 server_id, $2 the floor, $3 collector names as a <c>text[]</c>
     /// (#4469/#4477). $2 is bound Unspecified to match the naive <c>timestamp</c> column, so TimescaleDB excludes old chunks with
     /// no cast, as <see cref="BindActualPlanResolveParameters"/> does.
     /// <para>One index-only descent per name (V150, <c>idx_collection_log_watermark</c>): TimescaleDB has no index for "newest row
@@ -1894,37 +1892,71 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The newest <c>collection_time</c> per collector for a server (#1575), which <see cref="ComputeSeededNextDue"/> seeds from.
     /// Any status counts, since a failed attempt reset the cadence clock. The naive-UTC value is relabeled Kind=Utc, not shifted.
-    /// A store error returns an empty map, so collectors seed as never-run and the connect goes on. Bounded to
-    /// <see cref="WatermarkFloorLookback"/> (#4469): it exceeds the longest cadence, so anything older is overdue anyway.
+    /// A store error returns the runs read so far, so the other collectors seed as never-run and the connect goes on.
+    /// <para>The read for every collector is bounded to <see cref="WatermarkFloorLookback"/> (#4469). Only an enabled collector whose
+    /// interval needs more, and that has no run there, is looked up further back (#13428).</para>
     /// </summary>
     internal static async Task<Dictionary<string, DateTime>> ReadCollectorWatermarksAsync(
-        NpgsqlDataSource postgres, int serverId, ILogger? logger, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<ScheduleOverride> overrides, ILogger? logger, CancellationToken cancellationToken)
     {
         var watermarks = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         try
         {
+            var nowUtc = DateTime.UtcNow;
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
-            using var command = new NpgsqlCommand(ReadCollectorWatermarksSql, connection);
-            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.Add(new NpgsqlParameter<DateTime>
-            {
-                TypedValue = DateTime.SpecifyKind(DateTime.UtcNow - WatermarkFloorLookback, DateTimeKind.Unspecified),
-            });
-            command.Parameters.Add(new NpgsqlParameter<string[]>
-            {
-                TypedValue = CollectorScheduleDefaults.All.Keys.ToArray(),
-            });
+            await ReadLogAsync(CollectorScheduleDefaults.All.Keys.ToArray(), WatermarkFloorLookback);
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            var lookbacks = new Dictionary<string, TimeSpan>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in CollectorScheduleDefaults.All.Keys)
             {
-                if (reader.IsDBNull(1))
+                var schedule = StoreConfigProvider.ResolveSchedule(name, serverId, overrides);
+                var lookback = CollectorRunTimeReads.LastRunLookbackFor(
+                    CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes));
+                if (schedule.Enabled && lookback > WatermarkFloorLookback && !watermarks.ContainsKey(name))
                 {
-                    continue;
+                    lookbacks[name] = lookback;
                 }
+            }
 
-                watermarks[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+            if (lookbacks.Count > 0)
+            {
+                await ReadLogAsync(lookbacks.Keys.ToArray(), lookbacks.Values.Max());
+                foreach (var (name, lookback) in lookbacks)
+                {
+                    if (!watermarks.TryGetValue(name, out var logged))
+                    {
+                        if (await CollectorRunTimeReads.ReadNewestCollectedRowAsync(
+                                connection, serverId, name, lookback, nowUtc, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken) is DateTime collected)
+                        {
+                            watermarks[name] = collected;
+                        }
+                    }
+                    else if (logged < nowUtc - lookback)
+                    {
+                        watermarks.Remove(name);
+                    }
+                }
+            }
+
+            async Task ReadLogAsync(string[] names, TimeSpan lookback)
+            {
+                using var command = new NpgsqlCommand(ReadCollectorWatermarksSql, connection);
+                command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+                command.Parameters.AddWithValue(serverId);
+                command.Parameters.Add(new NpgsqlParameter<DateTime>
+                {
+                    TypedValue = DateTime.SpecifyKind(nowUtc - lookback, DateTimeKind.Unspecified),
+                });
+                command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = names });
+
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    if (!reader.IsDBNull(1))
+                    {
+                        watermarks[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+                    }
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

@@ -25,7 +25,7 @@ public sealed class ViewerCollectionHealthRunTimeColumnsTests
         var readings = CollectorRunTimeReads.Compute(
             1, [new ScheduleOverride(1, "index_object_stats", 1440, null, true, null, 120)],
             [new CollectorLastRunRow(withTime.CollectorName, null, 1440), new CollectorLastRunRow(without.CollectorName, null, 1)],
-            CollectorRunTime.LocalIsUtc, new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc), CollectorRunTimeReads.LastRunLookback);
+            CollectorRunTime.LocalIsUtc, new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc));
 
         ViewerDataService.ApplyRunTimes([withTime, without], readings);
 
