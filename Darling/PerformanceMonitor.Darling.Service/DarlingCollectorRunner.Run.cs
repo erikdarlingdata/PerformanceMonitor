@@ -736,6 +736,10 @@ public sealed partial class DarlingCollectorRunner
             string? azureStoppedAfter = null;
             List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
             var passReached = new List<string>();
+            var passRowsByDatabase = passRows is not null && definition.CompletesPartialPass
+                ? new Dictionary<string, List<TRow>>(StringComparer.OrdinalIgnoreCase)
+                : null;
+            var passStarted = new List<string>();
 
             /* #9359: the stored clamp entry changes the landed databases call for, written once after the loop. */
             var azureLandedChanges = new List<QueryStoreLandedChange>();
@@ -751,6 +755,7 @@ public sealed partial class DarlingCollectorRunner
                 }
 
                 azureLastStarted = databaseName;
+                passStarted.Add(databaseName);
                 attempted++;
                 grantFanout.Attempted(databaseName);
 
@@ -1112,6 +1117,7 @@ public sealed partial class DarlingCollectorRunner
                     if (passRows is not null)
                     {
                         passRows.AddRange(batch);
+                        passRowsByDatabase?.TryAdd(databaseName, batch);
                     }
                     else if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
@@ -1361,6 +1367,13 @@ public sealed partial class DarlingCollectorRunner
             if (passRows is not null && passReached.Count < databases.Count)
             {
                 reach?.PartialPassWrites(server.ServerId);
+            }
+
+            if (passRows is not null && passRowsByDatabase is not null)
+            {
+                var (remembered, mayStore) = _passRowMemory.Complete(
+                    definition.Name, server.ServerId, databases, passRowsByDatabase, passStarted.Except(passReached), collectionTime);
+                passRows = mayStore ? [.. passRows, .. remembered] : [];
             }
 
             if (passRows is { Count: > 0 })

@@ -111,6 +111,9 @@ OPTION(RECOMPILE);";
     /// <summary>The databases of one pass are added up, so they are one write.</summary>
     public override bool StoresPassAsOneBatch => true;
 
+    /// <summary>A database this pass did not read counts with its last rows.</summary>
+    public override bool CompletesPartialPass => true;
+
     /// <summary>A database monitored as its own server is counted there.</summary>
     public override bool SkipsSeparatelyMonitoredDatabases => true;
 

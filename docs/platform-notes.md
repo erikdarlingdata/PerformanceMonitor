@@ -56,6 +56,7 @@ The apps show a line on each page whose figures are those of `master`. The MCP t
 
 - The login needs a user in each database, with the grants under [Azure SQL Database](permissions.md#azure-sql-database-lite--darling). If the monitor cannot read a database, it still stores the rows of the others. The run's note in Collection Health names the database.
 - One run reads the databases in turn, and starts no further database after 40 seconds. The next run starts with the database that comes after the last one read.
+- Session counts are totals of the whole server. A database that a run did not read counts with its last figures, for up to 30 minutes. After a start of the monitor, the first counts are stored when each database was read once or could not be read.
 - You can also add one of these databases as its own server. The server without a database name then skips it for blocking, waiting tasks and sessions, so nothing is counted twice.
 
 ### AWS RDS and Aurora for PostgreSQL (Darling)

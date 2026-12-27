@@ -33,6 +33,9 @@ public partial class RemoteCollectorService
     /// <summary>Throws from directly before a database's store write, inside the loop's try. Null in production.</summary>
     internal Action<string>? PerDatabaseWriteFaultForTests { get; set; }
 
+    /* #13667: each database's last session rows, for a pass that did not read every database. */
+    private readonly PassRowMemory _passRowMemory = new();
+
     /// <summary>The clock a pass budget is measured on. Null in production: the system clock.</summary>
     internal TimeProvider? PassBudgetClockForTests { get; set; }
 
@@ -401,6 +404,10 @@ public partial class RemoteCollectorService
             string? passNote = null;
             List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
             var passReached = new List<string>();
+            var passRowsByDatabase = passRows is not null && definition.CompletesPartialPass
+                ? new Dictionary<string, List<TRow>>(StringComparer.OrdinalIgnoreCase)
+                : null;
+            var passStarted = new List<string>();
 
             foreach (var databaseName in databases)
             {
@@ -413,6 +420,7 @@ public partial class RemoteCollectorService
                 }
 
                 lastStarted = databaseName;
+                passStarted.Add(databaseName);
                 attempted++;
                 grantFanout.Attempted(databaseName);
 
@@ -632,6 +640,7 @@ public partial class RemoteCollectorService
                     if (passRows is not null)
                     {
                         passRows.AddRange(batch);
+                        passRowsByDatabase?.TryAdd(databaseName, batch);
                     }
                     else if (batch.Count > 0)
                     {
@@ -795,6 +804,13 @@ public partial class RemoteCollectorService
             if (passRows is not null && passReached.Count < databases.Count)
             {
                 reach?.PartialPassWrites(serverId);
+            }
+
+            if (passRows is not null && passRowsByDatabase is not null)
+            {
+                var (remembered, mayStore) = _passRowMemory.Complete(
+                    definition.Name, serverId, databases, passRowsByDatabase, passStarted.Except(passReached), collectionTime);
+                passRows = mayStore ? [.. passRows, .. remembered] : [];
             }
 
             if (passRows is { Count: > 0 })
