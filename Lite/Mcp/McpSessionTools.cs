@@ -114,7 +114,7 @@ public sealed partial class McpSessionTools
 
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "query_snapshots")
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_snapshots")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_snapshots", range: (requestedStart, windowEnd))
                     /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Darling's twin. */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_snapshots",
                         await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd,

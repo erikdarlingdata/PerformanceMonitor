@@ -76,7 +76,7 @@ public sealed class DarlingMcpClientTimeoutTools
             {
                 /* A collector that recorded a denial or a missing session on its latest run has a specific sentence, which is better
                    evidence than the generic one. */
-                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, Collector, cancellationToken);
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, Collector, (windowStart, windowEnd), cancellationToken);
                 if (precondition is not null)
                 {
                     return precondition;

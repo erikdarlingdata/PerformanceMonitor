@@ -128,8 +128,8 @@ public partial class DrillDownCollector
         // Fetch plan XML live from SQL Server: the bad actor's own statement when its offsets are known, because a batch
         // plan can carry many statements and megabytes of XML (#9195).
         var planXml = statementStartOffset is { } start && statementEndOffset is { } end
-            ? await planFetcher.FetchStatementPlanXmlAsync(context.ServerId, planHandle, start, end, context.CancellationToken)
-            : await planFetcher.FetchPlanXmlAsync(context.ServerId, planHandle, context.CancellationToken);
+            ? await planFetcher.FetchStatementPlanXmlAsync(context.ServerId, finding.DatabaseName, planHandle, start, end, context.CancellationToken)
+            : await planFetcher.FetchPlanXmlAsync(context.ServerId, finding.DatabaseName, planHandle, context.CancellationToken);
         fetched(System.Diagnostics.Stopwatch.GetTimestamp());
         planBytes(planXml?.Length ?? 0);
         if (string.IsNullOrEmpty(planXml)) return null;

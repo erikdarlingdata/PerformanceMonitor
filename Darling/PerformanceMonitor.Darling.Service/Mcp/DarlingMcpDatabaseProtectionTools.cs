@@ -149,7 +149,7 @@ public sealed class DarlingMcpDatabaseProtectionTools
             if (!read.HasCapture)
             {
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_protection", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_protection", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_protection", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
                     ?? McpHelpers.Status("unavailable",
                         $"No database protection capture in the {hours_back}-hour window ending {Format(windowEnd)}. The database_protection collector has not run in it.");
             }

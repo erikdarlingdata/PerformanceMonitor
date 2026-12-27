@@ -163,6 +163,21 @@ public sealed class ViewerPostgresTabsTests
         Assert.Equal(expected, Server(engineKind).IsPostgres);
     }
 
+    [Theory]
+    [InlineData("An upgrade is available", "An upgrade is available.")]
+    [InlineData("An upgrade is available.", "An upgrade is available.")]
+    [InlineData("", "")]
+    public void AMaintenanceDescription_EndsWithOneFullStop_BeforeTheApplyDate(string description, string expected)
+    {
+        var at = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        var row = new DarlingPgInstanceEventsReader.PgInstanceMaintenanceRow("i", "system-update", description, at, null, null);
+        var detail = Assert.Single(PgDisplay.InstanceClusterRows(new(at, [], [row]))).Detail;
+
+        Assert.StartsWith(expected, detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("..", detail, StringComparison.Ordinal);
+        Assert.True(detail.Length > expected.Length, "the apply date is missing");
+    }
+
     /// <summary>
     /// The engine badge has three answers, and the asymmetry is the point: NO badge for a server the store
     /// makes no claim about (the tabs it gets are a default, not a finding), the describer's words for a

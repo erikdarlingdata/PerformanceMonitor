@@ -183,13 +183,13 @@ public partial class ServerTab : UserControl
     /// note (an engine gap, a skipped run, no run, nothing collected), which says more than the verdict.
     /// </summary>
     private Task ShowEmptyGridWatchedAsync(
-        DataGrid grid, TextBlock banner, string collectorName, int rows, string ownText, Func<Task<WatchVerdict?>> judge, Func<Task<string?>>? loss = null)
+        DataGrid grid, TextBlock banner, string collectorName, int rows, string ownText, Func<Task<WatchVerdict?>> judge, (DateTime StartUtc, DateTime EndUtc) range, Func<Task<string?>>? loss = null)
     {
         string? note = null;
         return WordWhenJudgedAsync(grid, banner, rows == 0,
             async () =>
             {
-                note = rows == 0 ? await GridNoteAsync(collectorName) : null;
+                note = rows == 0 ? await GridNoteAsync(collectorName, range) : null;
                 var watched = await judge();
                 return note is null ? watched : null;
             },

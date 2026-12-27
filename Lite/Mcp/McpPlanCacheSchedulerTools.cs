@@ -40,7 +40,7 @@ public sealed class McpPlanCacheSchedulerTools
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "plan_cache_stats", awsRdsKind: AwsRdsKind.None)
                         /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
-                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "plan_cache_stats")
+                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "plan_cache_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No plan cache statistics available in the requested time range."),
                     dataService, QueryWindowRelation.PlanCacheStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "plan_cache_stats");
 
@@ -123,7 +123,7 @@ public sealed class McpPlanCacheSchedulerTools
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats", awsRdsKind: AwsRdsKind.None)
                     /* #10212: the collector's newest run recorded a named precondition: say what to fix (the notice leaves a precondition bare). */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     ?? McpHelpers.Status("unavailable", "No CPU scheduler snapshot in the requested time range. The scheduler collector may not have run yet, or its newest snapshot is older than hours_back."),
                     dataService, QueryWindowRelation.CpuScheduler, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_scheduler_stats");
 

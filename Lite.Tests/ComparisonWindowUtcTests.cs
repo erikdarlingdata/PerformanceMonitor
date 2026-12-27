@@ -126,7 +126,7 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
             var subTabs = (TabControl)tab.FindName("QueriesSubTabControl");
             var compare = (ComboBox)tab.FindName("CompareToCombo");
 
-            foreach (var (subTab, grid, rowsGrid) in new[] { (2, "QueryStatsComparisonGrid", "QueryStatsGrid"), (3, "ProcStatsComparisonGrid", "ProcedureStatsGrid"), (4, "QueryStoreComparisonGrid", "QueryStoreGrid") })
+            foreach (var (subTab, grid, rowsGrid, strip) in new[] { (2, "QueryStatsComparisonGrid", "QueryStatsGrid", "QueryStatsSlicer"), (3, "ProcStatsComparisonGrid", "ProcedureStatsGrid", "ProcStatsSlicer"), (4, "QueryStoreComparisonGrid", "QueryStoreGrid", "QueryStoreSlicer") })
             {
                 subTabs.SelectedIndex = subTab;
                 compare.SelectedIndex = 1; // Yesterday
@@ -142,6 +142,14 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
                 Assert.Equal((from, to), tab.RowsRangeUtc(rows));
 
                 comparison.ItemsSource = null;
+                /* The refresh does not wait for its strip. A strip that draws after a pick and is not narrowed, as here, reads the whole range again. */
+                var slicer = (TimeRangeSlicerControl)tab.FindName(strip);
+                for (var wait = 0; wait < 300 && !slicer.HasData; wait++)
+                {
+                    await Task.Delay(50);
+                }
+
+                Assert.True(slicer.HasData, strip + " was not filled");
                 var handler = subTab == 2 ? "OnQueryStatsSlicerChanged" : subTab == 3 ? "OnProcStatsSlicerChanged" : "OnQueryStoreSlicerChanged";
                 typeof(ServerTab).GetMethod(handler, Private)!.Invoke(tab, new object?[] { null, new SlicerRangeEventArgs(from.AddMinutes(30), to) });
                 for (var wait = 0; wait < 300 && comparison.ItemsSource is null; wait++)

@@ -594,7 +594,7 @@ public sealed class DarlingMcpSchemaTools
         if (fetched.Count == 0)
         {
             var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, displayName, collector, cancellationToken)
-                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, displayName, collector, cancellationToken);
+                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, displayName, collector, (windowStart, windowEnd), cancellationToken);
             if (unmet is not null) return unmet;
 
             var inDatabase = database is null ? string.Empty : " for database " + database;

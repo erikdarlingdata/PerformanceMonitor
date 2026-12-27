@@ -31,6 +31,10 @@ public partial class CustomViewRunWindow : Window
     private readonly ViewerDataService _dataService;
     private readonly CustomView _view;
     private CancellationTokenSource? _cts;
+    private readonly CancellationTokenSource _closing = new();
+
+    /// <summary>Reads the server list. A test swaps it to hold the read.</summary>
+    internal Func<CancellationToken, Task<List<DarlingServer>>> ReadServers { get; set; }
 
     /* Kept beside every later status, or the first run would write over why the list has no servers. */
     private string _serverListFailure = "";
@@ -45,23 +49,38 @@ public partial class CustomViewRunWindow : Window
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         LocationChanged += (_, _) => WindowWorkArea.Clamp(this);
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
+        ReadServers = _dataService.GetPickerServersAsync;
         _view = view ?? throw new ArgumentNullException(nameof(view));
         ViewTitle.Text = view.Name;
         Title = $"Run Custom View - {view.Name}";
-        Closing += (_, _) => _cts?.Cancel();
+        Closing += (_, _) =>
+        {
+            _closing.Cancel();
+            _cts?.Cancel();
+        };
         Loaded += async (_, _) => await StartAsync();
     }
 
+    /// <summary>Reads the server list, then runs the view. A window that closed during the read starts nothing more (#13646).</summary>
     private async Task StartAsync()
     {
         var choices = new List<ServerChoice> { new(null, "All servers") };
         try
         {
-            choices.AddRange((await _dataService.GetPickerServersAsync()).Select(s => new ServerChoice(s.ServerName, s.DisplayName)));
+            choices.AddRange((await ReadServers(_closing.Token)).Select(s => new ServerChoice(s.ServerName, s.DisplayName)));
+        }
+        catch (Exception) when (_closing.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _serverListFailure = $" The server list could not be read: {ex.Message}";
+        }
+
+        if (_closing.IsCancellationRequested)
+        {
+            return;
         }
 
         ServerBox.ItemsSource = choices;

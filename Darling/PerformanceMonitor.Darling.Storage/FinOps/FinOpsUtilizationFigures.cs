@@ -48,6 +48,9 @@ public static class FinOpsUtilizationFigures
     /// <summary>False when the 24-hour window held no CPU sample (an empty verdict).</summary>
     public static bool HasCpuSample(UtilizationEfficiencyDto d) => d.ProvisioningStatus.Length > 0;
 
+    /// <summary>True when the window holds both samples a score is made of: CPU and memory.</summary>
+    public static bool HasHealthScore(UtilizationEfficiencyDto d) => HasCpuSample(d) && !d.MemoryIsStale;
+
     /// <summary>The health score for these figures, field by field. A window with no CPU sample leaves the CPU term
     /// out: its p95 is a 0 that came from nothing, and scoring that 0 would hand the server a full 100.</summary>
     public static int HealthScore(bool hasCpuSample, decimal p95CpuPct, int physicalMemoryMb, int bufferPoolMb, decimal freeSpacePct)
@@ -59,11 +62,11 @@ public static class FinOpsUtilizationFigures
     }
 
     /// <summary>
-    /// The score the Utilization card shows: <see cref="HealthScore(UtilizationEfficiencyDto, decimal)"/>, or null (a dash) when the window held no CPU sample.
+    /// The score the Utilization card shows: <see cref="HealthScore(UtilizationEfficiencyDto, decimal)"/>, or null (a dash) when the window held no CPU sample or no memory sample.
     /// Memory and storage alone can read a perfect 100 beside a "No Data" card, so there is no partial score.
     /// </summary>
     public static int? HealthScoreOrNull(UtilizationEfficiencyDto d, decimal freeSpacePct) =>
-        HasCpuSample(d) ? HealthScore(d, freeSpacePct) : null;
+        HasHealthScore(d) ? HealthScore(d, freeSpacePct) : null;
 
     /// <summary>The health score for a read result and the free-space percentage.</summary>
     public static int HealthScore(UtilizationEfficiencyDto d, decimal freeSpacePct) =>
@@ -85,7 +88,7 @@ public static class FinOpsUtilizationFigures
             var azureSqlDb = ServerHardwareScope.HardwareIsTheHosts(d.EngineEdition);
             /* #7906: a window with no grant sample reads null for the four grant figures; the verdict was judged with them as 0 (no grant
                pressure), and its sentence reads the same 0. */
-            return d.ProvisioningStatus switch
+            var reason = d.ProvisioningStatus switch
             {
                 "RIGHT_SIZED" => ServerHardwareScope.RightSizedExplanation(d.AvgCpuPct, d.P95CpuPct, d.MaxCpuPct, d.GrantUtilizationPct ?? 0m, bpPct, azureSqlDb),
                 "OVER_PROVISIONED" => ServerHardwareScope.OverProvisionedExplanation(d.AvgCpuPct, d.MaxCpuPct, bpPct, azureSqlDb),
@@ -93,13 +96,15 @@ public static class FinOpsUtilizationFigures
                    worker saturation is not explained as a memory ratio that no longer decides anything (#2246). */
                 "UNDER_PROVISIONED" => ProvisioningVerdict.UnderProvisionedReason(
                     d.P95CpuPct, d.MaxGrantWaiters ?? 0L, d.GrantTimeouts ?? 0L, d.ForcedGrants ?? 0L,
-                    d.MaxWorkersCount, d.CurrentWorkersCount,
-                    StolenMemoryOf(d), d.EngineEdition),
+                    d.MemoryIsStale ? 0 : d.MaxWorkersCount, d.MemoryIsStale ? null : d.CurrentWorkersCount,
+                    d.MemoryIsStale ? null : StolenMemoryOf(d), d.EngineEdition),
                 ProvisioningVerdict.NotEnoughData => ProvisioningVerdict.NotEnoughDataExplanation(d.CpuSamples),
                 ProvisioningVerdict.NotApplicable => ProvisioningVerdict.NotApplicableExplanation,
                 ProvisioningVerdict.NotJudgedSecondary => ProvisioningVerdict.NotJudgedSecondaryExplanation,
+                ProvisioningVerdict.NotJudgedRoleChanged => ProvisioningVerdict.NotJudgedRoleChanged24HoursExplanation,
                 _ => ""
             };
+            return ProvisioningVerdict.WithStaleMemoryNote(reason, d.MemoryIsStale ? d.MemoryCollectedUtc : null);
         }
         finally
         {

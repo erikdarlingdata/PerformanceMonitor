@@ -990,9 +990,7 @@ internal static partial class AlertNotebookEndpoint
         "get_top_queries_by_cpu",
         "get_top_procedures_by_cpu",
         "get_cpu_scheduler_pressure",
-        /* #4223: get_collection_health and get_running_jobs declare only PServer() — no hours/limit/as_of at
-           all — so ServerOnlyReadCell never adds a limit param and this exemption applies here too, even
-           though neither is a trend read. */
+        /* #4223: get_collection_health declares only the server, get_running_jobs the server and as_of. Neither has a limit. */
         "get_collection_health",
         "get_running_jobs",
         /* #4223 (dev merge): none of the three PostgreSQL primary reads declare a 'limit' param (PServer/PHours/

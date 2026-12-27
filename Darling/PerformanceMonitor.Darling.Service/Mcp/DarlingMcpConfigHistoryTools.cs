@@ -68,7 +68,7 @@ public sealed class DarlingMcpConfigHistoryTools
                 /* Decide not_collected first: it carries no notice, so probing before it would throw the probe away. */
                 var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken)
                     /* #10250: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (notCollected is not null)
                 {
                     return notCollected;
@@ -179,7 +179,7 @@ public sealed class DarlingMcpConfigHistoryTools
                 var notCollected = McpHelpers.WithDatabase(
                     await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken),
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken),
                     databases.Describe());
                 if (notCollected is not null)
                 {
@@ -267,7 +267,7 @@ public sealed class DarlingMcpConfigHistoryTools
                 /* Decide not_collected first: it carries no notice, so probing before it would throw the probe away. */
                 var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", cancellationToken)
                     /* #10250: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (notCollected is not null)
                 {
                     return notCollected;

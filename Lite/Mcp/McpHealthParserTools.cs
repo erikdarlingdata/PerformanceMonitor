@@ -738,7 +738,7 @@ public sealed class McpHealthParserTools
 
         /* #10212: the precondition answers only where the window holds no measured answer, so it comes after rung 1 and the truncation rung above
            (events of this type captured, or a truncated run in the window, are measured) and before the rungs that say nothing was measured. */
-        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName) is { } precondition)
+        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName, range: (windowEnd.AddHours(-hoursBack), windowEnd)) is { } precondition)
         {
             return precondition;
         }

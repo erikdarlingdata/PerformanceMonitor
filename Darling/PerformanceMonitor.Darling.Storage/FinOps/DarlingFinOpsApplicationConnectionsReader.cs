@@ -19,8 +19,8 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// stored; the caller converts them for display.
 /// </summary>
 public sealed record ApplicationConnectionUsage(
-    string ApplicationName, int AvgConnections, int MaxConnections, int AvgRunning, int MaxRunning, int AvgSleeping,
-    int MaxSleeping, int AvgDormant, int MaxDormant, long AvgCpuTimeMs, long MaxCpuTimeMs, double AvgReads, long MaxReads,
+    string ApplicationName, decimal AvgConnections, int MaxConnections, decimal AvgRunning, int MaxRunning, decimal AvgSleeping,
+    int MaxSleeping, decimal AvgDormant, int MaxDormant, long AvgCpuTimeMs, long MaxCpuTimeMs, double AvgReads, long MaxReads,
     long AvgWrites, long MaxWrites, double AvgLogicalReads, long MaxLogicalReads, long SampleCount,
     DateTime FirstSeenUtc, DateTime LastSeenUtc);
 
@@ -31,36 +31,55 @@ public sealed record ApplicationConnectionUsage(
 public static class DarlingFinOpsApplicationConnectionsReader
 {
     /// <summary>
-    /// Per-application connection counts plus the per-app resource and session-status metrics from session_stats (last 24h). AVG and
-    /// MAX over the window for the connection, running, sleeping and dormant counts and the CPU, reads, writes and logical-reads
-    /// columns (nullable, so AVG and MAX yield NULL until populated). $1 server_id, $2 cutoff.
+    /// Per-application connection counts plus the per-app resource and session-status metrics from session_stats (last 24h). The average over
+    /// every capture of the window and the MAX for the connection, running, sleeping and dormant counts and the CPU, reads, writes and logical-reads
+    /// columns (nullable, so both yield NULL until populated). $1 server_id, $2 cutoff.
     /// </summary>
     public const string ApplicationConnectionsSql = @"
+WITH samples AS MATERIALIZED (
+    SELECT program_name, collection_time, connection_count, running_count, sleeping_count, dormant_count,
+           total_cpu_time_ms, total_reads, total_writes, total_logical_reads
+    FROM v_session_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+),
+/* #13431: a capture stores no row for a program without a session, and none at all when no program has one. So every average divides by the
+   stored captures and the collector's good runs with no row, and a missing row counts as 0. A run whose rows were purged had rows, so it does
+   not count. A row whose figure was not collected (NULL) leaves its capture out of that figure's average. */
+captures AS (
+    SELECT (SELECT COUNT(DISTINCT collection_time) FROM samples)
+        + (SELECT COUNT(*)
+           FROM v_collection_log
+           WHERE server_id = $1
+           AND   collector_name = 'session_stats'
+           AND   status = 'SUCCESS'
+           AND   rows_collected = 0
+           AND   collection_time >= $2) AS n
+)
 SELECT
-    program_name,
-    CAST(AVG(connection_count) AS INTEGER) AS avg_connections,
-    MAX(connection_count) AS max_connections,
-    CAST(AVG(running_count) AS INTEGER) AS avg_running,
-    MAX(running_count) AS max_running,
-    CAST(AVG(sleeping_count) AS INTEGER) AS avg_sleeping,
-    MAX(sleeping_count) AS max_sleeping,
-    CAST(AVG(dormant_count) AS INTEGER) AS avg_dormant,
-    MAX(dormant_count) AS max_dormant,
-    CAST(AVG(total_cpu_time_ms) AS BIGINT) AS avg_cpu_time_ms,
-    MAX(total_cpu_time_ms) AS max_cpu_time_ms,
-    CAST(AVG(total_reads) AS DOUBLE PRECISION) AS avg_reads,
-    MAX(total_reads) AS max_reads,
-    CAST(AVG(total_writes) AS BIGINT) AS avg_writes,
-    MAX(total_writes) AS max_writes,
-    CAST(AVG(total_logical_reads) AS DOUBLE PRECISION) AS avg_logical_reads,
-    MAX(total_logical_reads) AS max_logical_reads,
+    s.program_name,
+    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS DECIMAL(18,1)) AS avg_connections,
+    MAX(s.connection_count) AS max_connections,
+    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS DECIMAL(18,1)) AS avg_running,
+    MAX(s.running_count) AS max_running,
+    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS DECIMAL(18,1)) AS avg_sleeping,
+    MAX(s.sleeping_count) AS max_sleeping,
+    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS DECIMAL(18,1)) AS avg_dormant,
+    MAX(s.dormant_count) AS max_dormant,
+    CAST(SUM(s.total_cpu_time_ms) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_cpu_time_ms), 0) AS BIGINT) AS avg_cpu_time_ms,
+    MAX(s.total_cpu_time_ms) AS max_cpu_time_ms,
+    CAST(SUM(s.total_reads) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_reads), 0) AS DOUBLE PRECISION) AS avg_reads,
+    MAX(s.total_reads) AS max_reads,
+    CAST(SUM(s.total_writes) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_writes), 0) AS BIGINT) AS avg_writes,
+    MAX(s.total_writes) AS max_writes,
+    CAST(SUM(s.total_logical_reads) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_logical_reads), 0) AS DOUBLE PRECISION) AS avg_logical_reads,
+    MAX(s.total_logical_reads) AS max_logical_reads,
     COUNT(*) AS sample_count,
-    MIN(collection_time) AS first_seen,
-    MAX(collection_time) AS last_seen
-FROM v_session_stats
-WHERE server_id = $1
-AND   collection_time >= $2
-GROUP BY program_name
+    MIN(s.collection_time) AS first_seen,
+    MAX(s.collection_time) AS last_seen
+FROM samples AS s
+CROSS JOIN captures AS w
+GROUP BY s.program_name
 ORDER BY max_connections DESC";
 
     /// <summary>Reads the per-application connection figures since <paramref name="cutoffUtc"/> (naive UTC).</summary>
@@ -78,13 +97,13 @@ ORDER BY max_connections DESC";
         {
             items.Add(new ApplicationConnectionUsage(
                 ApplicationName: reader.IsDBNull(0) ? "" : reader.GetString(0),
-                AvgConnections: reader.IsDBNull(1) ? 0 : Convert.ToInt32(reader.GetValue(1)),
+                AvgConnections: reader.IsDBNull(1) ? 0m : Convert.ToDecimal(reader.GetValue(1)),
                 MaxConnections: reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2)),
-                AvgRunning: reader.IsDBNull(3) ? 0 : Convert.ToInt32(reader.GetValue(3)),
+                AvgRunning: reader.IsDBNull(3) ? 0m : Convert.ToDecimal(reader.GetValue(3)),
                 MaxRunning: reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
-                AvgSleeping: reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
+                AvgSleeping: reader.IsDBNull(5) ? 0m : Convert.ToDecimal(reader.GetValue(5)),
                 MaxSleeping: reader.IsDBNull(6) ? 0 : Convert.ToInt32(reader.GetValue(6)),
-                AvgDormant: reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7)),
+                AvgDormant: reader.IsDBNull(7) ? 0m : Convert.ToDecimal(reader.GetValue(7)),
                 MaxDormant: reader.IsDBNull(8) ? 0 : Convert.ToInt32(reader.GetValue(8)),
                 AvgCpuTimeMs: reader.IsDBNull(9) ? 0L : Convert.ToInt64(reader.GetValue(9)),
                 MaxCpuTimeMs: reader.IsDBNull(10) ? 0L : Convert.ToInt64(reader.GetValue(10)),

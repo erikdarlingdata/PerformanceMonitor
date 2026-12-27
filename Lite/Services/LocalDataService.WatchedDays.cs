@@ -84,7 +84,9 @@ WITH asked(k, c, a, z, gap) AS (
            COALESCE(arg_min(fresh, t) FILTER (WHERE good AND t > z), false) AS next_fresh,
            COUNT(*) FILTER (WHERE good AND fresh AND i AND hole > gap * 60000000) AS fresh_holes,
            CAST(MAX(top_fresh_hole) AS BIGINT) AS fresh_hole,
-           MIN(t) FILTER (WHERE good AND fresh AND i AND hole = top_fresh_hole) AS fresh_hole_to
+           MIN(t) FILTER (WHERE good AND fresh AND i AND hole = top_fresh_hole) AS fresh_hole_to,
+           CAST(SUM(hole) FILTER (WHERE good AND i AND hole > gap * 60000000) AS BIGINT) AS hole_total,
+           CAST(SUM(hole) FILTER (WHERE good AND fresh AND i AND hole > gap * 60000000) AS BIGINT) AS fresh_hole_total
     FROM h
     GROUP BY k
 ), prior AS (
@@ -102,7 +104,7 @@ WITH asked(k, c, a, z, gap) AS (
 )
 SELECT f.ok_runs, f.other_runs, f.lost_runs, f.first_ok, f.last_ok, f.next_ok, f.rows_stored, f.holes, f.hole, f.hole_to, f.typical,
        f.other_status, f.other_at, (SELECT MIN(collection_time) FROM v_collection_log), COALESCE(f.first_fresh, false), COALESCE(f.next_fresh, false),
-       f.fresh_holes, f.fresh_hole, f.fresh_hole_to,
+       f.fresh_holes, f.fresh_hole, f.fresh_hole_to, f.hole_total, f.fresh_hole_total,
        asked.k, prior.t, COALESCE(prior_lost.n, 0)
 FROM asked
 LEFT JOIN facts AS f ON f.k = asked.k
@@ -202,9 +204,9 @@ LEFT JOIN prior_lost ON prior_lost.k = asked.k";
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                var range = WithRuns(ranges[Convert.ToInt32(reader.GetValue(19), CultureInfo.InvariantCulture)], reader);
-                filled.Add(range.NeedsPriorRun && !reader.IsDBNull(20) && Convert.ToInt64(reader.GetValue(21), CultureInfo.InvariantCulture) == 0
-                    ? range with { PriorOkUtc = DateTime.SpecifyKind(reader.GetDateTime(20), DateTimeKind.Utc) }
+                var range = WithRuns(ranges[Convert.ToInt32(reader.GetValue(21), CultureInfo.InvariantCulture)], reader);
+                filled.Add(range.NeedsPriorRun && !reader.IsDBNull(22) && Convert.ToInt64(reader.GetValue(23), CultureInfo.InvariantCulture) == 0
+                    ? range with { PriorOkUtc = DateTime.SpecifyKind(reader.GetDateTime(22), DateTimeKind.Utc) }
                     : range);
             }
 

@@ -1480,7 +1480,7 @@ public class CollectionBackgroundService : BackgroundService
         _lastAnalysisTime = DateTime.UtcNow;
 
         var timeout = TimeSpan.FromSeconds(App.AnalysisTimeoutSeconds);
-        var planFetcher = new SqlPlanFetcher(_serverManager);
+        var planFetcher = new SqlPlanFetcher(_serverManager, _duckDb);
         /* #12910: nobody waits on the pass, so before each server it lets a running call finish first. */
         var stepAside = new AnalysisPassStepAside(PersonCallGate.For(_duckDb), AnalysisClock);
 

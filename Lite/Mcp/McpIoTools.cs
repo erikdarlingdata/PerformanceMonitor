@@ -11,15 +11,19 @@ namespace PerformanceMonitorLite.Mcp;
 public sealed class McpIoTools
 {
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
-    [McpServerTool(Name = "get_file_io_stats"), Description("Gets the latest per-database-file I/O stats: read/write counts, bytes, stall times, calculated latency. LATEST IS A TIME: the newest snapshot, not a window; captured_at is when it was collected, and the deltas cover the sample_interval_seconds ending there. It takes no as_of or hours_back. For latency at a past time use get_file_io_trend (as_of, hours_back). sample_interval_seconds 0 means no delta was knowable for that file (first sighting, counter reset, a gap) and that row's latencies are null, not 0. <<GUIDE>> Gets the latest file I/O statistics per database file: read/write counts, bytes, stall times, and calculated latency. High read latency (>20ms) or write latency (>10ms for data, >2ms for log) often indicates storage bottlenecks. Each row carries sample_interval_seconds, the measured seconds its deltas accrued over; a 0 means no delta was knowable for that file at this collection (first sighting, counter reset, or a gap past the delta policy, typically a restart) and its latencies are null rather than 0. LATEST IS A TIME: this reads the newest file-I/O snapshot, not a window, and captured_at is the instant it was collected; the deltas cover the sample_interval_seconds ending there.")]
+    [McpServerTool(Name = "get_file_io_stats"), Description("Gets the latest per-database-file I/O stats: read/write counts, bytes, stall times, calculated latency. LATEST IS A TIME: the newest snapshot, not a window (with as_of, the newest at or before it); captured_at is when it was collected, and the deltas cover the sample_interval_seconds ending there. For latency over time use get_file_io_trend. sample_interval_seconds 0 means no delta was knowable for that file (first sighting, counter reset, a gap) and that row's latencies are null, not 0. <<GUIDE>> Gets the latest file I/O statistics per database file: read/write counts, bytes, stall times, and calculated latency. High read latency (>20ms) or write latency (>10ms for data, >2ms for log) often indicates storage bottlenecks. Each row carries sample_interval_seconds, the measured seconds its deltas accrued over; a 0 means no delta was knowable for that file at this collection (first sighting, counter reset, or a gap past the delta policy, typically a restart) and its latencies are null rather than 0. LATEST IS A TIME: this reads the newest file-I/O snapshot, not a window, and captured_at is the instant it was collected; the deltas cover the sample_interval_seconds ending there.")]
     public static async Task<string> GetFileIoStats(
         LocalDataService dataService,
         ServerManager serverManager,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Limit to one database. Omit for all databases.")] string? database_name = null)
+        [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
+
+        var asOfError = AsOfSnapshot.Resolve(as_of, out var asOfUtc);
+        if (asOfError != null) return asOfError;
 
         try
         {
@@ -28,12 +32,12 @@ public sealed class McpIoTools
                was limited to (the database_name echo), as Darling's twin does. */
             var names = string.IsNullOrWhiteSpace(database_name) ? null : new[] { database_name };
             var echo = McpDatabaseSelection.Describe(names);
-            var rows = await dataService.GetLatestFileIoStatsAsync(resolved.ServerId, names);
+            var rows = await dataService.GetLatestFileIoStatsAsync(resolved.ServerId, names, asOfUtc);
             if (rows.Count == 0)
             {
                 /* A filtered read whose newest capture exists but holds none of the chosen database is empty, not unavailable
                    ("nothing was ever collected"): the probe is the same newest-capture read, unfiltered. */
-                if (names != null && await dataService.GetLatestFileIoStatsAsync(resolved.ServerId) is { Count: > 0 } capture)
+                if (names != null && await dataService.GetLatestFileIoStatsAsync(resolved.ServerId, asOfUtc: asOfUtc) is { Count: > 0 } capture)
                 {
                     return McpHelpers.StatusForDatabase("empty",
                         $"The newest file I/O snapshot for {resolved.DisplayName} (captured_at {capture[0].CollectionTime:o}) holds no files{McpDatabaseSelection.ForChosen(names)}. "
@@ -43,6 +47,9 @@ public sealed class McpIoTools
 
                 return McpHelpers.WithDatabase(
                            await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "file_io_stats")
+                           ?? (asOfUtc is DateTime at
+                               ? McpHelpers.Status("unavailable", AsOfSnapshot.NoneMessage("file I/O", AsOfSnapshot.FileIoLookback, at))
+                               : null)
                            /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of "unavailable". */
                            ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats"),
                            echo)
@@ -139,7 +146,7 @@ public sealed class McpIoTools
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
                 var precondition = McpHelpers.WithDatabase(
-                    await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats"), scope);
+                    await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats", range: (windowEnd.AddHours(-hours_back), windowEnd)), scope);
                 if (precondition != null)
                 {
                     return precondition;

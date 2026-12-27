@@ -189,13 +189,31 @@ internal static class GridPolishProbe
                 var end = rightAligned ? box.Right : box.Left + Math.Min(col.ValueNaturalWidth, box.Width);
                 col.ValueGapRight = cell.ActualWidth - end;
                 col.Trimmed = block1.TextTrimming != TextTrimming.None;
-                col.Tooltip = (block1.ToolTip ?? cell.ToolTip) as string ?? ((block1.ToolTip ?? cell.ToolTip) as ToolTip)?.Content as string;
+                col.Tooltip = block1.ToolTip is { } own ? TooltipText(own, block1) : TooltipText(cell.ToolTip, cell);
             }
 
             found.Add(col);
         }
 
         return found;
+    }
+
+    /// <summary>The text a tooltip shows on <paramref name="target"/>. A wrapping tooltip reads it from its placement target, which WPF sets only when it opens.</summary>
+    private static string? TooltipText(object? tooltip, FrameworkElement target)
+    {
+        if (tooltip is not ToolTip tip)
+        {
+            return tooltip as string;
+        }
+
+        if (tip.Content is not TextBlock content)
+        {
+            return tip.Content as string;
+        }
+
+        tip.PlacementTarget = target;
+        target.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+        return content.Text;
     }
 
     /// <summary>What a column header paints with: the header control's own background, text colour and padding, as rendered.</summary>
