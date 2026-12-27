@@ -152,6 +152,12 @@ public sealed class DarlingWorkerTests
         excludedChanged.ExcludedDatabases = new List<string> { "tempdb", "reporting" };
         Assert.False(DarlingWorker.ServerDefinitionEquals(original, excludedChanged), "an excluded-databases change must reconnect");
 
+        var databaseCaseChanged = SampleServer();
+        original.Database = "Orders";
+        databaseCaseChanged.Database = "orders";
+        Assert.False(DarlingWorker.ServerDefinitionEquals(original, databaseCaseChanged), "a changed case of the database can name another database (#13444)");
+        original.Database = SampleServer().Database;
+
         var portChanged = SampleServer();
         portChanged.Port = 5433;
         Assert.False(DarlingWorker.ServerDefinitionEquals(original, portChanged), "a port-only change must reconnect: the connection is built from it");
