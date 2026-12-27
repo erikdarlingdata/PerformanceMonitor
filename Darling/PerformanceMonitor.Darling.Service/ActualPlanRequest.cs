@@ -23,7 +23,7 @@ public enum ActualPlanSource
     /// <summary>Query Store history — resolves <c>query_store_stats</c> by query_id + database.</summary>
     QueryStore,
 
-    /// <summary>Wait drill-down — resolves <c>query_snapshots</c> by collection_time + session_id.</summary>
+    /// <summary>Wait drill-down — resolves <c>query_snapshots</c> by collection_time + session_id + request_id.</summary>
     QuerySnapshot,
 }
 
@@ -32,8 +32,8 @@ public enum ActualPlanSource
 /// <see cref="Source"/>). The service resolves the text and estimated plan from its own store.
 /// <para>Identifier-only is a security requirement: the query is re-executed with the service's monitoring credential, so SQL
 /// text in the payload would let any writer of <c>config.config_command</c> run arbitrary SQL on every monitored target. A
-/// <c>query_stats</c> request also carries <see cref="ConfirmedSha256"/>, and the service refuses text that does not match it
-/// (#5639). <see cref="TryParse"/> never throws. Property names parse case-insensitively.</para>
+/// <c>query_stats</c> or snapshot request also carries <see cref="ConfirmedSha256"/>, and the service refuses text that does not
+/// match it (#5639, #13498). <see cref="TryParse"/> never throws. Property names parse case-insensitively.</para>
 /// </summary>
 public sealed record ActualPlanRequest(
     string? QueryHash,
@@ -41,7 +41,8 @@ public sealed record ActualPlanRequest(
     DateTime? SnapshotCollectionTime,
     int? SnapshotSessionId,
     string? DatabaseName,
-    string? ConfirmedSha256 = null)
+    string? ConfirmedSha256 = null,
+    int? SnapshotRequestId = null)
 {
     /// <summary>Which store table the identifier resolves from (the first populated kind wins — deterministic).</summary>
     public ActualPlanSource Source =>
@@ -93,7 +94,8 @@ public sealed record ActualPlanRequest(
             dto.SnapshotCollectionTime,
             dto.SnapshotSessionId,
             NullIfBlank(dto.DatabaseName),
-            NullIfBlank(dto.ConfirmedSha256));
+            NullIfBlank(dto.ConfirmedSha256),
+            dto.SnapshotRequestId);
 
         if (!parsed.HasIdentifier)
         {
@@ -113,6 +115,7 @@ public sealed record ActualPlanRequest(
         public long? QueryId { get; set; }
         public DateTime? SnapshotCollectionTime { get; set; }
         public int? SnapshotSessionId { get; set; }
+        public int? SnapshotRequestId { get; set; }
         public string? DatabaseName { get; set; }
         public string? ConfirmedSha256 { get; set; }
     }

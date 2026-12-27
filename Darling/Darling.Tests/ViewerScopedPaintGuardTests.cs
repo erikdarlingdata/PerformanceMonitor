@@ -107,7 +107,7 @@ public sealed class ViewerScopedPaintGuardTests
             "SelectedServerId",
             "int?",
             "serverId",
-            ["StatesGrid", "StatusText", "ExpectedColumn", "_rows"]),
+            ["StatesGrid", "StatusText", "_rows"]),
         new Site(
             ["Lite", "Windows"],
             "DatabaseStateOverridesWindow.xaml.cs",
@@ -116,7 +116,7 @@ public sealed class ViewerScopedPaintGuardTests
             "SelectedServerId",
             "int?",
             "serverId",
-            ["StatesGrid", "StatusText", "ExpectedColumn", "_rows"]),
+            ["StatesGrid", "StatusText", "_rows"]),
     ];
 
     /// <summary>
