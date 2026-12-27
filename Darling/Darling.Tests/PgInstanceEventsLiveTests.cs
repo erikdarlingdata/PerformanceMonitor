@@ -187,6 +187,14 @@ public sealed class PgInstanceEventsLiveTests
             var runner = NewRunner(postgres, rds);
             var worker = NewWorker(postgres);
 
+            /* #13386: nothing stored after a cut read is no quiet answer, and rows keep a note of it. */
+            var empty = new FakeRds { Events = [], Marker = "more" };
+            await RunAsync(NewWorker(postgres), Runtime(), NewRunner(postgres, empty), Collector, ct);
+            async Task<System.Text.Json.Nodes.JsonNode> AskAsync() => System.Text.Json.Nodes.JsonNode.Parse(
+                await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 1, cancellationToken: ct))!;
+            var quiet = await AskAsync();
+            Assert.Equal("unavailable", (string?)(quiet["status"] ?? quiet["events_status"]));
+
             foreach (var marker in new[] { "more", "more", null })
             {
                 rds.Marker = marker;
@@ -197,11 +205,12 @@ public sealed class PgInstanceEventsLiveTests
             }
 
             Assert.Equal(1, await CountEventsAsync(connection, ct));
+            Assert.NotNull((string?)(await AskAsync())["events_note"]);
             using var good = new NpgsqlCommand(
                 $"SELECT count(*) FROM collect.collection_log WHERE server_id = $1 AND collector_name = $2 AND {CollectorWatchRules.GoodRunPredicateSql}", connection);
             good.Parameters.AddWithValue(ServerId);
             good.Parameters.AddWithValue(Collector);
-            Assert.Equal(3L, await good.ExecuteScalarAsync(ct));
+            Assert.Equal(4L, await good.ExecuteScalarAsync(ct));
         });
     }
 

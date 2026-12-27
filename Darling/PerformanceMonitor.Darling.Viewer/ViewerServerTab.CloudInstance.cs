@@ -70,8 +70,12 @@ public partial class ViewerServerTab
         }
 
         var stopped = page.Rows.Count > 0 ? await CloudNoteOrNullAsync(_dataService.GetCloudEventsStoppedReasonAsync(_server, endUtc), "instance_cloud_events") : null;
-        ShowNote(CloudEventsNote, stopped is not null
-            ? new PanelNoteText($"Events after the last read are not here yet: {stopped}", $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
+        var partRead = page.Rows.Count > 0
+            ? await _dataService.GetEventsPartReadNoteAsync(_server.ServerId, "instance_cloud_events", startUtc, endUtc, BannerTime) : null;
+        ShowNote(CloudEventsNote, stopped is null && partRead is not null
+            ? new PanelNoteText(partRead, $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
+            : stopped is not null
+            ? new PanelNoteText($"Events after the last read are not here yet: {stopped}", (partRead is null ? "" : partRead + " ") + $"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.")
             : page.Rows.Count > 0
             ? new PanelNoteText($"Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first.",
                 IsSqlServerOnRds

@@ -1144,7 +1144,7 @@ internal static class McpHelpers
         IsNothingWatched(WordAt(node["hints"] as System.Text.Json.Nodes.JsonObject, "window_state") ?? WordAt(node, "window_state"));
 
     private static bool IsNothingWatched(string? windowState) =>
-        windowState is "not_watched" or "every_run_failed" or "not_held" or "unknown";
+        windowState is "not_watched" or "every_run_failed" or "not_held" or "unknown" or "partly_read";
 
     /// <summary>
     /// #13030: what a notice's window keys say about the answer's own collector, for <see cref="OfflineEmptyAnswer"/>: the sentence of a
