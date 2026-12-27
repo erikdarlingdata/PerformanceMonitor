@@ -711,7 +711,7 @@ public sealed class DarlingMcpCustomAlertTools
         Func<string, CancellationToken, Task<double?>> readValue, Func<string, CancellationToken, Task<string?>> readLabel,
         CancellationToken timeLimit, CancellationToken cancellationToken)
     {
-        using var either = new CancellationTokenSource();
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(timeLimit, cancellationToken);
         var results = new List<RuleTestRow>(servers.Count);
         foreach (var (storageName, name) in servers)
         {
