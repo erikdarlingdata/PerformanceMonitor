@@ -1118,6 +1118,13 @@ internal static class WebDataStartNote
                     return WithLastSample(unnoted, earlyEnd, windowEnd);
                 }
 
+                /* #13625: estimated plans are stored by failed log reads too, so rows alone do not say that plans were captured. */
+                if (tool == "get_pg_plans"
+                    && !await DataWindowFloor.HoldsGoodRunAsync(postgres, probe.Sources[0], probe.ServerId, windowStart, windowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
+                {
+                    return WithLastSample(unnoted, earlyEnd, windowEnd);
+                }
+
                 payload[RangeStartHeldField] = true;
                 return WithLastSample(payload.ToJsonString(McpHelpers.JsonOptions), earlyEnd, windowEnd);
             }
