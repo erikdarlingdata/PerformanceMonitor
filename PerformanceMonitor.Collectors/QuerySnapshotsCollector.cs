@@ -636,7 +636,8 @@ OPTION(RECOMPILE);
 
 SELECT /* PerformanceMonitorLite */
     der.session_id,
-    database_name = d.name,
+    /* #13661: sys.databases can carry another database_id here than sys.dm_exec_requests. */
+    database_name = DB_NAME(),
     elapsed_time_formatted =
         CASE
             WHEN der.total_elapsed_time < 0
@@ -713,8 +714,6 @@ OUTER APPLY
     WHERE der.plan_state = 0
     AND   der.plan_rank <= {3}
 ) AS deqp
-LEFT JOIN sys.databases AS d
-  ON d.database_id = der.database_id
 LEFT JOIN sys.dm_exec_query_memory_grants AS deqmg
   ON  deqmg.session_id = der.session_id
   AND deqmg.request_id = der.request_id
@@ -1122,9 +1121,8 @@ OUTER APPLY
             rows.Add(new Row
             {
                 SessionId = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture),
-                /* #13661: on Azure SQL Database the connected database is the name. sys.databases there can carry another
-                   database_id than sys.dm_exec_requests, and the join then finds no name. */
-                DatabaseName = context.CurrentDatabaseName ?? (reader.IsDBNull(1) ? null : reader.GetString(1)),
+                /* #13661: the server's own spelling of the name, which the filters compare exactly. The connected name can be as typed. */
+                DatabaseName = reader.IsDBNull(1) ? context.CurrentDatabaseName : reader.GetString(1),
                 ElapsedTimeFormatted = reader.IsDBNull(2) ? null : reader.GetString(2),
                 QueryText = reader.IsDBNull(3) ? null : scrub.Text(reader.GetString(3)),
                 QueryPlan = queryPlan is null ? null : scrub.Xml(queryPlan),

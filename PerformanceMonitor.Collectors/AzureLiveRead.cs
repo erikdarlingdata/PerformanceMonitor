@@ -57,6 +57,7 @@ public static class AzureLiveRead
 
         var answers = new List<TRow>?[databases.Count];
         var failures = new Exception?[databases.Count];
+        var skipped = new bool[databases.Count];
         /* Not disposed: a read that ignores its cancellation still releases its place after this method returned. */
         var places = new SemaphoreSlim(MaxConcurrentDatabases);
 
@@ -73,6 +74,11 @@ public static class AzureLiveRead
                 {
                     places.Release();
                 }
+            }
+            catch (Exception ex) when (AzureGrantFanout.IsMastersMissingGrant(databases[index], ex))
+            {
+                /* As in a scheduled run (#10202): master has no user objects to hide, so this is not a database without an answer. */
+                skipped[index] = true;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -93,8 +99,15 @@ public static class AzureLiveRead
         var rows = new List<TRow>();
         var notRead = new List<string>();
         Exception? firstFailure = null;
+        var asked = 0;
         for (var i = 0; i < databases.Count; i++)
         {
+            if (skipped[i])
+            {
+                continue;
+            }
+
+            asked++;
             if (answers[i] is { } answer)
             {
                 rows.AddRange(answer);
@@ -108,7 +121,7 @@ public static class AzureLiveRead
             }
         }
 
-        if (databases.Count > 0 && notRead.Count == databases.Count)
+        if (asked > 0 && notRead.Count == asked)
         {
             if (firstFailure is null or OperationCanceledException)
             {
@@ -118,7 +131,7 @@ public static class AzureLiveRead
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
         }
 
-        return new Answer<TRow>(rows, NotReadNote(notRead, databases.Count));
+        return new Answer<TRow>(rows, NotReadNote(notRead, asked));
     }
 
     /// <summary>

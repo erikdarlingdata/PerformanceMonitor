@@ -290,6 +290,16 @@ public sealed class DarlingActiveQueriesLiveTests
             },
             TimeSpan.FromSeconds(30), limit, ct));
         Assert.Equal("no grant", thrown.Message);
+
+        /* master's missing grant is not a database without an answer, as in a scheduled run. A user database's is. */
+        var answer = await AzureLiveRead.ReadAsync(
+            _ => Task.FromResult(new List<string> { "master", "lacks", "reads" }),
+            (database, _) => database == "reads"
+                ? Task.FromResult(new List<string> { database })
+                : throw new AzureDatabaseGrantMissingException(database, "monitor"),
+            TimeSpan.FromSeconds(30), limit, ct);
+        Assert.Equal(new[] { "reads" }, answer.Rows);
+        Assert.Equal(AzureLiveRead.NotReadNote(["lacks"], 2), answer.Note);
     }
 
     /// <summary>A clock whose newest timer goes off when the test says so.</summary>

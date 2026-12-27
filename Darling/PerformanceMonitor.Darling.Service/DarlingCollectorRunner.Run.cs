@@ -735,6 +735,7 @@ public sealed partial class DarlingCollectorRunner
             string? azureLastStarted = null;
             string? azureStoppedAfter = null;
             List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
+            var passReached = new List<string>();
 
             /* #9359: the stored clamp entry changes the landed databases call for, written once after the loop. */
             var azureLandedChanges = new List<QueryStoreLandedChange>();
@@ -1111,6 +1112,7 @@ public sealed partial class DarlingCollectorRunner
                     if (passRows is not null)
                     {
                         passRows.AddRange(batch);
+                        passReached.Add(databaseName);
                     }
                     else if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
@@ -1353,11 +1355,22 @@ public sealed partial class DarlingCollectorRunner
 
             context.CurrentDatabaseName = null;
 
+            if (passRows is not null && passReached.Count < databases.Count)
+            {
+                SnapshotPassReach.Shared.PartialPassWrites(server.ServerId);
+            }
+
             if (passRows is { Count: > 0 })
             {
                 var passStorage = Stopwatch.StartNew();
                 rowsWritten += await WriteBatchAsync(pgConnection, definition, passRows, server, collectionTime, context, cancellationToken);
                 storageMs += passStorage.ElapsedMilliseconds;
+            }
+
+            if (passRows is not null)
+            {
+                SnapshotPassReach.Shared.PassEnded(
+                    server.ServerId, databases, passReached, collectionTime, storedRows: passRows.Count > 0);
             }
 
             await PersistQueryStoreLandedAsync(server.ServerId, azureLandedChanges, cancellationToken, pgConnection);

@@ -400,6 +400,7 @@ public partial class RemoteCollectorService
             string? lastStarted = null;
             string? passNote = null;
             List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
+            var passReached = new List<string>();
 
             foreach (var databaseName in databases)
             {
@@ -631,6 +632,7 @@ public partial class RemoteCollectorService
                     if (passRows is not null)
                     {
                         passRows.AddRange(batch);
+                        passReached.Add(databaseName);
                     }
                     else if (batch.Count > 0)
                     {
@@ -787,11 +789,22 @@ public partial class RemoteCollectorService
 
             context.CurrentDatabaseName = null;
 
+            if (passRows is not null && passReached.Count < databases.Count)
+            {
+                SnapshotPassReach.Shared.PartialPassWrites(serverId);
+            }
+
             if (passRows is { Count: > 0 })
             {
                 var passStorage = Stopwatch.StartNew();
                 rowsWritten += WriteBatch(duckConnection, definition, passRows, serverId, context.ServerName, collectionTime, context);
                 storageMs += passStorage.ElapsedMilliseconds;
+            }
+
+            if (passRows is not null)
+            {
+                SnapshotPassReach.Shared.PassEnded(
+                    serverId, databases, passReached, collectionTime, storedRows: passRows.Count > 0);
             }
 
             if (passNote is null)

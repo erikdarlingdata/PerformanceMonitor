@@ -8,10 +8,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 
@@ -998,6 +1000,13 @@ ORDER BY {order}
             ? "ORDER BY r.cpu_time_ms DESC NULLS LAST, r.total_elapsed_time_ms DESC, r.session_id"
             : "ORDER BY r.total_elapsed_time_ms DESC";
 
+        /* #13661: while the newest capture lacks a database of an Azure SQL Database server, each database is read at its own last capture.
+           One found quiet has no rows then, and one with no known capture is read at its newest past the floor. As in Darling. */
+        var lastCaptures = SnapshotPassReach.Shared.WhenNewestIsPartial(serverId);
+        var captureRule = lastCaptures is null
+            ? "r.collection_time = (SELECT MAX(vqs.collection_time) FROM v_query_snapshots AS vqs WHERE vqs.server_id = $1)"
+            : LastCaptureOfEachDatabase(lastCaptures.Databases.Count, 5 + exclusionSql.Operands.Count);
+
         command.CommandText = @$"
                 WITH candidates AS (
                     SELECT
@@ -1020,7 +1029,7 @@ ORDER BY {order}
                         {exclusionSql.DatabasePredicate} AS excluded_by_database
                     FROM v_query_snapshots AS r
                     WHERE r.server_id = $1
-                        AND r.collection_time = (SELECT MAX(vqs.collection_time) FROM v_query_snapshots AS vqs WHERE vqs.server_id = $1)
+                        AND {captureRule}
                         AND r.collection_time >= $4
                         AND r.session_id > 50
                         {MonitorSnapshotClause("r.program_name", false)}
@@ -1067,6 +1076,12 @@ ORDER BY {order}
             command.Parameters.Add(new DuckDBParameter { Value = operand });
         }
 
+        for (var i = 0; i < (lastCaptures?.Databases.Count ?? 0); i++)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = lastCaptures!.Databases[i] });
+            command.Parameters.Add(new DuckDBParameter { Value = lastCaptures.Times[i] });
+        }
+
         var items = new List<LongRunningQueryInfo>();
         int excludedByProgramPrefix = 0;
         int excludedByLogin = 0;
@@ -1106,6 +1121,30 @@ ORDER BY {order}
 
         return new LongRunningQueryReadResult(items, excludedByProgramPrefix, excludedByLogin, excludedByDatabase);
         }
+    }
+
+    /// <summary>The capture rule for <paramref name="known"/> databases, each bound as a name and a time from <paramref name="firstOrdinal"/> on (#13661).</summary>
+    private static string LastCaptureOfEachDatabase(int known, int firstOrdinal)
+    {
+        var pairs = Enumerable.Range(0, known).Select(i => FormattableString.Invariant($"(${firstOrdinal + (2 * i)}, CAST(${firstOrdinal + (2 * i) + 1} AS TIMESTAMP))"));
+        var names = Enumerable.Range(0, known).Select(i => FormattableString.Invariant($"${firstOrdinal + (2 * i)}"));
+        var knownRows = known == 0 ? "" : $@"
+                                SELECT k.database_name, k.collection_time
+                                FROM (VALUES {string.Join(", ", pairs)}) AS k(database_name, collection_time)
+                                UNION ALL";
+        var others = known == 0 ? "" : $@"
+                                AND   vqs.database_name NOT IN ({string.Join(", ", names)})";
+        return $@"EXISTS (
+                            SELECT 1
+                            FROM ({knownRows}
+                                SELECT vqs.database_name, MAX(vqs.collection_time) AS collection_time
+                                FROM v_query_snapshots AS vqs
+                                WHERE vqs.server_id = $1
+                                AND   vqs.collection_time >= $4{others}
+                                GROUP BY vqs.database_name
+                            ) AS lc
+                            WHERE lc.database_name = r.database_name
+                            AND   lc.collection_time = r.collection_time)";
     }
 }
 

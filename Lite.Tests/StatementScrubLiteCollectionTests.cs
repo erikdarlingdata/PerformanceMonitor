@@ -145,7 +145,7 @@ public sealed class StatementScrubLiteCollectionTests : IClassFixture<SharedDuck
                 storedBeforeTheLast = Convert.ToInt64(count.ExecuteScalar(), CultureInfo.InvariantCulture);
             }
 
-            return SnapshotsReader();
+            return SnapshotsReader(database);
         };
 
         await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None);
@@ -176,6 +176,64 @@ public sealed class StatementScrubLiteCollectionTests : IClassFixture<SharedDuck
         await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None);
 
         Assert.Equal(new[] { "alpha", "beta", "gamma", "alpha", "beta" }, asked);
+    }
+
+    /// <summary>#13661: a server registered with a database spelled in another case stores the server's spelling, which the filters compare exactly.</summary>
+    [Fact]
+    public async Task QuerySnapshots_ADatabaseTypedInAnotherCase_IsStoredAsTheServerSpellsIt()
+    {
+        _collector.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alphadb" });
+        _collector.AzureDatabaseReaderOverrideForTests = (_, _) => SnapshotsReader("AlphaDB");
+
+        await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None);
+
+        Assert.Equal(new[] { "AlphaDB" }, await QueryAsync("SELECT DISTINCT database_name FROM query_snapshots WHERE server_id = " + _serverId));
+    }
+
+    /// <summary>
+    /// #13661: a pass its budget stopped, or in which a database failed, does not end a long query of the database it did not read. A
+    /// database it read and found quiet is quiet, and a complete pass counts alone.
+    /// </summary>
+    [Fact]
+    public async Task LongRunningQueries_AfterAStoppedAzurePass_KeepWhatTheUnreachedDatabaseLastShowed()
+    {
+        var clock = new HandClock();
+        var busy = new HashSet<string> { "alpha", "beta" };
+        var stops = true;
+        string? failing = null;
+        _collector.PassBudgetClockForTests = clock;
+        _collector.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
+        _collector.AzureDatabaseReaderOverrideForTests = (database, _) =>
+        {
+            if (stops) clock.Advance(TimeSpan.FromHours(1));
+            if (database == failing) throw new InvalidOperationException("no answer");
+            return SnapshotsReader(database, elapsedMs: 3_600_000, quiet: !busy.Contains(database));
+        };
+
+        async Task<string> LongAfterAPassAsync()
+        {
+            await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None);
+            var read = await _service.GetLongRunningQueriesAsync(_serverId, thresholdMinutes: 5, maxResults: 50, excludedDatabases: new List<string> { "other" });
+            return string.Join(",", read.Sessions.Select(s => s.DatabaseName).Order(StringComparer.Ordinal));
+        }
+
+        /* The stopped passes read alpha, beta, alpha. The complete one reads both. */
+        Assert.Equal("alpha", await LongAfterAPassAsync());
+        Assert.Equal("alpha,beta", await LongAfterAPassAsync());
+        busy.Remove("alpha");
+        Assert.Equal("beta", await LongAfterAPassAsync());
+        stops = false;
+        busy.Remove("beta");
+        busy.Add("alpha");
+        Assert.Equal("alpha", await LongAfterAPassAsync());
+
+        /* A run that asked every database and lost one is not the whole server either. */
+        failing = "alpha";
+        busy.Add("beta");
+        Assert.Equal("alpha,beta", await LongAfterAPassAsync());
+        failing = null;
+        busy.Remove("alpha");
+        Assert.Equal("beta", await LongAfterAPassAsync());
     }
 
     /// <summary>#13661: a first database that uses up the pass and fails is not a server that failed whole: the others were not asked.</summary>
@@ -463,7 +521,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'SsfDb', 10, 1000, 1000, 0, 0, 0, 10, 1000, 
         return table.CreateDataReader();
     }
 
-    private static DbDataReader SnapshotsReader()
+    /// <summary>Two requests, or none when <paramref name="quiet"/>. <paramref name="elapsedMs"/> is how long the plain one runs.</summary>
+    private static DbDataReader SnapshotsReader(string database = Db, long? elapsedMs = null, bool quiet = false)
     {
         var table = new DataTable();
         var types = new Type[36];
@@ -476,6 +535,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'SsfDb', 10, 1000, 1000, 0, 0, 0, 10, 1000, 
         types[33] = typeof(DateTime);
         for (var i = 0; i < types.Length; i++) table.Columns.Add("c" + i.ToString(CultureInfo.InvariantCulture), types[i]);
 
+        if (quiet) return table.CreateDataReader();
+
         foreach (var (session, text, plan) in new[]
         {
             (81, StatementScrubCanary.CanaryStatement, StatementScrubCanary.CanaryPlan()),
@@ -485,11 +546,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'SsfDb', 10, 1000, 1000, 0, 0, 0, 10, 1000, 
             var values = new object[types.Length];
             for (var i = 0; i < values.Length; i++) values[i] = DBNull.Value;
             values[0] = session;
-            values[1] = Db;
+            values[1] = database;
             values[3] = text;
             values[4] = (object?)plan ?? DBNull.Value;
             values[5] = (object?)plan ?? DBNull.Value;
             values[6] = "running";
+            if (session == 82 && elapsedMs is { } elapsed) values[12] = elapsed;
             values[26] = "0x" + session.ToString(CultureInfo.InvariantCulture);
             table.Rows.Add(values);
         }
