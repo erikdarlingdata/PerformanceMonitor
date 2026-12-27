@@ -96,7 +96,7 @@ public sealed class HistoryWindowNewestFirstTests : IClassFixture<SharedDuckDbFi
                 new QueryStoreHistoryWindow(_data, ServerId, "S", "Db", 11, 22, "SELECT 1", 24, null, zone, from, to),
             })
             {
-                Assert.Equal([inside], await LoadedTimesAsync(window));
+                Assert.Equal(inside, Assert.Single(await LoadedTimesAsync(window)));
             }
         });
     }
