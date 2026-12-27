@@ -180,16 +180,38 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         Assert.Contains("live_query_plan = deqs.query_plan,", plan.Text, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #13661: on Azure SQL Database the database list leaves the excluded ones out. The join to sys.databases can find no name there, and
+    /// a filter on a NULL name would drop every row of every database.
+    /// </summary>
     [Fact]
-    public void BuildQuery_Azure_UsesReqStaging_DisablesLivePlan_SingleConnection()
+    public void BuildQuery_Azure_BindsNoExcludedDatabase()
+    {
+        var plan = QuerySnapshotsCollector.Instance.BuildQuery(new CollectorContext
+        {
+            ServerId = 42,
+            ServerName = "test-server",
+            CollectionTime = DateTime.UtcNow,
+            Deltas = s_deltas,
+            Target = CollectorTestContext.Make(s_deltas, isAzureSqlDb: true).Target,
+            ExcludedDatabases = new[] { "SO" },
+        });
+
+        Assert.Empty(plan.Parameters);
+    }
+
+    [Fact]
+    public void BuildQuery_Azure_UsesReqStaging_DisablesLivePlan_RunsPerDatabase()
     {
         var plan = QuerySnapshotsCollector.Instance.BuildQuery(CollectorTestContext.Make(s_deltas, isAzureSqlDb: true));
 
         Assert.Contains("INTO #req", plan.Text, StringComparison.Ordinal);
         Assert.Contains("live_query_plan = CONVERT(xml, NULL),", plan.Text, StringComparison.Ordinal);
         Assert.Empty(plan.Parameters);
-        /* Unlike query_stats, snapshots stay single-connection on Azure — the #req staging scopes it. */
-        Assert.False(QuerySnapshotsCollector.Instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureSqlDb = true }));
+        /* #13661: the statement sees the connected database only, so each database is asked. No other engine is. */
+        Assert.True(QuerySnapshotsCollector.Instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureSqlDb = true }));
+        Assert.False(QuerySnapshotsCollector.Instance.RunsPerDatabase(new CollectorTargetInfo()));
+        Assert.False(QuerySnapshotsCollector.Instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureManagedInstance = true }));
     }
 
     [Fact]

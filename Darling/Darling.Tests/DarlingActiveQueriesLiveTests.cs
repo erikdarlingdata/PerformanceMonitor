@@ -9,6 +9,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Viewer;
@@ -216,6 +218,110 @@ public sealed class DarlingActiveQueriesLiveTests
 
         Assert.Equal(ActiveQueriesLiveStatus.Failed, result.Status);
         Assert.Equal("timed out", result.Message);
+    }
+
+    /// <summary>
+    /// #13661: a database that never answers costs the live read its limit and nothing else. The others are read beside it, no more than
+    /// <see cref="AzureLiveRead.MaxConcurrentDatabases"/> at once, and when none answered the read is a timeout.
+    /// </summary>
+    [Fact]
+    public async Task AzureLiveRead_ADatabaseThatNeverAnswers_IsNamed_AndTheOthersAreKept()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var never = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var databases = new List<string> { "held" };
+        for (var i = 0; i < 20; i++) databases.Add("db" + i);
+        /* With "held", these fill every place, and the last one can start only when all twenty answers are kept. Then the limit ends. */
+        for (var i = 1; i < AzureLiveRead.MaxConcurrentDatabases; i++) databases.Add("tail" + i);
+        var limit = new HandLimit();
+        int open = 0, most = 0, waiting = 0;
+
+        async Task<List<string>> ReadAsync(string database, CancellationToken token)
+        {
+            var now = Interlocked.Increment(ref open);
+            most = Math.Max(most, now);
+            /* The first full set of reads waits for each other, so the reads are proven to run beside each other. */
+            if (now == AzureLiveRead.MaxConcurrentDatabases) gate.TrySetResult();
+            await gate.Task;
+            if (!database.StartsWith("db", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref waiting) == AzureLiveRead.MaxConcurrentDatabases) limit.End();
+                return await never.Task;
+            }
+
+            Interlocked.Decrement(ref open);
+            return new List<string> { database };
+        }
+
+        var answer = await AzureLiveRead.ReadAsync(_ => Task.FromResult(databases), ReadAsync, TimeSpan.FromSeconds(30), limit, ct);
+
+        Assert.Equal(databases.GetRange(1, 20), answer.Rows);
+        Assert.Equal(AzureLiveRead.MaxConcurrentDatabases, most);
+        Assert.Contains("held", answer.Note, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<TimeoutException>(() => AzureLiveRead.ReadAsync(
+            _ => Task.FromResult(new List<string> { "held" }),
+            (_, _) =>
+            {
+                limit.End();
+                return never.Task;
+            },
+            TimeSpan.FromSeconds(30), limit, ct));
+    }
+
+    /// <summary>#13661: a database that refused at once tells more than one that ran out of time, so its error is the answer when none was read.</summary>
+    [Fact]
+    public async Task AzureLiveRead_OutOfTime_WithARefusal_ThrowsTheRefusal()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var never = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var limit = new HandLimit();
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => AzureLiveRead.ReadAsync<string>(
+            _ => Task.FromResult(new List<string> { "refuses", "held" }),
+            (database, _) =>
+            {
+                /* The first read has failed before the second one starts. */
+                if (database == "refuses") throw new InvalidOperationException("no grant");
+                limit.End();
+                return never.Task;
+            },
+            TimeSpan.FromSeconds(30), limit, ct));
+        Assert.Equal("no grant", thrown.Message);
+
+        /* master's missing grant is not a database without an answer, as in a scheduled run. A user database's is. */
+        var answer = await AzureLiveRead.ReadAsync(
+            _ => Task.FromResult(new List<string> { "master", "lacks", "reads" }),
+            (database, _) => database == "reads"
+                ? Task.FromResult(new List<string> { database })
+                : throw new AzureDatabaseGrantMissingException(database, "monitor"),
+            TimeSpan.FromSeconds(30), limit, ct);
+        Assert.Equal(new[] { "reads" }, answer.Rows);
+        Assert.Equal(AzureLiveRead.NotReadNote(["lacks"], 2), answer.Note);
+    }
+
+    /// <summary>A clock whose newest timer goes off when the test says so.</summary>
+    private sealed class HandLimit : TimeProvider
+    {
+        private Action? _end;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            _end = () => callback(state);
+            return new Timer(static _ => { }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        public void End() => _end!();
+    }
+
+    /// <summary>#13661: the plans of a live read are counted over all its databases, and the row that crosses the limit is the last with a plan.</summary>
+    [Fact]
+    public void AzureLiveRead_PlansPastTheLimit_AreDropped_AcrossDatabases()
+    {
+        var rows = new[] { "aaa", "bbb", "ccc", "d" }.Select(plan => new QuerySnapshotsCollector.Row { QueryPlan = plan }).ToList();
+
+        AzureLiveRead.LimitPlans(rows, r => r.QueryPlan?.Length ?? 0, r => r.QueryPlan = null, maxChars: 4);
+
+        Assert.Equal(new[] { "aaa", "bbb", null, null }, rows.Select(r => r.QueryPlan));
     }
 
     /// <summary>

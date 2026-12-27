@@ -77,11 +77,18 @@ public sealed class QuerySnapshotsCollector : CollectorDefinitionBase<QuerySnaps
     }
 
     /// <summary>
-    /// The most estimated plans, and the most live plans, one run asks the target to render (#9529). Without a bound
+    /// The most estimated plans, and the most live plans, one run asks the target to render (#9529). On Azure SQL Database
+    /// the limit is for each database, because each renders on its own compute. <see cref="MaxPlanCharsPerPass"/> limits the pass. Without a bound
     /// the row drain of whole plan XML dominated the slowest runs. When saturated, the cap keeps the highest-CPU
     /// requests. Plans the host already holds do not count against it.
     /// </summary>
     public const int MaxPlansPerRun = 20;
+
+    /// <summary>
+    /// Plan characters the rows of a pass over several databases hold until they are written (#13661): 32M characters is
+    /// 64 MB. A database read after that keeps its rows without plans, counted as over the cap.
+    /// </summary>
+    public const long MaxPlanCharsPerPass = 32L * 1024 * 1024;
 
     /// <summary>Rows whose estimated plan came from the host's held copy instead of the target this run (#9529).</summary>
     public const string PlansReusedMeasurement = "plans_reused";
@@ -598,7 +605,11 @@ FROM
     CROSS APPLY
     (
         SELECT
+            /* #13661: the database is part of the key. One run asks every database of the server with the same
+               held keys, and a plan handle is only unique inside one database. Hashed so the key stays inside
+               the parameter's 260 characters. */
             plan_key =
+                CONVERT(nvarchar(66), HASHBYTES('SHA2_256', DB_NAME()), 1) + N'|' +
                 CONVERT(nvarchar(130), der.plan_handle, 1) + N'|' +
                 CONVERT(nvarchar(11), der.statement_start_offset) + N'|' +
                 CONVERT(nvarchar(11), der.statement_end_offset) + N'|' +
@@ -625,7 +636,8 @@ OPTION(RECOMPILE);
 
 SELECT /* PerformanceMonitorLite */
     der.session_id,
-    database_name = d.name,
+    /* #13661: sys.databases can carry another database_id here than sys.dm_exec_requests. */
+    database_name = DB_NAME(),
     elapsed_time_formatted =
         CASE
             WHEN der.total_elapsed_time < 0
@@ -702,8 +714,6 @@ OUTER APPLY
     WHERE der.plan_state = 0
     AND   der.plan_rank <= {3}
 ) AS deqp
-LEFT JOIN sys.databases AS d
-  ON d.database_id = der.database_id
 LEFT JOIN sys.dm_exec_query_memory_grants AS deqmg
   ON  deqmg.session_id = der.session_id
   AND deqmg.request_id = der.request_id
@@ -924,6 +934,21 @@ OUTER APPLY
     public override string TargetTable => "query_snapshots";
 
     /// <summary>
+    /// Azure SQL Database limits <c>sys.dm_exec_requests</c> to the connected database, so the statement runs once in each
+    /// (#13661). A server added with a database name has a list of that one database.
+    /// </summary>
+    public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
+
+    /// <summary>
+    /// The collector runs every minute, so a pass over many databases stops starting new ones here and the next pass goes on
+    /// after the last one read (#13661). The first database is always read.
+    /// </summary>
+    public override TimeSpan? PassWallClockBudget => TimeSpan.FromSeconds(40);
+
+    /// <summary>One capture is one write, so a reader of the newest capture never sees only some of the databases (#13661).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
+    /// <summary>
     /// Both query variants open with <c>SET LOCK_TIMEOUT 1000</c>: a snapshot must never join a blocking chain.
     /// Nothing cumulative is lost on a yield, so hosts record the 1222 as a <c>YIELDED</c> row, not an error: it is
     /// evidence about the target's lock contention, not a monitoring failure (#1805).
@@ -932,11 +957,11 @@ OUTER APPLY
 
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
-        /* The per-database exclusion filter. Both variants join sys.databases AS d, so it filters on d.name, and
-           an empty ExcludedDatabases gives an empty clause. On a boxed target it sits inside the ranked request
-           set, so an excluded database's request neither takes a plan from a stored one nor has a plan rendered.
-           On Azure SQL Database the staged set is one database, and the clause sits in the final WHERE. */
-        var (exclusionClause, parameters) = DatabaseExclusionFilter.Build(context.ExcludedDatabases, "d.name");
+        /* The clause sits inside the ranked request set, so an excluded database's request takes no plan from a stored one.
+           On Azure SQL Database the host leaves excluded databases out of its list (#13661): the clause would drop every row
+           there when d.name is NULL. */
+        var (exclusionClause, parameters) = DatabaseExclusionFilter.Build(
+            context.Target.IsAzureSqlDb ? Array.Empty<string>() : context.ExcludedDatabases, "d.name");
 
         var heldPlansPredicate = NoHeldPlansPredicate;
         if (context.SnapshotPlanCache is { } cache)
@@ -1096,7 +1121,8 @@ OUTER APPLY
             rows.Add(new Row
             {
                 SessionId = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture),
-                DatabaseName = reader.IsDBNull(1) ? null : reader.GetString(1),
+                /* #13661: the server's own spelling of the name, which the filters compare exactly. The connected name can be as typed. */
+                DatabaseName = reader.IsDBNull(1) ? context.CurrentDatabaseName : reader.GetString(1),
                 ElapsedTimeFormatted = reader.IsDBNull(2) ? null : reader.GetString(2),
                 QueryText = reader.IsDBNull(3) ? null : scrub.Text(reader.GetString(3)),
                 QueryPlan = queryPlan is null ? null : scrub.Xml(queryPlan),
@@ -1151,6 +1177,26 @@ OUTER APPLY
                     /* Its key is past the cap, so no request of that key was rendered. */
                     plansOverCap++;
                 }
+            }
+        }
+
+        /* #13661: the rows wait for the last database of the pass, so what they hold is counted across databases. */
+        var dropPlans = context.SnapshotPlanCharsHeld > MaxPlanCharsPerPass;
+        foreach (var row in rows)
+        {
+            if (row.QueryPlan is null)
+            {
+                continue;
+            }
+
+            if (dropPlans)
+            {
+                row.QueryPlan = null;
+                plansOverCap++;
+            }
+            else
+            {
+                context.SnapshotPlanCharsHeld += row.QueryPlan.Length;
             }
         }
 

@@ -441,9 +441,10 @@ public sealed class DarlingMcpPlanToolsSurfaceAndSqlTests
         var proc = McpParams("get_procedure_plan_xml");
         Assert.Equal(new[] { "sql_handle", "server_name" }, proc.Select(x => x.Name).ToArray());
         var active = McpParams("get_active_query_plan_xml");
-        Assert.Equal(new[] { "collection_time", "session_id", "server_name", "request_id", "live" }, active.Select(x => x.Name).ToArray());
+        Assert.Equal(new[] { "collection_time", "session_id", "server_name", "request_id", "live", "database_name" }, active.Select(x => x.Name).ToArray());
         Assert.True(Optional(active, "request_id"));
         Assert.True(Optional(active, "live"));
+        Assert.True(Optional(active, "database_name"));
         var repro = McpParams("get_query_repro_script");
         Assert.Equal(
             new[] { "kind", "server_name", "database_name", "query_hash", "query_id", "plan_id", "collection_time", "session_id", "request_id" },

@@ -676,6 +676,26 @@ public sealed class InvestigationEvidenceCaptureLiveTests
         });
     }
 
+    /// <summary>#13661: one session id in two databases of an Azure SQL Database server is two sessions with a request each.</summary>
+    [Fact]
+    public async Task ActiveRequests_OneSessionIdInTwoAzureDatabases_IsTwoRequests()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(setup.Connection, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1", ServerId);
+            var requestId = (await setup.Requests.OpenOrJoinAsync(HighCpu(), ct)).RequestId!.Value;
+            await PlantSnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-6), 61, 4_000, 5_000, "HOSTA", "Orders.Api");
+            await DarlingMcpTestData.ExecAsync(setup.Connection, ct, "UPDATE query_snapshots SET database_name = 'Other' WHERE server_id = $1", ServerId);
+            await PlantSnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-6), 61, 4_000, 5_000, "HOSTA", "Orders.Api");
+            await PlantRunAsync(setup.Connection, ct, "query_snapshots", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "active_requests");
+            var row = Assert.Single(JsonNode.Parse(section.ContentJson!)!["rows"]!.AsArray())!;
+            Assert.Equal((2, 2, 8_000), (row["requests"]!.GetValue<long>(), row["sessions"]!.GetValue<long>(), row["total_cpu_ms"]!.GetValue<long>()));
+        });
+    }
+
     /// <summary>Opens a High CPU request whose active-request evidence holds a host and a login, and captures it.</summary>
     private static async Task<Guid> OpenWithHostAndLoginEvidenceAsync(Setup setup, CancellationToken ct)
     {

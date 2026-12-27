@@ -232,7 +232,7 @@ ORDER BY t.total_cpu_us DESC NULLS LAST, t.database_name, t.query_hash";
        total that goes backwards) collapse to their MAX first; only then are the requests summed and ranked. */
     internal static readonly string ActiveRequestsSql = $@"
 WITH snaps AS (
-    SELECT host_name, program_name, login_name, session_id, COALESCE(request_id, 0) AS request_id, collection_time, cpu_time_ms,
+    SELECT host_name, program_name, login_name, session_id, {SnapshotSessionScope.Of("")} AS session_scope, COALESCE(request_id, 0) AS request_id, collection_time, cpu_time_ms,
            collection_time - total_elapsed_time_ms * interval '1 millisecond' AS started_at
     FROM query_snapshots
     WHERE server_id = $1
@@ -246,16 +246,16 @@ WITH snaps AS (
                 WHEN s.started_at > LAG(s.started_at) OVER w + interval '{(int)RequestStartTolerance.TotalSeconds} seconds' THEN 1
                 ELSE 0 END AS is_new
     FROM snaps AS s
-    WINDOW w AS (PARTITION BY s.session_id, s.request_id ORDER BY s.collection_time)
+    WINDOW w AS (PARTITION BY s.session_id, s.session_scope, s.request_id ORDER BY s.collection_time)
 ), numbered AS (
-    SELECT m.*, SUM(m.is_new) OVER (PARTITION BY m.session_id, m.request_id ORDER BY m.collection_time) AS run_no
+    SELECT m.*, SUM(m.is_new) OVER (PARTITION BY m.session_id, m.session_scope, m.request_id ORDER BY m.collection_time) AS run_no
     FROM marked AS m
 ), per_request AS (
-    SELECT host_name, program_name, login_name, session_id, request_id, run_no, count(*) AS samples, MAX(cpu_time_ms) AS cpu_ms
+    SELECT host_name, program_name, login_name, session_id, session_scope, request_id, run_no, count(*) AS samples, MAX(cpu_time_ms) AS cpu_ms
     FROM numbered
-    GROUP BY host_name, program_name, login_name, session_id, request_id, run_no
+    GROUP BY host_name, program_name, login_name, session_id, session_scope, request_id, run_no
 )
-SELECT host_name, program_name, login_name, CAST(SUM(samples) AS bigint) AS samples, count(DISTINCT session_id) AS sessions,
+SELECT host_name, program_name, login_name, CAST(SUM(samples) AS bigint) AS samples, count(DISTINCT session_id || '|' || session_scope) AS sessions,
        count(*) AS requests, CAST(SUM(cpu_ms) AS bigint) AS total_cpu_ms, CAST(MAX(cpu_ms) AS bigint) AS max_cpu_ms
 FROM per_request
 GROUP BY host_name, program_name, login_name

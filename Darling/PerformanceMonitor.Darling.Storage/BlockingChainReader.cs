@@ -23,7 +23,7 @@ internal static class BlockingChainReader
         {DatabaseFilter.All.Clause("w.database_name", 5)}
                 /*TAG:hash:w.query_hash*/
                 AND ($6::boolean OR {MonitorApplicationNames.StoreNotMonitorProgramPredicate("w.program_name")})
-        """);
+        """, SnapshotSessionScope.Of);
 
     internal static async Task<WaitDrillDownHelper.BlockingChainRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string waitType, DatabaseFilter databases,
@@ -50,6 +50,7 @@ internal static class BlockingChainReader
                 BlockingSessionId = reader.GetInt32(3),
                 RowKey = reader.GetInt64(4),
                 IsWaiter = reader.GetBoolean(5),
+                SessionScope = reader.GetString(8),
             });
             snapshotCount = reader.GetInt64(6);
             waiterCount = reader.GetInt64(7);

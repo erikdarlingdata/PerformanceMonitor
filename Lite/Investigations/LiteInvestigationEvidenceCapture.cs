@@ -26,6 +26,7 @@ using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
+using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Investigations;
@@ -150,7 +151,7 @@ GROUP BY database_name, query_hash, query_plan_hash";
 
     internal const string ActiveRequestsSql = $@"
 WITH snaps AS (
-    SELECT host_name, program_name, login_name, session_id, COALESCE(request_id, 0) AS request_id, collection_time, cpu_time_ms,
+    SELECT host_name, program_name, login_name, session_id, /*SCOPE:*/ AS session_scope, COALESCE(request_id, 0) AS request_id, collection_time, cpu_time_ms,
            collection_time - to_milliseconds(CAST(COALESCE(total_elapsed_time_ms, 0) AS BIGINT)) AS started_at
     FROM v_query_snapshots
     WHERE server_id = $1
@@ -164,16 +165,16 @@ WITH snaps AS (
                 WHEN s.started_at > LAG(s.started_at) OVER w + INTERVAL 30 SECOND THEN 1
                 ELSE 0 END AS is_new
     FROM snaps AS s
-    WINDOW w AS (PARTITION BY s.session_id, s.request_id ORDER BY s.collection_time)
+    WINDOW w AS (PARTITION BY s.session_id, s.session_scope, s.request_id ORDER BY s.collection_time)
 ), numbered AS (
-    SELECT m.*, SUM(m.is_new) OVER (PARTITION BY m.session_id, m.request_id ORDER BY m.collection_time) AS run_no
+    SELECT m.*, SUM(m.is_new) OVER (PARTITION BY m.session_id, m.session_scope, m.request_id ORDER BY m.collection_time) AS run_no
     FROM marked AS m
 ), per_request AS (
-    SELECT host_name, program_name, login_name, session_id, request_id, run_no, count(*) AS samples, MAX(cpu_time_ms) AS cpu_ms
+    SELECT host_name, program_name, login_name, session_id, session_scope, request_id, run_no, count(*) AS samples, MAX(cpu_time_ms) AS cpu_ms
     FROM numbered
-    GROUP BY host_name, program_name, login_name, session_id, request_id, run_no
+    GROUP BY host_name, program_name, login_name, session_id, session_scope, request_id, run_no
 )
-SELECT host_name, program_name, login_name, CAST(SUM(samples) AS BIGINT) AS samples, CAST(count(DISTINCT session_id) AS BIGINT) AS sessions,
+SELECT host_name, program_name, login_name, CAST(SUM(samples) AS BIGINT) AS samples, CAST(count(DISTINCT session_id || '|' || session_scope) AS BIGINT) AS sessions,
        CAST(count(*) AS BIGINT) AS requests, CAST(SUM(cpu_ms) AS BIGINT) AS total_cpu_ms, CAST(MAX(cpu_ms) AS BIGINT) AS max_cpu_ms
 FROM per_request
 GROUP BY host_name, program_name, login_name
@@ -584,6 +585,9 @@ ORDER BY collection_time DESC";
         return rows;
     }
 
+    /* #13661: asked before a read takes the store's read lock. */
+    private Task<Func<string, string>> SessionScopeAsync(int serverId) => new LocalDataService(_duckDb).SessionScopeAsync(serverId);
+
     private Task<List<JsonObject>> ReadAsync(string table, string sql, int serverId, DateTime from, DateTime to, CancellationToken cancellationToken) =>
         WithConnectionAsync(async (connection, plan) =>
         {
@@ -607,7 +611,7 @@ ORDER BY collection_time DESC";
         section switch
         {
             "top_statements" => new SectionRead(await ReadTopStatementsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
-            "active_requests" => new SectionRead(await ReadAsync("query_snapshots", ActiveRequestsSql, request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "active_requests" => new SectionRead(await ReadAsync("query_snapshots", (await SessionScopeAsync(request.ServerId).ConfigureAwait(false))(ActiveRequestsSql), request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "query_store" => await ReadQueryStoreAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false),
             "jobs" => new SectionRead(await ReadAsync("running_jobs", JobsSql, request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "waits" => new SectionRead(await ReadAsync("wait_stats", WaitsSql, request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
@@ -1343,9 +1347,11 @@ ORDER BY collection_time DESC";
     /// distinct historical log holders in the window (gated by #9247), and active tempdb-using queries from <c>query_snapshots</c>.
     /// One summary row, or an empty list when none of the three reads found rows.
     /// </summary>
-    private Task<List<JsonObject>> ReadTempDbAsync(
-        int serverId, DateTime from, DateTime to, CancellationToken cancellationToken, IReadOnlyList<string>? collectorsNotRun = null) =>
-        WithConnectionAsync(async (connection, plan) =>
+    private async Task<List<JsonObject>> ReadTempDbAsync(
+        int serverId, DateTime from, DateTime to, CancellationToken cancellationToken, IReadOnlyList<string>? collectorsNotRun = null)
+    {
+        var sessionScope = await SessionScopeAsync(serverId).ConfigureAwait(false);
+        return await WithConnectionAsync(async (connection, plan) =>
         {
             var tempdb = plan.SourceFor("tempdb_stats");
             var snapshots = plan.SourceFor("query_snapshots");
@@ -1397,12 +1403,12 @@ LIMIT 10";
 
             /* Filtered and ranked on tempdb columns only: tran_log_used_mb sums across all databases,
                so it is returned as informational context and never used to qualify or rank tempdb consumers. */
-            var activeQueriesSql = $@"
+            var activeQueriesSql = sessionScope($@"
 SELECT collection_time, session_id, database_name, login_name, host_name, program_name,
        status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
        tran_log_used_mb, tran_start_time, open_transaction_count, query_text
 FROM (
-    SELECT DISTINCT ON (session_id, COALESCE(request_id, 0), login_name)
+    SELECT DISTINCT ON (session_id || '|' || /*SCOPE:*/, COALESCE(request_id, 0), login_name)
            collection_time, session_id, database_name, login_name, host_name, program_name,
            status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
            tran_log_used_mb, tran_start_time, open_transaction_count, query_text
@@ -1424,7 +1430,7 @@ ORDER BY COALESCE(tempdb_current_mb, 0) DESC,
          COALESCE(tempdb_allocations_mb, 0) DESC,
          collection_time DESC,
          session_id
-LIMIT 10";
+LIMIT 10");
 
             var timeline = await QueryRows(timelineSql, r => new JsonObject
             {
@@ -1484,7 +1490,8 @@ LIMIT 10";
             queries = ScrubRows(queries, cancellationToken);
 
             return new List<JsonObject> { FitTempDbRow(from, to, timeline, holders, queries, collectorsNotRun) };
-        }, [new ArchiveWindow("tempdb_stats", "collection_time", from), new ArchiveWindow("query_snapshots", "collection_time", from)], cancellationToken);
+        }, [new ArchiveWindow("tempdb_stats", "collection_time", from), new ArchiveWindow("query_snapshots", "collection_time", from)], cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>Formats a server-local wall-clock timestamp (e.g. <c>query_snapshots.tran_start_time</c>) as naive ISO
     /// without a trailing <c>Z</c> so non-UTC servers are never mislabelled as UTC.</summary>

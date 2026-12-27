@@ -734,6 +734,8 @@ public sealed partial class DarlingCollectorRunner
 
             string? azureLastStarted = null;
             string? azureStoppedAfter = null;
+            List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
+            var passReached = new List<string>();
 
             /* #9359: the stored clamp entry changes the landed databases call for, written once after the loop. */
             var azureLandedChanges = new List<QueryStoreLandedChange>();
@@ -1103,10 +1105,16 @@ public sealed partial class DarlingCollectorRunner
                         stagedDatabaseWatermark = StageQueryStoreDatabaseWatermark(batch, databaseName, collectionTime);
                     }
 
-                    /* Flush this database before reading the next — peak memory is one database's rows. */
+                    /* Flush this database before reading the next — peak memory is one database's rows. A snapshot
+                       is held for the one write after the loop (#13661). */
                     long dbStorageMs = 0;
                     /* #12116: an empty pg_cron read is a job list with no job in it, which the change gate stores as an empty snapshot. */
-                    if (batch.Count > 0 || StoresEmptyBatch(definition))
+                    if (passRows is not null)
+                    {
+                        passRows.AddRange(batch);
+                        passReached.Add(databaseName);
+                    }
+                    else if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
                         var storageSlice = Stopwatch.StartNew();
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
@@ -1347,6 +1355,24 @@ public sealed partial class DarlingCollectorRunner
 
             context.CurrentDatabaseName = null;
 
+            if (passRows is not null && passReached.Count < databases.Count)
+            {
+                SnapshotPassReach.Shared.PartialPassWrites(server.ServerId);
+            }
+
+            if (passRows is { Count: > 0 })
+            {
+                var passStorage = Stopwatch.StartNew();
+                rowsWritten += await WriteBatchAsync(pgConnection, definition, passRows, server, collectionTime, context, cancellationToken);
+                storageMs += passStorage.ElapsedMilliseconds;
+            }
+
+            if (passRows is not null)
+            {
+                SnapshotPassReach.Shared.PassEnded(
+                    server.ServerId, databases, passReached, collectionTime, storedRows: passRows.Count > 0);
+            }
+
             await PersistQueryStoreLandedAsync(server.ServerId, azureLandedChanges, cancellationToken, pgConnection);
 
             /* #3153: retire per-database state for databases this sweep did not enumerate, using the list
@@ -1365,7 +1391,7 @@ public sealed partial class DarlingCollectorRunner
                     cycleProbeFailures.Note,
                     EnumeratedCollectorDriver.MergeNotes(
                         EnumeratedCollectorDriver.BuildPartialFailureNote(
-                            failed, attempted, failedDatabases, firstFailure?.Message),
+                            failed, attempted, failedDatabases, firstFailure?.Message, passStopped: azureStoppedAfter is not null),
                         EndPass(azurePassBudget, definition, server.ServerId, azureStoppedAfter, attempted, databases.Count))));
             LogEnumerationProbeFailures(definition, server, cycleProbeFailures.Failures);
 
@@ -1374,7 +1400,8 @@ public sealed partial class DarlingCollectorRunner
                SESSION_MISSING classification (RunXeTolerantAsync, the Capture Down self-alert) unreachable on Azure. Rethrow the
                first failure so RunOneAsync classifies it. Mirrors Lite's definition runner. */
             /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
-            var allFailed = attempted > 0 && failed == attempted ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
+            /* #13661: a pass its budget stopped did not ask every database, so its notes tell it and the next pass goes on. */
+            var allFailed = attempted > 0 && failed == attempted && azureStoppedAfter is null ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
             if (allFailed is not null)
             {
                 LogFailedInAllDatabases(server, definition.Name, attempted, allFailed);
