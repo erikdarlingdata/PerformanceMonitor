@@ -64,11 +64,20 @@ public partial class PeopleWindow : Window
         GrantButtons.Visibility = visibility;
     }
 
+    private int _peopleLoad;
+
     internal async Task LoadAsync()
     {
+        var load = ++_peopleLoad;
         try
         {
             var result = await _dataService.ReadPeopleAsync();
+            /* #13606: a reload that began later owns the list. */
+            if (load != _peopleLoad)
+            {
+                return;
+            }
+
             _storeReady = !result.StoreNeedsUpgrade;
             SetButtons();
             if (result.StoreNeedsUpgrade)
@@ -84,6 +93,11 @@ public partial class PeopleWindow : Window
             var selectedId = SelectedPerson?.PersonId;
             /* Only a seat that can delete needs to know who has history, and only the admin role reads it. */
             var rows = PersonViewRow.From(result.People, _readOnly ? null : await _dataService.ReadPeopleWithHistoryAsync());
+            if (load != _peopleLoad)
+            {
+                return;
+            }
+
             PeopleGrid.ItemsSource = rows;
             PeopleGrid.SelectedItem = rows.FirstOrDefault(r => r.PersonId == selectedId) ?? (rows.Count > 0 ? rows[0] : null);
             EmptyState.SetShortened(EmptyMessage, "No person is set up.", PeopleText.EmptyNote(_readOnly));
@@ -94,7 +108,10 @@ public partial class PeopleWindow : Window
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            StatusText.Text = "Could not read the people: " + ex.Message;
+            if (load == _peopleLoad)
+            {
+                StatusText.Text = "Could not read the people: " + ex.Message;
+            }
         }
     }
 

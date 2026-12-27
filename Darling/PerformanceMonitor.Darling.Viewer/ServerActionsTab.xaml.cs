@@ -41,16 +41,25 @@ public partial class ServerActionsTab : UserControl
         SwitchPanel.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    private int _actionsLoad;
+
     /// <summary>Reads every server's switches from the store.</summary>
     internal async Task LoadAsync()
     {
         if (_dataService is null)
             return;
+        var load = ++_actionsLoad;
         var timer = new ViewerLoadTimer();
         try
         {
             var selected = ServersGrid.SelectedItem as ServerActionViewRow;
             var rows = ServerActionViewRow.From(await ViewerServerTab.Timed(timer, "server actions read", _dataService.ReadServerActionsAsync()));
+            /* #13606: a reload that began later owns the list. */
+            if (load != _actionsLoad)
+            {
+                return;
+            }
+
             ServersGrid.ItemsSource = rows;
             if (selected is not null)
             {
@@ -67,7 +76,11 @@ public partial class ServerActionsTab : UserControl
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            Status?.Invoke(ViewerRefreshFailure.Report("Server Actions", timer, ex));
+            var text = ViewerRefreshFailure.Report("Server Actions", timer, ex);
+            if (load == _actionsLoad)
+            {
+                Status?.Invoke(text);
+            }
         }
     }
 
