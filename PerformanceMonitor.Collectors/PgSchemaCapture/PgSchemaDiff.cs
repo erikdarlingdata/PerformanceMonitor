@@ -194,6 +194,28 @@ public static class PgSchemaDiff
         public bool SameColumnChanges(Difference other) =>
             Added.SequenceEqual(other.Added) && Removed.SequenceEqual(other.Removed) && Changed.SequenceEqual(other.Changed);
 
+        // What a list of names leaves out, by name. A definition of an older collector has no such property, so its values are unknown.
+        public static readonly IReadOnlyDictionary<string, string> ValuesOf = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["settings"] = "setting_hashes",
+            ["member_of"] = "member_options"
+        };
+
+        private static Dictionary<string, JsonElement> Values(Definition of, string key) =>
+            of.Properties.TryGetValue(key, out var values) && values.ValueKind == JsonValueKind.Object
+                ? values.EnumerateObject().ToDictionary(v => v.Name, v => v.Value, StringComparer.Ordinal)
+                : [];
+
+        /// <summary>The names of a list, each name in <paramref name="changed"/> with what is known about its value. A setting's value is never shown.</summary>
+        private static string? Named(
+            Definition of, string key, Dictionary<string, JsonElement> values, HashSet<string> changed, bool after) =>
+            !of.Properties.TryGetValue(key, out var names) || names.ValueKind != JsonValueKind.Array
+                ? Text(of.Properties, key)
+                : string.Join(", ", names.EnumerateArray().Select(n => Text(n) ?? string.Empty).Select(name =>
+                    !changed.Contains(name) ? name
+                    : key == "settings" ? (after ? name + " (new value)" : name)
+                    : name + " (" + (Text(values, name) is { Length: > 0 } options ? options : "no options") + ")"));
+
         public static Difference Between(Definition a, Definition b)
         {
             var added = new List<string>();
@@ -237,8 +259,23 @@ public static class PgSchemaDiff
             var body = false;
             foreach (var key in a.Properties.Keys.Union(b.Properties.Keys).OrderBy(k => k, StringComparer.Ordinal))
             {
+                if (ValuesOf.Values.Contains(key))
+                {
+                    continue;
+                }
+
                 var from = Text(a.Properties, key);
                 var to = Text(b.Properties, key);
+                if (ValuesOf.TryGetValue(key, out var valuesKey))
+                {
+                    var before = Values(a, valuesKey);
+                    var after = Values(b, valuesKey);
+                    var other = after.Where(v => before.TryGetValue(v.Key, out var was) && Text(was) != Text(v.Value))
+                        .Select(v => v.Key).ToHashSet(StringComparer.Ordinal);
+                    from = Named(a, key, before, other, after: false);
+                    to = Named(b, key, after, other, after: true);
+                }
+
                 if (from == to)
                 {
                     continue;
@@ -436,12 +473,21 @@ public static class PgSchemaDiff
                 var renamed = Renamed(old, now);
                 // The hash is made from raw catalog columns, so it can differ when the definition does not.
                 var sameDefinition = !hashDiffers || (!renamed && old.ParentName == now.ParentName && SameDefinition(pair));
-                if ((sameDefinition && !renamed) || Folded(pair))
+                var moved = MovedToAnotherParent(pair);
+                if ((sameDefinition && !renamed && !moved) || (!moved && Folded(pair)))
                 {
                     continue;
                 }
 
                 var detail = new JsonObject();
+                var properties = new JsonArray();
+                if (moved)
+                {
+                    // The old parent can have been renamed in the same pass, and the new one can have its name.
+                    var parent = _staying.TryGetValue(old.ParentOid!.Value, out var staying) ? FullName(staying.New) : old.ParentName;
+                    properties.Add(Entry("parent_table", null, parent, now.ParentName));
+                }
+
                 if (hashDiffers && DifferenceOf(pair) is { } difference)
                 {
                     Names(detail, "columns_added", difference.Added);
@@ -452,10 +498,9 @@ public static class PgSchemaDiff
                             difference.Changed.Select(c => (JsonNode?)Entry(c.Name, c.Field, c.From, c.To)).ToArray());
                     }
 
-                    if (difference.Properties.Count > 0)
+                    foreach (var (name, from, to) in difference.Properties)
                     {
-                        detail["properties_changed"] = new JsonArray(
-                            difference.Properties.Select(p => (JsonNode?)Entry(p.Name, null, p.From, p.To)).ToArray());
+                        properties.Add(Entry(name, null, from, to));
                     }
 
                     if (difference.Body)
@@ -467,6 +512,11 @@ public static class PgSchemaDiff
                     {
                         detail["recreated"] = true;
                     }
+                }
+
+                if (properties.Count > 0)
+                {
+                    detail["properties_changed"] = properties;
                 }
 
                 Row(now, renamed ? "renamed" : "altered", renamed ? FullName(old) : null, DetailText(detail));
@@ -523,9 +573,28 @@ public static class PgSchemaDiff
         }
 
         /// <summary>Two missing or unreadable definitions are not the same one.</summary>
-        private bool SameDefinition(Pair pair) =>
-            Parsed(pair.Old) != null && Parsed(pair.New) != null
-            && JsonNode.DeepEquals(JsonNode.Parse(pair.Old.Definition!), JsonNode.Parse(pair.New.Definition!));
+        private bool SameDefinition(Pair pair)
+        {
+            if (Parsed(pair.Old) == null || Parsed(pair.New) == null)
+            {
+                return false;
+            }
+
+            var old = JsonNode.Parse(pair.Old.Definition!)!.AsObject();
+            var now = JsonNode.Parse(pair.New.Definition!)!.AsObject();
+            foreach (var key in Difference.ValuesOf.Values.Where(k => old.ContainsKey(k) != now.ContainsKey(k)))
+            {
+                old.Remove(key);
+                now.Remove(key);
+            }
+
+            return JsonNode.DeepEquals(old, now);
+        }
+
+        /// <summary>A partition detached from one table and attached to another. A parent dropped and created again is still the same one.</summary>
+        private bool MovedToAnotherParent(Pair pair) =>
+            CanBePartition(pair.New.Kind) && pair.Old.ParentOid is { } from && pair.New.ParentOid is { } to
+            && from != to && !(_replaced.TryGetValue(from, out var replacement) && replacement == to);
 
         private bool IsPartition(PgSchemaObject o) =>
             CanBePartition(o.Kind) && Parsed(o) is { } definition
@@ -614,9 +683,8 @@ public static class PgSchemaDiff
                     return false;
                 }
 
-                // Only the definition text repeats the names. A changed flag (valid, validated, enabled) is a change of its own.
-                return old.Hash == now.Hash
-                    || DifferenceOf(pair) is { } own && own.Properties.All(p => p.Name == "definition");
+                // The definition text repeats the names of the table and its columns, and the hash holds none of them.
+                return old.Hash == now.Hash;
             }
 
             return old.Schema == now.Schema && IsPartition(now) && IsPartition(old)

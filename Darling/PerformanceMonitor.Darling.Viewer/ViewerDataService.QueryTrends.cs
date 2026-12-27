@@ -35,8 +35,10 @@ public sealed class QueryTrendPoint
 /// <param name="BucketMinutes">The raw tier's bucket width (#4234), or 0 when every point is one collection.</param>
 /// <param name="StartOlderThanTier">Truncated and older than the tier keeps (#7416): only then may the chart say it aged out.</param>
 /// <param name="TierKeepsDays">Days the tier keeps, or null for everything (<see cref="DurationTrendRouting.TierKeepsDays"/>).</param>
+/// <param name="NewestHoursCanBeMissing">The hourly rollup answered alone and its end is unknown (#13401).</param>
+/// <param name="NewestHoursFromRaw">The hours the rollup has not built come from the raw rows (#13401).</param>
 public sealed record QueryTrendSeries(List<QueryTrendPoint> Points, RetentionTier Tier, DateTime EffectiveStartUtc, bool Truncated, int BucketMinutes = 0,
-    bool StartOlderThanTier = false, int? TierKeepsDays = null)
+    bool StartOlderThanTier = false, int? TierKeepsDays = null, bool NewestHoursCanBeMissing = false, bool NewestHoursFromRaw = false)
 {
     /// <summary>The payload word for the tier — <see cref="DurationTrendRouting.SourceWord"/>, so the chart and the tool use one vocabulary.</summary>
     public string Source => DurationTrendRouting.SourceWord(Tier);
@@ -443,6 +445,53 @@ public sealed partial class ViewerDataService
             : DurationTrendRouting.BuildHourlyTrendSql(hourlyFromClause, withDatabaseFilter: true, coverIdleHours);
     }
 
+    /// <summary>Where the rollup behind an hourly trend ends, or null when that is unknown.</summary>
+    private static DateTime? HourlyTrendEndUtc(RollupCoverage coverage, string hourlyView, DateTime startUtc) =>
+        coverage.HourlyEndCeiling(coverage.IoServedHourlyFor(hourlyView, startUtc), startUtc);
+
+    /// <summary>
+    /// The hourly tier's points: the rollup's hours, then the hours it has not built from <paramref name="rawTable"/> (#13401).
+    /// </summary>
+    private async Task<List<QueryTrendPoint>> ReadHourlyTrendWithRawTailAsync(
+        RollupCoverage coverage, string hourlyView, string dailyView, string hourlySql, string rawTable,
+        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames, bool coverIdleHours,
+        int valueOrdinal, int? executionsOrdinal, List<QueryTrendPoint>? executionRatePoints, CancellationToken cancellationToken)
+    {
+        const int hourMinutes = 60;
+        var split = TrendRawTail.StartUtc(
+            HourlyTrendEndUtc(coverage, hourlyView, startUtc), coverage.For(hourlyView, dailyView).RawOldestUtc, startUtc, endUtc, hourMinutes);
+
+        async Task<List<QueryTrendPoint>> ReadPartAsync(TrendRawTail.Part part)
+        {
+            /* The procedure tables hold no row for a collection in which nothing ran, so only their unfiltered text answers the idle ones. */
+            var unfiltered = part.EveryRow && coverIdleHours;
+            var sql = part.Raw
+                ? DurationTrendRouting.BuildBucketedRawTrendSql(rawTable, withDatabaseFilter: !unfiltered)
+                : unfiltered
+                    ? DurationTrendRouting.BuildHourlyTrendSql(
+                        coverage.StitchedRelationSql(coverage.IoServedHourlyFor(hourlyView, startUtc), "f", startUtc, RollupCoverage.StitchTier.Hourly),
+                        withDatabaseFilter: false, coverIdleHours)
+                    : HourlyTrendSqlFor(coverage, hourlyView, hourlySql, startUtc, coverIdleHours);
+            var rates = executionRatePoints is null ? null : new List<QueryTrendPoint>();
+            var points = await ReadTrendPointsAsync(
+                sql, serverId, part.StartUtc, part.EndUtc, part.EveryRow ? null : databaseNames, valueOrdinal, executionsOrdinal, rates, cancellationToken,
+                withDatabaseFilter: !unfiltered, bucketMinutes: part.Raw ? hourMinutes : null);
+            if (rates is not null)
+            {
+                executionRatePoints!.AddRange(part.EveryRow ? rates.ConvertAll(WithoutWork) : rates);
+            }
+
+            return points;
+        }
+
+        var joined = await TrendRawTail.ReadAsync(split, startUtc, endUtc, ReadPartAsync, WithoutWork);
+        /* The hourly part can be read again after the raw one. */
+        executionRatePoints?.Sort(static (a, b) => a.CollectionTime.CompareTo(b.CollectionTime));
+        return joined;
+    }
+
+    private static QueryTrendPoint WithoutWork(QueryTrendPoint point) => new() { CollectionTime = point.CollectionTime };
+
     /// <summary>
     /// Shared body of the routed query and procedure trends (#3653). <paramref name="coverIdleHours"/> adds idle collector
     /// hours as zero, since the procedure collector stores no row for them (#5449). <paramref name="hourlyAvailable"/> is the
@@ -460,6 +509,7 @@ public sealed partial class ViewerDataService
         List<QueryTrendPoint> points;
         var bucketMinutes = 0;
         DateTime? firstServedUtc;
+        DateTime? hourlyEndUtc = null;
         if (tier == RetentionTier.Raw)
         {
             (points, bucketMinutes, firstServedUtc) = await ReadBucketedDurationTrendAsync(
@@ -468,9 +518,10 @@ public sealed partial class ViewerDataService
         }
         else
         {
-            points = await ReadTrendPointsAsync(
-                HourlyTrendSqlFor(coverage, hourlyView, hourlySql, startUtc, coverIdleHours),
-                serverId, startUtc, endUtc, databaseNames, valueOrdinal: 1, executionsOrdinal: 2, executionRatePoints, cancellationToken);
+            hourlyEndUtc = HourlyTrendEndUtc(coverage, hourlyView, startUtc);
+            points = await ReadHourlyTrendWithRawTailAsync(
+                coverage, hourlyView, dailyView, hourlySql, coverIdleHours ? "procedure_stats" : "query_stats", serverId, startUtc, endUtc, databaseNames,
+                coverIdleHours, valueOrdinal: 1, executionsOrdinal: 2, executionRatePoints, cancellationToken);
             firstServedUtc = points.Count > 0 ? points[0].CollectionTime : null;
         }
         /* A bucket start is not a collection the store held (#4234): "data begins" names the first served
@@ -479,7 +530,8 @@ public sealed partial class ViewerDataService
         var (effectiveStart, truncated, startOlderThanTier) = DurationTrendRouting.DescribeCoverage(
             firstServedUtc, startUtc, DurationTrendRouting.TierFloorUtc(tier, rawRetentionApplies, nowUtc ?? DateTime.UtcNow));
         return new QueryTrendSeries(points, tier, effectiveStart, truncated, bucketMinutes, startOlderThanTier,
-            DurationTrendRouting.TierKeepsDays(tier, rawRetentionApplies));
+            DurationTrendRouting.TierKeepsDays(tier, rawRetentionApplies), NewestHoursCanBeMissing: tier != RetentionTier.Raw && hourlyEndUtc is null,
+            NewestHoursFromRaw: hourlyEndUtc < endUtc);
     }
 
     /// <summary>
@@ -672,14 +724,24 @@ public sealed partial class ViewerDataService
     /// </summary>
     private async Task<List<QueryTrendPoint>> ReadTrendPointsAsync(
         string sql, int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames,
-        int valueOrdinal, int? executionsOrdinal, List<QueryTrendPoint>? executionRatePoints, CancellationToken cancellationToken)
+        int valueOrdinal, int? executionsOrdinal, List<QueryTrendPoint>? executionRatePoints, CancellationToken cancellationToken,
+        bool withDatabaseFilter = true, int? bucketMinutes = null)
     {
         var items = new List<QueryTrendPoint>();
 
         await using var command = _dataSource.CreateCommand(sql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddServerWindowParameters(command, serverId, startUtc, endUtc);
-        command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+        if (withDatabaseFilter)
+        {
+            command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+        }
+
+        if (bucketMinutes is int width)
+        {
+            command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = width });
+        }
+
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -798,6 +860,7 @@ public sealed partial class ViewerDataService
         List<QueryTrendPoint> points;
         var bucketMinutes = 0;
         DateTime? firstServedUtc;
+        DateTime? hourlyEndUtc = null;
         if (tier == RetentionTier.Raw)
         {
             (points, bucketMinutes, firstServedUtc) = await ReadBucketedDurationTrendAsync(
@@ -807,9 +870,11 @@ public sealed partial class ViewerDataService
         else
         {
             /* #8821: the same relation the Query Duration chart reads (the stitched legacy and successor hourly), not the frozen legacy view alone. */
-            points = await ReadTrendPointsAsync(
-                HourlyTrendSqlFor(coverage, TimescaleSupport.QueryStatsHourlyView, QueryDurationTrendHourlySql, startUtc, coverIdleHours: false),
-                serverId, startUtc, endUtc, databaseNames, valueOrdinal: 2, executionsOrdinal: null, executionRatePoints: null, cancellationToken);
+            hourlyEndUtc = HourlyTrendEndUtc(coverage, TimescaleSupport.QueryStatsHourlyView, startUtc);
+            points = await ReadHourlyTrendWithRawTailAsync(
+                coverage, TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView, QueryDurationTrendHourlySql, "query_stats",
+                serverId, startUtc, endUtc, databaseNames,
+                coverIdleHours: false, valueOrdinal: 2, executionsOrdinal: null, executionRatePoints: null, cancellationToken);
             firstServedUtc = points.Count > 0 ? points[0].CollectionTime : null;
         }
         /* A bucket start is not a collection the store held (#4234): "data begins" names the first served
@@ -817,6 +882,7 @@ public sealed partial class ViewerDataService
         var (effectiveStart, truncated, startOlderThanTier) = DurationTrendRouting.DescribeCoverage(
             firstServedUtc, startUtc, DurationTrendRouting.TierFloorUtc(tier, rollups.QueryGrainHourly, nowUtc ?? DateTime.UtcNow));
         return new QueryTrendSeries(points, tier, effectiveStart, truncated, bucketMinutes, startOlderThanTier,
-            DurationTrendRouting.TierKeepsDays(tier, rollups.QueryGrainHourly));
+            DurationTrendRouting.TierKeepsDays(tier, rollups.QueryGrainHourly), NewestHoursCanBeMissing: tier != RetentionTier.Raw && hourlyEndUtc is null,
+            NewestHoursFromRaw: hourlyEndUtc < endUtc);
     }
 }

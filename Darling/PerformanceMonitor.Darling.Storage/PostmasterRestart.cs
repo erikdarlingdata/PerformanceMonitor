@@ -56,4 +56,38 @@ public static class PostmasterRestart
         "coalesce(CASE WHEN postmaster_start_time IS NOT NULL AND LAG(postmaster_start_time) OVER series IS NOT NULL "
         + "THEN postmaster_start_time <> LAG(postmaster_start_time) OVER series "
         + "ELSE LAG(collection_time) OVER series < postmaster_start_time END, false)";
+
+    /// <summary>
+    /// The current row's postmaster already ran while another one answered the row before it, so the two rows are two nodes of a cluster
+    /// endpoint that failed over (#13421) and not one server that restarted. Same window as <see cref="SpansSql"/>, never NULL.
+    /// </summary>
+    public const string OtherNodeSql =
+        "coalesce(postmaster_start_time <> LAG(postmaster_start_time) OVER series "
+        + "AND postmaster_start_time < LAG(collection_time) OVER series, false)";
+
+    /// <summary>
+    /// The same from a <c>stats_reset</c> column: the stamp moved to a time before the previous sample. A reset on one server always
+    /// stamps a later time, so the counters belong to another node and their step counts nothing (#13421).
+    /// </summary>
+    public static string OtherNodeByStampSql(string stamp) =>
+        $"coalesce({stamp} <> LAG({stamp}) OVER series AND {stamp} < LAG(collection_time) OVER series, false)";
+
+    /// <summary><see cref="OtherNodeByStampSql"/> over <c>stats_reset</c>, as a constant for the statements that are constants.</summary>
+    public const string OtherNodeByStatsResetSql =
+        "coalesce(stats_reset <> LAG(stats_reset) OVER series AND stats_reset < LAG(collection_time) OVER series, false)";
+
+    /// <summary>A step to another node in the checkpointer counters of <c>pg_write_stats</c>, by their stamp or by the start time.</summary>
+    public const string OtherNodeCheckpointerSql =
+        "(coalesce(checkpointer_stats_reset <> LAG(checkpointer_stats_reset) OVER series "
+        + "AND checkpointer_stats_reset < LAG(collection_time) OVER series, false) OR " + OtherNodeSql + ")";
+
+    /// <summary>The same for the WAL counters.</summary>
+    public const string OtherNodeWalSql =
+        "(coalesce(wal_stats_reset <> LAG(wal_stats_reset) OVER series "
+        + "AND wal_stats_reset < LAG(collection_time) OVER series, false) OR " + OtherNodeSql + ")";
+
+    /// <summary>The same for the background writer counters.</summary>
+    public const string OtherNodeBgwriterSql =
+        "(coalesce(bgwriter_stats_reset <> LAG(bgwriter_stats_reset) OVER series "
+        + "AND bgwriter_stats_reset < LAG(collection_time) OVER series, false) OR " + OtherNodeSql + ")";
 }

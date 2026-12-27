@@ -490,11 +490,13 @@ public sealed class QueryTagRollupLiveTests
             Assert.Equal(1, Figure(deadlocks.GetProperty("total"), "deadlocks"));
             Assert.Equal(0, Figure(deadlocks.GetProperty("total"), "processes"));
             Assert.Equal(1, deadlocks.GetProperty("unparsed_graphs").GetInt32());
+            Assert.Equal(DarlingQueryTagRollupReader.DeadlockScanCeiling, deadlocks.GetProperty("scan_ceiling").GetInt32());
 
             using var fleet = await ReadAsync(c, null);
             var fleetDeadlocks = Section(fleet, "deadlocks");
             Assert.Equal(1, Figure(fleetDeadlocks.GetProperty("fleet_total"), "deadlocks"));
             Assert.Equal(1, fleetDeadlocks.GetProperty("unparsed_graphs").GetInt32());
+            Assert.Equal(DarlingQueryTagRollupReader.DeadlockScanCeiling, fleetDeadlocks.GetProperty("scan_ceiling").GetInt32());
         });
     }
 

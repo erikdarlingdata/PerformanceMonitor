@@ -269,12 +269,12 @@ public sealed class ViewerServerSetSyncTests
     }
 
     [Fact]
-    public void RenamedForOpenTabs_ReturnsTheReloadedServer_ForATabShowingTheOldName()
+    public void ChangedForOpenTabs_ReturnsTheReloadedServer_ForATabShowingTheOldName()
     {
         var open = new[] { new DarlingServer(1, "SQL01", "Old name", true, 16), new DarlingServer(2, "SQL02", "SQL02", true, 16) };
         var loaded = new[] { new DarlingServer(1, "SQL01", "New name", true, 16), new DarlingServer(2, "SQL02", "SQL02", true, 16) };
 
-        var renamed = ViewerServerSetSync.RenamedForOpenTabs(open, loaded);
+        var renamed = ViewerServerSetSync.ChangedForOpenTabs(open, loaded);
 
         var only = Assert.Single(renamed);
         Assert.Equal(1, only.ServerId);
@@ -282,12 +282,28 @@ public sealed class ViewerServerSetSyncTests
     }
 
     [Fact]
-    public void RenamedForOpenTabs_LeavesARemovedServersTabAlone_AndIgnoresServersWithNoOpenTab()
+    public void ChangedForOpenTabs_LeavesARemovedServersTabAlone_AndIgnoresServersWithNoOpenTab()
     {
         var open = new[] { new DarlingServer(1, "SQL01", "Old name", true, 16) };
         var loaded = new[] { new DarlingServer(2, "SQL02", "Other", true, 16) };
 
-        Assert.Empty(ViewerServerSetSync.RenamedForOpenTabs(open, loaded));
+        Assert.Empty(ViewerServerSetSync.ChangedForOpenTabs(open, loaded));
+    }
+
+    /// <summary>#13530: a server opened before the service reached it gets its engine later, under the same id.</summary>
+    [Fact]
+    public async Task AnEngineThatBecomesKnown_ReloadsOnce_AndIsHandedToTheOpenTab()
+    {
+        var known = new DarlingServer(1, "PG01", "PG01", true, null, engineKind: PerformanceMonitor.Collectors.MonitoredEngineKind.Postgres);
+        var tick = new TickRecorder(FleetOf(Server(1, "PG01")), selectedId: 1);
+
+        Assert.True(await tick.RunAsync(known));
+        Assert.False(await tick.RunAsync(known));
+        Assert.False(await tick.RunAsync(Server(1, "PG01")));
+
+        Assert.Equal(1, tick.Reloads);
+        Assert.Same(known, Assert.Single(ViewerServerSetSync.ChangedForOpenTabs([Server(1, "PG01")], [known])));
+        Assert.Empty(ViewerServerSetSync.ChangedForOpenTabs([known], [known]));
     }
 
     [Fact]

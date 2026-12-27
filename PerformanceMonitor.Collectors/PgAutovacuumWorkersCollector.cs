@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -37,6 +38,7 @@ public sealed class PgAutovacuumWorkersCollector : PostgresCollectorDefinitionBa
     /// <param name="Pid">The worker's pid, NULL on the row of a sample with no worker.</param>
     /// <param name="Relation"><c>schema.table</c> from the activity text, NULL when not the autovacuum shape.</param>
     /// <param name="IsAnalyze">The worker only analyzes, so has no vacuum progress row.</param>
+    /// <param name="Phase">The vacuum phase, <see cref="PgAutovacuumPhase.BrinSummarize"/> for a BRIN summarize work item, NULL for an analyze.</param>
     /// <param name="MaxDeadTuples">PostgreSQL 16 and earlier: dead tuples one index pass can hold. NULL from 17.</param>
     /// <param name="NumDeadTuples">PostgreSQL 16 and earlier: dead tuples collected so far. NULL from 17.</param>
     /// <param name="MaxDeadTupleBytes">PostgreSQL 17+: bytes one index pass can use. NULL before.</param>
@@ -122,7 +124,8 @@ SELECT
     p.relid::bigint                                                              AS relid,
     {RelationSql("w.query")}::text                                               AS relation,
     (w.query LIKE 'autovacuum: ANALYZE%')                                        AS is_analyze,
-    p.phase::text                                                                AS phase,
+    CASE WHEN w.query LIKE 'autovacuum: BRIN summarize %' THEN '{PgAutovacuumPhase.BrinSummarize}'
+         ELSE p.phase::text END                                                  AS phase,
     p.heap_blks_total::bigint                                                    AS heap_blks_total,
     p.heap_blks_scanned::bigint                                                  AS heap_blks_scanned,
     p.heap_blks_vacuumed::bigint                                                 AS heap_blks_vacuumed,

@@ -35,6 +35,9 @@ namespace PerformanceMonitor.Ui
         /// <summary>#12805: the day's data is past the retention horizon and gone.</summary>
         public bool Purged { get; init; }
 
+        /// <summary>#13513: the day is past the retention horizon and only part of its data is still there.</summary>
+        public bool PastHorizon { get; init; }
+
         /// <summary>#12805: <see cref="DailySummaryRetention.Note"/> for the day, or null for a collected one.</summary>
         public string? DataNote { get; init; }
 

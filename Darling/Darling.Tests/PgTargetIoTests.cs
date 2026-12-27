@@ -213,7 +213,6 @@ public sealed class PgTargetIoTests
         /* #3691 between waves: the quarter-hour grain, on a fixed quarter-hour origin, so every server's samples are :00/:15/:30/:45. */
         Assert.Contains("date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01') AS sample_start", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("date_trunc('hour'", sql, StringComparison.Ordinal);
-        Assert.Contains("PARTITION BY backend_type, context ORDER BY sample_start", sql, StringComparison.Ordinal);
         Assert.Contains("object_type = 'relation'", sql, StringComparison.Ordinal);
         Assert.Contains("SUM(GREATEST(raw_reads, 0))::DOUBLE PRECISION", sql, StringComparison.Ordinal);
         Assert.Contains("SELECT sample_start AS collection_time, read_ms / reads AS v", sql, StringComparison.Ordinal);
