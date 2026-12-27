@@ -21,6 +21,21 @@ namespace PerformanceMonitorLite.Tests;
 [Collection("application-theme")]
 public sealed class DatabaseStateUnsavedEditsTests
 {
+    /// <summary>#13515: with no expected state an integrity state deviates, and a transient one waits.</summary>
+    [Theory]
+    [InlineData("SUSPECT", "", true)]
+    [InlineData("RECOVERY_PENDING", "", true)]
+    [InlineData("RESTORING", "", false)]
+    [InlineData("SUSPECT", "SUSPECT", false)]
+    [InlineData("SUSPECT", "(ignore)", false)]
+    [InlineData("OFFLINE", "ONLINE", true)]
+    public void TheWindowsRow_SaysWhetherTheDatabaseDeviates(string current, string expected, bool deviates)
+    {
+        var row = DatabaseStateOverridesWindow.ToEditRow(new DatabaseStateExpectedRow { DatabaseName = "Db", CurrentState = current, ExpectedState = expected });
+
+        Assert.Equal(deviates, row.IsDeviating);
+    }
+
     [Fact]
     public void ADatabaseWithNoExpectedState_ShowsNoState_AndOnlyItOffersThat()
     {

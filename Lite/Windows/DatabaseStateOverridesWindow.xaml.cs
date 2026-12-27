@@ -52,6 +52,8 @@ public partial class DatabaseStateOverridesWindow : Window
         /// <summary>What the row's list offers. "Not set" is a choice only while no state is stored, because a save cannot remove one.</summary>
         public IReadOnlyList<string> Choices => IsNotSet(OriginalExpected) ? [DatabaseStateTokens.NotSetText, .. States] : States;
 
+        public bool IsDeviating => DatabaseStateTokens.Deviates(CurrentState, ExpectedState);
+
         public string SourceLabel =>
             IsNotSet(ExpectedState) ? "Pending"
             : string.Equals(ExpectedState, DatabaseStateTokens.Ignore, StringComparison.Ordinal) ? "Ignored"
@@ -319,8 +321,7 @@ public partial class DatabaseStateOverridesWindow : Window
             }
 
             StatesGrid.ItemsSource = _rows;
-            var deviating = _rows.Count(r => !IsNotSet(r.ExpectedState) && !string.Equals(r.ExpectedState, DatabaseStateTokens.Ignore, StringComparison.Ordinal)
-                && !string.Equals(r.CurrentState, r.ExpectedState, StringComparison.Ordinal));
+            var deviating = _rows.Count(r => r.IsDeviating);
             var serverName = ServerCombo.Items.OfType<ServerPick>().FirstOrDefault(p => p.ServerId == serverId)?.DisplayName ?? "";
             /* With no rows the line says why when the collector does not collect for this server. On an Azure SQL Database that is
                the sentence the MCP tools return as not_collected. Elsewhere it is the tabs' sentence for a collector with no run:
