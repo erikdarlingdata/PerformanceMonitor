@@ -76,6 +76,7 @@ public partial class SettingsWindow : Window
         LoadTimeDisplayMode();
         LoadCheckForUpdates();
         LoadAlertSettings();
+        SmtpPasswordBox.PasswordChanged += (_, _) => _smtpPasswordTyped = SmtpPasswordBox.Password.Length > 0;
         LoadSmtpSettings();
         LoadWebhookSettings();
         SelectTabByName(App.SettingsWindowTab);
@@ -446,6 +447,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
+            RestoreSmtpAccount();
             AppLogger.Error("Settings", "Failed to save settings", ex);
             MessageBox.Show(
                 $"Nothing was saved.\n\n{ex.Message}",
@@ -454,6 +456,14 @@ public partial class SettingsWindow : Window
         }
 
         bool written = App.WriteSettingsDocument(root, "settings");
+        if (written)
+        {
+            SettingsWritten();
+        }
+        else
+        {
+            RestoreSmtpAccount();
+        }
 
         /* _saved is what stops OnClosing reverting the live theme preview, so it has to
            mean "the theme reached settings.json" and not "Save was clicked". Set unconditionally it makes
@@ -1009,8 +1019,21 @@ public partial class SettingsWindow : Window
         return true;
     }
 
-    /// <summary>The text of each exclusion list box when it was filled or last applied. A box that still shows it was not edited.</summary>
+    /// <summary>The text of each exclusion list box when it was filled or last saved. A box that still shows it was not edited.</summary>
     private readonly Dictionary<System.Windows.Controls.TextBox, string> _listTextAsFilled = new();
+
+    /// <summary>The list texts of a Save whose file is not written yet. After a failed write the boxes still count as edited, so the next Save takes their text again.</summary>
+    private readonly Dictionary<System.Windows.Controls.TextBox, string> _listTextApplied = new();
+
+    /// <summary>The file holds this Save now: its list texts count as saved, and its mail account is not taken back by a later Save that fails.</summary>
+    internal void SettingsWritten()
+    {
+        _smtpAccountBeforeSave = null;
+        foreach (var (box, text) in _listTextApplied)
+        {
+            _listTextAsFilled[box] = text;
+        }
+    }
 
     private void FillList(System.Windows.Controls.TextBox box, List<string> entries)
     {
@@ -1054,6 +1077,7 @@ public partial class SettingsWindow : Window
     /// its stored one).</summary>
     internal void ApplyAlertSettings(JsonNode root, SettingsValidationErrors validationErrors)
     {
+        _listTextApplied.Clear();
         App.MinimizeToTray = MinimizeToTrayCheckBox.IsChecked == true;
         App.AlertsEnabled = AlertsEnabledCheckBox.IsChecked == true;
         App.NotifyConnectionChanges = NotifyConnectionCheckBox.IsChecked == true;
@@ -1144,7 +1168,7 @@ public partial class SettingsWindow : Window
         else
         {
             App.AlertLongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(excludedPrefixes).ToList();
-            _listTextAsFilled[AlertLrqExcludedProgramNamePrefixesBox] = AlertLrqExcludedProgramNamePrefixesBox.Text;
+            _listTextApplied[AlertLrqExcludedProgramNamePrefixesBox] = AlertLrqExcludedProgramNamePrefixesBox.Text;
         }
         var excludedLogins = ReadList(AlertLrqExcludedLoginsBox, App.AlertLongRunningQueryExcludedLogins, SettingsListText.SplitLines);
         if (LongRunningQueryExclusions.Refusal(excludedLogins, "Excluded logins") is { } tooManyLogins)
@@ -1152,12 +1176,12 @@ public partial class SettingsWindow : Window
         else
         {
             App.AlertLongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(excludedLogins).ToList();
-            _listTextAsFilled[AlertLrqExcludedLoginsBox] = AlertLrqExcludedLoginsBox.Text;
+            _listTextApplied[AlertLrqExcludedLoginsBox] = AlertLrqExcludedLoginsBox.Text;
         }
         App.AlertExcludedDatabases = ReadList(AlertExcludedDatabasesBox, App.AlertExcludedDatabases, SettingsListText.SplitLines);
         App.AlertExcludedVolumes = ReadList(AlertExcludedVolumesBox, App.AlertExcludedVolumes, text => VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(text)).ToList());
-        _listTextAsFilled[AlertExcludedDatabasesBox] = AlertExcludedDatabasesBox.Text;
-        _listTextAsFilled[AlertExcludedVolumesBox] = AlertExcludedVolumesBox.Text;
+        _listTextApplied[AlertExcludedDatabasesBox] = AlertExcludedDatabasesBox.Text;
+        _listTextApplied[AlertExcludedVolumesBox] = AlertExcludedVolumesBox.Text;
         App.AlertTempDbSpaceEnabled =AlertTempDbSpaceCheckBox.IsChecked == true;
         if (WholeNumberBox(AlertTempDbSpaceThresholdBox, 1, 100, "tempdb space usage over (%)", validationErrors, out var tdbValue))
             App.AlertTempDbSpaceThresholdPercent = tdbValue;
@@ -1570,6 +1594,40 @@ public partial class SettingsWindow : Window
         UpdateAlertPreviewText();
     }
 
+    /* False while the box holds what the window filled in, or nothing. */
+    private bool _smtpPasswordTyped;
+
+    /* The mail account as it was before the last save changed it. Null when that save kept it. */
+    private (string Server, int Port, bool UseSsl, string Login, string? Password, bool PasswordTyped)? _smtpAccountBeforeSave;
+
+    /// <summary>Puts the mail account and its password back after a save that did not reach settings.json, so the next start does not pair
+    /// the stored server with another server's password.</summary>
+    internal void RestoreSmtpAccount()
+    {
+        if (_smtpAccountBeforeSave is not { } before)
+        {
+            return;
+        }
+
+        _smtpAccountBeforeSave = null;
+        (App.SmtpServer, App.SmtpPort, App.SmtpUseSsl, App.SmtpUsername) = (before.Server, before.Port, before.UseSsl, before.Login);
+        _smtpPasswordTyped = before.PasswordTyped;
+        if (App.SaveSmtpPassword(before.Password ?? "", before.Login) is { } failure)
+        {
+            _credentialFailures.Add(failure);
+        }
+    }
+
+    /// <summary>True when the server, port, SSL flag or login in the boxes differs from the live one and only the saved password is there to use.
+    /// A login needs its password typed again then, as in the Viewer.</summary>
+    private bool SmtpPasswordMustBeTyped(int port)
+    {
+        var login = SmtpUsernameBox.Text?.Trim() ?? "";
+        return login.Length > 0 && !_smtpPasswordTyped && !string.IsNullOrEmpty(App.GetSmtpPassword())
+            && !(string.Equals(SmtpServerBox.Text?.Trim() ?? "", App.SmtpServer?.Trim(), StringComparison.OrdinalIgnoreCase)
+                && port == App.SmtpPort && (SmtpSslCheckBox.IsChecked == true) == App.SmtpUseSsl && login == App.SmtpUsername?.Trim());
+    }
+
     private void LoadSmtpSettings()
     {
         SmtpEnabledCheckBox.IsChecked = App.SmtpEnabled;
@@ -1587,6 +1645,7 @@ public partial class SettingsWindow : Window
             SmtpPasswordBox.Password = password;
         }
 
+        _smtpPasswordTyped = false;
         UpdateSmtpControlStates();
     }
 
@@ -1601,17 +1660,41 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>Applies the SMTP controls to <see cref="App"/> and <paramref name="root"/>. While email is on, a refused port or
-    /// recipient list is added to <paramref name="validationErrors"/> and keeps its stored value.</summary>
+    /// recipient list is added to <paramref name="validationErrors"/> and keeps its stored value. So do the server, port, SSL flag and login
+    /// when their password has to be typed again or could not be stored.</summary>
     internal void ApplySmtpSettings(JsonNode root, SettingsValidationErrors validationErrors)
     {
+        _smtpAccountBeforeSave = null;
         App.SmtpEnabled = SmtpEnabledCheckBox.IsChecked == true;
-        App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
-        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is not { } portRefusal)
-            App.SmtpPort = port;
-        else if (App.SmtpEnabled)
+        var portRefusal = EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port);
+        if (portRefusal is not null && App.SmtpEnabled)
             validationErrors.Add(portRefusal, SmtpPortBox);
-        App.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
-        App.SmtpUsername = SmtpUsernameBox.Text?.Trim() ?? "";
+        if (SmtpPasswordMustBeTyped(portRefusal is null ? port : App.SmtpPort))
+        {
+            if (App.SmtpEnabled)
+                validationErrors.Add("The mail server, port, SSL setting or login changed: type the SMTP password again.", SmtpPasswordBox);
+        }
+        else
+        {
+            var login = SmtpUsernameBox.Text?.Trim() ?? "";
+            var before = (App.SmtpServer, App.SmtpPort, App.SmtpUseSsl, App.SmtpUsername, App.GetSmtpPassword(), _smtpPasswordTyped);
+            /* The password first: a server it could not be stored for never becomes the live one. */
+            if (!string.IsNullOrEmpty(SmtpPasswordBox.Password) && App.SaveSmtpPassword(SmtpPasswordBox.Password, login) is { } smtpFailure)
+            {
+                _credentialFailures.Add(smtpFailure);
+            }
+            else
+            {
+                _smtpAccountBeforeSave = before;
+                App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
+                if (portRefusal is null)
+                    App.SmtpPort = port;
+                App.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
+                App.SmtpUsername = login;
+                _smtpPasswordTyped = false;
+            }
+        }
+
         App.SmtpFromAddress = SmtpFromBox.Text?.Trim() ?? "";
 
         /* #7184: one recipient the send cannot parse (an Outlook-style "a@x.com;b@x.com") fails every alert email, valid
@@ -1624,15 +1707,6 @@ public partial class SettingsWindow : Window
         else
         {
             App.SmtpRecipients = typedRecipients;
-        }
-
-        /* Save password securely */
-        if (!string.IsNullOrEmpty(SmtpPasswordBox.Password))
-        {
-            if (App.SaveSmtpPassword(SmtpPasswordBox.Password) is { } smtpFailure)
-            {
-                _credentialFailures.Add(smtpFailure);
-            }
         }
 
         root["smtp_enabled"] = App.SmtpEnabled;
@@ -1754,13 +1828,28 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>Sends a test with a copy of the values in the boxes. The <see cref="App"/> values stay as they are: alerts send with them
-    /// during the test, and Save stays available (#13607). Sent is false when the port was refused, and the status line says so.</summary>
+    /// during the test, and Save stays available (#13607). Sent is false when the port was refused or a changed
+    /// server or login needs its password, and the status line says so.</summary>
     internal async Task<(bool Sent, string? Error)> SendTestEmailFromBoxesAsync(Func<IAlertSettings, Task<string?>> send)
     {
         if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is { } portRefusal)
         {
             SmtpStatusText.Text = "The test email was not sent. " + portRefusal;
             return (false, null);
+        }
+
+        var server = SmtpServerBox.Text?.Trim() ?? "";
+        var login = SmtpUsernameBox.Text?.Trim() ?? "";
+        var password = SmtpPasswordBox.Password;
+        if (SmtpPasswordMustBeTyped(port))
+        {
+            SmtpStatusText.Text = "Not sent. The mail server, port, SSL setting or login changed: type the SMTP password again.";
+            return (false, null);
+        }
+
+        if (!_smtpPasswordTyped)
+        {
+            password = login.Length > 0 ? App.GetSmtpPassword() ?? "" : "";
         }
 
         SmtpStatusText.Text = "";
@@ -1770,11 +1859,11 @@ public partial class SettingsWindow : Window
         try
         {
             return (true, await send(new TestEmailSettings(
-                SmtpServerBox.Text?.Trim() ?? "",
+                server,
                 port,
                 SmtpSslCheckBox.IsChecked == true,
-                SmtpUsernameBox.Text?.Trim() ?? "",
-                string.IsNullOrEmpty(SmtpPasswordBox.Password) ? App.GetSmtpPassword() : SmtpPasswordBox.Password,
+                login,
+                password,
                 SmtpFromBox.Text?.Trim() ?? "",
                 SmtpRecipientsBox.Text?.Trim() ?? "")));
         }
