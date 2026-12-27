@@ -668,7 +668,7 @@ LIMIT 25";
 
     /// <summary>
     /// <c>PG_LOCK_WAIT_EVENTS</c>. Events give a graded fact. No events is a measured zero (<c>no_events = 1</c>) only with
-    /// <c>log_lock_waits</c> on, a log read at or after the last sampled blocking and no lines left out since, else <c>unavailable</c>. An event that arrived settles it
+    /// <c>log_lock_waits</c> on, a log read at or after the last sampled blocking and no lines left out in the window, else <c>unavailable</c>. An event that arrived settles it
     /// whatever the snapshot says.
     /// <para>The silent shapes are emitted only beside a chain fact (<paramref name="lastBlockingAt"/> is its newest capture), so a quiet server has no
     /// facts.</para>

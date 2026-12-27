@@ -307,7 +307,7 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         ((TextBox)window.FindName("AlertLrqExcludedLoginsBox")).Text = "edited_login";
         ((TextBox)window.FindName("AlertExcludedVolumesBox")).Text = "E:\\";
         Apply(window);
-        window.ListTextsSaved();
+        window.SettingsWritten();
         Assert.Equal(new[] { "edited_login" }, App.AlertLongRunningQueryExcludedLogins);
 
         SetLists("tool", "T:\\");
@@ -737,6 +737,32 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         });
     }
 
+    /// <summary>After a save that reached the file, a later save that fails keeps that account. While email is off, a changed server asks for no password.</summary>
+    [Fact]
+    public void AFailedSaveAfterAWrittenOne_KeepsTheWrittenMailAccount()
+    {
+        WithLiveSmtp(window =>
+        {
+            Assert.Null(App.SaveSmtpPassword("saved-value"));
+            App.SmtpUsername = "ops";
+            window = NewWindow();
+            window.SmtpServerBox.Text = "other.example.invalid";
+            window.SmtpPasswordBox.Password = "typed-value";
+            window.ApplySmtpSettings(new JsonObject(), new SettingsValidationErrors());
+            window.SettingsWritten();
+
+            window.RestoreSmtpAccount();
+            Assert.Equal(("other.example.invalid", "typed-value"), (App.SmtpServer, App.GetSmtpPassword()));
+
+            window.SmtpServerBox.Text = "third.example.invalid";
+            window.SmtpEnabledCheckBox.IsChecked = false;
+            var whileOff = new SettingsValidationErrors();
+            window.ApplySmtpSettings(new JsonObject(), whileOff);
+            Assert.Empty(whileOff.Messages);
+            Assert.Equal("other.example.invalid", App.SmtpServer);
+        });
+    }
+
     [Fact]
     public void ASaveWithAWrongSmtpPort_NamesTheBox_AndKeepsTheStoredPort_ButNotWhileEmailIsOff()
     {
@@ -883,7 +909,7 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
                 window.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
                 if (written)
                 {
-                    window.ListTextsSaved();
+                    window.SettingsWritten();
                 }
 
                 App.AlertExcludedDatabases = ["elsewhere"];

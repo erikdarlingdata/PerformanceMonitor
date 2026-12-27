@@ -458,7 +458,7 @@ public partial class SettingsWindow : Window
         bool written = App.WriteSettingsDocument(root, "settings");
         if (written)
         {
-            ListTextsSaved();
+            SettingsWritten();
         }
         else
         {
@@ -1022,12 +1022,13 @@ public partial class SettingsWindow : Window
     /// <summary>The text of each exclusion list box when it was filled or last saved. A box that still shows it was not edited.</summary>
     private readonly Dictionary<System.Windows.Controls.TextBox, string> _listTextAsFilled = new();
 
-    /// <summary>The list texts of a Save whose file is not written yet.</summary>
+    /// <summary>The list texts of a Save whose file is not written yet. After a failed write the boxes still count as edited, so the next Save takes their text again.</summary>
     private readonly Dictionary<System.Windows.Controls.TextBox, string> _listTextApplied = new();
 
-    /// <summary>After a failed write the boxes still count as edited, so the next Save takes their text again.</summary>
-    internal void ListTextsSaved()
+    /// <summary>The file holds this Save now: its list texts count as saved, and its mail account is not taken back by a later Save that fails.</summary>
+    internal void SettingsWritten()
     {
+        _smtpAccountBeforeSave = null;
         foreach (var (box, text) in _listTextApplied)
         {
             _listTextAsFilled[box] = text;
@@ -1670,7 +1671,8 @@ public partial class SettingsWindow : Window
             validationErrors.Add(portRefusal, SmtpPortBox);
         if (SmtpPasswordMustBeTyped(portRefusal is null ? port : App.SmtpPort))
         {
-            validationErrors.Add("The mail server, port, SSL setting or login changed: type the SMTP password again.", SmtpPasswordBox);
+            if (App.SmtpEnabled)
+                validationErrors.Add("The mail server, port, SSL setting or login changed: type the SMTP password again.", SmtpPasswordBox);
         }
         else
         {

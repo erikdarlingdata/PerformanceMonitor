@@ -102,7 +102,7 @@ public sealed class FinOpsFailedReadTests
         Assert.All(figures, f => Assert.Equal(Visibility.Visible, f.Visibility));
     });
 
-    /// <summary>The three storage levels share one count: a read that fails after its level was left does not touch the count on screen.</summary>
+    /// <summary>Each storage level has its own count: a read that fails after its level was left does not touch the count on screen.</summary>
     [Fact]
     public void AFailedReadOfAStorageLevelThatWasLeft_KeepsTheCountOnScreen() => WithTab(async tab =>
     {

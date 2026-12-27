@@ -105,7 +105,7 @@ public sealed class ViewerFailedReadAfterServerChangeTests
         });
     }
 
-    /// <summary>The three storage levels share one count: only the level on screen writes it.</summary>
+    /// <summary>Each storage level has its own count, and only the count of the level on screen shows.</summary>
     [Theory]
     [InlineData(0, "FinOpsStorageGrowthDataGrid", "12 databases")]
     [InlineData(1, "FinOpsObjectGrowthDetailGrid", "5 objects")]
