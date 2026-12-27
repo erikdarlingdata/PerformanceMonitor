@@ -161,6 +161,31 @@ FROM range(0, 200) AS m");
         Assert.DoesNotContain("Blocking: ", gated.GetProperty("data_note").GetString(), StringComparison.Ordinal);
     }
 
+    /// <summary>#13486: 60 blocking events in the two hours that their own collector watched are 30 an hour, also when the other collector
+    /// watched the whole day and saw nothing.</summary>
+    [Theory]
+    [InlineData("blocked_process_report", "dmv_blocking_snapshot", "blocked_process_reports", "blocked_report_id")]
+    [InlineData("dmv_blocking_snapshot", "blocked_process_report", "dmv_blocking_snapshots", "collection_id")]
+    public async Task TheBlockingRate_DividesByTheHoursOfTheCollectorThatGaveTheCount(string counted, string quiet, string table, string idColumn)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var day = _today.AddDays(-6);
+        await SeedAsync(counted, day.AddHours(9), day.AddHours(11));
+        await SeedAsync(quiet, day, day.AddMinutes(1435));
+        await SeedAsync("deadlocks", day, day.AddMinutes(1435));
+        await ExecAsync($@"
+INSERT INTO {table} ({idColumn}, collection_time, event_time, server_id, server_name, database_name, wait_time_ms, blocked_spid, blocking_spid)
+SELECT 1 + m.range, t, t, {_serverId}, '{ServerName}', 'db', 1000, 100 + m.range, 51
+FROM (SELECT range, TIMESTAMP '{day:yyyy-MM-dd} 09:10:00' + to_minutes(range) AS t FROM range(0, 60)) AS m");
+
+        var row = (await new LocalDataService(_duckDb).GetDailySummaryAsync(_serverId, day))!;
+
+        Assert.Equal(60, row.BlockingEvents);
+        Assert.Equal(TimeSpan.FromHours(2), row.ToSignals().BlockingWatched);
+        Assert.Equal("Critical", row.OverallHealth);
+        Assert.Null(row.Watch!.Sentence);
+    }
+
     /// <summary>The read for many days gives each day and collector the facts that <see cref="LocalDataService.GetWatchedRangeAsync"/> gives,
     /// from the hot table and from the archive.</summary>
     [Fact]

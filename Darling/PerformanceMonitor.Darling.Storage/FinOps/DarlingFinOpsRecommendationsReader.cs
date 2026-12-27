@@ -90,11 +90,11 @@ SELECT
     SUM(delta_stall_write_ms) AS total_stall_write_ms,
     MIN(collection_time) AS first_sample,
     MAX(collection_time) AS last_sample,
-    COUNT(*) AS window_samples
+    COUNT(*) FILTER (WHERE delta_reads > 0) AS window_samples
 FROM v_file_io_stats
 WHERE server_id = $1
 AND   collection_time >= $2
-AND   delta_reads > 0
+AND   (delta_reads > 0 OR delta_writes > 0)
 GROUP BY database_name
 HAVING SUM(delta_reads) > 1000";
 
