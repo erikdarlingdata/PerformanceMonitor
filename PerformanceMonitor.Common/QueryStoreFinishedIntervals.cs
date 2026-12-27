@@ -48,6 +48,9 @@ public static class QueryStoreFinishedIntervals
         /// <summary>The shortest interval length of the compared databases and one place where such an interval starts.</summary>
         internal (TimeSpan Length, DateTime Start) Shortest { get; init; }
 
+        /// <summary>#13437: the databases that are in neither half.</summary>
+        public IReadOnlyList<string> NotCompared => [.. LeftOut, .. NotRead];
+
         /// <summary>#13437: the databases that this window's own read must leave out before it ranks: they are not compared, or read over their own window.</summary>
         public IReadOnlyList<string> Excluded => [.. LeftOut, .. NotRead, .. Late.SelectMany(group => group.Databases)];
 
@@ -63,10 +66,20 @@ public static class QueryStoreFinishedIntervals
             return past == 0 ? time : time.AddTicks(past < 0 ? -past : Shortest.Length.Ticks - past);
         }
 
+        /// <summary>#13437: the interval that is open at <paramref name="time"/>: its start, on the borders of the shortest length.</summary>
+        public DateTime OpenStart(DateTime time)
+        {
+            var next = NextStart(time);
+            return next == time ? time : next - Shortest.Length;
+        }
+
+        /// <summary>#13437: why a window without an interval has nothing to compare, for the empty grid and for the line above it.</summary>
+        public string NoIntervalText => LengthsConflict ? NoCommonInterval : NoInterval;
+
         /// <summary>What a grid says about the window, "" when it is the picked one for every database. <paramref name="format"/> words a UTC time.</summary>
         public string Describe(Func<DateTime, string> format) => string.Join(" ", new[]
         {
-            !HasInterval ? (LengthsConflict ? NoCommonInterval : NoInterval) : Moved ? $"Compared up to {format(End)}, the end of the last finished Query Store interval that was collected." : "",
+            !HasInterval ? NoIntervalText : Moved ? $"Compared up to {format(End)}, the end of the last finished Query Store interval that was collected." : "",
             LeftOutNote,
             LateNote,
         }.Where(s => s.Length > 0));
@@ -107,26 +120,8 @@ public static class QueryStoreFinishedIntervals
     /// <summary>#13437: databases that share a window of their own, [Start, End).</summary>
     public sealed record Group(DateTime Start, DateTime End, IReadOnlyList<string> Databases);
 
-    /// <summary>#13437: a good run: when it began and its note, which names the databases it failed to read.</summary>
-    public readonly record struct Run(DateTime Start, string? Note);
-
     /// <summary>#13437: one period of a comparison: what the health capture says of each database's interval length there, and the databases of the collections at its ends.</summary>
     public sealed record Period(IReadOnlyDictionary<string, long> Lengths, IReadOnlyCollection<Sample> Samples);
-
-    /// <summary>
-    /// #13437: the databases the newest of <paramref name="runs"/> (newest first) failed to read, each with the start of the newest run that did read
-    /// it, null when none did.
-    /// </summary>
-    public static IReadOnlyDictionary<string, DateTime?> LastReads(IReadOnlyList<Run> runs)
-    {
-        var failed = runs.Select(run => PartialDatabaseFailureNote.NamedDatabases(run.Note)).ToList();
-        return failed.Count == 0
-            ? new Dictionary<string, DateTime?>()
-            : failed[0].Distinct(StringComparer.Ordinal).ToDictionary(
-                name => name,
-                name => Enumerable.Range(1, runs.Count - 1).Where(i => !failed[i].Contains(name)).Select(i => (DateTime?)runs[i].Start).FirstOrDefault(),
-                StringComparer.Ordinal);
-    }
 
     /// <summary>How far back to look for a run: one older than the longest interval before the start gives no window.</summary>
     public static DateTime RunFloor(DateTime start) => start.AddDays(-1);
@@ -141,13 +136,13 @@ public static class QueryStoreFinishedIntervals
 
     /// <summary>
     /// #13437: the window for a picked range compared with an earlier one. Each period's interval lengths are its own, and the borders are those of both,
-    /// so the two halves cover the same span. A database in <paramref name="lastReads"/> (<see cref="LastReads"/>) gets the window of its own last read.
+    /// so the two halves cover the same span. A database in <paramref name="lastReads"/> gets the window of its own last read.
     /// </summary>
     /// <param name="start">The picked start.</param>
     /// <param name="end">The picked end.</param>
     /// <param name="newestCollection">As for the other overload.</param>
     /// <param name="periods">The picked range first, then the baseline.</param>
-    /// <param name="lastReads">The databases that the newest run did not read.</param>
+    /// <param name="lastReads">The databases that the newest run failed to read, each with the start of the newest run that did read it, null when none did.</param>
     /// <param name="picked">The databases the comparison is for, null or empty for all.</param>
     public static Window Resolve(
         DateTime start, DateTime end, DateTime? newestCollection, IReadOnlyList<Period> periods, IReadOnlyDictionary<string, DateTime?> lastReads,

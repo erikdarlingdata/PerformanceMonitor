@@ -165,11 +165,12 @@ public partial class ServerTab : UserControl
             $"[{_server.DisplayName}] {relation} baseline", baseline.From, baseline.To);
 
     /// <summary>#13437: <see cref="StartBaselineDataStart"/> for whole Query Store intervals: where the first counted one starts.</summary>
-    private async Task<DateTime?> StartQueryStoreCountedFrom(QueryStoreFinishedIntervals.Window window, (DateTime From, DateTime To) baseline)
+    private async Task<DateTime?> StartQueryStoreCountedFrom(
+        QueryStoreFinishedIntervals.Window window, (DateTime From, DateTime To) baseline, System.Collections.Generic.IReadOnlyList<string>? databases)
     {
         var floor = await StartBaselineDataStart(QueryWindowRelation.QueryStoreStats, baseline);
         return await ProbeWindowFloorOrNullAsync(
-            () => Task.Run(() => _dataService.GetQueryStoreCountedFromAsync(_serverId, floor, baseline.From, window)),
+            () => Task.Run(() => _dataService.GetQueryStoreCountedFromAsync(_serverId, floor, baseline.From, window, databases)),
             $"[{_server.DisplayName}] {QueryWindowRelation.QueryStoreStats} baseline intervals", baseline.From, baseline.To);
     }
 
@@ -353,13 +354,13 @@ public partial class ServerTab : UserControl
         if (!finished.HasInterval)
         {
             QueryStoreComparisonGrid.ItemsSource = null;
-            await ShowEmptyTextAsync(QueryStoreFinishedIntervals.NoInterval);
+            await ShowEmptyTextAsync(finished.NoIntervalText);
             return;
         }
 
         var read = Task.Run(() => _dataService.GetFinishedQueryStoreComparisonAsync(
             _serverId, finished, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases));
-        var dataStart = StartQueryStoreCountedFrom(finished, baselineRange.Value);
+        var dataStart = StartQueryStoreCountedFrom(finished, baselineRange.Value, databases);
         var items = await read;
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
 

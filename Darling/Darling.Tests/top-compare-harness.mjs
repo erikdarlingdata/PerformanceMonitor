@@ -180,6 +180,12 @@ async function finished(tc) {
       /* Collection began inside the earlier window: 3 of its 4 hours count, and the store's first row is 1 hour later than the first of them. */
       began: await draw("querystore", (days) => (days === "0" ? reply(88, end)
         : { ...reply(66, before), window_truncated: true, effective_start: "2026-10-20T14:03:00Z", counted_from: "2026-10-20T13:00:00Z" }), { hours: 4 }),
+      /* The windows are 24 of the picked 36 hours, and the row's database was read over an earlier window that is held for 12 of them. */
+      shorter: await draw("querystore", (days) => {
+        const half = { ...reply(days === "0" ? 88 : 44, days === "0" ? end : before), compared_hours: 24 };
+        return days === "0" ? half : { ...half, queries: [{ ...half.queries[0], compared_hours: 12 }] };
+      }, { hours: 36 }),
+      shorterStart: localTime("2026-10-19T16:00:00Z"),
       leftOutOnly: await draw("querystore", (days) => ({ ...reply(88, days === "0" ? end : before), left_out_databases: ["d"], left_out_note: "One is left out." })),
       planCache: await draw("queries", () => reply(88, end)),
     };

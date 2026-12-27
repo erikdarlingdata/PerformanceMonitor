@@ -66,16 +66,64 @@ public static class QueryStoreFinishedIntervalReader
         LIMIT 1
         """;
 
-    /// <summary>#13437: <see cref="NewestRunSql"/> for the runs before it too, read only when the newest one failed to read a database. The limit is
-    /// about two days of runs every five minutes.</summary>
-    public static readonly string RecentRunsSql = NewestRunSql.Replace("LIMIT 1", "LIMIT 500", StringComparison.Ordinal);
+    /// <summary>
+    /// #13437: for each database of $3, which the newest run failed to read, the start of the newest good run that read it: $1 server, $2 floor. The
+    /// log can be shorter than the rows, so a database without such a run is looked for in the day of collections after $4, the picked end.
+    /// </summary>
+    public static readonly string LastReadsSql = $"""
+        SELECT
+            n.name,
+            COALESCE
+            (
+                (
+                    SELECT r.collection_time - COALESCE(r.duration_ms, 0) * interval '1 millisecond' - interval '1 minute'
+                    FROM collect.collection_log AS r
+                    WHERE r.server_id = $1
+                    AND   r.collector_name = 'query_store'
+                    AND   r.collection_time > $2
+                    AND   {CollectorWatchRules.GoodRunPredicateSql}
+                    AND   {PartialDatabaseFailureNote.DoesNotNameSql("n.name")}
+                    ORDER BY r.collection_time DESC
+                    LIMIT 1
+                ),
+                (
+                    SELECT s.collection_time
+                    FROM collect.query_store_stats AS s
+                    WHERE s.server_id = $1
+                    AND   s.database_name = n.name
+                    AND   s.collection_time > $4
+                    AND   s.collection_time <= $4 + interval '1 day'
+                    ORDER BY s.collection_time
+                    LIMIT 1
+                )
+            )
+        FROM unnest($3::text[]) AS n(name)
+        """;
 
-    /// <summary>#13437: the start of the first interval the collection at $2 stored: $1 server. The first run of a server stores intervals that began before it.</summary>
-    public const string FirstIntervalSql = """
-        SELECT min(COALESCE(r.interval_start_time_utc, r.collection_time))
-        FROM collect.query_store_stats AS r
-        WHERE r.server_id = $1
-        AND   r.collection_time = $2
+    /// <summary>
+    /// #13437: the start of the first interval that the collection at $2 stored for the compared databases, and whether a good run was in the day up to $3,
+    /// the window's start: $1 server, $4 databases (NULL = all), $5 databases that are not compared (NULL = none).
+    /// </summary>
+    public const string FirstIntervalSql = $"""
+        SELECT
+            (
+                SELECT min(COALESCE(s.interval_start_time_utc, s.collection_time))
+                FROM collect.query_store_stats AS s
+                WHERE s.server_id = $1
+                AND   s.collection_time = $2
+                AND   ($4::text[] IS NULL OR s.database_name = ANY($4))
+                AND   ($5::text[] IS NULL OR s.database_name IS NULL OR s.database_name <> ALL($5))
+            ),
+            EXISTS
+            (
+                SELECT 1
+                FROM collect.collection_log AS r
+                WHERE r.server_id = $1
+                AND   r.collector_name = 'query_store'
+                AND   r.collection_time > $3 - interval '1 day'
+                AND   r.collection_time <= $3
+                AND   {CollectorWatchRules.GoodRunPredicateSql}
+            )
         """;
 
     /// <summary>
@@ -162,21 +210,6 @@ public static class QueryStoreFinishedIntervalReader
             return lengths;
         }
 
-        async Task<List<QueryStoreFinishedIntervals.Run>> RunsAsync(string sql)
-        {
-            var runs = new List<QueryStoreFinishedIntervals.Run>();
-            await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = commandTimeoutSeconds };
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-            command.Parameters.Add(Time(QueryStoreFinishedIntervals.RunFloor(start)));
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                runs.Add(new(reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
-            }
-
-            return runs;
-        }
-
         var (newest, newestSamples) = await CollectionAsync(DateTime.MinValue, DateTime.MaxValue);
         var stored = newest;
         if (newest is null)
@@ -186,12 +219,34 @@ public static class QueryStoreFinishedIntervalReader
             newest = await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
         }
 
-        var runs = await RunsAsync(NewestRunSql);
-        newest = QueryStoreFinishedIntervals.NewestCollection(runs.Count > 0 ? runs[0].Start : null, newest);
-        if (runs.Count > 0 && PartialDatabaseFailureNote.NamedDatabases(runs[0].Note).Count > 0)
+        DateTime? newestRun = null;
+        IReadOnlyList<string> failed = [];
+        await using (var command = new NpgsqlCommand(NewestRunSql, connection) { CommandTimeout = commandTimeoutSeconds })
         {
-            /* The log's start can be some seconds late, and a late one would finish an interval that was still open. */
-            runs = (await RunsAsync(RecentRunsSql)).Select((run, i) => i == 0 ? run : run with { Start = run.Start.AddMinutes(-1) }).ToList();
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(Time(QueryStoreFinishedIntervals.RunFloor(start)));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                (newestRun, failed) = (reader.GetDateTime(0), PartialDatabaseFailureNote.NamedDatabases(reader.IsDBNull(1) ? null : reader.GetString(1)));
+            }
+        }
+
+        newest = QueryStoreFinishedIntervals.NewestCollection(newestRun, newest);
+        var lastReads = new Dictionary<string, DateTime?>(StringComparer.Ordinal);
+        if (failed.Count > 0)
+        {
+            /* The log's start can be some seconds late, and a late one would finish an interval that was still open: the statement takes a minute off. */
+            await using var command = new NpgsqlCommand(LastReadsSql, connection) { CommandTimeout = commandTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(Time(QueryStoreFinishedIntervals.RunFloor(start)));
+            command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = failed.ToArray() });
+            command.Parameters.Add(Time(end));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                lastReads[reader.GetString(0)] = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
+            }
         }
 
         /* The lengths in force at both ends of a period. A period that reaches the newest collection has it at its end already. */
@@ -214,22 +269,43 @@ public static class QueryStoreFinishedIntervalReader
             periods.Add(await PeriodAsync(start.AddDays(-shiftDays), before < start ? before : start));
         }
 
-        return QueryStoreFinishedIntervals.Resolve(start, end, newest, periods, QueryStoreFinishedIntervals.LastReads(runs), databases);
+        return QueryStoreFinishedIntervals.Resolve(start, end, newest, periods, lastReads, databases);
     }
 
-    /// <summary>#13437: where the counted intervals of a window start when its oldest raw collection is <paramref name="floor"/>: before that collection,
-    /// because it stored intervals that had already begun. Never before <paramref name="start"/>, and null when nothing starts later than it.</summary>
-    public static async Task<DateTime?> CountedFromAsync(
-        NpgsqlConnection connection, int serverId, DateTime? floor, DateTime start, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    /// <summary>
+    /// #13437: where the counted intervals of a window start when its oldest raw collection, <paramref name="floor"/>, is inside it. That collection stored
+    /// intervals that had already begun. <c>Began</c> is false when the server was collected before the window: its quiet start says nothing. <c>First</c> is
+    /// null when the first counted interval is the window's first.
+    /// </summary>
+    public static async Task<(bool Began, DateTime? First)> CountedFromAsync(
+        NpgsqlConnection connection, int serverId, DateTime? floor, DateTime start, QueryStoreFinishedIntervals.Window window, IReadOnlyCollection<string>? databases,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         if (floor is not { } collected || collected <= start)
         {
-            return null;
+            return (false, null);
         }
 
+        static NpgsqlParameter Names(IReadOnlyCollection<string>? names) => new()
+        {
+            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
+            Value = names is { Count: > 0 } ? names.ToArray() : DBNull.Value,
+        };
         await using var command = new NpgsqlCommand(FirstIntervalSql, connection) { CommandTimeout = commandTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collected, DateTimeKind.Unspecified) });
-        return await command.ExecuteScalarAsync(cancellationToken) is DateTime first && first > start ? first : null;
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
+        command.Parameters.Add(Names(databases));
+        command.Parameters.Add(Names(window.NotCompared));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        if (reader.GetBoolean(1))
+        {
+            return (false, null);
+        }
+
+        /* Nothing stored for the compared databases: the interval open at that collection is the first one it could see. */
+        var first = reader.IsDBNull(0) ? window.OpenStart(collected) : window.NextStart(reader.GetDateTime(0));
+        return (true, first > start ? first : null);
     }
 }

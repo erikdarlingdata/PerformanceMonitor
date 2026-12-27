@@ -39,7 +39,8 @@
  * left out: the reply names it (`left_out_databases`), and the line says so.
  *
  * #13437: both reads name the shift between the windows (`compare_shift_days`), because the interval length can differ between them. When collection began
- * inside a window, `counted_from` is the start of the first interval that counts, and the held hours run from there.
+ * inside a window, `counted_from` is the start of the first interval that counts, and the held hours run from there. `compared_hours` is the length of both
+ * windows when whole intervals of both lengths do not fill the picked one, and on a row the length its own database was read over when that is another one.
  *
  * When the earlier window holds nothing, or either read fails, the page says so above the plain
  * grid: it never draws every row as NEW.
@@ -107,7 +108,7 @@ export function aggregateByKey(kind, rows) {
     const execs = num(r.execution_count) || 0;
     let a = byKey.get(id);
     if (!a) {
-      a = { database_name: r.database_name ?? null, name: k.nameOf(r) ?? null, query_text: r.query_text ?? null, module: r.host_object ?? r.module_name ?? null, execs: 0, dW: 0, dN: 0, cW: 0, cN: 0 };
+      a = { database_name: r.database_name ?? null, name: k.nameOf(r) ?? null, query_text: r.query_text ?? null, module: r.host_object ?? r.module_name ?? null, hours: num(r.compared_hours), execs: 0, dW: 0, dN: 0, cW: 0, cN: 0 };
       byKey.set(id, a);
     }
     if (a.name == null || a.name === "") a.name = k.nameOf(r) ?? a.name;
@@ -141,7 +142,7 @@ function executionPct(now, before, hours) {
 
 /** #13247: how a reply's window is held: `{ part, from, hours }`. `from` is where a part starts and `hours` the held length, both null when not known. */
 function heldWindow(res, asked, endText) {
-  if (!res.data || (res.data.window_truncated !== true && !res.data.counted_from)) return { part: false, from: null, hours: Number(res.keptHours || asked) || null };
+  if (!res.data || (res.data.window_truncated !== true && !res.data.counted_from)) return { part: false, from: null, hours: Number((res.data && res.data.compared_hours) || res.keptHours || asked) || null };
   const from = res.data.counted_from || res.data.effective_start;
   const start = parseUtc(from);
   const end = parseUtc(res.data.window_end || endText);
@@ -232,7 +233,8 @@ export function compareRows(kind, currentRows, baselineRows, currentMissing = nu
     const isGone = !unknown && now.execs === 0 && before.execs > 0;
     const durationPct = unknown ? null : deltaPct(now.avgDuration, before.avgDuration);
     const cpuPct = unknown ? null : deltaPct(now.avgCpu, before.avgCpu);
-    const execPct = unknown ? null : executionPct(now.execs, before.execs, hours);
+    const own = hours && { now: (c && c.hours) || hours.now, before: (b && b.hours) || hours.before };
+    const execPct = unknown ? null : executionPct(now.execs, before.execs, own);
     const src = c || b;
     rows.push({
       database_name: src.database_name,
@@ -329,7 +331,8 @@ export function planComparison(kind, currentRes, baselineRes, more = {}, asked =
   const heldNow = heldWindow(currentRes, asked.hours, asked.nowEnd);
   const heldBefore = heldWindow(baselineRes, asked.hours, asked.beforeEnd);
   const counted = [currentRes, baselineRes].some((res) => res.data.counted_from);
-  const hours = heldNow.part || heldBefore.part || counted ? { now: heldNow.hours, before: heldBefore.hours } : null;
+  const ownHours = [...now, ...before].some((r) => r.compared_hours);
+  const hours = heldNow.part || heldBefore.part || counted || ownHours ? { now: heldNow.hours, before: heldBefore.hours } : null;
   return {
     mode: "delta",
     rows: compareRows(kind, more.now ? now.concat(more.now.rows) : now, more.before ? before.concat(more.before.rows) : before, noNow, noBefore, nowMeasured, beforeMeasured, hours),
@@ -497,9 +500,10 @@ export function compareCard(o) {
       if (o.signal && o.signal.aborted) return;
     }
     baselineRes = withoutDatabases(o.kind, baselineRes, leftOut);
+    const hours = (currentRes.kind === "data" && currentRes.data && currentRes.data.compared_hours) || o.params.hours;
     const asked = {
       filtered: !!(params.tag || params.module_name || params.execution_type || params.database_name || getActiveDatabaseFilter()),
-      hours: o.params.hours,
+      hours,
       nowEnd: through != null ? new Date(through).toISOString() : o.params.as_of || new Date(windowEnd).toISOString(),
       beforeEnd: through != null ? new Date(through - shift).toISOString() : asOf,
       through: through != null && through < windowEnd ? new Date(through).toISOString() : null,
@@ -535,10 +539,9 @@ export function compareCard(o) {
       return;
     }
     const end = (through != null ? through : windowEnd) - shift;
-    const hours = Number(o.params.hours) || 0;
     const grid = o.viz.table({ rows: plan.rows }, { rowsKey: "rows", columns: deltaColumns(o.kind, o.statement), emptyText: NO_COMPARISON_DATA + "." });
     mount(body, [
-      el("div", { class: "mp-metric-note", text: "Comparing against " + localTime(new Date(end - hours * 3600000).toISOString()) + " to " + localTime(new Date(end).toISOString()) + "." + plan.note }),
+      el("div", { class: "mp-metric-note", text: "Comparing against " + localTime(new Date(end - (Number(hours) || 0) * 3600000).toISOString()) + " to " + localTime(new Date(end).toISOString()) + "." + plan.note }),
       grid,
     ]);
   })();

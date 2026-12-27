@@ -188,13 +188,13 @@ public static class ComparisonBaselineNote
         {
             if (wholeIntervals && dataStart > baseline.From && dataStart < baseline.To)
             {
-                ComparisonItemBase.StampWindows(items, current.From, current.To, dataStart.Value, baseline.To);
+                ComparisonItemBase.StampHeldFrom(items, current, baseline, dataStart.Value);
             }
 
             return null;
         }
 
-        ComparisonItemBase.StampWindows(items, current.From, current.To, heldFrom, baseline.To);
+        ComparisonItemBase.StampHeldFrom(items, current, baseline, heldFrom);
         return PartlyHeld(format(heldFrom));
     }
 }

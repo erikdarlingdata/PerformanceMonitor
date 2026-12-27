@@ -453,11 +453,8 @@ public partial class ViewerServerTab
             }
 
             return await _dataService.GetFinishedQueryStoreComparisonAsync(
-                _server.ServerId, window, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, at => rawStart = at, default, read => _ = ViewerDataService.ObserveAsync(dataStart = OnBorderAsync(read, window)));
+                _server.ServerId, window, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, at => rawStart = at, default, read => dataStart = read);
         }
-
-        /* #13437: a source that starts inside an interval counts from the next one on. */
-        static async Task<DateTime?> OnBorderAsync(Task<DateTime?> read, QueryStoreFinishedIntervals.Window window) => await read is { } from ? window.NextStart(from) : null;
 
         return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStoreComparison is { } overridden
@@ -501,7 +498,7 @@ public partial class ViewerServerTab
             if (!cut.Window.HasInterval)
             {
                 QueryStoreComparisonGrid.ItemsSource = null;
-                await WordEmptyComparisonAsync(picked, QueryStoreComparisonGrid, [], "query_store", readRaw, QueryStoreFinishedIntervals.NoInterval);
+                await WordEmptyComparisonAsync(picked, QueryStoreComparisonGrid, [], "query_store", readRaw, cut.Window.NoIntervalText);
                 return;
             }
 

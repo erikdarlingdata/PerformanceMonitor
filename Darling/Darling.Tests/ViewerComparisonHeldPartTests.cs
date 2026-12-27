@@ -95,6 +95,12 @@ public sealed class ViewerComparisonHeldPartTests
         Assert.Null(ComparisonBaselineNote.StampHeldPart(items, current, baseline, baseline.From.AddHours(1), RawWindowFloor.IsTruncated, time => "", wholeIntervals: true));
         Assert.Equal(23, items[0].BaselineWindowHours, 6);
 
+        /* A database with a window of its own that ends two hours earlier: its held length ends there too. */
+        QueryStatsComparisonItem[] late = [new() { ExecutionCount = 240, BaselineExecutionCount = 210 }];
+        ComparisonItemBase.StampWindows(late, current.From.AddHours(-2), current.To.AddHours(-2), baseline.From.AddHours(-2), baseline.To.AddHours(-2));
+        ComparisonBaselineNote.StampHeldPart(late, current, baseline, baseline.From.AddHours(1), RawWindowFloor.IsTruncated, time => "", wholeIntervals: true);
+        Assert.Equal((24, 21), (late[0].WindowHours, late[0].BaselineWindowHours));
+
         Assert.Contains(baseline.From.AddHours(16).ToString("O", CultureInfo.InvariantCulture), Note(baseline.From.AddHours(16)), StringComparison.Ordinal);
         Assert.Equal(0.0, items[0].ExecutionDeltaPct!.Value, 6);
         Assert.True(items[1].IsNew);

@@ -133,13 +133,46 @@ internal static class SteadyQueryStoreSeed
         }
     }
 
-    /// <summary>#13437: the first collection of the server is the one at <paramref name="first"/>, in raw and in the interval table.</summary>
+    /// <summary>#13437: the first collection of the server is the one at <paramref name="first"/>, in raw and in the interval table. It stored the open
+    /// interval of a database with one-day intervals too.</summary>
     internal static async Task BeginAtAsync(NpgsqlConnection connection, DateTime first, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time < $2", ServerId, first);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_interval_wide WHERE server_id = $1 AND collection_time < $2", ServerId, first);
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = $2 WHERE server_id = $1", ServerId, first);
+        await CopyAsync(connection, DayLongDatabase, first.Date, first.Date.AddDays(1), first, 1000, ct);
     }
+
+    /// <summary>#13437: before <paramref name="changedAt"/> the database had one-day intervals. Its days are stored in raw only.</summary>
+    internal static async Task HadDayIntervalsBeforeAsync(NpgsqlConnection connection, DateTime changedAt, CancellationToken ct)
+    {
+        await ReadRawOnlyAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND interval_start_time_utc < $2", ServerId, changedAt);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_store_health SET interval_length_minutes = 1440 WHERE server_id = $1 AND capture_time < $2", ServerId, changedAt);
+        for (var day = PickedEnd.Date.AddDays(-11); day < changedAt; day = day.AddDays(1))
+        {
+            await CopyAsync(connection, "d", day, day.AddDays(1), day.AddDays(1).AddMinutes(3), 24 * Executions, ct);
+        }
+    }
+
+    /// <summary>#13437: a good run every five minutes from <paramref name="first"/> to <paramref name="last"/>, which could not read the database when <paramref name="failed"/>.</summary>
+    internal static Task LogRunsAsync(NpgsqlConnection connection, DateTime first, DateTime last, bool failed, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message)
+            SELECT (SELECT COALESCE(max(log_id), 0) FROM collect.collection_log) + row_number() OVER (), $1, $2, 'query_store', t, 0, 'SUCCESS', $5::text
+            FROM generate_series($3::timestamp, $4::timestamp, interval '5 minutes') AS runs(t)
+            """, ServerId, ServerName, first, last, failed ? EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, ["d"], "timeout")! : DBNull.Value);
+
+    /// <summary>One raw row of <paramref name="database"/> with another interval, collection time and count.</summary>
+    internal static Task CopyAsync(NpgsqlConnection connection, string database, DateTime start, DateTime end, DateTime collectedAt, long executions, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO collect.query_store_stats
+            SELECT (jsonb_populate_record(s, jsonb_build_object(
+                'collection_id', (SELECT max(m.collection_id) + 1 FROM collect.query_store_stats AS m), 'collection_time', $5::timestamp, 'execution_count', $6::bigint,
+                'interval_start_time_utc', $3::timestamp, 'interval_end_time_utc', $4::timestamp, 'runtime_stats_interval_id', extract(epoch FROM $3::timestamp)::bigint / 60 + 7,
+                'first_execution_time', $3::timestamp + interval '1 minute', 'last_execution_time', $3::timestamp + interval '2 minutes'))).*
+            FROM (SELECT t.* FROM collect.query_store_stats AS t WHERE t.server_id = $1 AND t.database_name = $2 ORDER BY t.collection_time DESC LIMIT 1) AS s
+            """, ServerId, database, start, end, collectedAt, executions);
 
     /// <summary>#13437: without its coverage row the interval table serves no read, so raw answers.</summary>
     internal static Task ReadRawOnlyAsync(NpgsqlConnection connection, CancellationToken ct) =>

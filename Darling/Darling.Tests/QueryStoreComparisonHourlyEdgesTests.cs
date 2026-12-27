@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -184,20 +183,19 @@ public sealed class QueryStoreComparisonHourlyEdgesTests
     {
         DateTime Minute(int minute) => At(20, 0).AddMinutes(minute);
         static QueryStoreFinishedIntervals.Period Of(int length) => new(new Dictionary<string, long> { ["d"] = length, ["late"] = length }, []);
-        var failed = EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, ["late"], "timeout");
-        QueryStoreFinishedIntervals.Run[] runs = lateRead switch
+        var lastReads = new Dictionary<string, DateTime?>();
+        if (lateRead is { } read)
         {
-            null => [new(Minute(1012), null)],
-            -1 => [new(Minute(1012), failed)],
-            { } read => [new(Minute(1012), failed), new(Minute(read + 1), failed), new(Minute(read), null)],
-        };
+            lastReads["late"] = read < 0 ? null : Minute(read);
+        }
 
-        var window = QueryStoreFinishedIntervals.Resolve(Minute(start), Minute(end), Minute(1012), [Of(now), Of(before)], QueryStoreFinishedIntervals.LastReads(runs));
+        var window = QueryStoreFinishedIntervals.Resolve(Minute(start), Minute(end), Minute(1012), [Of(now), Of(before)], lastReads);
 
         Assert.Equal((Minute(expectedStart), Minute(expectedEnd)), (window.Start, window.End));
         Assert.Equal(lateEnd == 0 ? [] : [Minute(lateEnd)], window.Late.Select(group => group.End));
         Assert.Equal(lateEnd > 0 || lateRead == -1 ? ["late"] : [], window.Excluded);
         var said = window.Describe(time => "");
+        Assert.True(window.HasInterval || said.StartsWith(window.NoIntervalText, StringComparison.Ordinal), said);
         Assert.All(new[] { "changed", "own last", "read late enough" }, words => Assert.Equal(words == note, said.Contains(words, StringComparison.Ordinal)));
     }
 }

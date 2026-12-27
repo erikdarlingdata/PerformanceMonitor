@@ -518,6 +518,9 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Contains("One is left out.", Notice("leftOutOnly"), System.StringComparison.Ordinal);
         Assert.Empty(Cells("leftOutOnly"));
         Assert.Contains("+0.0%", Cells("began"));
+        Assert.Contains("+0.0%", Cells("shorter"));
+        Assert.DoesNotContain("+100.0%", Cells("shorter"));
+        Assert.Contains(finished.GetProperty("shorterStart").GetString()!, Line("shorter"), System.StringComparison.Ordinal);
 
         Assert.Equal(new string?[] { null, null }, Shifts("planCache"));
         Assert.DoesNotContain("finished", Line("planCache"), System.StringComparison.Ordinal);

@@ -1290,13 +1290,16 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     [InlineData("changed after the range", 16)]
     [InlineData("changed between the periods", 16)]
     [InlineData("failed read", 16)]
+    [InlineData("failed ever since", 16)]
     [InlineData("began in the baseline", 16)]
+    [InlineData("quiet start", 16)]
     public async Task Comparison_OfASteadyQuery_ShowsNoChange_WhenTheIntervalLengthOrTheReadsChanged(string change, int expectedEndHour)
     {
         var minutes = change == "changed between the periods" ? 15 : 60;
         var hour = new DateTime(2026, 9, 20, 16, 0, 0);
         var pickedEnd = hour.AddMinutes(54);
-        var began = change == "began in the baseline";
+        var quiet = change == "quiet start";
+        var began = quiet || change == "began in the baseline";
         foreach (var daysBack in new[] { 1, 0 })
         {
             /* The first run, at 14:03 the day before, stores the interval that began at 13:00. */
@@ -1323,9 +1326,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Task RanAsync(DateTime at, string? note) => ExecAsync(
             "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) VALUES ($1, $2, 'S', 'query_store', $3, 1000, 'SUCCESS', $4)",
             _nextId++, ServerId, at, (object?)note ?? DBNull.Value);
-        Task HealthAsync(DateTime at, long length) => ExecAsync(
+        Task HealthAsync(DateTime at, long length, string database = Db) => ExecAsync(
             "INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, interval_length_minutes) VALUES ($1, $2, $3, 'S', $4, 'READ_WRITE', $5)",
-            _nextId++, at, ServerId, Db, length);
+            _nextId++, at, ServerId, database, length);
 
         await HealthAsync(hour.AddDays(-1).AddHours(-6), 60);
         await HealthAsync(hour.AddHours(-6), minutes);
@@ -1338,6 +1341,29 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await RanAsync(hour.AddMinutes(-36), null);
         await RanAsync(hour.AddMinutes(50), failed ? PerformanceMonitor.Collectors.EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, [Db], "timeout") : null);
 
+        if (change == "failed ever since")
+        {
+            /* The run at 16:58 is the last that read it, more than two days of runs ago. */
+            await RanAsync(pickedEnd.AddMinutes(4), null);
+            await ExecAsync(
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) SELECT $1 + i, $2, 'S', 'query_store', $3 + to_minutes(5 * i), 1000, 'SUCCESS', $4 FROM range(800) AS runs(i)",
+                1_000_000L, ServerId, pickedEnd.AddMinutes(9), PerformanceMonitor.Collectors.EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, [Db], "timeout")!);
+        }
+
+        if (quiet)
+        {
+            /* A run before the baseline: the server was watched. */
+            await RanAsync(hour.AddDays(-1).AddHours(-4).AddMinutes(-5), null);
+        }
+        else if (began)
+        {
+            /* The first run stored the open interval of a database with one-day intervals too. */
+            var day = hour.AddDays(-1).Date;
+            await SeedAsync(hour.AddDays(-1).AddMinutes(-117), 502, 5002, day.AddMinutes(1), 1000, 100, 300, 5, "0xDAY", day.Ticks, day, day.AddDays(1), databaseName: "DayDb");
+            await HealthAsync(hour.AddDays(-1).AddHours(-6), 1440, "DayDb");
+            await HealthAsync(hour.AddHours(-6), 1440, "DayDb");
+        }
+
         var hours = began ? 4 : 1;
         var service = new LocalDataService(_duckDb);
         foreach (var databases in new string[]?[] { null, [Db] })
@@ -1349,8 +1375,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             Assert.Equal((expected, began ? expected * 3 / 4 : expected), (row.ExecutionCount, row.BaselineExecutionCount));
 
             var baselineStart = window.Start.AddDays(-1);
-            var countedFrom = await service.GetQueryStoreCountedFromAsync(ServerId, began ? hour.AddDays(-1).AddMinutes(-117) : null, baselineStart, window);
-            Assert.Equal(began ? baselineStart.AddHours(1) : null, countedFrom);
+            var countedFrom = await service.GetQueryStoreCountedFromAsync(ServerId, began ? hour.AddDays(-1).AddMinutes(-117) : null, baselineStart, window, databases);
+            Assert.Equal(quiet ? baselineStart.AddMinutes(123) : began ? baselineStart.AddHours(1) : null, countedFrom);
         }
     }
 }

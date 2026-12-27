@@ -559,7 +559,7 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13437 live test.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseCs!, 60, ct);
+        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseCs!, 60, ct, dayLong: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
@@ -571,7 +571,7 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
             Task<DateTime?>? started = null;
             var row = Assert.Single(await viewer.GetFinishedQueryStoreComparisonAsync(
                 SteadyQueryStoreSeed.ServerId, window, (s, e) => (s.AddDays(-1), e.AddDays(-1)), databases, null, ct, read => started = read));
-            return (row, started is not null && await started is { } from ? window.NextStart(from) : null, window.Start.AddDays(-1), window.End.AddDays(-1));
+            return (row, started is null ? null : await started, window.Start.AddDays(-1), window.End.AddDays(-1));
         }
 
         /* The run at 14:03 the day before is the first. It stored the interval that began at 13:00, the second of the baseline. */
@@ -589,5 +589,9 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
             var (row, _, _, _) = await CompareAsync(databases);
             Assert.Equal(4L * SteadyQueryStoreSeed.Executions, row.ExecutionCount);
         }
+
+        /* A good run before the baseline: the server was watched and the start was quiet, so the baseline starts at its rows, as it does for any source. */
+        await SteadyQueryStoreSeed.LogRunsAsync(connection, began.BaselineFrom.AddMinutes(-5), began.BaselineFrom.AddMinutes(-5), failed: false, ct);
+        Assert.Equal(began.BaselineFrom.AddMinutes(123), (await CompareAsync(null)).CountedFrom);
     }
 }
