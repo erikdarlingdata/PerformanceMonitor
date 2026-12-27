@@ -33,7 +33,7 @@ public static class AsOfSnapshot
     public static string? Resolve(string? asOf, out DateTime? atUtc)
     {
         var refusal = McpHelpers.ResolveAsOf(asOf, out var endUtc);
-        atUtc = refusal is null && !string.IsNullOrWhiteSpace(asOf) ? endUtc : null;
+        atUtc = null;
         return refusal;
     }
 
