@@ -481,7 +481,7 @@ internal static class DarlingMcpWindowNotice
     /// Keys a payload promises as its LAST (the trend tools' <c>discontinuities</c> #6334, the analysis tools' <c>collection_caveats</c>
     /// #3691). The notice keys are appended after them, so each present one moves back to the end in its original order.
     /// </summary>
-    private static void KeepTrailingKeysLast(JsonObject node)
+    internal static void KeepTrailingKeysLast(JsonObject node)
     {
         var trailing = node.Where(p => Array.IndexOf(TrailingKeys, p.Key) >= 0).Select(p => p.Key).ToList();
         foreach (var key in trailing)
