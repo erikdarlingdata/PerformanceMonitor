@@ -109,7 +109,7 @@ public sealed class DarlingMcpQueryTagTools
         [Description("kind 'object': the object name.")] string? object_name = null,
         [Description("The server id the assignment was limited to; omit for the every-server assignment.")] int? server_id = null,
         CancellationToken cancellationToken = default) =>
-        UnassignQueryTagCore(new QueryTagStore(postgres, WriteCommandSeconds), kind, query_hash, database_name, schema_name, object_name, server_id, cancellationToken);
+        UnassignQueryTagCore(new QueryTagStore(postgres, WriteCommandSeconds), kind, query_hash, database_name, schema_name, object_name, server_id, ct: cancellationToken);
 
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
