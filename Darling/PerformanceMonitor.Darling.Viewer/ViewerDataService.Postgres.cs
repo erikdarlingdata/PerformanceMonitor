@@ -900,10 +900,10 @@ LIMIT 1";
             return null;
         }
 
-        var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, cancellationToken);
-        var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, cancellationToken);
-        var historyRun = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, cancellationToken);
-        var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, PatroniPromotionsShown + 1, cancellationToken);
+        var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, cancellationToken: cancellationToken);
+        var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, cancellationToken: cancellationToken);
+        var historyRun = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, cancellationToken: cancellationToken);
+        var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, PatroniPromotionsShown + 1, cancellationToken: cancellationToken);
         await Task.WhenAll(snapshot, run, history, historyRun);
         var (promotions, truncated) = McpHelpers.BoundPage(await history, PatroniPromotionsShown);
         return new PgPatroniPanelRead(await snapshot, await run, promotions, await historyRun, truncated);
