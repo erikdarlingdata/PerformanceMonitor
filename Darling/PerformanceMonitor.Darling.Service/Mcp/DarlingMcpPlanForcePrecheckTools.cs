@@ -669,7 +669,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         {
             /* The answer's source stays the one of the window asked for. */
             ReadScope.CaptureSources();
-            if (end > DateTime.UtcNow + McpHelpers.AsOfFutureTolerance) return false;
+            if (McpHelpers.ParseWindowBound("as_of", McpHelpers.FormatUtcInstant(end), out _) is not null) return false;
             var (rows, _) = await ReadWindowAsync(postgres, serverId, database, queryId, end.AddHours(-hours), end, cancellationToken);
             return rows.Exists(r => r.PlanId == planId);
         }
