@@ -1398,7 +1398,7 @@ function panelOrError(p, readSet, sourceSet, scope, onSettled, slot = null, gate
 }
 
 /* #8630: a read cell that names an `as_of` is drawn "Pinned" only when its tool takes one. The catalog lists each read's parameters, so a
-   read with no `as_of` of its own (get_server_summary, get_collection_health) is marked `asOfIgnored` and the cell says it shows the
+   read with no `as_of` of its own (get_collection_health) is marked `asOfIgnored` and the cell says it shows the
    current state. This covers a template cell and a custom notebook's alike, so no template has to drop its `as_of`. */
 function withAsOfSupport(cell, readSet) {
   const read = cell && cell.read ? readSet.get(cell.read) : null;

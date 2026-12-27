@@ -120,7 +120,7 @@ internal static class McpInstructions
 
         - Accepted: full ISO-8601 with an offset, or a bare `2026-08-19` (midnight UTC). An unparseable or future `as_of` is refused, not read as "now"; an older one returns the normal `empty` / `unavailable`.
         - A stamp with no offset is UTC unless the tool's note puts it on the server's clock.
-        - Latest-snapshot reads take no `as_of`, read `captured_at` / `age_seconds`. `get_pvs_stats` never takes it.
+        - Latest-snapshot reads take no `as_of`, read `captured_at` / `age_seconds`. Five take it and answer with the newest snapshot at or before it: `get_database_sizes`, `get_file_io_stats`, `get_pvs_stats`, `get_running_jobs`, `get_server_summary`.
         - The analysis family does take it: `get_analysis_facts` and `analyze_server` re-run fact collection, anomaly detection and scoring over the anchored window (`analyze_server` with `as_of` is exploratory, does not persist).
 
         Each finding's `confidence` is an evidence score (0.20 for a lone uncorroborated symptom, never 1.0, rising as the root fact's amplifier checks match and the chain deepens) and `confidence_basis` says in words what it rests on (an ANOMALY_* fact's `baseline_confidence` is the baseline's trustworthiness, not a finding's `confidence`).
