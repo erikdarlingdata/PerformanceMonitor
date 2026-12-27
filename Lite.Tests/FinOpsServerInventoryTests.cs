@@ -582,12 +582,14 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         Assert.NotEqual("Secondary", reRead[0].AgReplicaRoleDisplay);
     }
 
-    /// <summary>#13616: a live role newer than the stored one, as between a failover and the next snapshot, takes the verdict of the other role away.</summary>
+    /// <summary>#13616: a live role newer than the stored one, as between a failover and the next snapshot, takes the verdict of the other role away. A row
+    /// with no role, as one of the last known properties, keeps it.</summary>
     [Theory]
     [InlineData("Primary", "Secondary", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedRoleChanged)]
     [InlineData("Secondary", "Primary", ProvisioningVerdict.OverProvisioned, ProvisioningVerdict.NotJudgedRoleChanged)]
     [InlineData("Primary", "Standalone", ProvisioningVerdict.OverProvisioned, ProvisioningVerdict.OverProvisioned)]
     [InlineData("Secondary", "Primary", null, null)]
+    [InlineData("", "Secondary", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedSecondary)]
     public async Task ALiveRoleNewerThanTheStoredOne_TakesTheOtherRolesVerdictAway(string live, string stored, string? verdict, string? shown)
     {
         var server = Server("inv-live-role-newer");

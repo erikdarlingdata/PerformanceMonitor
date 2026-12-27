@@ -279,8 +279,9 @@ internal static class FinOpsServerInventory
     {
         if (row.AgRole is { Role: { } role, AtUtc: var at } && at >= item.LastUpdated) item.AgReplicaRole = role;
 
-        /* The row's own read is newer than the stored role after a failover, until the next snapshot is stored. */
+        /* The row's own read is newer than the stored role after a failover, until the next snapshot is stored. A row with no role says nothing. */
         if (item.ProvisioningStatus is not (null or ProvisioningVerdict.NotApplicable)
+            && !string.IsNullOrEmpty(item.AgReplicaRole)
             && row.VerdictRole is { } judgedAs
             && ProvisioningVerdict.IsSecondaryReplicaRole(judgedAs) != ProvisioningVerdict.IsSecondaryReplicaRole(item.AgReplicaRole))
         {
