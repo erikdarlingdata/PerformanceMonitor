@@ -405,6 +405,32 @@ public sealed class ViewerEmptyAndCountTextTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    /// <summary>#13694: a first load can answer before WPF has resolved the strips' message hosts by name. Each sentence still reaches its host.</summary>
+    [Fact]
+    public void AnEmptyAnswerRightAfterTheTabIsBuilt_ReachesEveryStripsMessageHost()
+    {
+        const string sentence = "Nothing ran in this window.";
+        var problems = StaTestThread.Run(() => WithTheme("DarkTheme", _ =>
+        {
+            var tab = new ViewerServerTab(
+                new ViewerDataService("Host=127.0.0.1;Port=1;Database=darling;Username=darling"),
+                new DarlingServer(1, "empty-text-test", "empty-text-test", true, null));
+            typeof(ViewerServerTab).GetField("_refreshInFlight", Instance)!.SetValue(tab, true);
+            var strips = new[] { "ActiveQueries", "QueryStats", "ProcStats", "QueryStore", "Blocking", "Deadlock" };
+            foreach (var name in strips)
+            {
+                Find<TimeRangeSlicerControl>(tab, name + "Slicer").ShowEmpty(sentence);
+            }
+
+            tab.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded); // the bindings land
+            return strips.Select(name => (name, host: Find<TextBlock>(tab, name + "EmptyMessage"), slicer: Find<TimeRangeSlicerControl>(tab, name + "Slicer")))
+                .Where(s => s.host.Text != sentence || s.host.Visibility != Visibility.Visible || s.slicer.Visibility != Visibility.Collapsed)
+                .Select(s => $"{s.name}: host {s.host.Visibility} '{s.host.Text}', strip {s.slicer.Visibility}").ToList();
+        }));
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>Builds the real server tab under <paramref name="theme"/>, shows it, and runs <paramref name="body"/> with the theme's muted colour.</summary>

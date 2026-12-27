@@ -795,6 +795,42 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(new (string?, string?)[] { ("report user", null), ("repl", null) }, others.Select(e => (e.UserName, e.DatabaseName)));
     }
 
+    /* #13662: PostgreSQL writes the SSL, GSS and host parts after the names, so the same words inside a name belong to the name. */
+    [Theory]
+    [InlineData("")]
+    [InlineData(" SSL enabled (protocol=TLSv1.3, cipher=TLS_AES_256_GCM_SHA384, bits=256)")]
+    [InlineData(" GSS (authenticated=yes, encrypted=yes, delegated_credentials=no, principal=app@EXAMPLE.COM)")]
+    [InlineData(" SSL enabled (protocol=TLSv1.3, cipher=TLS_AES_256_GCM_SHA384, bits=256) GSS (authenticated=yes, encrypted=no)")]
+    public void AConnectionLineWithSslOrGssInsideAName_KeepsTheWholeName(string tail)
+    {
+        var authorized = Assert.Single(Classify(
+            P + "[4102] LOG:  connection authorized: user=team GSS one database=the SSL enabled set application_name=my GSS tool" + tail + "\n"));
+        Assert.Equal(("team GSS one", "the SSL enabled set", "my GSS tool"), (authorized.UserName, authorized.DatabaseName, authorized.ApplicationName));
+
+        var ended = Assert.Single(Classify(
+            P + "[4102] LOG:  disconnection: session time: 0:00:03.412 user=team GSS one database=old host=copy GSS set host=192.0.2.10 port=52345\n"));
+        Assert.Equal(("team GSS one", "old host=copy GSS set"), (ended.UserName, ended.DatabaseName));
+
+        /* Only a disconnection line ends with the host, and a replication line has no database. */
+        var others = Classify(
+            P + "[4103] LOG:  connection authorized: user=app database=shop application_name=job host=web1" + tail + "\n" +
+            P + "[4104] LOG:  replication connection authorized: user=repl application_name=copy of database=shop" + tail + "\n");
+        Assert.Equal(new (string?, string?)[] { ("shop", "job host=web1"), (null, "copy of database=shop") }, others.Select(e => (e.DatabaseName, e.ApplicationName)));
+    }
+
+    /* #13662: the message alone cannot tell where such a name ends, and the record's own fields hold it whole. */
+    [Fact]
+    public void AConnectionRecordWithItsOwnFields_TakesTheNamesFromThem()
+    {
+        var entry = new PgLogEntry(
+            TimestampText: "", ZoneText: "UTC", OccurredAtUtc: new DateTime(2026, 9, 18, 3, 0, 0, DateTimeKind.Utc), Pid: 4102, PrefixRest: string.Empty,
+            Severity: "LOG", Message: "connection authorized: user=team, one database=a application_name=b application_name=psql", Detail: null, Hint: null, Statement: null,
+            Context: null, UserName: "team, one", DatabaseName: "a application_name=b", SqlState: "00000", RawText: "x");
+
+        Assert.True(new PgConnectionEventParser().TryParse(entry, out var logEvent));
+        Assert.Equal(("team, one", "a application_name=b"), (logEvent.UserName, logEvent.DatabaseName));
+    }
+
     [Fact]
     public void TheLockWaitFamily_KeepsPidsModesAndDurations_AndFingerprintsTheStatement()
     {

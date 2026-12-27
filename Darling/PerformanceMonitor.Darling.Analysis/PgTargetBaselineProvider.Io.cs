@@ -19,7 +19,8 @@ public sealed partial class PgTargetBaselineProvider
     /// hour-of-day tier. The fixed <c>date_bin</c> origin aligns samples across servers.</para>
     /// <para>A difference is clamped at 0, and a step to another <c>stats_reset</c> (a reset or another node) drops one sample. Samples under 250 reads are not rated
     /// (<c>PgTargetScorer.IoBaselineBucketMinimumReads</c>, pinned by <c>PgTargetIoTests</c>). Reads
-    /// without a recorded time (<c>track_io_timing</c> off) are in no sample, so they cannot lower one (#13574).</para>
+    /// without a recorded time (<c>track_io_timing</c> off) are in no sample, so they cannot lower one (#13574), and the sample beside one
+    /// is left out, as it can hold the switch (#13662).</para>
     /// </summary>
     private static partial string? IoReadLatencyBaselineQuery() => @"
 WITH sampled AS (
@@ -44,16 +45,24 @@ deltas AS (
 ),
 per_sample AS (
     SELECT sample_start,
-           SUM(GREATEST(raw_reads, 0))::DOUBLE PRECISION   AS reads,
-           SUM(GREATEST(raw_read_ms, 0))::DOUBLE PRECISION AS read_ms
+           (SUM(GREATEST(raw_reads, 0)) FILTER (WHERE raw_read_ms > 0))::DOUBLE PRECISION AS reads,
+           (SUM(raw_read_ms) FILTER (WHERE raw_read_ms > 0))::DOUBLE PRECISION            AS read_ms
     FROM deltas
     WHERE raw_reads IS NOT NULL
-    AND   raw_read_ms > 0
+    AND   (raw_reads > 0 OR raw_read_ms > 0)
     GROUP BY sample_start
+),
+settled AS (
+    /* #13662: read_ms is NULL where no read has a time. The sample next to one can hold the switch, so it is not rated. */
+    SELECT sample_start, reads, read_ms,
+           LAG(read_ms, 1, 0::DOUBLE PRECISION) OVER steps IS NULL OR LEAD(read_ms, 1, 0::DOUBLE PRECISION) OVER steps IS NULL AS beside_untimed
+    FROM per_sample
+    WINDOW steps AS (ORDER BY sample_start)
 ),
 clean AS (
     SELECT sample_start AS collection_time, read_ms / reads AS v
-    FROM per_sample
-    WHERE reads >= 250 /* PgTargetScorer.IoBaselineBucketMinimumReads — the per-sample reads floor */
+    FROM settled
+    WHERE NOT beside_untimed
+    AND   reads >= 250 /* PgTargetScorer.IoBaselineBucketMinimumReads — the per-sample reads floor */
 )," + RobustTierScaffold;
 }

@@ -211,6 +211,16 @@ SELECT
             + " WHERE server_id IN (" + string.Join(", ", archiveOnly) + "))";
     }
 
+    /// <summary>The replica role of each server's newest Availability Group snapshot in <paramref name="agRelation"/> (#13616): a failover stores no
+    /// properties row, so a snapshot newer than that row decides the role. The primary of any group reads PRIMARY, RESOLVING and an unknown role
+    /// are neither. The caller joins it on <c>collection_time</c> at or after the properties row's.</summary>
+    private static string NewestAgRoleSql(string agRelation) => @"SELECT server_id, collection_time, MIN(role_desc) AS role
+    FROM " + agRelation + @"
+    WHERE is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+    GROUP BY server_id, collection_time
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY collection_time DESC) = 1";
+
     /// <summary>One fleet server's overlay metrics — <see cref="GetServerMetricsAsync"/>'s per-server result.</summary>
     public readonly record struct ServerMetricsRow(
         decimal? AvgCpuPct, decimal? StorageTotalGb, int? IdleDbCount, string? ProvisioningStatus, int? HealthScore = null)
@@ -276,14 +286,7 @@ WITH known_servers AS (
     " + knownServersSql + @"
 ),
 ag_role AS (
-    /* #13616: a failover stores no properties row, so a newer Availability Group snapshot decides the role. The primary of any group reads PRIMARY,
-       RESOLVING and an unknown role are neither. */
-    SELECT server_id, collection_time, MIN(role_desc) AS role
-    FROM " + agRelation + @"
-    WHERE is_local
-    AND   role_desc IN ('PRIMARY', 'SECONDARY')
-    GROUP BY server_id, collection_time
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY collection_time DESC) = 1
+    " + NewestAgRoleSql(agRelation) + @"
 ),
 cpu_24h AS (
     SELECT

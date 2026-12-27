@@ -210,6 +210,38 @@ public sealed class WebUnsavedEditsBehaviourTests
         Assert.True(run.GetProperty("unsaved").GetBoolean());
     }
 
+    /* #13630: an edit made while a write runs counts even when it equals the value the write replaces. */
+    [Theory]
+    [InlineData("states", "ONLINE", "OFFLINE")]
+    [InlineData("schedules", "1", "5")]
+    public void AdminEditors_KeepAnEditBackToTheValueOnScreenWhileAWriteRuns(string kind, string builtIn, string stored)
+    {
+        var run = Run(kind, "adminPutBack");
+        void At(string step, string typed, bool unsaved) => Assert.Equal((step, typed, unsaved),
+            (step, run.GetProperty(step).GetProperty("typed").GetString(), run.GetProperty(step).GetProperty("unsaved").GetBoolean()));
+
+        At("before", stored, false);
+        At("reset", stored, true);
+        At("save", builtIn, true);
+        At("equal", stored, false);
+        At("revert", stored, false);
+    }
+
+    /* #13630: a success of another server is not shown, and its failure says which server it was. */
+    [Theory]
+    [InlineData("states", "SRV1")]
+    [InlineData("schedules", "All servers")]
+    public void AdminEditors_ShowAWriteAnswerOnlyForItsOwnServer(string kind, string named)
+    {
+        var run = Run(kind, "adminAnswerElsewhere");
+        Assert.Equal("SRV2", run.GetProperty("server").GetString());
+        Assert.Empty(run.GetProperty("resetDone").EnumerateArray());
+        Assert.Empty(run.GetProperty("saveDone").EnumerateArray());
+        Assert.StartsWith(named, Assert.Single(run.GetProperty("resetRefused").EnumerateArray()).GetString());
+        Assert.StartsWith(named, Assert.Single(run.GetProperty("saveRefused").EnumerateArray()).GetString());
+        Assert.Equal(1, run.GetProperty("sameServer").GetInt32());
+    }
+
     [Fact]
     public void ResetToDefaults_KeepsOnlyTheFieldEditedWhileItRuns()
     {

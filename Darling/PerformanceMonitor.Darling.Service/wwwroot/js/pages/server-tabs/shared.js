@@ -1489,6 +1489,13 @@ export function selectionInside(node) {
   return !!sel && !sel.isCollapsed && String(sel).length > 0 && !!sel.anchorNode && node.contains(sel.anchorNode);
 }
 
+/* Over the Collectors table when the server could not read the run times: its run-time columns are then left out, and a collector
+   that never ran is not listed. */
+export const collectorsUnreadNote = (data) =>
+  data && (data.never_ran_read_failed === true || data.run_times_read_failed === true)
+    ? "Run times could not be read, so collectors that never ran can be missing here."
+    : null;
+
 export const COLLECTOR_COLUMNS = [
   { key: "collector", label: "Collector" },
   { key: "status", label: "Status", statusSev: true, display: (r) => (r.status == null ? "—" : String(r.status).replace(/_/g, " ")) },

@@ -116,6 +116,9 @@ public static class DarlingPgBouncerReader
     /// <summary>What an address with no stored sample says when the newest run left no error.</summary>
     public static string NoSample(string server) => $"No PgBouncer sample is stored for {server} in this window.";
 
+    /// <summary>What stands beside the pools, or in their place, when the newest run's row could not be read (#13660).</summary>
+    public const string RunUnread = "The newest run could not be read, so its error is not known.";
+
     /// <summary>A pool's PostgreSQL host and port as one text, an IPv6 host in brackets.</summary>
     public static string? Backend(string? host, int? port)
     {

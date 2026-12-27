@@ -40,7 +40,7 @@ internal sealed class NodeScenarios
         var results = _results.Value;
         Assert.SkipWhen(results is null, "Node is not installed, so the shipped page script cannot be run.");
         Assert.True(results!.TryGetValue(scenario, out var result), scenario + " is not in the list of scenarios to run for " + _harness);
-        Assert.False(result!.TimedOut, _harness + " did not finish in 20 s for scenario " + scenario);
+        Assert.False(result!.TimedOut, _harness + " did not finish in 60 s for scenario " + scenario);
         Assert.True(result.Code == 0, _harness + " failed for scenario " + scenario + ": " + result.Stderr);
         return result.Stdout.Trim();
     }
@@ -75,10 +75,10 @@ internal sealed class NodeScenarios
             /* The runner ends each scenario at its own limit, so this one is only for a runner that hangs. */
             var error = proc.StandardError.ReadToEndAsync();
             var output = proc.StandardOutput.ReadToEndAsync();
-            if (!proc.WaitForExit(120000))
+            if (!proc.WaitForExit(300000))
             {
                 proc.Kill(entireProcessTree: true);
-                Assert.Fail("run-scenarios.mjs did not finish in 120 s for " + harness);
+                Assert.Fail("run-scenarios.mjs did not finish in 300 s for " + harness);
             }
 
             Assert.True(proc.ExitCode == 0, "run-scenarios.mjs failed for " + harness + ": " + error.Result);

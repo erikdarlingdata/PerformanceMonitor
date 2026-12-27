@@ -315,9 +315,15 @@ AND   p.create_date > (SELECT capture_time FROM config)";
     }
 
     /// <summary>Reads each database's state and encryption flag at the server's latest configuration capture, ordered by name; empty when nothing was captured. A NULL state reads as empty and a NULL flag as not encrypted.</summary>
-    public static async Task<List<DatabaseEncryptionFact>> GetDatabaseEncryptionFactsAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    public static async Task<List<DatabaseEncryptionFact>> GetDatabaseEncryptionFactsAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default) =>
+        (await ReadDatabaseEncryptionAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken)).Facts;
+
+    /// <summary>The same facts with the capture's time (UTC), which is null when there is no capture.</summary>
+    private static async Task<(List<DatabaseEncryptionFact> Facts, DateTime? CapturedAtUtc)> ReadDatabaseEncryptionAsync(
+        NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var facts = new List<DatabaseEncryptionFact>();
+        DateTime? capturedAtUtc = null;
         await using var command = dataSource.CreateCommand(DatabaseEncryptionFactsSql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
@@ -329,9 +335,10 @@ AND   p.create_date > (SELECT capture_time FROM config)";
                 reader.GetString(0),
                 reader.IsDBNull(1) ? "" : reader.GetString(1),
                 !reader.IsDBNull(2) && reader.GetBoolean(2)));
+            capturedAtUtc = reader.GetDateTime(3);
         }
 
-        return facts;
+        return (facts, capturedAtUtc);
     }
 
     /// <summary>The label of every check, as the failure callback names it.</summary>
@@ -395,6 +402,7 @@ AND   p.create_date > (SELECT capture_time FROM config)";
         // 1. Enterprise feature / license audit (collected server_properties + database_config.is_encrypted).
         try
         {
+            DateTime? tdeReadAtUtc = null;
             var facts = await GetEditionFactsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
             if (facts is { } f)
             {
@@ -407,7 +415,7 @@ AND   p.create_date > (SELECT capture_time FROM config)";
                 var tdeSecondaryOnly = false;
                 if (isEnterprise && f.MajorVersion < 15)
                 {
-                    var encryption = await GetDatabaseEncryptionFactsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+                    (var encryption, tdeReadAtUtc) = await ReadDatabaseEncryptionAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
                     var hasCapture = encryption.Count > 0;
                     /* #13610: the captured row of a database created again since is about the dropped one, encrypted or not. */
                     var createdSince = await GetDatabasesCreatedSinceConfigAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
@@ -436,6 +444,8 @@ AND   p.create_date > (SELECT capture_time FROM config)";
                             f.Edition, f.MajorVersion, f.CpuCount, tdeDbNames, monthlyCost, f.AgReplicaRole, f.IsHadrEnabled,
                             LicensedCores.For(f.CpuCount, f.SocketCount, f.CoresPerSocket, f.VirtualMachineType), notCaptured));
             }
+
+            FinOpsRecommendationFigures.NameTdeReadTime(recommendations, tdeReadAtUtc);
         }
         catch (Exception ex)
         {

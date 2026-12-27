@@ -109,6 +109,9 @@ public sealed class McpCollectorRunTimes
         }
 
         var lastRuns = await dataService.GetCollectorLastRunsAsync(storageServerId, missing.Select(s => s.Collector).ToList(), cancellationToken);
+        /* A run newer than the health rows is inside the window: the next read of those rows lists it. */
+        var windowStart = DateTime.UtcNow.AddDays(-CollectionHealthWindow.Days);
+        missing.RemoveAll(s => lastRuns.TryGetValue(s.Collector, out var newest) && newest.LastRun >= windowStart);
         return missing.Select(s =>
         {
             var row = new CollectorHealthRow { CollectorName = s.Collector, NoRunInWindow = true, EffectiveFrequencyMinutes = s.IntervalMinutes };

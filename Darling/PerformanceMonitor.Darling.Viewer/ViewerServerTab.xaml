@@ -810,13 +810,14 @@
                                 <Button x:Name="LatestSnapshotButton" Content="Latest Snapshot"
                                         Click="LatestSnapshot_Click" Padding="12,4" Margin="16,0,8,0"
                                         VerticalAlignment="Center"/>
-                                <TextBlock x:Name="LatestSnapshotIndicator" Text="" FontSize="12"
-                                           Foreground="DarkGoldenrod" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <CheckBox x:Name="ActiveQueriesIncludeMonitorCheckBox" Content="Include the monitor's own statements"
                                           VerticalAlignment="Center" Margin="16,0,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}"
                                           ToolTip="Off by default: on a quiet server every active query can be the monitor's own. The rows are stored either way. Turn on to see them."
                                           Checked="ActiveQueriesIncludeMonitorCheckBox_Changed" Unchecked="ActiveQueriesIncludeMonitorCheckBox_Changed"/>
+                                <!-- Last in the row: a long text does not push the check box out of a narrow window. -->
+                                <TextBlock x:Name="LatestSnapshotIndicator" Text="" FontSize="12" Margin="16,0,0,0"
+                                           Foreground="DarkGoldenrod" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             </StackPanel>
                             <DataGrid Grid.Row="3" x:Name="QuerySnapshotsGrid" Style="{StaticResource DarkGrid}"
                                       RowStyle="{StaticResource QuerySnapshotGridRowStyle}"
