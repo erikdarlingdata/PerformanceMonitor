@@ -213,7 +213,12 @@ SELECT
 
     /// <summary>One fleet server's overlay metrics — <see cref="GetServerMetricsAsync"/>'s per-server result.</summary>
     public readonly record struct ServerMetricsRow(
-        decimal? AvgCpuPct, decimal? StorageTotalGb, int? IdleDbCount, string? ProvisioningStatus, int? HealthScore = null);
+        decimal? AvgCpuPct, decimal? StorageTotalGb, int? IdleDbCount, string? ProvisioningStatus, int? HealthScore = null)
+    {
+        /// <summary>The role of the newest Availability Group snapshot since the properties row, in the live read's words, or null, and when it
+        /// was taken (UTC).</summary>
+        public (string? Role, DateTime AtUtc) AgRole { get; init; }
+    }
 
     /// <summary>
     /// Collected metrics for every server in the local DuckDB in one read (#4227). A server with a <c>server_properties</c> row and no
@@ -414,7 +419,9 @@ SELECT
     c.cpu_samples,
     m.total_server_memory_mb,
     COALESCE(ag_role.role, props.ag_replica_role),
-    m.target_server_memory_mb
+    m.target_server_memory_mb,
+    ag_role.role,
+    ag_role.collection_time
 FROM known_servers s
 LEFT JOIN LATERAL (
     SELECT collection_time, engine_edition, edition, ag_replica_role
@@ -449,7 +456,12 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
                 reader.IsDBNull(2) ? null : Convert.ToDecimal(reader.GetValue(2)),
                 reader.IsDBNull(3) ? null : Convert.ToInt32(reader.GetValue(3)),
                 status,
-                FleetHealthScoreFor(reader));
+                FleetHealthScoreFor(reader))
+            {
+                AgRole = reader.IsDBNull(23)
+                    ? default
+                    : (reader.GetString(23) == "PRIMARY" ? "Primary" : "Secondary", DateTime.SpecifyKind(reader.GetDateTime(24), DateTimeKind.Utc)),
+            };
         }
 
         return results;

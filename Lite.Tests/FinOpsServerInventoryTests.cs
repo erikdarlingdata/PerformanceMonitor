@@ -474,7 +474,7 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         + $", storage={row.StorageTotalGb?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "(none)"}"
         + $", idle={row.IdleDbCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "(none)"}"
         + $", status=\"{row.ProvisioningDisplay}\" ({row.ProvisioningNote ?? "no tooltip"})"
-        + $", health=\"{row.HealthDisplay}\" ({row.HealthScoreNote ?? "no tooltip"})";
+        + $", health=\"{row.HealthDisplay}\" ({row.HealthScoreNote ?? "no tooltip"}), role={row.AgReplicaRoleDisplay}";
 
     /// <summary>A row with a verdict and a score, then a good re-read whose entry for the server has neither (its last CPU sample
     /// left the 24-hour window): the Status and Health cells read "Not collected", and the average CPU is gone with them.</summary>
@@ -540,7 +540,9 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         var servers = new[] { emptied, dropped, offline, changed };
 
         Task<ServerPropertyRow> ReadLive(ServerConnection server) =>
-            server == offline ? throw new InvalidOperationException("planted live failure") : LiveWithStorage(server);
+            server == offline
+                ? throw new InvalidOperationException("planted live failure")
+                : Task.FromResult(new ServerPropertyRow { Edition = "Enterprise Edition", CpuCount = 8, StorageTotalGb = 500m, LastUpdated = DateTime.UtcNow });
         Task<ServerPropertiesRow?> ReadCollected(ServerConnection server) =>
             Task.FromResult<ServerPropertiesRow?>(server == offline ? Collected() : null);
 
@@ -550,8 +552,13 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         {
             [IdOf(emptied)] = new(AvgCpuPct: null, StorageTotalGb: null, IdleDbCount: null, ProvisioningStatus: null),
             [IdOf(offline)] = new(AvgCpuPct: 12m, StorageTotalGb: null, IdleDbCount: 1, ProvisioningStatus: ProvisioningVerdict.OverProvisioned),
-            [IdOf(changed)] = new(AvgCpuPct: 55m, StorageTotalGb: 9m, IdleDbCount: 0, ProvisioningStatus: ProvisioningVerdict.OverProvisioned, HealthScore: 61),
+            [IdOf(changed)] = new(AvgCpuPct: 55m, StorageTotalGb: 9m, IdleDbCount: 0, ProvisioningStatus: ProvisioningVerdict.OverProvisioned, HealthScore: 61)
+            {
+                AgRole = ("Secondary", DateTime.UtcNow.AddMinutes(5)),
+            },
         };
+        newer[IdOf(offline)] = newer[IdOf(offline)] with { AgRole = ("Secondary", CollectedAtUtc.AddHours(1)) };
+        newer[IdOf(emptied)] = newer[IdOf(emptied)] with { AgRole = ("Secondary", DateTime.UtcNow.AddHours(-1)) };
 
         var reRead = (await FinOpsServerInventory.BuildAsync(servers, ReadLive, ReadCollected, () => Overlay(earlier))).Rows;
         Assert.All(reRead, r => Assert.Equal(7m, r.StorageTotalGb));
@@ -571,6 +578,10 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         Assert.Equal("No memory sample", reRead[2].HealthDisplay);
         Assert.Equal(9m, reRead[3].StorageTotalGb);
         Assert.Equal("61", reRead[3].HealthDisplay);
+
+        /* A role taken before the row's own read says nothing newer. */
+        Assert.Equal(new[] { "Secondary", "Secondary" }, new[] { reRead[2].AgReplicaRoleDisplay, reRead[3].AgReplicaRoleDisplay });
+        Assert.NotEqual("Secondary", reRead[0].AgReplicaRoleDisplay);
     }
 
     /// <summary>A failed re-read says nothing about any server: a row keeps the values it has, a cell with no value reads "Could

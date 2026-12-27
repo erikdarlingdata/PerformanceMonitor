@@ -172,8 +172,8 @@ internal static class FinOpsServerInventory
     }
 
     /// <summary>
-    /// A last-known inventory row from a collected <c>server_properties</c> row. The collector stores no host OS, start time or AG
-    /// replica role, so those stay blank, and a 0 socket or core count reads blank. A row with no CPU count and no memory was stored
+    /// A last-known inventory row from a collected <c>server_properties</c> row. The collector stores no host OS or start time, and
+    /// the role comes from the overlay's newest snapshot, so those start blank, and a 0 socket or core count reads blank. A row with no CPU count and no memory was stored
     /// when the login was denied the hardware read, so it carries <see cref="LocalDataService.HardwareUnavailableNote"/>. Last Updated
     /// is the collection time in UTC, read in the collected row's recorded clock (none when it has no UTC offset).
     /// </summary>
@@ -269,7 +269,14 @@ internal static class FinOpsServerInventory
             item.IdleDbCount = row.IdleDbCount;
             item.ProvisioningStatus = row.ProvisioningStatus;
             item.HealthScore = row.HealthScore;
+            ApplyNewerAgRole(item, row);
         }
+    }
+
+    /// <summary>A row's own read says the role of its time, so only a later snapshot replaces it (#13616). The verdict beside it goes by the same one.</summary>
+    private static void ApplyNewerAgRole(ServerPropertyRow item, LocalDataService.ServerMetricsRow row)
+    {
+        if (row.AgRole is { Role: { } role, AtUtc: var at } && at >= item.LastUpdated) item.AgReplicaRole = role;
     }
 
     /// <summary>
@@ -292,6 +299,7 @@ internal static class FinOpsServerInventory
             if (row.IdleDbCount.HasValue) item.IdleDbCount = row.IdleDbCount;
             if (row.ProvisioningStatus != null) item.ProvisioningStatus = row.ProvisioningStatus;
             if (row.HealthScore.HasValue) item.HealthScore = row.HealthScore;
+            ApplyNewerAgRole(item, row);
         }
         catch (Exception ex)
         {
