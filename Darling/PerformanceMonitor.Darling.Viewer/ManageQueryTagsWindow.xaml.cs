@@ -99,13 +99,17 @@ public partial class ManageQueryTagsWindow : Window
 
     private string ServerName(int? id) => id is null ? "All servers" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"server {id}";
 
+    private int _reload;
+
     internal async Task ReloadAsync()
     {
+        var reload = ++_reload;
         /* The rules are read first: each tag in the tree shows how many it has. */
         Exception? rulesFailure = null;
+        var rules = _rules;
         try
         {
-            _rules = await _model.ReadRulesAsync();
+            rules = await _model.ReadRulesAsync();
         }
         catch (Exception ex)
         {
@@ -116,6 +120,13 @@ public partial class ManageQueryTagsWindow : Window
         try
         {
             var snapshot = await _model.ReadSnapshotAsync();
+            /* #13606: a reload that began later owns the window. */
+            if (reload != _reload)
+            {
+                return;
+            }
+
+            _rules = rules;
             _tags = snapshot.Tags;
             _assignments = snapshot.Assignments;
             var selectedId = _selected?.Tag.Id;
@@ -137,6 +148,11 @@ public partial class ManageQueryTagsWindow : Window
         catch (Exception ex)
         {
             ViewerLogger.Error("QueryTags", "Failed to load query tags", ex);
+            if (reload != _reload)
+            {
+                return;
+            }
+
             NoQueryTagsMessage.Visibility = Visibility.Collapsed;
             StatusText.Text = $"The query tags could not be read: {ex.Message}";
             return;

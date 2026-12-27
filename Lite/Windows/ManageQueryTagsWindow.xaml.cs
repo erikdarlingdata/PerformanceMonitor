@@ -68,6 +68,7 @@ public partial class ManageQueryTagsWindow : Window
         InitializeComponent();
         _dataService = dataService;
         _model = new ManageQueryTagsModel(dataService);
+        ReadAssignments = tagId => Task.Run(() => _dataService.GetQueryTagAssignmentsAsync(tagId));
 
         _serverChoices = new List<QueryTagServerChoice> { new(null, "All servers") };
         _serverChoices.AddRange(servers.Select(s => new QueryTagServerChoice(RemoteCollectorService.GetServerId(s), s.DisplayName)));
@@ -83,24 +84,45 @@ public partial class ManageQueryTagsWindow : Window
 
     private string ServerName(int? id) => id is null ? "All servers" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"Server {id}";
 
+    private int _reload;
+    private int _assignmentsLoad;
+    private int? _shownAssignmentsTag;
+    private string? _assignmentsFailure;
+
+    /// <summary>The read of one tag's hand assignments. Tests replace it to choose which read ends last.</summary>
+    internal Func<int, Task<List<QueryTagAssignmentRow>>> ReadAssignments { get; set; }
+
     internal async Task ReloadAsync()
     {
+        var reload = ++_reload;
         try
         {
-            _tags = await Task.Run(() => _dataService.GetQueryTagsAsync());
-            _rules = await Task.Run(() => _dataService.GetQueryTagRulesAsync());
+            var tags = await Task.Run(() => _dataService.GetQueryTagsAsync());
+            var rules = await Task.Run(() => _dataService.GetQueryTagRulesAsync());
+            /* #13606: a reload that began later owns the window. */
+            if (reload != _reload)
+            {
+                return;
+            }
+
+            (_tags, _rules) = (tags, rules);
             var selectedId = _selected?.Tag.Id;
             var roots = ManageQueryTagsModel.BuildTree(_tags).Select(r => new QueryTagNodeView(r)).ToList();
             TagTree.ItemsSource = roots;
             NoQueryTagsMessage.Visibility = roots.Count == 0 ? Visibility.Visible : Visibility.Collapsed; /* #8645 */
             _selected = selectedId is int id ? Flatten(ManageQueryTagsModel.BuildTree(_tags)).FirstOrDefault(i => i.Tag.Id == id) : null;
             ReloadRuleTags();
-            await ReloadAssignmentsAsync();
             ReloadRules();
+            await ReloadAssignmentsAsync();
         }
         catch (Exception ex)
         {
             AppLogger.Error("ManageQueryTags", "Failed to load query tags", ex);
+            if (reload != _reload)
+            {
+                return;
+            }
+
             MessageBox.Show(this, $"Could not load query tags: {ex.Message}", "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -126,10 +148,22 @@ public partial class ManageQueryTagsWindow : Window
     private static IEnumerable<QueryTagTreeItem> Flatten(IEnumerable<QueryTagTreeItem> items) =>
         items.SelectMany(i => new[] { i }.Concat(Flatten(i.Children)));
 
+    /// <summary>
+    /// Shows the picked tag's hand assignments. Another tag's rows go at once, a read for a tag that is no longer picked is
+    /// dropped, and a failed read says so (#13606).
+    /// </summary>
     private async Task ReloadAssignmentsAsync()
     {
+        var load = ++_assignmentsLoad;
+        if (_assignmentsFailure is not null && StatusText.Text == _assignmentsFailure)
+        {
+            StatusText.Text = string.Empty;
+        }
+
+        _assignmentsFailure = null;
         if (_selected is null)
         {
+            _shownAssignmentsTag = null;
             AssignHeader.Text = "Select a tag";
             AssignGrid.ItemsSource = null;
             return;
@@ -137,7 +171,34 @@ public partial class ManageQueryTagsWindow : Window
 
         var tagId = _selected.Tag.Id;
         AssignHeader.Text = $"Hand assignments for ‘{_selected.Tag.Name}’";
-        var rows = await Task.Run(() => _dataService.GetQueryTagAssignmentsAsync(tagId));
+        if (_shownAssignmentsTag != tagId)
+        {
+            _shownAssignmentsTag = null;
+            AssignGrid.ItemsSource = null;
+        }
+
+        List<QueryTagAssignmentRow> rows;
+        try
+        {
+            rows = await ReadAssignments(tagId);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("ManageQueryTags", "Failed to load assignments", ex);
+            if (load == _assignmentsLoad)
+            {
+                StatusText.Text = _assignmentsFailure = $"The hand assignments of this tag could not be read: {ex.Message}";
+            }
+
+            return;
+        }
+
+        if (load != _assignmentsLoad)
+        {
+            return;
+        }
+
+        _shownAssignmentsTag = tagId;
         AssignGrid.ItemsSource = rows.Select(r => new QueryTagAssignmentView(r, ServerName(r.ServerId))).ToList();
     }
 
@@ -148,14 +209,7 @@ public partial class ManageQueryTagsWindow : Window
     private async void TagTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
         _selected = (e.NewValue as QueryTagNodeView)?.Item;
-        try
-        {
-            await ReloadAssignmentsAsync();
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error("ManageQueryTags", "Failed to load assignments", ex);
-        }
+        await ReloadAssignmentsAsync();
     }
 
     /* A write can wait up to 30 s for the local database. The work area is greyed out meanwhile, a busy store is
