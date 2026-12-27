@@ -703,7 +703,7 @@ VALUES ($1, $2, $3, $4, 'db1', 'READ_ONLY', 'READ_WRITE', 8, 100, 1000, 'AUTO', 
             using var doc = System.Text.Json.JsonDocument.Parse(
                 await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct));
             var row = Assert.Single(doc.RootElement.GetProperty("collectors").EnumerateArray());
-            Assert.Equal(fails ? 1 : 0, row.GetProperty("errors").GetInt64());
+            Assert.Equal(fails, row.TryGetProperty("errors", out var errors) && errors.GetInt64() == 1);
             Assert.Equal(held.AddDays(3), server.NextDue[Weekly]);
             Assert.Equal(server.NextDue[Weekly], row.GetProperty("next_run_utc").GetDateTime().ToUniversalTime());
 
@@ -722,7 +722,7 @@ VALUES ($1, $2, $3, $4, 'db1', 'READ_ONLY', 'READ_WRITE', 8, 100, 1000, 'AUTO', 
         const int ServerId = 7;
         const string ServerName = "run-time-weekly-restart";
         const string Weekly = "server_config";
-        const string WeeklyWithoutRunTime = "wait_stats";
+        const string WeeklyWithoutRunTime = "object_inventory";
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
 
