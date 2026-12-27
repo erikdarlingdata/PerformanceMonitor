@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -327,6 +328,60 @@ public class AnalysisProseDeliveryTests
         Assert.DoesNotContain("runaway parallel query", endpoint.Bodies[1], StringComparison.Ordinal);
         Assert.Equal(2, store.Records.Count);
         Assert.All(store.Records, r => Assert.Equal(Prose, r.DetailText));
+    }
+
+    /* ─────────────── one statement, two databases ─────────────── */
+
+    private static AnalysisFinding Pileup(string database, string incidentId) => new()
+    {
+        ServerId = 1,
+        ServerName = "TestServer",
+        Category = "queries",
+        StoryPath = "SAME_STATEMENT_PILEUP → aaaaaaaaaaaaaaaa",
+        StoryPathHash = "pile000000000001",
+        IncidentId = incidentId,
+        Severity = 1.8,
+        Confidence = 1.0,
+        FactCount = 1,
+        RootFactKey = "SAME_STATEMENT_PILEUP",
+        RootFactValue = 5,
+        DatabaseName = database
+    };
+
+    /// <summary>The channels keep their own cooldown after the page queue, so both pages go through Lite's real shell (#13707).</summary>
+    [Fact]
+    public async Task APileupInTwoDatabases_ReachesTheChannelForEach()
+    {
+        using var endpoint = new CapturingWebhookEndpoint();
+        var settings = new FixedThresholdSettings(genericWebhookUrl: endpoint.Url);
+        var email = new EmailAlertService(
+            settings, new CapturingHistoryStore(),
+            new WebhookAlertService(settings, EmailAlertService.Branding, new AppLoggerAdapter<WebhookAlertService>()),
+            new AppLoggerAdapter<EmailAlertService>());
+        var notifier = new AnalysisNotificationService(
+            email, settings, f => f.ServerId.ToString(), new AppLoggerAdapter<AnalysisNotificationService>());
+
+        await notifier.NotifyAsync(new[] { Pileup("Sales", "incidentsales001"), Pileup("Stock", "incidentstock001") });
+        await notifier.FlushPendingAsync();
+
+        Assert.Equal(2, endpoint.Bodies.Count);
+        Assert.Single(endpoint.Bodies, b => b.Contains("Sales", StringComparison.Ordinal));
+        Assert.Single(endpoint.Bodies, b => b.Contains("Stock", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TheSummaryOfManyPages_NamesTheDatabaseOfEach()
+    {
+        var sender = new CapturingSender();
+        var notifier = new AnalysisNotificationService(
+            sender, new FixedThresholdSettings(), f => f.ServerId.ToString(), new AppLoggerAdapter<AnalysisNotificationService>());
+        await notifier.NotifyAsync(new[] { Pileup("Sales", "incidentsales001"), Pileup("Stock", "incidentstock001") });
+        await notifier.FlushPendingAsync();
+
+        var (_, _, context) = FindingSummary.Compose(sender.Sent);
+
+        var databases = context.Details.SelectMany(d => d.Fields).Where(f => f.Label == "Database").Select(f => f.Value);
+        Assert.Equal(new[] { "Sales", "Stock" }, databases.Order(StringComparer.Ordinal));
     }
 
     /* ─────────────── helpers ─────────────── */
