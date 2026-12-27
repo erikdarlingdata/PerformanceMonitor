@@ -77,7 +77,8 @@ public partial class FinOpsTab
 
     private async Task LoadFinOpsStorageGrowthAsync(ViewerLoadTimer? timer)
     {
-        var data = await ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(_server.ServerId, SelectedDatabaseFilter));
+        var server = _server;
+        var data = await ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter));
         ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
         {
             _finopsStorageGrowthFilterMgr!.UpdateData(data);
@@ -87,6 +88,7 @@ public partial class FinOpsTab
             /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets no
                empty column. */
             FinOpsStorageGrowthNoteColumn.Visibility = data.Any(r => r.Note != null) ? Visibility.Visible : Visibility.Collapsed;
+            MarkShown(FinOpsStorageGrowthDataGrid, server);
         });
     }
 
@@ -144,7 +146,7 @@ public partial class FinOpsTab
     {
         if (!IsLoaded) return;
         if (_finopsStorageLevel != FinOpsStorageDrillLevel.Objects || string.IsNullOrEmpty(_finopsObjDrillDb)) return;
-        await RunFinOpsLoad(() => LoadFinOpsObjectGrowthAsync(_finopsObjDrillDb));
+        await RunFinOpsLoad(() => LoadFinOpsObjectGrowthAsync(_finopsObjDrillDb), FinOpsObjectGrowthDetailGrid);
     }
 
     private async Task DrillFinOpsToObjectsAsync(string databaseName)
@@ -152,7 +154,7 @@ public partial class FinOpsTab
         if (string.IsNullOrEmpty(databaseName)) return;
         _finopsObjDrillDb = databaseName;
         ShowFinOpsStorageView(FinOpsStorageDrillLevel.Objects);
-        await RunFinOpsLoad(() => LoadFinOpsObjectGrowthAsync(databaseName));
+        await RunFinOpsLoad(() => LoadFinOpsObjectGrowthAsync(databaseName), FinOpsObjectGrowthDetailGrid);
     }
 
     private async Task DrillFinOpsToIndexesAsync(string databaseName, string schemaName, string tableName)
@@ -161,7 +163,7 @@ public partial class FinOpsTab
         _finopsObjDrillSchema = schemaName;
         _finopsObjDrillTable = tableName;
         ShowFinOpsStorageView(FinOpsStorageDrillLevel.Indexes);
-        await RunFinOpsLoad(() => LoadFinOpsObjectIndexDetailAsync(databaseName, schemaName, tableName));
+        await RunFinOpsLoad(() => LoadFinOpsObjectIndexDetailAsync(databaseName, schemaName, tableName), FinOpsObjectIndexDetailGrid);
     }
 
     /// <summary>The unclocked load. Its name stays the one callers (and tests that reach it by name) know; the clocked form is
@@ -170,13 +172,16 @@ public partial class FinOpsTab
 
     private async Task LoadFinOpsObjectGrowthTimedAsync(string databaseName, ViewerLoadTimer? timer)
     {
+        var server = _server;
         var days = GetFinOpsObjectHeatmapDaysBack();
         /* The heatmap's columns are days of the selected time display on this server's clock, the days the FinOps day tables count. The
            heatmap read needs the zone, so these two reads follow each other. */
-        var dayZone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(_server.ServerId));
-        var (objects, samples) = await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(_server.ServerId, databaseName, dayZone, days));
+        var dayZone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId));
+        var (objects, samples) = await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days));
 
         ViewerServerTab.ClientStep(timer, "object growth grid and heatmap", () => BindFinOpsObjectGrowth(databaseName, objects, samples));
+        FinOpsStorageGrowthCountIndicator.Text = objects.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(objects.Count, "object") : "";
+        MarkShown(FinOpsObjectGrowthDetailGrid, server);
     }
 
     private void BindFinOpsObjectGrowth(string databaseName, List<ObjectSizeGrowthRow> objects, List<FinOpsObjectDaySample> samples)
@@ -189,7 +194,6 @@ public partial class FinOpsTab
         var orderedObjects = orderedKeys.Select(k => byKey[k]).ToList();
 
         FinOpsObjectGrowthDetailGrid.ItemsSource = orderedObjects;
-        FinOpsStorageGrowthCountIndicator.Text = orderedObjects.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(orderedObjects.Count, "object") : "";
         FinOpsObjectGrowthNoDataMessage.Visibility = orderedObjects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         /* Heatmap rows are bottom-to-top: the renderer flips vertically (row 0 = bottom), so reverse the
@@ -212,12 +216,14 @@ public partial class FinOpsTab
 
     private async Task LoadFinOpsObjectIndexDetailTimedAsync(string databaseName, string schemaName, string tableName, ViewerLoadTimer? timer)
     {
-        var data = await ViewerServerTab.Timed(timer, "index detail read", _dataService.GetObjectIndexDetailAsync(_server.ServerId, databaseName, schemaName, tableName));
+        var server = _server;
+        var data = await ViewerServerTab.Timed(timer, "index detail read", _dataService.GetObjectIndexDetailAsync(server.ServerId, databaseName, schemaName, tableName));
         ViewerServerTab.ClientStep(timer, "index detail bind", () =>
         {
             FinOpsObjectIndexDetailGrid.ItemsSource = data;
             FinOpsStorageGrowthCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "index", "indexes") : "";
             FinOpsObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            MarkShown(FinOpsObjectIndexDetailGrid, server);
         });
     }
 

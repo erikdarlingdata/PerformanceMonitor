@@ -253,6 +253,38 @@ VALUES (1, $1, $2, $3, $4, 'db-instance', 'solo', 'restart', 'test', 'restarted'
         }
     }
 
+    /// <summary>The text of every block under a drawn view.</summary>
+    private static IEnumerable<string> Texts(DependencyObject root) =>
+        LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>()
+            .SelectMany(child => (child is TextBlock block ? new[] { block.Text } : []).Concat(Texts(child)));
+
+    /// <summary>#13553: both sampled wait charts name the time the sampler changed inside the range, which is where their figures start.</summary>
+    [Fact]
+    public async Task TheSampledWaitCharts_NameWhereTheSamplerChanged()
+    {
+        var now = DateTime.UtcNow;
+        var end = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute));
+        var changedAt = end.AddMinutes(-30);
+        await LoadAsync(MonitoredEngineKind.Postgres, ["LoadPgWaitTrendAsync", "LoadPgTimelineAsync"], end.AddHours(-1), end,
+            async (connection, ct) =>
+            {
+                foreach (var (id, minutesAgo, count, sampledMs) in new[] { (1L, 50, 100L, (int?)null), (2L, 40, 200L, null), (3L, 30, 10L, 30_000), (4L, 20, 25L, 30_000), (5L, 10, 40L, 30_000) })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO collect.pg_wait_sampling
+    (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count, sampled_ms)
+VALUES ($1, $2, $3, $4, 'IO', 'DataFileRead', 1, $5, $6, 1, $7::int)",
+                        id, DarlingMcpTestData.Naive(end.AddMinutes(-minutesAgo)), ServerId, ServerName, count, sampledMs is null ? 10 : 1_000, (object?)sampledMs ?? DBNull.Value);
+                }
+            },
+            note =>
+            {
+                Assert.Contains(ViewerTimeHelper.FormatForDisplay(changedAt, "yyyy-MM-dd HH:mm"), note("PgWaitTrendNote").Text, StringComparison.Ordinal);
+                Assert.Contains(note("PgTimelineContent").Text.Split('\n'), text => text.StartsWith("Sampled wait load", StringComparison.Ordinal)
+                    && text.Contains(ViewerTimeHelper.FormatForDisplay(changedAt, "MM-dd HH:mm"), StringComparison.Ordinal));
+            });
+    }
+
     private static async Task LoadAsync(
         string engineKind, string[] loads, DateTime start, DateTime end, Func<NpgsqlConnection, CancellationToken, Task> seed, Action<Func<string, (string Text, string Hover)>> check)
     {
@@ -297,13 +329,17 @@ VALUES (1, $1, $2, $3, $4, 'db-instance', 'solo', 'restart', 'test', 'restarted'
                         foreach (var load in loads)
                         {
                             var method = typeof(ViewerServerTab).GetMethod(load, BindingFlags.Instance | BindingFlags.NonPublic)!;
-                            object?[] arguments = method.GetParameters().Length == 4 ? [start, end, false, null] : [start, end, null];
+                            object?[] arguments = method.GetParameters().Length switch { 0 => [], 4 => [start, end, false, null], _ => [start, end, null] };
                             await (Task)method.Invoke(tab, arguments)!;
                         }
 
                         check(name =>
                         {
-                            var block = (TextBlock)tab.FindName(name);
+                            if (tab.FindName(name) is not TextBlock block)
+                            {
+                                return (string.Join("\n", Texts((DependencyObject)tab.FindName(name))), "");
+                            }
+
                             return (block.Text, System.Windows.Automation.AutomationProperties.GetHelpText(block));
                         });
                     }

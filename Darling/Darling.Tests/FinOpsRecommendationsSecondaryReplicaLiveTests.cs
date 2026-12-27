@@ -138,6 +138,37 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         Assert.Equal(baseline.Select(r => (r.Finding, r.Detail)).ToArray(), empty.Select(r => (r.Finding, r.Detail)).ToArray());
     }
 
+    /// <summary>#13501: a check whose table cannot be read is named, and the sub-tab never says there is nothing to recommend.</summary>
+    [Fact]
+    public async Task TheViewer_NamesTheChecksThatFailed_AndDoesNotSayThereIsNothing()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedStoreAsync(baseConnectionString!, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        /* A server with no rows: every check answers "nothing" while its tables can be read. */
+        var server = new DarlingServer(-13501, "empty", "empty", true, null);
+
+        var whole = await viewer.GetRecommendationsViewAsync(server, ct);
+        Assert.Empty(whole.Rows);
+        Assert.Null(whole.Note);
+        Assert.NotNull(whole.EmptyText);
+
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER VIEW v_running_jobs RENAME TO v_running_jobs_away");
+        }
+
+        var part = await viewer.GetRecommendationsViewAsync(server, ct);
+        Assert.Empty(part.Rows);
+        Assert.Null(part.EmptyText);
+        Assert.True(part.ChecksFailed);
+        Assert.Contains("Maintenance window", part.Note, StringComparison.Ordinal);
+        Assert.DoesNotContain("Storage tier", part.Note, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task TheViewerAndTheMcpTool_ReadTheStoredSnapshots_AndFailOpenWhenTheyAreStaleOrTheNodeIsPrimary()
     {
@@ -149,20 +180,20 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
         /* No snapshots: no note, and the MCP payload carries the field as null. */
-        var (plainRows, plainNote) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var (plainRows, plainNote, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
         Assert.Null(plainNote);
         var plainRead = await FinOpsAsync(dataSource, ct);
         Assert.Equal(System.Text.Json.JsonValueKind.Null, plainRead.GetProperty("secondary_replica_note").ValueKind);
 
         /* A stale secondary snapshot (a collector that stopped hours ago) vouches for nothing. */
         await SeedAgAsync(scratch.ConnectionString, "SECONDARY", TimeSpan.FromHours(6), ct, "ArchiveA");
-        var (staleRows, staleNote) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var (staleRows, staleNote, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
         Assert.Null(staleNote);
         Assert.Equal(plainRows.Select(r => r.Finding).ToArray(), staleRows.Select(r => r.Finding).ToArray());
 
         /* A fresh secondary snapshot of ArchiveA drops its idle finding on both surfaces and writes the note. */
         await SeedAgAsync(scratch.ConnectionString, "SECONDARY", TimeSpan.FromMinutes(2), ct, "ArchiveA");
-        var (rows, note) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var (rows, note, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
         Assert.Equal(AgReplicaScope.SkippedNote(1), note);
         Assert.DoesNotContain(rows, r => r.Finding.Contains("idle database", StringComparison.Ordinal));
         Assert.Contains(plainRows, r => r.Finding.Contains("idle database", StringComparison.Ordinal));
@@ -182,9 +213,9 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         await using var scratch = await SeedStoreAsync(baseConnectionString!, ct);
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
-        var (plainRows, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var (plainRows, _, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
         await SeedAgAsync(scratch.ConnectionString, "PRIMARY", TimeSpan.FromMinutes(2), ct, "ArchiveA", "app_dev_a", "SalesA");
-        var (rows, note) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var (rows, note, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
 
         Assert.Null(note);
         Assert.Equal(plainRows.Select(r => (r.Finding, r.Detail)).ToArray(), rows.Select(r => (r.Finding, r.Detail)).ToArray());

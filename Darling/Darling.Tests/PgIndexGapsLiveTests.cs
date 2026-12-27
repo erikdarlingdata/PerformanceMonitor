@@ -322,6 +322,82 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
         }
     }
 
+    /// <summary>#13617: a past window is not judged by today's Excluded Databases list or by today's database list.</summary>
+    [Fact]
+    public async Task APastWindow_IsNotJudgedByTodaysExcludedOrDatabaseList()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 913617, "idxgap-past", ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', ARRAY['left_out', 'scratch_*'])", 913617, "idxgap-past");
+        foreach (var (at, databases) in new[]
+        {
+            /* A daily collector needs an earlier run before its range counts as watched. */
+            (now.AddMinutes(-185).AddDays(-3), Array.Empty<string>()),
+            (now.AddMinutes(-185).AddDays(-2), Array.Empty<string>()),
+            (now.AddMinutes(-185).AddDays(-1), Array.Empty<string>()),
+            (now.AddMinutes(-185), new[] { "collected", "left_out", "scratch_1", "dropped_since" }),
+            (now.AddMinutes(-1), new[] { "collected", "left_out", "scratch_1", "created_since" }),
+        })
+        {
+            foreach (var collector in new[] { "pg_index_gaps", "pg_function_stats" })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                      VALUES ($1, 913617, 'idxgap-past', $2, $3, 12, 'SUCCESS', 0)",
+                    CollectionIdGenerator.Next(), collector, DarlingMcpTestData.Naive(at));
+            }
+
+            foreach (var database in databases)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 0)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), 913617, "idxgap-past", database);
+            }
+        }
+
+        var past = now.AddHours(-3).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+        var recent = now.AddMinutes(-30).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+        var wrong = new List<string>();
+        foreach (var (database, asOf, expected) in new (string, string?, string)[]
+        {
+            ("collected", past, "empty"),
+            ("left_out", past, "unavailable"),
+            ("scratch_1", past, "unavailable"),
+            ("dropped_since", past, "empty"),
+            ("created_since", past, "not_collected"),
+            ("left_out", recent, "not_collected"),
+            ("left_out", null, "not_collected"),
+            ("created_since", null, "empty"),
+        })
+        {
+            foreach (var (tool, answer) in new[]
+            {
+                ("gaps", await DarlingMcpPgIndexGapsTools.GetPgIndexGaps(dataSource, "idxgap-past", hours_back: 48, as_of: asOf, database_name: database, cancellationToken: ct)),
+                ("functions", await DarlingMcpPgFunctionTools.GetPgTopFunctions(dataSource, "idxgap-past", hours_back: 48, as_of: asOf, database_name: database, cancellationToken: ct)),
+            })
+            {
+                using var doc = JsonDocument.Parse(answer);
+                var status = doc.RootElement.GetProperty("status").GetString();
+                /* With no finding stored, the gaps tool's own coverage notice can answer unavailable for a past window: the lists must only not say not_collected. */
+                var right = tool == "gaps" && expected == "empty" ? status != "not_collected" : status == expected;
+                if (!right)
+                {
+                    wrong.Add($"{tool} {database} as of {asOf ?? "now"}: {status}, expected {expected}: {doc.RootElement.GetProperty("message").GetString()}");
+                }
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
     /// <summary>
     /// #12137 review: a finding fixed since the last run that stored one stays on the read for the rest of the window unless the newer clean run, which stores no row, counts as the newest
     /// capture. The read, the tool and the facts read (a 48 hour window of the same reader) must stop listing it, and a run that stores rows keeps its own.

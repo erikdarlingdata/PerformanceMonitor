@@ -349,6 +349,12 @@ VALUES ($1, 'pg_wait_sampling', 'instrument', $2, $3)", connection))
         var trend = await DarlingPgTrendReader.GetWaitTrendBucketsAsync(
             postgres, ServerId, "DataFileRead", Start, End, 1, DarlingPgTrendReader.PgWaitTrendArm.Sampled, ct);
         Assert.Equal(40, trend.Sum(p => p.SampleCount));
+
+        /* The Viewer's charts draw without the instrument: its failed read answers null, it does not throw. */
+        await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(scratch.ConnectionString);
+        Assert.Equal(Start.AddMinutes(20), (await viewer.GetPgWaitInstrumentAsync(ServerId, Start, End, ct))!.ChangedAtUtc);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.collector_state RENAME TO collector_state_away");
+        Assert.Null(await viewer.GetPgWaitInstrumentAsync(ServerId, Start, End, ct));
     }
 
     private static void AssertRow(

@@ -35,6 +35,11 @@ public partial class InvestigationNotesWindow : Window
     internal InvestigationNotesWindow(IInvestigationNoteStore store)
     {
         InitializeComponent();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _notesLoad++;
+        };
         _store = store ?? throw new ArgumentNullException(nameof(store));
         NotesGrid.ItemsSource = _rows;
         Loaded += async (_, _) => await LoadNotesAsync();
@@ -50,11 +55,27 @@ public partial class InvestigationNotesWindow : Window
     internal static Task<PendingNotesPage> ReadPageOffDispatcherAsync(IInvestigationNoteStore store) =>
         Task.Run(() => PendingNotesPage.ReadAsync(store));
 
+    private int _notesLoad;
+    private bool _closed;
+
     private async Task LoadNotesAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
+        var load = ++_notesLoad;
         try
         {
             var page = await ReadPageOffDispatcherAsync(_store);
+            /* #13606: a reload that began later owns the list. */
+            if (load != _notesLoad)
+            {
+                return;
+            }
+
             _rows.Clear();
             foreach (var note in page.Notes)
             {
@@ -68,7 +89,10 @@ public partial class InvestigationNotesWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Could not read the pending notes", ex);
+            if (load == _notesLoad)
+            {
+                ShowError("Could not read the pending notes", ex);
+            }
         }
     }
 

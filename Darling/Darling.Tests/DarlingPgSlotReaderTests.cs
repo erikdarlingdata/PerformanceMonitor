@@ -84,7 +84,7 @@ public class DarlingPgSlotReaderTests
     /// </summary>
     [Theory]
     [InlineData("lost", "critical_slot_lost")]
-    [InlineData("unreserved", "critical_wal_already_removed")]
+    [InlineData("unreserved", "critical_wal_removal_due")]
     public void TerminalWalStatesAreCriticalRegardlessOfActivityOrGrowth(string walStatus, string expected)
     {
         Assert.Equal(expected, DarlingMcpPgSlotTools.Classify(walStatus, isActive: true, retainedWalGrowing: false));
@@ -180,7 +180,7 @@ public class DarlingPgSlotReaderTests
         var ladder = new[]
         {
             "critical_slot_lost",
-            "critical_wal_already_removed",
+            "critical_wal_removal_due",
             "critical_orphan_filling_disk",
             "warning_inactive_and_growing",
             "warning_retaining_wal_growth_unknown",

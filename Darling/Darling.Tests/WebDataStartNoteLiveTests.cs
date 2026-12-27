@@ -494,6 +494,120 @@ public sealed class WebDataStartNoteLiveTests
         Assert.Equal(named, answer.ContainsKey("last_sample_utc"));
     }
 
+    /// <summary>#13625: the plan and autovacuum reads name the end of a period whose collector stopped 3 hours before it. Then the page says neither that
+    /// no plan changed nor that a table seen only in the other period ran for 0. A plan capture that finds nothing still counts as watching.
+    /// A period that holds only estimates, stored by runs that could not read the log, does not.</summary>
+    [Theory]
+    [InlineData("get_pg_plans", true, true, true)]
+    [InlineData("get_pg_plans", false, true, false)]
+    [InlineData("get_pg_plans", false, false, false)]
+    [InlineData("get_pg_plans", false, false, false, true)]
+    [InlineData("get_pg_autovacuum_workers", true, true, true)]
+    [InlineData("get_pg_autovacuum_workers", false, false, false)]
+    public async Task AStoppedPlanOrAutovacuumCollector_IsNamed_AndProvesNothing_AgainstDevPostgres(string read, bool runsStop, bool rowsStop, bool named, bool logUnread = false)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496776;
+        const string name = "web-data-start-stopped-lookup";
+        var plans = read == "get_pg_plans";
+        var table = plans ? "pg_plan_capture" : "pg_autovacuum_workers";
+        /* The last run before the end of the earlier period is 2 minutes old when nothing stopped. */
+        var end = store.End.AddHours(-6).AddMinutes(2);
+        await store.SeedTableAsync(table, id, name, store.End.AddDays(-3), store.End.AddDays(-3), ct, runsCollector: table);
+
+        async Task Execute(string sql, params DateTime[] times)
+        {
+            await using var command = store.DataSource.CreateCommand(sql);
+            command.Parameters.AddWithValue(id);
+            foreach (var time in times)
+            {
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(time, DateTimeKind.Unspecified));
+            }
+
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        if (plans)
+        {
+            await Execute("UPDATE collect.pg_plan_capture SET query_id = 1, plan_hash = 'h1', plan_json = '{}' WHERE server_id = $1");
+        }
+        else
+        {
+            /* A row every 10 minutes, and one table that is vacuumed in the later period only. */
+            await Execute("INSERT INTO collect.pg_autovacuum_workers SELECT (jsonb_populate_record(r, jsonb_build_object('collection_time', r.collection_time + m * interval '1 minute'))).*"
+                + " FROM collect.pg_autovacuum_workers AS r CROSS JOIN generate_series(10, 50, 10) AS m WHERE r.server_id = $1");
+            await Execute("UPDATE collect.pg_autovacuum_workers SET pid = 7, datname = 'app', relation = CASE WHEN collection_time > $2 THEN 'public.late' ELSE 'public.seen' END,"
+                + " xact_start = $2 - interval '12 hours', workers_running = 1, max_workers = 3, autovacuum_on = true, readable = true WHERE server_id = $1", end);
+        }
+
+        if (rowsStop)
+        {
+            await Execute($"DELETE FROM collect.{table} WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3", end.AddHours(-3), end);
+        }
+
+        if (runsStop)
+        {
+            await Execute($"DELETE FROM collect.collection_log WHERE server_id = $1 AND collector_name = '{table}' AND collection_time > $2 AND collection_time <= $3", end.AddHours(-3), end);
+        }
+
+        if (logUnread)
+        {
+            await Execute("UPDATE collect.pg_plan_capture SET plan_source = 'generic' WHERE server_id = $1 AND collection_time <= $2", end);
+            await Execute("UPDATE collect.collection_log SET status = 'PERMISSIONS' WHERE server_id = $1 AND collector_name = 'pg_plan_capture' AND collection_time >= $2 AND collection_time <= $3", end.AddHours(-6), end);
+        }
+
+        var earlier = (await store.AskWebAsync(read, name, 6, end, ct)).AsObject();
+        var later = (await store.AskWebAsync(read, name, 6, store.End, ct)).AsObject();
+        var text = PgCompareWebBehaviourTests.RunServed(new() { [read] = (earlier.ToJsonString(), later.ToJsonString()) }, hours: 6)[plans ? "plans" : "vacuum"];
+
+        Assert.True(earlier.ContainsKey(plans ? "plans" : "window"), "the earlier period has rows");
+        Assert.Equal(named, earlier.ContainsKey("last_sample_utc"));
+        Assert.False(later.ContainsKey("last_sample_utc"));
+        Assert.Equal(named, text.Contains("ends at", StringComparison.Ordinal));
+        if (plans)
+        {
+            Assert.Equal(!named && !logUnread, text.Contains("No changed plan was captured", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Contains("public.late", text, StringComparison.Ordinal);
+            Assert.Equal(!named, System.Text.RegularExpressions.Regex.IsMatch(text, @"public\.late\s*0(?![.\d])"));
+        }
+    }
+
+    /// <summary>#13625: an answer with nothing in it, from a collector that stopped 4 hours before the period's end, does not say that the period was watched.</summary>
+    [Theory]
+    [InlineData("get_pg_plans", "pg_plan_capture")]
+    [InlineData("get_pg_autovacuum_workers", "pg_autovacuum_workers")]
+    public async Task AnEmptyAnswer_OfAStoppedCollector_IsNotWatched_AgainstDevPostgres(string read, string table)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496777;
+        const string name = "web-data-start-stopped-empty";
+        await store.SeedTableAsync(table, id, name, store.End.AddDays(-3), store.End.AddDays(-3), ct, runsCollector: table);
+        foreach (var sql in new[]
+        {
+            read == "get_pg_plans"
+                ? "DELETE FROM collect.pg_plan_capture WHERE server_id = $1 AND $2::timestamp IS NOT NULL"
+                : "UPDATE collect.pg_autovacuum_workers SET workers_running = 0, max_workers = 3, autovacuum_on = true, readable = true WHERE server_id = $1 AND $2::timestamp IS NOT NULL",
+            $"DELETE FROM collect.{table} WHERE server_id = $1 AND collection_time > $2",
+            $"DELETE FROM collect.collection_log WHERE server_id = $1 AND collector_name = '{table}' AND collection_time > $2",
+        })
+        {
+            await using var command = store.DataSource.CreateCommand(sql);
+            command.Parameters.AddWithValue(id);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(store.End.AddHours(-4), DateTimeKind.Unspecified));
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        var answer = (await store.AskWebAsync(read, name, 6, store.End, ct)).AsObject();
+
+        Assert.NotNull(answer["status"]);
+        Assert.False(answer["status"]!.GetValue<string>() == "empty" && answer["hints"]?["window_truncated"]?.GetValue<bool>() == false, answer.ToJsonString());
+    }
+
     /// <summary>#13575: the read of the window's end fails by itself, over a view that refuses a newest-first read, and the late start stays named.</summary>
     [Fact]
     public async Task AFailedReadOfTheEnd_KeepsTheStartNote_AgainstDevPostgres()
@@ -763,7 +877,7 @@ CREATE VIEW collect.pg_database_stats AS SELECT * FROM collect.pg_database_stats
             var name = "web-data-start-covered-" + read.Replace('_', '-');
             await store.SeedTableAsync(
                 WebDataStartNote.TableByRead[read], -496620 - i, name, store.End.AddDays(-30), firstRow: store.End.AddDays(-8), ct,
-                runsCollector: WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
+                runsCollector: read == "get_pg_plans" ? "pg_plan_capture" : WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
 
             AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, KeptWeek(read), null, rows, null, ct));
             AssertHeld(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, rows, null, ct));

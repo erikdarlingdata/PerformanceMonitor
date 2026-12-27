@@ -660,7 +660,7 @@ OPTION(RECOMPILE);");
     public readonly record struct ModulePhaseResult(string SchemaName, string ObjectName, DateTime ModifyDate);
 
     /// <summary>
-    /// #6009: the modules to look up, by database: the watched modules that appear in <paramref name="rows"/>, each once, at most
+    /// #6009: the modules to look up, by database: the watched modules that appear in <paramref name="rows"/> in any letter case, each stored spelling once (#13608), at most
     /// <see cref="MaxWatchedModulesPerDatabase"/> per database. Empty means the host sends no module query.
     /// </summary>
     public static Dictionary<string, List<WatchedModule>> SelectWatchedModules(
@@ -669,13 +669,13 @@ OPTION(RECOMPILE);");
         ArgumentNullException.ThrowIfNull(rows);
         ArgumentNullException.ThrowIfNull(watched);
 
-        var byDatabase = new Dictionary<string, List<WatchedModule>>(StringComparer.OrdinalIgnoreCase);
+        var byDatabase = new Dictionary<string, List<WatchedModule>>(StringComparer.Ordinal);
         if (watched.Count == 0)
         {
             return byDatabase;
         }
 
-        var seen = new HashSet<WatchedModule>(WatchedModuleComparer.Instance);
+        var seen = new HashSet<WatchedModule>();
         foreach (var row in rows)
         {
             var module = new WatchedModule(row.DatabaseName, row.SchemaName, row.ObjectName);
@@ -803,7 +803,7 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
 
     /// <summary>
     /// #6009: puts the module phase's dates onto <paramref name="rows"/>: every row of <paramref name="databaseName"/> whose schema and
-    /// object match a result takes its <c>modify_date</c>. Every other row keeps null.
+    /// object match a result exactly (#13608: a case-sensitive server can hold two that differ by case) takes its <c>modify_date</c>. Every other row keeps null.
     /// </summary>
     public static void ApplyModulePhase(List<Row> rows, string databaseName, IReadOnlyList<ModulePhaseResult> results)
     {
@@ -818,13 +818,13 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
         var byName = new Dictionary<(string, string), DateTime>(results.Count);
         foreach (var result in results)
         {
-            byName[(result.SchemaName.ToUpperInvariant(), result.ObjectName.ToUpperInvariant())] = result.ModifyDate;
+            byName[(result.SchemaName, result.ObjectName)] = result.ModifyDate;
         }
 
         for (var i = 0; i < rows.Count; i++)
         {
-            if (string.Equals(rows[i].DatabaseName, databaseName, StringComparison.OrdinalIgnoreCase)
-                && byName.TryGetValue((rows[i].SchemaName.ToUpperInvariant(), rows[i].ObjectName.ToUpperInvariant()), out var modifyDate))
+            if (string.Equals(rows[i].DatabaseName, databaseName, StringComparison.Ordinal)
+                && byName.TryGetValue((rows[i].SchemaName, rows[i].ObjectName), out var modifyDate))
             {
                 rows[i] = rows[i] with { ModuleModifyDate = modifyDate };
             }

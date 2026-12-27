@@ -571,10 +571,15 @@ ORDER BY accumulated_wait_ms DESC";
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
+        var matches = $@"q.server_id = $1
+AND   q.collection_time > $2
+AND   q.collection_time <= $3
+AND   rtrim(q.wait_type) = rtrim($4)
+{MonitorSnapshotClause("q.program_name", false)}";
 
         command.CommandText = $@"
 WITH blocked_counts AS (
-    SELECT collection_time, blocking_session_id AS blocker_session_id, COUNT(*) AS blocked_session_count
+    SELECT collection_time, blocking_session_id AS blocker_session_id, COUNT(DISTINCT session_id) AS blocked_session_count
     FROM v_query_snapshots
     WHERE server_id = $1
     AND   collection_time > $2
@@ -619,17 +624,14 @@ SELECT
     q.tempdb_allocations_mb,
     q.tran_log_used_mb,
     q.tran_start_time,
-    q.request_id
+    q.request_id,
+    (SELECT COUNT(*) FROM v_query_snapshots AS q WHERE {matches}) AS matched_row_count
 FROM v_query_snapshots q
 LEFT JOIN blocked_counts bc
   ON  bc.collection_time = q.collection_time
   AND bc.blocker_session_id = q.session_id
-WHERE q.server_id = $1
-AND   q.collection_time > $2
-AND   q.collection_time <= $3
-AND   rtrim(q.wait_type) = rtrim($4)
-{MonitorSnapshotClause("q.program_name", false)}
-ORDER BY q.wait_time_ms DESC
+WHERE {matches}
+ORDER BY q.wait_time_ms DESC NULLS LAST, q.collection_time DESC, q.session_id, q.request_id
 LIMIT 500";
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
@@ -679,7 +681,8 @@ LIMIT 500";
                 TempdbAllocationsMb = reader.IsDBNull(32) ? 0 : ToDouble(reader.GetValue(32)),
                 TranLogUsedMb = reader.IsDBNull(33) ? 0 : ToDouble(reader.GetValue(33)),
                 TranStartTime = reader.IsDBNull(34) ? (DateTime?)null : reader.GetDateTime(34),
-                RequestId = reader.IsDBNull(35) ? 0 : reader.GetInt32(35)
+                RequestId = reader.IsDBNull(35) ? 0 : reader.GetInt32(35),
+                MatchedRowCount = reader.GetInt64(36)
             });
         }
 
@@ -688,16 +691,102 @@ LIMIT 500";
     }
 
     /// <summary>
-    /// ALL query snapshots in a time range, for chain walking when a chain wait type (LCK_M_*, LATCH_EX/UP) needs it.
-    /// A grid leaves the monitor's own sessions out, but the chain walk passes <paramref name="includeMonitor"/> so a chain
-    /// headed by a monitor session can be walked to its head (#7573).
+    /// Query snapshots of a time range whatever they wait on, for the drill-down of a wait too brief to be caught. At most 2,000 rows: the highest
+    /// by <paramref name="sortProperty"/> (#13459), or the newest when it is null. The monitor's own sessions are left out unless asked for (#7573).
     /// </summary>
     public async Task<List<QuerySnapshotRow>> GetAllQuerySnapshotsInRangeAsync(
         int serverId, int hoursBack = 24,
-        DateTime? fromDate = null, DateTime? toDate = null, bool includeMonitor = false)
+        DateTime? fromDate = null, DateTime? toDate = null, bool includeMonitor = false, string? sortProperty = null)
     {
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc: null);
+        return await ReadQuerySnapshotsInRangeAsync(serverId, startTime, endTime, includeMonitor, sortProperty, rowKeys: null);
+    }
 
+    /// <summary>
+    /// A lock wait's head blockers over the window (#13459), the monitor's sessions included (#7573), each stamped with its blocked count and path.
+    /// The filters narrow the waiters only. A head that runs nothing has no stored row, so its row holds the session and <c>no running request</c>.
+    /// </summary>
+    public async Task<(PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainRead Chains, List<QuerySnapshotRow> Heads)> GetHeadBlockersAsync(
+        int serverId, string waitType, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null,
+        string? databaseName = null, QueryTagReadScope? tags = null, bool includeMonitor = false)
+    {
+        var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
+        var chains = await ReadWindowSkippingEmptyArchiveAsync("query_snapshots", "collection_time", startTime, ReadChainsAsync, CancellationToken.None);
+        var heads = chains.ShownHeads;
+        var (keys, first, last) = chains.ShownRows();
+        var byKey = keys.Length == 0
+            ? new Dictionary<(DateTime, int), QuerySnapshotRow>()
+            : (await ReadQuerySnapshotsInRangeAsync(serverId, first.AddTicks(-TimeSpan.TicksPerMicrosecond), last, includeMonitor: true, sortProperty: null, keys))
+                .GroupBy(r => (r.CollectionTime, r.SessionId)).ToDictionary(g => g.Key, g => g.First());
+
+        var rows = new List<QuerySnapshotRow>(heads.Count);
+        foreach (var head in heads)
+        {
+            if (!byKey.TryGetValue((head.CollectionTime, head.SessionId), out var row))
+                row = new QuerySnapshotRow
+                {
+                    CollectionTime = head.CollectionTime,
+                    SessionId = head.SessionId,
+                    Status = head.StatusWithoutRequest,
+                };
+            row.IsHeadBlocker = true;
+            row.BlockerInCapture = row.BlockerInPopulation = row.BlockingSessionId == row.SessionId; // some waits name the session itself
+            row.BlockedSessionCount = head.BlockedSessionCount;
+            row.ChainBlockingPath = head.BlockingPath;
+            rows.Add(row);
+        }
+
+        return (chains, rows);
+
+        async Task<PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainRead> ReadChainsAsync(string relation)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            var dbClause = BuildDbInClause(
+                string.IsNullOrWhiteSpace(databaseName) ? null : new[] { databaseName.Trim() }, "w.database_name", 5, out var dbValues);
+            var sql = PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainSql(
+                dbClause + MonitorSnapshotClause("w.program_name", includeMonitor) + (tags is null ? "" : " " + QueryTagReadScope.HashToken("w.query_hash")))
+                .Replace("query_snapshots", relation, StringComparison.Ordinal);
+            command.CommandText = tags is null ? sql : tags.Apply(sql, 5 + dbValues.Count);
+
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = startTime });
+            command.Parameters.Add(new DuckDBParameter { Value = endTime });
+            command.Parameters.Add(new DuckDBParameter { Value = waitType.Trim() });
+            foreach (var value in dbValues)
+                command.Parameters.Add(new DuckDBParameter { Value = value });
+            if (tags is not null)
+                foreach (var value in tags.ParameterValues)
+                    command.Parameters.Add(new DuckDBParameter { Value = value });
+
+            var infos = new List<PerformanceMonitor.Common.WaitDrillDownHelper.SnapshotInfo>();
+            long snapshotCount = 0, waiterCount = 0;
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                infos.Add(new PerformanceMonitor.Common.WaitDrillDownHelper.SnapshotInfo
+                {
+                    CollectionTime = reader.GetDateTime(0),
+                    SessionId = reader.IsDBNull(1) ? 0 : reader.GetInt32(1),
+                    BlockingSessionId = reader.GetInt32(3),
+                    RowKey = reader.GetInt64(4),
+                    IsWaiter = reader.GetBoolean(5),
+                });
+                snapshotCount = reader.GetInt64(6);
+                waiterCount = reader.GetInt64(7);
+            }
+
+            return new PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainRead(infos, snapshotCount, waiterCount);
+        }
+    }
+
+    /// <summary>
+    /// The rows behind <see cref="GetAllQuerySnapshotsInRangeAsync"/>: the newest 2,000, or the highest 2,000 by <paramref name="sortProperty"/>,
+    /// or every row whose collection_id is in <paramref name="rowKeys"/>.
+    /// </summary>
+    private async Task<List<QuerySnapshotRow>> ReadQuerySnapshotsInRangeAsync(
+        int serverId, DateTime startTime, DateTime endTime, bool includeMonitor, string? sortProperty, long[]? rowKeys)
+    {
         /* #7256: a window that starts after the newest archived row of query_snapshots reads the hot table alone. The view opens every Parquet file of it (one per day) however short the window is. */
         return await ReadWindowSkippingEmptyArchiveAsync("query_snapshots", "collection_time", startTime, ReadAsync, CancellationToken.None);
 
@@ -706,10 +795,19 @@ LIMIT 500";
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
+        var matches = $@"q.server_id = $1
+AND   q.collection_time > $2
+AND   q.collection_time <= $3
+{MonitorSnapshotClause("q.program_name", includeMonitor)}"
+            + (rowKeys == null ? "" : $" AND q.collection_id IN ({string.Join(',', rowKeys)})");
+        var order = sortProperty == null
+            ? "q.collection_time DESC, q.cpu_time_ms DESC, q.session_id, q.request_id"
+            : $"q.{PerformanceMonitor.Common.WaitDrillDownHelper.SortColumn(sortProperty)} DESC NULLS LAST, q.collection_time DESC, q.session_id, q.request_id";
 
-        command.CommandText = $@"
+        /* A read by row key is the head blockers' (#13459): the caller has their counts, so neither figure is worked out. */
+        var blockedCounts = rowKeys != null ? "" : $@"
 WITH blocked_counts AS (
-    SELECT collection_time, blocking_session_id AS blocker_session_id, COUNT(*) AS blocked_session_count
+    SELECT collection_time, blocking_session_id AS blocker_session_id, COUNT(DISTINCT session_id) AS blocked_session_count
     FROM v_query_snapshots
     WHERE server_id = $1
     AND   collection_time > $2
@@ -717,7 +815,13 @@ WITH blocked_counts AS (
     AND   blocking_session_id > 0
     {MonitorSnapshotClause("program_name", false)}
     GROUP BY collection_time, blocking_session_id
-)
+)";
+        var blockedJoin = rowKeys != null ? "" : @"
+LEFT JOIN blocked_counts bc
+  ON  bc.collection_time = q.collection_time
+  AND bc.blocker_session_id = q.session_id";
+
+        command.CommandText = $@"{blockedCounts}
 SELECT
     q.session_id,
     q.database_name,
@@ -746,7 +850,7 @@ SELECT
     q.open_transaction_count,
     q.percent_complete,
     q.query_hash,
-    COALESCE(bc.blocked_session_count, 0) AS blocked_session_count,
+    {(rowKeys != null ? "0" : "COALESCE(bc.blocked_session_count, 0)")} AS blocked_session_count,
     q.requested_memory_mb,
     q.used_memory_mb,
     q.max_used_memory_mb,
@@ -754,17 +858,12 @@ SELECT
     q.tempdb_allocations_mb,
     q.tran_log_used_mb,
     q.tran_start_time,
-    q.request_id
-FROM v_query_snapshots q
-LEFT JOIN blocked_counts bc
-  ON  bc.collection_time = q.collection_time
-  AND bc.blocker_session_id = q.session_id
-WHERE q.server_id = $1
-AND   q.collection_time > $2
-AND   q.collection_time <= $3
-{MonitorSnapshotClause("q.program_name", includeMonitor)}
-ORDER BY q.collection_time DESC
-LIMIT 2000";
+    q.request_id,
+    {(rowKeys != null ? "CAST(0 AS BIGINT)" : $"(SELECT COUNT(*) FROM v_query_snapshots AS q WHERE {matches})")} AS matched_row_count
+FROM v_query_snapshots q{blockedJoin}
+WHERE {matches}
+ORDER BY {order}
+{(rowKeys == null ? "LIMIT 2000" : "")}";
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -812,7 +911,8 @@ LIMIT 2000";
                 TempdbAllocationsMb = reader.IsDBNull(32) ? 0 : ToDouble(reader.GetValue(32)),
                 TranLogUsedMb = reader.IsDBNull(33) ? 0 : ToDouble(reader.GetValue(33)),
                 TranStartTime = reader.IsDBNull(34) ? (DateTime?)null : reader.GetDateTime(34),
-                RequestId = reader.IsDBNull(35) ? 0 : reader.GetInt32(35)
+                RequestId = reader.IsDBNull(35) ? 0 : reader.GetInt32(35),
+                MatchedRowCount = reader.GetInt64(36)
             });
         }
 

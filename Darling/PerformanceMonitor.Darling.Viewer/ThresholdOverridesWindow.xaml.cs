@@ -51,12 +51,21 @@ public partial class ThresholdOverridesWindow : Window
         StatusText.Foreground = (System.Windows.Media.Brush)FindResource(isError ? "WarningTextBrush" : "ForegroundMutedBrush");
     }
 
+    private int _overridesLoad;
+
     private async Task LoadAsync()
     {
+        var load = ++_overridesLoad;
         try
         {
             var servers = await _dataService.GetMonitoredServersAsync();
             var tags = await _dataService.GetServerTagsAsync();
+            /* #13606: a reload that began later owns the list. */
+            if (load != _overridesLoad)
+            {
+                return;
+            }
+
             ServerCombo.ItemsSource = servers
                 .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
                 .Select(s => new ThresholdOverrideServerChoice(s.ServerId, s.Name))
@@ -64,8 +73,14 @@ public partial class ThresholdOverridesWindow : Window
                     .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
                     .Select(t => new ThresholdOverrideServerChoice(0, "Tag: " + t.Name, t.Id)))
                 .ToList();
+            var overrides = await _model.LoadAsync();
+            if (load != _overridesLoad)
+            {
+                return;
+            }
+
             _rows.Clear();
-            foreach (var row in await _model.LoadAsync())
+            foreach (var row in overrides)
             {
                 _rows.Add(row);
             }
@@ -74,7 +89,10 @@ public partial class ThresholdOverridesWindow : Window
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            SetStatus("Could not read the overrides: " + ex.Message, true);
+            if (load == _overridesLoad)
+            {
+                SetStatus("Could not read the overrides: " + ex.Message, true);
+            }
         }
     }
 

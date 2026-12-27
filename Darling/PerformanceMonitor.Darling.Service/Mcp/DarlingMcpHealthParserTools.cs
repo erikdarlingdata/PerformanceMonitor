@@ -553,7 +553,7 @@ public sealed class DarlingMcpHealthParserTools
             return responseByteBudget is int byteBudget
                 ? McpResponseBudget.CapArrayInReply(
                     reply, "events", "newest first", "events",
-                    kept => McpEventListBudget.CutRemedy(kept, "oldest", c.Rows[kept - 1].EventTime),
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", c.Rows[kept - 1].EventTime, c.Rows[0].EventTime),
                     "budget_truncated", "budget_note", byteBudget,
                     onKept: (payload, kept) => payload["shown"] = kept)
                 : reply;
