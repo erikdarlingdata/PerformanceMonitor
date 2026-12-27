@@ -369,7 +369,7 @@ public sealed partial class ViewerDataService
         ORDER BY collection_time
         """;
 
-    private const string QueryStoreHistoryColumns = """
+    private const string QueryStoreHistoryColumns = $$"""
         SELECT
             collection_time,
             execution_count,
@@ -385,15 +385,15 @@ public sealed partial class ViewerDataService
             execution_type_desc,
             first_execution_time,
             module_name,
-            CAST(avg_num_physical_io_reads AS double precision) AS avg_num_physical_reads,
-            CAST(min_num_physical_io_reads AS double precision) AS min_num_physical_reads,
-            CAST(max_num_physical_io_reads AS double precision) AS max_num_physical_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(avg_num_physical_io_reads AS double precision){{QueryStoreVersionFigures.End}} AS avg_num_physical_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(min_num_physical_io_reads AS double precision){{QueryStoreVersionFigures.End}} AS min_num_physical_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(max_num_physical_io_reads AS double precision){{QueryStoreVersionFigures.End}} AS max_num_physical_reads,
             CAST(avg_clr_time_us AS double precision) / 1000.0 AS avg_clr_time_ms,
             CAST(min_clr_time_us AS double precision) / 1000.0 AS min_clr_time_ms,
             CAST(max_clr_time_us AS double precision) / 1000.0 AS max_clr_time_ms,
-            CAST(avg_log_bytes_used AS double precision) / 1048576.0 AS avg_log_mb,
-            CAST(min_log_bytes_used AS double precision) / 1048576.0 AS min_log_mb,
-            CAST(max_log_bytes_used AS double precision) / 1048576.0 AS max_log_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(avg_log_bytes_used AS double precision) / 1048576.0{{QueryStoreVersionFigures.End}} AS avg_log_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(min_log_bytes_used AS double precision) / 1048576.0{{QueryStoreVersionFigures.End}} AS min_log_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(max_log_bytes_used AS double precision) / 1048576.0{{QueryStoreVersionFigures.End}} AS max_log_mb,
             plan_id,
             CAST(min_duration_us AS double precision) / 1000.0 AS min_duration_ms,
             CAST(max_duration_us AS double precision) / 1000.0 AS max_duration_ms,
@@ -410,9 +410,9 @@ public sealed partial class ViewerDataService
             CAST(avg_query_max_used_memory AS double precision) * 8.0 / 1024.0 AS avg_memory_mb,
             CAST(min_query_max_used_memory AS double precision) * 8.0 / 1024.0 AS min_memory_mb,
             CAST(max_query_max_used_memory AS double precision) * 8.0 / 1024.0 AS max_memory_mb,
-            CAST(avg_tempdb_space_used AS double precision) * 8.0 / 1024.0 AS avg_tempdb_mb,
-            CAST(min_tempdb_space_used AS double precision) * 8.0 / 1024.0 AS min_tempdb_mb,
-            CAST(max_tempdb_space_used AS double precision) * 8.0 / 1024.0 AS max_tempdb_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(avg_tempdb_space_used AS double precision) * 8.0 / 1024.0{{QueryStoreVersionFigures.End}} AS avg_tempdb_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(min_tempdb_space_used AS double precision) * 8.0 / 1024.0{{QueryStoreVersionFigures.End}} AS min_tempdb_mb,
+            {{QueryStoreVersionFigures.NullOn2016}}CAST(max_tempdb_space_used AS double precision) * 8.0 / 1024.0{{QueryStoreVersionFigures.End}} AS max_tempdb_mb,
             plan_type,
             is_forced_plan,
             force_failure_count,
@@ -570,15 +570,15 @@ public sealed partial class ViewerDataService
                 ExecutionTypeDesc = reader.IsDBNull(11) ? "" : reader.GetString(11),
                 FirstExecutionTime = reader.IsDBNull(12) ? null : reader.GetDateTime(12),
                 ModuleName = reader.IsDBNull(13) ? "" : reader.GetString(13),
-                AvgNumPhysicalReads = ReadDouble(reader, 14),
-                MinNumPhysicalReads = ReadDouble(reader, 15),
-                MaxNumPhysicalReads = ReadDouble(reader, 16),
+                AvgNumPhysicalReads = ReadNullableDouble(reader, 14),
+                MinNumPhysicalReads = ReadNullableDouble(reader, 15),
+                MaxNumPhysicalReads = ReadNullableDouble(reader, 16),
                 AvgClrTimeMs = ReadDouble(reader, 17),
                 MinClrTimeMs = ReadDouble(reader, 18),
                 MaxClrTimeMs = ReadDouble(reader, 19),
-                AvgLogMb = ReadDouble(reader, 20),
-                MinLogMb = ReadDouble(reader, 21),
-                MaxLogMb = ReadDouble(reader, 22),
+                AvgLogMb = ReadNullableDouble(reader, 20),
+                MinLogMb = ReadNullableDouble(reader, 21),
+                MaxLogMb = ReadNullableDouble(reader, 22),
                 PlanId = ReadLong(reader, 23),
                 MinDurationMs = ReadDouble(reader, 24),
                 MaxDurationMs = ReadDouble(reader, 25),
@@ -595,9 +595,9 @@ public sealed partial class ViewerDataService
                 AvgMemoryMb = ReadDouble(reader, 36),
                 MinMemoryMb = ReadDouble(reader, 37),
                 MaxMemoryMb = ReadDouble(reader, 38),
-                AvgTempdbMb = ReadDouble(reader, 39),
-                MinTempdbMb = ReadDouble(reader, 40),
-                MaxTempdbMb = ReadDouble(reader, 41),
+                AvgTempdbMb = ReadNullableDouble(reader, 39),
+                MinTempdbMb = ReadNullableDouble(reader, 40),
+                MaxTempdbMb = ReadNullableDouble(reader, 41),
                 PlanType = reader.IsDBNull(42) ? "" : reader.GetString(42),
                 IsForcedPlan = !reader.IsDBNull(43) && reader.GetBoolean(43),
                 ForceFailureCount = ReadLong(reader, 44),
@@ -621,6 +621,9 @@ public sealed partial class ViewerDataService
 
     private static int ReadInt(NpgsqlDataReader reader, int ordinal)
         => reader.IsDBNull(ordinal) ? 0 : Convert.ToInt32(reader.GetValue(ordinal));
+
+    private static double? ReadNullableDouble(NpgsqlDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : ReadDouble(reader, ordinal);
 
     private static double ReadDouble(NpgsqlDataReader reader, int ordinal)
         => reader.IsDBNull(ordinal) ? 0.0 : Convert.ToDouble(reader.GetValue(ordinal));

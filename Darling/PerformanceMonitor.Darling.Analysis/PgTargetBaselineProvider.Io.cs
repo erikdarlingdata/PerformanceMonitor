@@ -17,7 +17,7 @@ public sealed partial class PgTargetBaselineProvider
     /// <c>&gt;= $2 AND &lt; $3</c>, <c>server_id = $1</c> and no bare <c>now()</c> (#3691).</para>
     /// <para>Quarter-hour grain: hourly rows leave buckets under <c>BaselineMath.RestoreThreshold</c>, collapsing to the
     /// hour-of-day tier. The fixed <c>date_bin</c> origin aligns samples across servers.</para>
-    /// <para>A difference is clamped at 0, and each <c>stats_reset</c> is its own series, so a reset or another node drops one sample. Samples under 250 reads are not rated
+    /// <para>A difference is clamped at 0, and a step to another <c>stats_reset</c> (a reset or another node) drops one sample. Samples under 250 reads are not rated
     /// (<c>PgTargetScorer.IoBaselineBucketMinimumReads</c>, pinned by <c>PgTargetIoTests</c>). With <c>track_io_timing</c>
     /// off all are 0 ms and the detector's floor stays silent.</para>
     /// </summary>
@@ -26,7 +26,8 @@ WITH sampled AS (
     SELECT backend_type, context, stats_reset,
            date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01') AS sample_start,
            MAX(reads)        AS reads,
-           MAX(read_time_ms) AS read_ms
+           MAX(read_time_ms) AS read_ms,
+           MIN(collection_time) AS first_at
     FROM pg_io_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
     AND   object_type = 'relation'
@@ -34,10 +35,12 @@ WITH sampled AS (
 ),
 deltas AS (
     SELECT sample_start,
-           reads   - LAG(reads)   OVER series AS raw_reads,
-           read_ms - LAG(read_ms) OVER series AS raw_read_ms
+           CASE WHEN stats_reset IS NOT DISTINCT FROM LAG(stats_reset) OVER series
+                THEN reads - LAG(reads) OVER series END AS raw_reads,
+           CASE WHEN stats_reset IS NOT DISTINCT FROM LAG(stats_reset) OVER series
+                THEN read_ms - LAG(read_ms) OVER series END AS raw_read_ms
     FROM sampled
-    WINDOW series AS (PARTITION BY backend_type, context, stats_reset ORDER BY sample_start)
+    WINDOW series AS (PARTITION BY backend_type, context ORDER BY sample_start, first_at)
 ),
 per_sample AS (
     SELECT sample_start,
