@@ -230,10 +230,12 @@ public sealed class ManageQueryTagsWindowTests
     {
         await using var viewer = new ViewerDataService("Host=127.0.0.1;Port=1;Username=u;Database=d");
         var servers = new TaskCompletionSource<List<DarlingServer>>();
+        var asked = false;
         var view = new CustomView(1, "Notes", "{\"kind\":\"notebook\",\"cells\":[{\"type\":\"markdown\",\"text\":\"note\"}]}", null, 1, default, default, null, null, false, null, true);
 
-        RunWindow(() => new CustomViewRunWindow(viewer, view) { ReadServers = _ => servers.Task }, async window =>
+        RunWindow(() => new CustomViewRunWindow(viewer, view) { ReadServers = _ => { asked = true; return servers.Task; } }, async window =>
         {
+            await UntilAsync(() => asked, "the server list to be asked for");
             window.Close();
             servers.SetResult([new DarlingServer(31, "late", "late", true, null)]);
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
