@@ -641,11 +641,11 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
     [InlineData("other.example.invalid", "2525", true, "", null, "")]
     public void TheSavedPassword_IsUsedOnlyWithTheSavedServerAndLogin(string server, string port, bool ssl, string login, string? typed, string? sentWith)
     {
-        WithLiveSmtp(_ =>
+        WithLiveSmtp(window =>
         {
             Assert.Null(App.SaveSmtpPassword("saved-value"));
             App.SmtpUsername = "ops";
-            var window = NewWindow();
+            window = NewWindow();
             if (typed is not null)
             {
                 window.SmtpPasswordBox.Clear();
