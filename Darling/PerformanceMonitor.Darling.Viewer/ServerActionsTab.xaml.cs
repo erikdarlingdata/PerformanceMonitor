@@ -52,7 +52,6 @@ public partial class ServerActionsTab : UserControl
         var timer = new ViewerLoadTimer();
         try
         {
-            var selected = ServersGrid.SelectedItem as ServerActionViewRow;
             var rows = ServerActionViewRow.From(await ViewerServerTab.Timed(timer, "server actions read", _dataService.ReadServerActionsAsync()));
             /* #13606: a reload that began later owns the list. */
             if (load != _actionsLoad)
@@ -60,6 +59,8 @@ public partial class ServerActionsTab : UserControl
                 return;
             }
 
+            /* Read after the wait: the switch picked meanwhile stays picked, so the buttons act on it. */
+            var selected = ServersGrid.SelectedItem as ServerActionViewRow;
             ServersGrid.ItemsSource = rows;
             if (selected is not null)
             {
