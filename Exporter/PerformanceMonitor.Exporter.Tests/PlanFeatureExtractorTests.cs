@@ -24,6 +24,11 @@ public class PlanFeatureExtractorTests
         Assert.Equal(1, row.StatementOrdinal);
         Assert.Equal("0x3777D0958877876E", row.QueryPlanHash);
         Assert.Equal(1, row.MissingIndexCount);
+        Assert.True(row.CardinalityEstimationModel > 0);
+
+        // #13740: a plan that names no model has none in the row, not a 0.
+        var unnamed = System.Text.RegularExpressions.Regex.Replace(xml, " CardinalityEstimationModelVersion=\"[^\"]*\"", "");
+        Assert.Null(Assert.Single(PlanFeatureExtractor.Extract("digest-no-model", unnamed).Features).CardinalityEstimationModel);
 
         Assert.Single(result.MissingIndexes);
         var idx = result.MissingIndexes[0];
@@ -73,15 +78,15 @@ public class PlanFeatureExtractorTests
     }
 
     [Fact]
-    public void FeatureVersion_is_8_and_every_row_carries_it()
+    public void FeatureVersion_is_9_and_every_row_carries_it()
     {
-        Assert.Equal(8, PlanFeatureExtractor.FeatureVersion);
+        Assert.Equal(9, PlanFeatureExtractor.FeatureVersion);
 
         var result = PlanFeatureExtractor.Extract("digest-version", ReadFixture("missing_index.sqlplan"));
 
-        Assert.All(result.Features, f => Assert.Equal(8, f.FeatureVersion));
-        Assert.All(result.Warnings, w => Assert.Equal(8, w.FeatureVersion));
-        Assert.All(result.MissingIndexes, i => Assert.Equal(8, i.FeatureVersion));
+        Assert.All(result.Features, f => Assert.Equal(9, f.FeatureVersion));
+        Assert.All(result.Warnings, w => Assert.Equal(9, w.FeatureVersion));
+        Assert.All(result.MissingIndexes, i => Assert.Equal(9, i.FeatureVersion));
     }
 
     [Fact]

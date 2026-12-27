@@ -57,7 +57,9 @@ public sealed class KeyLookupSeverityTests
         var actual = Lookup(actual: true, executions: 12);
         actual.Predicate = predicate;
 
-        Assert.Contains(predicate, Analyze(estimated, statementMs: null).Message, StringComparison.Ordinal);
+        var advice = Analyze(estimated, statementMs: null).Message;
+        Assert.Contains(predicate, advice, StringComparison.Ordinal);
+        Assert.Contains("columns in the predicate have to be in the nonclustered index too", advice, StringComparison.Ordinal);
         Assert.DoesNotContain(predicate, Analyze(actual, statementMs: 1_000).Message, StringComparison.Ordinal);
     }
 

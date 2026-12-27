@@ -1109,7 +1109,7 @@ public static partial class PlanAnalyzer
             // unknown, so name it: an index that lacks its columns keeps the lookup (#13740).
             if (!string.IsNullOrEmpty(node.Predicate) && !node.HasActualStats)
             {
-                lookupMsg += $"\nPredicate checked in the lookup: {Truncate(node.Predicate, 200)}\nThe columns of this predicate have to be in the nonclustered index too, or the lookup stays.";
+                lookupMsg += $"\nPredicate checked in the lookup: {Truncate(node.Predicate, 200)}\nThis table's columns in the predicate have to be in the nonclustered index too, or the lookup stays.";
             }
             else if (!string.IsNullOrEmpty(node.Predicate))
             {

@@ -74,8 +74,10 @@ public sealed class PlanViewerPropertiesFilterAndStatisticsTests
     [Fact]
     public void TheMemoryGrant_OfACachedPlan_ShowsTheSerialFigures_AndNoZeroForTheOthers()
     {
-        const string grant = "<MemoryGrantInfo SerialRequiredMemory=\"1024\" SerialDesiredMemory=\"173008\" />";
-        WithPanelOf(Plan("2019-09-26T15:03:34.27").Replace("<OptimizerStatsUsage>", grant + "<OptimizerStatsUsage>", StringComparison.Ordinal), (control, _) =>
+        static string PlanWith(string stated) => Plan("2019-09-26T15:03:34.27").Replace("<OptimizerStatsUsage>",
+            "<MemoryGrantInfo SerialRequiredMemory=\"1024\" SerialDesiredMemory=\"173008\"" + stated + " /><OptimizerStatsUsage>", StringComparison.Ordinal);
+
+        WithPanelOf(PlanWith(""), (control, _) =>
         {
             var shown = OnScreen(control);
 
@@ -83,6 +85,16 @@ public sealed class PlanViewerPropertiesFilterAndStatisticsTests
             Assert.Contains($"{173008:N0} KB", shown);
             Assert.DoesNotContain("Desired", shown);
             Assert.DoesNotContain("Required", shown);
+        });
+
+        // A plan that states a 0 keeps it.
+        WithPanelOf(PlanWith(" DesiredMemory=\"0\" RequiredMemory=\"0\""), (control, _) =>
+        {
+            var shown = OnScreen(control);
+
+            Assert.Contains("Desired", shown);
+            Assert.Contains("Required", shown);
+            Assert.Equal(2, shown.Count(t => t == "0 KB"));
         });
     }
 
