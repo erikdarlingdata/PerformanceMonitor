@@ -1,0 +1,166 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using PerformanceMonitor.Ui;
+using PerformanceMonitorLite.Controls;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
+using Xunit;
+
+namespace Lite.Tests;
+
+/// <summary>#13501: a failed FinOps read never leaves another server's figures under the picked server's name.</summary>
+[Collection("application-theme")]
+[InMemoryCredentials]
+public sealed class FinOpsFailedReadTests
+{
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    private const int First = 1;
+    private const int Second = 2;
+
+    [Theory]
+    [InlineData("LoadDatabaseResourcesAsync", "DatabaseResourcesDataGrid", "NoDatabaseResourcesMessage", "_dbResourcesFilterMgr", "DbResourcesCountIndicator")]
+    [InlineData("LoadIndexLockingGridAsync", "IndexLockingDataGrid", "NoIndexLockingMessage", "_indexLockingFilterMgr", "IndexLockingCountIndicator")]
+    [InlineData("LoadDatabaseSizesAsync", "DatabaseSizesDataGrid", "NoDbSizesMessage", "_dbSizesFilterMgr", "DbSizeCountIndicator")]
+    public void AFailedRead_EmptiesAnotherServersRows_AndKeepsTheSameServers(
+        string load, string gridName, string messageName, string managerName, string countName) => WithTab(async tab =>
+    {
+        var grid = (DataGrid)tab.FindName(gridName);
+        var message = (TextBlock)tab.FindName(messageName);
+        var count = (TextBlock)tab.FindName(countName);
+        message.Visibility = Visibility.Collapsed;
+        var own = message.Text;
+        ShowOneRow(tab, managerName);
+        count.Text = "1 row";
+        tab.MarkShown(grid, First, 0);
+
+        await LoadAsync(tab, load, First);
+        Assert.Single(grid.Items);
+        Assert.Contains("failed", count.Text, StringComparison.Ordinal);
+        Assert.Equal(Visibility.Collapsed, message.Visibility);
+
+        /* A newer load of the same panel is under way, so this one's failure touches nothing. */
+        var superseded = LoadAsync(tab, load, Second);
+        var loads = typeof(FinOpsTab).GetField("_loads", Private)!.GetValue(tab)!;
+        loads.GetType().GetMethod("Claim", Private | BindingFlags.Public, [typeof(string)])!.Invoke(loads, [load]);
+        await superseded;
+        Assert.Single(grid.Items);
+
+        await LoadAsync(tab, load, Second);
+        Assert.Empty(grid.Items);
+        Assert.Equal("", count.Text);
+        Assert.Equal(Visibility.Visible, message.Visibility);
+        Assert.Contains("failed", message.Text, StringComparison.Ordinal);
+
+        /* The next good read has its own empty sentence back. */
+        tab.MarkShown(grid, Second, 9);
+        Assert.Equal(own, message.Text);
+    });
+
+    [Fact]
+    public void AFailedUtilizationRead_HidesAnotherServersSummary() => WithTab(async tab =>
+    {
+        var summary = (FrameworkElement)tab.FindName("SummaryContent");
+        var consumers = (DataGrid)tab.FindName("TopTotalGrid");
+        summary.Visibility = Visibility.Visible;
+        consumers.ItemsSource = new[] { "row" };
+        tab.MarkShown(summary, First, 0);
+
+        await LoadAsync(tab, "LoadUtilizationAsync", First);
+        Assert.Equal(Visibility.Visible, summary.Visibility);
+
+        await LoadAsync(tab, "LoadUtilizationAsync", Second);
+        Assert.Equal(Visibility.Collapsed, summary.Visibility);
+        Assert.Null(consumers.ItemsSource);
+        Assert.Equal(Visibility.Visible, ((TextBlock)tab.FindName("NoUtilizationMessage")).Visibility);
+    });
+
+    /// <summary>A switch empties the grids, so going back to the first server finds no rows of it to keep.</summary>
+    [Fact]
+    public void AFailedReadAfterTheGridsWereEmptied_SaysSo() => WithTab(async tab =>
+    {
+        var grid = (DataGrid)tab.FindName("TempdbPressureDataGrid");
+        var message = (TextBlock)tab.FindName("TempdbPressureNoDataMessage");
+        message.Visibility = Visibility.Collapsed;
+        ShowOneRow(tab, "_tempdbFilterMgr");
+        tab.MarkShown(grid, First, 0);
+
+        typeof(FinOpsTab).GetMethod("ClearPerServerGrids", Private)!.Invoke(tab, null);
+        await LoadAsync(tab, "LoadTempdbSummaryAsync", First);
+
+        Assert.Equal(Visibility.Visible, message.Visibility);
+        Assert.Contains("failed", message.Text, StringComparison.Ordinal);
+    });
+
+    [Fact]
+    public async Task Recommendations_AreAFailedRead_WhenNoCheckCouldBeRead()
+    {
+        using var store = StoreWithNoTables();
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => new LocalDataService(store).GetRecommendationsWithNoteAsync(First, "", "", 0m));
+    }
+
+    private static void WithTab(Func<FinOpsTab, Task> body)
+    {
+        using var store = StoreWithNoTables();
+        StaTestThread.Run(async () =>
+        {
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            ResourceDictionary? added = null;
+            if (!app.Resources.Contains("NumericCell"))
+            {
+                added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+                app.Resources.MergedDictionaries.Add(added);
+            }
+
+            try
+            {
+                var tab = new FinOpsTab();
+                typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, new LocalDataService(store));
+                await body(tab);
+            }
+            finally
+            {
+                if (added is not null)
+                {
+                    app.Resources.MergedDictionaries.Remove(added);
+                }
+            }
+        });
+    }
+
+    /* Every read throws. */
+    private static DuckDbInitializer StoreWithNoTables() =>
+        new(Path.Combine(Path.GetTempPath(), $"finops-failed-{Guid.NewGuid():N}.duckdb"));
+
+    private static Task LoadAsync(FinOpsTab tab, string load, int serverId)
+    {
+        var method = typeof(FinOpsTab).GetMethod(load, Private)!;
+        return (Task)method.Invoke(tab, method.GetParameters().Select((_, i) => i == 0 ? (object?)serverId : null).ToArray())!;
+    }
+
+    private static void ShowOneRow(FinOpsTab tab, string managerName)
+    {
+        var manager = typeof(FinOpsTab).GetField(managerName, Private)!.GetValue(tab)!;
+        var row = manager.GetType().GetGenericArguments()[0];
+        var rows = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(row))!;
+        rows.Add(Activator.CreateInstance(row));
+        manager.GetType().GetMethod("UpdateData")!.Invoke(manager, [rows]);
+    }
+}

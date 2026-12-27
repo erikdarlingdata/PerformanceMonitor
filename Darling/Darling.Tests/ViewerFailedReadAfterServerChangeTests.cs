@@ -14,7 +14,6 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
@@ -27,10 +26,6 @@ public sealed class ViewerFailedReadAfterServerChangeTests
 {
     private static readonly DarlingServer First = new(9401, "first", "first", true, null);
     private static readonly DarlingServer Second = new(9402, "second", "second", true, null);
-
-    /* A SQL Server target's recommendation checks each swallow their own failure, so only the AWS read of a PostgreSQL target fails the load. */
-    private static DarlingServer Aurora(DarlingServer server) =>
-        new(server.ServerId, server.ServerName, server.ServerName, true, null, engineKind: MonitoredEngineKind.AuroraPostgres);
 
     private static ViewerDataService FailingStore() =>
         new(FastFailingStore.Endpoint + ";Username=nobody;Database=nothing;Timeout=3;Pooling=false");
@@ -88,7 +83,7 @@ public sealed class ViewerFailedReadAfterServerChangeTests
                 });
             }
 
-            DarlingServer[] servers = gridName == "FinOpsRecommendationsDataGrid" ? [Aurora(First), Aurora(Second)] : [First, Second];
+            DarlingServer[] servers = [First, Second];
             foreach (var picked in new[] { First, Second })
             {
                 var tab = new FinOpsTab();

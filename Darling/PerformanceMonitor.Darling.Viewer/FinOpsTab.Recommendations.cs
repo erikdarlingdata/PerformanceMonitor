@@ -44,7 +44,7 @@ public partial class FinOpsTab
                 _finopsRecommendationsFilterMgr!.UpdateData(view.Rows);
                 PerformanceMonitor.Ui.EmptyState.SetMessage(FinOpsRecommendationsNoDataMessage, view.EmptyText);
                 FinOpsRecommendationsNoDataMessage.Visibility = view.Rows.Count == 0 && view.EmptyText is not null ? Visibility.Visible : Visibility.Collapsed;
-                FinOpsRecommendationsCountIndicator.Text = view.NotCollected ? "" : FinOpsRecommendationsCountText.For(view.Rows.Count);
+                FinOpsRecommendationsCountIndicator.Text = view.NotCollected || (view.ChecksFailed && view.Rows.Count == 0) ? "" : FinOpsRecommendationsCountText.For(view.Rows.Count);
                 MarkShown(FinOpsRecommendationsDataGrid, server);
             }));
         }

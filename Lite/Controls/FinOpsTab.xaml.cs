@@ -491,7 +491,7 @@ public partial class FinOpsTab : UserControl
 
             /* The utility credential is resolved inside the guarded read: it can refuse (a host that is no longer the one confirmed for the
                server), and a refusal after the loading text is painted must end the same way a failed read does. */
-            (System.Collections.Generic.List<PerformanceMonitorLite.Services.RecommendationRow> Rows, string? SkippedNote)? read = null;
+            (System.Collections.Generic.List<PerformanceMonitorLite.Services.RecommendationRow> Rows, string? SkippedNote, FinOpsCheckFailures Failures)? read = null;
             Exception? failure = null;
             try
             {
@@ -509,14 +509,15 @@ public partial class FinOpsTab : UserControl
                 RecommendationsCountIndicator.Text = RecommendationsFailedText;
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             }
-            var (data, skippedNote) = read!.Value;
+            var (data, skippedNote, failures) = read!.Value;
+            var note = failures.NoteWith(skippedNote);
             /* #12805: this grid has no time window, and the panel's own sentence is the one empty message. */
             PerformanceMonitor.Ui.EmptyState.SetText(RecommendationsDataGrid, "");
             _recommendationsFilterMgr!.UpdateData(data);
             /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
-            RecommendationsSecondaryNoteText.Text = skippedNote ?? "";
-            RecommendationsSecondaryNoteText.Visibility = skippedNote is null ? Visibility.Collapsed : Visibility.Visible;
-            RecommendationsNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            RecommendationsSecondaryNoteText.Text = note ?? "";
+            RecommendationsSecondaryNoteText.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+            RecommendationsNoDataMessage.Visibility = data.Count == 0 && failures.Names.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             RecommendationsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "recommendation") + ", High severity first." : "";
             MarkShown(RecommendationsDataGrid, serverId, gen);
         }

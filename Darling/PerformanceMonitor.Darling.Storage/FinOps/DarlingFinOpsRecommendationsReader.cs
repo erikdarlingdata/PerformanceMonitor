@@ -308,6 +308,21 @@ ORDER BY lower(database_name), database_name";
         return facts;
     }
 
+    /// <summary>The label of every check, as the failure callback names it.</summary>
+    public static readonly IReadOnlyList<string> CheckLabels =
+    [
+        "Enterprise features",
+        "CPU right-sizing",
+        "Memory right-sizing",
+        "Compression",
+        "Dormant databases",
+        "Dev/test detection",
+        "Maintenance window",
+        "VM right-sizing",
+        "Storage tier",
+        "Reserved capacity",
+    ];
+
     /// <summary>
     /// Runs every FinOps recommendation check over the store, sorted by severity. A failing check drops only itself.
     /// <paramref name="monthlyCost"/> of 0 emits findings with no savings estimate, as Lite does.
@@ -386,6 +401,7 @@ ORDER BY lower(database_name), database_name";
         catch (Exception ex)
         {
             Debug.WriteLine($"Recommendation check failed (CPU sample span): {ex.Message}");
+            onCheckFailed?.Invoke("CPU right-sizing", ex); // with no span that check gives no advice
         }
 
         FinOpsRecommendation? computeCpuRow = null;
